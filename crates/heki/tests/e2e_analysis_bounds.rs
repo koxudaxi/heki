@@ -24823,3 +24823,997 @@ fn overflow_reaching_hub_avoids_rescanning_helpers_across_targets() {
     );
     let _ = check_linear(300, shape);
 }
+
+/// Many attribute writes inside one private helper called many times from one caller: own writes
+/// collapse into one shared `Arc<Vec<OriginSite>>` bucket at the first delegation edge, keeping
+/// analysis linear while preserving exact Ratchet site counts.
+#[test]
+fn many_private_helper_writes_and_calls_stay_linear_with_exact_site_counts() {
+    let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+        [[tool.heki.write-owners]]\nname = \"model\"\ntargets = [\"Model.x\"]\n\
+        allowed-writers = [\"Model.*\"]\n";
+    let shape = |n: usize| {
+        let mut lines = vec![
+            "class Model:".to_owned(),
+            "    def __init__(self) -> None:".to_owned(),
+            "        self.x = 0".to_owned(),
+            String::new(),
+            String::new(),
+            "def _helper(m: Model) -> None:".to_owned(),
+        ];
+        for i in 0..n {
+            lines.push(format!("    m.x = {i}"));
+        }
+        lines.extend([
+            String::new(),
+            String::new(),
+            "def caller(m: Model) -> None:".to_owned(),
+        ]);
+        for _ in 0..n {
+            lines.push("    _helper(m)".to_owned());
+        }
+        let p = Project::new(&format!("bounds_write_sites_grid_{n}"));
+        p.write("pyproject.toml", config)
+            .write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(650, shape);
+    let writes: Vec<&Value> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT201")
+        .collect();
+    assert_eq!(writes.len(), 1, "{writes:#?}");
+    assert_eq!(writes[0]["qualname"], "caller");
+    assert_eq!(writes[0]["sites"], 650);
+}
+
+/// A deep chain of private helpers `_h0.._h40` that merge and permute typed parameters at every
+/// level: superset pruning and `ObjectTarget::All` widening keep propagation linear, excuse
+/// `Model.__init__` when every touched argument binds exclusively to `self`, and still report
+/// when any touched argument is not `self`.
+#[test]
+fn deep_private_helper_chain_with_merged_params_stays_linear_and_preserves_self_ownership() {
+    let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+        [[tool.heki.write-owners]]\nname = \"model\"\ntargets = [\"Model.x\"]\n\
+        allowed-writers = [\"Model.owner\"]\n";
+    let shape = |depth: usize| {
+        let mut lines = vec![
+            "class Model:".to_owned(),
+            "    def __init__(self, other: \"Model\", flag: bool) -> None:".to_owned(),
+            "        self.x = 0".to_owned(),
+            "        _h0(self, self, self, self, self, self, flag)".to_owned(),
+            "        _h0(self, self, self, self, self, other, flag)".to_owned(),
+            String::new(),
+            "    def owner(self) -> None:".to_owned(),
+            "        self.x = 1".to_owned(),
+        ];
+        for i in 0..depth {
+            let next = i + 1;
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!(
+                    "def _h{i}(a: Model, b: Model, c: Model, d: Model, e: Model, f: Model, flag: bool) -> None:"
+                ),
+                format!("    _h{next}(b, c, d, e, f, a, flag)"),
+                format!("    _h{next}(a, b, c, d, e, f, flag)"),
+            ]);
+        }
+        lines.extend([
+            String::new(),
+            String::new(),
+            format!(
+                "def _h{depth}(a: Model, b: Model, c: Model, d: Model, e: Model, f: Model, flag: bool) -> None:"
+            ),
+        ]);
+        let params = ["a", "b", "c", "d", "e", "f"];
+        for (idx, p) in params.iter().enumerate() {
+            for q in &params[idx + 1..] {
+                lines.push(format!("    ({p} if flag else {q}).x = 1"));
+            }
+        }
+        let p = Project::new(&format!("bounds_write_sites_chain_{depth}"));
+        p.write("pyproject.toml", config)
+            .write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(40, shape);
+    let writes: Vec<(&str, u64)> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT201")
+        .map(|d| (d["qualname"].as_str().unwrap(), d["line"].as_u64().unwrap()))
+        .collect();
+    // Line 4 passes `self` for every arg (excused); line 5 passes `other` (reported).
+    assert_eq!(writes, vec![("Model.__init__", 5)], "{found:#?}");
+}
+
+/// Singleton parameter masks never widen past eight: ten fresh parameters passed to a private
+/// helper all stay under construction (`fresh-objects = "allow"`), a single non-fresh argument
+/// among ten stays reported, and `Model.__init__(self, x1..x9)` writing nine external parameters
+/// reports each parameter write without conflating them with `self`.
+#[test]
+fn nine_plus_singleton_params_keep_exact_freshness_and_non_self_reports() {
+    let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+        [[tool.heki.write-owners]]\nname = \"model\"\ntargets = [\"Model.x\"]\n\
+        allowed-writers = [\"Model.owner\"]\nfresh-objects = \"allow\"\n";
+    let mut lines = vec![
+        "class Model:".to_owned(),
+        "    def __init__(".to_owned(),
+        "        self, x1: \"Model\", x2: \"Model\", x3: \"Model\", x4: \"Model\",".to_owned(),
+        "        x5: \"Model\", x6: \"Model\", x7: \"Model\", x8: \"Model\", x9: \"Model\","
+            .to_owned(),
+        "    ) -> None:".to_owned(),
+        "        self.x = 0".to_owned(),
+        "        _set_all(self, x1, x2, x3, x4, x5, x6, x7, x8, x9)".to_owned(),
+        String::new(),
+        "    def owner(self) -> None:".to_owned(),
+        "        self.x = 1".to_owned(),
+        String::new(),
+        String::new(),
+        "def _set_all(".to_owned(),
+        "    p0: Model, p1: Model, p2: Model, p3: Model, p4: Model,".to_owned(),
+        "    p5: Model, p6: Model, p7: Model, p8: Model, p9: Model,".to_owned(),
+        ") -> None:".to_owned(),
+    ];
+    for i in 0..10 {
+        lines.push(format!("    p{i}.x = {i}"));
+    }
+    lines.extend([
+        String::new(),
+        String::new(),
+        "def all_fresh() -> None:".to_owned(),
+        "    _set_all(".to_owned(),
+        "        Model(), Model(), Model(), Model(), Model(),".to_owned(),
+        "        Model(), Model(), Model(), Model(), Model(),".to_owned(),
+        "    )".to_owned(),
+        String::new(),
+        String::new(),
+        "def one_old(old: Model) -> None:".to_owned(),
+        "    _set_all(".to_owned(),
+        "        Model(), Model(), Model(), Model(), Model(),".to_owned(),
+        "        Model(), Model(), Model(), Model(), old,".to_owned(),
+        "    )".to_owned(),
+    ]);
+    let p = Project::new("bounds_nine_plus_fresh_params");
+    p.write("pyproject.toml", config)
+        .write("m.py", &(lines.join("\n") + "\n"));
+    let found = check(&p);
+    let writes: Vec<(&str, u64)> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT201")
+        .map(|d| (d["qualname"].as_str().unwrap(), d["line"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(
+        writes,
+        vec![("Model.__init__", 7), ("one_old", 37)],
+        "{found:#?}"
+    );
+}
+
+/// Per-line `# heki: ignore[MUT201]` in uncalled private helpers, `asyncio.create_task`
+/// callbacks, and public functions stays pinned to each statement's exact `own` span, while
+/// mixed allowed and disallowed protocols through one private helper still report only the
+/// disallowed protocol write.
+#[test]
+fn per_line_ignore_on_own_sites_and_mixed_protocols_through_private_helper() {
+    let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+        [[tool.heki.write-owners]]\nname = \"model\"\ntargets = [\"Model.x\"]\n\
+        allowed-writers = [\"Model.owner\"]\nallowed-protocols = [\"AllowedProto\"]\n";
+    let src = r#"import asyncio
+from typing import Protocol
+
+
+class AllowedProto(Protocol):
+    x: int
+
+
+class DeniedProto(Protocol):
+    x: int
+
+
+class Model:
+    def __init__(self) -> None:
+        self.x = 0
+
+    def owner(self) -> None:
+        self.x = 1
+
+
+def _uncalled(m: Model) -> None:
+    m.x = 1  # heki: ignore[MUT201]
+    m.x = 2
+
+
+async def _task_worker(m: Model) -> None:
+    m.x = 1  # heki: ignore[MUT201]
+    m.x = 2
+
+
+async def spawn(m: Model) -> None:
+    asyncio.create_task(_task_worker(m))
+
+
+def public_writer(m: Model) -> None:
+    m.x = 1  # heki: ignore[MUT201]
+    m.x = 2
+
+
+def _via_protocols(a: AllowedProto, b: DeniedProto) -> None:
+    a.x = 1
+    b.x = 2
+
+
+def call_protocols(m: Model) -> None:
+    _via_protocols(m, m)
+"#;
+    let p = Project::new("bounds_own_ignore_and_mixed_protocols");
+    p.write("pyproject.toml", config).write("m.py", src);
+    let found = check(&p);
+    let writes: Vec<(&str, u64, u64)> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT201")
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["line"].as_u64().unwrap(),
+                d["sites"].as_u64().unwrap_or(1),
+            )
+        })
+        .collect();
+    assert_eq!(
+        writes,
+        vec![
+            ("_uncalled", 23, 1),
+            ("_task_worker", 28, 1),
+            ("public_writer", 37, 1),
+            ("call_protocols", 46, 1),
+        ],
+        "{found:#?}"
+    );
+}
+
+/// Deep `LOCK` vs `PEER` wrapper chains, unguarded longer paths, widening past four incomparable
+/// locks, `other._z(self)` lock isolation, recursive private helper cycles, and `EFF117`
+/// independence when `guarded-by` is absent.
+#[test]
+fn guarded_by_deep_lock_chains_widening_and_eff117_independence() {
+    let guarded_config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+        [[tool.heki.write-owners]]\nname = \"model\"\ntargets = [\"Model.x\"]\n\
+        guarded-by = \"m.LOCK\"\n\n\
+        [[tool.heki.write-owners]]\nname = \"box\"\ntargets = [\"Box.v\"]\n\
+        guarded-by = \"m.Box._lock\"\n";
+    let src = r#"import threading
+
+LOCK = threading.Lock()
+PEER = threading.Lock()
+L1 = threading.Lock()
+L2 = threading.Lock()
+L3 = threading.Lock()
+L4 = threading.Lock()
+L5 = threading.Lock()
+
+
+class Model:
+    def __init__(self) -> None:
+        self.x = 0
+
+
+class Box:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.v = 0
+
+    def _z(self, target: "Box") -> None:
+        with self._lock:
+            target.v = 1
+
+    def wrong_receiver_lock(self, other: "Box") -> None:
+        other._z(self)
+
+
+def _leaf(m: Model) -> None:
+    m.x = 1
+
+
+def _w1(m: Model) -> None:
+    _leaf(m)
+
+
+def _w2(m: Model) -> None:
+    _w1(m)
+
+
+def lock_and_peer(m: Model) -> None:
+    with LOCK:
+        _leaf(m)
+    with PEER:
+        _w2(m)
+
+
+def lock_and_bare(m: Model) -> None:
+    with LOCK:
+        _leaf(m)
+    _w2(m)
+
+
+def _five_locks(m: Model) -> None:
+    with LOCK:
+        _leaf(m)
+    with L1:
+        _leaf(m)
+    with L2:
+        _leaf(m)
+    with L3:
+        _leaf(m)
+    with L4:
+        _leaf(m)
+    with L5:
+        _leaf(m)
+
+
+def call_five_locks(m: Model) -> None:
+    _five_locks(m)
+
+
+def _five_common(m: Model) -> None:
+    with LOCK:
+        with L1:
+            _leaf(m)
+        with L2:
+            _leaf(m)
+        with L3:
+            _leaf(m)
+        with L4:
+            _leaf(m)
+        with L5:
+            _leaf(m)
+
+
+def call_five_common(m: Model) -> None:
+    _five_common(m)
+
+
+def _locked_helper(m: Model) -> None:
+    with LOCK:
+        m.x = 2
+
+
+def call_locked_helper(m: Model) -> None:
+    _locked_helper(m)
+
+
+def _untyped_mut(obj) -> None:
+    obj.x = 3
+
+
+def _locked_indirect(m: Model) -> None:
+    with LOCK:
+        _untyped_mut(m)
+
+
+def call_locked_indirect(m: Model) -> None:
+    _locked_indirect(m)
+
+
+def _cyc_a(m: Model, n: int) -> None:
+    m.x = 1
+    if n > 0:
+        _cyc_b(m, n - 1)
+
+
+def _cyc_b(m: Model, n: int) -> None:
+    _cyc_a(m, n)
+    _cyc_c(m)
+
+
+def _cyc_c(m: Model) -> None:
+    m.x = 2
+
+
+def call_cycle(m: Model) -> None:
+    with LOCK:
+        _cyc_a(m, 1)
+"#;
+    let p = Project::new("bounds_guarded_deep_chains");
+    p.write("pyproject.toml", guarded_config).write("m.py", src);
+    let found = check(&p);
+    let writes: Vec<(&str, u64)> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT201")
+        .map(|d| (d["qualname"].as_str().unwrap(), d["line"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(
+        writes,
+        vec![
+            ("Box.wrong_receiver_lock", 27),
+            ("lock_and_peer", 46),
+            ("lock_and_bare", 52),
+            ("call_five_locks", 71),
+        ],
+        "{found:#?}"
+    );
+
+    // Without `guarded-by`, enabling `EFF117` must never alter `MUT201` report counts.
+    let unguarded_mut = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+        [[tool.heki.write-owners]]\nname = \"model\"\ntargets = [\"Model.x\"]\n\
+        allowed-writers = [\"Model.*\"]\n";
+    let unguarded_both = unguarded_mut.replace("[\"MUT201\"]", "[\"MUT201\", \"EFF117\"]");
+    let p1 = Project::new("bounds_eff117_indep_mut");
+    p1.write("pyproject.toml", unguarded_mut).write("m.py", src);
+    let p2 = Project::new("bounds_eff117_indep_both");
+    p2.write("pyproject.toml", &unguarded_both)
+        .write("m.py", src);
+    let mut201_only: Vec<Value> = check(&p1)
+        .into_iter()
+        .filter(|d| d["rule_code"] == "MUT201")
+        .collect();
+    let mut201_with_eff117: Vec<Value> = check(&p2)
+        .into_iter()
+        .filter(|d| d["rule_code"] == "MUT201")
+        .collect();
+    assert_eq!(mut201_only, mut201_with_eff117);
+}
+
+/// Public callee writes never suppress a caller's own untyped `setattr` write on the same object,
+/// distinct argument bindings to the same untyped helper stay separate in both call orders, and
+/// repeated indirect helper calls stay linear.
+#[test]
+fn indirect_helper_bindings_public_callee_dedup_and_linear_calls() {
+    let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\", \"EFF201\"]\n\n\
+        [[tool.heki.write-owners]]\nname = \"model\"\ntargets = [\"Model.x\"]\n\
+        allowed-writers = [\"ok\", \"allowed_clear\"]\n\n\
+        [[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"run\"]\n\
+        forbid-writes = [\"Model.x\"]\nallow-calls = [\"ok\"]\n";
+    let src = r#"class Model:
+    def __init__(self) -> None:
+        self.x: list[int] = []
+
+
+def ok(m: Model) -> None:
+    m.x = [1]
+
+
+def bad(m) -> None:
+    ok(m)
+    setattr(m, "x", [2])
+
+
+def run(m: Model) -> None:
+    bad(m)
+
+
+def allowed_clear(xs: list[int]) -> None:
+    xs.clear()
+
+
+def _mut(a, b) -> None:
+    allowed_clear(a)
+    b.clear()
+
+
+def _wrap_first(m: Model) -> None:
+    _mut(m.x, [])
+    _mut([], m.x)
+
+
+def _wrap_second(m: Model) -> None:
+    _mut([], m.x)
+    _mut(m.x, [])
+
+
+def call_first(m: Model) -> None:
+    _wrap_first(m)
+
+
+def call_second(m: Model) -> None:
+    _wrap_second(m)
+"#;
+    let p = Project::new("bounds_indirect_bindings_and_public_dedup");
+    p.write("pyproject.toml", config).write("m.py", src);
+    let found = check(&p);
+    let mut201: Vec<(&str, u64, u64)> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT201")
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["line"].as_u64().unwrap(),
+                d["sites"].as_u64().unwrap_or(1),
+            )
+        })
+        .collect();
+    assert_eq!(
+        mut201,
+        vec![
+            ("run", 16, 1),
+            ("call_first", 39, 1),
+            ("call_second", 43, 1),
+        ],
+        "{found:#?}"
+    );
+    assert!(
+        found
+            .iter()
+            .any(|d| d["rule_code"] == "EFF201" && d["qualname"] == "run"),
+        "{found:#?}"
+    );
+
+    // Many repeated indirect helper calls inside one private wrapper collapse into one template.
+    let mut lines = vec![
+        "class Model:".to_owned(),
+        "    def __init__(self) -> None:".to_owned(),
+        "        self.x: list[int] = []".to_owned(),
+        String::new(),
+        "def _mut(a, b) -> None:".to_owned(),
+        "    a.clear()".to_owned(),
+        String::new(),
+        "def _wrap(m: Model) -> None:".to_owned(),
+    ];
+    for _ in 0..400 {
+        lines.push("    _mut(m.x, [])".to_owned());
+    }
+    lines.push(String::new());
+    lines.push("def top(m: Model) -> None:".to_owned());
+    lines.push("    _wrap(m)".to_owned());
+    let cfg = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+        [[tool.heki.write-owners]]\nname = \"model\"\ntargets = [\"Model.x\"]\n\
+        allowed-writers = [\"Model.*\"]\n";
+    let p2 = Project::new("bounds_many_indirect_helper_calls");
+    p2.write("pyproject.toml", cfg)
+        .write("m.py", &(lines.join("\n") + "\n"));
+    let found2 = check(&p2);
+    let top: Vec<u64> = found2
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT201" && d["qualname"] == "top")
+        .map(|d| d["sites"].as_u64().unwrap_or(1))
+        .collect();
+    assert_eq!(top, vec![400], "{found2:#?}");
+
+    // Counted growth check: N calls to `_mut(m.x, [])` inside one wrapper stay linear.
+    let indirect_shape = |n: usize| {
+        let mut s = vec![
+            "class Model:".to_owned(),
+            "    def __init__(self) -> None:".to_owned(),
+            "        self.x: list[int] = []".to_owned(),
+            String::new(),
+            "def _mut(a, b) -> None:".to_owned(),
+            "    a.clear()".to_owned(),
+            String::new(),
+            "def _wrap(m: Model) -> None:".to_owned(),
+        ];
+        for _ in 0..n {
+            s.push("    _mut(m.x, [])".to_owned());
+        }
+        s.push(String::new());
+        s.push("def top(m: Model) -> None:".to_owned());
+        s.push("    _wrap(m)".to_owned());
+        let p = Project::new(&format!("bounds_indirect_linear_{n}"));
+        p.write("pyproject.toml", cfg)
+            .write("m.py", &(s.join("\n") + "\n"));
+        p
+    };
+    let linear_found = check_linear(200, indirect_shape);
+    let linear_sites: Vec<u64> = linear_found
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT201" && d["qualname"] == "top")
+        .map(|d| d["sites"].as_u64().unwrap_or(1))
+        .collect();
+    assert_eq!(linear_sites, vec![200], "{linear_found:#?}");
+}
+
+/// Condition aliases normalize before lock-set widening, singleton receivers bound many distinct
+/// locks, and disjoint fresh/guarded/self-exempt/escaping origins keep exact counts.
+#[test]
+fn condition_aliases_singleton_locks_and_disjoint_origin_exemptions() {
+    let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+        [[tool.heki.write-owners]]\nname = \"guarded\"\ntargets = [\"Model.x\"]\n\
+        guarded-by = \"m.LOCK\"\n\n\
+        [[tool.heki.write-owners]]\nname = \"fresh\"\ntargets = [\"Item.v\"]\n\
+        allowed-writers = [\"Item.*\"]\nfresh-objects = \"allow\"\n\n\
+        [[tool.heki.write-owners]]\nname = \"scoped\"\ntargets = [\"Node.v\"]\n\
+        allowed-writers = [\"Node.other_owner\"]\nunresolved = \"report\"\n";
+    let mut lines = vec![
+        "import threading".to_owned(),
+        String::new(),
+        "LOCK = threading.Lock()".to_owned(),
+        "C1 = threading.Condition(LOCK)".to_owned(),
+        "C2 = threading.Condition(LOCK)".to_owned(),
+        "C3 = threading.Condition(LOCK)".to_owned(),
+        "C4 = threading.Condition(LOCK)".to_owned(),
+        "C5 = threading.Condition(LOCK)".to_owned(),
+    ];
+    for i in 0..16 {
+        lines.push(format!("L{i} = threading.Lock()"));
+    }
+    lines.extend(
+        [
+            "",
+            "class Model:",
+            "    def __init__(self) -> None:",
+            "        self.x = 0",
+            "",
+            "def _leaf(m: Model) -> None:",
+            "    m.x = 1",
+            "",
+            "def _five_conditions(m: Model) -> None:",
+            "    with C1:",
+            "        _leaf(m)",
+            "    with C2:",
+            "        _leaf(m)",
+            "    with C3:",
+            "        _leaf(m)",
+            "    with C4:",
+            "        _leaf(m)",
+            "    with C5:",
+            "        _leaf(m)",
+            "",
+            "def call_conditions(m: Model) -> None:",
+            "    _five_conditions(m)",
+            "",
+            "def _many_locks(m: Model) -> None:",
+        ]
+        .into_iter()
+        .map(str::to_owned),
+    );
+    for i in 0..16 {
+        lines.push(format!("    with L{i}:"));
+        lines.push("        _leaf(m)".to_owned());
+    }
+    lines.extend(
+        [
+            "",
+            "def call_many_locks(m: Model) -> None:",
+            "    _many_locks(m)",
+            "",
+            "def _mixed_guard(m: Model) -> None:",
+            "    m.x = 1",
+            "    with LOCK:",
+            "        m.x = 2",
+            "",
+            "def call_mixed_guard(m: Model) -> None:",
+            "    _mixed_guard(m)",
+            "",
+            "class Item:",
+            "    def __init__(self) -> None:",
+            "        self.v = 0",
+            "",
+            "def _mixed_fresh(existing: Item) -> Item:",
+            "    fresh = Item()",
+            "    fresh.v = 1",
+            "    existing.v = 2",
+            "    return fresh",
+            "",
+            "def call_mixed_fresh(existing: Item) -> Item:",
+            "    return _mixed_fresh(existing)",
+            "",
+            "class Node:",
+            "    def __init__(self, other: \"Node\", flag: bool) -> None:",
+            "        self.v = 0",
+            "        _multi_self(other, other, self, flag)",
+            "",
+            "    def other_owner(self) -> None:",
+            "        self.v = 0",
+            "",
+            "def _multi_self(a: Node, b: Node, c: Node, flag: bool) -> None:",
+            "    x = a if flag else b",
+            "    x.v = 1",
+            "    y = a if flag else (b if not flag else c)",
+            "    y.v = 2",
+            "",
+            "def _escaping(n: Node) -> None:",
+            "    n.v = 1",
+            "",
+            "def _delegating(n: Node) -> None:",
+            "    n.v = 2",
+            "",
+            "def export_cb():",
+            "    return _escaping",
+            "",
+            "def call_both(n: Node) -> None:",
+            "    _escaping(n)",
+            "    _delegating(n)",
+        ]
+        .into_iter()
+        .map(str::to_owned),
+    );
+    let p = Project::new("bounds_conditions_singleton_locks_and_disjoint");
+    p.write("pyproject.toml", config)
+        .write("m.py", &(lines.join("\n") + "\n"));
+    let found = check(&p);
+    let writes: Vec<(&str, u64)> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT201")
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["sites"].as_u64().unwrap_or(1),
+            )
+        })
+        .collect();
+    assert_eq!(
+        writes,
+        vec![
+            ("call_many_locks", 1),
+            ("call_mixed_guard", 1),
+            ("call_mixed_fresh", 1),
+            ("Node.__init__", 1),
+            ("_escaping", 1),
+            ("call_both", 1),
+        ],
+        "{found:#?}"
+    );
+}
+
+/// Disjoint origins keep separate reporting call sites and fresh exemptions, indirect helper
+/// wrappers keep separate escape/delegation boundaries, fresh lock widening preserves locked
+/// non-fresh calls, condition contracts resolve against receiver classes (including inherited
+/// conditions), comparable receiver masks prune before widening, and unrelated guarded contracts
+/// never duplicate unguarded reports.
+#[test]
+fn write_site_propagation_preserves_call_sites_boundaries_conditions_and_masks() {
+    let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+        [[tool.heki.write-owners]]\nname = \"fresh_set\"\ntargets = [\"Pair.x\"]\n\
+        allowed-writers = [\"Pair.ok\"]\nfresh-objects = \"allow\"\n\n\
+        [[tool.heki.write-owners]]\nname = \"indirect_esc\"\ntargets = [\"Wrap.x\"]\n\
+        allowed-writers = [\"Wrap.ok\"]\nunresolved = \"report\"\n\n\
+        [[tool.heki.write-owners]]\nname = \"fresh_lock\"\ntargets = [\"Guarded.x\"]\n\
+        guarded-by = \"m.LOCK\"\nfresh-objects = \"allow\"\n\n\
+        [[tool.heki.write-owners]]\nname = \"cond_attr\"\ntargets = [\"CondBox.x\"]\n\
+        guarded-by = \"m.CondBox.cond\"\n\n\
+        [[tool.heki.write-owners]]\nname = \"inherited_cond\"\ntargets = [\"SubBox.x\"]\n\
+        guarded-by = \"m.BaseBox._lock\"\n\n\
+        [[tool.heki.write-owners]]\nname = \"comparable\"\ntargets = [\"InitModel.x\"]\n\
+        allowed-writers = [\"InitModel.ok\"]\n";
+    let src = r#"import threading
+
+LOCK = threading.Lock()
+L0 = threading.Lock()
+L1 = threading.Lock()
+L2 = threading.Lock()
+L3 = threading.Lock()
+L4 = threading.Lock()
+L5 = threading.Lock()
+L6 = threading.Lock()
+L7 = threading.Lock()
+L8 = threading.Lock()
+L9 = threading.Lock()
+
+
+class Pair:
+    def __init__(self) -> None:
+        self.x = 0
+
+    def ok(self) -> None:
+        self.x = 1
+
+
+EXISTING_PAIR = Pair()
+
+
+def _set_pair(a: Pair, b: Pair) -> None:
+    a.x = 1
+    b.x = 2
+
+
+def suppress_first_call(m: Pair) -> None:
+    _set_pair(m, Pair())  # heki: ignore[MUT201]
+    _set_pair(Pair(), m)
+
+
+def mixed_fresh_pair() -> None:
+    _set_pair(Pair(), Pair())
+    _set_pair(EXISTING_PAIR, Pair())
+
+
+class Wrap:
+    def __init__(self) -> None:
+        self.x: list[int] = []
+
+    def ok(self) -> None:
+        self.x.clear()
+
+
+def _change(xs) -> None:
+    xs.clear()
+
+
+def _wrap_esc(w: Wrap) -> None:
+    _change(w.x)
+
+
+def _wrap_del(w: Wrap) -> None:
+    _change(w.x)
+
+
+def export_wrap():
+    return _wrap_esc
+
+
+def call_wraps(w: Wrap) -> None:
+    _wrap_esc(w)
+    _wrap_del(w)
+
+
+class Guarded:
+    def __init__(self) -> None:
+        self.x = 0
+
+
+EXISTING_GUARDED = Guarded()
+
+
+def _write_guarded(g: Guarded) -> None:
+    g.x = 1
+
+
+def locked_plus_many_fresh() -> None:
+    with LOCK:
+        _write_guarded(EXISTING_GUARDED)
+    with L0:
+        _write_guarded(Guarded())
+    with L1:
+        _write_guarded(Guarded())
+    with L2:
+        _write_guarded(Guarded())
+    with L3:
+        _write_guarded(Guarded())
+    with L4:
+        _write_guarded(Guarded())
+    with L5:
+        _write_guarded(Guarded())
+    with L6:
+        _write_guarded(Guarded())
+    with L7:
+        _write_guarded(Guarded())
+    with L8:
+        _write_guarded(Guarded())
+    with L9:
+        _write_guarded(Guarded())
+
+
+class CondBox:
+    def __init__(self) -> None:
+        self.cond = threading.Condition(LOCK)
+        self.x = 0
+
+    def _set_locked(self) -> None:
+        with self.cond:
+            self.x = 1
+
+    def _set_raw(self) -> None:
+        self.x = 2
+
+    def call_inner_locked(self) -> None:
+        self._set_locked()
+
+    def call_outer_locked(self) -> None:
+        with self.cond:
+            self._set_raw()
+
+
+class BaseBox:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.c1 = threading.Condition(self._lock)
+        self.c2 = threading.Condition(self._lock)
+        self.c3 = threading.Condition(self._lock)
+        self.c4 = threading.Condition(self._lock)
+        self.c5 = threading.Condition(self._lock)
+        self.x = 0
+
+
+class SubBox(BaseBox):
+    def _w(self) -> None:
+        self.x = 1
+
+    def use_inherited_conditions(self) -> None:
+        with self.c1:
+            self._w()
+        with self.c2:
+            self._w()
+        with self.c3:
+            self._w()
+        with self.c4:
+            self._w()
+        with self.c5:
+            self._w()
+
+
+class InitModel:
+    def __init__(
+        self,
+        p0: "InitModel",
+        p1: "InitModel",
+        p2: "InitModel",
+        p3: "InitModel",
+        p4: "InitModel",
+        p5: "InitModel",
+        p6: "InitModel",
+        p7: "InitModel",
+        p8: "InitModel",
+        flag: bool,
+    ) -> None:
+        self.x = 0
+        _write_init(self if flag else p0)
+        _write_init(self if flag else (p0 if not flag else p1))
+        _write_init(self if flag else (p0 if not flag else p2))
+        _write_init(self if flag else (p0 if not flag else p3))
+        _write_init(self if flag else (p0 if not flag else p4))
+        _write_init(self if flag else (p0 if not flag else p5))
+        _write_init(self if flag else (p0 if not flag else p6))
+        _write_init(self if flag else (p0 if not flag else p7))
+        _write_init(self if flag else (p0 if not flag else p8))
+
+    def ok(self) -> None:
+        self.x = 1
+
+
+def _write_init(m: InitModel) -> None:
+    m.x = 1
+"#;
+    let p = Project::new("bounds_write_site_edge_cases");
+    p.write("pyproject.toml", config).write("m.py", src);
+    let found = check(&p);
+    let writes: Vec<(&str, u64, u64)> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "MUT201")
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["line"].as_u64().unwrap(),
+                d["sites"].as_u64().unwrap_or(1),
+            )
+        })
+        .collect();
+    assert_eq!(
+        writes,
+        vec![
+            ("suppress_first_call", 34, 1),
+            ("mixed_fresh_pair", 38, 1),
+            ("_wrap_esc", 55, 1),
+            ("call_wraps", 68, 1),
+        ],
+        "{found:#?}"
+    );
+
+    // Adding an unrelated `guarded-by` contract must never duplicate an unguarded contract's report.
+    let unguarded_src = r#"import threading
+
+LOCK = threading.Lock()
+
+
+class Model:
+    def __init__(self) -> None:
+        self.x = 0
+        self.y = 0
+
+    def ok(self) -> None:
+        self.x = 1
+
+
+def _touch(m: Model) -> None:
+    m.x = 1
+
+
+def caller(m: Model) -> None:
+    with LOCK:
+        _touch(m)
+    _touch(m)
+"#;
+    let base_cfg = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+        [[tool.heki.write-owners]]\nname = \"mx\"\ntargets = [\"Model.x\"]\n\
+        allowed-writers = [\"Model.ok\"]\n";
+    let with_guard_cfg = format!(
+        "{base_cfg}\n[[tool.heki.write-owners]]\nname = \"my\"\ntargets = [\"Model.y\"]\n\
+         guarded-by = \"m.LOCK\"\n"
+    );
+    let p_base = Project::new("bounds_unrelated_guard_base");
+    p_base
+        .write("pyproject.toml", base_cfg)
+        .write("m.py", unguarded_src);
+    let p_with = Project::new("bounds_unrelated_guard_with");
+    p_with
+        .write("pyproject.toml", &with_guard_cfg)
+        .write("m.py", unguarded_src);
+    assert_eq!(check(&p_base), check(&p_with));
+}

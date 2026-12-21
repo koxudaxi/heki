@@ -4220,7 +4220,7 @@ impl<'a> ModuleCode<'a> {
         let references = references.get(&module).into_iter().flatten().copied();
         let external = cx.external_accesses(&module);
         let lists = index.summary(&module).into_iter();
-        let field_writes = lists.clone().flat_map(|s| &s.typed_field_write_sites);
+        let field_writes = lists.clone().flat_map(|s| &s.typed_field_write_sites.own);
         let field_reads = lists.clone().flat_map(|s| &s.typed_field_read_sites);
         let unresolved_writes = lists.clone().flat_map(|s| &s.unresolved_write_sites);
         let unresolved_accesses = lists.clone().flat_map(|s| &s.unresolved_access_sites);
@@ -4950,7 +4950,7 @@ impl<'a> Reach<'a> {
             "`typed_writes` decides for EFF201"
         );
         let mut helpers = false;
-        let all = (cx.index.summary(func).into_iter()).flat_map(|s| &s.typed_field_write_sites);
+        let all = (cx.index.summary(func).into_iter()).flat_map(|s| &s.typed_field_write_sites.own);
         for w in self.facts(i, |m| &m.field_writes, all, |w| w.place.span) {
             let route = match self.handed(i, &w.construction) {
                 Some(Handed::NoWitness) => continue,
@@ -5070,7 +5070,7 @@ impl<'a> Reach<'a> {
             let typed = self.facts(
                 i,
                 |m| &m.field_writes,
-                &s.typed_field_write_sites,
+                &s.typed_field_write_sites.own,
                 |w| w.place.span,
             );
             let unresolved = self.facts(
@@ -5532,21 +5532,18 @@ impl<'a> Reach<'a> {
                     .index
                     .file_of(&func)
                     .expect("a node's function is summarized");
-                let site = TypedFieldWriteSite {
-                    class_qualname: class.clone(),
-                    attr: name.to_owned(),
-                    kind: w.kind,
-                    place: heki_ast::Place::new(path, w.span),
-                    obj_params: w.obj_params,
-                    fresh: false,
-                    key: None,
-                    construction: w.construction.clone(),
-                    contexts: 0,
-                    via_chain: Vec::new(),
-                    through_protocol: false,
-                    key_from: EntryKey::Written,
-                    passed: false,
-                };
+                let site = TypedFieldWriteSite::direct(
+                    class.clone(),
+                    name.to_owned(),
+                    w.kind,
+                    heki_ast::Place::new(path, w.span),
+                    w.obj_params,
+                    false,
+                    None,
+                    w.construction.clone(),
+                    false,
+                    EntryKey::Written,
+                );
                 self.judge_write(cx, b, i, &site, Some(length), chain);
             }
             Unresolved::Anything if b.report_unresolved => {
@@ -6288,21 +6285,18 @@ impl<'a> Reach<'a> {
                             && !constructs(object, construction)
                         {
                             let path = cx.index.file_of(func).expect("summarized");
-                            let site = TypedFieldWriteSite {
-                                class_qualname: name.to_string(),
-                                attr: charged.to_owned(),
-                                kind: w.kind,
-                                place: heki_ast::Place::new(path, w.span),
-                                obj_params: w.obj_params,
-                                fresh: false,
-                                key: entry.0.clone(),
-                                construction: construction.clone(),
-                                contexts: 0,
-                                via_chain: Vec::new(),
-                                through_protocol: false,
-                                key_from: entry.1,
-                                passed: false,
-                            };
+                            let site = TypedFieldWriteSite::direct(
+                                name.to_string(),
+                                charged.to_owned(),
+                                w.kind,
+                                heki_ast::Place::new(path, w.span),
+                                w.obj_params,
+                                false,
+                                entry.0.clone(),
+                                construction.clone(),
+                                false,
+                                entry.1,
+                            );
                             count_fact();
                             self.keyed_writes.push(KeyedWrite {
                                 node: i,

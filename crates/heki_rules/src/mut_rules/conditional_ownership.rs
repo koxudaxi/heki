@@ -2018,7 +2018,7 @@ impl<'a, 'u> FnCheck<'a, 'u> {
             .get(m.path)
             .and_then(|f| f.local_functions.get(&m.key))
             .and_then(|s| {
-                s.typed_field_write_sites.iter().find(|w| {
+                s.typed_field_write_sites.own.iter().find(|w| {
                     w.attr == attr
                         && IN_PLACE.contains(&w.kind)
                         && related.contains(&w.class_qualname)

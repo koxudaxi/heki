@@ -86,6 +86,10 @@ pub use cache_flow::{
     CacheEvent, CacheFlow, CallLeaves, EntryStep, FlowBlock, FlowSteps, HandMemo, Hold, Holds,
     InPlaceChange, KeptRemoval, SelfAttrWrite, at_block_starts, attr_writes, self_attr_writes,
 };
+pub use callgraph::write_sites::{
+    IndirectCallMeta, ObjectTarget, OriginSite, PropagatedFieldWrite, PropagatedLock,
+    TypedWriteSites, chain_cmp,
+};
 pub use capacity::{
     Bound, Capacity, CapacityName, CapacityOf, CapacityWait, ParamOf, SiteQueues, WhileFull,
 };
@@ -193,45 +197,6 @@ impl TypedFieldWrite {
         let obj_params = callgraph::bound_params(self.obj_params, bc);
         let fresh = self.fresh || initializes_own_self(caller, caller_summary, obj_params);
         (obj_params, fresh)
-    }
-}
-
-/// The objects (`obj_params`) [`EffectSummary::typed_field_writes`] keeps apart for one write
-/// (field, kind, and freshness). A call can hand a helper a choice of its parameters (`h(p0 if
-/// flag else p1)`), so each level of a chain of helpers calling the one below twice could double
-/// them; past the bound they are one fact on an object that may be any of them, as a write site
-/// on several parameters is.
-const WRITTEN_OBJECTS_KEPT_APART: usize = 8;
-
-/// Join the objects of each write of `writes` that has more than
-/// [`WRITTEN_OBJECTS_KEPT_APART`]. It depends only on the set, not on the order the facts came
-/// in, so a summary stays the same however its callees' facts reach it.
-fn join_written_objects(writes: &mut BTreeSet<TypedFieldWrite>) {
-    // The facts order by field, kind, freshness, and then object: one write's facts are a run.
-    let same = |a: &TypedFieldWrite, b: &TypedFieldWrite| {
-        (&a.class_qualname, &a.attr, a.kind, a.fresh)
-            == (&b.class_qualname, &b.attr, b.kind, b.fresh)
-    };
-    let mut runs: Vec<(TypedFieldWrite, usize)> = Vec::new();
-    for w in writes.iter() {
-        match runs.last_mut() {
-            Some((first, n)) if same(first, w) => *n += 1,
-            _ => runs.push((w.clone(), 1)),
-        }
-    }
-    for (first, n) in runs
-        .into_iter()
-        .filter(|(_, n)| *n > WRITTEN_OBJECTS_KEPT_APART)
-    {
-        let joined: Vec<TypedFieldWrite> = writes.range(first.clone()..).take(n).cloned().collect();
-        let obj_params = joined.iter().fold(0, |mask, w| mask | w.obj_params);
-        for w in &joined {
-            writes.remove(w);
-        }
-        writes.insert(TypedFieldWrite {
-            obj_params,
-            ..first
-        });
     }
 }
 
@@ -834,6 +799,9 @@ pub struct TypedFieldWriteSite {
     /// hit, which the callee's own site leaves to its callers.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub passed: bool,
+    /// Helper argument binding and held locks for own `IndirectHelper` / `IndirectItemMut` calls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub indirect: Option<Box<IndirectCallMeta>>,
 }
 
 impl TypedFieldWriteSite {
@@ -1958,7 +1926,7 @@ pub struct EffectSummary {
     /// (`MUT201` reports at the outermost function of a chain of private helpers, `EFF201`
     /// walks the call graph itself), so a public callee's write sites are not copied into its
     /// callers; [`Self::typed_field_writes`] still has their facts.
-    pub typed_field_write_sites: BTreeSet<TypedFieldWriteSite>,
+    pub typed_field_write_sites: TypedWriteSites,
     /// The function's own reads of project-class attributes (`MUT203`; never propagated).
     pub typed_field_read_sites: BTreeSet<TypedFieldReadSite>,
     /// The function's own comparisons by identity of a project-class attribute with an
@@ -2932,15 +2900,7 @@ impl EffectSummary {
         {
             zero_hop_spans(&mut way.chain);
         }
-        out.typed_field_write_sites = out
-            .typed_field_write_sites
-            .into_iter()
-            .map(|mut site| {
-                site.place.span = Span { start: 0, end: 0 };
-                zero_hop_spans(&mut site.via_chain);
-                site
-            })
-            .collect();
+        out.typed_field_write_sites = out.typed_field_write_sites.without_locations();
         out.typed_field_read_sites = out
             .typed_field_read_sites
             .into_iter()
@@ -3240,29 +3200,50 @@ impl EffectSummary {
     /// `typed_field_writes`, also for what iterating its result runs (propagation adds those of
     /// the callees).
     pub(crate) fn refresh_typed_field_writes(&mut self, func: &FuncKey) {
+        self.refresh_typed_field_writes_in(func, None);
+    }
+
+    pub(crate) fn refresh_typed_field_writes_in(
+        &mut self,
+        func: &FuncKey,
+        mut widened: Option<&mut callgraph::write_sites::WidenedWriteBuckets>,
+    ) {
         // `initializes_own_self` of an object that may be `self`.
         let initializes = initializes_own_self(func, self, 1);
-        self.add_site_facts(initializes);
+        self.add_site_facts(initializes, Facts::Body, widened.as_deref_mut());
         if let Some(i) = &mut self.iterated {
-            i.add_site_facts(initializes);
+            i.add_site_facts(initializes, Facts::Result, widened);
         }
     }
 
     /// Add the facts of this summary's typed write sites to `typed_field_writes`; `initializes`:
     /// the function is an initializer, whose writes of what may be its `self` are fresh. Then
-    /// join the objects of each write past [`WRITTEN_OBJECTS_KEPT_APART`].
-    fn add_site_facts(&mut self, initializes: bool) {
-        for s in &self.typed_field_write_sites {
-            let fact = TypedFieldWrite {
+    /// join the objects of each write past `WRITTEN_OBJECTS_KEPT_APART`.
+    fn add_site_facts(
+        &mut self,
+        initializes: bool,
+        facts: Facts,
+        widened: Option<&mut callgraph::write_sites::WidenedWriteBuckets>,
+    ) {
+        for s in &self.typed_field_write_sites.own {
+            self.typed_field_writes.insert(TypedFieldWrite {
                 class_qualname: s.class_qualname.clone(),
                 attr: s.attr.clone(),
                 kind: s.kind,
                 fresh: s.fresh_in(initializes),
                 obj_params: s.obj_params,
-            };
-            self.typed_field_writes.insert(fact);
+            });
         }
-        join_written_objects(&mut self.typed_field_writes);
+        for s in &self.typed_field_write_sites.delegated {
+            self.typed_field_writes.insert(TypedFieldWrite {
+                class_qualname: s.class_qualname.clone(),
+                attr: s.attr.clone(),
+                kind: s.kind,
+                fresh: s.fresh_in(initializes),
+                obj_params: s.obj.mask(),
+            });
+        }
+        callgraph::write_sites::join_facts_in(&mut self.typed_field_writes, facts, widened);
     }
 
     /// The ways of [`Self::provided`].
@@ -5311,6 +5292,8 @@ pub struct OptInFacts {
     pub unawaited_handoffs: bool,
     /// [`EffectSummary::guarded`] and [`CallSite::locks`] (`EFF117`).
     pub guarded: bool,
+    /// Propagated lock sets on delegated write sites (`MUT201` with `guarded-by`).
+    pub guards_writes: bool,
     /// The cancellation checkpoints awaits reach (`ExecEffectKind::Checkpoint`) and
     /// [`CallSite::shield`] (`EFF118`).
     pub checkpoints: bool,
@@ -5385,6 +5368,7 @@ impl OptInFacts {
         call_cycles: true,
         unawaited_handoffs: true,
         guarded: true,
+        guards_writes: false,
         checkpoints: true,
         output: true,
         starts: true,

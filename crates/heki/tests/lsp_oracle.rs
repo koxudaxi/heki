@@ -26655,3 +26655,87 @@ fn lsp_diagnostics_equal_a_full_check_through_a_declaration_edit_in_a_widely_imp
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
     s.lsp.stop(true);
 }
+
+#[test]
+fn lsp_diagnostics_equal_a_full_check_when_condition_aliases_or_indirect_bindings_change() {
+    let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
+        [[tool.heki.write-owners]]\nname = \"guarded\"\ntargets = [\"pkg.model.Model.x\"]\n\
+        guarded-by = \"pkg.locks.LOCK\"\n\n\
+        [[tool.heki.write-owners]]\nname = \"items\"\ntargets = [\"pkg.model.Model.items\"]\n\
+        allowed-writers = [\"pkg.helpers.ok_clear\"]\n";
+    let locks_same = "import threading\n\nLOCK = threading.Lock()\nOTHER = threading.Lock()\nCOND = threading.Condition(LOCK)\n";
+    let locks_other = "import threading\n\nLOCK = threading.Lock()\nOTHER = threading.Lock()\nCOND = threading.Condition(OTHER)\n";
+    let model = "class Model:\n    def __init__(self) -> None:\n        self.x = 0\n        self.items: list[int] = []\n";
+    let helpers_ok = r#"from pkg.locks import COND, LOCK
+from pkg.model import Model
+
+
+def ok_clear(xs: list[int]) -> None:
+    xs.clear()
+
+
+def _mut(a, b) -> None:
+    ok_clear(a)
+    b.clear()
+
+
+def _write(m: Model) -> None:
+    m.x = 1
+
+
+def _touch_locks(m: Model) -> None:
+    with LOCK:
+        _write(m)
+    with COND:
+        _write(m)
+
+
+def _wrap_items(m: Model) -> None:
+    _mut(m.items, [])
+    _mut(m.items, [])
+"#;
+    let helpers_bad = helpers_ok.replacen("    _mut(m.items, [])\n", "    _mut([], m.items)\n", 1);
+    let caller = r#"from pkg.helpers import _touch_locks, _wrap_items
+from pkg.model import Model
+
+
+def run(m: Model) -> None:
+    _touch_locks(m)
+    _wrap_items(m)
+"#;
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/locks.py", locks_same.to_owned()),
+        ("pkg/model.py", model.to_owned()),
+        ("pkg/helpers.py", helpers_ok.to_owned()),
+        ("pkg/caller.py", caller.to_owned()),
+    ];
+    let mut s = Session::start_with("lsp_oracle_cond_and_indirect_cutoff", config, files, false);
+    let steps = [
+        Step::new("initial clean state", Vec::new()),
+        Step::new(
+            "condition alias switches to OTHER in another module",
+            vec![save("pkg/locks.py", locks_other)],
+        )
+        .present(&[("pkg/caller.py", "MUT201")]),
+        Step::new(
+            "condition alias returns to LOCK",
+            vec![save("pkg/locks.py", locks_same)],
+        ),
+        Step::new(
+            "indirect helper call flips argument binding across files",
+            vec![save("pkg/helpers.py", &helpers_bad)],
+        )
+        .present(&[("pkg/caller.py", "MUT201")]),
+        Step::new(
+            "indirect helper call restores allowed binding",
+            vec![save("pkg/helpers.py", helpers_ok)],
+        ),
+    ];
+    let mut failures = Vec::new();
+    for step in &steps {
+        failures.extend(s.run(step));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    s.lsp.stop(true);
+}
