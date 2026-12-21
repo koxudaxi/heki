@@ -566,28 +566,107 @@ pub struct UnjudgedImporters {
     pub contract: String,
     /// Where the contract's table is defined.
     pub contract_at: Option<EntryPlace>,
-    pub judged: usize,
-    pub left: usize,
-    /// The first importers left, in the order of the modules ([`MAX_NAMED_LEFT`]).
-    pub first_left: Vec<String>,
+    /// The importers judged before the walks reached their budget, in module order.
+    pub judged: Vec<String>,
+    /// The importers left unjudged, in module order.
+    pub left: Vec<String>,
 }
 
 impl UnjudgedImporters {
-    /// The warning in one line.
+    /// The warning in one line, counting every importer of the contract.
     pub fn message(&self) -> String {
-        let mut named: Vec<String> = (self.first_left.iter()).map(|m| format!("`{m}`")).collect();
-        if self.left > named.len() {
+        self.message_for(|_| true)
+            .expect("an unjudged contract has at least one importer left")
+    }
+
+    /// The warning in one line, counting only importers accepted by `counted` (`None` when none of
+    /// the left importers is accepted).
+    pub fn message_for(&self, counted: impl Fn(&str) -> bool) -> Option<String> {
+        let mut left = 0usize;
+        let mut named: Vec<String> = Vec::new();
+        for m in &self.left {
+            if !counted(m) {
+                continue;
+            }
+            left += 1;
+            if named.len() < MAX_NAMED_LEFT {
+                named.push(format!("`{m}`"));
+            }
+        }
+        if left == 0 {
+            return None;
+        }
+        if left > named.len() {
             named.push("...".to_owned());
         }
-        format!(
+        let judged = self.judged.iter().filter(|m| counted(m)).count();
+        Some(format!(
             "{} judged {} of its {} importers before its walks reached their budget: the {} left ({}) get no report",
             self.contract,
-            self.judged,
-            self.judged + self.left,
-            self.left,
+            judged,
+            judged + left,
+            left,
             named.join(", ")
-        )
+        ))
     }
+
+    /// Warnings for `unjudged`, scoped to `reported` files of `project` (including unread and
+    /// unparsed files, matching `ImportGraph`'s `module_precedence` ownership) when `Some`, or
+    /// counting every importer of each contract when `None`.
+    pub fn messages_for_project<'a, T, C>(
+        unjudged: &'a [Self],
+        project: &'a crate::project::Project<T, C>,
+        reported: Option<&FxHashSet<std::path::PathBuf>>,
+    ) -> Vec<(Option<&'a EntryPlace>, String)> {
+        let files = (project.files.iter())
+            .map(|f| (f.path.as_path(), f.module_name.as_str()))
+            .chain((project.unread.iter()).map(|u| (u.path.as_path(), u.module_name.as_str())));
+        Self::messages_for(unjudged, files, reported)
+    }
+
+    /// Warnings for `unjudged`, scoped to `reported` files when `Some` (matching `ImportGraph`'s
+    /// `module_precedence` ownership), or counting every importer of each contract when `None`.
+    pub fn messages_for<'a>(
+        unjudged: &'a [Self],
+        files: impl IntoIterator<Item = (&'a std::path::Path, &'a str)>,
+        reported: Option<&FxHashSet<std::path::PathBuf>>,
+    ) -> Vec<(Option<&'a EntryPlace>, String)> {
+        if unjudged.is_empty() {
+            return Vec::new();
+        }
+        let modules = reported.map(|only| reported_modules(files, |p| only.contains(p)));
+        unjudged
+            .iter()
+            .filter_map(|u| {
+                let msg = match &modules {
+                    Some(modules) => u.message_for(|m| modules.contains(m))?,
+                    None => u.message(),
+                };
+                Some((u.contract_at.as_ref(), msg))
+            })
+            .collect()
+    }
+}
+
+/// The module names whose owning file (`heki_effect::module_precedence`, matching `ImportGraph`)
+/// satisfies `reported`.
+fn reported_modules<'a>(
+    files: impl IntoIterator<Item = (&'a std::path::Path, &'a str)>,
+    reported: impl Fn(&std::path::Path) -> bool,
+) -> FxHashSet<&'a str> {
+    let mut files: Vec<(&'a std::path::Path, &'a str)> = files
+        .into_iter()
+        .filter(|(_, module)| !module.is_empty())
+        .collect();
+    files.sort_by(|a, b| {
+        heki_effect::module_precedence(a.0).cmp(&heki_effect::module_precedence(b.0))
+    });
+    let owners: FxHashMap<&'a str, &'a std::path::Path> =
+        files.into_iter().map(|(p, m)| (m, p)).collect();
+    owners
+        .into_iter()
+        .filter_map(|(module, path)| reported(path).then_some(module))
+        .collect()
 }
 
 /// The `import-boundaries` contracts with `reach` that leave importers unjudged in the project
@@ -617,6 +696,11 @@ pub(crate) fn unjudged_importers(
         if left.is_empty() {
             continue;
         }
+        let names = |ms: Vec<u32>| -> Vec<String> {
+            ms.into_iter()
+                .map(|m| graph.name(ModuleRef::Project(m)).to_owned())
+                .collect()
+        };
         found.push(UnjudgedImporters {
             contract: format!(
                 "the `import-boundaries` contract {}",
@@ -624,12 +708,63 @@ pub(crate) fn unjudged_importers(
             ),
             contract_at: (cx.config.sources.contract("import-boundaries", c))
                 .map(|at| at.place.clone()),
-            judged,
-            left: left.len(),
-            first_left: (left.iter().take(MAX_NAMED_LEFT))
-                .map(|&m| graph.name(ModuleRef::Project(m)).to_owned())
-                .collect(),
+            judged: names(judged),
+            left: names(left),
         });
     }
     Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn messages_for_scopes_counts_and_respects_module_precedence() {
+        let entry = UnjudgedImporters {
+            contract: "the `import-boundaries` contract `no-json`".to_owned(),
+            contract_at: None,
+            judged: vec!["c.m0".to_owned(), "c.m1".to_owned()],
+            left: vec![
+                "c.m2".to_owned(),
+                "c.m3".to_owned(),
+                "c.m4".to_owned(),
+                "c.m5".to_owned(),
+            ],
+        };
+        let files = [
+            (Path::new("c/m0.py"), "c.m0"),
+            (Path::new("c/m1.py"), "c.m1"),
+            (Path::new("c/m2.py"), "c.m2"),
+            (Path::new("c/m2/__init__.py"), "c.m2"),
+            (Path::new("c/m3.py"), "c.m3"),
+            (Path::new("c/m4.py"), "c.m4"),
+            (Path::new("c/m5.py"), "c.m5"),
+            (Path::new("script.py"), ""),
+        ];
+        let entries = [entry];
+        // Whole project (None): all importers counted, ellipsis after 3 left.
+        let all = UnjudgedImporters::messages_for(&entries, files, None);
+        assert_eq!(all.len(), 1);
+        assert_eq!(
+            all[0].1,
+            "the `import-boundaries` contract `no-json` judged 2 of its 6 importers before its walks reached their budget: the 4 left (`c.m2`, `c.m3`, `c.m4`, ...) get no report"
+        );
+        // Only a judged importer reported: no warning.
+        let judged_only = FxHashSet::from_iter([PathBuf::from("c/m0.py")]);
+        assert!(UnjudgedImporters::messages_for(&entries, files, Some(&judged_only)).is_empty());
+        // Shadowed file `c/m2.py` does not own `c.m2` when `c/m2/__init__.py` exists.
+        let shadowed = FxHashSet::from_iter([PathBuf::from("c/m2.py")]);
+        assert!(UnjudgedImporters::messages_for(&entries, files, Some(&shadowed)).is_empty());
+        // Owner `c/m2/__init__.py` + judged `c/m0.py`: 1 of 2 judged, 1 left (`c.m2`).
+        let mixed =
+            FxHashSet::from_iter([PathBuf::from("c/m0.py"), PathBuf::from("c/m2/__init__.py")]);
+        let scoped = UnjudgedImporters::messages_for(&entries, files, Some(&mixed));
+        assert_eq!(scoped.len(), 1);
+        assert_eq!(
+            scoped[0].1,
+            "the `import-boundaries` contract `no-json` judged 1 of its 2 importers before its walks reached their budget: the 1 left (`c.m2`) get no report"
+        );
+    }
 }

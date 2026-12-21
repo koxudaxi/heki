@@ -42,7 +42,7 @@ use packed::{decode_frame as decode, encode_frame as encode};
 /// them: raised whenever the header or a stored type changes. [`FORMATS`] lists every version
 /// with the layout of the types it stores, and a test fails until a changed layout comes with a
 /// new version.
-const FORMAT_VERSION: u32 = 13;
+const FORMAT_VERSION: u32 = 14;
 
 /// Every format version with the fingerprint of the serialized layout of the types it stores, one
 /// `<version> <fingerprint>` line each, the current one last.

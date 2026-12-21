@@ -2222,7 +2222,7 @@ fn report(
 
     report_unmatched_entries(analyzed, &mut notices);
     report_unused_allowances(analyzed, &mut notices)?;
-    report_unjudged_importers(analyzed, &mut notices);
+    report_unjudged_importers(analyzed, recorded.is_none(), &mut notices);
     if !analyzed.whole_project {
         note_imports_left_out(project, &analyzed.found.imports, fmt)?;
     }
@@ -2391,17 +2391,15 @@ fn report_unmatched_entries(analyzed: &Analyzed, notices: &mut Notices) {
 
 /// The `import-boundaries` contracts whose walks left importers unjudged, each at its table: a
 /// warning, since the importers left get no report however they break the contract.
-fn report_unjudged_importers(analyzed: &Analyzed, notices: &mut Notices) {
-    let root = analyzed.project.env.root.as_path();
-    for unjudged in &analyzed.found.unjudged_importers {
-        let at = unjudged.contract_at.as_ref();
-        let place = at.map(|at| (root, at.file.as_str(), at.line));
-        notices.at(
-            NoticeKind::Execution,
-            Severity::Warning,
-            place,
-            unjudged.message(),
-        );
+fn report_unjudged_importers(analyzed: &Analyzed, scoped: bool, notices: &mut Notices) {
+    let p = &analyzed.project;
+    let only = Touched::selecting(analyzed.touched.as_ref())
+        .filter(|_| scoped)
+        .map(|t| &t.files);
+    let found = &analyzed.found.unjudged_importers;
+    for (at, msg) in heki_rules::UnjudgedImporters::messages_for_project(found, p, only) {
+        let place = at.map(|at| (p.env.root.as_path(), at.file.as_str(), at.line));
+        notices.at(NoticeKind::Execution, Severity::Warning, place, msg);
     }
 }
 

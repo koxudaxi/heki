@@ -1801,14 +1801,14 @@ impl<'r, 'g> Run<'r, '_, 'g> {
     /// order of the modules, each reported when `checked` holds its importer. They share one
     /// budget, as `heki check` and the language server both ask them: a walk after the last
     /// checked module changes no answer before it. Past the budget, the importers left are not
-    /// judged: they are given back, after the number of importers judged.
+    /// judged: they are given back, after the importers judged.
     fn judge_walks(
         &mut self,
         c: usize,
         end: u32,
         checked: &dyn Fn(u32) -> bool,
         need_cuts: bool,
-    ) -> (usize, Vec<u32>) {
+    ) -> (Vec<u32>, Vec<u32>) {
         let graph = self.graph;
         let cut_tables = (need_cuts && self.contracts.contracts[c].reach == Reach::ImportTime)
             .then(|| graph.budget("import_cut_tables"));
@@ -1819,7 +1819,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
             cut_tables.as_ref(),
         );
         let budget = graph.budget("import_boundaries");
-        let (mut judged, mut left) = (0, Vec::new());
+        let (mut judged, mut left) = (Vec::new(), Vec::new());
         for m in 0..end {
             if !(self.contracts.judging(graph.name(ModuleRef::Project(m)))).contains(&c) {
                 continue;
@@ -1832,7 +1832,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 .map_or(Findings::Skipped, Findings::Reported);
             let done = shared.judge(self, c, m, &budget, findings);
             if done {
-                judged += 1;
+                judged.push(m);
             } else {
                 left.push(m);
             }

@@ -2984,3 +2984,98 @@ reach = "import-time"
     let found = reports(&p);
     assert_eq!(found.len(), n);
 }
+
+/// Checking specific paths counts only the importers those paths report on while keeping walk
+/// budget parity with whole-project checks across cold, cached, and warm runs.
+#[test]
+fn import_walk_budget_warning_counts_only_reported_paths() {
+    let contract = "[[tool.heki.import-boundaries]]\nname = \"no-json\"\nimporters = [\"c.*\"]\nforbid-imports = [\"json\"]\nreach = \"all\"\n";
+    let p = import_chain_under("imp_reach_budget_scoped", 400, contract);
+    p.write("other.py", "x = 1\n");
+
+    // A judged importer alone gets its report and emits no budget warning.
+    let (code, out, err) = p.check(&["c/m0.py", "--output-format", "json"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(!err.contains("judged"), "{err}");
+    let diags: Vec<Value> = serde_json::from_str(&out).unwrap();
+    assert!(diags.iter().any(|d| d["path"] == "c/m0.py"), "{out}");
+
+    // An unjudged importer alone warns for only that 1 importer (and stays unjudged for budget
+    // parity), reusing the cache populated by the check above.
+    let one_left = "the `import-boundaries` contract `no-json` judged 0 of its 1 importers \
+                    before its walks reached their budget: the 1 left (`c.m311`) get no report";
+    let (code, out, err) = p.check(&["c/m311.py", "--output-format", "json"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains(&format!("warning: {one_left}")), "{err}");
+    let diags: Vec<Value> = serde_json::from_str(&out).unwrap();
+    assert!(!diags.iter().any(|d| d["path"] == "c/m311.py"), "{out}");
+
+    // One judged importer + one unjudged importer counts 1 of 2.
+    let mixed = "the `import-boundaries` contract `no-json` judged 1 of its 2 importers \
+                 before its walks reached their budget: the 1 left (`c.m311`) get no report";
+    let (code, _, err) = p.check(&["c/m0.py", "c/m311.py"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains(&format!("warning: {mixed}")), "{err}");
+
+    // Four unjudged importers name the first three with an ellipsis.
+    let four_left = "the `import-boundaries` contract `no-json` judged 0 of its 4 importers \
+                     before its walks reached their budget: the 4 left (`c.m311`, `c.m312`, \
+                     `c.m313`, ...) get no report";
+    let (code, _, err) = p.check(&["c/m311.py", "c/m312.py", "c/m313.py", "c/m314.py"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains(&format!("warning: {four_left}")), "{err}");
+
+    // A file outside the contract's importers emits no budget warning.
+    let (code, _, err) = p.check(&["other.py"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(!err.contains("judged"), "{err}");
+
+    // A whole-project check hitting the same cache still reports whole-project counts.
+    let whole = "the `import-boundaries` contract `no-json` judged 238 of its 401 importers \
+                 before its walks reached their budget: the 163 left (`c.m311`, `c.m312`, \
+                 `c.m313`, ...) get no report";
+    let (code, _, err) = p.check(&["."]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains(&format!("warning: {whole}")), "{err}");
+
+    // `--touched` scopes the warning identically to file arguments.
+    let (_, _, err) = p.check(&["--touched", "c/m0.py"]);
+    assert!(!err.contains("judged"), "{err}");
+    let (_, _, err) = p.check(&["--touched", "c/m311.py"]);
+    assert!(err.contains(&format!("warning: {one_left}")), "{err}");
+
+    // Cold (`--no-cache`) and warm-after-edit runs agree with cache hits.
+    let (_, _, err) = p.check(&["--no-cache", "c/m311.py"]);
+    assert!(err.contains(&format!("warning: {one_left}")), "{err}");
+    p.write("other.py", "x = 2\n");
+    let (_, _, err) = p.check(&["c/m311.py"]);
+    assert!(err.contains(&format!("warning: {one_left}")), "{err}");
+    let (_, _, err) = p.check(&["c/m0.py"]);
+    assert!(!err.contains("judged"), "{err}");
+
+    // GitHub and SARIF output formats carry the scoped warning as well.
+    let (_, out, _) = p.check(&["c/m311.py", "--output-format", "github"]);
+    let annotation = format!("::warning file=pyproject.toml,line=5,col=1,title=heki::{one_left}");
+    assert!(out.contains(&annotation), "{out}");
+    let (_, out, _) = p.check(&["c/m311.py", "--output-format", "sarif"]);
+    let sarif: Value = serde_json::from_str(&out).unwrap();
+    let notice = &sarif["runs"][0]["invocations"][0]["toolExecutionNotifications"][0];
+    assert_eq!(notice["message"]["text"], one_left, "{out}");
+
+    // With a Ratchet baseline active, regressions are checked project-wide, so the whole-project
+    // walk-budget warning is kept even when naming a single file.
+    let (code, _, err) = p.check(&["--update-baseline", "--baseline", "base.toml"]);
+    assert_eq!(code, 0, "{err}");
+    let (_, _, err) = p.check(&["--baseline", "base.toml", "other.py"]);
+    assert!(err.contains(&format!("warning: {whole}")), "{err}");
+
+    // Unparsed package files still own their module over shadowed sibling `.py` files.
+    p.write("c/z.py", "x = 1\n");
+    p.write("c/z/__init__.py", "def (\n");
+    let (_, _, err) = p.check(&["c/z.py"]);
+    assert!(!err.contains("judged"), "{err}");
+    let z_left = "the `import-boundaries` contract `no-json` judged 0 of its 1 importers \
+                  before its walks reached their budget: the 1 left (`c.z`) get no report";
+    let (_, _, err) = p.check(&["c/z/__init__.py"]);
+    assert!(err.contains(&format!("warning: {z_left}")), "{err}");
+}
