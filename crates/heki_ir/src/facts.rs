@@ -701,8 +701,8 @@ pub struct FnIndex<'a> {
     /// The branches the code of `f` decides ([`Self::decided`]).
     decided: OnceCell<Decided>,
     /// The blocks every path to another block passes, over the path facts' graph
-    /// ([`Self::every_path_passes`]).
-    block_dominators: OnceCell<paths::BlockDominators>,
+    /// ([`Self::every_path_passes`]); `None` past the budget of the walk.
+    block_dominators: OnceCell<Option<paths::BlockDominators>>,
     /// The edges whose test leaves a value at 0 or more ([`Self::sign_tests`]); `None` past the
     /// budget of the walk.
     sign_tests: OnceCell<Option<FxHashMap<VarId, Vec<BlockId>>>>,
@@ -2798,7 +2798,7 @@ impl<'a> FnIndex<'a> {
             return false;
         };
         (tests.get(&v).into_iter().flatten().copied())
-            .any(|to| to == at || self.every_path_passes(to, at))
+            .any(|to| to == at || self.every_path_passes(to, at, None))
     }
 
     /// The edges whose test leaves a value at 0 or more, by that value (after copies): the block
@@ -3273,14 +3273,21 @@ impl<'a> FnIndex<'a> {
         matches!(walked, Answer::Known(_)).then_some(found)
     }
 
-    /// Whether every path from the entry to block `at` passes block `through`, over the graph of
-    /// the path facts (`paths::Paths`): a branch the module's constants decide is not taken, and
-    /// a block raises into its handler only where an instruction of it may raise.
-    fn every_path_passes(&self, through: BlockId, at: BlockId) -> bool {
-        let dominators = self
+    /// Whether every path from entry to `at` passes `through` in `paths::Paths` (or all edges past
+    /// `budget`).
+    pub(super) fn every_path_passes(
+        &self,
+        through: BlockId,
+        at: BlockId,
+        budget: Option<&Budget>,
+    ) -> bool {
+        let dom = self
             .block_dominators
-            .get_or_init(|| paths::BlockDominators::of_ir(self));
-        dominators.passes(through, at)
+            .get_or_init(|| paths::BlockDominators::of_ir(self, budget));
+        match dom {
+            Some(d) => d.passes(through, at),
+            None => !self.shape.reachable(at) || self.shape.dominators().dominates(through, at),
+        }
     }
 
     /// The most items `v` holds in the block `at`, and while the blocks `during` run, by the
@@ -3313,7 +3320,7 @@ impl<'a> FnIndex<'a> {
         }
         // Every path from the entry to `at` runs through the guarded edge: also when no path from
         // the entry reaches `at`, since none avoids the edge either.
-        let guards_at = |to: BlockId| to == at || self.every_path_passes(to, at);
+        let guards_at = |to: BlockId| to == at || self.every_path_passes(to, at, None);
         let mut on_the_way = self.reaching(at);
         for b in during {
             on_the_way[b.0 as usize] = true;

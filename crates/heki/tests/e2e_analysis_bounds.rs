@@ -21065,3 +21065,121 @@ fn high_fan_in_named_cuts_reuse_third_importer_across_targets() {
     );
     let _ = check_linear(400, shape);
 }
+
+/// Negative counterpart to `high_fan_in_named_cuts_reuse_third_importer_across_targets`:
+/// when a third importer `c` is in the same group but does not reach `s`, `no_other_for_pair`
+/// remembers that only `(a, b)` reach `s` across distinct targets `w_i.X` so `import_named_cuts`
+/// stays linear and still reports both `w*.X` and `unused.Y` unused.
+#[test]
+fn high_fan_in_named_cuts_cache_absent_third_importer_across_targets() {
+    let shape = |n: usize| -> Project {
+        let p = Project::new(&format!("bounds_high_fan_in_no_third_{n}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-b\"\n\
+             importers = [\"a\", \"b\", \"c\"]\nforbid-imports = [\"b\"]\n\
+             allow-imports = [\"w*.X\", \"b\", \"unused.Y\"]\nreach = \"all\"\n\
+             unused-allowances = \"error\"\n",
+        );
+        let mut a_lines = vec!["import b".to_owned(), "import s".to_owned()];
+        for i in 0..n {
+            a_lines.push(format!("import r{i}"));
+            p.write(&format!("r{i}.py"), "import s\n");
+            p.write(&format!("w{i}.py"), "import a\n\nX = 1\n");
+        }
+        p.write("a.py", &(a_lines.join("\n") + "\n"));
+        p.write("b.py", "import s\n");
+        p.write("c.py", "x = 1\n");
+        p.write("unused.py", "Y = 2\n");
+        let mut s_lines = Vec::with_capacity(n + 1);
+        for i in 0..n {
+            s_lines.push(format!("from w{i} import X as x_{i}"));
+        }
+        s_lines.push("from unused import Y".to_owned());
+        p.write("s.py", &(s_lines.join("\n") + "\n"));
+        p
+    };
+    let p = shape(400);
+    let (code, stdout, stderr) = p.heki(&["check", "--no-cache"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("`allow-imports` entry `w*.X`"),
+        "expected unused allowance error for `w*.X`, got:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("`allow-imports` entry `unused.Y`"),
+        "expected unused allowance error for `unused.Y`, got:\n{stderr}"
+    );
+    let _ = check_linear(400, shape);
+}
+
+/// Extending cached witness chains along a chain of importers `h0 <- h1 <- ... <- hN` shares
+/// suffixes structurally in `ChainForest` instead of cloning progressively larger holder sets.
+#[test]
+fn holder_chain_named_cuts_share_suffixes_structurally() {
+    let shape = |n: usize| -> Project {
+        let p = Project::new(&format!("bounds_holder_chain_cuts_{n}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-json\"\n\
+             importers = [\"a\", \"b\", \"h*\"]\nforbid-imports = [\"json\"]\n\
+             allow-imports = [\"h*.X\", \"unused.Y\"]\nreach = \"all\"\n\
+             unused-allowances = \"error\"\n",
+        );
+        p.write("a.py", "import s\n");
+        p.write("b.py", "import s\n");
+        p.write("unused.py", "Y = 2\n");
+        let mut s_lines = Vec::with_capacity(n + 1);
+        for i in 0..n {
+            let next = if i == 0 {
+                "import json\n\nX = 1\n".to_owned()
+            } else {
+                format!("from h{} import X as prev\n\nX = 1\n", i - 1)
+            };
+            p.write(&format!("h{i}.py"), &next);
+            s_lines.push(format!("from h{i} import X as x_{i}"));
+        }
+        s_lines.push("from unused import Y".to_owned());
+        p.write("s.py", &(s_lines.join("\n") + "\n"));
+        p
+    };
+    let p = shape(400);
+    let (code, stdout, stderr) = p.heki(&["check", "--no-cache"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("`allow-imports` entry `unused.Y`"),
+        "expected unused allowance error for `unused.Y`, got:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("`allow-imports` entry `h*.X`"),
+        "`h*.X` should be marked used via `a`, got:\n{stderr}"
+    );
+    let _ = check_linear(400, shape);
+}
+
+/// Under `reach = "import-time"`, once `import_cut_tables` is spent by repeated import sites
+/// reaching many forbidden targets, later targets skip split-site graph construction immediately.
+#[test]
+fn repeated_import_sites_stop_building_cut_graphs_once_budget_is_spent() {
+    let shape = |n: usize| -> Project {
+        let p = Project::new(&format!("bounds_repeated_cut_sites_{n}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-t\"\n\
+             importers = [\"p.entry\", \"other\"]\nforbid-imports = [\"t*\"]\n\
+             reach = \"import-time\"\n",
+        );
+        p.write("other.py", "x = 1\n");
+        let entry: String = (0..n).map(|_| "import p\n").collect();
+        p.write("p/entry.py", &entry);
+        let mut p_init = String::new();
+        for i in 0..n {
+            p_init.push_str(&format!("import t{i}\n"));
+            p.write(&format!("t{i}.py"), "x = 1\n");
+        }
+        p.write("p/__init__.py", &p_init);
+        p
+    };
+    let diags = check_past_budgets(200, &["import_cut_tables"], shape);
+    assert!(diags.is_empty(), "{diags:#?}");
+}

@@ -447,6 +447,9 @@ fn build_target_cuts(
     local_of: &mut [u32],
     cut_budget: &Budget,
 ) -> Option<TargetCuts> {
+    if cut_budget.spent() {
+        return None;
+    }
     let num_mods = touched.len();
     debug_assert_eq!(touched.first().copied(), Some(target));
     for (idx, &k) in touched.iter().enumerate() {

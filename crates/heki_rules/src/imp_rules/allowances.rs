@@ -34,6 +34,121 @@ pub(super) struct PastCuts<'p> {
     chains: RefCell<FxHashMap<ModuleRef, Arc<FxHashSet<ModuleRef>>>>,
 }
 
+/// Append-only forest of holder nodes on witness chains within one importer group `P`, using
+/// binary-lifting ancestor pointers so extending a cached chain by `k` new holders takes
+/// `O(k log V)` time and memory (never cloning cached holder sets) and membership queries take
+/// `O(log V)` time.
+#[derive(Default)]
+struct ChainForest {
+    nodes: Vec<ForestNode>,
+    /// Each holder added via [`Self::push_holder`] has a unique node id in this group.
+    node_of: FxHashMap<ModuleRef, u32>,
+}
+
+struct ForestNode {
+    /// `up[j]` is the `2^j`-th ancestor in `nodes`.
+    up: Vec<u32>,
+    depth: u32,
+    /// Optional holder set inherited from `past.chains` at the root of this branch.
+    root_set: Option<Arc<FxHashSet<ModuleRef>>>,
+}
+
+impl ChainForest {
+    fn push_shared(&mut self, set: Arc<FxHashSet<ModuleRef>>) -> u32 {
+        let id = self.nodes.len() as u32;
+        self.nodes.push(ForestNode {
+            up: Vec::new(),
+            depth: 0,
+            root_set: Some(set),
+        });
+        id
+    }
+
+    fn push_holder(&mut self, h: ModuleRef, parent: Option<u32>) -> u32 {
+        let id = self.nodes.len() as u32;
+        let (depth, root_set, up) = match parent {
+            Some(p) => {
+                let pn = &self.nodes[p as usize];
+                let mut up = vec![p];
+                let mut j = 0usize;
+                while let Some(&mid) = self.nodes[up[j] as usize].up.get(j) {
+                    up.push(mid);
+                    j += 1;
+                }
+                (pn.depth + 1, pn.root_set.clone(), up)
+            }
+            None => (0, None, Vec::new()),
+        };
+        self.nodes.push(ForestNode {
+            up,
+            depth,
+            root_set,
+        });
+        self.node_of.insert(h, id);
+        id
+    }
+
+    fn contains(&self, chain_id: Option<u32>, h: ModuleRef) -> bool {
+        let Some(mut cur) = chain_id else {
+            return false;
+        };
+        let node = &self.nodes[cur as usize];
+        if node.root_set.as_ref().is_some_and(|set| set.contains(&h)) {
+            return true;
+        }
+        let Some(&target) = self.node_of.get(&h) else {
+            return false;
+        };
+        let target_depth = self.nodes[target as usize].depth;
+        if target_depth > node.depth {
+            return false;
+        }
+        let mut diff = node.depth - target_depth;
+        let mut bit = 0usize;
+        while diff > 0 {
+            if diff & 1 != 0 {
+                cur = self.nodes[cur as usize].up[bit];
+            }
+            diff >>= 1;
+            bit += 1;
+        }
+        cur == target
+    }
+
+    /// Record a path `path_nodes` (ordered from `found` back to `w`) into `group_chains` and, for
+    /// a fresh root path (not extending an existing `group_chains` entry), into `past_chains`.
+    fn record_path(
+        &mut self,
+        w: ModuleRef,
+        path_nodes: &[ModuleRef],
+        holders: &Holders,
+        group_chains: &mut FxHashMap<ModuleRef, Option<u32>>,
+        past_chains: &RefCell<FxHashMap<ModuleRef, Arc<FxHashSet<ModuleRef>>>>,
+    ) {
+        let found = path_nodes[0];
+        if let Some(&tail_id) = group_chains.get(&found) {
+            let mut cur_id = tail_id;
+            for &node in &path_nodes[1..] {
+                if holders.of_any(node) && !self.contains(cur_id, node) {
+                    cur_id = Some(self.push_holder(node, cur_id));
+                }
+                group_chains.insert(node, cur_id);
+            }
+        } else {
+            let mut cur_id = None;
+            let mut path_holders = FxHashSet::default();
+            for &node in path_nodes {
+                if holders.of_any(node) {
+                    path_holders.insert(node);
+                    cur_id = Some(self.push_holder(node, cur_id));
+                }
+                group_chains.insert(node, cur_id);
+            }
+            past_chains.borrow_mut().insert(w, Arc::new(path_holders));
+        }
+    }
+}
+
 /// Three-state reachability in a shared multi-source BFS over one importer group `P`.
 ///
 /// Absent from the map means unvisited. Every node enters the queue at most twice: once on
@@ -381,7 +496,8 @@ fn mark_group_named(
     // Shared across the entire group `P`: any node that cannot reach a breach when only `P` and
     // `holders.of_every` are blocked cannot reach a breach for any individual importer in `P`.
     let mut group_dead: FxHashSet<ModuleRef> = FxHashSet::default();
-    let mut group_chains: FxHashMap<ModuleRef, Arc<FxHashSet<ModuleRef>>> = FxHashMap::default();
+    let mut group_forest = ChainForest::default();
+    let mut group_chains: FxHashMap<ModuleRef, Option<u32>> = FxHashMap::default();
     let mut searched = Vec::new();
     let mut into: FxHashMap<ModuleRef, ModuleRef> = FxHashMap::default();
     // Built lazily only when both witness importers of a `Many` node lie on a witness chain.
@@ -396,100 +512,109 @@ fn mark_group_named(
     let mut self_dead: FxHashMap<u32, FxHashSet<ModuleRef>> = FxHashMap::default();
     let mut self_searched = Vec::new();
     let mut self_into: FxHashMap<ModuleRef, ModuleRef> = FxHashMap::default();
-    let mut search_avoiding_self =
-        |w: ModuleRef,
-         m: u32,
-         group_dead: &mut FxHashSet<ModuleRef>,
-         group_chains: &mut FxHashMap<ModuleRef, Arc<FxHashSet<ModuleRef>>>|
-         -> bool {
-            if let Some(&res) = self_verdict.get(&(m, w)) {
-                return res;
-            }
-            let m_dead = self_dead.entry(m).or_default();
-            self_searched.clear();
-            self_into.clear();
-            let hit_self = Cell::new(false);
-            let mut hit_m_dead = false;
-            let found = reach_breadth_first(
-                &past.budget,
-                [w],
-                |k, out| {
-                    next(
-                        k,
-                        &|v| {
-                            if graph.holds(v, m) {
-                                if !is_blocked(v) {
-                                    hit_self.set(true);
-                                }
-                                false
-                            } else {
-                                true
+    let mut search_avoiding_self = |w: ModuleRef,
+                                    m: u32,
+                                    group_dead: &mut FxHashSet<ModuleRef>,
+                                    group_forest: &mut ChainForest,
+                                    group_chains: &mut FxHashMap<ModuleRef, Option<u32>>|
+     -> bool {
+        if let Some(&res) = self_verdict.get(&(m, w)) {
+            return res;
+        }
+        let m_dead = self_dead.entry(m).or_default();
+        self_searched.clear();
+        self_into.clear();
+        let hit_self = Cell::new(false);
+        let mut hit_m_dead = false;
+        let found = reach_breadth_first(
+            &past.budget,
+            [w],
+            |k, out| {
+                next(
+                    k,
+                    &|v| {
+                        if graph.holds(v, m) {
+                            if !is_blocked(v) {
+                                hit_self.set(true);
                             }
-                        },
-                        out,
-                    );
-                    for &v in out.iter() {
-                        self_into.entry(v).or_insert(k);
-                    }
-                },
-                |k| {
-                    if group_dead.contains(&k) || !anywhere(k) {
-                        Visit::Prune
-                    } else if m_dead.contains(&k) {
-                        hit_m_dead = true;
-                        Visit::Prune
-                    } else if around_holders(k) || (holders.of_any(k) && bare.breaks_past(c, k)) {
-                        Visit::Stop(k)
-                    } else {
-                        self_searched.push(k);
-                        Visit::Expand
-                    }
-                },
-            );
-            let res = found
-                .map(|found| match found {
-                    None => {
-                        if !hit_self.get() && !hit_m_dead {
-                            group_dead.extend(self_searched.iter().copied());
+                            false
                         } else {
-                            m_dead.extend(self_searched.iter().copied());
+                            true
                         }
-                        false
+                    },
+                    out,
+                );
+                for &v in out.iter() {
+                    self_into.entry(v).or_insert(k);
+                }
+            },
+            |k| {
+                if group_dead.contains(&k) || !anywhere(k) {
+                    Visit::Prune
+                } else if m_dead.contains(&k) {
+                    hit_m_dead = true;
+                    Visit::Prune
+                } else if group_chains
+                    .get(&k)
+                    .is_some_and(|&cid| !group_forest.contains(cid, ModuleRef::Project(m)))
+                    || around_holders(k)
+                    || (holders.of_any(k) && bare.breaks_past(c, k))
+                {
+                    Visit::Stop(k)
+                } else {
+                    self_searched.push(k);
+                    Visit::Expand
+                }
+            },
+        );
+        let res = found
+            .map(|found| match found {
+                None => {
+                    if !hit_self.get() && !hit_m_dead {
+                        group_dead.extend(self_searched.iter().copied());
+                    } else {
+                        m_dead.extend(self_searched.iter().copied());
                     }
-                    Some(found) => {
-                        let mut path_nodes = Vec::new();
-                        let mut path_holders = FxHashSet::default();
-                        let mut at = found;
-                        loop {
-                            path_nodes.push(at);
-                            if holders.of_any(at) {
-                                path_holders.insert(at);
-                            }
-                            if at == w {
-                                break;
-                            }
-                            at = self_into[&at];
+                    false
+                }
+                Some(found) => {
+                    let mut path_nodes = Vec::new();
+                    let mut at = found;
+                    loop {
+                        path_nodes.push(at);
+                        if at == w {
+                            break;
                         }
-                        let chain = Arc::new(path_holders);
-                        past.chains.borrow_mut().insert(w, Arc::clone(&chain));
-                        for node in path_nodes {
-                            group_chains
-                                .entry(node)
-                                .or_insert_with(|| Arc::clone(&chain));
-                        }
-                        true
+                        at = self_into[&at];
                     }
-                })
-                .open_means(true);
-            self_verdict.insert((m, w), res);
-            res
-        };
+                    if path_nodes[1..]
+                        .iter()
+                        .all(|n| !group_chains.contains_key(n))
+                    {
+                        group_forest.record_path(
+                            w,
+                            &path_nodes,
+                            holders,
+                            group_chains,
+                            &past.chains,
+                        );
+                    }
+                    true
+                }
+            })
+            .open_means(true);
+        self_verdict.insert((m, w), res);
+        res
+    };
 
     // Per-target reverse-reachability verdicts for nodes in `walk.out_edges`:
     // `Some(m)` means importer `m` reaches the node and is valid for `w`; `None` means no
     // importer in `group_importers` reaching the node is valid for `w`.
     let mut rev_for_w: FxHashMap<ModuleRef, FxHashMap<ModuleRef, Option<u32>>> =
         FxHashMap::default();
+    // Nodes proven to have NO third importer outside `(m1.min(m2), m1.max(m2))` reaching them
+    // (independent of target `w`), preventing repeated fan-in scans across distinct targets.
+    let mut no_other_for_pair: FxHashSet<((u32, u32), ModuleRef)> = FxHashSet::default();
     // Third importers already discovered to reach a node (independent of `w`), checked in O(1)
     // across distinct targets at the same high-fan-in node before touching `rev`.
     let mut known_third_at: FxHashMap<ModuleRef, Vec<u32>> = FxHashMap::default();
@@ -538,7 +663,7 @@ fn mark_group_named(
                         let m_ref = ModuleRef::Project(witness_m);
                         let cached_ok = group_chains
                             .get(&w)
-                            .is_some_and(|chain| !chain.contains(&m_ref))
+                            .is_some_and(|&chain_id| !group_forest.contains(chain_id, m_ref))
                             || past.chains.borrow().get(&w).is_some_and(|chain| {
                                 !blocked.iter().any(|h| chain.contains(h))
                                     && !chain.contains(&m_ref)
@@ -548,6 +673,7 @@ fn mark_group_named(
                                 w,
                                 witness_m,
                                 &mut group_dead,
+                                &mut group_forest,
                                 &mut group_chains,
                             )
                         {
@@ -561,7 +687,7 @@ fn mark_group_named(
                         && let Some(chain) = past.chains.borrow().get(&w)
                         && !blocked.iter().any(|h| chain.contains(h))
                     {
-                        slot.insert(Arc::clone(chain));
+                        slot.insert(Some(group_forest.push_shared(Arc::clone(chain))));
                     }
                     let has_chain = if group_chains.contains_key(&w) {
                         Answer::Known(true)
@@ -598,35 +724,21 @@ fn mark_group_named(
                             }
                             Some(found) => {
                                 let mut path_nodes = Vec::new();
-                                let mut path_holders = Vec::new();
                                 let mut at = found;
                                 loop {
                                     path_nodes.push(at);
-                                    if holders.of_any(at) {
-                                        path_holders.push(at);
-                                    }
                                     if at == w {
                                         break;
                                     }
                                     at = into[&at];
                                 }
-                                let chain = if let Some(existing) = group_chains.get(&found) {
-                                    if path_holders.iter().all(|h| existing.contains(h)) {
-                                        Arc::clone(existing)
-                                    } else {
-                                        let mut merged = (**existing).clone();
-                                        merged.extend(path_holders);
-                                        Arc::new(merged)
-                                    }
-                                } else {
-                                    Arc::new(path_holders.into_iter().collect())
-                                };
-                                past.chains.borrow_mut().insert(w, Arc::clone(&chain));
-                                for node in path_nodes {
-                                    group_chains
-                                        .entry(node)
-                                        .or_insert_with(|| Arc::clone(&chain));
-                                }
+                                group_forest.record_path(
+                                    w,
+                                    &path_nodes,
+                                    holders,
+                                    &mut group_chains,
+                                    &past.chains,
+                                );
                                 true
                             }
                         })
@@ -636,7 +748,7 @@ fn mark_group_named(
                             if !yes {
                                 return None;
                             }
-                            let chain = Arc::clone(&group_chains[&w]);
+                            let chain_id = group_chains[&w];
                             let mut candidates: Vec<u32> = Vec::with_capacity(2);
                             candidates.push(witness_m);
                             let other = if witness_m == m1 { m2 } else { m1 };
@@ -645,20 +757,27 @@ fn mark_group_named(
                             }
                             if let Some(&m) = candidates
                                 .iter()
-                                .find(|&&m| !chain.contains(&ModuleRef::Project(m)))
+                                .find(|&&m| !group_forest.contains(chain_id, ModuleRef::Project(m)))
                             {
                                 return Some(m);
                             }
                             if let Some(&m) = candidates.iter().find(|&&m| {
-                                search_avoiding_self(w, m, &mut group_dead, &mut group_chains)
+                                search_avoiding_self(
+                                    w,
+                                    m,
+                                    &mut group_dead,
+                                    &mut group_forest,
+                                    &mut group_chains,
+                                )
                             }) {
                                 return Some(m);
                             }
                             // Both recorded witnesses lie on `chain` and failed `search_avoiding_self`:
                             // when the group has more than these two importers, search backwards for
                             // any other viable importer in group `P` reaching `from`, caching both
-                            // positive and negative verdicts per target `w` and reusing discovered
-                            // third importers across targets at high-fan-in nodes.
+                            // positive and negative verdicts per target `w`, caching nodes with no
+                            // third importer per `(m1, m2)` pair, and reusing discovered third
+                            // importers across targets at high-fan-in nodes.
                             if group_importers.len() <= 2 {
                                 return None;
                             }
@@ -666,45 +785,64 @@ fn mark_group_named(
                             let gset =
                                 group_set.get_or_init(|| group_importers.iter().copied().collect());
                             let from_ref = ModuleRef::Project(*from);
+                            let pair = (m1.min(m2), m1.max(m2));
                             rev_queue.clear();
                             rev_seen.clear();
                             rev_parent.clear();
                             rev_seen.insert(from_ref);
                             rev_queue.push_back(from_ref);
 
+                            let mut saw_other_importer = false;
                             let mut rev_found: Option<(u32, ModuleRef)> = None;
-                            let mut third_viable = |m: u32,
-                                                    group_dead: &mut FxHashSet<ModuleRef>,
-                                                    group_chains: &mut FxHashMap<
-                                ModuleRef,
-                                Arc<FxHashSet<ModuleRef>>,
-                            >|
-                             -> bool {
-                                let mr = ModuleRef::Project(m);
-                                m != m1
-                                    && m != m2
-                                    && mr != w
-                                    && (!chain.contains(&mr)
-                                        || search_avoiding_self(w, m, group_dead, group_chains))
-                            };
+                            let mut third_viable =
+                                |m: u32,
+                                 group_dead: &mut FxHashSet<ModuleRef>,
+                                 group_forest: &mut ChainForest,
+                                 group_chains: &mut FxHashMap<ModuleRef, Option<u32>>|
+                                 -> bool {
+                                    let mr = ModuleRef::Project(m);
+                                    m != m1
+                                        && m != m2
+                                        && mr != w
+                                        && (!group_forest.contains(chain_id, mr)
+                                            || search_avoiding_self(
+                                                w,
+                                                m,
+                                                group_dead,
+                                                group_forest,
+                                                group_chains,
+                                            ))
+                                };
                             'rev_bfs: while !past.budget.spent()
                                 && let Some(k) = rev_queue.pop_front()
                             {
+                                if no_other_for_pair.contains(&(pair, k)) {
+                                    continue;
+                                }
                                 if let Some(&cached) = rev_for_w.get(&w).and_then(|map| map.get(&k))
                                 {
                                     if let Some(m) = cached {
                                         rev_found = Some((m, k));
                                         break 'rev_bfs;
                                     }
+                                    saw_other_importer = true;
                                     continue;
                                 }
-                                if let Some(known) = known_third_at.get(&k)
-                                    && let Some(&m) = known.iter().find(|&&m| {
-                                        third_viable(m, &mut group_dead, &mut group_chains)
-                                    })
-                                {
-                                    rev_found = Some((m, k));
-                                    break 'rev_bfs;
+                                if let Some(known) = known_third_at.get(&k) {
+                                    if known.iter().any(|&m| m != m1 && m != m2) {
+                                        saw_other_importer = true;
+                                    }
+                                    if let Some(&m) = known.iter().find(|&&m| {
+                                        third_viable(
+                                            m,
+                                            &mut group_dead,
+                                            &mut group_forest,
+                                            &mut group_chains,
+                                        )
+                                    }) {
+                                        rev_found = Some((m, k));
+                                        break 'rev_bfs;
+                                    }
                                 }
                                 let Some(preds) = rev.get(&k) else {
                                     continue;
@@ -720,12 +858,21 @@ fn mark_group_named(
                                         continue;
                                     }
                                     if let ModuleRef::Project(m) = pred
+                                        && m != m1
+                                        && m != m2
                                         && gset.contains(&m)
-                                        && third_viable(m, &mut group_dead, &mut group_chains)
                                     {
-                                        rev_parent.insert(pred, k);
-                                        rev_found = Some((m, pred));
-                                        break 'rev_bfs;
+                                        saw_other_importer = true;
+                                        if third_viable(
+                                            m,
+                                            &mut group_dead,
+                                            &mut group_forest,
+                                            &mut group_chains,
+                                        ) {
+                                            rev_parent.insert(pred, k);
+                                            rev_found = Some((m, pred));
+                                            break 'rev_bfs;
+                                        }
                                     }
                                     rev_parent.insert(pred, k);
                                     rev_queue.push_back(pred);
@@ -751,6 +898,9 @@ fn mark_group_named(
                             let w_cache = rev_for_w.entry(w).or_default();
                             for node in rev_seen.drain().take_while(|_| !past.budget.spent()) {
                                 w_cache.insert(node, None);
+                                if !saw_other_importer {
+                                    no_other_for_pair.insert((pair, node));
+                                }
                             }
                             past.budget.spent().then_some(witness_m)
                         })

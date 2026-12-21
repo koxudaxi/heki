@@ -1913,29 +1913,32 @@ fn shared_self_dead_subgraph_and_holder_prefix_chain_merge_preserve_verdicts() {
 
 #[test]
 fn many_reached_named_cuts_cover_cross_group_cache_dead_pruning_and_two_importer_fallback() {
-    // 1. Cross-group `past.chains` reuse and group-dead pruning on `Many`-reached cuts:
-    //    `p0.m` populates `past.chains[shared]`; `p1.a` and `p1.b` (a distinct parent-package
-    //    group) both reach `s1`, reusing `past.chains[shared]` for `shared.X` and discovering
-    //    that `dead0.X` and `dead1.X` only reach `json` through their blocked parent `p1` (so
-    //    `dead1` prunes on `dead_mid` in `group_dead` and `dead*.X` is reported unused).
+    // 1. Cross-group `past.chains` reuse, empty-chain (`None`) and `root_set` membership in
+    //    `ChainForest`, and group-dead pruning on `Many`-reached cuts:
+    //    `p0.m` populates `past.chains[shared]` with holder `p1.a`; `p1.a` and `p1.b` (a distinct
+    //    parent-package group) both reach `s1`, testing `root_set` containment on `p1.a` (while
+    //    `p1.b` marks `shared.X` used), testing `None` chain containment on holder-free `pure.X`,
+    //    and discovering `dead0.X`/`dead1.X` only reach `json` through blocked parent `p1`.
     let p = contract_project(
         "unused_allowances_many_group_cache_and_dead",
         "importers = [\"entry\", \"p0.m\", \"p1.a\", \"p1.b\"]\nforbid-imports = [\"json\"]\n\
-         allow-imports = [\"shared.X\", \"dead*.X\"]\nreach = \"all\"\n",
+         allow-imports = [\"shared.X\", \"pure.X\", \"dead*.X\", \"json\"]\nreach = \"all\"\n",
         &[
             ("entry.py", "import p0\nimport p1\n"),
             ("p0/__init__.py", ""),
             ("p0/m.py", "from shared import X\n"),
             ("p1/__init__.py", "import json\n"),
-            ("p1/a.py", "import s1\n"),
+            ("p1/a.py", "import s1\nimport json\n"),
             ("p1/b.py", "import s1\n"),
-            ("shared.py", "import json\n\nX = 1\n"),
+            ("shared.py", "import p1.a\n\nX = 1\n"),
+            ("pure.py", "import json\n\nX = 1\n"),
             ("dead_mid.py", "import p1\n"),
             ("dead0.py", "import dead_mid\n\nX = 1\n"),
             ("dead1.py", "import dead_mid\n\nX = 1\n"),
             (
                 "s1.py",
-                "from shared import X as sx\nfrom dead0 import X as d0\nfrom dead1 import X as d1\n",
+                "from shared import X as sx\nfrom pure import X as px\n\
+                 from dead0 import X as d0\nfrom dead1 import X as d1\n",
             ),
         ],
     );
@@ -1970,4 +1973,44 @@ fn many_reached_named_cuts_cover_cross_group_cache_dead_pruning_and_two_importer
     let entries2 = unused(&stderr2);
     assert_eq!(entries2.len(), 1, "{entries2:#?}");
     assert!(entries2[0].contains("`only_cycle.X`"), "{entries2:#?}");
+
+    // 3. Cached third importer `c` at `s` (populated by `a.X`) is rejected on a later target
+    //    `c.Y` where `c == w`, falling through to the reverse BFS and reporting `c.Y` unused.
+    let p3 = contract_project(
+        "unused_allowances_cached_third_rejected_for_later_target",
+        "importers = [\"a\", \"b\", \"c\"]\nforbid-imports = [\"b\"]\n\
+         allow-imports = [\"a.X\", \"c.Y\", \"b\"]\nreach = \"all\"\n",
+        &[
+            ("a.py", "import b\nimport s\n\nX = 1\n"),
+            ("b.py", "import s\n"),
+            ("c.py", "import s\n\nY = 1\n"),
+            ("s.py", "from a import X\nfrom c import Y\n"),
+        ],
+    );
+    let (code3, stdout3, stderr3) = p3.heki(&["check"]);
+    assert_eq!(code3, 1, "{stdout3}{stderr3}");
+    let entries3 = unused(&stderr3);
+    assert_eq!(entries3.len(), 1, "{entries3:#?}");
+    assert!(entries3[0].contains("`c.Y`"), "{entries3:#?}");
+
+    // 4. Group `{a0}` runs first and caches `past.chains[shared] = {b}`; group `{}` (`b`, `c`,
+    //    `z_entry`) then reuses that `root_set` for `s -> shared.X`, rejecting witness `b` via
+    //    `root_set` containment and attributing `shared.X` to `c`.
+    let p4 = contract_project(
+        "unused_allowances_root_set_containment",
+        "importers = [\"a0.m\", \"b\", \"c\", \"z_entry\"]\nforbid-imports = [\"json\"]\n\
+         allow-imports = [\"shared.X\", \"json\"]\nreach = \"all\"\n",
+        &[
+            ("a0/__init__.py", ""),
+            ("a0/m.py", "from shared import X\n"),
+            ("b.py", "import s\nimport json\n"),
+            ("c.py", "import s\n"),
+            ("shared.py", "import b\n\nX = 1\n"),
+            ("s.py", "from shared import X\n"),
+            ("z_entry.py", "import a0\n"),
+        ],
+    );
+    let (code4, stdout4, stderr4) = p4.heki(&["check"]);
+    assert_eq!(code4, 0, "{stdout4}{stderr4}");
+    assert!(unused(&stderr4).is_empty(), "{stderr4}");
 }
