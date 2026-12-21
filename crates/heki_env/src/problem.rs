@@ -761,6 +761,7 @@ fn locate_in(
     let nested_filter = match value_path {
         Some(ValuePath::DirectOnly) => NestedFilter::DirectOnly,
         Some(ValuePath::Selector { field, .. }) => NestedFilter::Field(field),
+        None if setting.key.is_none() && table != "walk-mirrors" => NestedFilter::DirectOnly,
         None if table == crate::inline_suppressions::ALLOW_TABLE
             && setting.key.as_deref() == Some("scopes") =>
         {
@@ -1011,6 +1012,11 @@ fn table_value_span(
     value: &str,
     filter: NestedFilter<'_>,
 ) -> Option<Range<usize>> {
+    let next = if matches!(filter, NestedFilter::ExcludeOnly) {
+        NestedFilter::ExcludeOnly
+    } else {
+        NestedFilter::All
+    };
     table
         .iter()
         .filter(|(k, _)| match filter {
@@ -1018,7 +1024,7 @@ fn table_value_span(
             NestedFilter::ExcludeOnly => *k == crate::selector::EXCLUDE,
             NestedFilter::SkipImported => *k != "imported",
         })
-        .find_map(|(_, item)| value_span(item, value, NestedFilter::All))
+        .find_map(|(_, item)| value_span(item, value, next))
 }
 
 fn direct_value_span(item: &toml_edit::Value, value: &str) -> Option<Range<usize>> {
@@ -1447,6 +1453,52 @@ exclude = [\"shop.core\"]
             .selector_origin(&header_fallback, 999, 1, "classes.exclude")
             .locate(Some(&header_fallback));
         assert_eq!(header_loc.location.and_then(|l| l.position), Some((4, 12)));
+        let invalid_target_cfg = dir.join("invalid_target.toml");
+        std::fs::write(
+            &invalid_target_cfg,
+            "[[write-owners]]
+targets = [{ classes = \"pkg.m.Store\", attributes = \"fields\" }]
+allowed-writers = [\"app\"]
+
+[[write-owners]]
+targets = [\"fields\"]
+allowed-writers = [\"app\"]
+",
+        )
+        .unwrap();
+        let inv_setting = Setting {
+            table: "write-owners".to_owned(),
+            entry: None,
+            key: None,
+            value: Some("fields".to_owned()),
+        };
+        assert_eq!(
+            find_setting(&invalid_target_cfg, &inv_setting),
+            Some((invalid_target_cfg.clone(), (6, 12)))
+        );
+        let nested_allow_cfg = dir.join("nested_allow.toml");
+        std::fs::write(
+            &nested_allow_cfg,
+            "[[lint.inline-suppressions.allow]]
+tools = [\"type-checkers\"]
+scopes = [{ modules = [\"pkg\"], exclude = [
+  { names = [\"f{,.*}\"], exclude = [
+    \"f{,.*}\"
+  ] }
+] }]
+",
+        )
+        .unwrap();
+        let allow_setting = Setting {
+            table: "lint.inline-suppressions.allow".to_owned(),
+            entry: None,
+            key: Some("scopes".to_owned()),
+            value: Some("f{,.*}".to_owned()),
+        };
+        assert_eq!(
+            find_setting(&nested_allow_cfg, &allow_setting),
+            Some((nested_allow_cfg.clone(), (5, 5)))
+        );
         let empty_name = Setting {
             table: "effect-boundaries".to_owned(),
             entry: Some("app.h".to_owned()),

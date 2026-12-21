@@ -223,6 +223,7 @@ pub fn removed_forms(forms: Vec<OldForm>, root: &Path, config_file: Option<&Path
                 cloned.entry.place = Some(place);
                 if let Some(s) = cloned.source.as_mut() {
                     s.path = nested.path.clone();
+                    s.column = nested.column;
                 }
                 resolved.push(cloned);
             }
@@ -248,12 +249,18 @@ pub fn removed_forms(forms: Vec<OldForm>, root: &Path, config_file: Option<&Path
                 .into_iter()
                 .nth(nth)
         });
-        if let Some((path, (line, _))) = found {
+        if let Some((path, (line, column))) = found {
             removed.place = Some(EntryPlace {
                 file: heki_env::shown_path(&path, root),
                 line,
                 group: None,
                 reason: None,
+            });
+            form.source = Some(FormSource {
+                path,
+                line,
+                column,
+                field: None,
             });
         }
         resolved.push(form);
@@ -271,6 +278,7 @@ pub fn removed_forms(forms: Vec<OldForm>, root: &Path, config_file: Option<&Path
             form.entry.instead.clone(),
             form.entry.differs.clone(),
             form.entry.place.clone(),
+            form.source.as_ref().map(|s| s.column),
         );
         if seen_entries.insert(entry_key) {
             forms.push(form);
@@ -551,5 +559,41 @@ mod tests {
             Some((4, 1))
         );
         assert_eq!(prob.entries.len(), 2);
+        let dir = std::env::temp_dir().join(format!("heki_migration_dup_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let cfg = dir.join("heki.toml");
+        std::fs::write(
+            &cfg,
+            "[[write-owners]]
+allowed-writers = [\"app\"]
+targets = [{ classes = \"pkg:Store\", exclude = [\"pkg:A\", \"pkg:A\"] }]
+",
+        )
+        .unwrap();
+        let dup_src = Some(FormSource {
+            path: cfg.clone(),
+            line: 3,
+            column: 12,
+            field: Some("exclude".to_owned()),
+        });
+        let make_dup = || OldForm {
+            kind: OldFormKind::ModulePart,
+            entry: RemovedEntry {
+                key: "write-owners.targets".to_owned(),
+                entry: "pkg:A".to_owned(),
+                instead: vec!["pkg.A".to_owned()],
+                differs: None,
+                place: Some(EntryPlace {
+                    file: "heki.toml".to_owned(),
+                    line: 3,
+                    group: None,
+                    reason: None,
+                }),
+            },
+            source: dup_src.clone(),
+        };
+        let dup_prob = removed_forms(vec![make_dup(), make_dup()], &dir, Some(&cfg));
+        assert_eq!(dup_prob.entries.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
