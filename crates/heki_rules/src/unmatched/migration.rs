@@ -3,11 +3,11 @@
 use super::{ModulePart, NESTED_ALTERNATIVE};
 use crate::has_glob_syntax;
 use heki_env::{Docs, EntryPlace, Problem, RemovedEntry, Setting};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Path, PathBuf};
 
 /// Where a removed form was read from in the loaded configuration files.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct FormSource {
     pub(super) path: PathBuf,
     pub(super) line: u32,
@@ -236,25 +236,42 @@ pub fn removed_forms(forms: Vec<OldForm>, root: &Path, config_file: Option<&Path
         resolved.push((form, orig_place, true));
     }
     let mut forms: Vec<OldForm> = Vec::with_capacity(resolved.len());
-    let mut matched_origins: Vec<(String, String, Option<EntryPlace>)> = Vec::new();
+    let mut matched_origins = FxHashSet::default();
     for (form, orig_place, matched) in &resolved {
         if *matched && form.source.as_ref().is_some_and(|s| s.field.is_some()) {
-            matched_origins.push((
+            matched_origins.insert((
                 form.entry.key.clone(),
                 form.entry.entry.clone(),
+                form.entry.instead.clone(),
+                form.entry.differs.clone(),
                 orig_place.clone(),
             ));
         }
     }
+    let mut seen_entries = FxHashSet::default();
     for (form, orig_place, matched) in resolved {
-        if !matched
-            && matched_origins
-                .iter()
-                .any(|(k, e, p)| *k == form.entry.key && *e == form.entry.entry && *p == orig_place)
-        {
+        if form.source.is_none() {
+            forms.push(form);
             continue;
         }
-        if !forms.iter().any(|f| f.entry == form.entry) {
+        let advice_key = (
+            form.entry.key.clone(),
+            form.entry.entry.clone(),
+            form.entry.instead.clone(),
+            form.entry.differs.clone(),
+            orig_place,
+        );
+        if !matched && matched_origins.contains(&advice_key) {
+            continue;
+        }
+        let entry_key = (
+            form.entry.key.clone(),
+            form.entry.entry.clone(),
+            form.entry.instead.clone(),
+            form.entry.differs.clone(),
+            form.entry.place.clone(),
+        );
+        if seen_entries.insert(entry_key) {
             forms.push(form);
         }
     }
@@ -366,6 +383,24 @@ pub(super) fn class_body_note(module: &str, name: &str) -> String {
     format!(
         "also names the methods when `{name}` is a class: `{{ modules = [\"{module}\"], names = [\"{name}\"], exclude = [\"{module}.{name}.?*\"] }}` keeps the class body only"
     )
+}
+
+/// The dotted field path from a top-level entry of `entries` to `entries[index]`, or `None`.
+pub(super) fn field_path(entries: &[super::Written<'_>], index: usize) -> Option<String> {
+    let mut parts = Vec::new();
+    let mut cur = Some(index);
+    while let Some(i) = cur {
+        let w = entries[i];
+        if !w.field.is_empty() {
+            parts.push(w.field);
+        }
+        cur = w.parent;
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    parts.reverse();
+    Some(parts.join("."))
 }
 
 /// The configuration setting locating an ambiguous entry: inside an import pair's `imported`

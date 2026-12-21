@@ -22,7 +22,8 @@
 mod migration;
 pub(crate) use migration::ambiguous_setting;
 use migration::{
-    FormSource, NewForm, class_body_note, lambda_form, passed_to_table, with_class_bodies,
+    FormSource, NewForm, class_body_note, field_path, lambda_form, passed_to_table,
+    with_class_bodies,
 };
 pub use migration::{OldForm, OldFormKind, removed_forms};
 
@@ -501,25 +502,6 @@ impl<'c> Key<'c> {
         }
         out
     }
-}
-
-/// The dotted field path from the top-level entry of `entries` to `entries[index]`, or `None`
-/// for a top-level entry.
-fn field_path(entries: &[Written<'_>], index: usize) -> Option<String> {
-    let mut parts = Vec::new();
-    let mut cur = Some(index);
-    while let Some(i) = cur {
-        let w = entries[i];
-        if !w.field.is_empty() {
-            parts.push(w.field);
-        }
-        cur = w.parent;
-    }
-    if parts.is_empty() {
-        return None;
-    }
-    parts.reverse();
-    Some(parts.join("."))
 }
 
 /// Whether the entries of the contracts of `kind` are judged when the rules `selection` runs:
@@ -1361,7 +1343,7 @@ pub(crate) fn ambiguous_entry(
                     context: key.context,
                     package: package.to_owned(),
                     name: name.to_owned(),
-                    in_pair: matches!(table, Some(TableOf::Pair(_))),
+                    in_pair: matches!(w.table, Some(TableOf::Pair(_))),
                 });
             }
         }
@@ -2765,19 +2747,28 @@ const EXCEPTION_ENTRIES: &str = "lint.exceptions.entries";
 /// selector table count too ([`Key::written`]).
 pub fn old_forms(config: &HekiConfig) -> Vec<OldForm> {
     let mut out: Vec<OldForm> = Vec::new();
+    let mut seen = FxHashSet::default();
     let mut push = |key: &str,
                     entry: &str,
                     form: NewForm,
                     place: Option<EntryPlace>,
                     source: Option<FormSource>| {
-        let removed = RemovedEntry {
-            key: key.to_owned(),
-            entry: entry.to_owned(),
-            instead: form.instead,
-            differs: form.differs,
-            place,
-        };
-        if !out.iter().any(|o| o.entry == removed && o.source == source) {
+        let seen_key = (
+            key.to_owned(),
+            entry.to_owned(),
+            form.instead.clone(),
+            form.differs.clone(),
+            place.clone(),
+            source.clone(),
+        );
+        if seen.insert(seen_key) {
+            let removed = RemovedEntry {
+                key: key.to_owned(),
+                entry: entry.to_owned(),
+                instead: form.instead,
+                differs: form.differs,
+                place,
+            };
             out.push(OldForm {
                 kind: form.kind,
                 entry: removed,

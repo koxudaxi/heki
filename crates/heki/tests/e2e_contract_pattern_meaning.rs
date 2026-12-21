@@ -2002,3 +2002,53 @@ exclude = [\"@legacy\"]
         "{stderr}"
     );
 }
+
+#[test]
+fn removed_form_keeps_distinct_rewrites_and_inline_suppression_table_counts() {
+    let p = Project::new("pattern_meaning_distinct_rewrites");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/x.py", "class Store:\n    pass\n")
+        .write(
+            "heki.toml",
+            "\
+[groups]
+legacy = [\"pkg.x:*\"]
+
+[[write-owners]]
+name = \"w\"
+allowed-writers = [\"app\"]
+
+[[write-owners.targets]]
+classes = \"pkg.x:*\"
+attributes = \"*\"
+exclude = [\"@legacy\"]
+
+[lint.inline-suppressions]
+deny = [\"all\"]
+allow = [{ tools = [\"all\"], scopes = [\"pkg.x:*\"] }, { tools = [\"ruff\"], scopes = [\"pkg.x:*\"] }]
+",
+        );
+    let (code, stdout, stderr) = p.heki(&["check", "--output-format", "json"]);
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    let error: Value = serde_json::from_str(&stdout).unwrap();
+    let entries = error["error"]["entries"].as_array().unwrap();
+    let class_entry = entries
+        .iter()
+        .find(|e| {
+            e["key"] == "write-owners.targets"
+                && e["instead"] == serde_json::json!(["{ modules = [\"pkg.x\"] }"])
+        })
+        .unwrap_or_else(|| panic!("{stdout}"));
+    assert_eq!(class_entry["place"]["line"], 9);
+    assert!(
+        entries.iter().any(|e| {
+            e["key"] == "write-owners.targets" && e["instead"] == serde_json::json!(["pkg.x.?*"])
+        }),
+        "{stdout}"
+    );
+    let inline_count = entries
+        .iter()
+        .filter(|e| e["key"] == "lint.inline-suppressions.allow.scopes")
+        .count();
+    assert_eq!(inline_count, 2, "{stdout}");
+}

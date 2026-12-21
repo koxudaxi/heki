@@ -458,6 +458,24 @@ forbid-imports = ["pkg.parse", "pkg.lex"]
             ),
         "{stderr}"
     );
+    // An explicit pair in an included contract overrides the main file's defaults table and
+    // must be reported at the included file rather than the unused default.
+    p.write(
+        "heki.toml",
+        "include = [\"contracts.toml\"]\n\n[import-boundaries-defaults]\nexclude = [{ importer = \"app\", imported = \"pkg.parse\" }]\n",
+    )
+    .write(
+        "contracts.toml",
+        "[[import-boundaries]]\nname = \"no-parse-module\"\nimporters = [\"app\"]\nforbid-imports = [\"pkg.lex\"]\nexclude = [{ importer = \"other\", imported = \"pkg.parse\" }]\n",
+    );
+    let (code, _, stderr) = p.check(&["--config", "heki.toml"]);
+    assert!(
+        code == 2
+            && stderr.starts_with(
+                "error: contracts.toml:5:45: import-boundaries.exclude entry `pkg.parse` names both the module `pkg.parse` and the name `parse` the package `pkg` binds\n"
+            ),
+        "{stderr}"
+    );
 }
 
 /// A `from` import of a name the package's `__getattr__` returns imports no submodule: the

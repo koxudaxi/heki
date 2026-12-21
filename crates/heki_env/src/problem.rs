@@ -412,18 +412,34 @@ pub fn find_settings(main: &Path, setting: &Setting) -> Vec<(PathBuf, (u32, u32)
     settings_in_files(main, &unnamed)
 }
 
-/// [`find_settings`] of the tables named as `setting` says.
+/// [`find_settings`] of the tables named as `setting` says, searching every file's explicit
+/// tables before falling back to defaults tables so an unused main-file default never shadows an
+/// included contract.
 fn settings_in_files(main: &Path, setting: &Setting) -> Vec<(PathBuf, (u32, u32))> {
     let included = crate::included_files(main);
-    (std::iter::once((main.to_path_buf(), ConfigLayout::of(main))))
-        .chain(included.into_iter().map(|p| (p, ConfigLayout::TopLevel)))
-        .flat_map(|(path, layout)| {
-            let text = std::fs::read_to_string(&path).unwrap_or_default();
-            (locate_settings(&text, layout, setting).into_iter())
-                .map(|at| (path.clone(), line_column(&text, at.start)))
-                .collect::<Vec<_>>()
-        })
-        .collect()
+    let files: Vec<(PathBuf, String, ConfigLayout)> =
+        std::iter::once((main.to_path_buf(), ConfigLayout::of(main)))
+            .chain(included.into_iter().map(|p| (p, ConfigLayout::TopLevel)))
+            .map(|(path, layout)| {
+                let text = std::fs::read_to_string(&path).unwrap_or_default();
+                (path, text, layout)
+            })
+            .collect();
+    let collect = |locate: fn(&str, ConfigLayout, &Setting) -> Vec<Range<usize>>| {
+        files
+            .iter()
+            .flat_map(|(path, text, layout)| {
+                (locate(text, *layout, setting).into_iter())
+                    .map(|at| (path.clone(), line_column(text, at.start)))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    };
+    let explicit = collect(locate_explicit);
+    if !explicit.is_empty() || setting.key.is_none() {
+        return explicit;
+    }
+    collect(locate_defaults)
 }
 
 /// An entry of the configuration written in a form heki no longer reads, and how it is written
@@ -513,16 +529,29 @@ fn to_u32(n: usize) -> u32 {
 /// The spans of `setting` in the configuration `text`, one for each table that writes it: in its
 /// own tables, else, for a key an entry of a contract leaves to its defaults, in the contract's
 /// defaults table.
+#[cfg(test)]
 fn locate_settings(text: &str, layout: ConfigLayout, setting: &Setting) -> Vec<Range<usize>> {
-    let doc = toml_edit::Document::parse(text).ok();
-    let Some(root) = (doc.as_ref()).and_then(|doc| settings_root(doc.as_table(), layout)) else {
-        return Vec::new();
-    };
-    let found = locate_in(root, &setting.table, setting.entry.as_deref(), setting);
+    let found = locate_explicit(text, layout, setting);
     // Only a key can be defaulted: a setting without one is not found in the defaults.
     if !found.is_empty() || setting.key.is_none() {
         return found;
     }
+    locate_defaults(text, layout, setting)
+}
+
+fn locate_explicit(text: &str, layout: ConfigLayout, setting: &Setting) -> Vec<Range<usize>> {
+    let doc = toml_edit::Document::parse(text).ok();
+    let Some(root) = (doc.as_ref()).and_then(|doc| settings_root(doc.as_table(), layout)) else {
+        return Vec::new();
+    };
+    locate_in(root, &setting.table, setting.entry.as_deref(), setting)
+}
+
+fn locate_defaults(text: &str, layout: ConfigLayout, setting: &Setting) -> Vec<Range<usize>> {
+    let doc = toml_edit::Document::parse(text).ok();
+    let Some(root) = (doc.as_ref()).and_then(|doc| settings_root(doc.as_table(), layout)) else {
+        return Vec::new();
+    };
     let defaults = match setting.table.split_once('.') {
         Some((kind, rest)) => format!("{kind}{}.{rest}", crate::defaults::SUFFIX),
         None => format!("{}{}", setting.table, crate::defaults::SUFFIX),
