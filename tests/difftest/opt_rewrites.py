@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """`OPT` rewrite differential cases for `heki check --fix` (Milestone M6).
 
-- `pos_*`: rewrites heki must prove safe; `OPT101` / `OPT102` are applied by the default `--fix`.
+- `pos_*`: rewrites heki must prove safe (the unconditional `OPT101` / `OPT102`).
 - `sd_*`: proven-safe size-dependent rewrites (`OPT110`, `OPT111`, `OPT120`, `OPT121`,
-  `OPT130`), applied by `--fix` when the rules are selected.
+  `OPT130`). `--fix` applies both kinds when the rules are selected.
 - `cx_*`: the seven counterexamples of `counterexamples.py` (S23, S24, S26,
   `{**other, **d}`, S27, S9b, S22) written in the exact shape the rules match, and `neg_*`
   further unsafe shapes. heki must judge every one `Blocked` or `Disproved` and never
@@ -19,7 +19,7 @@ import collections
 
 
 # ==============================================================================
-# OPT101 / OPT102 positives (default `--fix`)
+# OPT101 / OPT102 positives (unconditional)
 # ==============================================================================
 def pos_append(items):
     x = []
