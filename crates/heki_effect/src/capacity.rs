@@ -124,11 +124,12 @@ impl NamedCapacityCollector {
         reference
     }
 
-    /// Expand named references in `cap` back to their parameter union when a phi accumulated
-    /// more distinct multi-parameter names than the underlying parameters they cover.
-    pub(crate) fn collapse_if_smaller(&self, cap: &mut CapacityOf) {
+    /// Expand named references in `cap` back to their parameter union when a phi crossed a
+    /// power-of-two size threshold (`>= 32`) from `prev_refs` and accumulated more distinct
+    /// multi-parameter names than the underlying parameters they cover.
+    pub(crate) fn collapse_if_smaller(&self, cap: &mut CapacityOf, prev_refs: usize) {
         let refs = cap.attrs.len() + cap.globals.len();
-        if refs < 32 || !refs.is_power_of_two() {
+        if (prev_refs | 31).leading_zeros() <= (refs | 31).leading_zeros() {
             return;
         }
         let mut expanded = CapacityOf {
@@ -405,15 +406,20 @@ impl<'c, 'a> ValueCapacity<'c, 'a> {
                 let members = stack.split_off(at);
                 let mut walks = self.walks.borrow_mut();
                 let mut out = Walked::default();
+                let mut max_source_refs = 0usize;
                 for m in &members {
                     let visit = &visits[m];
                     out.join(&visit.own);
                     for w in visit.sources.iter().filter_map(|w| walks.get(w)) {
+                        max_source_refs =
+                            max_source_refs.max(w.capacity.attrs.len() + w.capacity.globals.len());
                         out.join(w);
                     }
                 }
                 if let Some(named) = self.named {
-                    named.borrow().collapse_if_smaller(&mut out.capacity);
+                    named
+                        .borrow()
+                        .collapse_if_smaller(&mut out.capacity, max_source_refs);
                 }
                 for m in members {
                     visits.get_mut(&m).expect("a visited value").on_stack = false;
@@ -1541,7 +1547,7 @@ mod tests {
             },
             CapacityName::Global("m.GC".to_owned()),
         ));
-        collector.collapse_if_smaller(&mut union_cap);
+        collector.collapse_if_smaller(&mut union_cap, 31);
         assert!(union_cap.attrs.is_empty() && union_cap.globals.is_empty());
         assert_eq!(union_cap.params.len(), 24);
 

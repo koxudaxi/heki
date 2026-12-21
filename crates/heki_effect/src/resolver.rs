@@ -60,6 +60,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 mod binding;
 mod chained_methods;
 mod class_access;
+pub(crate) use class_access::{class_read, module_receiver_read};
 mod decorated;
 mod fields;
 pub(crate) mod fixtures;
@@ -3512,6 +3513,10 @@ pub struct SparseDecls {
     /// (such as replacing an earlier runtime import), sorted.
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub multi_store_aliases: Box<[Box<str>]>,
+    /// Top-level classes, runtime imports, and module aliases not guaranteed to be bound on
+    /// every normal path of a module that defines or star-imports `__getattr__`, sorted.
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub maybe_unbound: Box<[Box<str>]>,
 }
 
 /// A member the code of a module reads off an object it names (`Store.export`), to bind it in a
@@ -9208,6 +9213,7 @@ impl ProjectDecls {
                         && (swapped(target)
                             || (exact
                                 && (param_stored(target)
+                                    || (tail.is_some() && self.ambiguous_submodule(target))
                                     || (check_getattr && self.getattr_may_serve(m, first))))) =>
                 {
                     return None;
@@ -16818,6 +16824,44 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     decls.rebound_definitions = definitions;
     decls.rebound_by_statement = again.map(Box::new);
     let stars = runtime_star_imports(input);
+    if decls.binds("__getattr__") || !stars.is_empty() {
+        let mut maybe: Vec<Box<str>> = decls
+            .classes
+            .keys()
+            .filter(|q| !q.contains('.'))
+            .chain(decls.imports.keys())
+            .filter(|n| !bindings.always_binds(n) || decls.deleted_names.contains(*n))
+            .map(|n| n.as_str().into())
+            .collect();
+        if !decls.aliases.is_empty() {
+            let body = input.ir.function(input.ir.module_fn);
+            let alias_blocks: FxHashMap<&str, BlockId> = body
+                .blocks
+                .iter()
+                .flat_map(|bb| bb.insts.iter().map(move |i| (bb.id, i)))
+                .filter_map(|(bb, i)| match &i.kind {
+                    InstKind::StoreGlobal { name, .. } if decls.aliases.contains_key(name) => {
+                        Some((name.as_str(), bb))
+                    }
+                    _ => None,
+                })
+                .collect();
+            for name in decls.aliases.keys() {
+                let definite = alias_blocks
+                    .get(name.as_str())
+                    .is_some_and(|&bb| bindings.last().always_runs(&bindings.shape, bb))
+                    && !decls.deleted_names.contains(name);
+                if !definite {
+                    maybe.push(name.as_str().into());
+                }
+            }
+        }
+        maybe.sort();
+        maybe.dedup();
+        if !maybe.is_empty() {
+            decls.sparse.get_or_insert_with(Box::default).maybe_unbound = maybe.into();
+        }
+    }
     let late = late_stars(&decls, &bindings, &stars);
     decls.late_stars = (!late.is_empty()).then(|| Box::new(late));
     decls.pytest = fixtures::PytestDecls::of(input, &decls, &stores).map(Box::new);

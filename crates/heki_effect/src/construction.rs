@@ -1021,7 +1021,7 @@ impl Recorder {
             };
             let (class, container) = match kind {
                 Made::Container(kind) => (None, Some(kind)),
-                Made::Instance(class) => (Some((class, true)), None),
+                Made::Instance(class) => (Some((class, false)), None),
             };
             let mut bits = 0u64;
             for r in roots_in(a) {

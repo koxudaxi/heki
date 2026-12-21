@@ -14707,39 +14707,80 @@ fn steps_queue_capacity() -> Vec<Step> {
             ("pkg/q_local.py", "EFF101 [heuristic]"),
         ]),
         Step::new(
-            "a second subclass backs the attribute with a second constructor parameter, both unbounded",
+            "17 subclasses back the attribute with 18 constructor parameters (named capacity), all unbounded",
             vec![
-                save(
-                    "pkg/q_telemetry.py",
-                    &format!(
-                        "{Q_TELEMETRY}\n\nclass ExtraTelemetry(Telemetry):\n    def __init__(self, events: queue.Queue):\n        self._events = events\n"
-                    ),
-                ),
-                save(
-                    "pkg/q_owner.py",
-                    "import queue\n\nfrom pkg.q_telemetry import ExtraTelemetry, Telemetry\n\n\nclass Topology:\n    def __init__(self):\n        self.telemetry = Telemetry(queue.Queue())\n        self.extra = ExtraTelemetry(queue.Queue())\n",
-                ),
+                save("pkg/q_telemetry.py", &{
+                    let mut src = Q_TELEMETRY.to_owned();
+                    for i in 0..17 {
+                        src.push_str(&format!(
+                            "\n\nclass ExtraTelemetry{i}(Telemetry):\n    def __init__(self, events: queue.Queue):\n        self._events = events\n"
+                        ));
+                    }
+                    src
+                }),
+                save("pkg/q_owner.py", &{
+                    let imports: String = (0..17)
+                        .map(|i| format!("ExtraTelemetry{i}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let mut src = format!(
+                        "import queue\n\nfrom pkg.q_telemetry import Telemetry, {imports}\n\n\nclass Topology:\n    def __init__(self):\n        self.telemetry = Telemetry(queue.Queue())\n"
+                    );
+                    for i in 0..17 {
+                        src.push_str(&format!(
+                            "        self.extra{i} = ExtraTelemetry{i}(queue.Queue())\n"
+                        ));
+                    }
+                    src
+                }),
             ],
         )
         .absent(&[("pkg/q_publish.py", "EFF101 [heuristic]")]),
         Step::new(
-            "one contributing caller of the multi-parameter attribute passes a bounded queue",
-            vec![save(
-                "pkg/q_owner.py",
-                "import queue\n\nfrom pkg.q_telemetry import ExtraTelemetry, Telemetry\n\n\nclass Topology:\n    def __init__(self):\n        self.telemetry = Telemetry(queue.Queue())\n        self.extra = ExtraTelemetry(queue.Queue(maxsize=4))\n",
-            )],
+            "one contributing caller of the named capacity attribute passes a bounded queue",
+            vec![save("pkg/q_owner.py", &{
+                let imports: String = (0..17)
+                    .map(|i| format!("ExtraTelemetry{i}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let mut src = format!(
+                    "import queue\n\nfrom pkg.q_telemetry import Telemetry, {imports}\n\n\nclass Topology:\n    def __init__(self):\n        self.telemetry = Telemetry(queue.Queue())\n"
+                );
+                for i in 0..17 {
+                    let arg = if i == 16 {
+                        "queue.Queue(maxsize=4)"
+                    } else {
+                        "queue.Queue()"
+                    };
+                    src.push_str(&format!(
+                        "        self.extra{i} = ExtraTelemetry{i}({arg})\n"
+                    ));
+                }
+                src
+            })],
         )
         .present(&[("pkg/q_publish.py", "EFF101 [heuristic]")]),
         Step::new(
             "that contributing caller passes an unbounded queue again",
-            vec![save(
-                "pkg/q_owner.py",
-                "import queue\n\nfrom pkg.q_telemetry import ExtraTelemetry, Telemetry\n\n\nclass Topology:\n    def __init__(self):\n        self.telemetry = Telemetry(queue.Queue())\n        self.extra = ExtraTelemetry(queue.Queue())\n",
-            )],
+            vec![save("pkg/q_owner.py", &{
+                let imports: String = (0..17)
+                    .map(|i| format!("ExtraTelemetry{i}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let mut src = format!(
+                    "import queue\n\nfrom pkg.q_telemetry import Telemetry, {imports}\n\n\nclass Topology:\n    def __init__(self):\n        self.telemetry = Telemetry(queue.Queue())\n"
+                );
+                for i in 0..17 {
+                    src.push_str(&format!(
+                        "        self.extra{i} = ExtraTelemetry{i}(queue.Queue())\n"
+                    ));
+                }
+                src
+            })],
         )
         .absent(&[("pkg/q_publish.py", "EFF101 [heuristic]")]),
         Step::new(
-            "the multi-parameter attribute returns to its original single-class layout",
+            "the named capacity attribute returns to its original single-class layout",
             vec![
                 save("pkg/q_telemetry.py", Q_TELEMETRY),
                 save("pkg/q_owner.py", Q_OWNER),

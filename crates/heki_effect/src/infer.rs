@@ -254,27 +254,7 @@ fn predicate_classes(
     Some(out)
 }
 
-/// The name the class object `callee` is read under, plus whether it is a bare global/local
-/// lookup inside the reader's own module (which never triggers module `__getattr__`).
-fn class_read<'n>(
-    cx: &TypeCtx<'_>,
-    shape: &FnShape<'_>,
-    callee: VarId,
-    named: impl Fn(VarId) -> Option<&'n str>,
-) -> Option<(String, bool)> {
-    let inst = shape.inst(shape.copy_root(callee))?;
-    match &inst.kind {
-        InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. } => {
-            Some((format!("{}.{name}", cx.module_name()), true))
-        }
-        InstKind::Import { .. } => cx.import_target(inst.span).map(|t| (t.to_owned(), false)),
-        InstKind::MakeClosure { .. } => named(callee).map(|n| (n.to_owned(), true)),
-        InstKind::AttrLoad { obj, attr, .. } => named(*obj)
-            .filter(|m| cx.project.module(m).is_some())
-            .map(|module| (format!("{module}.{attr}"), false)),
-        _ => None,
-    }
-}
+use crate::resolver::{class_read, module_receiver_read};
 
 /// The variables of `f` holding an instance of exactly their class: the result of calling a
 /// project class by the name it is defined under (read as a global, imported, or as a member of
@@ -350,13 +330,16 @@ fn exact_instances(
                 {
                     foreign.insert(*dst);
                 }
-                let (Some(module), Some(class)) = (module_named(*recv), instance_class(*dst))
-                else {
+                let (Some(_), Some((base, bare)), Some(class)) = (
+                    module_named(*recv),
+                    module_receiver_read(cx, shape, *recv),
+                    instance_class(*dst),
+                ) else {
                     continue;
                 };
                 if !project.names_class_exactly(
-                    &format!("{module}.{method}"),
-                    false,
+                    &format!("{base}.{method}"),
+                    bare,
                     class,
                     cx.asker(),
                 ) {
@@ -5362,7 +5345,10 @@ impl<'e, 'a> Engine<'e, 'a> {
                 method,
                 is_awaited: false,
                 ..
-            }) => named(*recv).map(|module| (format!("{module}.{method}"), false)),
+            }) => named(*recv)
+                .filter(|m| self.cx.project.module(m).is_some())
+                .and_then(|_| module_receiver_read(self.cx, self.shape, *recv))
+                .map(|(base, bare)| (format!("{base}.{method}"), bare)),
             _ => None,
         };
         (read.zip(recv.obj())).is_some_and(|((read, bare), o)| {

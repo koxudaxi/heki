@@ -8315,7 +8315,7 @@ impl<'a> Extractor<'a> {
             let named = |a: &str| a == attr;
             let plain = |built| matches!(built, Constructor::KeepsNothing { plain: true, .. });
             let new_instance =
-                |c: &str| self.cx.project.is_project_class(c) && plain(self.constructor(c, true));
+                |c: &str| self.cx.project.is_project_class(c) && plain(self.constructor(c, false));
             let part = (containers.iter())
                 .find_map(|(a, k)| named(a).then_some(Made::Container(*k)))
                 .or_else(|| {
