@@ -4583,3 +4583,102 @@ fn lsp_retained_timer_rechecks_moved_related_location_after_open() {
     );
     lsp.stop(true);
 }
+
+/// The language server logs `import-boundaries` walk-budget warnings after edits when a contract
+/// newly exceeds its budget, avoids repeating unchanged warnings on subsequent edits, clears the
+/// state when edits bring the contract back under budget, and logs again on a later regression.
+#[test]
+fn lsp_logs_import_walk_budget_changes_after_edits() {
+    let p = Project::new("lsp_reach_budget_edits");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n\
+         [[tool.heki.import-boundaries]]\n\
+         name = \"no-json-all\"\n\
+         importers = [\"c.*\"]\n\
+         forbid-imports = [\"json\"]\n\
+         reach = \"all\"\n\n\
+         [[tool.heki.import-boundaries]]\n\
+         name = \"no-json-import\"\n\
+         importers = [\"c.*\"]\n\
+         forbid-imports = [\"json\"]\n\
+         reach = \"import-time\"\n",
+    );
+    p.write("c/__init__.py", "");
+    p.write("other.py", "x = 1\n");
+    for i in 0..400 {
+        let next = if i == 200 {
+            String::new()
+        } else if i + 1 < 400 {
+            format!("import c.m{}\n", i + 1)
+        } else {
+            "import json\n".to_owned()
+        };
+        p.write(&format!("c/m{i}.py"), &next);
+    }
+
+    let drain_budget_logs = |lsp: &mut Lsp| -> Vec<String> {
+        let mut out = Vec::new();
+        let mut kept = Vec::new();
+        for msg in lsp.backlog.drain(..) {
+            let is_budget = msg["method"] == "window/logMessage"
+                && msg["params"]["message"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("before its walks reached their budget"));
+            if is_budget {
+                assert_eq!(msg["params"]["type"], 2, "{msg}");
+                out.push(msg["params"]["message"].as_str().unwrap().to_owned());
+            } else {
+                kept.push(msg);
+            }
+        }
+        lsp.backlog = kept;
+        out
+    };
+
+    let mut lsp = ready_server(&p, json!({}));
+    lsp.settle();
+    assert!(drain_budget_logs(&mut lsp).is_empty());
+
+    let bridge = uri(&p.dir.join("c/m200.py"));
+    let other = uri(&p.dir.join("other.py"));
+    // Opening without changing text leaves shared judgments unchanged and emits no log.
+    lsp.open(&bridge, "");
+    lsp.settle();
+    assert!(drain_budget_logs(&mut lsp).is_empty());
+
+    // Connecting the chain inside a function body exhausts `reach = "all"` only.
+    lsp.change(&bridge, 2, "def link():\n    import c.m201\n");
+    let log = lsp.log("heki: the `import-boundaries` contract `no-json-all` judged");
+    assert_eq!(log["params"]["type"], 2, "{log}");
+    lsp.settle();
+    assert!(drain_budget_logs(&mut lsp).is_empty());
+
+    // An unrelated declaration edit does not re-log the unchanged warning.
+    lsp.open(&other, "x = 1\n");
+    lsp.change(&other, 2, "def unrelated():\n    return 2\n");
+    lsp.settle();
+    assert!(drain_budget_logs(&mut lsp).is_empty());
+
+    // Moving the import to module top level exhausts `reach = "import-time"` too without
+    // re-logging the already-active `no-json-all` warning.
+    lsp.change(&bridge, 3, "import c.m201\n");
+    let log = lsp.log("heki: the `import-boundaries` contract `no-json-import` judged");
+    assert_eq!(log["params"]["type"], 2, "{log}");
+    lsp.settle();
+    assert!(drain_budget_logs(&mut lsp).is_empty());
+
+    // Breaking the chain brings both contracts back under budget.
+    lsp.change(&bridge, 4, "");
+    lsp.settle();
+    assert!(drain_budget_logs(&mut lsp).is_empty());
+
+    // Reconnecting the chain after recovery logs the warning again.
+    lsp.change(&bridge, 5, "def link():\n    import c.m201\n");
+    let log = lsp.log("heki: the `import-boundaries` contract `no-json-all` judged");
+    assert_eq!(log["params"]["type"], 2, "{log}");
+    lsp.settle();
+    assert!(drain_budget_logs(&mut lsp).is_empty());
+
+    lsp.stop(true);
+}
