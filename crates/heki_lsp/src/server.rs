@@ -293,8 +293,28 @@ struct State {
     /// Documents with a `didChange` edit still waiting for its debounce delay.
     debouncing: BTreeSet<PathBuf>,
     /// Debouncing documents superseded before a save, watched-file change, or close flushed them,
-    /// whose next debounced analysis also flushes pending dependents.
+    /// whose next debounced analysis also flushes only the dependents it invalidates.
     flush_after_debounce: FxHashSet<PathBuf>,
+    /// Monotonic counter incremented when a folder loads, a document opens, a file is removed or
+    /// marked unreadable, or an analysis changes dependents or rechecked files.
+    index_rev: u64,
+    /// Flushed or directly handled documents mapped to `index_rev` when the triggering
+    /// operation finished, so their retained debounce timer is a no-op unless `index_rev` moves.
+    flushed_rev: FxHashMap<PathBuf, u64>,
+}
+
+struct FolderTargets {
+    folder: usize,
+    pending: BTreeSet<PathBuf>,
+    rechecked: BTreeSet<PathBuf>,
+}
+
+#[derive(Default)]
+struct FlushedDebouncing {
+    pubs: Vec<Publish>,
+    /// Captured documents analyzed or handed off to the caller's own analysis, ready to record
+    /// `index_rev` once the triggering operation finishes.
+    flushed: Vec<PathBuf>,
 }
 
 /// The folder whose diagnostics `path` shows: the innermost of `folders` whose project has it.
@@ -441,6 +461,7 @@ impl State {
             .cloned()
             .collect();
         files.extend(now_shown);
+        self.index_rev += 1;
         (self.republish(files), errors, indexed)
     }
 
@@ -519,10 +540,22 @@ impl State {
     /// [`Self::reanalyze`] in the folders other than `loaded`, which were just loaded with the
     /// text and showed it.
     fn reanalyze_except(&mut self, path: &Path, text: &str, loaded: &[usize]) -> Option<Publish> {
+        self.reanalyze_with_targets(path, text, loaded).0
+    }
+
+    /// Analyze `path` in the folders other than `loaded` and return its publication plus the
+    /// dependents and rechecked files each affected folder queued.
+    fn reanalyze_with_targets(
+        &mut self,
+        path: &Path,
+        text: &str,
+        loaded: &[usize],
+    ) -> (Option<Publish>, Vec<FolderTargets>) {
         let read = run_reader(&self.docs, &self.deleted);
         let texts = RunTexts::new(&read);
         let shows = owner(&self.folders, path);
         let mut shown = None;
+        let mut targets = Vec::new();
         for (i, folder) in self.folders.iter_mut().enumerate() {
             let Some(ws) =
                 (folder.workspace.as_mut()).filter(|ws| !loaded.contains(&i) && ws.accepts(path))
@@ -534,40 +567,77 @@ impl State {
             // Analyzed against the current index: no queued re-analysis of it is left to do.
             folder.pending.remove(path);
             folder.rechecked.remove(path);
+            if !outcome.affected.is_empty() || !outcome.rechecked.is_empty() {
+                self.index_rev += 1;
+                targets.push(FolderTargets {
+                    folder: i,
+                    pending: outcome.affected.iter().cloned().collect(),
+                    rechecked: outcome.rechecked.iter().cloned().collect(),
+                });
+            }
             folder.pending.extend(outcome.affected);
             folder.rechecked.extend(outcome.rechecked);
             if shows == Some(i) {
                 shown = Some(outcome.diagnostics);
             }
         }
-        match shown {
+        let pub_ = match shown {
             Some(diags) => publish(&mut self.diags, &self.docs, &texts, path, diags),
             // No folder has the file: once one is loaded, it shows nothing.
             None if shows.is_none() && self.folders.iter().any(|f| f.workspace.is_some()) => {
                 publish(&mut self.diags, &self.docs, &texts, path, Vec::new())
             }
             None => None,
-        }
+        };
+        (pub_, targets)
     }
 
     /// Re-analyze every queued file and, in turn, what those re-analyses affect, in each
     /// folder; a queued file that is neither open nor readable has no diagnostics
     /// (`State::source_of`). A file shows what the folder it belongs to found ([`owner`]).
     fn flush_pending(&mut self) -> Vec<Publish> {
+        let targets = (0..self.folders.len())
+            .map(|i| FolderTargets {
+                folder: i,
+                pending: std::mem::take(&mut self.folders[i].pending),
+                rechecked: std::mem::take(&mut self.folders[i].rechecked),
+            })
+            .filter(|t| !t.pending.is_empty() || !t.rechecked.is_empty())
+            .collect();
+        self.flush_targets(targets)
+    }
+
+    /// Re-analyze only the queued `targets` (and transitively what those re-analyses affect),
+    /// leaving unrelated entries in each folder's queues untouched.
+    fn flush_targets(&mut self, targets: Vec<FolderTargets>) -> Vec<Publish> {
         let mut pubs = Vec::new();
         let (docs, deleted) = (&self.docs, &self.deleted);
         let read = run_reader(docs, deleted);
         let texts = RunTexts::new(&read);
-        for i in 0..self.folders.len() {
-            let pending = std::mem::take(&mut self.folders[i].pending);
-            let rechecked = std::mem::take(&mut self.folders[i].rechecked);
-            if pending.is_empty() && rechecked.is_empty() {
-                continue;
+        let mut changed = false;
+        for target in targets {
+            let i = target.folder;
+            let folder = &mut self.folders[i];
+            for p in &target.pending {
+                folder.pending.remove(p);
             }
-            let ws = (self.folders[i].workspace.as_mut())
+            for p in &target.rechecked {
+                folder.rechecked.remove(p);
+            }
+            let ws = (folder.workspace.as_mut())
                 .expect("files are queued only by an analysis of the loaded folder");
-            let results =
-                ws.refresh_edited(pending, rechecked, &|p| source_of(docs, deleted, p), &texts);
+            let results = ws.refresh_edited(
+                target.pending,
+                target.rechecked,
+                &|p| source_of(docs, deleted, p),
+                &texts,
+            );
+            changed |= !results.is_empty();
+            let folder = &mut self.folders[i];
+            for path in results.keys() {
+                folder.pending.remove(path);
+                folder.rechecked.remove(path);
+            }
             for (path, outcome) in results {
                 if owner(&self.folders, &path).is_some_and(|o| o != i) {
                     continue;
@@ -586,6 +656,9 @@ impl State {
                 }
             }
         }
+        if changed {
+            self.index_rev += 1;
+        }
         pubs
     }
 
@@ -593,6 +666,7 @@ impl State {
     fn clear_debounce(&mut self, path: &Path) {
         self.debouncing.remove(path);
         self.flush_after_debounce.remove(path);
+        self.flushed_rev.remove(path);
         if let Some(g) = self.generation.get_mut(path) {
             *g += 1;
         }
@@ -609,18 +683,30 @@ impl State {
 
     /// Analyze every document from `snapshot` whose debounced edit is still pending (other than
     /// those `skip` names) so their summaries enter the index before a save, watched-file change,
-    /// or close runs. Edits received after `snapshot` was taken keep their own debounce timer
-    /// (and flush pending dependents when they run if they superseded a captured edit); flushed
-    /// non-skipped documents keep their timer so an intervening `didOpen` still rechecks them.
+    /// or close runs. Edits to non-skipped documents received after `snapshot` was taken keep
+    /// their own debounce timer (and flush only their own invalidated dependents when they run);
+    /// captured documents handled now (including skipped ones) keep their timer so an
+    /// intervening `didOpen` or index change still rechecks them, while recording `index_rev`
+    /// afterward via [`Self::record_flushed`] avoids redundant rechecks when nothing changed.
     fn flush_debouncing(
         &mut self,
         snapshot: &[(PathBuf, u64)],
         skip: impl Fn(&Path) -> bool,
         loaded: &[usize],
-    ) -> Vec<Publish> {
-        let mut pubs = Vec::new();
+    ) -> FlushedDebouncing {
+        let mut out = FlushedDebouncing::default();
         for (path, expected_gen) in snapshot {
             if !self.debouncing.contains(path) {
+                continue;
+            }
+            if skip(path) {
+                // The caller analyzes `path` directly and flushes its dependents, so clear any
+                // deferred-flush mark even when a newer edit superseded `expected_gen`.
+                self.flush_after_debounce.remove(path);
+                if self.generation.get(path) == Some(expected_gen) {
+                    self.debouncing.remove(path);
+                    out.flushed.push(path.clone());
+                }
                 continue;
             }
             if self.generation.get(path) != Some(expected_gen) {
@@ -629,15 +715,20 @@ impl State {
             }
             self.debouncing.remove(path);
             self.flush_after_debounce.remove(path);
-            if skip(path) {
-                *self.generation.entry(path.clone()).or_default() += 1;
-                continue;
-            }
             if let Some(text) = self.docs.get(path).map(|d| d.text.clone()) {
-                pubs.extend(self.reanalyze_except(path, &text, loaded));
+                out.pubs.extend(self.reanalyze_except(path, &text, loaded));
+                out.flushed.push(path.clone());
             }
         }
-        pubs
+        out
+    }
+
+    /// Record the current `index_rev` for documents already analyzed or handled by a save,
+    /// watched-file change, or close so their retained debounce timer skips duplicate work.
+    fn record_flushed(&mut self, flushed: Vec<PathBuf>) {
+        for path in flushed {
+            self.flushed_rev.insert(path, self.index_rev);
+        }
     }
 
     /// A document was saved: the folders whose module layout the save switched are loaded
@@ -655,10 +746,12 @@ impl State {
         let Some(text) = self.text_of(path) else {
             return (pubs, errors);
         };
-        pubs.extend(self.flush_debouncing(debouncing, |p| p == path, &loaded));
+        let flushed = self.flush_debouncing(debouncing, |p| p == path, &loaded);
+        pubs.extend(flushed.pubs);
         pubs.extend(self.reanalyze_except(path, &text, &loaded));
         self.note_data_directories();
         pubs.extend(self.flush_pending());
+        self.record_flushed(flushed.flushed);
         (pubs, errors)
     }
 
@@ -716,14 +809,18 @@ impl State {
                 Some((path, folders))
             })
             .collect();
+        let mut flushed = Vec::new();
         if !active.is_empty() {
             let changing: FxHashSet<&Path> = active.iter().map(|(p, _)| p.as_path()).collect();
-            pubs.extend(self.flush_debouncing(debouncing, |p| changing.contains(p), &loaded));
+            let done = self.flush_debouncing(debouncing, |p| changing.contains(p), &loaded);
+            pubs.extend(done.pubs);
+            flushed = done.flushed;
         }
         for (path, folders) in active {
             match self.source_of(&path) {
                 Source::Text(text) => pubs.extend(self.reanalyze_except(&path, &text, &loaded)),
                 gone_or_unreadable => {
+                    self.index_rev += 1;
                     let read = run_reader(&self.docs, &self.deleted);
                     let texts = RunTexts::new(&read);
                     // A file that is not text in its encoding keeps its report, as in
@@ -754,6 +851,7 @@ impl State {
         }
         self.note_data_directories();
         pubs.extend(self.flush_pending());
+        self.record_flushed(flushed);
         (pubs, errors)
     }
 
@@ -904,9 +1002,12 @@ impl State {
             }
         }
         if queued {
-            pubs.extend(self.flush_debouncing(debouncing, |_| false, &[]));
+            self.index_rev += 1;
+            let flushed = self.flush_debouncing(debouncing, |_| false, &[]);
+            pubs.extend(flushed.pubs);
             self.note_data_directories();
             pubs.extend(self.flush_pending());
+            self.record_flushed(flushed.flushed);
         }
         self.diags.remove(path);
         if report.is_empty() {
@@ -1391,6 +1492,7 @@ impl LanguageServer for Backend {
         let ((pubs, errors), gate) = Self::publishing(&work, &self.state, move |st| {
             let text = st.docs.get(&path).map(|d| d.text.clone());
             let p = text.and_then(|text| st.reanalyze(&path, &text));
+            st.index_rev += 1;
             (p.into_iter().collect(), Vec::new())
         })
         .await;
@@ -1415,6 +1517,7 @@ impl LanguageServer for Backend {
             }
             doc.version = params.text_document.version;
             st.debouncing.insert(path.clone());
+            st.flushed_rev.remove(&path);
             let g = st.generation.entry(path.clone()).or_default();
             *g += 1;
             *g
@@ -1430,10 +1533,14 @@ impl LanguageServer for Backend {
                 else {
                     return (Vec::new(), Vec::new());
                 };
+                if st.flushed_rev.remove(&path) == Some(st.index_rev) {
+                    return (Vec::new(), Vec::new());
+                }
                 st.debouncing.remove(&path);
-                let mut pubs: Vec<Publish> = st.reanalyze(&path, &text).into_iter().collect();
+                let (p, targets) = st.reanalyze_with_targets(&path, &text, &[]);
+                let mut pubs: Vec<Publish> = p.into_iter().collect();
                 if st.flush_after_debounce.remove(&path) {
-                    pubs.extend(st.flush_pending());
+                    pubs.extend(st.flush_targets(targets));
                 }
                 (pubs, Vec::new())
             })
