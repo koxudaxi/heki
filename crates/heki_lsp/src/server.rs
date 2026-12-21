@@ -758,9 +758,7 @@ impl State {
                 acc | self.folders[i].recheck_flushed.remove(path)
             });
             for &i in &affected_folders {
-                if self.has_retained_pending(i) {
-                    self.folders[i].retained_fired.insert(path.to_path_buf());
-                }
+                self.folders[i].retained_fired.insert(path.to_path_buf());
             }
             let mut pubs = Vec::new();
             if needs_recheck {
@@ -1056,7 +1054,10 @@ impl State {
         }
         let relevant: Vec<PendingFlush> = debouncing
             .into_iter()
-            .filter(|e| added_roots.iter().any(|r| e.path.starts_with(r)))
+            .filter(|e| {
+                self.flushed_gen.get(&e.path) != Some(&e.generation)
+                    && added_roots.iter().any(|r| e.path.starts_with(r))
+            })
             .collect();
         let staged = self.stage_debouncing(&relevant);
         for &idx in &loaded {

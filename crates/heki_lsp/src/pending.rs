@@ -119,6 +119,9 @@ impl DirtyDeps {
     ) {
         let outputs = affected.len() + rechecked.len();
         if outputs == 0 {
+            if self.pending_producers.is_empty() && self.rechecked_producers.is_empty() {
+                self.clear();
+            }
             return;
         }
         let id = self.live_outputs.len();
@@ -240,5 +243,9 @@ mod tests {
             deps.consume(m);
         }
         assert!(!deps.take_has_pending_from(&mods[1]));
+        // Recording an empty outcome after all pending work is consumed reclaims completed events.
+        deps.record(&mods[0], Vec::new(), &[], &[]);
+        assert!(deps.live_outputs.is_empty());
+        assert!(deps.event_children.is_empty());
     }
 }

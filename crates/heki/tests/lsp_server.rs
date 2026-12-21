@@ -4536,3 +4536,50 @@ fn lsp_close_of_reverted_leaf_does_not_inherit_check_only_edit() {
     assert_eq!(lsp.latest[&top], Vec::<Value>::new());
     lsp.stop(true);
 }
+
+/// Opening a callee whose line numbers shifted invalidates an early-flushed caller's retained
+/// debounce timer through `rechecked` so its related locations update before idle.
+#[test]
+fn lsp_retained_timer_rechecks_moved_related_location_after_open() {
+    let leaf_disk = "import requests\n\n\ndef work(url):\n    return requests.get(url)\n";
+    let leaf_shifted =
+        "# move\n# lines\nimport requests\n\n\ndef work(url):\n    return requests.get(url)\n";
+    let caller_v1 =
+        "from pkg.leaf import work\n\n\nasync def handler(url):\n    return work(url)\n";
+    let caller_v2 = format!("# edit\n{caller_v1}");
+
+    let p = Project::new("lsp_retained_timer_moved_related_location");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/leaf.py", leaf_disk)
+        .write("pkg/caller.py", caller_v1);
+    let leaf = uri(&p.dir.join("pkg/leaf.py"));
+    let caller = uri(&p.dir.join("pkg/caller.py"));
+    let mut lsp = ready_server(&p, json!({}));
+
+    lsp.open(&caller, caller_v1);
+    lsp.settle();
+    assert_eq!(codes(&lsp.latest[&caller]), ["EFF101"]);
+
+    lsp.change(&caller, 2, &caller_v2);
+    lsp.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": caller}, "text": caller_v2}),
+    );
+    lsp.open(&leaf, leaf_shifted);
+    lsp.settle();
+
+    assert_eq!(codes(&lsp.latest[&caller]), ["EFF101"]);
+    let related = lsp.latest[&caller][0]["relatedInformation"]
+        .as_array()
+        .unwrap();
+    let leaf_loc = related
+        .iter()
+        .find(|r| r["location"]["uri"] == leaf)
+        .expect("related location in leaf.py");
+    assert_eq!(
+        leaf_loc["location"]["range"]["start"],
+        json!({"line": 6, "character": 11}),
+        "{leaf_loc}"
+    );
+    lsp.stop(true);
+}
