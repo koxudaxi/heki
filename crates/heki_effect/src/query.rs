@@ -235,47 +235,29 @@ impl ProjectIndex {
         owner: &'static str,
         own: impl Fn(&FuncKey) -> bool,
     ) -> FxHashSet<FuncKey> {
-        self.functions_reaching_with(owner, true, own)
-    }
-
-    fn functions_reaching_with(
-        &self,
-        owner: &'static str,
-        follow_unstarted_workers: bool,
-        own: impl Fn(&FuncKey) -> bool,
-    ) -> FxHashSet<FuncKey> {
-        let (out, _) = self.reaching_closure(owner, follow_unstarted_workers, own);
-        out
-    }
-
-    fn reaching_closure<'i>(
-        &'i self,
-        owner: &'static str,
-        follow_unstarted_workers: bool,
-        own: impl Fn(&FuncKey) -> bool,
-    ) -> (FxHashSet<FuncKey>, Closure<(&'i FuncKey, Facts), bool>) {
         let mut calls = self.calls_by_caller();
-        let closure: Closure<(&'i FuncKey, Facts), bool> = Closure::new();
+        let closure: Closure<(&FuncKey, Facts), bool> = Closure::new();
         let budget = Budget::unmetered(owner);
         let holds = |(func, facts): (&FuncKey, Facts)| facts == self.own_facts(func) && own(func);
         let mut out = FxHashSet::default();
-        let mut step = |(func, facts): (&'i FuncKey, Facts),
-                        next: &mut Vec<(&'i FuncKey, Facts)>| {
-            for site in calls.of(func) {
-                if follow_unstarted_workers || !site.worker_unstarted {
-                    next.extend(self.handed_on(site, facts));
-                }
-            }
-        };
         for file in self.files.values() {
             for func in file.functions.keys() {
-                let start = (func, self.own_facts(func));
-                if closure.ask(&budget, start, holds, &mut step) == Answer::Known(Rc::new(true)) {
+                if closure.ask(
+                    &budget,
+                    (func, self.own_facts(func)),
+                    holds,
+                    |(f, facts), next| {
+                        for site in calls.of(f) {
+                            next.extend(self.handed_on(site, facts));
+                        }
+                    },
+                ) == Answer::Known(Rc::new(true))
+                {
                     out.insert(func.clone());
                 }
             }
         }
-        (out, closure)
+        out
     }
 
     /// The facts the calls of `func`'s own body run in: its body, or, for a generator
@@ -649,72 +631,78 @@ impl ProjectIndex {
         &self,
         before: &FxHashMap<(std::path::PathBuf, String), u64>,
     ) -> Vec<FuncKey> {
+        self.callers_with_changed_callees_inner(before)
+    }
+
+    fn callers_with_changed_callees_inner<'i>(
+        &'i self,
+        before: &FxHashMap<(std::path::PathBuf, String), u64>,
+    ) -> Vec<FuncKey> {
         let after = self.resolved_callee_fingerprints();
         let mut starts = FxHashSet::default();
         let mut changed_owners = Vec::new();
         let mut record = |path: &std::path::PathBuf, qualname: &String| {
-            if let Some(file) = self.files.get(path) {
-                let key = FuncKey {
-                    module: file.module_name.clone(),
-                    qualname: qualname.clone(),
-                };
-                if let Some((stored, _)) = file.local_functions.get_key_value(&key) {
-                    starts.insert(stored);
-                } else {
-                    changed_owners.push(key);
-                }
+            let file = &self.files[path];
+            let key = FuncKey {
+                module: file.module_name.clone(),
+                qualname: qualname.clone(),
+            };
+            if let Some((stored, _)) = file.local_functions.get_key_value(&key) {
+                starts.insert(stored);
+            } else {
+                changed_owners.push(key);
             }
         };
         for (key, next) in &after {
-            let prev = before.get(key).copied().unwrap_or(0);
-            if prev != *next {
+            if before.get(key).copied().unwrap_or(0) != *next {
                 record(&key.0, &key.1);
             }
         }
-        for key in before.keys() {
-            if !after.contains_key(key) {
-                record(&key.0, &key.1);
-            }
+        for key in before.keys().filter(|k| !after.contains_key(*k)) {
+            record(&key.0, &key.1);
         }
-        let (reached, closure) =
-            self.reaching_closure("boundary source root reach", false, |func| {
-                starts.contains(func)
-            });
-        // Preserve class-body owners of module-level calls whose delivered `(callee, facts)`
-        // state reaches a changed site (using cached answers from the walk above).
         let mut calls = self.calls_by_caller();
-        let budget = Budget::unmetered("boundary source root class owners");
+        let closure: Closure<(&FuncKey, Facts), bool> = Closure::new();
+        let budget = Budget::unmetered("boundary source root reach");
         let holds = |(func, facts): (&FuncKey, Facts)| {
             facts == self.own_facts(func) && starts.contains(func)
         };
-        for func in reached.iter().filter(|f| f.qualname == "<module>") {
-            if let Some(file) = self.func_files.get(func).and_then(|p| self.files.get(p)) {
-                let class_spans = ClassSpanIndex::new(file.class_owners());
-                for site in file
-                    .call_sites
-                    .iter()
-                    .filter(|s| !s.worker_unstarted && s.caller == *func)
+        let mut step = |(func, facts): (&'i FuncKey, Facts),
+                        next: &mut Vec<(&'i FuncKey, Facts)>| {
+            for site in calls.of(func) {
+                if !site.worker_unstarted {
+                    next.extend(self.handed_on(site, facts));
+                }
+            }
+        };
+        let mut out: Vec<FuncKey> = Vec::new();
+        for file in self.files.values() {
+            for func in file.functions.keys() {
+                if closure.ask(&budget, (func, self.own_facts(func)), holds, &mut step)
+                    == Answer::Known(Rc::new(true))
                 {
-                    let owner = class_spans.owner_at(&site.caller, site.span);
-                    if owner != &site.caller
-                        && self.handed_on(site, Facts::Body).any(|state| {
-                            closure.ask(&budget, state, holds, |(f, facts), next| {
-                                next.extend(
-                                    calls
-                                        .of(f)
-                                        .iter()
-                                        .filter(|s| !s.worker_unstarted)
-                                        .flat_map(|s| self.handed_on(s, facts)),
-                                );
-                            }) == Answer::Known(Rc::new(true))
-                        })
-                    {
-                        changed_owners.push(owner.clone());
+                    if func.qualname == "<module>" {
+                        let class_spans = ClassSpanIndex::new(file.class_owners());
+                        for site in file
+                            .call_sites
+                            .iter()
+                            .filter(|s| !s.worker_unstarted && s.caller == *func)
+                        {
+                            let owner = class_spans.owner_at(&site.caller, site.span);
+                            if owner != &site.caller
+                                && self.handed_on(site, Facts::Body).any(|state| {
+                                    closure.ask(&budget, state, holds, &mut step)
+                                        == Answer::Known(Rc::new(true))
+                                })
+                            {
+                                changed_owners.push(owner.clone());
+                            }
+                        }
                     }
+                    out.push(func.clone());
                 }
             }
         }
-        let mut out: Vec<FuncKey> = reached.into_iter().collect();
         out.extend(changed_owners);
         out
     }

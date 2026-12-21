@@ -1094,6 +1094,7 @@ mod tests {
 
         let mut scope_table = FunctionTable::default();
         scope_table.modules = vec!["pkg.*".to_owned()];
+        scope_table.decorated_with = vec!["pkg.d".to_owned()];
         scope_table.exclude = vec![FunctionEntry::Pattern("pkg.exc".to_owned())];
         let mut cfg = HekiConfig::default();
         cfg.effect_boundaries.push(EffectBoundaryRule {
@@ -1102,7 +1103,7 @@ mod tests {
             )))],
             ..EffectBoundaryRule::default()
         });
-        assert!(crate::contracts::boundary_reaches(
+        assert!(!crate::contracts::boundary_reaches(
             &cfg,
             &decls,
             &[key("pkg.a", "f")]
@@ -1115,10 +1116,20 @@ mod tests {
 
         let mut inv_table = FunctionTable::default();
         inv_table.modules = vec!["pkg".to_owned()];
+        let mut bad_table = FunctionTable::default();
+        bad_table.modules = vec!["[bad".to_owned()];
         cfg.invalidation.push(InvalidationRule {
             name: "inv".to_owned(),
-            invalidators: vec![FunctionEntry::Table(Box::new(inv_table))],
+            invalidators: vec![
+                FunctionEntry::Table(Box::new(inv_table)),
+                FunctionEntry::Table(Box::new(bad_table)),
+            ],
             ..InvalidationRule::default()
+        });
+        cfg.write_owners.push(heki_env::WriteOwnerRule {
+            name: "wo".to_owned(),
+            targets: vec![heki_env::AttributeEntry::Pattern("pkg.x".to_owned())],
+            ..heki_env::WriteOwnerRule::default()
         });
         let configured = crate::contracts::configured_names(&cfg);
         let same_rows = [("pkg", "pkg", &["f"][..])];
