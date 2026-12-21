@@ -17,6 +17,7 @@ pub mod block;
 pub mod contracts;
 pub mod premises;
 pub mod rules;
+mod scopes;
 mod takeaways;
 pub mod types;
 

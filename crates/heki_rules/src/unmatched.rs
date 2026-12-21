@@ -1289,7 +1289,9 @@ pub(crate) struct Ambiguity(OnceLock<Result<(), RuleConfigError>>);
 impl Ambiguity {
     /// The answer of this state, judged the first time it is asked.
     pub(crate) fn answer(&self, cx: &CheckContext<'_>) -> Result<(), RuleConfigError> {
-        self.0.get_or_init(|| ambiguous_entry(cx)).clone()
+        self.0
+            .get_or_init(|| ambiguous_entry(cx.config, cx.decls, Some(cx.selection)))
+            .clone()
     }
 
     /// Whether the answers of this state and of `before` differ (not when either was never
@@ -1299,34 +1301,31 @@ impl Ambiguity {
     }
 }
 
-/// The first entry of the contracts, of the kinds whose rules run, that the project reads two
-/// ways ([`two_readings`]): a configuration error naming both readings. The names inside a
-/// selector table (its `exclude` entries, the classes of `classes`) are judged as entries. A
-/// list naming modules only (importers, packages) reads one way, and an import pair is read by
-/// its imported side (the error names its `imported` value).
-fn ambiguous_entry(cx: &CheckContext<'_>) -> Result<(), RuleConfigError> {
-    for key in judged_keys(cx.config, Some(cx.selection)) {
-        for Written {
-            text: mut written,
-            table,
-            shape,
-            ..
-        } in key.written()
-        {
-            if matches!(shape, Shape::Module | Shape::Package) {
+/// The first contract entry of the kinds whose rules run that the project reads two ways
+/// ([`two_readings`]): names inside selector tables (`exclude`, `classes`) are judged; module
+/// lists (`importers`, `packages`) are skipped, and import pairs use their `imported` side
+/// (the error names its `imported` value).
+pub(crate) fn ambiguous_entry(
+    config: &HekiConfig,
+    decls: &ProjectDecls,
+    selection: Option<&RuleSelection>,
+) -> Result<(), RuleConfigError> {
+    for key in judged_keys(config, selection) {
+        for mut w in key.written() {
+            if matches!(w.shape, Shape::Module | Shape::Package) {
                 continue;
             }
-            let entry = match table {
+            let entry = match w.table {
                 Some(TableOf::Pair(pair)) => {
-                    written = pair.imported.trim();
-                    written
+                    w.text = pair.imported.trim();
+                    w.text
                 }
                 Some(_) => continue,
-                None => written,
+                None => w.text,
             };
-            if let Some((package, name)) = two_readings(cx.decls, entry) {
+            if let Some((package, name)) = two_readings(decls, entry) {
                 return Err(RuleConfigError::AmbiguousName {
-                    entry: written.to_owned(),
+                    entry: w.text.to_owned(),
                     context: key.context,
                     package: package.to_owned(),
                     name: name.to_owned(),

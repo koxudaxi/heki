@@ -336,7 +336,10 @@ included, below `testpaths` when it is set), nor from examples and documentation
 cannot see" finds them): none of them is the program's code. Its classes get no ownership
 contract and its functions no boundary. Nor
 is one drawn from a module whose name, taken from its path, has a character a pattern cannot
-spell literally: a `:`, or glob syntax (`routes/[id].py`).
+spell literally: a `:`, or glob syntax (`routes/[id].py`). Nor is a candidate proposed when any
+entry of its contract (including entries inherited from a `*-defaults` table) would be rejected
+as ambiguous because the project reads its dotted name both as a module and as a name bound by
+its package; it is left out before ranking rather than listed as rejected or untried.
 
 What the configuration already declares is not proposed: an attribute a `write-owners` or
 `read-owners` target names, a method a `call-owners` target names, and a module an effect boundary
