@@ -472,6 +472,9 @@ pub(crate) struct FunctionSelector {
     keys: FunctionKeys,
     /// Each `exclude` entry as written, with its last node in `nodes`.
     exclude: Vec<(String, usize)>,
+    literal_excludes: FxHashSet<String>,
+    /// Top-level `exclude` node indices not covered by `literal_excludes`.
+    other_excludes: Vec<usize>,
     nodes: Vec<FunctionNode>,
     /// The table is an entry of `scopes` or of a list of code ([`Self::covering_nested`]): it
     /// and its `exclude` entries select the code nested in what they select, as a scope pattern
@@ -794,9 +797,27 @@ impl FunctionSelector {
     ) -> Result<Self, RuleConfigError> {
         let mut nodes = Vec::new();
         let exclude = function_excluded(table, context, &mut nodes)?;
+        let mut literal_excludes = FxHashSet::default();
+        let mut other_excludes = Vec::new();
+        for (text, idx) in &exclude {
+            if matches!(
+                &nodes[*idx],
+                FunctionNode {
+                    selects: FunctionSelects::Pattern(_),
+                    exclude,
+                } if exclude.is_empty()
+            ) && crate::names_module_literally(text)
+            {
+                literal_excludes.insert(text.clone());
+            } else {
+                other_excludes.push(*idx);
+            }
+        }
         Ok(Self {
             keys: FunctionKeys::new(table, context)?,
             exclude,
+            literal_excludes,
+            other_excludes,
             nodes,
             nested: false,
         })
@@ -874,6 +895,54 @@ impl FunctionSelector {
                 })
                 .collect(),
         }
+    }
+
+    /// Whether `key` (whose declarations are under `key.module`) is selected when its module is
+    /// named `module`, without allocating an exclusion vector.
+    pub(crate) fn is_selected_as(
+        &self,
+        project: &ProjectDecls,
+        key: &FuncKey,
+        module: &str,
+        refs: Option<&ResolvedRefs>,
+    ) -> bool {
+        let root_refs = refs.map(|r| &r.root);
+        if !self.within(key, |k| self.keys.hold_as(project, k, module, root_refs)) {
+            return false;
+        }
+        if !self.literal_excludes.is_empty()
+            && crate::contracts::literal_key_hit(module, &key.qualname, self.nested, |s| {
+                self.literal_excludes.contains(s)
+            })
+        {
+            return false;
+        }
+        if self.other_excludes.is_empty() {
+            return true;
+        }
+        let pattern_key = (module != key.module).then(|| FuncKey {
+            module: module.to_owned(),
+            qualname: key.qualname.clone(),
+        });
+        let mut judged: Vec<bool> = Vec::with_capacity(self.nodes.len());
+        for (i, node) in self.nodes.iter().enumerate() {
+            let named = match &node.selects {
+                FunctionSelects::Pattern(m) => {
+                    let k = pattern_key.as_ref().unwrap_or(key);
+                    if self.nested {
+                        m.encloses(k)
+                    } else {
+                        m.matches(k)
+                    }
+                }
+                FunctionSelects::Table(keys) => {
+                    let node_refs = refs.and_then(|r| r.nodes[i].as_ref());
+                    self.within(key, |k| keys.hold_as(project, k, module, node_refs))
+                }
+            };
+            judged.push(named && !node.exclude.iter().any(|(_, e)| judged[*e]));
+        }
+        !self.other_excludes.iter().any(|&e| judged[e])
     }
 
     /// Returns `(selected, exclude_matches)` for `key` (whose declarations are under

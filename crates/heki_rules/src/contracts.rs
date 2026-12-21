@@ -1187,6 +1187,36 @@ struct BoundaryScopeSet<'a> {
     rest: Vec<FunctionMatcherOrSelector>,
 }
 
+pub(crate) fn literal_key_hit(
+    module: &str,
+    qualname: &str,
+    nested: bool,
+    has: impl Fn(&str) -> bool,
+) -> bool {
+    if nested && has(module) {
+        return true;
+    }
+    let mut full = String::with_capacity(module.len() + 1 + qualname.len());
+    full.push_str(module);
+    full.push('.');
+    let base = full.len();
+    let check_name = |q: &str, full: &mut String| {
+        if has(q) || q.match_indices('.').any(|(i, _)| has(&q[i + 1..])) {
+            return true;
+        }
+        full.truncate(base);
+        full.push_str(q);
+        has(full.as_str())
+    };
+    qualname_spellings(qualname).any(|q| {
+        if nested {
+            crate::with_prefixes(&q).any(|qp| check_name(qp, &mut full))
+        } else {
+            check_name(&q, &mut full)
+        }
+    })
+}
+
 /// Whether any `effect-boundaries` contract in `cfg` selects a function in `funcs`.
 pub(crate) fn boundary_reaches(cfg: &HekiConfig, decls: &ProjectDecls, funcs: &[FuncKey]) -> bool {
     fn compile<'a>(
@@ -1213,39 +1243,19 @@ pub(crate) fn boundary_reaches(cfg: &HekiConfig, decls: &ProjectDecls, funcs: &[
         }
         BoundaryScopeSet { literals, rest }
     }
-    let applies = |set: &BoundaryScopeSet<'_>, func: &FuncKey, buf: &mut String| {
-        if !set.literals.is_empty() {
-            if set.literals.contains(func.module.as_str()) {
-                return true;
-            }
-            buf.clear();
-            buf.push_str(&func.module);
-            buf.push('.');
-            let base = buf.len();
-            let hit = qualname_spellings(&func.qualname).any(|q| {
-                crate::with_prefixes(&q).any(|qp| {
-                    if set.literals.contains(qp)
-                        || qp
-                            .match_indices('.')
-                            .any(|(i, _)| set.literals.contains(&qp[i + 1..]))
-                    {
-                        return true;
-                    }
-                    buf.truncate(base);
-                    buf.push_str(qp);
-                    set.literals.contains(buf.as_str())
-                })
-            });
-            if hit {
-                return true;
-            }
+    let applies = |set: &BoundaryScopeSet<'_>, func: &FuncKey| {
+        if !set.literals.is_empty()
+            && literal_key_hit(&func.module, &func.qualname, true, |s| {
+                set.literals.contains(s)
+            })
+        {
+            return true;
         }
         set.rest.iter().any(|item| match item {
             FunctionMatcherOrSelector::Pattern(matcher) => matcher.encloses(func),
             FunctionMatcherOrSelector::Table(selector) => selector.selects(decls, func),
         })
     };
-    let mut buf = String::new();
     cfg.effect_boundaries.iter().any(|boundary| {
         let included = compile(
             boundary.scopes.iter().filter_map(ScopeEntry::code),
@@ -1254,7 +1264,7 @@ pub(crate) fn boundary_reaches(cfg: &HekiConfig, decls: &ProjectDecls, funcs: &[
         let excluded = compile(boundary.exclude.iter(), "exclude");
         funcs
             .iter()
-            .any(|func| applies(&included, func, &mut buf) && !applies(&excluded, func, &mut buf))
+            .any(|func| applies(&included, func) && !applies(&excluded, func))
     })
 }
 
@@ -1390,14 +1400,16 @@ fn selector_name_change<'a, S: AsRef<str>>(
                 qualname: q.to_owned(),
             }
         };
-        let was = selector.selection_state_as(decls_now, &key_now, now, refs_now);
-        let will = selector.selection_state_as(decls_then, key_then, then, refs_then);
-        let changed = if track_exclusions {
-            was != will
+        let (changed, named_now) = if track_exclusions {
+            let was = selector.selection_state_as(decls_now, &key_now, now, refs_now);
+            let will = selector.selection_state_as(decls_then, key_then, then, refs_then);
+            (was != will, was.0)
         } else {
-            was.0 != will.0
+            let was = selector.is_selected_as(decls_now, &key_now, now, refs_now);
+            let will = selector.is_selected_as(decls_then, key_then, then, refs_then);
+            (was != will, was)
         };
-        changed.then_some((q, was.0))
+        changed.then_some((q, named_now))
     })
 }
 

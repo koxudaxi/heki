@@ -235,6 +235,15 @@ impl ProjectIndex {
         owner: &'static str,
         own: impl Fn(&FuncKey) -> bool,
     ) -> FxHashSet<FuncKey> {
+        self.functions_reaching_with(owner, true, own)
+    }
+
+    fn functions_reaching_with(
+        &self,
+        owner: &'static str,
+        follow_unstarted_workers: bool,
+        own: impl Fn(&FuncKey) -> bool,
+    ) -> FxHashSet<FuncKey> {
         let mut calls = self.calls_by_caller();
         let closure: Closure<(&FuncKey, Facts), bool> = Closure::new();
         let budget = Budget::unmetered(owner);
@@ -245,6 +254,9 @@ impl ProjectIndex {
                 let start = (func, self.own_facts(func));
                 let reaches = closure.ask(&budget, start, holds, |(func, facts), next| {
                     for site in calls.of(func) {
+                        if !follow_unstarted_workers && site.worker_unstarted {
+                            continue;
+                        }
                         next.extend(self.handed_on(site, facts));
                     }
                 });
@@ -565,13 +577,13 @@ impl ProjectIndex {
                         effects.hash(&mut h);
                     }
                 }
+                let owner = self.owner_at(&site.caller, site.span);
                 per_func
-                    .entry(site.caller.qualname.as_str())
+                    .entry(owner.qualname.as_str())
                     .or_default()
                     .push(h.finish());
             }
             for (func, accesses) in &file.external_accesses {
-                let items = per_func.entry(func.qualname.as_str()).or_default();
                 for access in accesses {
                     let mut h = rustc_hash::FxHasher::default();
                     2u8.hash(&mut h);
@@ -579,17 +591,24 @@ impl ProjectIndex {
                     std::mem::discriminant(&access.kind).hash(&mut h);
                     access.name.hash(&mut h);
                     access.imports_project_module.hash(&mut h);
-                    items.push(h.finish());
+                    let owner = self.owner_at(func, access.span);
+                    per_func
+                        .entry(owner.qualname.as_str())
+                        .or_default()
+                        .push(h.finish());
                 }
             }
             for (func, blinds) in file.blind_calls() {
-                let items = per_func.entry(func.qualname.as_str()).or_default();
                 for blind in blinds {
                     let mut h = rustc_hash::FxHasher::default();
                     3u8.hash(&mut h);
                     blind.span.hash(&mut h);
                     std::mem::discriminant(&blind.blind).hash(&mut h);
-                    items.push(h.finish());
+                    let owner = self.owner_at(func, blind.span);
+                    per_func
+                        .entry(owner.qualname.as_str())
+                        .or_default()
+                        .push(h.finish());
                 }
             }
             for (func, summary) in &file.functions {
@@ -610,27 +629,48 @@ impl ProjectIndex {
         out
     }
 
-    /// Functions whose delivered execution reaches a function whose resolved calls, external
-    /// accesses, or blind calls changed compared to `before` (respecting generator and coroutine
-    /// delivery, matching `EFF201`).
+    /// Functions (and class-body owners) whose delivered execution reaches a site whose resolved
+    /// calls, external accesses, or blind calls changed compared to `before`, matching `EFF201`.
     pub fn callers_with_changed_callees(
         &self,
         before: &FxHashMap<(std::path::PathBuf, String), u64>,
     ) -> Vec<FuncKey> {
         let after = self.resolved_callee_fingerprints();
-        let starts: FxHashSet<&FuncKey> = self
-            .func_files
-            .iter()
-            .filter_map(|(func, path)| {
-                let key = (path.clone(), func.qualname.clone());
-                let prev = before.get(&key).copied().unwrap_or(0);
-                let next = after.get(&key).copied().unwrap_or(0);
-                (prev != next).then_some(func)
+        let mut starts = FxHashSet::default();
+        let mut changed_owners = Vec::new();
+        let mut record = |path: &std::path::PathBuf, qualname: &String| {
+            let Some(file) = self.files.get(path) else {
+                return;
+            };
+            let key = FuncKey {
+                module: file.module_name.clone(),
+                qualname: qualname.clone(),
+            };
+            if let Some((stored, _)) = file.local_functions.get_key_value(&key) {
+                starts.insert(stored);
+            } else {
+                changed_owners.push(key);
+            }
+        };
+        for (key, next) in &after {
+            let prev = before.get(key).copied().unwrap_or(0);
+            if prev != *next {
+                record(&key.0, &key.1);
+            }
+        }
+        for key in before.keys() {
+            if !after.contains_key(key) {
+                record(&key.0, &key.1);
+            }
+        }
+        let mut out: Vec<FuncKey> = self
+            .functions_reaching_with("boundary source root reach", false, |func| {
+                starts.contains(func)
             })
-            .collect();
-        self.functions_reaching("boundary source root reach", |func| starts.contains(func))
             .into_iter()
-            .collect()
+            .collect();
+        out.extend(changed_owners);
+        out
     }
 
     /// The functions whose calls reach one of `starts`, transitively, `starts` among them.

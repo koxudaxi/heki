@@ -799,16 +799,11 @@ impl TreeFile<'_> {
     /// The qualnames of its functions (its body, `<module>`, included) and classes.
     fn definitions(&self) -> Vec<&str> {
         match &self.read {
-            Read::Analyzed(f) => definitions(f).collect(),
+            Read::Analyzed(f) => super::file_definitions(f).collect(),
             Read::LeftOut(facts) => facts.names.iter().map(String::as_str).collect(),
             Read::Unread => Vec::new(),
         }
     }
-}
-
-fn definitions(f: &ParsedFile) -> impl Iterator<Item = &str> {
-    (f.ir.functions.iter().map(|g| g.qualname.as_str()))
-        .chain(f.semantic.classes.iter().map(|c| c.qualname.as_str()))
 }
 
 /// What the advice uses of a file the paths given leave out: its imports, and the qualnames of
@@ -843,7 +838,7 @@ impl LeftOutFile {
             )
             .ok()?;
             Some(LeftOutFacts {
-                names: definitions(&f).map(str::to_owned).collect(),
+                names: super::file_definitions(&f).map(str::to_owned).collect(),
                 imports: f.analysis.semantic.imports,
                 path: f.path,
                 rel: f.rel,

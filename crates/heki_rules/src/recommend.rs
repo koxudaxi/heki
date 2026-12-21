@@ -935,6 +935,13 @@ fn contract_change_text(
         .map(|change| change.describe())
 }
 
+fn file_definitions(f: &ParsedFile) -> impl Iterator<Item = &str> {
+    f.ir.functions
+        .iter()
+        .filter(|g| !g.is_class_body || !g.qualname.contains("<locals>"))
+        .map(|g| g.qualname.as_str())
+}
+
 /// What the block adds: the rules section 2 enables, the contracts section 3 keeps, each marked
 /// when `needs_src` says it needs the source roots the block sets, and the contract rules those
 /// need that the current selection does not run.
