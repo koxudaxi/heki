@@ -2,7 +2,7 @@
 //!
 //! Collects changed/added `.py`/`.pyi` files and 1-based added/modified line ranges from git,
 //! activates `lint.inline-suppressions = { deny = "all" }` on diff lines unless explicitly set to
-//! `"allow"`, and filters reported diagnostics to added/modified lines, touched functions, or
+//! `"allow"`, and filters reported diagnostics to added/modified lines, touched function spans, or
 //! call-chain hops introduced by the diff.
 
 use crate::OutputFormat;
@@ -10,7 +10,7 @@ use crate::check::{log_line, shown_text};
 use anyhow::Result;
 use heki_ast::raw_ast::{ExceptHandler, Stmt};
 use heki_ast::{LineIndex, Ranged, Span};
-use heki_diagnostics::Diagnostic;
+use heki_diagnostics::{Diagnostic, TextEdit};
 use heki_env::problem::INVALID_SYNTAX;
 use heki_env::{
     DeniedTools, Docs, EveryTool, InlineSuppressionTable, InlineSuppressionWord,
@@ -18,26 +18,112 @@ use heki_env::{
 };
 use heki_rules::project::{FileError, Project, canonical, is_suppression_report};
 use heki_rules::recommend;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// 1-based line ranges added or modified in one file.
+/// 1-based line ranges added or modified in one file, kept sorted and merged for O(log N) lookup.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LineSet {
-    /// Every line is new (an untracked Python file).
+    /// Every line is covered (an untracked Python file).
     All,
-    /// Inclusive 1-based `(start, end)` added or modified line ranges.
+    /// Sorted, non-overlapping inclusive 1-based `(start, end)` ranges.
     Ranges(Vec<(u32, u32)>),
 }
 
 impl LineSet {
+    fn from_ranges(mut ranges: Vec<(u32, u32)>) -> Self {
+        ranges.sort_unstable();
+        let mut merged: Vec<(u32, u32)> = Vec::with_capacity(ranges.len());
+        for (start, end) in ranges {
+            if let Some(last) = merged.last_mut()
+                && start <= last.1.saturating_add(1)
+            {
+                last.1 = last.1.max(end);
+            } else {
+                merged.push((start, end));
+            }
+        }
+        Self::Ranges(merged)
+    }
+
     pub(crate) fn overlaps(&self, start: u32, end: u32) -> bool {
         match self {
             Self::All => true,
-            Self::Ranges(ranges) => ranges.iter().any(|&(s, e)| start <= e && s <= end),
+            Self::Ranges(ranges) => {
+                let idx = ranges.partition_point(|&(_, e)| e < start);
+                ranges.get(idx).is_some_and(|&(s, _)| s <= end)
+            }
         }
     }
+}
+
+/// Added/modified lines and deletion boundaries recorded for one file in a git diff.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileChanges {
+    added: LineSet,
+    /// Sorted 1-based line numbers adjacent to pure deletions; used for touched-function detection
+    /// only, never for inline-suppression matching.
+    deletions: Vec<u32>,
+}
+
+impl FileChanges {
+    fn all() -> Self {
+        Self {
+            added: LineSet::All,
+            deletions: Vec::new(),
+        }
+    }
+
+    fn deletions_overlap(&self, start: u32, end: u32) -> bool {
+        let idx = self.deletions.partition_point(|&line| line < start);
+        self.deletions.get(idx).is_some_and(|&line| line <= end)
+    }
+
+    fn remap(&mut self, old_source: &str, edits: &[&TextEdit]) {
+        let LineSet::Ranges(ranges) = &mut self.added else {
+            return;
+        };
+        let index = LineIndex::from_source(old_source);
+        let mut ordered: Vec<&TextEdit> = edits.to_vec();
+        ordered.sort_unstable_by_key(|e| e.span.start);
+        for edit in ordered.into_iter().rev() {
+            let old_start = index.line(edit.span.start);
+            let end_byte = edit.span.end.saturating_sub(1).max(edit.span.start);
+            let old_end = index.line(end_byte);
+            let old_slice = &old_source[edit.span.start as usize..edit.span.end as usize];
+            let old_nl = old_slice.bytes().filter(|&b| b == b'\n').count() as i64;
+            let new_nl = edit.replacement.bytes().filter(|&b| b == b'\n').count() as i64;
+            let delta = new_nl - old_nl;
+            if delta == 0 {
+                continue;
+            }
+            for (s, e) in ranges.iter_mut() {
+                if *s > old_end {
+                    *s = shift_line(*s, delta);
+                    *e = shift_line(*e, delta);
+                } else if *e >= old_start {
+                    *e = shift_line(*e, delta).max(*s);
+                }
+            }
+            for line in &mut self.deletions {
+                if *line > old_end {
+                    *line = shift_line(*line, delta);
+                } else if *line >= old_start {
+                    *line = old_start;
+                }
+            }
+        }
+        let taken = std::mem::take(ranges);
+        self.added = LineSet::from_ranges(taken);
+        self.deletions.sort_unstable();
+        self.deletions.dedup();
+    }
+}
+
+fn shift_line(line: u32, delta: i64) -> u32 {
+    (i64::from(line) + delta).max(1) as u32
 }
 
 /// Changed and untracked Python files collected from git before project discovery.
@@ -45,12 +131,67 @@ impl LineSet {
 pub(crate) struct SinceDiff {
     pub(crate) git_ref: String,
     /// Keyed by canonical path on disk.
-    files: FxHashMap<PathBuf, LineSet>,
+    files: FxHashMap<PathBuf, FileChanges>,
 }
 
 impl SinceDiff {
     pub(crate) fn is_empty(&self) -> bool {
         self.files.is_empty()
+    }
+
+    /// Remap a file's recorded diff ranges after an in-memory fix pass changes line numbers.
+    pub(crate) fn remap_file(&mut self, path: &Path, old_source: &str, edits: &[&TextEdit]) {
+        if let Ok(canon) = canonical(path)
+            && let Some(changes) = self.files.get_mut(&canon)
+        {
+            changes.remap(old_source, edits);
+        }
+    }
+
+    /// Resolve the git diff against the files that `project` actually analyzes (or failed to
+    /// parse), keying entries by `ProjectFile::path` so filtering diagnostics is O(1).
+    pub(crate) fn resolve<T, C>(&self, project: &Project<T, C>) -> ResolvedSince {
+        let mut files: FxHashMap<PathBuf, FileDiffInfo> = FxHashMap::default();
+        for file in &project.files {
+            let Ok(canon) = canonical(&file.path) else {
+                continue;
+            };
+            let Some(changes) = self.files.get(&canon) else {
+                continue;
+            };
+            let line_index = LineIndex::from_source(&file.source);
+            let touched_function_spans = match &changes.added {
+                LineSet::All => LineSet::All,
+                LineSet::Ranges(_) => touched_function_spans_in(&file.source, &line_index, changes),
+            };
+            files.insert(
+                file.path.clone(),
+                FileDiffInfo {
+                    added: changes.added.clone(),
+                    line_index: Some(line_index),
+                    touched_function_spans,
+                },
+            );
+        }
+        for err in &project.errors {
+            let Ok(canon) = canonical(&err.path) else {
+                continue;
+            };
+            let Some(changes) = self.files.get(&canon) else {
+                continue;
+            };
+            files
+                .entry(err.path.clone())
+                .or_insert_with(|| FileDiffInfo {
+                    added: changes.added.clone(),
+                    line_index: None,
+                    touched_function_spans: LineSet::Ranges(Vec::new()),
+                });
+        }
+        ResolvedSince {
+            git_ref: self.git_ref.clone(),
+            files,
+        }
     }
 }
 
@@ -79,68 +220,28 @@ pub(crate) fn finish_empty(
     Ok(std::process::ExitCode::SUCCESS)
 }
 
-impl SinceDiff {
-    /// Resolve the git diff against the files that `project` actually analyzes (or failed to
-    /// parse), keying entries by `ProjectFile::path` so filtering diagnostics is O(1).
-    pub(crate) fn resolve<T, C>(&self, project: &Project<T, C>) -> ResolvedSince {
-        let mut files: FxHashMap<PathBuf, FileDiffInfo> = FxHashMap::default();
-        for file in &project.files {
-            let Ok(canon) = canonical(&file.path) else {
-                continue;
-            };
-            let Some(lines) = self.files.get(&canon) else {
-                continue;
-            };
-            let line_index = LineIndex::from_source(&file.source);
-            let touched_functions = match lines {
-                LineSet::All => FxHashSet::default(),
-                LineSet::Ranges(_) => touched_functions_in(&file.source, &line_index, lines),
-            };
-            files.insert(
-                file.path.clone(),
-                FileDiffInfo {
-                    lines: lines.clone(),
-                    line_index: Some(line_index),
-                    touched_functions,
-                },
-            );
-        }
-        for err in &project.errors {
-            let Ok(canon) = canonical(&err.path) else {
-                continue;
-            };
-            let Some(lines) = self.files.get(&canon) else {
-                continue;
-            };
-            files
-                .entry(err.path.clone())
-                .or_insert_with(|| FileDiffInfo {
-                    lines: lines.clone(),
-                    line_index: None,
-                    touched_functions: FxHashSet::default(),
-                });
-        }
-        ResolvedSince {
-            git_ref: self.git_ref.clone(),
-            files,
-        }
-    }
-}
-
 /// Diff metadata for one analyzed (or unparseable) file in a `--since` run.
 struct FileDiffInfo {
-    lines: LineSet,
+    added: LineSet,
     line_index: Option<LineIndex>,
-    touched_functions: FxHashSet<String>,
+    touched_function_spans: LineSet,
 }
 
 impl FileDiffInfo {
-    fn span_overlaps(&self, line: u32, span: Span) -> bool {
-        let end_line = match &self.line_index {
+    fn end_line(&self, line: u32, span: Span) -> u32 {
+        match &self.line_index {
             Some(index) if span.end > span.start => index.line(span.end - 1).max(line),
             _ => line,
-        };
-        self.lines.overlaps(line, end_line)
+        }
+    }
+
+    fn added_overlaps(&self, line: u32, span: Span) -> bool {
+        self.added.overlaps(line, self.end_line(line, span))
+    }
+
+    fn function_overlaps(&self, line: u32, span: Span) -> bool {
+        self.touched_function_spans
+            .overlaps(line, self.end_line(line, span))
     }
 }
 
@@ -164,27 +265,27 @@ impl ResolvedSince {
     ///   even in the same function remain clean;
     /// - `invalid-syntax` reports match whenever the file itself is in the diff;
     /// - other diagnostics match when their primary span, a call-chain hop (`related`), or a
-    ///   named enclosing function overlaps an added/modified line.
+    ///   touched named function's source range overlaps the diff.
     pub(crate) fn matches(&self, d: &Diagnostic) -> bool {
         if is_suppression_report(&d.rule_code) {
             return self
                 .files
                 .get(&d.path)
-                .is_some_and(|info| info.span_overlaps(d.line, d.span));
+                .is_some_and(|info| info.added_overlaps(d.line, d.span));
         }
         if d.rule_code == INVALID_SYNTAX {
             return self.files.contains_key(&d.path);
         }
         if let Some(info) = self.files.get(&d.path)
-            && (info.span_overlaps(d.line, d.span)
-                || (d.qualname != "<module>" && info.touched_functions.contains(&d.qualname)))
+            && (info.added_overlaps(d.line, d.span)
+                || (d.qualname != "<module>" && info.function_overlaps(d.line, d.span)))
         {
             return true;
         }
         d.related.iter().any(|r| {
-            self.files
-                .get(&r.path)
-                .is_some_and(|info| info.span_overlaps(r.line, r.span))
+            self.files.get(&r.path).is_some_and(|info| {
+                info.added_overlaps(r.line, r.span) || info.function_overlaps(r.line, r.span)
+            })
         })
     }
 
@@ -257,6 +358,9 @@ pub(crate) fn collect(git_ref: &str, analyzed_paths: &[PathBuf]) -> Result<Since
         .map_or_else(|| PathBuf::from("."), PathBuf::clone);
     let repo_root = git_toplevel(&git_dir)?;
     let base_oid = resolve_base_oid(&repo_root, git_ref)?;
+    // Restrict patch generation to Python files (`*.py`, `*.pyi`), force textual diffs (`--text`)
+    // so NUL-containing or `-diff` Python files are never silently dropped, and disable
+    // inter-hunk context so untouched lines between edits stay untouched.
     let diff_out = run_git(
         &repo_root,
         &[
@@ -267,32 +371,41 @@ pub(crate) fn collect(git_ref: &str, analyzed_paths: &[PathBuf]) -> Result<Since
             "-c",
             "diff.mnemonicPrefix=false",
             "diff",
+            "--text",
             "--unified=0",
+            "--inter-hunk-context=0",
             "--no-color",
             "--diff-filter=ACMR",
             &base_oid,
             "--",
+            "*.py",
+            "*.pyi",
         ],
     )?;
-    let mut raw_files: FxHashMap<PathBuf, LineSet> = parse_unified_zero_diff(&diff_out)
-        .into_iter()
-        .map(|(path, ranges)| (path, LineSet::Ranges(ranges)))
-        .collect();
+    let mut raw_files = parse_unified_zero_diff(&diff_out);
     let untracked = run_git(
         &repo_root,
-        &["ls-files", "--others", "--exclude-standard", "-z"],
+        &[
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "--",
+            "*.py",
+            "*.pyi",
+        ],
     )?;
     for entry in untracked.split('\0').filter(|s| !s.is_empty()) {
         let rel = Path::new(entry);
         if is_python_path(rel) {
-            raw_files.insert(rel.to_path_buf(), LineSet::All);
+            raw_files.insert(rel.to_path_buf(), FileChanges::all());
         }
     }
     let mut files = FxHashMap::default();
-    for (rel, line_set) in raw_files {
+    for (rel, changes) in raw_files {
         let abs = repo_root.join(rel);
         if let Ok(canon) = canonical(&abs) {
-            files.insert(canon, line_set);
+            files.insert(canon, changes);
         }
     }
     Ok(SinceDiff {
@@ -355,33 +468,94 @@ fn is_python_path(path: &Path) -> bool {
         .is_some_and(|ext| ext == "py" || ext == "pyi")
 }
 
-/// Parse `git diff --unified=0 --no-color --diff-filter=ACMR` output into added/modified 1-based
-/// line ranges per Python file.
-fn parse_unified_zero_diff(diff: &str) -> FxHashMap<PathBuf, Vec<(u32, u32)>> {
-    let mut files: FxHashMap<PathBuf, Vec<(u32, u32)>> = FxHashMap::default();
+/// One parsed `@@ ... @@` hunk header on the new-file side.
+enum HunkRange {
+    Added(u32, u32),
+    Deleted(u32),
+}
+
+#[derive(Default)]
+struct RawFileHunks {
+    added: Vec<(u32, u32)>,
+    deletions: Vec<u32>,
+}
+
+/// Parse `git diff --unified=0 --inter-hunk-context=0 --no-color --diff-filter=ACMR` output into
+/// per-file added line ranges and deletion boundaries.
+fn parse_unified_zero_diff(diff: &str) -> FxHashMap<PathBuf, FileChanges> {
+    let mut raw: FxHashMap<PathBuf, RawFileHunks> = FxHashMap::default();
     let mut current: Option<PathBuf> = None;
+    let mut in_hunk = false;
     for line in diff.lines() {
         if line.starts_with("diff --git ") {
             current = None;
-        } else if let Some(rest) = line.strip_prefix("+++ ") {
+            in_hunk = false;
+        } else if !in_hunk && let Some(rest) = line.strip_prefix("+++ ") {
             current = parse_diff_path(rest);
         } else if let Some(path) = &current
-            && let Some(range) = parse_hunk_new_range(line)
+            && let Some(hunk) = parse_hunk_new_range(line)
         {
-            files.entry(path.clone()).or_default().push(range);
+            in_hunk = true;
+            let entry = raw.entry(path.clone()).or_default();
+            match hunk {
+                HunkRange::Added(start, end) => entry.added.push((start, end)),
+                HunkRange::Deleted(at) => entry.deletions.push(at),
+            }
         }
     }
-    files
+    raw.into_iter()
+        .map(|(path, mut hunks)| {
+            hunks.deletions.sort_unstable();
+            hunks.deletions.dedup();
+            (
+                path,
+                FileChanges {
+                    added: LineSet::from_ranges(hunks.added),
+                    deletions: hunks.deletions,
+                },
+            )
+        })
+        .collect()
 }
 
 fn parse_diff_path(rest: &str) -> Option<PathBuf> {
     let rest = rest.trim_end_matches('\r');
-    let rel = rest.strip_prefix("b/")?;
+    // Git appends a trailing tab to `+++` headers for unquoted paths containing spaces.
+    let rest = rest.strip_suffix('\t').unwrap_or(rest);
+    let unquoted = if rest.starts_with('"') && rest.ends_with('"') && rest.len() >= 2 {
+        Cow::Owned(unescape_git_quoted(&rest[1..rest.len() - 1]))
+    } else {
+        Cow::Borrowed(rest)
+    };
+    let rel = unquoted.strip_prefix("b/")?;
     let path = Path::new(rel);
     is_python_path(path).then(|| path.to_path_buf())
 }
 
-fn parse_hunk_new_range(line: &str) -> Option<(u32, u32)> {
+/// Unescape common C-escape sequences Git emits when quoting paths containing special characters.
+fn unescape_git_quoted(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\'
+            && let Some(next) = chars.next()
+        {
+            out.push(match next {
+                't' => '\t',
+                'n' => '\n',
+                'r' => '\r',
+                '\\' => '\\',
+                '"' => '"',
+                other => other,
+            });
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn parse_hunk_new_range(line: &str) -> Option<HunkRange> {
     let header = line.strip_prefix("@@ ")?.split(" @@").next()?;
     let new_part = header
         .split_whitespace()
@@ -390,25 +564,30 @@ fn parse_hunk_new_range(line: &str) -> Option<(u32, u32)> {
         Some((s, c)) => (s.parse::<u32>().ok()?, c.parse::<u32>().ok()?),
         None => (new_part.parse::<u32>().ok()?, 1),
     };
-    (count > 0 && start > 0).then(|| (start, start.saturating_add(count - 1)))
+    if count == 0 {
+        Some(HunkRange::Deleted(start.max(1)))
+    } else if start > 0 {
+        Some(HunkRange::Added(start, start.saturating_add(count - 1)))
+    } else {
+        None
+    }
 }
 
-/// Collect qualified names of functions and methods in `source` whose line span overlaps `lines`.
-fn touched_functions_in(
+/// Collect line spans of function and method definitions in `source` that overlap `changes`.
+fn touched_function_spans_in(
     source: &str,
     line_index: &LineIndex,
-    lines: &LineSet,
-) -> FxHashSet<String> {
+    changes: &FileChanges,
+) -> LineSet {
     let Ok(parsed) = heki_ast::parse_module(source) else {
-        return FxHashSet::default();
+        return LineSet::Ranges(Vec::new());
     };
-    let mut touched = FxHashSet::default();
-    let mut stack: Vec<(String, bool, &[Stmt])> = vec![(String::new(), false, parsed.suite())];
-    while let Some((prefix, in_fn, stmts)) = stack.pop() {
+    let mut spans: Vec<(u32, u32)> = Vec::new();
+    let mut stack: Vec<&[Stmt]> = vec![parsed.suite()];
+    while let Some(stmts) = stack.pop() {
         for stmt in stmts {
             match stmt {
                 Stmt::FunctionDef(f) => {
-                    let qualname = join_qualname(&prefix, in_fn, f.name.as_str());
                     let range = f.range();
                     let start = line_index.line(range.start().to_u32());
                     let end_byte = range
@@ -417,60 +596,45 @@ fn touched_functions_in(
                         .saturating_sub(1)
                         .max(range.start().to_u32());
                     let end = line_index.line(end_byte);
-                    if lines.overlaps(start, end) {
-                        touched.insert(qualname.clone());
+                    if changes.added.overlaps(start, end) || changes.deletions_overlap(start, end) {
+                        spans.push((start, end));
                     }
-                    stack.push((qualname, true, &f.body));
+                    stack.push(&f.body);
                 }
-                Stmt::ClassDef(c) => {
-                    let qualname = join_qualname(&prefix, in_fn, c.name.as_str());
-                    stack.push((qualname, false, &c.body));
-                }
+                Stmt::ClassDef(c) => stack.push(&c.body),
                 Stmt::If(s) => {
-                    stack.push((prefix.clone(), in_fn, &s.body));
+                    stack.push(&s.body);
                     for clause in &s.elif_else_clauses {
-                        stack.push((prefix.clone(), in_fn, &clause.body));
+                        stack.push(&clause.body);
                     }
                 }
                 Stmt::For(s) => {
-                    stack.push((prefix.clone(), in_fn, &s.body));
-                    stack.push((prefix.clone(), in_fn, &s.orelse));
+                    stack.push(&s.body);
+                    stack.push(&s.orelse);
                 }
                 Stmt::While(s) => {
-                    stack.push((prefix.clone(), in_fn, &s.body));
-                    stack.push((prefix.clone(), in_fn, &s.orelse));
+                    stack.push(&s.body);
+                    stack.push(&s.orelse);
                 }
-                Stmt::With(s) => {
-                    stack.push((prefix.clone(), in_fn, &s.body));
-                }
+                Stmt::With(s) => stack.push(&s.body),
                 Stmt::Try(s) => {
-                    stack.push((prefix.clone(), in_fn, &s.body));
+                    stack.push(&s.body);
                     for ExceptHandler::ExceptHandler(h) in &s.handlers {
-                        stack.push((prefix.clone(), in_fn, &h.body));
+                        stack.push(&h.body);
                     }
-                    stack.push((prefix.clone(), in_fn, &s.orelse));
-                    stack.push((prefix.clone(), in_fn, &s.finalbody));
+                    stack.push(&s.orelse);
+                    stack.push(&s.finalbody);
                 }
                 Stmt::Match(s) => {
                     for case in &s.cases {
-                        stack.push((prefix.clone(), in_fn, &case.body));
+                        stack.push(&case.body);
                     }
                 }
                 _ => {}
             }
         }
     }
-    touched
-}
-
-fn join_qualname(prefix: &str, in_fn: bool, name: &str) -> String {
-    if prefix.is_empty() {
-        name.to_owned()
-    } else if in_fn {
-        format!("{prefix}.<locals>.{name}")
-    } else {
-        format!("{prefix}.{name}")
-    }
+    LineSet::from_ranges(spans)
 }
 
 #[cfg(test)]
@@ -478,7 +642,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_unified_zero_diff_hunks_and_filters_non_python_and_deletions() {
+    fn parses_unified_zero_diff_hunks_spaces_quotes_deletions_and_triple_plus_lines() {
         let diff = "\
 diff --git a/README.md b/README.md
 --- a/README.md
@@ -486,11 +650,11 @@ diff --git a/README.md b/README.md
 @@ -1 +1 @@
 -old
 +new
-diff --git a/pkg/app.py b/pkg/app.py
---- a/pkg/app.py
-+++ b/pkg/app.py
+diff --git a/has spaces/app.py b/has spaces/app.py
+--- a/has spaces/app.py\t
++++ b/has spaces/app.py\t
 @@ -10,0 +11,3 @@ def foo():
-+a = 1
++++ value
 +b = 2
 +c = 3
 @@ -20 +23 @@ def bar():
@@ -499,6 +663,12 @@ diff --git a/pkg/app.py b/pkg/app.py
 @@ -30,2 +32,0 @@ def baz():
 -gone1
 -gone2
+diff --git \"a/tab\\tname.py\" \"b/tab\\tname.py\"
+--- \"a/tab\\tname.py\"
++++ \"b/tab\\tname.py\"
+@@ -0,0 +1,2 @@
++x = 1
++y = 2
 diff --git a/pkg/deleted.py b/pkg/deleted.py
 --- a/pkg/deleted.py
 +++ /dev/null
@@ -507,34 +677,41 @@ diff --git a/pkg/deleted.py b/pkg/deleted.py
 -y = 2
 ";
         let parsed = parse_unified_zero_diff(diff);
-        assert_eq!(parsed.len(), 1);
-        let app = LineSet::Ranges(parsed.get(Path::new("pkg/app.py")).unwrap().clone());
-        assert_eq!(app, LineSet::Ranges(vec![(11, 13), (23, 23)]));
-        assert!(app.overlaps(10, 11));
-        assert!(app.overlaps(13, 15));
-        assert!(!app.overlaps(14, 22));
-        assert!(app.overlaps(23, 23));
+        assert_eq!(parsed.len(), 2);
+        let app = parsed.get(Path::new("has spaces/app.py")).unwrap();
+        assert_eq!(app.added, LineSet::Ranges(vec![(11, 13), (23, 23)]));
+        assert_eq!(app.deletions, vec![32]);
+        assert!(app.added.overlaps(10, 11));
+        assert!(app.added.overlaps(13, 15));
+        assert!(!app.added.overlaps(14, 22));
+        assert!(app.added.overlaps(23, 23));
+        assert!(app.deletions_overlap(30, 35));
+        assert!(!app.deletions_overlap(1, 31));
         assert!(LineSet::All.overlaps(1, 1));
+        assert!(parsed.contains_key(Path::new("tab\tname.py")));
+        assert_eq!(unescape_git_quoted(r#"a\nb\rc\\d\"e\x"#), "a\nb\rc\\d\"ex");
         let info = FileDiffInfo {
-            lines: app,
+            added: app.added.clone(),
             line_index: None,
-            touched_functions: FxHashSet::default(),
+            touched_function_spans: LineSet::Ranges(Vec::new()),
         };
-        assert!(info.span_overlaps(12, Span { start: 0, end: 0 }));
-        assert!(!info.span_overlaps(15, Span { start: 0, end: 0 }));
+        assert!(info.added_overlaps(12, Span { start: 0, end: 0 }));
+        assert!(!info.added_overlaps(15, Span { start: 0, end: 0 }));
     }
 
     #[test]
-    fn collects_touched_functions_across_compound_statements_and_nesting() {
+    fn collects_touched_function_spans_and_distinguishes_same_qualname_definitions() {
         let source = "\
-def untouched():
-    return 1
+class Foo:
+    @property
+    def x(self):
+        return self._x
 
-class Service:
-    def method(self):
+    @x.setter
+    def x(self, val):
         if True:
             def nested():
-                return 2
+                return val
         else:
             pass
         for _ in range(1):
@@ -547,20 +724,45 @@ class Service:
             pass
         except Exception:
             pass
-        match x:
+        match val:
             case 1:
                 def in_match():
                     return 3
 ";
         let index = LineIndex::from_source(source);
-        // Line 8 is inside `Service.method.<locals>.nested`, line 24 inside `in_match`.
-        let lines = LineSet::Ranges(vec![(8, 8), (24, 24)]);
-        let touched = touched_functions_in(source, &index, &lines);
-        assert!(!touched.contains("untouched"));
-        assert!(touched.contains("Service.method"));
-        assert!(touched.contains("Service.method.<locals>.nested"));
-        assert!(touched.contains("Service.method.<locals>.in_match"));
-        assert!(touched_functions_in("def broken(:", &index, &lines).is_empty());
+        // Edit only inside the setter (line 10 and line 26): getter (lines 3-4) stays untouched.
+        let changes = FileChanges {
+            added: LineSet::from_ranges(vec![(10, 10), (26, 26)]),
+            deletions: Vec::new(),
+        };
+        let spans = touched_function_spans_in(source, &index, &changes);
+        assert!(!spans.overlaps(3, 4));
+        assert!(spans.overlaps(7, 26));
+        assert_eq!(
+            touched_function_spans_in("def broken(:", &index, &changes),
+            LineSet::Ranges(Vec::new())
+        );
+    }
+
+    #[test]
+    fn remaps_diff_ranges_when_edits_add_or_remove_lines() {
+        let source = "a = 1\nb = 2\nc = 3\nd = 4\ne = 5\n";
+        let mut changes = FileChanges {
+            added: LineSet::from_ranges(vec![(1, 3), (5, 5)]),
+            deletions: vec![4],
+        };
+        // Replace lines 1..=3 (`a = 1\nb = 2\nc = 3`) with a single line (`abc = 6`, delta = -2).
+        let edit = TextEdit {
+            span: Span { start: 0, end: 17 },
+            replacement: "abc = 6".into(),
+        };
+        let noop = TextEdit {
+            span: Span { start: 18, end: 23 },
+            replacement: "d = 9".into(),
+        };
+        changes.remap(source, &[&edit, &noop]);
+        assert_eq!(changes.added, LineSet::Ranges(vec![(1, 1), (3, 3)]));
+        assert_eq!(changes.deletions, vec![2]);
     }
 
     #[test]

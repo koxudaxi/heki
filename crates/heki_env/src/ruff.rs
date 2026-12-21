@@ -25,8 +25,8 @@ pub(crate) fn inherit_excludes(config: &mut HekiConfig, pyproject: &toml::Table)
             let Some(pattern) = normalize_exclude(raw) else {
                 continue;
             };
-            if !config.extend_exclude.iter().any(|e| e == pattern) {
-                config.extend_exclude.push(pattern.to_owned());
+            if !config.extend_exclude.iter().any(|e| e == &pattern) {
+                config.extend_exclude.push(pattern);
             }
         }
     }
@@ -34,15 +34,29 @@ pub(crate) fn inherit_excludes(config: &mut HekiConfig, pyproject: &toml::Table)
 
 /// Normalize a Ruff exclude pattern for heki's glob matcher, dropping empty or unsupported
 /// patterns so another tool's syntax never breaks heki configuration loading.
-fn normalize_exclude(raw: &str) -> Option<&str> {
-    let pattern = raw.trim_end_matches('/');
-    let body = pattern.strip_prefix("./").unwrap_or(pattern);
+///
+/// In Ruff, a trailing slash (`generated/`, `tests/functional/`) anchors the pattern to the
+/// project root rather than matching any nested component; prefixing `./` preserves that anchoring
+/// in heki's exclude matcher.
+fn normalize_exclude(raw: &str) -> Option<String> {
+    let trimmed = raw.trim_end_matches('/');
+    let body = trimmed.strip_prefix("./").unwrap_or(trimmed);
     if body.is_empty() || body == "." {
         return None;
     }
     let below = format!("{body}/**");
-    (crate::glob::AnyGlob::new(body).is_ok() && crate::glob::AnyGlob::new(&below).is_ok())
-        .then_some(pattern)
+    if !(crate::glob::AnyGlob::new(body).is_ok() && crate::glob::AnyGlob::new(&below).is_ok()) {
+        return None;
+    }
+    if raw.ends_with('/')
+        && !trimmed.starts_with("./")
+        && !trimmed.starts_with('/')
+        && !trimmed.starts_with("**/")
+    {
+        Some(format!("./{trimmed}"))
+    } else {
+        Some(trimmed.to_owned())
+    }
 }
 
 #[cfg(test)]
@@ -54,7 +68,7 @@ mod tests {
     fn inherits_ruff_exclude_and_extend_exclude_from_pyproject() {
         let toml = r#"
 [tool.ruff]
-exclude = ["tests/functional/", "vendor"]
+exclude = ["tests/functional/", "vendor", "**/fixtures/"]
 extend-exclude = ["generated", "vendor"]
 "#;
         let cfg = ConfigLayout::PyProject
@@ -63,7 +77,7 @@ extend-exclude = ["generated", "vendor"]
         assert_eq!(cfg.exclude, None);
         assert_eq!(
             cfg.extend_exclude,
-            vec!["tests/functional", "vendor", "generated"]
+            vec!["./tests/functional", "vendor", "**/fixtures", "generated"]
         );
     }
 
@@ -112,7 +126,7 @@ extend-exclude = "not-an-array"
         let cfg = ConfigLayout::PyProject
             .parse(Path::new("pyproject.toml"), toml, Path::new("."))
             .unwrap();
-        assert_eq!(cfg.extend_exclude, vec!["ok_dir"]);
+        assert_eq!(cfg.extend_exclude, vec!["./ok_dir"]);
     }
 
     #[test]
@@ -129,7 +143,7 @@ extend-exclude = "not-an-array"
         let cfg = ConfigLayout::TopLevel
             .parse(&heki_toml, "extend-exclude = [\"build_out\"]\n", &dir)
             .unwrap();
-        assert_eq!(cfg.extend_exclude, vec!["build_out", "tests/fixtures"]);
+        assert_eq!(cfg.extend_exclude, vec!["build_out", "./tests/fixtures"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

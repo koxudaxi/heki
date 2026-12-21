@@ -291,7 +291,13 @@ struct CheckArgs {
     #[arg(
         long,
         value_name = "REF",
-        conflicts_with_all = ["touched", "watch", "update_baseline"]
+        conflicts_with_all = [
+            "touched",
+            "watch",
+            "update_baseline",
+            "generate_prompt",
+            "report_suppressed"
+        ]
     )]
     since: Option<String>,
     /// Show every individual `invalid-syntax` diagnostic in text output even when more than five

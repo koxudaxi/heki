@@ -1078,6 +1078,7 @@ fn fix_in_memory(
     let mut overrides: FxHashMap<PathBuf, String> = FxHashMap::default();
     let mut originals: BTreeMap<PathBuf, String> = BTreeMap::new();
     let mut applied_to: FxHashMap<PathBuf, usize> = FxHashMap::default();
+    let mut remapped_since = since_diff.cloned();
     let mut total = 0;
     let mut not_touched;
     let mut passes = 0;
@@ -1103,6 +1104,16 @@ fn fix_in_memory(
                 continue;
             };
             let fixed = fix_python_source(&shown_text(&file.path), &file.source, groups);
+            if let Some(since) = &mut remapped_since
+                && !fixed.applied.is_empty()
+            {
+                let edits: Vec<&TextEdit> = fixed
+                    .applied
+                    .iter()
+                    .flat_map(|&idx| groups[idx].iter())
+                    .collect();
+                since.remap_file(&file.path, &file.source, &edits);
+            }
             pass += fixed.applied.len();
             *applied_to.entry(file.path.clone()).or_default() += fixed.applied.len();
             refused.extend(fixed.refused);
@@ -1117,7 +1128,7 @@ fn fix_in_memory(
             break a;
         }
         let read = read_pass(args, paths, Some(&overrides))?;
-        a = analyze(args, paths, read, baseline, since_diff)?;
+        a = analyze(args, paths, read, baseline, remapped_since.as_ref())?;
     };
     let files = originals
         .into_iter()
@@ -1269,15 +1280,15 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
         .as_deref()
         .map(|git_ref| crate::since::collect(git_ref, &paths.analyzed))
         .transpose()?;
+    let read = read_pass(args, &paths, None)?;
+    // A baseline that cannot be read stops the run before a fix is planned or a file written.
+    // It is read once, before the cache key takes its digest.
+    let baseline = RunBaseline::load(args, &read.sources.env)?;
     if let Some(diff) = &since_diff
         && diff.is_empty()
     {
         return crate::since::finish_empty(&diff.git_ref, args, &styles);
     }
-    let read = read_pass(args, &paths, None)?;
-    // A baseline that cannot be read stops the run before a fix is planned or a file written.
-    // It is read once, before the cache key takes its digest.
-    let baseline = RunBaseline::load(args, &read.sources.env)?;
     let first = analyze(args, &paths, read, &baseline, since_diff.as_ref())?;
     if args.diff {
         let run = fix_in_memory(args, &paths, first, &baseline, since_diff.as_ref())?;
@@ -1327,12 +1338,17 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
         analyzed = if run.fixes == 0 {
             run.last
         } else {
+            let refreshed_since = args
+                .since
+                .as_deref()
+                .map(|git_ref| crate::since::collect(git_ref, &paths.analyzed))
+                .transpose()?;
             analyze(
                 args,
                 &paths,
                 read_pass(args, &paths, None)?,
                 &baseline,
-                since_diff.as_ref(),
+                refreshed_since.as_ref(),
             )?
         };
     }

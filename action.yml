@@ -14,11 +14,11 @@ inputs:
     required: false
     default: ""
   args:
-    description: "Additional arguments passed to `heki check`"
+    description: "Additional arguments passed to `heki check` (whitespace or newline separated)"
     required: false
     default: ""
   paths:
-    description: "Paths to analyze (defaults to `.`)"
+    description: "Paths to analyze (whitespace or newline separated; defaults to `.`)"
     required: false
     default: "."
   working-directory:
@@ -49,13 +49,18 @@ runs:
         fi
         cmd=(uvx "$pkg" check)
         since="$HEKI_ACTION_SINCE"
+        auto_since=false
         if [ -z "$since" ] && [ -n "$HEKI_PR_BASE_SHA" ]; then
           since="$HEKI_PR_BASE_SHA"
+          auto_since=true
         fi
         if [ -n "$since" ] && [ "$since" != "none" ]; then
           if ! git rev-parse --verify --quiet "${since}^{tree}" >/dev/null 2>&1; then
-            git fetch --no-tags --depth=1 origin "$since" 2>/dev/null || true
-            if ! git rev-parse --verify --quiet "${since}^{tree}" >/dev/null 2>&1 && [ -n "$HEKI_PR_BASE_REF" ]; then
+            if git fetch --no-tags --depth=1 origin "$since" 2>/dev/null; then
+              if ! git rev-parse --verify --quiet "${since}^{tree}" >/dev/null 2>&1 && git rev-parse --verify --quiet "FETCH_HEAD^{tree}" >/dev/null 2>&1; then
+                since="FETCH_HEAD"
+              fi
+            elif [ "$auto_since" = "true" ] && [ -n "$HEKI_PR_BASE_REF" ]; then
               git fetch --no-tags --depth=1 origin "$HEKI_PR_BASE_REF" 2>/dev/null || true
               if git rev-parse --verify --quiet "FETCH_HEAD^{tree}" >/dev/null 2>&1; then
                 since="FETCH_HEAD"
@@ -65,11 +70,19 @@ runs:
           cmd+=(--since "$since")
         fi
         if [ -n "$HEKI_ACTION_ARGS" ]; then
-          read -r -a extra_args <<< "$HEKI_ACTION_ARGS"
-          cmd+=("${extra_args[@]}")
+          while IFS= read -r line; do
+            if [ -n "$line" ]; then
+              read -r -a words <<< "$line"
+              cmd+=("${words[@]}")
+            fi
+          done <<< "$HEKI_ACTION_ARGS"
         fi
         if [ -n "$HEKI_ACTION_PATHS" ]; then
-          read -r -a path_args <<< "$HEKI_ACTION_PATHS"
-          cmd+=("${path_args[@]}")
+          while IFS= read -r line; do
+            if [ -n "$line" ]; then
+              read -r -a words <<< "$line"
+              cmd+=("${words[@]}")
+            fi
+          done <<< "$HEKI_ACTION_PATHS"
         fi
         "${cmd[@]}"

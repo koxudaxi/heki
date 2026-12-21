@@ -58,10 +58,22 @@ impl Repo {
     }
 
     fn check(&self, args: &[&str]) -> (i32, String, String) {
+        self.run_check(args, false)
+    }
+
+    fn check_cached(&self, args: &[&str]) -> (i32, String, String) {
+        self.run_check(args, true)
+    }
+
+    fn run_check(&self, args: &[&str], cached: bool) -> (i32, String, String) {
         let mut cmd = common::heki_command();
         cmd.arg("check").args(args).current_dir(&self.dir);
         for var in ["FORCE_COLOR", "CLICOLOR_FORCE", "NO_COLOR", "CLICOLOR"] {
             cmd.env_remove(var);
+        }
+        if cached {
+            cmd.env_remove("HEKI_NO_CACHE");
+            cmd.env("HEKI_CACHE_TRACE", "1");
         }
         let out = cmd.output().expect("run heki");
         (
@@ -274,14 +286,27 @@ fn since_reports_clean_exit_2_errors_for_invalid_git_state_and_args() {
 #[test]
 fn inherits_tool_ruff_excludes_from_pyproject_unless_heki_overrides_exclude() {
     let r = Repo::new("ruff_excludes");
+    // Trailing-slash `[tool.ruff]` excludes anchor at the project root (not nested components).
     r.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.ruff]\nexclude = [\"tests/functional/\"]\nextend-exclude = [\"generated\"]\n",
+        "[project]\nname = \"t\"\n\n[tool.ruff]\nexclude = [\"tests/functional/\", \"generated/\"]\n",
     )
     .write("app/ok.py", "def f():\n    return 1\n")
     .write("tests/functional/broken.py", "def bad(:\n")
-    .write("generated/broken.py", "x = = 1\n");
+    .write("generated/broken.py", "x = = 1\n")
+    .write("pkg/generated/nested.py", "def bad_nested(:\n");
 
+    let (code, stdout, stderr) = r.check(&["--output-format", "concise"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("pkg/generated/nested.py:1:16: invalid-syntax"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("tests/functional/broken.py"), "{stdout}");
+    assert!(!stdout.contains("generated/broken.py"), "{stdout}");
+
+    // Removing the nested broken file leaves the repo clean.
+    std::fs::remove_file(r.dir.join("pkg/generated/nested.py")).unwrap();
     let (code, stdout, stderr) = r.check(&[]);
     assert_eq!(code, 0, "{stdout}{stderr}");
     assert!(stdout.is_empty(), "{stdout}");
@@ -364,7 +389,8 @@ fn since_handles_touched_function_headers_syntax_errors_cache_and_tree_refs() {
         "app/service.py",
         "import time\n\nasync def handler():\n    time.sleep(1)\n",
     );
-    let (code, stdout, stderr) = r.check(&["--since", "HEAD", "--output-format", "concise"]);
+    // First cached run populates the cache; second identical run hits the cache cleanly.
+    let (code, stdout, stderr) = r.check_cached(&["--since", "HEAD", "--output-format", "concise"]);
     assert_eq!(code, 1, "{stdout}{stderr}");
     assert!(stdout.contains("app/service.py:4:5: EFF101"), "{stdout}");
     assert!(!stdout.contains("invalid-syntax"), "{stdout}");
@@ -373,14 +399,14 @@ fn since_handles_touched_function_headers_syntax_errors_cache_and_tree_refs() {
         "{stderr}"
     );
 
-    // Second identical `--since` run hits the cache cleanly.
-    let (code, stdout, stderr) = r.check(&["--since", "HEAD", "--output-format", "concise"]);
+    let (code, stdout, stderr) = r.check_cached(&["--since", "HEAD", "--output-format", "concise"]);
     assert_eq!(code, 1, "{stdout}{stderr}");
     assert!(stdout.contains("app/service.py:4:5: EFF101"), "{stdout}");
+    assert!(stderr.contains("heki cache: hit"), "{stderr}");
 
-    // Editing a changed file into broken syntax reports `invalid-syntax` for that file (warm hit).
+    // Editing a changed file triggers warm incremental restore and reports `invalid-syntax`.
     r.write("app/service.py", "async def broken(:\n");
-    let (code, stdout, stderr) = r.check(&["--since", "HEAD", "--output-format", "concise"]);
+    let (code, stdout, stderr) = r.check_cached(&["--since", "HEAD", "--output-format", "concise"]);
     assert_eq!(code, 1, "{stdout}{stderr}");
     assert!(
         stdout.contains("app/service.py:1:18: invalid-syntax"),
@@ -394,4 +420,84 @@ fn since_handles_touched_function_headers_syntax_errors_cache_and_tree_refs() {
     let (code, stdout, stderr) = r.check(&["--since", empty_tree, "--output-format", "concise"]);
     assert_eq!(code, 1, "{stdout}{stderr}");
     assert!(stdout.contains("fixtures/bad1.py"), "{stdout}");
+}
+
+#[test]
+fn since_handles_spaces_deletions_interhunk_binary_and_multiline_fix_remap() {
+    let r = Repo::new("codex_regressions");
+    r.init_git()
+        .write("has spaces/mod.py", "x = 1\n")
+        .write(
+            "app/delete_only.py",
+            "import time\n\nasync def f(flag):\n    return 0\n    time.sleep(1)\n",
+        )
+        .write(
+            "app/interhunk.py",
+            "a = 1\nlegacy = 2  # type: ignore\nc = 3\n",
+        )
+        .write("app/remap.py", "def f(items):\n    return items\n\nx = 1\n")
+        .write("app/triple_plus.py", "a = 1\nb = 2\nc = 3\nd = 4\n")
+        .commit_all("initial");
+
+    // Empty diff still validates configuration errors (exit code 2).
+    let (code, _, stderr) = r.check(&["--since", "HEAD", "--config", "missing.toml"]);
+    assert_eq!(code, 2, "{stderr}");
+
+    // 1. Tracked file with spaces in its path is detected.
+    r.write("has spaces/mod.py", "x = 1  # type: ignore\n");
+    // 2. Deletion-only change removing early `return` exposes EFF101.
+    r.write(
+        "app/delete_only.py",
+        "import time\n\nasync def f(flag):\n    time.sleep(1)\n",
+    );
+    // 3. `diff.interHunkContext = 3` must not flag untouched line 2 between edits on lines 1 and 3.
+    r.git(&["config", "diff.interHunkContext", "3"]);
+    r.write(
+        "app/interhunk.py",
+        "a = 10\nlegacy = 2  # type: ignore\nc = 30\n",
+    );
+    // 4. Added `++ value` line (`+++ value` in diff) must not drop subsequent hunks.
+    r.write(
+        "app/triple_plus.py",
+        "a = 1\nb = ++ 2\nc = 3\nd = 4  # type: ignore\n",
+    );
+    // 5. Staged NUL-byte Python file (classified binary by git) is still reported as invalid-syntax.
+    std::fs::write(r.dir.join("app/nul.py"), b"x = 1\0\n").unwrap();
+    r.git(&["add", "app/nul.py"]);
+
+    let (code, stdout, stderr) = r.check(&["--since", "HEAD", "--output-format", "concise"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("has spaces/mod.py:1:8: inline-suppression"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("app/delete_only.py:4:5: EFF101"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("app/interhunk.py"), "{stdout}");
+    assert!(
+        stdout.contains("app/triple_plus.py:4:8: inline-suppression"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("app/nul.py:1:"), "{stdout}");
+
+    // 6. Multiline OPT101 fix shifting line numbers still reports a newly added `# type: ignore`.
+    let r2 = Repo::new("multiline_fix_remap");
+    r2.init_git()
+        .write("app/m.py", "def f(items):\n    return items\n")
+        .commit_all("initial");
+    r2.write(
+        "app/m.py",
+        "def f(items):\n    out = []\n    for i in items:\n        out = out + [\n            i\n        ]\n    z = 1  # type: ignore\n    return out\n",
+    );
+    let (code, stdout, stderr) =
+        r2.check(&["--since", "HEAD", "--fix", "--output-format", "concise"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(stdout.contains("inline-suppression"), "{stdout}");
+    assert!(
+        std::fs::read_to_string(r2.dir.join("app/m.py"))
+            .unwrap()
+            .contains("out.append(i)")
+    );
 }
