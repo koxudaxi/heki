@@ -21095,3 +21095,201 @@ from pkg.extra import *
         .collect();
     assert!(writes.is_empty(), "{writes:#?}");
 }
+
+/// Shadowed aliases, conditional class rebindings, conditional aliases alongside module
+/// `__getattr__`, and alias chains exhausting the hop bound never promote blocking calls to exact
+/// `EFF101`, while unrelated dynamic `setattr` writes on a re-exporting module do not drop an
+/// exact `EFF101` on a statically fixed import.
+#[test]
+fn exact_alias_edge_cases_preserve_uncertainty_and_r1_precision() {
+    let models = "\
+import time
+
+
+class Slow:
+    def get(self) -> None:
+        time.sleep(1)
+
+
+class Fast(Slow):
+    def get(self) -> None:
+        pass
+
+
+class OtherFast:
+    def get(self) -> None:
+        pass
+";
+    let star_override = "\
+from pkg.models import OtherFast
+
+Alias = OtherFast
+";
+    let star_mod = "\
+from pkg.models import Slow
+
+Alias = Slow
+from pkg.star_override import *
+";
+    let cond_class = "\
+import time
+
+FLAG = False
+
+
+class CondSlow:
+    def get(self) -> None:
+        time.sleep(1)
+
+
+class CondFast(CondSlow):
+    def get(self) -> None:
+        pass
+
+
+if FLAG:
+    CondSlow = CondFast
+";
+    let cond_api = "\
+from pkg.cond_class import CondSlow
+
+Alias = CondSlow
+";
+    let getattr_mod = "\
+from pkg.models import Fast, Slow
+
+USE_SLOW = False
+if USE_SLOW:
+    Alias = Slow
+
+
+def __getattr__(name: str):
+    if name == \"Alias\":
+        return Fast
+    raise AttributeError(name)
+";
+    let long_chain = "\
+import time
+
+
+class ChainSlow:
+    def get(self) -> None:
+        time.sleep(1)
+
+
+class ChainFast(ChainSlow):
+    def get(self) -> None:
+        pass
+
+
+ChainSlow = ChainFast
+A1 = ChainSlow
+A2 = A1
+A3 = A2
+A4 = A3
+A5 = A4
+A6 = A5
+A7 = A6
+A8 = A7
+";
+    let dyn_api = "\
+from pkg.models import Slow
+";
+    let dyn_writer = "\
+from pkg import dyn_api
+
+
+def attach(name: str, value: object) -> None:
+    setattr(dyn_api, f\"extra_{name}\", value)
+";
+    let use_mod = "\
+from pkg import cond_api, dyn_api, long_chain, star_mod
+from pkg.getattr_mod import Alias as GetattrAlias
+
+
+async def via_star_shadowed() -> None:
+    star_mod.Alias().get()
+
+
+async def via_cond_class_alias() -> None:
+    cond_api.Alias().get()
+
+
+async def via_getattr_alias() -> None:
+    GetattrAlias().get()
+
+
+async def via_long_chain() -> None:
+    long_chain.A8().get()
+
+
+async def via_unrelated_dyn_setattr() -> None:
+    dyn_api.Slow().get()
+";
+    let p = Project::new("exact_alias_edge_cases");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/models.py", models)
+        .write("pkg/star_override.py", star_override)
+        .write("pkg/star_mod.py", star_mod)
+        .write("pkg/cond_class.py", cond_class)
+        .write("pkg/cond_api.py", cond_api)
+        .write("pkg/getattr_mod.py", getattr_mod)
+        .write("pkg/long_chain.py", long_chain)
+        .write("pkg/dyn_api.py", dyn_api)
+        .write("pkg/dyn_writer.py", dyn_writer)
+        .write("pkg/use.py", use_mod);
+    let found = check(&p);
+    let exact_eff101: BTreeSet<&str> = found
+        .iter()
+        .filter(|d| d["rule_code"] == "EFF101" && d["certainty"] == "exact")
+        .filter_map(|d| d["qualname"].as_str())
+        .collect();
+    for uncertain in [
+        "via_star_shadowed",
+        "via_cond_class_alias",
+        "via_getattr_alias",
+        "via_long_chain",
+    ] {
+        assert!(
+            !exact_eff101.contains(uncertain),
+            "{uncertain} must not produce exact EFF101: {found:#?}"
+        );
+    }
+    assert!(
+        exact_eff101.contains("via_unrelated_dyn_setattr"),
+        "unrelated dynamic setattr must not drop exact EFF101: {found:#?}"
+    );
+}
+
+/// An initializer assigning parameters to many distinct attributes alongside many subclasses
+/// shares one class-wide store-facts entry and its declaration keys across all attributes even
+/// with cache recording active.
+#[test]
+fn many_distinct_init_attr_writes_with_many_subclasses_stay_linear() {
+    let shape = |n: usize| {
+        let mut lines = vec![
+            "class Base:".to_owned(),
+            "    def __init__(self, x: int) -> None:".to_owned(),
+        ];
+        for i in 0..n {
+            lines.push(format!("        self.a{i} = x"));
+        }
+        for i in 0..n {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("class Sub{i}(Base):"),
+                "    pass".to_owned(),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_distinct_init_writes_subclasses_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    check_linear(400, shape);
+    // Also exercise the cached (declaration-recording) path on the combined shape.
+    let cached = shape(400);
+    let out = run(&cached, &["check", "--output-format", "json", "."], &[0, 1]);
+    let found: Vec<Value> = serde_json::from_slice(&out).unwrap();
+    assert!(found.is_empty(), "{found:#?}");
+}

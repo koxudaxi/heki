@@ -275,11 +275,11 @@ fn class_read<'n>(
     }
 }
 
-/// Whether a call of the name `read` makes an instance of exactly the class `made`: the name
-/// holds it whenever it is read ([`ProjectDecls::exact_value`]), and the class constructs
-/// exactly ([`ProjectDecls::constructs_exactly`]).
+/// Whether `read` names `made` unambiguously ([`ProjectDecls::exact_value`]) and constructs it
+/// alone ([`ProjectDecls::holds_class_alone`], [`ProjectDecls::constructs_exactly`]).
 fn names_exactly(cx: &TypeCtx<'_>, read: &str, made: &str) -> bool {
     cx.project.exact_value(read, cx.asker()).as_deref() == Some(made)
+        && cx.project.holds_class_alone(made, cx.asker())
         && cx.project.constructs_exactly(made, cx.asker())
 }
 
@@ -5488,14 +5488,13 @@ impl<'e, 'a> Engine<'e, 'a> {
         t.map(|t| t.opened_as(read.and_then(Ty::opening)))
     }
 
-    /// The member `name` of the module or library class `recv` names (`os.listdir`), through
-    /// re-exports and module aliases; an open module stays open ([`Self::unlocked_from`]).
+    /// The member `name` of `recv` (`os.listdir`), following only unambiguous static aliases.
     fn module_member(&self, recv: Option<&Ty>, name: &str) -> Option<String> {
-        let project = &self.cx.project;
+        let (cx, p) = (self.cx, self.cx.project);
         match recv?.through_open() {
-            Ty::Ref(fqn) if !project.is_project_class(fqn) => {
-                let target = project.object_named(&format!("{fqn}.{name}"), self.cx.asker());
-                Some(self.cx.outside_object(target))
+            Ty::Ref(fqn) if !p.is_project_class(fqn) => {
+                let target = p.exact_or_canonical(&format!("{fqn}.{name}"), cx.asker());
+                Some(cx.outside_object(target))
             }
             _ => None,
         }

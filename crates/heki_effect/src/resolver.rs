@@ -6233,9 +6233,6 @@ enum NewInstance {
     NotInitialized,
     /// [`ProjectDecls::construction_unknown`].
     Unknown,
-    /// Whether storing the attributes of the class's `__init__` chain writes directly into the
-    /// instance on every class an instance may be ([`ProjectDecls::constructor`]).
-    InitStoresPlain,
 }
 
 /// Why an attribute (or `TypedDict` key) of a project class is read-only (`MUT108`, `MUT120`).
@@ -9133,7 +9130,8 @@ impl ProjectDecls {
         let mut aliased_in: Option<String> = None;
         let mut declared_only = false;
         let mut opened = false;
-        for _ in 0..MAX_ALIAS_CHASE {
+        let mut steps = 0;
+        while steps < MAX_ALIAS_CHASE {
             let Some((m, rest)) = self.split_module(&cur) else {
                 break;
             };
@@ -9195,17 +9193,7 @@ impl ProjectDecls {
                 Some(_) if held && rebound() => return None,
                 // Another binding of the name on another path: one of them ([`NamedObject::on_paths`]).
                 Some(_) if m.alias_paths.contains_key(first) => break,
-                Some(target)
-                    if held
-                        && (swapped(target)
-                            || (exact
-                                && (param_stored(target)
-                                    || self.global_rebound_by_store(
-                                        m,
-                                        &member_fqn(&m.module_name, first),
-                                        how.asker(),
-                                    )))) =>
-                {
+                Some(target) if held && (swapped(target) || (exact && param_stored(target))) => {
                     return None;
                 }
                 Some(target) => {
@@ -9250,6 +9238,7 @@ impl ProjectDecls {
                             target
                         }
                         Some(_) => break,
+                        None if exact && m.alias_paths.contains_key(first) => return None,
                         // A name the module binds no other way is what its star imports bind,
                         // else what its `__getattr__` serves or its `if TYPE_CHECKING:` import
                         // binds.
@@ -9284,6 +9273,10 @@ impl ProjectDecls {
                 break;
             }
             cur = next;
+            steps += 1;
+        }
+        if exact && steps == MAX_ALIAS_CHASE {
+            return None;
         }
         Some(Followed {
             name: cur,
