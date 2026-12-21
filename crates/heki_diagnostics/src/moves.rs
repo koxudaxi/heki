@@ -375,22 +375,14 @@ struct Search<'a, 'b> {
     batch_heap: BinaryHeap<(u64, usize)>,
 }
 
-impl Search<'_, '_> {
-    /// Return whether `caps` can jointly accommodate the contiguous run of identical demands
-    /// starting at `depth`. This is a sound necessary condition (never prunes a valid plan).
-    fn can_fit_run(&self, depth: usize, caps: &[Cap]) -> bool {
-        let need = self.regs[self.multi[depth]].need;
-        let required = self.run_len[depth];
-        let mut total = 0u64;
-        for &cap in caps {
-            total += cap.max_copies(need);
-            if total >= required {
-                return true;
-            }
-        }
-        false
-    }
+/// Total upper bound on how many copies of `need` fit simultaneously across `caps`.
+fn total_copies(caps: &[Cap], need: Need) -> u128 {
+    caps.iter()
+        .map(|cap| u128::from(cap.max_copies(need)))
+        .sum()
+}
 
+impl Search<'_, '_> {
     fn state_fingerprint(&mut self, depth: usize, caps: &[Cap]) -> (u64, u64) {
         self.scratch.copy_from_slice(caps);
         self.scratch.sort_unstable();
@@ -416,6 +408,15 @@ impl Search<'_, '_> {
     ) -> Option<(u64, usize)> {
         let need = self.regs[self.multi[depth]].need;
         let min_child_exact = self.suffix_exact[depth + 1];
+        let child_depth = depth + 1;
+        let child_run = (child_depth < self.multi.len()).then(|| {
+            let child_need = self.regs[self.multi[child_depth]].need;
+            (
+                total_copies(caps, child_need),
+                child_need,
+                u128::from(self.run_len[child_depth]),
+            )
+        });
         self.seen_caps.clear();
         self.batch_heap.clear();
         let mut has_more = false;
@@ -427,6 +428,12 @@ impl Search<'_, '_> {
             let spent_exact = cap.exact - next.exact;
             if rem_exact - spent_exact < min_child_exact {
                 continue;
+            }
+            if let Some((total, child_need, required)) = child_run {
+                let loss = u128::from(cap.max_copies(child_need) - next.max_copies(child_need));
+                if total - loss < required {
+                    continue;
+                }
             }
             if !self.seen_caps.insert(cap) {
                 continue;
@@ -485,7 +492,10 @@ impl Search<'_, '_> {
     /// ascending `(exact_spill, group)` branching order, O(1) capacity deduplication, and bounded
     /// heap memory.
     fn run(&mut self, caps: &mut [Cap], rem_exact: u64, assignment: &mut [Option<usize>]) -> bool {
-        if rem_exact < self.suffix_exact[0] || !self.can_fit_run(0, caps) {
+        let root_need = self.regs[self.multi[0]].need;
+        if rem_exact < self.suffix_exact[0]
+            || total_copies(caps, root_need) < u128::from(self.run_len[0])
+        {
             return false;
         }
         let root_state = self.state_fingerprint(0, caps);
@@ -524,11 +534,6 @@ impl Search<'_, '_> {
                         // `rem_count >= unit_count` and `rem_exact >= unit_exact` guarantee
                         // `assign_units` succeeds at a leaf.
                         return assign_units(caps, self.units, self.regs, assignment);
-                    }
-                    if !self.can_fit_run(child_depth, caps) {
-                        assignment[idx] = None;
-                        caps[g] = prev;
-                        continue;
                     }
                     if self.steps >= MAX_SEARCH_STEPS {
                         return false;
@@ -1403,5 +1408,40 @@ mod tests {
         assert!(!search.run(&mut caps, rem_exact, &mut assignment));
         assert_eq!(search.steps, MAX_SEARCH_STEPS);
         assert!(search.cand_pool.capacity() <= MAX_SEARCH_STEPS * FRAME_BATCH_CAP);
+    }
+
+    #[test]
+    fn distinct_group_run_filtering_avoids_cubic_probe_cost() {
+        let mut counts = BTreeMap::new();
+        let mut groups = BaselineGroups::default();
+        let mut idx = 0usize;
+        for c in 34..=65u32 {
+            for e in 1..=32u32 {
+                let group = format!("g{idx:04}");
+                let key = k("old.py", &format!("p{idx:04}"));
+                counts.insert(key.clone(), tally(c, c - e));
+                groups
+                    .reasons
+                    .insert(group.clone(), format!("reason for {group}"));
+                groups.of.insert(key, group);
+                idx += 1;
+            }
+        }
+        let mut current = BTreeMap::new();
+        for i in 0..2usize {
+            current.insert(k("new.py", &format!("a{i}")), tally(34, 33));
+            current.insert(k("new.py", &format!("b{i}")), tally(33, 0));
+        }
+        let base = RatchetBaseline {
+            counts,
+            version: BaselineVersion::V8,
+            written_by: None,
+            groups,
+            contracts: BTreeMap::new(),
+            families: Default::default(),
+        };
+        let cmp = base.compare(&current);
+        let moves = base.moves(&cmp, &current, &|_| true, &|_| true);
+        assert_eq!(moves.len(), 2);
     }
 }
