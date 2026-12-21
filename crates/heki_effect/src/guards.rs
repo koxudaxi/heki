@@ -271,13 +271,7 @@ pub(crate) fn literal_fact(literal: &ConstLiteral) -> Option<ArgFact> {
 /// class says nothing of the literal a case may test.
 pub(crate) fn fact_outcome(fact: &ArgFact, test: &GuardTest, of_param: bool) -> Option<bool> {
     match test {
-        GuardTest::Value(t)
-            if of_param
-                && matches!(&**t, ValueTest::Cases { cases, .. }
-                    if !cases.iter().any(|(case, uri, _)| case.holds(fact, *uri))) =>
-        {
-            None
-        }
+        GuardTest::Value(t) if of_param && t.deferred_for_param(fact) => None,
         GuardTest::Value(t) => t.outcome(fact),
         GuardTest::Equals(literals) => {
             let c = ConstArg::of_fact(fact)?;
@@ -328,14 +322,10 @@ impl<'l> EqualityKey<'l> {
 pub(crate) enum Given {
     Holds,
     Fails,
-    /// The caller's own parameter decides it: its callers do.
     Caller(u8),
 }
 
-/// [`Given`] of `test` at a call binding `b`: the caller's own parameter hands it on to its
-/// callers, as a value computed from its parameters leaves a case to them (R6); any other value
-/// passes a test of cases as the call decides its own argument, one heki cannot evaluate passing
-/// none of them (R6), and a test of states by its class.
+/// [`Given`] of `test` at a call binding `b`.
 pub(crate) fn given(b: &ArgBinding, test: &ValueTest) -> Given {
     let caller = match &b.input {
         Some(GuardSubject { param, attr: None }) => Some(*param),
@@ -345,6 +335,9 @@ pub(crate) fn given(b: &ArgBinding, test: &ValueTest) -> Given {
         ValueTest::Cases { .. } if caller.is_some() || b.from_params => None,
         ValueTest::Cases { .. } => test.outcome(b.fact.as_deref().unwrap_or(&ArgFact::default())),
         ValueTest::States(_) => b.fact.as_deref().and_then(|f| test.outcome(f)),
+        ValueTest::NotDdl => (b.fact.as_deref().is_some_and(|f| f.is_ddl))
+            .then_some(false)
+            .or_else(|| caller.is_none().then_some(true)),
     };
     match (decided, caller) {
         (Some(true), _) => Given::Holds,
@@ -354,6 +347,14 @@ pub(crate) fn given(b: &ArgBinding, test: &ValueTest) -> Given {
 }
 
 impl ValueTest {
+    fn deferred_for_param(&self, fact: &ArgFact) -> bool {
+        match self {
+            Self::Cases { cases, .. } => !cases.iter().any(|(c, u, _)| c.holds(fact, *u)),
+            Self::NotDdl => !fact.is_ddl,
+            Self::States(_) => false,
+        }
+    }
+
     /// The outcome on a value `fact` describes: the first case it passes, or `otherwise`; the
     /// one of its class among the states.
     pub(crate) fn outcome(&self, fact: &ArgFact) -> Option<bool> {
@@ -366,11 +367,9 @@ impl ValueTest {
             ),
             Self::States(states) => {
                 let class = fact.class.as_deref()?;
-                states
-                    .iter()
-                    .find(|(state, _)| state == class)
-                    .map(|(_, outcome)| *outcome)
+                states.iter().find(|(s, _)| s == class).map(|(_, o)| *o)
             }
+            Self::NotDdl => Some(!fact.is_ddl),
         }
     }
 }

@@ -26657,6 +26657,138 @@ fn lsp_diagnostics_equal_a_full_check_through_a_declaration_edit_in_a_widely_imp
 }
 
 #[test]
+fn lsp_diagnostics_equal_a_full_check_through_global_attr_and_ddl_helper_edits() {
+    const CONFIG: &str = "\
+[project]
+name = \"t\"
+
+[tool.heki.lint]
+select = [\"EFF103\", \"EFF201\"]
+
+[[tool.heki.effect-boundaries]]
+name = \"pure-domain\"
+scopes = [\"pkg.domain.persist\"]
+forbid = [\"blocking\"]
+";
+    const DB_SQLITE: &str = "\
+import sqlite3
+
+
+class Database:
+    def __init__(self, path):
+        self.conn = sqlite3.connect(path)
+
+
+_DB = Database(\"shop.db\")
+
+
+def connection():
+    return _DB.conn
+
+
+def run(conn: sqlite3.Connection, sql: str):
+    conn.execute(sql)
+";
+    const DB_MEMORY_OBJ: &str = "\
+import sqlite3
+
+
+class Database:
+    def __init__(self, path):
+        self.conn = object()
+
+
+_DB = Database(\"shop.db\")
+
+
+def connection():
+    return _DB.conn
+
+
+def run(conn: sqlite3.Connection, sql: str):
+    conn.execute(sql)
+";
+    const REPO: &str = "\
+from pkg import db
+
+
+def save(row):
+    conn = db.connection()
+    conn.execute(\"insert into t values (?)\", (row,))
+";
+    const DOMAIN_DDL: &str = "\
+import sqlite3
+from pkg import db, repo
+
+
+def persist(row):
+    repo.save(row)
+
+
+def migrate(conn: sqlite3.Connection, tables: list[str]):
+    for table in tables:
+        db.run(conn, f\"CREATE INDEX idx_{table} ON {table} (id)\")
+";
+    const DOMAIN_QUERY: &str = "\
+import sqlite3
+from pkg import db, repo
+
+
+def persist(row):
+    repo.save(row)
+
+
+def migrate(conn: sqlite3.Connection, tables: list[str]):
+    for table in tables:
+        db.run(conn, f\"SELECT id FROM {table}\")
+";
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/db.py", DB_SQLITE.to_owned()),
+        ("pkg/repo.py", REPO.to_owned()),
+        ("pkg/domain.py", DOMAIN_DDL.to_owned()),
+    ];
+    let mut s = Session::start_with("lsp_oracle_global_attr_ddl", CONFIG, files, false);
+    let eff201: &[(&str, &str)] = &[("pkg/domain.py", "EFF201")];
+    let eff103: &[(&str, &str)] = &[("pkg/domain.py", "EFF103")];
+    let steps = [
+        Step::new("initial global attr and ddl helper", Vec::new())
+            .present(eff201)
+            .absent(eff103),
+        Step::new(
+            "global object attribute drops sqlite connection type",
+            vec![save("pkg/db.py", DB_MEMORY_OBJ)],
+        )
+        .absent(eff201)
+        .absent(eff103),
+        Step::new(
+            "global object attribute restores sqlite connection type",
+            vec![save("pkg/db.py", DB_SQLITE)],
+        )
+        .present(eff201)
+        .absent(eff103),
+        Step::new(
+            "helper call changes from DDL to SELECT query",
+            vec![save("pkg/domain.py", DOMAIN_QUERY)],
+        )
+        .present(eff201)
+        .present(eff103),
+        Step::new(
+            "helper call returns to DDL statement",
+            vec![save("pkg/domain.py", DOMAIN_DDL)],
+        )
+        .present(eff201)
+        .absent(eff103),
+    ];
+    let mut failures = Vec::new();
+    for step in &steps {
+        failures.extend(s.run(step));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    s.lsp.stop(true);
+}
+
+#[test]
 fn lsp_diagnostics_equal_a_full_check_when_condition_aliases_or_indirect_bindings_change() {
     let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\"]\n\n\
         [[tool.heki.write-owners]]\nname = \"guarded\"\ntargets = [\"pkg.model.Model.x\"]\n\

@@ -163,17 +163,108 @@ impl Walk {
     }
 }
 
+/// Whether `symbol` is a SQL statement executor whose first positional argument is SQL text
+/// (excluding non-SQL `execute` methods such as Redis pipelines or PostgREST builders).
+fn is_sql_executor(symbol: &str) -> bool {
+    let method = symbol.rsplit('.').next().unwrap_or(symbol);
+    SQL_EXECUTORS.contains(&method)
+        && !symbol.starts_with("redis.")
+        && !symbol.starts_with("postgrest.")
+}
+
 impl Extractor<'_> {
+    /// Whether `v` is known to hold only DDL or setting statements (`CREATE`, `ALTER`, `DROP`,
+    /// `PRAGMA`), memoized per IR variable.
+    pub(super) fn is_ddl_var(&self, v: VarId) -> bool {
+        if let Some(&cached) = self.ddl_cache.borrow().get(&v) {
+            return cached;
+        }
+        let is_ddl = self
+            .statement_texts(v, &mut Walk::default())
+            .is_some_and(|texts| texts.iter().all(Text::is_ddl));
+        self.ddl_cache.borrow_mut().insert(v, is_ddl);
+        is_ddl
+    }
+
+    /// The parameter of the current function passed directly as the SQL statement to a DB-API
+    /// executor (`def run(conn, sql): conn.execute(sql)`), when `DbQuery` is in `effects`.
+    pub(super) fn sql_statement_param(
+        &self,
+        symbol: &str,
+        args: &[VarId],
+        effects: &std::collections::BTreeSet<heki_kb::ExecEffectKind>,
+    ) -> Option<u8> {
+        if !effects.contains(&heki_kb::ExecEffectKind::DbQuery) || !is_sql_executor(symbol) {
+            return None;
+        }
+        args.first().copied().and_then(|v| self.own_param(v))
+    }
+
+    /// Add `ValueTest::NotDdl` input/given guards and clear unconditional `DbQuery` when a
+    /// DB-API executor takes parameter `param` directly as its SQL statement.
+    pub(super) fn apply_sql_param_guards(
+        &self,
+        param: u8,
+        complete: bool,
+        by_value: &mut Vec<(heki_kb::ExecEffectKind, crate::InputGuard)>,
+        unconditional: &mut u16,
+        given: &mut Vec<(heki_kb::ExecEffectKind, u8, crate::ValueTest)>,
+    ) {
+        by_value.push((
+            heki_kb::ExecEffectKind::DbQuery,
+            crate::InputGuard {
+                subject: crate::GuardSubject { param, attr: None },
+                test: crate::GuardTest::Value(Box::new(crate::ValueTest::NotDdl)),
+                holds: true,
+            },
+        ));
+        *unconditional &= !crate::effect_bit(heki_kb::ExecEffectKind::DbQuery);
+        if self.opt_in.must_effects && complete {
+            given.push((
+                heki_kb::ExecEffectKind::DbQuery,
+                param,
+                crate::ValueTest::NotDdl,
+            ));
+        }
+    }
+
+    /// A flag of the catalog call that only `False` switches off (`Executor.shutdown(wait=...)`,
+    /// `Lock.acquire(blocking=...)`), passed on from a parameter of this function.
+    pub(super) fn forwarded_flag<'e>(
+        &self,
+        entry: &'e heki_kb::EcosystemEntry,
+        passed: super::Passed<'_>,
+    ) -> Option<(&'e [heki_kb::ExecEffectKind], u8)> {
+        entry.cases.iter().find_map(|c| {
+            if c.equals != Some(heki_kb::ArgLiteral::Bool(false)) {
+                return None;
+            }
+            let v = passed.var((c.arg, c.param.as_deref()))?;
+            let (p, None) = self.param_alias.get(&v)? else {
+                return None;
+            };
+            Some((c.effects.as_deref()?, *p))
+        })
+    }
+
+    /// A project class object held by `var` (`Child.build()`, `Child.helper()`).
+    pub(super) fn project_class_var(&self, var: VarId) -> Option<&str> {
+        match self.val(var)? {
+            crate::resolver::Val::Ref(c) | crate::resolver::Val::Class(c)
+                if self.cx.project.is_project_class(c) =>
+            {
+                Some(c.as_str())
+            }
+            _ => None,
+        }
+    }
+
     /// Whether the call of `symbol`, given `statement` first, runs a schema or setting statement
     /// (`cur.execute("CREATE TABLE IF NOT EXISTS ...")`): it is a statement executor, and every
     /// text the code lets the statement be is DDL. Other calls' first arguments are no
     /// statements (a Redis key named `created_at`).
     pub(super) fn runs_ddl(&self, symbol: &str, statement: Option<VarId>) -> bool {
-        let executes = SQL_EXECUTORS.contains(&symbol.rsplit('.').next().unwrap_or(symbol));
-        executes
-            && statement
-                .and_then(|v| self.statement_texts(v, &mut Walk::default()))
-                .is_some_and(|texts| texts.iter().all(Text::is_ddl))
+        is_sql_executor(symbol) && statement.is_some_and(|v| self.is_ddl_var(v))
     }
 
     /// Whether the call of `symbol`, given `statement` first, only reads or sets an option of its

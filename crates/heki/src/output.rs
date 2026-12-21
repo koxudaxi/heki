@@ -250,6 +250,7 @@ mod tests {
             unresolved_sites: Vec::new(),
             fold_key: None,
             open_records: Vec::new(),
+            heuristic_reason: None,
             contracts: Vec::new(),
             contract_entries: Vec::new(),
             allowed_examples: Vec::new(),

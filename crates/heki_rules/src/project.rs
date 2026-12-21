@@ -1589,6 +1589,7 @@ impl FileError {
             unresolved_sites: Vec::new(),
             fold_key: None,
             open_records: Vec::new(),
+            heuristic_reason: None,
             contracts: Vec::new(),
             contract_entries: Vec::new(),
             allowed_examples: Vec::new(),
@@ -2326,19 +2327,17 @@ impl Indexed {
         }
     }
 
-    /// The diagnostics of every enabled rule in the project's files, after inline suppressions
-    /// and with the reports on suppression comments the configuration asks for, without the
-    /// heuristic reports the selection withholds, and those.
+    /// The diagnostics of every enabled rule in the project's files.
     pub fn diagnose(&self) -> Result<(Vec<Diagnostic>, Vec<Diagnostic>), RuleConfigError> {
-        self.diagnose_units(&self.project.units(), false)
+        self.diagnose_units(&self.project.units(), self.selection.heuristic_enabled())
     }
 
-    /// [`Self::diagnose`], and the reports of the selected rules that inline suppressions hid
-    /// (not the heuristic reports the selection withholds), each with the suppression that hid
-    /// it, from the same analysis.
-    pub fn diagnose_recording_hidden(&self) -> Result<Diagnosed, RuleConfigError> {
+    pub fn diagnose_recording_hidden(
+        &self,
+        open_premises: bool,
+    ) -> Result<Diagnosed, RuleConfigError> {
         let units = self.project.units();
-        let mut diags = self.reports(&units, false)?;
+        let mut diags = self.reports(&units, open_premises)?;
         let mut hidden = Vec::new();
         self.retain_unsuppressed_in(&units, &mut diags, Some(&mut hidden));
         hidden.retain(|h| !self.selection.withholds(&h.report));
@@ -2412,10 +2411,7 @@ impl Indexed {
         self.reports_with(&env.cfg, &self.index, (uses, shared), units, open_premises)
     }
 
-    /// [`Self::reports`] with the contracts of `cfg` over `index` (built with them), marking
-    /// the allowances in `allowance_uses`, and with the judgments of `index` kept in
-    /// `project_shared` when given. The declarations are [`Self::decls`]: an index of the same
-    /// files under the same catalog has the same ones, whatever its contracts.
+    /// [`Self::reports`] with the contracts of `cfg` over `index` and shared judgments.
     fn reports_with(
         &self,
         cfg: &HekiConfig,
@@ -2454,6 +2450,7 @@ impl Indexed {
             allowance_uses,
             project_shared,
             sites: None,
+            must_explainer: None,
         };
         check_project(units, cfg, &env.kb, index, &self.selection, &extras)
     }
@@ -2861,6 +2858,7 @@ impl SuppressionReport {
             unresolved_sites: Vec::new(),
             fold_key: None,
             open_records: Vec::new(),
+            heuristic_reason: None,
             contracts: Vec::new(),
             contract_entries: Vec::new(),
             allowed_examples: Vec::new(),
