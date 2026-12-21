@@ -2134,3 +2134,189 @@ fn lsp_save_does_not_flush_edits_received_after_it() {
     assert_eq!(codes(&lsp.latest[&caller]), ["EFF101"]);
     lsp.stop(true);
 }
+
+/// If a callee's pre-save debouncing edit is superseded by a newer `didChange` before the
+/// caller's save gets its turn, the newer debounced analysis flushes pending dependents so
+/// the caller does not keep a stale EFF101.
+#[test]
+fn lsp_save_flushes_debouncing_callee_superseded_by_later_edit() {
+    let low_clean = "def fetch(url):\n    return url\n";
+    let mid_blocking = "import requests\n\n\ndef helper(url):\n    return requests.get(url)\n";
+    let mid_clean = "from pkg.low import fetch\n\n\ndef helper(url):\n    return fetch(url)\n";
+    let mid_commented = format!("# note\n{mid_clean}");
+    let top_text =
+        "from pkg.mid import helper\n\n\nasync def handler(url):\n    return helper(url)\n";
+
+    let p = Project::new("lsp_debounce_superseded_callee");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/unrelated.py", "x = 0\n")
+        .write("pkg/low.py", low_clean)
+        .write("pkg/mid.py", mid_blocking)
+        .write("pkg/top.py", top_text);
+    let unrelated = uri(&p.dir.join("pkg/unrelated.py"));
+    let mid = uri(&p.dir.join("pkg/mid.py"));
+    let top = uri(&p.dir.join("pkg/top.py"));
+    let mut lsp = ready_server(&p, json!({}));
+
+    lsp.open(&unrelated, "x = 0\n");
+    lsp.open(&mid, mid_blocking);
+    lsp.open(&top, top_text);
+    lsp.settle();
+    assert_eq!(codes(&lsp.latest[&top]), ["EFF101"]);
+
+    // Hold the analysis turn with earlier saves so `didChange(mid v2) -> didSave(top) ->
+    // didChange(mid v3)` all arrive before `didSave(top)` runs.
+    for i in 1..=24 {
+        lsp.notify(
+            "textDocument/didSave",
+            json!({"textDocument": {"uri": unrelated}, "text": format!("x = {i}\n")}),
+        );
+    }
+    lsp.change(&mid, 2, mid_clean);
+    lsp.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": top}, "text": top_text}),
+    );
+    lsp.change(&mid, 3, &mid_commented);
+
+    lsp.settle();
+    assert_eq!(lsp.latest[&top], Vec::<Value>::new());
+    assert_eq!(lsp.latest[&mid], Vec::<Value>::new());
+
+    p.write("pkg/mid.py", &mid_commented);
+    let (code, stdout, stderr) = p.check(&[]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    lsp.stop(true);
+}
+
+/// A debouncing document flushed by another file's save keeps its original debounce timer, so
+/// a blocking helper opened right after the save still causes the caller to recheck and report
+/// EFF101 at idle.
+#[test]
+fn lsp_flushed_debouncing_document_still_rechecks_after_later_open() {
+    let caller_initial = "async def handler():\n    return 1\n";
+    let caller_updated = "from pkg.helper import wait\n\n\nasync def handler():\n    wait()\n";
+    let helper_blocking = "import time\n\n\ndef wait():\n    time.sleep(1)\n";
+
+    let p = Project::new("lsp_debounce_recheck_after_open");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/unrelated.py", "x = 0\n")
+        .write("pkg/caller.py", caller_initial);
+    let unrelated = uri(&p.dir.join("pkg/unrelated.py"));
+    let caller = uri(&p.dir.join("pkg/caller.py"));
+    let helper = uri_in(&p.dir, "pkg/helper.py");
+    let mut lsp = ready_server(&p, json!({}));
+
+    lsp.open(&unrelated, "x = 0\n");
+    lsp.open(&caller, caller_initial);
+    lsp.settle();
+    assert_eq!(lsp.latest[&caller], Vec::<Value>::new());
+
+    lsp.change(&caller, 2, caller_updated);
+    lsp.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": unrelated}, "text": "x = 1\n"}),
+    );
+    lsp.open(&helper, helper_blocking);
+
+    lsp.settle();
+    assert_eq!(codes(&lsp.latest[&caller]), ["EFF101"]);
+    lsp.stop(true);
+}
+
+/// A watched-file change flushes any pending debouncing callee edits from open document buffers
+/// before re-analyzing the changed file and its dependents.
+#[test]
+fn lsp_watched_file_change_flushes_debouncing_callee_edit() {
+    let low_clean = "def fetch(url):\n    return url\n";
+    let mid_blocking = "import requests\n\n\ndef helper(url):\n    return requests.get(url)\n";
+    let mid_clean = "from pkg.low import fetch\n\n\ndef helper(url):\n    return fetch(url)\n";
+    let top_text =
+        "from pkg.mid import helper\n\n\nasync def handler(url):\n    return helper(url)\n";
+
+    let p = Project::new("lsp_debounce_watched_file");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/low.py", low_clean)
+        .write("pkg/mid.py", mid_blocking)
+        .write("pkg/top.py", top_text);
+    let mid = uri(&p.dir.join("pkg/mid.py"));
+    let top = uri(&p.dir.join("pkg/top.py"));
+    let mut lsp = ready_server(
+        &p,
+        json!({"workspace": {"didChangeWatchedFiles": {"dynamicRegistration": true}}}),
+    );
+
+    lsp.open(&mid, mid_blocking);
+    lsp.open(&top, top_text);
+    lsp.settle();
+    assert_eq!(codes(&lsp.latest[&top]), ["EFF101"]);
+
+    lsp.change(&mid, 2, mid_clean);
+    changed_on_disk(&mut lsp, &top, 2);
+
+    lsp.settle();
+    assert_eq!(lsp.latest[&top], Vec::<Value>::new());
+    assert_eq!(lsp.latest[&mid], Vec::<Value>::new());
+
+    p.write("pkg/mid.py", mid_clean);
+    let (code, stdout, stderr) = p.check(&[]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    lsp.stop(true);
+}
+
+/// Closing a dirty document flushes other debouncing documents before refreshing pending
+/// dependents, and a subsequent save sharing the same snapshot skips already-flushed entries.
+#[test]
+fn lsp_close_of_dirty_document_flushes_other_debouncing_callee() {
+    let low_clean = "def fetch(url):\n    return url\n";
+    let mid_blocking = "import requests\n\n\ndef helper(url):\n    return requests.get(url)\n";
+    let mid_clean = "from pkg.low import fetch\n\n\ndef helper(url):\n    return fetch(url)\n";
+    let top_text =
+        "from pkg.mid import helper\n\n\nasync def handler(url):\n    return helper(url)\n";
+
+    let p = Project::new("lsp_debounce_close_flushes_other");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/unrelated.py", "x = 0\n")
+        .write("pkg/other.py", "y = 1\n")
+        .write("pkg/low.py", low_clean)
+        .write("pkg/mid.py", mid_blocking)
+        .write("pkg/top.py", top_text);
+    let unrelated = uri(&p.dir.join("pkg/unrelated.py"));
+    let other = uri(&p.dir.join("pkg/other.py"));
+    let mid = uri(&p.dir.join("pkg/mid.py"));
+    let top = uri(&p.dir.join("pkg/top.py"));
+    let mut lsp = ready_server(&p, json!({}));
+
+    lsp.open(&unrelated, "x = 0\n");
+    lsp.open(&other, "y = 1\n");
+    lsp.open(&mid, mid_blocking);
+    lsp.open(&top, top_text);
+    lsp.change(&other, 2, "y = 2\n");
+    lsp.settle();
+    assert_eq!(codes(&lsp.latest[&top]), ["EFF101"]);
+
+    for i in 1..=16 {
+        lsp.notify(
+            "textDocument/didSave",
+            json!({"textDocument": {"uri": unrelated}, "text": format!("x = {i}\n")}),
+        );
+    }
+    lsp.change(&mid, 2, mid_clean);
+    lsp.notify(
+        "textDocument/didClose",
+        json!({"textDocument": {"uri": other}}),
+    );
+    lsp.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": top}, "text": top_text}),
+    );
+
+    lsp.settle();
+    assert_eq!(lsp.latest[&top], Vec::<Value>::new());
+    assert_eq!(lsp.latest[&mid], Vec::<Value>::new());
+
+    p.write("pkg/mid.py", mid_clean);
+    let (code, stdout, stderr) = p.check(&[]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    lsp.stop(true);
+}

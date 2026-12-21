@@ -292,6 +292,9 @@ struct State {
     generation: FxHashMap<PathBuf, u64>,
     /// Documents with a `didChange` edit still waiting for its debounce delay.
     debouncing: BTreeSet<PathBuf>,
+    /// Debouncing documents superseded before a save, watched-file change, or close flushed them,
+    /// whose next debounced analysis also flushes pending dependents.
+    flush_after_debounce: FxHashSet<PathBuf>,
 }
 
 /// The folder whose diagnostics `path` shows: the innermost of `folders` whose project has it.
@@ -588,8 +591,10 @@ impl State {
 
     /// Cancel any pending debounced analysis of `path`.
     fn clear_debounce(&mut self, path: &Path) {
-        if self.debouncing.remove(path) {
-            *self.generation.entry(path.to_path_buf()).or_default() += 1;
+        self.debouncing.remove(path);
+        self.flush_after_debounce.remove(path);
+        if let Some(g) = self.generation.get_mut(path) {
+            *g += 1;
         }
     }
 
@@ -604,7 +609,9 @@ impl State {
 
     /// Analyze every document from `snapshot` whose debounced edit is still pending (other than
     /// those `skip` names) so their summaries enter the index before a save, watched-file change,
-    /// or close runs. Edits received after `snapshot` was taken keep their own debounce timer.
+    /// or close runs. Edits received after `snapshot` was taken keep their own debounce timer
+    /// (and flush pending dependents when they run if they superseded a captured edit); flushed
+    /// non-skipped documents keep their timer so an intervening `didOpen` still rechecks them.
     fn flush_debouncing(
         &mut self,
         snapshot: &[(PathBuf, u64)],
@@ -613,12 +620,17 @@ impl State {
     ) -> Vec<Publish> {
         let mut pubs = Vec::new();
         for (path, expected_gen) in snapshot {
-            if self.generation.get(path) != Some(expected_gen) || !self.debouncing.contains(path) {
+            if !self.debouncing.contains(path) {
+                continue;
+            }
+            if self.generation.get(path) != Some(expected_gen) {
+                self.flush_after_debounce.insert(path.clone());
                 continue;
             }
             self.debouncing.remove(path);
-            *self.generation.entry(path.clone()).or_default() += 1;
+            self.flush_after_debounce.remove(path);
             if skip(path) {
+                *self.generation.entry(path.clone()).or_default() += 1;
                 continue;
             }
             if let Some(text) = self.docs.get(path).map(|d| d.text.clone()) {
@@ -1412,15 +1424,18 @@ impl LanguageServer for Backend {
         tokio::spawn(async move {
             tokio::time::sleep(DEBOUNCE).await;
             let ((pubs, errors), gate) = Self::publishing(&work, &state, move |st| {
-                if st.generation.get(&path) != Some(&generation) {
-                    return (Vec::new(), Vec::new());
-                }
-                st.debouncing.remove(&path);
-                let Some(text) = st.docs.get(&path).map(|d| d.text.clone()) else {
+                let Some(text) = (st.generation.get(&path) == Some(&generation))
+                    .then(|| st.docs.get(&path).map(|d| d.text.clone()))
+                    .flatten()
+                else {
                     return (Vec::new(), Vec::new());
                 };
-                let p = st.reanalyze(&path, &text);
-                (p.into_iter().collect(), Vec::new())
+                st.debouncing.remove(&path);
+                let mut pubs: Vec<Publish> = st.reanalyze(&path, &text).into_iter().collect();
+                if st.flush_after_debounce.remove(&path) {
+                    pubs.extend(st.flush_pending());
+                }
+                (pubs, Vec::new())
             })
             .await;
             Self::send(&work, &client, gate, pubs, errors).await;
