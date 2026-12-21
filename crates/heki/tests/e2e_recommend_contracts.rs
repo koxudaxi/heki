@@ -4205,3 +4205,220 @@ fn recommend_audits_unused_default_allowances_effective_excludes_imp202_selectio
         "wider existing named allow-imports must not suppress stricter layer boundary: {r18:#}"
     );
 }
+
+#[test]
+fn recommend_layers_and_walls_cover_unresolved_imports_unmatched_pairs_cycles_and_probes() {
+    // 1. Dynamic `importlib.import_module(name)` in a proposed lower layer triggers IMP202 during
+    // trial: downgraded to medium with `unresolved = "ignore"` (omitted unless defaults set
+    // `unresolved = "report"`).
+    for (suffix, defaults, expect_explicit_ignore) in [
+        ("default", "", false),
+        (
+            "report_default",
+            "\n[tool.heki.import-boundaries-defaults]\nunresolved = \"report\"\n",
+            true,
+        ),
+    ] {
+        let p = Project::new(&format!("recommend_layer_unresolved_{suffix}"));
+        p.write("pyproject.toml", &format!("[project]\nname = \"t\"\n{defaults}"))
+            .write("app/__init__.py", "")
+            .write("app/core/__init__.py", "")
+            .write(
+                "app/core/loader.py",
+                "import importlib\n\n\ndef load(name: str) -> object:\n    return importlib.import_module(name)\n",
+            )
+            .write("app/web/__init__.py", "")
+            .write(
+                "app/web/v.py",
+                "from app.core.loader import load\n\n\ndef run(n: str) -> object:\n    return load(n)\n",
+            );
+        let report = recommend_json(&p, &["--all"]);
+        let imp = contracts_of(&report, "import-boundaries");
+        assert_eq!(imp.len(), 1, "{suffix}: {report:#}");
+        assert_eq!(imp[0]["confidence"], "medium", "{suffix}: {imp:#?}");
+        assert_eq!(
+            imp[0]["entry"].get("unresolved").and_then(Value::as_str),
+            expect_explicit_ignore.then_some("ignore"),
+            "{suffix}: {imp:#?}"
+        );
+    }
+
+    // 2. Unmatched pair exclusion with `unmatched-contract-entries = "warn"` does not reject
+    // unrelated recommended contracts.
+    let p_warn = Project::new("recommend_unmatched_pair_warn_mode");
+    p_warn
+        .write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki]\nunmatched-contract-entries = \"warning\"\n\n\
+             [[tool.heki.import-boundaries]]\nname = \"stale\"\nimporters = [\"app.other.*\"]\n\
+             forbid-imports = [\"app.web.*\"]\n\
+             exclude = [{ importer = \"app.other.missing\", imported = \"app.web.missing\" }]\n",
+        )
+        .write("app/__init__.py", "")
+        .write("app/core/__init__.py", "")
+        .write("app/core/a.py", "X = 1\n")
+        .write("app/other/__init__.py", "")
+        .write("app/other/o.py", "Y = 2\n")
+        .write("app/web/__init__.py", "")
+        .write("app/web/v.py", "from app.core.a import X\n");
+    let r_warn = recommend_json(&p_warn, &["--all"]);
+    assert!(
+        contracts_of(&r_warn, "import-boundaries")
+            .iter()
+            .any(|c| c["entry"]["forbid-imports"] == json!(["app.web.*"])),
+        "warn-mode unmatched pair must not block fresh layer boundary: {r_warn:#}"
+    );
+
+    // 3. Near-clean SCC with ancestor (`app.cli -> app.web <-> app.core`) extends upper layers;
+    // 3-node SCC (`a -> b -> c -> a`) with indirect cycle rejects near-clean; empty `__init__.py`
+    // subpackage beside a test file yields no empty importer rule.
+    let p_scc = Project::new("recommend_scc_ancestors_indirect_cycle_and_empty_subpkg");
+    p_scc
+        .write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write("app/__init__.py", "")
+        .write("app/cli/__init__.py", "")
+        .write("app/cli/main.py", "from app.web.a import f1\n")
+        .write("app/web/__init__.py", "")
+        .write(
+            "app/web/a.py",
+            "from app.core.m1 import X1\ndef f1(): return X1\n",
+        )
+        .write("app/web/b.py", "from app.core.m2 import X2\n")
+        .write("app/web/c.py", "from app.core.m3 import X3\n")
+        .write("app/core/__init__.py", "")
+        .write("app/core/m1.py", "X1 = 1\n")
+        .write("app/core/m2.py", "X2 = 2\n")
+        .write("app/core/m3.py", "X3 = 3\n")
+        .write("app/core/legacy.py", "from app.web.a import f1\n")
+        // 3-node SCC with indirect path `cyc.low -> cyc.mid -> cyc.high`.
+        .write("cyc/__init__.py", "")
+        .write("cyc/high/__init__.py", "")
+        .write("cyc/high/a.py", "from cyc.low.x import A\n")
+        .write("cyc/high/b.py", "from cyc.low.y import B\n")
+        .write("cyc/high/c.py", "from cyc.low.z import C\n")
+        .write("cyc/high/d.py", "from cyc.low.x import A\n")
+        .write("cyc/mid/__init__.py", "")
+        .write("cyc/mid/m.py", "from cyc.high.a import A\n")
+        .write("cyc/low/__init__.py", "")
+        .write("cyc/low/x.py", "A = 1\n")
+        .write("cyc/low/y.py", "B = 2\n")
+        .write("cyc/low/z.py", "C = 3\n")
+        .write(
+            "cyc/low/rev.py",
+            "from cyc.high.a import A\nfrom cyc.mid.m import A as M\n",
+        )
+        // Subpackage whose only non-test file is an empty nested `__init__.py` beside a test file.
+        .write("empty/__init__.py", "")
+        .write("empty/sub/__init__.py", "")
+        .write("empty/sub/inner/__init__.py", "")
+        .write("empty/sub/test_only.py", "def test_ok(): pass\n")
+        .write("empty/top/__init__.py", "")
+        .write("empty/top/u.py", "import empty.sub.inner\n");
+    let r_scc = recommend_json(&p_scc, &["--all"]);
+    let imp_scc = contracts_of(&r_scc, "import-boundaries");
+    assert!(
+        imp_scc.iter().any(|c| {
+            c["entry"]["forbid-imports"] == json!(["app.cli.*", "app.web.*"])
+                && c["confidence"] == "medium"
+        }),
+        "near-clean SCC should include ancestor app.cli.*: {imp_scc:#?}"
+    );
+    assert!(
+        imp_scc
+            .iter()
+            .all(|c| !c["entry"]["importers"].to_string().contains("cyc.low")
+                && !c["entry"]["importers"].to_string().contains("empty.sub")),
+        "indirect cycle and empty-only subpkg must not be proposed: {imp_scc:#?}"
+    );
+
+    // 4. `allow-calls` probes for db, net, and fs walls, plus all-unseen guarded modules and
+    // already-covered concentrated walls.
+    for (suffix, allow_calls, import_line, call_line, forbid) in [
+        (
+            "db",
+            "[\"sqlite3.*\", \"psycopg2.*\"]",
+            "import sqlite3\n",
+            "sqlite3.connect(\":memory:\")",
+            "blocking-db",
+        ),
+        (
+            "net",
+            "[\"requests.*\", \"httpx.*\"]",
+            "import requests\n",
+            "requests.get(\"https://a\")",
+            "blocking-net",
+        ),
+        (
+            "fs",
+            "[\"builtins.open\", \"pathlib.Path.read_text\"]",
+            "from pathlib import Path\n",
+            "Path(\"x\").read_text()",
+            "blocking-fs",
+        ),
+    ] {
+        let p_probe = Project::new(&format!("recommend_wall_probe_{suffix}"));
+        p_probe
+            .write(
+                "pyproject.toml",
+                &format!(
+                    "[project]\nname = \"t\"\n\n[tool.heki.effect-boundaries-defaults]\n\
+                     allow-calls = {allow_calls}\n"
+                ),
+            )
+            .write("app/__init__.py", "")
+            .write(
+                "app/clean.py",
+                "def a(): return 1\ndef b(): return 2\ndef c(): return 3\n",
+            )
+            .write("app/io/__init__.py", "")
+            .write(
+                "app/io/work.py",
+                &format!("{import_line}\ndef do_io():\n    return {call_line}\n"),
+            );
+        let r_probe = recommend_json(&p_probe, &["--all"]);
+        assert!(
+            contracts_of(&r_probe, "effect-boundaries")
+                .iter()
+                .all(|c| c["entry"]["forbid"] != json!([forbid])),
+            "{suffix} probe allow-calls must neutralize {forbid}: {r_probe:#}"
+        );
+    }
+
+    let p_unseen = Project::new("recommend_wall_all_unseen_and_already_covered");
+    p_unseen
+        .write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"existing\"\n\
+             scopes = [\"cov.clean.*\"]\nforbid = [\"blocking-db\"]\n",
+        )
+        // All guarded functions call unseen external code -> rejected by `!eff_seen`.
+        .write("unseen/__init__.py", "")
+        .write(
+            "unseen/clean.py",
+            "import mystery\n\ndef a(): return mystery.f()\ndef b(): return mystery.g()\ndef c(): return mystery.h()\n",
+        )
+        .write("unseen/db/__init__.py", "")
+        .write(
+            "unseen/db/repo.py",
+            "import sqlite3\n\ndef q(c: sqlite3.Connection): c.execute(\"SELECT 1\")\n",
+        )
+        // Clean functions already covered by `existing` -> rejected by `newly_guarded < 3`.
+        .write("cov/__init__.py", "")
+        .write("cov/clean/__init__.py", "")
+        .write(
+            "cov/clean/m.py",
+            "def a(): return 1\ndef b(): return 2\ndef c(): return 3\n",
+        )
+        .write("cov/db/__init__.py", "")
+        .write(
+            "cov/db/repo.py",
+            "import sqlite3\n\ndef q(c: sqlite3.Connection): c.execute(\"SELECT 1\")\n",
+        );
+    let r_unseen = recommend_json(&p_unseen, &["--all"]);
+    assert!(
+        contracts_of(&r_unseen, "effect-boundaries")
+            .iter()
+            .all(|c| c["entry"]["forbid"] != json!(["blocking-db"])),
+        "all-unseen and already-covered walls must be skipped: {r_unseen:#}"
+    );
+}

@@ -212,27 +212,25 @@ impl<'i> Census<'i> {
                     census.unseen.push(function);
                 }
                 let mut reaches_blocking = false;
-                if let Some(s) = index.summary(function) {
-                    for &effect in s
-                        .direct_exec_effects
+                for &effect in index.summary(function).into_iter().flat_map(|s| {
+                    s.direct_exec_effects
                         .iter()
                         .chain(&s.transitive_exec_effects)
-                    {
-                        if blocking.contains(&effect) {
-                            reaches_blocking = true;
-                        }
-                        if matches!(
-                            effect,
-                            ExecEffectKind::BlockingDb
-                                | ExecEffectKind::BlockingNet
-                                | ExecEffectKind::BlockingFs
-                        ) {
-                            census
-                                .exec_effects
-                                .entry(effect)
-                                .or_default()
-                                .push(function);
-                        }
+                }) {
+                    if blocking.contains(&effect) {
+                        reaches_blocking = true;
+                    }
+                    if matches!(
+                        effect,
+                        ExecEffectKind::BlockingDb
+                            | ExecEffectKind::BlockingNet
+                            | ExecEffectKind::BlockingFs
+                    ) {
+                        census
+                            .exec_effects
+                            .entry(effect)
+                            .or_default()
+                            .push(function);
                     }
                 }
                 if function.qualname == "<module>" {

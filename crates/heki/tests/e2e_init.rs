@@ -3393,4 +3393,40 @@ fn init_coarse_ready_selection_matches_announced_count_when_medium_import_bounda
         "enabled tables in heki.toml must match summary count:\n{stderr}\n{config}"
     );
     assert_eq!(concise(&p), (0, String::new()), "{config}");
+
+    // `--contracts none` writes non-ready import boundaries commented out as well.
+    let p_none = Project::new("init_coarse_none_commented_medium_import");
+    p_none
+        .write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write("app/__init__.py", "")
+        .write("app/core/__init__.py", "")
+        .write(
+            "app/core/models.py",
+            "def a(x: int) -> int:\n    return x + 1\n\n\n\
+             def b(x: int) -> int:\n    return x + 2\n",
+        )
+        .write(
+            "app/core/legacy.py",
+            "from app.web.a import helper\n\n\ndef old() -> int:\n    return helper()\n",
+        )
+        .write("app/web/__init__.py", "")
+        .write(
+            "app/web/a.py",
+            "from app.core.models import a\n\n\ndef helper() -> int:\n    return a(1)\n",
+        )
+        .write(
+            "app/web/b.py",
+            "from app.core.models import b\n\n\ndef run_b() -> int:\n    return b(2)\n",
+        )
+        .write(
+            "app/web/c.py",
+            "from app.core.models import a\n\n\ndef run_c() -> int:\n    return a(3)\n",
+        );
+    let (code, _, stderr) = p_none.heki(&["init", "--yes", "--contracts", "none", "--no-baseline"]);
+    assert_eq!(code, 0, "{stderr}");
+    let none_cfg = p_none.read("heki.toml");
+    assert!(
+        none_cfg.contains("# [[import-boundaries]]"),
+        "expected commented medium import boundary:\n{none_cfg}"
+    );
 }

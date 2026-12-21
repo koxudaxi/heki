@@ -1438,7 +1438,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         let graph: &'r ImportGraph<'g> = self.graph;
         (graph.sites(m).into_iter().flatten().enumerate())
             .filter(|(_, (site, _))| contract.counts(site.timing))
-            .filter_map(|(j, (site, _))| Some((j, *site, graph.strict_target(m, j)?)))
+            .map(|(j, (site, target))| (j, *site, graph.strict_target(m, j, target)))
             .collect()
     }
 
@@ -1608,16 +1608,13 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                     // Only exact when both alternatives break for the same reason, or on a
                     // `reach` walk for a load breach (not a spelling breach) since `package`
                     // loads either way.
-                    let open =
-                        if breach.why == Why::Absolute && own && site.spelling.may_be_relative(0) {
-                            Some(&crate::premises::AMBIGUOUS_SPELLING)
-                        } else if (walked && breach.why != Why::Absolute)
-                            || submodule_breach.is_some_and(|sb| sb.why == breach.why)
-                        {
-                            None
-                        } else {
-                            Some(&crate::premises::AMBIGUOUS_PACKAGE_OR_SUBMODULE)
-                        };
+                    let open = if (walked && breach.why != Why::Absolute)
+                        || submodule_breach.is_some_and(|sb| sb.why == breach.why)
+                    {
+                        None
+                    } else {
+                        Some(&crate::premises::AMBIGUOUS_PACKAGE_OR_SUBMODULE)
+                    };
                     return Verdict::Breaks(vec![(graph.name(*package).to_owned(), breach)], open);
                 }
                 // Judging a package the contract accepts or allows marks every entry clearing it,
@@ -1866,9 +1863,12 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         let chain_to = |module: ModuleRef| chain_of(&hops_to(module));
         // A chain starts at a site of the importer.
         let first_site = |chain: &[Related<'_>]| match chain.first() {
-            Some(Related::Hop(hop, _)) => graph
-                .sites(m)
-                .and_then(|s| Some((s[hop.site].0, graph.strict_target(m, hop.site)?))),
+            Some(Related::Hop(hop, _)) => graph.sites(m).map(|s| {
+                (
+                    s[hop.site].0,
+                    graph.strict_target(m, hop.site, &s[hop.site].1),
+                )
+            }),
             _ => None,
         };
         let chain_hook_before = |hops: &[(Hop, ModuleRef)]| {
@@ -2014,10 +2014,8 @@ impl<'r, 'g> Run<'r, '_, 'g> {
             return;
         };
         let from_name = graph.name(k);
-        for (j, (site, _)) in graph.sites(from).into_iter().flatten().enumerate() {
-            let Some(target) = graph.strict_target(from, j) else {
-                continue;
-            };
+        for (j, (site, target)) in graph.sites(from).into_iter().flatten().enumerate() {
+            let target = graph.strict_target(from, j, target);
             let Some(t) = target.certain().filter(|_| contract.counts(site.timing)) else {
                 continue;
             };
@@ -2224,10 +2222,8 @@ fn hop_text<'g>(
     to: ModuleRef,
     parent: bool,
 ) -> (&'g ImportSite, String) {
-    let (site, _) = &graph.sites(from).expect("a chain steps from sites")[j];
-    let target = graph
-        .strict_target(from, j)
-        .expect("a chain steps from sites");
+    let (site, raw) = &graph.sites(from).expect("a chain steps from sites")[j];
+    let target = graph.strict_target(from, j, raw);
     let from = graph.name(ModuleRef::Project(from));
     let when = when_text(site, None);
     let to_name = graph.name(to);
@@ -2336,7 +2332,8 @@ fn cut_help(
     reported: (u32, usize),
     what: &str,
 ) -> String {
-    let target = graph.strict_target(m, j).expect("a cut is at a site");
+    let (_, raw) = &graph.sites(m).expect("a cut is at a site")[j];
+    let target = graph.strict_target(m, j, raw);
     let imported = graph.name(target.certain().expect("a cut's import loads a module"));
     let module = graph.name(ModuleRef::Project(m));
     let (subject, functions) = if (m, j) == reported {

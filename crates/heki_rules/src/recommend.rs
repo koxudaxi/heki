@@ -821,41 +821,15 @@ fn analyze_reading_unused(
                     u.fails_by_default()
                         && matches!(u.kind.as_str(), "import-boundaries" | "effect-boundaries")
                 }
-                _ => false,
+                Some(heki_env::UnmatchedEntries::Warning | heki_env::UnmatchedEntries::Ignore) => {
+                    false
+                }
             };
             if !fails {
                 continue;
             }
             for name in &u.contracts {
-                let found: Option<(&'static str, usize)> = match u.kind.as_str() {
-                    "write-owners" => cfg_ref
-                        .write_owners
-                        .iter()
-                        .position(|c| c.name == *name)
-                        .map(|i| ("write-owners", i)),
-                    "read-owners" => cfg_ref
-                        .read_owners
-                        .iter()
-                        .position(|c| c.name == *name)
-                        .map(|i| ("read-owners", i)),
-                    "call-owners" => cfg_ref
-                        .call_owners
-                        .iter()
-                        .position(|c| c.name == *name)
-                        .map(|i| ("call-owners", i)),
-                    "effect-boundaries" => cfg_ref
-                        .effect_boundaries
-                        .iter()
-                        .position(|c| c.name == *name)
-                        .map(|i| ("effect-boundaries", i)),
-                    "import-boundaries" => cfg_ref
-                        .import_boundaries
-                        .iter()
-                        .position(|c| c.name == *name)
-                        .map(|i| ("import-boundaries", i)),
-                    _ => None,
-                };
-                if let Some(key) = found {
+                if let Some(key) = unmatched_contract_key(cfg_ref, &u.kind, name) {
                     unused_errors.insert(key);
                 }
             }
@@ -868,6 +842,47 @@ fn analyze_reading_unused(
     drop(index);
     project.set_config(own)?;
     Ok((project, kept, suppressed, unused_errors))
+}
+
+/// Look up the `(contract_kind, contract_index)` pair for an unmatched contract entry.
+fn unmatched_contract_key(
+    cfg: &heki_env::HekiConfig,
+    kind: &str,
+    name: &str,
+) -> Option<(&'static str, usize)> {
+    let tables: [(&'static str, Vec<&str>); 5] = [
+        (
+            "write-owners",
+            cfg.write_owners.iter().map(|c| c.name.as_str()).collect(),
+        ),
+        (
+            "read-owners",
+            cfg.read_owners.iter().map(|c| c.name.as_str()).collect(),
+        ),
+        (
+            "call-owners",
+            cfg.call_owners.iter().map(|c| c.name.as_str()).collect(),
+        ),
+        (
+            "effect-boundaries",
+            cfg.effect_boundaries
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect(),
+        ),
+        (
+            "import-boundaries",
+            cfg.import_boundaries
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect(),
+        ),
+    ];
+    tables.into_iter().find_map(|(k, names)| {
+        (k == kind)
+            .then(|| names.iter().position(|&n| n == name).map(|i| (k, i)))
+            .flatten()
+    })
 }
 
 /// The contract candidates of the project a discovery run analyzed: what the census of its

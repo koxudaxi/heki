@@ -142,13 +142,11 @@ fn propose_for_package(
     let mut adj_sets: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); subpkgs.len()];
     for (&m, &from_sub) in &mod_to_sub {
         let from_name = graph.name(ModuleRef::Project(m));
-        for (j, (site, _)) in graph.sites(m).into_iter().flatten().enumerate() {
+        for (j, (site, target)) in graph.sites(m).into_iter().flatten().enumerate() {
             if site.timing == Answer::Known(Timing::TypeChecking) {
                 continue;
             }
-            let Some(target) = graph.strict_target(m, j) else {
-                continue;
-            };
+            let target = graph.strict_target(m, j, target);
             record_target_edges(
                 graph,
                 &mod_to_sub,
@@ -207,9 +205,6 @@ fn propose_for_package(
         let mut lower_subs: Vec<usize> = sccs[cid].clone();
         lower_subs.sort_unstable();
         let upper_subs = bounded_ancestors(cid, &scc_rev, &sccs);
-        if upper_subs.is_empty() {
-            continue;
-        }
         if let Some(candidate) = build_candidate(
             &subpkgs,
             &sub_modules,
@@ -303,14 +298,7 @@ fn propose_for_package(
             continue;
         }
         let mut upper_all: Vec<usize> = item.upper_in_scc;
-        for u in bounded_ancestors(item.cid, &scc_rev, &sccs) {
-            if upper_all.len() >= MAX_FORBID_LAYERS {
-                break;
-            }
-            if !upper_all.contains(&u) {
-                upper_all.push(u);
-            }
-        }
+        extend_uppers(&mut upper_all, bounded_ancestors(item.cid, &scc_rev, &sccs));
         upper_all.sort_unstable();
         if let Some(candidate) = build_candidate(
             &subpkgs,
@@ -329,6 +317,18 @@ fn propose_for_package(
             unsafe_wildcard_prefixes,
         ) {
             out.push(candidate);
+        }
+    }
+}
+
+/// Append unique `ancestors` onto `upper_all` up to [`MAX_FORBID_LAYERS`].
+fn extend_uppers(upper_all: &mut Vec<usize>, ancestors: impl IntoIterator<Item = usize>) {
+    for u in ancestors {
+        if upper_all.len() >= MAX_FORBID_LAYERS {
+            break;
+        }
+        if !upper_all.contains(&u) {
+            upper_all.push(u);
         }
     }
 }
@@ -443,9 +443,6 @@ fn build_candidate(
             .collect();
         mods.sort_unstable();
         mods.dedup();
-        if mods.is_empty() {
-            mods.push(subpkgs[u].as_str());
-        }
         mods
     };
     let candidate_rule = |uppers: &[usize]| ImportBoundaryRule {
@@ -477,24 +474,11 @@ fn build_candidate(
     if guarded_lower_names.is_empty() {
         return None;
     }
-    let mut probe_checks = 0usize;
+    let mut probe_remaining = MAX_POLICY_PAIR_CHECKS;
     let mut effective_uppers: Vec<usize> = Vec::new();
     for &u in upper_subs {
         let targets = upper_mods(u);
-        let mut enforced = false;
-        'check: for &imp in &guarded_lower_names {
-            for &target in &targets {
-                probe_checks += 1;
-                if probe_checks > MAX_POLICY_PAIR_CHECKS {
-                    break 'check;
-                }
-                if effective_policy.forbids(imp, target) {
-                    enforced = true;
-                    break 'check;
-                }
-            }
-        }
-        if enforced {
+        if effective_policy.enforces_any(&guarded_lower_names, &targets, &mut probe_remaining) {
             effective_uppers.push(u);
         }
     }
@@ -527,11 +511,14 @@ fn build_candidate(
                 continue;
             }
             guarded_modules.insert(name.to_owned());
-            if let Some(file) = index.files.get(graph.path(m)) {
-                for func in file.local_functions.keys() {
-                    if !is_synthetic(func) {
-                        guarded_functions.insert(func.fqn());
-                    }
+            for func in index
+                .files
+                .get(graph.path(m))
+                .into_iter()
+                .flat_map(|file| file.local_functions.keys())
+            {
+                if !is_synthetic(func) {
+                    guarded_functions.insert(func.fqn());
                 }
             }
         }
@@ -764,22 +751,40 @@ mod tests {
 
     #[test]
     fn indirect_reachability_detects_remaining_cycle() {
-        // 0 -> 1 -> 2 -> 0: removing direct edge 0 -> 2 still allows 0 -> 1 -> 2.
-        let adj = vec![vec![1, 2], vec![2], vec![0]];
+        // 0 -> 1 -> 2 -> 0 with an outside edge 1 -> 3: removing direct edge 0 -> 2 still allows
+        // 0 -> 1 -> 2, while outside node 3 is ignored.
+        let adj = vec![vec![1, 2], vec![3, 2], vec![0], vec![]];
         let allowed: FxHashSet<usize> = [0, 1, 2].into_iter().collect();
         let targets: FxHashSet<usize> = [2].into_iter().collect();
         assert!(can_reach_without_direct_edges(0, &targets, &allowed, &adj));
         // Without edge 1 -> 2, removing direct 0 -> 2 leaves 2 unreachable from 0.
-        let acyclic = vec![vec![1, 2], vec![], vec![0]];
+        let acyclic = vec![vec![1, 2], vec![3], vec![0], vec![]];
         assert!(!can_reach_without_direct_edges(
             0, &targets, &allowed, &acyclic
+        ));
+        // Exhausting `MAX_CYCLE_VISITS` conservatively returns `true`.
+        let n = MAX_CYCLE_VISITS + 4;
+        let mut long_adj = vec![Vec::new(); n];
+        for (i, edges) in long_adj.iter_mut().enumerate().take(n - 1) {
+            edges.push(i + 1);
+        }
+        let all_allowed: FxHashSet<usize> = (0..n).collect();
+        let far_target: FxHashSet<usize> = [n - 1].into_iter().collect();
+        assert!(can_reach_without_direct_edges(
+            0,
+            &far_target,
+            &all_allowed,
+            &long_adj
         ));
     }
 
     #[test]
-    fn bounded_ancestors_caps_long_chain() {
+    fn bounded_ancestors_and_extend_uppers_cap_long_chains() {
         let n = 100;
-        let sccs: Vec<Vec<usize>> = (0..n).map(|i| vec![i]).collect();
+        let mut sccs: Vec<Vec<usize>> = (0..n).map(|i| vec![i]).collect();
+        // Multi-node SCC right at the `MAX_FORBID_LAYERS` boundary exercises the inner break.
+        let boundary = n - 1 - MAX_FORBID_LAYERS;
+        sccs[boundary].push(n);
         let mut scc_rev: Vec<Vec<usize>> = vec![Vec::new(); n];
         for (i, callers) in scc_rev.iter_mut().enumerate().take(n).skip(1) {
             callers.push(i - 1);
@@ -787,5 +792,11 @@ mod tests {
         let upper = bounded_ancestors(n - 1, &scc_rev, &sccs);
         assert_eq!(upper.len(), MAX_FORBID_LAYERS);
         assert!(upper.contains(&(n - 2)));
+
+        let mut merged = vec![0, 1];
+        extend_uppers(&mut merged, 1..=(MAX_FORBID_LAYERS + 5));
+        assert_eq!(merged.len(), MAX_FORBID_LAYERS);
+        assert_eq!(merged[0], 0);
+        assert_eq!(merged[1], 1);
     }
 }

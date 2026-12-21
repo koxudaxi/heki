@@ -934,4 +934,30 @@ unused-allowances = "warning"
         std::fs::remove_dir_all(&dir).unwrap();
         marks.set(0);
     }
+
+    #[test]
+    fn unused_error_contracts_reports_only_error_judged_contracts_with_unmarked_entries() {
+        let mut cfg = HekiConfig::default();
+        cfg.import_boundaries.push(heki_env::ImportBoundaryRule {
+            name: "warn-only".to_owned(),
+            importers: Some(vec!["app.core.*".to_owned()]),
+            forbid_imports: vec!["app.web.*".to_owned()],
+            allow_imports: vec!["app.web.ok".to_owned()],
+            unused_allowances: Some(UnusedAllowances::Warning),
+            ..heki_env::ImportBoundaryRule::default()
+        });
+        cfg.import_boundaries.push(heki_env::ImportBoundaryRule {
+            name: "error-unused".to_owned(),
+            importers: Some(vec!["app.core.*".to_owned()]),
+            forbid_imports: vec!["app.web.*".to_owned()],
+            allow_imports: vec!["app.web.unused".to_owned()],
+            unused_allowances: Some(UnusedAllowances::Error),
+            ..heki_env::ImportBoundaryRule::default()
+        });
+        let selection = RuleSelection::resolve(&cfg.lint, &Selectors::default()).unwrap();
+        let uses = AllowanceUses::of(&cfg, &selection).unwrap();
+        let failed = uses.unused_error_contracts(&cfg);
+        assert!(failed.contains(&("import-boundaries", 1)));
+        assert!(!failed.contains(&("import-boundaries", 0)));
+    }
 }

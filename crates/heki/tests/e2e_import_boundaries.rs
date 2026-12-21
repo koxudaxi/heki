@@ -3712,3 +3712,138 @@ forbid-imports = ["unrelated.target"]
         );
     }
 }
+
+#[test]
+fn imp201_exactness_open_premises_hooks_derived_values_and_rebound_imports() {
+    let p = project(
+        "imp201_exactness_guards_v5",
+        r#"
+[[tool.heki.import-boundaries]]
+name = "plain-reject"
+importers = ["use_reject", "use_suppressed"]
+forbid-imports = ["prej.real_sub"]
+
+[[tool.heki.import-boundaries]]
+name = "before-hook-own-reach"
+importers = ["use_bh_own"]
+allow-imports = ["bh2", "bh2_early", "bh2.sub"]
+relative-imports = ["bh2.sub"]
+reach = "import-time"
+
+[[tool.heki.import-boundaries]]
+name = "derived-hook-reads"
+importers = ["use_derived"]
+forbid-imports = ["unrelated.secret"]
+module-reads = "report"
+
+[[tool.heki.import-boundaries]]
+name = "project-rebind"
+importers = ["use_alias_rebind", "use_star_rebind"]
+forbid-imports = ["unrelated.secret"]
+"#,
+    );
+    // 1. Plain lazy `__getattr__` proven to reject `real_sub` stays exact IMP201 (and suppression
+    // skips emitting it).
+    p.write(
+        "prej/__init__.py",
+        "def __getattr__(name: str) -> int:\n    \
+         if name == \"other\":\n        return 1\n    \
+         raise AttributeError(name)\n",
+    )
+    .write("prej/other.py", "O = 1\n")
+    .write("prej/real_sub.py", "R = 2\n")
+    .write("use_reject.py", "from prej import real_sub\n")
+    .write(
+        "use_suppressed.py",
+        "from prej import real_sub  # heki: ignore[IMP201]\n",
+    )
+    // 2. Before-hook `reach = "import-time"` where the importer's own site triggers a name ban.
+    .write("bh2_early.py", "E = 1\n")
+    .write(
+        "bh2/__init__.py",
+        "import bh2_early\n\n\ndef __getattr__(name: str) -> int:\n    \
+         if name == \"sub\":\n        return 42\n    raise AttributeError(name)\n",
+    )
+    .write("bh2/sub.py", "X = 1\n")
+    .write("use_bh_own.py", "from bh2 import sub\n")
+    // 3. Derived-from-hook flows through `getattr`, dict literal, dict unpack, and `Phi`.
+    .write("unrelated/__init__.py", "")
+    .write("unrelated/secret.py", "S = 1\n")
+    .write(
+        "hpack/__init__.py",
+        "class Dummy:\n    secret = 42\n\n\ndef __getattr__(name: str) -> Dummy:\n    return Dummy()\n",
+    )
+    .write("hpack/sub.py", "from unrelated import secret\n")
+    .write(
+        "use_derived.py",
+        "import hpack\n\n\ndef via_getattr() -> object:\n    return getattr(hpack, \"sub\").secret\n\n\n\
+         def via_dict(flag: bool) -> object:\n    d = {\"k\": hpack.sub}\n    u = {**d}\n    \
+         m = u[\"k\"] if flag else hpack.sub\n    return m.secret\n",
+    )
+    // 4. Cross-module alias rebind and project star-import rebind of `importlib`.
+    .write(
+        "use_alias_rebind.py",
+        "import importlib\n\n\ndef run() -> object:\n    return importlib.import_module(\"unrelated.secret\")\n",
+    )
+    .write(
+        "mutator.py",
+        "import use_alias_rebind\n\n\nclass Fake:\n    def import_module(self, n: str) -> int:\n        return 0\n\n\n\
+         use_alias_rebind.importlib = Fake()\n",
+    )
+    .write(
+        "rebind_mod.py",
+        "class Fake:\n    def import_module(self, n: str) -> int:\n        return 0\n\n\nimportlib = Fake()\n",
+    )
+    .write(
+        "use_star_rebind.py",
+        "import importlib\nfrom rebind_mod import *\n\n\ndef run() -> object:\n    return importlib.import_module(\"unrelated.secret\")\n",
+    );
+
+    let (_, out, err) = p.heki(&["check", "--output-format", "json"]);
+    assert!(!out.is_empty(), "{err}");
+    let diags: Vec<Value> = serde_json::from_str(&out).unwrap();
+    assert!(
+        diags.iter().any(|d| d["path"] == "use_reject.py"
+            && d["rule_code"] == "IMP201"
+            && d["certainty"] == "exact"),
+        "plain hook rejecting `real_sub` should stay exact IMP201: {diags:#?}"
+    );
+    assert!(
+        diags.iter().all(|d| d["path"] != "use_suppressed.py"),
+        "suppressed IMP201 should not be emitted: {diags:#?}"
+    );
+    assert!(
+        diags.iter().any(|d| d["path"] == "use_bh_own.py"
+            && d["rule_code"] == "IMP201"
+            && d["certainty"] == "heuristic"),
+        "before-hook reach on own site must stay heuristic: {diags:#?}"
+    );
+    assert!(
+        diags
+            .iter()
+            .filter(|d| d["path"] == "use_derived.py" && d["rule_code"] == "IMP201")
+            .all(|d| d["certainty"] == "heuristic"),
+        "derived-from-hook module reads must stay heuristic: {diags:#?}"
+    );
+    for path in ["use_alias_rebind.py", "use_star_rebind.py"] {
+        assert!(
+            diags
+                .iter()
+                .all(|d| !(d["path"] == path && d["rule_code"] == "IMP201")),
+            "rebound importlib must not emit IMP201 for {path}: {diags:#?}"
+        );
+    }
+
+    // `dump-open-premises` records open premises on heuristic module-read IMP201 diagnostics.
+    let (code, op_out, op_err) = p.heki(&["dump-open-premises"]);
+    assert_eq!(code, 0, "{op_err}");
+    let open_json: Value = serde_json::from_str(&op_out).unwrap();
+    let open_reports = open_json["reports"].as_array().unwrap();
+    assert!(
+        open_reports
+            .iter()
+            .any(|r| r["path"] == "use_derived.py"
+                && !r["open_premises"].as_array().unwrap().is_empty()),
+        "expected open_premises for heuristic module read: {open_reports:#?}"
+    );
+}

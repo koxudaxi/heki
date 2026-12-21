@@ -314,22 +314,6 @@ impl<'a> Walls<'a> {
         if guarded_fns.len() < MIN_SCOPE_FUNCTIONS {
             return None;
         }
-        let newly_guarded = guarded_fns
-            .iter()
-            .filter(|f| !blocking_covered.contains(*f) && !self.declared.bounds(wall, f))
-            .count();
-        if newly_guarded < MIN_SCOPE_FUNCTIONS {
-            return None;
-        }
-        // Require at least one seen function in the guarded modules so the claim is grounded.
-        let any_seen = guarded_modules.iter().any(|m| {
-            m.functions
-                .iter()
-                .any(|f| !outlier_set.contains(f) && m.unseen.binary_search(f).is_err())
-        });
-        if !any_seen {
-            return None;
-        }
         // Use a package wildcard only when no test/apart or unspellable module sits below `root`;
         // otherwise emit positive scopes per non-owner bucket so test modules neither trigger
         // unused-allowance failures nor leak into a wildcard when unspellable.
@@ -484,14 +468,13 @@ impl<'a> Walls<'a> {
         if effective.allow_calls.is_empty() {
             return false;
         }
-        let Ok(matchers) = effective
+        let matchers: Vec<FunctionMatcher> = effective
             .allow_calls
             .iter()
-            .map(|e| FunctionMatcher::entry(e, "effect-boundaries.allow-calls", overrides, true))
-            .collect::<Result<Vec<_>, _>>()
-        else {
-            return true;
-        };
+            .filter_map(|e| {
+                FunctionMatcher::entry(e, "effect-boundaries.allow-calls", overrides, true).ok()
+            })
+            .collect();
         let allowed = |sym: &str| {
             matchers
                 .iter()
@@ -517,13 +500,14 @@ impl<'a> Walls<'a> {
         if !observed.is_empty() && observed.iter().all(|sym| allowed(sym)) {
             return true;
         }
-        let probes: &[&str] = match wall {
-            Wall::BlockingDb => &["sqlite3.connect", "psycopg2.connect"],
-            Wall::BlockingNet => &["requests.get", "httpx.get"],
-            Wall::BlockingFs => &["builtins.open", "pathlib.Path.read_text"],
-            _ => &[],
+        let probes: &[&str] = if wall == Wall::BlockingDb {
+            &["sqlite3.connect", "psycopg2.connect"]
+        } else if wall == Wall::BlockingNet {
+            &["requests.get", "httpx.get"]
+        } else {
+            &["builtins.open", "pathlib.Path.read_text"]
         };
-        !probes.is_empty() && probes.iter().all(|sym| allowed(sym))
+        probes.iter().all(|sym| allowed(sym))
     }
 
     /// The scopes of `wall`'s candidates: each module whose functions are `clear` of its

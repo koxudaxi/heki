@@ -61,6 +61,28 @@ impl<'c> ImportPolicy<'c> {
         (0..self.contracts.contracts.len()).any(|c| self.contract_forbids(c, importer, imported))
     }
 
+    /// Whether any `(importer, target)` pair across `importers` and `targets` is forbidden by
+    /// this policy within `remaining` pair-check budget.
+    pub(crate) fn enforces_any(
+        &self,
+        importers: &[&str],
+        targets: &[&str],
+        remaining: &mut usize,
+    ) -> bool {
+        for &imp in importers {
+            for &target in targets {
+                if *remaining == 0 {
+                    return false;
+                }
+                *remaining -= 1;
+                if self.forbids(imp, target) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// Whether a single contract in this policy already forbids every `(importer, target)` pair
     /// across `importers` and `targets` that `effective_candidate` itself forbids, under a
     /// deterministic pair-check budget (conservatively returning `true` if the budget is
@@ -98,25 +120,31 @@ impl<'c> ImportPolicy<'c> {
         c: usize,
         importer: &str,
         imported: &str,
-    ) -> Vec<&'a ImportPattern> {
+    ) -> Vec<NamedException<'a>> {
         let contract = &self.contracts.contracts[c];
         let prefix = format!("{imported}.");
-        let names_under = |p: &ImportPattern| match p {
-            ImportPattern::Name { module, .. } => module.is_match(imported),
-            ImportPattern::Module(part) if part.glob().is_some() => p.may_match_under(&prefix),
-            _ => false,
+        let classify = |p: &'a ImportPattern| match p {
+            ImportPattern::Name { module, name } if module.is_match(imported) => {
+                Some(NamedException::ExactName(name.text()))
+            }
+            ImportPattern::Module(part) if part.glob().is_some() && p.may_match_under(&prefix) => {
+                Some(NamedException::GlobModule(part.text()))
+            }
+            _ => None,
         };
-        let mut out: Vec<&'a ImportPattern> = (contract.allowed.patterns.iter())
+        let mut out: Vec<NamedException<'a>> = (contract.allowed.patterns.iter())
             .chain(contract.relative.patterns.iter())
-            .filter(|p| names_under(p))
+            .filter_map(classify)
             .collect();
         let (index, pairs) = &self.contracts.ignored;
         let mut ids = Vec::new();
         index.find(importer, &mut ids);
         for i in ids {
             let pair = &pairs[i];
-            if pair.contract == c && names_under(&pair.imported) {
-                out.push(&pair.imported);
+            if pair.contract == c
+                && let Some(exc) = classify(&pair.imported)
+            {
+                out.push(exc);
             }
         }
         out
@@ -135,16 +163,16 @@ impl<'c> ImportPolicy<'c> {
         if existing.is_empty() {
             return false;
         }
-        let cand_exceptions: Vec<&ImportPattern> =
+        let cand_exceptions: Vec<NamedException<'_>> =
             (0..effective_candidate.contracts.contracts.len())
                 .flat_map(|ec| effective_candidate.named_exceptions_for(ec, importer, imported))
                 .collect();
-        existing.into_iter().any(|p| match p {
-            ImportPattern::Name { name, .. } if name.glob().is_none() => {
+        existing.into_iter().any(|exc| match exc {
+            NamedException::ExactName(name) => {
                 let taken = Imported {
                     name: imported,
                     project: true,
-                    taken: Some(name.text()),
+                    taken: Some(name),
                     importer: Some(Importer {
                         name: importer,
                         test: false,
@@ -156,17 +184,7 @@ impl<'c> ImportPolicy<'c> {
                         .names_taken(ec, importer, taken)
                 })
             }
-            ImportPattern::Name { module, name } => !cand_exceptions.iter().any(|cp| {
-                matches!(
-                    cp,
-                    ImportPattern::Name { module: cm, name: cn }
-                        if cm.text() == module.text() && cn.text() == name.text()
-                )
-            }),
-            ImportPattern::Module(part) => !cand_exceptions.iter().any(
-                |cp| matches!(cp, ImportPattern::Module(cpart) if cpart.text() == part.text()),
-            ),
-            _ => true,
+            NamedException::GlobModule(..) => !cand_exceptions.contains(&exc),
         })
     }
 
@@ -244,6 +262,13 @@ impl ImportContracts<'_> {
             .for_each(|&p| self.contracts[c].marks.excluded.set(p));
         !pairs.is_empty()
     }
+}
+
+/// Classified named exception that can allow or exclude `from <imported> import <name>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NamedException<'a> {
+    ExactName(&'a str),
+    GlobModule(&'a str),
 }
 
 /// The `import-boundaries` contracts `rules` with their allowing keys empty.
@@ -344,5 +369,71 @@ pub(super) fn quoted(names: &[String], word: &str) -> String {
     match quoted.split_last() {
         Some((last, rest)) if !rest.is_empty() => format!("{} {word} {last}", rest.join(", ")),
         _ => quoted.concat(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ImportPolicy;
+    use heki_effect::ProjectDecls;
+    use heki_env::ImportBoundaryRule;
+
+    fn rule(
+        importers: &[&str],
+        forbid: &[&str],
+        allow: &[&str],
+        reach: Option<&str>,
+    ) -> ImportBoundaryRule {
+        ImportBoundaryRule {
+            importers: Some(importers.iter().map(|&s| s.to_owned()).collect()),
+            forbid_imports: forbid.iter().map(|&s| s.to_owned()).collect(),
+            allow_imports: allow.iter().map(|&s| s.to_owned()).collect(),
+            reach: reach.map(str::to_owned),
+            ..ImportBoundaryRule::default()
+        }
+    }
+
+    #[test]
+    fn import_policy_edge_cases_cover_empty_budget_timing_and_named_globs() {
+        let decls = ProjectDecls::default();
+        let cand_rules = [rule(&["app.core.*"], &["app.web.*"], &[], None)];
+        let cand = ImportPolicy::new(&cand_rules, &decls).unwrap();
+        let empty = ImportPolicy::new(&[], &decls).unwrap();
+
+        // Non-judged importer and empty slices.
+        assert!(!cand.forbids("app.other.x", "app.web.v"));
+        assert!(!cand.already_covers(&[], &["app.web.v"], &cand));
+        assert!(!cand.already_covers(&["app.core.a"], &[], &cand));
+        assert!(cand.covers_timings(0, &empty));
+
+        // Budget exhaustion in `enforces_any` and `already_covers`.
+        let mut zero = 0usize;
+        assert!(!cand.enforces_any(&["app.core.a"], &["app.web.v"], &mut zero));
+        let many: Vec<String> = (0..64).map(|i| format!("app.core.m{i}")).collect();
+        let many_refs: Vec<&str> = many.iter().map(String::as_str).collect();
+        let targets: Vec<String> = (0..64).map(|i| format!("app.web.v{i}")).collect();
+        let target_refs: Vec<&str> = targets.iter().map(String::as_str).collect();
+        assert!(cand.already_covers(&many_refs, &target_refs, &cand));
+
+        // Narrower timing (`import-time`) does not cover default runtime timing.
+        let body_only = [rule(
+            &["app.core.*"],
+            &["app.web.*"],
+            &[],
+            Some("import-time"),
+        )];
+        let body_pol = ImportPolicy::new(&body_only, &decls).unwrap();
+        assert!(!body_pol.already_covers(&["app.core.a"], &["app.web.v"], &cand));
+
+        // Module glob (`app.web.v.sub*`) that may match names under `app.web.v`.
+        let glob_mod = [rule(
+            &["app.core.*"],
+            &["app.web.*"],
+            &["app.web.v.sub*"],
+            None,
+        )];
+        let glob_mod_pol = ImportPolicy::new(&glob_mod, &decls).unwrap();
+        assert!(!glob_mod_pol.already_covers(&["app.core.a"], &["app.web.v"], &cand));
+        assert!(glob_mod_pol.already_covers(&["app.core.a"], &["app.web.v"], &glob_mod_pol));
     }
 }

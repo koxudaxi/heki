@@ -82,19 +82,18 @@ impl ImportGraph<'_> {
 
     /// What site `j` of module `m` loads with unproved package `__getattr__` hooks kept open:
     /// returns `PackageOrSubmodule` for nested packages or `Open` for the root package instead
-    /// of assuming the submodule loads.
-    pub fn strict_target(&self, m: u32, j: usize) -> Option<Cow<'_, Target>> {
-        let (_, target) = self.sites(m)?.get(j)?;
+    /// of assuming the submodule loads, falling back to `target` otherwise.
+    pub fn strict_target<'a>(&'a self, m: u32, j: usize, target: &'a Target) -> Cow<'a, Target> {
         match self.hook_open.get(&(m, j)) {
             Some(HookOpen::Ambiguous {
                 package: Some(pkg),
                 submodule,
-            }) => Some(Cow::Owned(Target::PackageOrSubmodule {
+            }) => Cow::Owned(Target::PackageOrSubmodule {
                 package: ModuleRef::Project(*pkg),
                 submodule: submodule.clone(),
-            })),
-            Some(HookOpen::Ambiguous { package: None, .. }) => Some(Cow::Owned(Target::Open)),
-            _ => Some(Cow::Borrowed(target)),
+            }),
+            Some(HookOpen::Ambiguous { package: None, .. }) => Cow::Owned(Target::Open),
+            _ => Cow::Borrowed(target),
         }
     }
 }

@@ -68,3 +68,30 @@ impl Spelling {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Spelling;
+
+    #[test]
+    fn spelling_variants_preserve_absolute_relative_and_ambiguous_flags() {
+        let abs = Spelling::of_spellings(vec![(true, false)]);
+        assert_eq!(abs, Spelling::Absolute);
+        assert!(!abs.relative(0) && !abs.may_be_relative(0));
+
+        let rel = Spelling::of_spellings(vec![(false, true)]);
+        assert_eq!(rel, Spelling::Relative);
+        assert!(rel.relative(0) && rel.may_be_relative(0));
+
+        let mixed = Spelling::of_spellings(vec![(true, false), (false, true)]);
+        assert_eq!(mixed, Spelling::Mixed(vec![false, true]));
+        assert!(!mixed.relative(0) && !mixed.may_be_relative(0));
+        assert!(mixed.relative(1) && mixed.may_be_relative(1));
+
+        let amb = Spelling::of_spellings(vec![(true, true), (false, true), (true, false)]);
+        assert_eq!(amb, Spelling::Ambiguous(vec![2, 1, 0]));
+        assert!(!amb.relative(0) && amb.may_be_relative(0));
+        assert!(amb.relative(1) && amb.may_be_relative(1));
+        assert!(!amb.relative(2) && !amb.may_be_relative(2));
+    }
+}
