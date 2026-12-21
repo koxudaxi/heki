@@ -41,7 +41,7 @@ crates/heki_rules/src/opt_rules.rs 2613
 crates/heki_rules/src/premises.rs 2214
 crates/heki_rules/src/project.rs 2996
 crates/heki_rules/src/recommend/blind_spots.rs 2093
-crates/heki_rules/src/recommend/contracts.rs 3295
+crates/heki_rules/src/recommend/contracts.rs 3280
 crates/heki_rules/src/recommend/types.rs 2873
 crates/heki_rules/src/unmatched.rs 3447
 crates/heki_semantic/src/lib.rs 2715

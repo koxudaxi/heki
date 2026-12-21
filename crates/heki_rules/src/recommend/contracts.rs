@@ -21,6 +21,7 @@
 //! judges each block as one table ([`Section::judge_verified`]).
 
 use super::block::{ProposedContract, set_keys};
+use super::scopes;
 use super::{LeftOut, MAX_EXAMPLES, MAX_LISTED, RunLabel};
 use crate::census::{Accesses, AttributeUse, Census, Chain, ModuleUse};
 use crate::contracts::{Declared, Wall};
@@ -35,8 +36,8 @@ use heki_effect::Asker;
 use heki_effect::{FuncKey, ProjectDecls, ProjectIndex, delegates_to_callers};
 use heki_env::modes::{self, UNRESOLVED_OWNERS};
 use heki_env::{
-    AttributeEntry, CallOwnerRule, CallOwnerTarget, EffectBoundaryRule, FunctionEntry,
-    FunctionTable, HekiConfig, ReadOwnerRule, ScopeEntry, WriteOwnerRule, with_defaults,
+    AttributeEntry, CallOwnerRule, CallOwnerTarget, EffectBoundaryRule, FunctionEntry, HekiConfig,
+    ReadOwnerRule, ScopeEntry, WriteOwnerRule, with_defaults,
 };
 use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -409,6 +410,24 @@ impl Entry {
             Self::Read(_) => ContractKind::ReadOwners,
             Self::Call(_) => ContractKind::CallOwners,
             Self::Boundary(_) => ContractKind::EffectBoundaries,
+        }
+    }
+
+    fn is_ambiguous(&self, decls: &ProjectDecls) -> bool {
+        match self {
+            Self::Write(e) => {
+                scopes::any_text(decls, e.targets.iter().map(AttributeEntry::text))
+                    || scopes::any_function_entry(decls, &e.allowed_writers)
+            }
+            Self::Read(e) => {
+                scopes::any_text(decls, e.targets.iter().map(AttributeEntry::text))
+                    || scopes::any_function_entry(decls, &e.allowed_readers)
+            }
+            Self::Call(e) => {
+                scopes::any_text(decls, e.targets.iter().map(CallOwnerTarget::text))
+                    || scopes::any_function_entry(decls, &e.allowed_callers)
+            }
+            Self::Boundary(e) => scopes::any_scope_entry(decls, &e.scopes),
         }
     }
 
@@ -1040,6 +1059,7 @@ pub(super) fn generate(
     };
     let mut taken_of: FxHashMap<ContractKind, FxHashSet<String>> = FxHashMap::default();
     for ((kind, wall), mut candidates) in by_kind {
+        candidates.retain(|c| !c.entry.is_ambiguous(&decls));
         candidates.sort_by(|a, b| (a.rank, &a.shown).cmp(&(b.rank, &b.shown)));
         let cap = match kind {
             ContractKind::WriteOwners => MAX_CANDIDATES.saturating_sub(cfg.write_owners.len()),
@@ -1607,13 +1627,13 @@ fn is_module_body(function: &FuncKey) -> bool {
 }
 
 /// Whether the body of module `m` reaches no read of the environment as the module is imported:
-/// a wall against reading it holds the body too ([`scope_patterns`]).
+/// a wall against reading it holds the body too ([`scopes::scope_patterns`]).
 fn body_reads_no_environment(m: &&ModuleUse<'_>) -> bool {
     !m.environment.iter().any(|f| is_module_body(f))
 }
 
 /// Whether the body of module `m` reaches no blocking call as the module is imported: a wall
-/// against blocking calls holds the body too ([`scope_patterns`]).
+/// against blocking calls holds the body too ([`scopes::scope_patterns`]).
 fn body_reaches_no_blocking_call(m: &&ModuleUse<'_>) -> bool {
     !m.body_blocking
 }
@@ -1751,7 +1771,7 @@ impl<'a> Walls<'a> {
                     Wall::Environment => body_reads_no_environment,
                     Wall::Blocking => body_reaches_no_blocking_call,
                 };
-                let patterns = scope_patterns(scope, &members, holding, bodies);
+                let patterns = scopes::scope_patterns(scope, &members, holding, bodies);
                 let functions = defined_functions(&members);
                 Candidate {
                     entry: Entry::Boundary(EffectBoundaryRule {
@@ -1935,41 +1955,6 @@ fn attribute_reports<'d>(
         }
     }
     out
-}
-
-/// The `scopes` of a boundary around `members`, the modules at or below `scope`: `scope.*`, the
-/// package with every module below it and their bodies, also those added later, or, when test
-/// code lives below the package, the package and each member by its name, which names its own
-/// code and not its submodules. `bodies` says whether a member's body keeps the wall: a body that
-/// does what the wall forbids (reads the environment, or blocks as the module is imported) is
-/// left out by the `exclude` of a function table (`{ modules = ["pkg.*"], exclude =
-/// ["pkg.settings.<module>"] }`), which keeps the functions added to its module later inside.
-fn scope_patterns(
-    scope: &str,
-    members: &[&ModuleUse<'_>],
-    holding_tests: bool,
-    bodies: fn(&&ModuleUse<'_>) -> bool,
-) -> Vec<FunctionEntry> {
-    let modules: Vec<String> = if holding_tests {
-        let below = (members.iter().map(|m| m.module)).filter(|&module| module != scope);
-        std::iter::once(scope)
-            .chain(below)
-            .map(str::to_owned)
-            .collect()
-    } else if members.iter().any(|m| m.module != scope) {
-        vec![format!("{scope}.*")]
-    } else {
-        vec![scope.to_owned()]
-    };
-    let bodies_out: Vec<String> = (members.iter())
-        .filter(|m| !bodies(m))
-        .map(|m| format!("{}.<module>", m.module))
-        .collect();
-    if bodies_out.is_empty() {
-        return modules.into_iter().map(FunctionEntry::from).collect();
-    }
-    let table = FunctionTable::of_modules(&modules, &bodies_out);
-    vec![FunctionEntry::Table(Box::new(table))]
 }
 
 /// The trial of a candidate of `kind` from the reports a run attributes to it.
