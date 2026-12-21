@@ -205,6 +205,11 @@ struct Folder {
     /// The error the checks of the loaded workspace fail on, as last logged
     /// ([`State::show_failures`]): while they fail, the folder shows no diagnostics.
     failed: Option<heki_env::Problem>,
+    /// The `import-boundaries` budget warnings last logged for this folder.
+    unjudged: Vec<String>,
+    /// `Workspace::stats().shared_judgments` when `unjudged` was last checked (`None` on load or
+    /// while checks fail).
+    unjudged_at: Option<usize>,
     /// The file of the `config` initialization option, at its resolved path: the configuration
     /// of the folder, as `heki check --config` takes it.
     config: Option<PathBuf>,
@@ -227,6 +232,8 @@ impl Folder {
             recheck_flushed: RecheckQueue::default(),
             retained_fired: FxHashSet::default(),
             failed: None,
+            unjudged: Vec::new(),
+            unjudged_at: None,
         }
     }
 
@@ -445,7 +452,6 @@ impl State {
             Ok((ws, errors)) => {
                 folder.baseline = ws.baseline_path().map(Path::to_path_buf);
                 let environment = environment_warnings(&ws.env.python);
-                let unjudged = unjudged_importers(&ws);
                 let unmatched = unmatched_entries(&ws, &paths[0]);
                 // A file that does not parse or decode is a report of its own
                 // (`Workspace::diagnose`), published with the others: only a failed read is
@@ -457,7 +463,6 @@ impl State {
                     Some(ws),
                     (failed.iter().map(ToString::to_string))
                         .chain(environment)
-                        .chain(unjudged)
                         .map(Log::from)
                         .chain(unmatched)
                         .collect(),
@@ -481,6 +486,8 @@ impl State {
         self.folders[i].workspace = workspace;
         // A reload logs the error its checks fail on again, as a failed load logs its own.
         self.folders[i].failed = None;
+        self.folders[i].unjudged.clear();
+        self.folders[i].unjudged_at = None;
         let mut files = shown_before;
         files.extend(entered);
         let reported: Vec<PathBuf> = (reported.into_iter())
@@ -539,8 +546,11 @@ impl State {
                     let files = self.shown_in(i);
                     pubs.extend(self.republish(files));
                 }
+                self.check_unjudged(i, &mut errors);
                 continue;
             };
+            self.folders[i].unjudged.clear();
+            self.folders[i].unjudged_at = None;
             if before.as_ref() != Some(&failure) {
                 errors.push(Log::from(logged(&failure)));
             }
@@ -568,6 +578,29 @@ impl State {
             }
         }
         (pubs, errors)
+    }
+
+    /// Log any new or changed `import-boundaries` walk-budget warnings for folder `i` whenever its
+    /// shared judgments changed since the last check.
+    fn check_unjudged(&mut self, i: usize, errors: &mut Vec<Log>) {
+        let folder = &mut self.folders[i];
+        let Some(ws) = folder.workspace.as_ref() else {
+            return;
+        };
+        let stamp = ws.stats().shared_judgments;
+        if folder.unjudged_at == Some(stamp) {
+            return;
+        }
+        let current = unjudged_importers(ws);
+        folder.unjudged_at = Some(stamp);
+        if current != folder.unjudged {
+            for text in &current {
+                if !folder.unjudged.contains(text) {
+                    errors.push(Log::from(text.clone()));
+                }
+            }
+            folder.unjudged = current;
+        }
     }
 
     /// [`Self::reanalyze_with`] in the folders other than `loaded`, which were just loaded with
