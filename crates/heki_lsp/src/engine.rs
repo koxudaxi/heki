@@ -2561,11 +2561,12 @@ impl Workspace {
             source_of,
             texts,
         )
+        .0
     }
 
     /// Like [`Self::refresh_edited`], except check-only refreshes that overlap
     /// `pending_elsewhere` are promoted to full reanalyses unless the file is still in
-    /// `debouncing`, leaving newer unsaved edits for their own debounce timers.
+    /// `debouncing`, returning those skipped paths for their own debounce timers.
     pub fn refresh_edited_preserving(
         &mut self,
         queued: impl IntoIterator<Item = PathBuf>,
@@ -2574,9 +2575,10 @@ impl Workspace {
         debouncing: &BTreeSet<PathBuf>,
         source_of: &dyn Fn(&Path) -> Source,
         texts: &RunTexts<'_>,
-    ) -> BTreeMap<PathBuf, Option<EditOutcome>> {
+    ) -> (BTreeMap<PathBuf, Option<EditOutcome>>, Vec<PathBuf>) {
         let mut queue: BTreeSet<PathBuf> = queued.into_iter().collect();
         let mut out: BTreeMap<PathBuf, Option<EditOutcome>> = BTreeMap::new();
+        let mut skipped: Vec<PathBuf> = Vec::new();
         // The files to check again against the final state whose summaries stay.
         let mut rechecked: BTreeSet<PathBuf> = rechecked.into_iter().collect();
         // Every file re-analyzed or queued, which the limit bounds.
@@ -2614,6 +2616,7 @@ impl Workspace {
                     if pending_elsewhere.contains(&path) {
                         if debouncing.contains(&path) {
                             // Leave newer unsaved edits pending for their own debounce timer.
+                            skipped.push(path);
                             continue;
                         }
                         reached.insert(path.clone());
@@ -2638,7 +2641,7 @@ impl Workspace {
             let Some(path) = queue.pop_first() else { break };
             if reached.len() > files_limit {
                 self.refresh_exceeded = true;
-                return out;
+                return (out, skipped);
             }
             // Losing a file can queue it again when it used to report an
             // import cycle. Keep its read failure until the next refresh.
@@ -2742,7 +2745,7 @@ impl Workspace {
             outcome.withheld = withheld;
             outcome.unit = unit;
         }
-        out
+        (out, skipped)
     }
 
     /// Each of `files` parsed, with its summary when the passes hold its declarations, computed
@@ -3706,6 +3709,53 @@ mod tests {
             }
             assert!(facts(&live) == facts(&load()), "{edits:?}");
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn refresh_edited_preserving_skips_debouncing_and_promotes_saved_pending() {
+        let dir = std::env::temp_dir().join(format!("heki_lsp_preserve_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let pkg = dir.join("pkg");
+        std::fs::create_dir_all(&pkg).unwrap();
+        let file = pkg.join("mod.py");
+        std::fs::write(pkg.join("__init__.py"), "").unwrap();
+        std::fs::write(&file, "x = 1\n").unwrap();
+        let canonical = std::fs::canonicalize(&file).unwrap();
+
+        let texts = RunTexts::new(&Source::read_text);
+        let opts = ProjectOptions {
+            paths: std::slice::from_ref(&dir),
+            working_dir: Some(&dir),
+            ..ProjectOptions::default()
+        };
+        let (mut ws, _) =
+            Workspace::load(&opts, &Selectors::default(), None, Facts::Inspect, &texts).unwrap();
+
+        let pending = BTreeSet::from([canonical.clone()]);
+        let debouncing = BTreeSet::from([canonical.clone()]);
+        let (results, skipped) = ws.refresh_edited_preserving(
+            Vec::new(),
+            [canonical.clone()],
+            &pending,
+            &debouncing,
+            &Source::read,
+            &texts,
+        );
+        assert!(results.is_empty(), "{results:?}");
+        assert_eq!(skipped, vec![canonical.clone()]);
+
+        let (results, skipped) = ws.refresh_edited_preserving(
+            Vec::new(),
+            [canonical.clone()],
+            &pending,
+            &BTreeSet::new(),
+            &Source::read,
+            &texts,
+        );
+        assert!(results.contains_key(&canonical), "{results:?}");
+        assert!(skipped.is_empty(), "{skipped:?}");
+
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -34,7 +34,7 @@ use heki_env::Explain as _;
 use heki_rules::project::{Facts, FileError, IGNORE_FILES, ProjectOptions, canonical, find_root};
 use heki_rules::{FileText, RunTexts};
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -295,6 +295,9 @@ struct State {
     /// Debouncing documents superseded before a save, watched-file change, or close flushed them,
     /// whose next debounced analysis also flushes only the dependents it invalidates.
     flush_after_debounce: FxHashSet<PathBuf>,
+    /// Files refreshed in the same deferred batch that skipped a debouncing pending caller,
+    /// mapped from that caller so its own timer rechecks them against its updated summary.
+    recheck_after_debounce: FxHashMap<PathBuf, BTreeMap<usize, BTreeSet<PathBuf>>>,
     /// Monotonic counter incremented when a folder loads, a document opens, a file is removed or
     /// marked unreadable, or an analysis changes dependents or rechecked files.
     index_rev: u64,
@@ -635,7 +638,7 @@ impl State {
             }
             let ws = (folder.workspace.as_mut())
                 .expect("files are queued only by an analysis of the loaded folder");
-            let results = ws.refresh_edited_preserving(
+            let (results, skipped_debouncing) = ws.refresh_edited_preserving(
                 target.pending,
                 target.rechecked,
                 &folder.pending,
@@ -644,6 +647,17 @@ impl State {
                 &texts,
             );
             changed |= !results.is_empty();
+            if !skipped_debouncing.is_empty() && !results.is_empty() {
+                let consumers: BTreeSet<PathBuf> = results.keys().cloned().collect();
+                for caller in skipped_debouncing {
+                    self.recheck_after_debounce
+                        .entry(caller)
+                        .or_default()
+                        .entry(i)
+                        .or_default()
+                        .extend(consumers.iter().cloned());
+                }
+            }
             let folder = &mut self.folders[i];
             for path in results.keys() {
                 folder.pending.remove(path);
@@ -677,6 +691,7 @@ impl State {
     fn clear_debounce(&mut self, path: &Path) {
         self.debouncing.remove(path);
         self.flush_after_debounce.remove(path);
+        self.recheck_after_debounce.remove(path);
         self.flushed_rev.remove(path);
         if let Some(g) = self.generation.get_mut(path) {
             *g += 1;
@@ -1548,10 +1563,22 @@ impl LanguageServer for Backend {
                 }
                 st.debouncing.remove(&path);
                 let deferred = st.flush_after_debounce.remove(&path);
+                let rechecks = st.recheck_after_debounce.remove(&path);
                 let (p, targets) = st.reanalyze_with_targets(&path, &text, &[], deferred);
                 let mut pubs: Vec<Publish> = p.into_iter().collect();
                 if deferred {
                     pubs.extend(st.flush_targets(targets));
+                }
+                if let Some(rechecks) = rechecks {
+                    let rechecks = rechecks
+                        .into_iter()
+                        .map(|(folder, rechecked)| FolderTargets {
+                            folder,
+                            pending: BTreeSet::new(),
+                            rechecked,
+                        })
+                        .collect();
+                    pubs.extend(st.flush_targets(rechecks));
                 }
                 (pubs, Vec::new())
             })
