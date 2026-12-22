@@ -3422,7 +3422,8 @@ fn init_coarse_ready_selection_matches_announced_count_when_medium_import_bounda
             "app/web/c.py",
             "from app.core.models import a\n\n\ndef run_c() -> int:\n    return a(3)\n",
         );
-    let (code, _, stderr) = p_none.heki(&["init", "--yes", "--contracts", "none", "--no-baseline"]);
+    let (code, _, stderr) =
+        p_none.heki(&["init", "--yes", "--contracts", "commented", "--no-baseline"]);
     assert_eq!(code, 0, "{stderr}");
     let none_cfg = p_none.read("heki.toml");
     assert!(

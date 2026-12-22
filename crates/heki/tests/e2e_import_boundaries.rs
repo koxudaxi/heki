@@ -3847,3 +3847,103 @@ forbid-imports = ["unrelated.secret"]
         "expected open_premises for heuristic module read: {open_reports:#?}"
     );
 }
+
+#[test]
+fn imp201_exactness_guards_reexports_aliases_const_getattr_excluded_hook_and_explicit_loads() {
+    let p = project(
+        "imp201_exactness_guards_v6",
+        r#"
+[[tool.heki.import-boundaries]]
+name = "hook-indirect"
+importers = ["use_bridge", "use_alias", "use_const_getattr"]
+forbid-imports = ["unrelated.secret"]
+
+[[tool.heki.import-boundaries]]
+name = "before-hook-excl"
+importers = ["use_bh_excl"]
+forbid-imports = ["bh3_helper"]
+exclude = [{ importer = "use_bh_excl", imported = "bh3" }]
+reach = "import-time"
+
+[[tool.heki.import-boundaries]]
+name = "explicit-load-exact"
+importers = ["use_explicit_sub", "use_root_importlib"]
+forbid-imports = ["unrelated.secret"]
+"#,
+    );
+    // Root `__init__.py` hook serving `importlib` must NOT suppress `from importlib import ...`.
+    p.write(
+        "__init__.py",
+        "def __getattr__(name: str) -> int:\n    if name == \"importlib\":\n        return 42\n    raise AttributeError(name)\n",
+    )
+    .write("unrelated/__init__.py", "")
+    .write("unrelated/secret.py", "S = 1\n")
+    .write(
+        "hooks/__init__.py",
+        "class Dummy:\n    def import_module(self, name: str) -> int:\n        return 42\n\n\n\
+         def __getattr__(name: str) -> Dummy:\n    return Dummy()\n",
+    )
+    .write("hooks/sub.py", "from importlib import import_module\n")
+    // 1. Re-exported hooked attribute (`bridge.sub.import_module`).
+    .write("bridge.py", "from hooks import sub\n")
+    .write(
+        "use_bridge.py",
+        "import bridge\n\n\ndef run() -> object:\n    return bridge.sub.import_module(\"unrelated.secret\")\n",
+    )
+    // 2. Module-level alias of hooked import (`loader = sub`).
+    .write(
+        "use_alias.py",
+        "from hooks import sub\nloader = sub\n\n\ndef run() -> object:\n    return loader.import_module(\"unrelated.secret\")\n",
+    )
+    // 3. `getattr(hooks, S)` with module-level string constant `S = "sub"`.
+    .write(
+        "use_const_getattr.py",
+        "import hooks\nS = \"sub\"\n\n\ndef run() -> object:\n    return getattr(hooks, S).import_module(\"unrelated.secret\")\n",
+    )
+    // 4. Before-hook reach with excluded package pair (`use_bh_excl -> bh3`).
+    .write("bh3_helper.py", "H = 1\n")
+    .write(
+        "bh3/__init__.py",
+        "import bh3_helper\n\n\ndef __getattr__(name: str) -> int:\n    \
+         if name == \"core\":\n        return 42\n    raise AttributeError(name)\n",
+    )
+    .write("bh3/core/__init__.py", "")
+    .write("use_bh_excl.py", "from bh3 import core\n")
+    // 5. Explicit `from hooks.sub import import_module` and stdlib `from importlib import ...`
+    // stay exact IMP201 even when `hooks` and root `__init__.py` define `__getattr__`.
+    .write(
+        "use_explicit_sub.py",
+        "from hooks.sub import import_module\n\n\ndef run() -> object:\n    return import_module(\"unrelated.secret\")\n",
+    )
+    .write(
+        "use_root_importlib.py",
+        "from importlib import import_module\n\n\ndef run() -> object:\n    return import_module(\"unrelated.secret\")\n",
+    );
+
+    let (_, out, err) = p.heki(&["check", "--output-format", "json"]);
+    assert!(!out.is_empty(), "{err}");
+    let diags: Vec<Value> = serde_json::from_str(&out).unwrap();
+    for path in ["use_bridge.py", "use_alias.py", "use_const_getattr.py"] {
+        assert!(
+            diags
+                .iter()
+                .all(|d| !(d["path"] == path && d["rule_code"] == "IMP201")),
+            "hooked loader in {path} must not emit IMP201: {diags:#?}"
+        );
+    }
+    assert!(
+        diags
+            .iter()
+            .filter(|d| d["path"] == "use_bh_excl.py" && d["rule_code"] == "IMP201")
+            .all(|d| d["certainty"] == "heuristic"),
+        "before-hook reach with excluded package pair must stay heuristic: {diags:#?}"
+    );
+    for path in ["use_explicit_sub.py", "use_root_importlib.py"] {
+        assert!(
+            diags.iter().any(|d| d["path"] == path
+                && d["rule_code"] == "IMP201"
+                && d["certainty"] == "exact"),
+            "explicit load in {path} must stay exact IMP201: {diags:#?}"
+        );
+    }
+}

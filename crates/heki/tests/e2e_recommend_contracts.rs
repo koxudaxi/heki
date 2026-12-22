@@ -4249,7 +4249,7 @@ fn recommend_layers_and_walls_cover_unresolved_imports_unmatched_pairs_cycles_an
     p_warn
         .write(
             "pyproject.toml",
-            "[project]\nname = \"t\"\n\n[tool.heki]\nunmatched-contract-entries = \"warning\"\n\n\
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nunmatched-contract-entries = \"warning\"\n\n\
              [[tool.heki.import-boundaries]]\nname = \"stale\"\nimporters = [\"app.other.*\"]\n\
              forbid-imports = [\"app.web.*\"]\n\
              exclude = [{ importer = \"app.other.missing\", imported = \"app.web.missing\" }]\n",
@@ -4420,5 +4420,49 @@ fn recommend_layers_and_walls_cover_unresolved_imports_unmatched_pairs_cycles_an
             .iter()
             .all(|c| c["entry"]["forbid"] != json!(["blocking-db"])),
         "all-unseen and already-covered walls must be skipped: {r_unseen:#}"
+    );
+
+    // 5. Observed effect calls not covered by `allow-calls` (`os.listdir` when only `open` and
+    // `Path.read_text` are allowed) still keep their wall, and before-hook `from app import core`
+    // does not count as definite layer evidence.
+    let p_obs = Project::new("recommend_wall_observed_over_probes_and_before_hook_layer");
+    p_obs
+        .write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.effect-boundaries-defaults]\n\
+             allow-calls = [\"builtins.open\", \"pathlib.Path.read_text\"]\n",
+        )
+        .write("fsapp/__init__.py", "")
+        .write(
+            "fsapp/clean.py",
+            "def a(): return 1\ndef b(): return 2\ndef c(): return 3\n",
+        )
+        .write("fsapp/io/__init__.py", "")
+        .write(
+            "fsapp/io/dir.py",
+            "import os\n\ndef ls() -> list[str]:\n    return os.listdir(\".\")\n",
+        )
+        .write("bh_helper.py", "H = 1\n")
+        .write(
+            "bhapp/__init__.py",
+            "import bh_helper\n\n\ndef __getattr__(name: str) -> int:\n    \
+             if name == \"core\":\n        return 42\n    raise AttributeError(name)\n",
+        )
+        .write("bhapp/core/__init__.py", "")
+        .write("bhapp/core/m.py", "M = 1\n")
+        .write("bhapp/web/__init__.py", "")
+        .write("bhapp/web/main.py", "from bhapp import core\n");
+    let r_obs = recommend_json(&p_obs, &["--all"]);
+    assert!(
+        contracts_of(&r_obs, "effect-boundaries")
+            .iter()
+            .any(|c| c["entry"]["forbid"] == json!(["blocking-fs"])),
+        "os.listdir not covered by allow-calls must keep blocking-fs wall: {r_obs:#}"
+    );
+    assert!(
+        contracts_of(&r_obs, "import-boundaries")
+            .iter()
+            .all(|c| !c["entry"]["importers"].to_string().contains("bhapp.core")),
+        "before-hook `from bhapp import core` must not count as definite layer evidence: {r_obs:#}"
     );
 }

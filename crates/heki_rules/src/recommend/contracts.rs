@@ -185,12 +185,12 @@ impl ContractKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum Confidence {
-    /// The trial found nothing that would cause false positives or hide existing crossings: no
-    /// access an ownership contract cannot tie to a class, no excluded outlier sites, no report
-    /// dropped by an inline suppression, and every Python file below the project root was
-    /// analyzed. Such a contract is ready to enable as the block writes it, except a
-    /// `write-owners` one allowing no writer after construction, whose targets want a review
-    /// first.
+    /// The trial found nothing that would cause false positives: no access an ownership contract
+    /// cannot tie to a class, no excluded outlier sites, no report dropped by an inline
+    /// suppression, and every Python file below the project root was analyzed (effect boundaries
+    /// may still note uncatalogued external calls as potential false negatives). Ready to enable
+    /// as written, except a `write-owners` contract allowing no writer after construction, whose
+    /// targets want a review first.
     High,
     /// The trial reports no violation, but heki may not see all the contract is about or the
     /// boundary excludes legacy outlier sites: accesses on objects of unknown class, excluded
@@ -541,6 +541,13 @@ impl Entry {
             Self::Read(e) => e.unresolved = mode,
             Self::Call(e) => e.unresolved = mode,
             Self::Boundary(_) | Self::Import(_) => {}
+        }
+    }
+
+    fn enable_trial_unresolved(&mut self) {
+        self.set_unresolved(true);
+        if let Self::Import(e) = self {
+            e.unresolved = Some("report".to_owned());
         }
     }
 
@@ -1667,7 +1674,7 @@ pub(super) fn trial_config(cfg: &HekiConfig, generated: &Generated) -> HekiConfi
     let mut trial = cfg.clone();
     for candidate in &generated.candidates {
         let mut entry = candidate.entry.clone();
-        entry.set_unresolved(true);
+        entry.enable_trial_unresolved();
         entry.declare_in(&mut trial);
     }
     trial
@@ -2707,10 +2714,7 @@ impl Section {
             reports.sort_by(|(a, _), (b, _)| {
                 (&a.path, a.line, a.column).cmp(&(&b.path, b.line, b.column))
             });
-            let strict = kind
-                .strict_rule()
-                .or((kind == ContractKind::ImportBoundaries).then_some("IMP202"));
-            let Some(strict) = strict else {
+            let Some(strict) = kind.strict_rule() else {
                 continue;
             };
             let trial = tally(kind, &reports, shown);
@@ -2722,22 +2726,6 @@ impl Section {
             let first = example
                 .map(|e| format!(", first at {}:{}", e.path, e.line))
                 .unwrap_or_default();
-            if kind == ContractKind::ImportBoundaries {
-                block.caveats.insert(
-                    0,
-                    format!(
-                        "IMP202 reports {unresolved} unresolved import(s){first}: the entry sets \
-                         unresolved = \"ignore\""
-                    ),
-                );
-                block.confidence = Confidence::Medium;
-                if let Entry::Import(e) = &mut block.entry {
-                    e.unresolved = Some("ignore".to_owned());
-                }
-                block.unresolved_note =
-                    Some(format!("{unresolved} unresolved import(s) (IMP202){first}"));
-                continue;
-            }
             block.caveats.insert(
                 0,
                 format!(

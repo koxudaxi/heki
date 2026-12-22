@@ -26401,3 +26401,45 @@ def run_union(xs: list[A | B], ys: list[A | C]) -> None:
         .collect();
     assert_eq!(fanout_hits, vec![("run", 1)], "{fanout_diags:#?}");
 }
+
+/// Repeated `importlib` copy chains share one `Closure` and one budget per function so
+/// `derived_from_hook` scales linearly rather than quadratically with chain length.
+#[test]
+fn derived_from_hook_copy_chain_scales_linearly() {
+    let shape = |n: usize| {
+        let mut src =
+            String::from("import importlib\n\n\ndef load_all() -> None:\n    a0 = importlib\n");
+        for i in 1..=n {
+            src.push_str(&format!(
+                "    a{i} = a{}\n    a{i}.import_module(\"target\")\n",
+                i - 1
+            ));
+        }
+        let p = Project::new(&format!("bounds_derived_from_hook_{n}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-target\"\n\
+             importers = [\"m\"]\nforbid-imports = [\"target\"]\n",
+        );
+        p.write("target.py", "X = 1\n");
+        p.write("m.py", &src);
+        p
+    };
+    let steps_of = |n: usize| -> u64 {
+        let p = shape(n);
+        let (_, steps) = check_counted_with(&p, &[]);
+        steps
+            .get(&(
+                "heki_effect::summary::imports::derived_from_hook".to_owned(),
+                None,
+            ))
+            .map_or(0, |s| s.taken)
+    };
+    let small = steps_of(200);
+    let large = steps_of(400);
+    assert!(small > 0, "expected hook walk steps to be recorded");
+    assert!(
+        large * 10 <= small * 25,
+        "expected linear scaling for derived_from_hook: small={small}, large={large}"
+    );
+}

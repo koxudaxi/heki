@@ -1872,8 +1872,14 @@ impl<'r, 'g> Run<'r, '_, 'g> {
             _ => None,
         };
         let chain_hook_before = |hops: &[(Hop, ModuleRef)]| {
+            let cut_pkg = |h: Hop, to| {
+                let from = graph.name(ModuleRef::Project(h.from));
+                contracts
+                    .cuts(c, from, to, Imported::of(graph, to), None)
+                    .is_some()
+            };
             hops.iter()
-                .any(|(hop, _)| !hop.parent && graph.hook_before(hop.from, hop.site))
+                .any(|&(h, to)| graph.hook_before(h.from, h.site) && (!h.parent || cut_pkg(h, to)))
                 .then_some(&crate::premises::AMBIGUOUS_PACKAGE_OR_SUBMODULE)
         };
         let importer = self.importer(m);

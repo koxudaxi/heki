@@ -294,7 +294,7 @@ const CERTIFIED: &[(&str, &str, [u32; 2], [u32; 2])] = &[
     ("EFF105", "0.12.0", [1289, 0], [1514, 0]),
     ("EFF102", "0.12.0", [54, 0], [30, 0]),
     ("IMP107", "0.34.0", [61, 0], [14, 0]),
-    ("IMP201", "0.35.0", [9, 0], [0, 0]),
+    ("IMP201", "0.36.0", [9, 0], [0, 0]),
 ];
 
 /// The harm of the exact reports of a certification's census and holdout run, for the rules whose

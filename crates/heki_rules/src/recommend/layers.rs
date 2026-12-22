@@ -143,7 +143,7 @@ fn propose_for_package(
     for (&m, &from_sub) in &mod_to_sub {
         let from_name = graph.name(ModuleRef::Project(m));
         for (j, (site, target)) in graph.sites(m).into_iter().flatten().enumerate() {
-            if site.timing == Answer::Known(Timing::TypeChecking) {
+            if site.timing == Answer::Known(Timing::TypeChecking) || graph.hook_before(m, j) {
                 continue;
             }
             let target = graph.strict_target(m, j, target);

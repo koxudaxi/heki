@@ -377,7 +377,7 @@ impl<'a> Walls<'a> {
         // functions are never counted as guarded evidence.
         let effective = with_defaults(&rule, self.cfg.effect_boundaries_defaults.as_ref());
         let overrides = Overrides::Project(self.cx);
-        if self.allow_calls_neutralizes(&effective, wall, effect, members, overrides) {
+        if self.allow_calls_neutralizes(&effective, effect, members, overrides) {
             return None;
         }
         let effective_scopes = crate::eff_rules::BoundaryScopes::of(&effective, overrides).ok()?;
@@ -454,13 +454,12 @@ impl<'a> Walls<'a> {
         ))
     }
 
-    /// Whether inherited `allow-calls` neutralizes `wall` on `members`: either a catch-all
+    /// Whether inherited `allow-calls` neutralizes `effect` on `members`: either a catch-all
     /// matcher allows arbitrary external calls, or every observed external callee of `effect` in
-    /// `members` (or representative stdlib/ecosystem callees of `wall`) is allowed.
+    /// `members` is allowed.
     fn allow_calls_neutralizes(
         &self,
         effective: &EffectBoundaryRule,
-        wall: Wall,
         effect: ExecEffectKind,
         members: &[&'a ModuleUse<'a>],
         overrides: Overrides<'_, '_>,
@@ -497,17 +496,7 @@ impl<'a> Walls<'a> {
                 }
             }
         }
-        if !observed.is_empty() && observed.iter().all(|sym| allowed(sym)) {
-            return true;
-        }
-        let probes: &[&str] = if wall == Wall::BlockingDb {
-            &["sqlite3.connect", "psycopg2.connect"]
-        } else if wall == Wall::BlockingNet {
-            &["requests.get", "httpx.get"]
-        } else {
-            &["builtins.open", "pathlib.Path.read_text"]
-        };
-        probes.iter().all(|sym| allowed(sym))
+        !observed.is_empty() && observed.iter().all(|sym| allowed(sym))
     }
 
     /// The scopes of `wall`'s candidates: each module whose functions are `clear` of its

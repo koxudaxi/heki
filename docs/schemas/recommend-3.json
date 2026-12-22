@@ -398,7 +398,7 @@
       "oneOf": [
         {
           "const": "high",
-          "description": "The trial found nothing that would cause false positives or hide existing crossings: no\naccess an ownership contract cannot tie to a class, no excluded outlier sites, no report\ndropped by an inline suppression, and every Python file below the project root was\nanalyzed. Such a contract is ready to enable as the block writes it, except a\n`write-owners` one allowing no writer after construction, whose targets want a review\nfirst.",
+          "description": "The trial found nothing that would cause false positives: no access an ownership contract\ncannot tie to a class, no excluded outlier sites, no report dropped by an inline\nsuppression, and every Python file below the project root was analyzed (effect boundaries\nmay still note uncatalogued external calls as potential false negatives). Ready to enable\nas written, except a `write-owners` contract allowing no writer after construction, whose\ntargets want a review first.",
           "type": "string"
         },
         {
