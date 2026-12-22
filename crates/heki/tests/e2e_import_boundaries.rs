@@ -4132,4 +4132,178 @@ reach = "import-time"
             && d["certainty"] == "heuristic"),
         "ancestor hop cut against outer.pkg must stay heuristic: {diags3:#?}"
     );
+
+    // 8. Conditional method rebind (`loader.import_module`), clean re-export (`clean_loader`),
+    // builtin container forwarding (`d.get("k").import_module`), global container (`M["k"]`),
+    // dynamic `getattr`, phi receiver, 10-hop alias chain, unpacked `__import__` level,
+    // plain hook non-served submodule, transitive star-import shadows (`tstar -> helper -> math`,
+    // `bstar -> helper`, non-shadowing `cstar`), and root-package star-import shadow.
+    let p4 = project(
+        "imp201_exactness_guards_v9",
+        r#"
+[[tool.heki.import-boundaries]]
+name = "rebound-and-container-loaders"
+importers = [
+    "use_rebind",
+    "use_clean_loader",
+    "use_dict_get",
+    "use_global_map",
+    "use_dyn_getattr",
+    "use_phi_loader",
+    "use_chain",
+    "use_unpack",
+]
+forbid-imports = ["unrelated.secret", "hcont.sub"]
+module-reads = "report"
+
+[[tool.heki.import-boundaries]]
+name = "transitive-star-shadow"
+importers = ["use_tstar", "use_bstar", "use_cstar", "use_bh_other"]
+entry-packages = ["tstar", "bstar", "cstar", "bh_other"]
+module-reads = "report"
+"#,
+    );
+    p4.write("unrelated/__init__.py", "")
+        .write("unrelated/secret.py", "S = 1\n")
+        .write(
+            "rebind_loader.py",
+            "from importlib import import_module\n\n\
+             if True:\n    import_module = lambda n: n\n",
+        )
+        .write(
+            "use_rebind.py",
+            "import rebind_loader\n\n\n\
+             def run() -> object:\n    return rebind_loader.import_module(\"unrelated.secret\")\n",
+        )
+        .write("clean_loader.py", "from importlib import import_module\n")
+        .write(
+            "use_clean_loader.py",
+            "import clean_loader\n\n\n\
+             def run() -> object:\n    return clean_loader.import_module(\"unrelated.secret\")\n",
+        )
+        .write(
+            "hcont/__init__.py",
+            "class Dummy:\n    def import_module(self, n: str) -> int:\n        return 42\n\n\n\
+             def __getattr__(name: str) -> Dummy:\n    return Dummy()\n",
+        )
+        .write("hcont/sub.py", "from importlib import import_module\n")
+        .write(
+            "use_dict_get.py",
+            "import hcont\n\n\n\
+             def run() -> object:\n    d = {\"k\": hcont.sub}\n    \
+             return d.get(\"k\").import_module(\"unrelated.secret\")\n",
+        )
+        .write(
+            "use_global_map.py",
+            "import hcont\n\nM = {\"k\": hcont.sub}\n\n\n\
+             def run() -> object:\n    return M[\"k\"]\n",
+        )
+        .write(
+            "use_dyn_getattr.py",
+            "import hcont\n\n\n\
+             def run(attr: str) -> object:\n    return getattr(hcont, attr)\n",
+        )
+        .write(
+            "use_phi_loader.py",
+            "import clean_loader\n\n\n\
+             def run(flag: bool) -> object:\n    \
+             loader = clean_loader if flag else clean_loader\n    \
+             return loader.import_module(\"unrelated.secret\")\n",
+        )
+        .write(
+            "use_unpack.py",
+            "def run(name: str, extra: tuple) -> object:\n    \
+             return __import__(name, {}, {}, [], *extra)\n",
+        )
+        .write("c9.py", "import unrelated.secret as m\n")
+        .write("use_chain.py", "from c0 import m\nV = m\n")
+        .write("tstar/__init__.py", "from .helper import *\n")
+        .write("tstar/helper.py", "from math import *\n")
+        .write("tstar/sin.py", "X = 1\n")
+        .write("use_tstar.py", "from tstar import sin\nVAL = sin\n")
+        .write("bstar/__init__.py", "from .helper import *\n")
+        .write("bstar/helper.py", "sin = 1\n")
+        .write("bstar/sin.py", "X = 1\n")
+        .write("use_bstar.py", "from bstar import sin\nVAL = sin\n")
+        .write("cstar/__init__.py", "from .helper import *\n")
+        .write("cstar/helper.py", "OTHER = 1\n")
+        .write("cstar/real.py", "X = 1\n")
+        .write("use_cstar.py", "from cstar import real\n")
+        .write(
+            "bh_other/__init__.py",
+            "def __getattr__(name: str) -> int:\n    \
+             if name == \"sub\":\n        return 42\n    raise AttributeError(name)\n",
+        )
+        .write("bh_other/real_sub.py", "X = 1\n")
+        .write("use_bh_other.py", "from bh_other import real_sub\n");
+    for i in 0..9 {
+        p4.write(&format!("c{i}.py"), &format!("from c{} import m\n", i + 1));
+    }
+
+    let (_, out4, err4) = p4.heki(&["check", "--output-format", "json"]);
+    assert!(!out4.is_empty(), "{err4}");
+    let diags4: Vec<Value> = serde_json::from_str(&out4).unwrap();
+    for path in ["use_clean_loader.py", "use_cstar.py", "use_bh_other.py"] {
+        assert!(
+            diags4.iter().any(|d| d["path"] == path
+                && d["rule_code"] == "IMP201"
+                && d["certainty"] == "exact"),
+            "clean exact load in {path} must emit exact IMP201: {diags4:#?}"
+        );
+    }
+    for path in [
+        "use_rebind.py",
+        "use_dict_get.py",
+        "use_global_map.py",
+        "use_dyn_getattr.py",
+        "use_phi_loader.py",
+        "use_chain.py",
+        "use_tstar.py",
+        "use_bstar.py",
+    ] {
+        assert!(
+            diags4
+                .iter()
+                .all(|d| !(d["path"] == path && d["rule_code"] == "IMP201" && d["certainty"] == "exact")),
+            "open/shadowed/container case in {path} must not emit exact IMP201: {diags4:#?}"
+        );
+    }
+    for path in ["use_rebind.py", "use_dict_get.py"] {
+        assert!(
+            diags4
+                .iter()
+                .all(|d| !(d["path"] == path && d["target"] == "unrelated.secret")),
+            "rebound/forwarded loader in {path} must not emit IMP201 for unrelated.secret: {diags4:#?}"
+        );
+    }
+
+    let p5 = project(
+        "imp201_root_star_shadow",
+        r#"
+[[tool.heki.import-boundaries]]
+name = "root-star-shadow"
+importers = ["use_root_star"]
+forbid-imports = ["sin", "unrelated.secret"]
+"#,
+    );
+    p5.write("__init__.py", "from math import *\n")
+        .write("unrelated/__init__.py", "")
+        .write("unrelated/secret.py", "S = 1\n")
+        .write("sin.py", "from importlib import import_module\n")
+        .write(
+            "use_root_star.py",
+            "from . import sin\n\n\n\
+             def run() -> object:\n    return sin.import_module(\"unrelated.secret\")\n\n\n\
+             def local_run() -> object:\n    from . import sin as local_sin\n    \
+             return local_sin.import_module(\"unrelated.secret\")\n",
+        );
+    let (_, out5, err5) = p5.heki(&["check", "--output-format", "json"]);
+    assert!(!out5.is_empty(), "{err5}");
+    let diags5: Vec<Value> = serde_json::from_str(&out5).unwrap();
+    assert!(
+        diags5
+            .iter()
+            .all(|d| !(d["rule_code"] == "IMP201" && d["certainty"] == "exact")),
+        "root-package star-import shadow must not emit exact IMP201: {diags5:#?}"
+    );
 }

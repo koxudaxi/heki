@@ -721,9 +721,17 @@ impl Extractor<'_> {
         else {
             return;
         };
-        // One of several values a call may run, or an open callable/receiver that may be rebound
-        // to another object at run time (`loader = importlib; if ...: loader = Other()`).
-        let open_callee = call.value.is_some_and(|v| self.open_import_callee(v))
+        // One of several values a call may run, an open callable/receiver, or an open attribute on
+        // a project module receiver (`loader.import_module(...)` where `loader` rebinds it).
+        let open_method_member = match &self.f.block(self.pos.0).insts[self.pos.1].kind {
+            InstKind::MethodCall { method, .. } => call.recv_var.is_some_and(|rv| {
+                matches!(self.val(rv).map(Val::closed), Some(Val::Ref(recv_mod))
+                    if self.open_module_member(recv_mod, method))
+            }),
+            _ => false,
+        };
+        let open_callee = open_method_member
+            || call.value.is_some_and(|v| self.open_import_callee(v))
             || call.recv_var.is_some_and(|v| self.open_import_callee(v));
         if self.alternative_calls.contains(&self.pos) || open_callee {
             self.push_import_site(
@@ -744,6 +752,31 @@ impl Extractor<'_> {
             None => (Answer::Open, Spelling::Absolute),
         };
         self.push_import_site(bb, call, ImportForm::ByName, (modules, spelling));
+    }
+
+    /// Whether `member` on project module `recv_mod` may be rebound, conditionally bound, deleted,
+    /// or intercepted by a hook/shadowed submodule.
+    fn open_module_member(&self, recv_mod: &str, member: &str) -> bool {
+        let Some(m) = self.cx.project.module(recv_mod) else {
+            return false;
+        };
+        self.attr_from_hook(recv_mod, member, true)
+            || self
+                .cx
+                .named(&format!("{recv_mod}.{member}"))
+                .opening()
+                .is_some()
+            || (m.import_candidates.as_deref()).is_some_and(|s| s.contains(member))
+            || m.alias_paths.contains_key(member)
+            || m.deleted_names.contains(member)
+            || m.rebound_imports
+                .as_deref()
+                .is_some_and(|s| s.contains(member))
+            || m.rebound_definitions.contains(member)
+            || self
+                .cx
+                .project
+                .import_rebound_by_project(m, member, self.cx.asker())
     }
 
     /// Whether the callable or receiver `var` of a by-name import call may hold another object at
@@ -1014,13 +1047,18 @@ impl Extractor<'_> {
                 if project.package_hook_may_serve(cur_mod, cur_attr) {
                     return true;
                 }
-                let sub_fqn = format!("{cur_mod}.{cur_attr}");
+                let sub_fqn = if cur_mod == heki_semantic::RootPackage::FILE {
+                    cur_attr.to_owned()
+                } else {
+                    format!("{cur_mod}.{cur_attr}")
+                };
                 if project.module(&sub_fqn).is_some()
-                    && project.module(cur_mod).is_some_and(|m| {
-                        m.binds(cur_attr)
-                            && m.fixed_import(cur_attr).map(String::as_str)
-                                != Some(sub_fqn.as_str())
-                    })
+                    && (project.package_star_may_shadow(cur_mod, cur_attr)
+                        || project.module(cur_mod).is_some_and(|m| {
+                            m.binds(cur_attr)
+                                && m.fixed_import(cur_attr).map(String::as_str)
+                                    != Some(sub_fqn.as_str())
+                        }))
                 {
                     return true;
                 }
@@ -1032,26 +1070,20 @@ impl Extractor<'_> {
             let Some(m) = project.module(cur_mod) else {
                 continue;
             };
-            if (check_first || hops > 0)
-                && let Some(stars) = m.star_imports.as_deref()
-            {
-                let has_sub = project.module(&format!("{cur_mod}.{cur_attr}")).is_some();
+            if let Some(stars) = m.star_imports.as_deref() {
                 for src in stars {
-                    if project.module(src).is_none() {
-                        if has_sub {
-                            return true;
-                        }
-                    } else if src != cur_mod && project.star_import_may_bind(cur_mod, src, cur_attr)
-                    {
+                    if src != cur_mod && project.star_import_may_bind(cur_mod, src, cur_attr) {
                         stack.push((src.as_str(), cur_attr));
                     }
                 }
             }
-            if let Some(raw) = m.imports.get(cur_attr)
-                && let Some((parent, leaf)) = raw.rsplit_once('.')
-                && (parent, leaf) != (cur_mod, cur_attr)
-            {
-                stack.push((parent, leaf));
+            if let Some(raw) = m.imports.get(cur_attr) {
+                let pair = raw
+                    .rsplit_once('.')
+                    .unwrap_or((heki_semantic::RootPackage::FILE, raw.as_str()));
+                if pair != (cur_mod, cur_attr) {
+                    stack.push(pair);
+                }
             }
             let aliases = m
                 .aliases
@@ -1076,44 +1108,37 @@ impl Extractor<'_> {
         false
     }
 
-    /// Whether the defining instruction of `v` directly performs a lookup that a package
-    /// `__getattr__` hook or shadowed submodule binding may intercept (attribute access, `getattr`
-    /// with constant/module-const name, `from`-import, or global load of a hooked import/alias).
+    /// Exact-by-construction provenance check: returns `false` only when `v` is directly
+    /// established through a non-hooked, non-shadowed import, alias, attribute lookup, constant
+    /// `getattr`, or `sys.modules[...]` subscript; returns `true` (open) for hooked/shadowed
+    /// lookups and for any indirect container, call, iterator, parameter, or phi origin.
     fn inst_from_hook(&self, v: VarId) -> bool {
         let Some(inst) = self.defs.get(&v) else {
-            return false;
+            return true;
         };
         match &inst.kind {
+            InstKind::Copy { .. } => false,
+            InstKind::SubscriptLoad { obj, .. } => {
+                !matches!(self.val(*obj).map(Val::closed), Some(Val::Ref(h)) if h == SYS_MODULES)
+            }
             InstKind::AttrLoad { obj, attr, .. } => {
-                matches!(self.val(*obj).map(Val::closed), Some(Val::Ref(pkg)) if self.attr_from_hook(pkg, attr, true))
+                !matches!(
+                    self.val(*obj).map(Val::closed),
+                    Some(Val::Ref(pkg)) if !self.attr_from_hook(pkg, attr, true)
+                )
             }
             InstKind::Call {
                 callee_var, args, ..
-            } if self.callee_symbol(*callee_var) == Some("builtins.getattr") => args
-                .first()
-                .and_then(|o| self.val(*o).map(Val::closed))
-                .zip(args.get(1).and_then(|a| self.resolved_str(*a)))
-                .is_some_and(
-                    |(obj, attr)| matches!(obj, Val::Ref(pkg) if self.attr_from_hook(pkg, &attr, true)),
-                ),
-            InstKind::Call { callee_var, .. } => {
-                // Return values of project functions may carry hook/shadowed-submodule
-                // uncertainty from their callee body; keep them open unless proven stdlib/external.
-                let sym = self.callee_symbol(*callee_var);
-                sym.is_none_or(|s| {
-                    s.rsplit_once('.')
-                        .is_some_and(|(m, _)| self.cx.project.module(m).is_some())
-                })
-            }
-            InstKind::MethodCall { recv, .. } => {
-                matches!(
-                    self.val(*recv).map(Val::closed),
-                    Some(Val::Ref(r) | Val::Inst(r, _) | Val::Class(r) | Val::Super(r))
-                        if self.cx.project.module(r).is_some()
-                            || r.rsplit_once('.')
-                                .is_some_and(|(m, _)| self.cx.project.module(m).is_some())
+            } if self.callee_symbol(*callee_var) == Some("builtins.getattr") => {
+                !matches!(
+                    (
+                        args.first().and_then(|o| self.val(*o).map(Val::closed)),
+                        args.get(1).and_then(|a| self.resolved_str(*a)),
+                    ),
+                    (Some(Val::Ref(pkg)), Some(attr)) if !self.attr_from_hook(pkg, &attr, true)
                 )
             }
+            InstKind::Import { module: None, .. } => false,
             InstKind::Import {
                 module: Some(_),
                 name,
@@ -1130,36 +1155,28 @@ impl Extractor<'_> {
                 from_pkg.is_some_and(|pkg| self.attr_from_hook(pkg, name, true))
             }
             InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. } => {
-                self.attr_from_hook(&self.cx.module.module_name, name, false)
+                let m = self.cx.module;
+                let direct = m.imports.contains_key(name)
+                    || m.aliases.contains_key(name)
+                    || m.alias_paths.contains_key(name)
+                    || (!m.binds(name)
+                        && matches!(
+                            self.val(v).map(Val::closed),
+                            Some(Val::Ref(s)) if s.starts_with("builtins.")
+                        ));
+                !direct || self.attr_from_hook(&m.module_name, name, false)
             }
-            _ => false,
+            _ => true,
         }
     }
 
-    /// SSA predecessors carrying hook uncertainty into `v`.
+    /// Direct SSA predecessors of `v` along exact-provenance operations (`Copy`, `AttrLoad`, and
+    /// `builtins.getattr`).
     fn hook_predecessors(&self, v: VarId, out: &mut Vec<VarId>) {
-        match self.shape.def(v) {
-            Def::Inst(b, idx) => match &self.f.block(b).insts[idx as usize].kind {
-                InstKind::Copy { src, .. }
-                | InstKind::AttrLoad { obj: src, .. }
-                | InstKind::MakeIter { iterable: src, .. }
-                | InstKind::IterNext { iter: src, .. } => {
+        if let Def::Inst(b, idx) = self.shape.def(v) {
+            match &self.f.block(b).insts[idx as usize].kind {
+                InstKind::Copy { src, .. } | InstKind::AttrLoad { obj: src, .. } => {
                     out.push(*src);
-                }
-                InstKind::SubscriptLoad { obj, .. } => {
-                    if !matches!(self.val(*obj).map(Val::closed), Some(Val::Ref(h)) if h == SYS_MODULES)
-                    {
-                        out.push(*obj);
-                    }
-                }
-                InstKind::AllocBuiltin { elems, .. } => out.extend(elems.iter().copied()),
-                InstKind::DictLiteral { entries, .. } => {
-                    for entry in entries {
-                        match entry {
-                            DictEntry::KeyValue { value, .. }
-                            | DictEntry::Unpack { dict: value } => out.push(*value),
-                        }
-                    }
                 }
                 InstKind::Call {
                     callee_var, args, ..
@@ -1169,13 +1186,7 @@ impl Extractor<'_> {
                     }
                 }
                 _ => {}
-            },
-            Def::Phi(b, idx) => {
-                for &(_, arg) in &self.f.block(b).phis[idx as usize].incoming {
-                    out.push(arg);
-                }
             }
-            Def::None | Def::Param => {}
         }
     }
 

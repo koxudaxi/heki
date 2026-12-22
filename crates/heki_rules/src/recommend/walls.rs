@@ -371,6 +371,13 @@ impl<'a> Walls<'a> {
             rule_exclude.push(FunctionEntry::from(fqn.clone()));
             outliers.push(fqn);
         }
+        // Preserve inherited `effect-boundaries-defaults.exclude` because `with_defaults` replaces
+        // the whole list whenever a rule defines its own `exclude`.
+        if !rule_exclude.is_empty()
+            && let Some(defaults) = self.cfg.effect_boundaries_defaults.as_ref()
+        {
+            rule_exclude.splice(0..0, defaults.exclude.iter().cloned());
+        }
         let rule = EffectBoundaryRule {
             scopes: vec![ScopeEntry::Code(FunctionEntry::Table(Box::new(
                 FunctionTable::of_modules(&scopes, &[]),

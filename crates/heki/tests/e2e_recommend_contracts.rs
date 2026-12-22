@@ -4502,4 +4502,69 @@ fn recommend_layers_and_walls_cover_unresolved_imports_unmatched_pairs_cycles_an
     );
     let (code_fix, out_fix, err_fix) = p_fix.heki(&["check", "--output-format", "concise"]);
     assert_eq!(code_fix, 0, "{out_fix}\n{err_fix}\n{fix_block}");
+
+    // 7. Concentrated effect walls and near-clean import layers preserve inherited
+    // `effect-boundaries-defaults.exclude` and `import-boundaries-defaults.exclude` when they
+    // also emit their own exclusions.
+    let p_def = Project::new("recommend_wall_and_layer_preserve_defaults_exclude");
+    p_def
+        .write(
+            "pyproject.toml",
+            r#"[project]
+name = "t"
+
+[tool.heki.effect-boundaries-defaults]
+exclude = ["eff.extra.*"]
+
+[tool.heki.import-boundaries-defaults]
+exclude = [{ importer = "lay.low.*", imported = "lay.high.*" }]
+"#,
+        )
+        .write("eff/__init__.py", "")
+        .write("eff/core/__init__.py", "")
+        .write(
+            "eff/core/m.py",
+            "def f1(): return 1\ndef f2(): return 2\ndef f3(): return 3\n",
+        )
+        .write("eff/extra/__init__.py", "")
+        .write(
+            "eff/extra/x.py",
+            "import requests\n\ndef extra_call(): return requests.get(\"https://a\")\n",
+        )
+        .write("eff/net/__init__.py", "")
+        .write(
+            "eff/net/c.py",
+            "import requests\n\ndef fetch(): return requests.get(\"https://a\")\n",
+        )
+        .write("lay/__init__.py", "")
+        .write("lay/high/__init__.py", "")
+        .write("lay/high/a.py", "from lay.low.x import A\n")
+        .write("lay/high/b.py", "from lay.low.y import B\n")
+        .write("lay/high/c.py", "from lay.low.z import C\n")
+        .write("lay/high/d.py", "from lay.low.x import A\n")
+        .write("lay/low/__init__.py", "")
+        .write("lay/low/x.py", "A = 1\n")
+        .write("lay/low/y.py", "B = 2\n")
+        .write("lay/low/z.py", "C = 3\n")
+        .write("lay/low/rev.py", "from lay.high.a import A\n");
+    let r_def = recommend_json(&p_def, &["--all"]);
+    let eff_walls: Vec<&Value> = contracts_of(&r_def, "effect-boundaries")
+        .into_iter()
+        .filter(|c| c["entry"]["forbid"] == json!(["blocking-net"]))
+        .collect();
+    assert_eq!(eff_walls.len(), 1, "{r_def:#}");
+    assert!(
+        eff_walls[0]["entry"]["exclude"]
+            .as_array()
+            .is_some_and(|a| a.contains(&json!("eff.extra.*")) && a.contains(&json!("eff.net.*"))),
+        "concentrated wall must preserve effect-boundaries-defaults.exclude: {eff_walls:#?}"
+    );
+    let imp_walls: Vec<&Value> = contracts_of(&r_def, "import-boundaries")
+        .into_iter()
+        .filter(|c| c["entry"]["importers"] == json!(["lay.low.*"]))
+        .collect();
+    assert!(
+        imp_walls.is_empty(),
+        "layer already excluded by import-boundaries-defaults.exclude must not be proposed: {imp_walls:#?}"
+    );
 }

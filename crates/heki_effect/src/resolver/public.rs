@@ -547,6 +547,47 @@ impl ProjectDecls {
         !proven_rejects
     }
 
+    /// Whether any star import of `package` (directly or transitively through project modules'
+    /// star imports) may bind `name`, including any external star import.
+    pub fn package_star_may_shadow(&self, package: &str, name: &str) -> bool {
+        let Some(root) = self.module(package).filter(|m| m.star_imports.is_some()) else {
+            return false;
+        };
+        let budget = Budget::unmetered("heki_effect::resolver::public::package_star_may_shadow");
+        let walked = reach(
+            &budget,
+            [root.module_name.as_str()],
+            |mod_name, out| {
+                if let Some(stars) = self
+                    .module(mod_name)
+                    .and_then(|m| m.star_imports.as_deref())
+                {
+                    for src in stars {
+                        if let Some(sm) = self.module(src) {
+                            out.push(sm.module_name.as_str());
+                        }
+                    }
+                }
+            },
+            |mod_name| {
+                let shadows = self
+                    .module(mod_name)
+                    .and_then(|m| m.star_imports.as_deref())
+                    .is_some_and(|stars| {
+                        stars
+                            .iter()
+                            .any(|src| self.module(src).is_none_or(|sm| sm.binds(name)))
+                    });
+                if shadows {
+                    Visit::Stop(())
+                } else {
+                    Visit::Expand
+                }
+            },
+        );
+        matches!(walked, Answer::Known(Some(())))
+    }
+
     /// Whether another module or a late star import may rebind the import `name` of `m`.
     /// External star imports keep `name` open unless the stdlib module is known never to export
     /// `"importlib"` (`importlib`, `os.path`).

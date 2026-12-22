@@ -434,6 +434,13 @@ fn build_candidate(
         exclude.push(pair_exclusion(imp_from, imp_to));
         outliers.push(format!("{imp_from} -> {imp_to}"));
     }
+    // Preserve inherited `import-boundaries-defaults.exclude` because `with_defaults` replaces
+    // the whole list whenever a rule defines its own `exclude`.
+    if !exclude.is_empty()
+        && let Some(defaults) = cfg.import_boundaries_defaults.as_ref()
+    {
+        exclude.splice(0..0, defaults.exclude.iter().cloned());
+    }
 
     // Actual production modules in each upper subpackage, for evaluating real policy semantics.
     let upper_mods = |u: usize| -> Vec<&str> {
