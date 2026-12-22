@@ -48,6 +48,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
+/// In [`LockFacts::gives_back`]: a lock handed on that no name reaches. It may be any lock.
+pub const ANY_LOCK: ObjRef = ObjRef::Global(String::new());
+
 /// An object a function reaches from its inputs or from state that outlives its calls.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum ObjRef {
@@ -165,10 +168,10 @@ pub struct LockFacts {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub rebinds: BTreeSet<ObjRef>,
     /// The locks the function may give back where it has not taken them, itself or through the
-    /// calls it makes on its thread or task, in its own names ([`unheld_releases`]): a helper
-    /// releasing its caller's lock, or a signal to another thread. A caller holding one of them
-    /// no longer certainly holds it after the call, and the function takes none of them on
-    /// every return.
+    /// calls it makes and the threads and tasks it starts, in its own names or as [`ANY_LOCK`]
+    /// ([`unheld_releases`]): a helper releasing its caller's lock, or a signal to another thread.
+    /// A caller holding one no longer certainly holds it after the call, and the function takes
+    /// none of them on every return.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub gives_back: BTreeSet<ObjRef>,
 }
@@ -180,6 +183,14 @@ pub(crate) static NO_LOCK_FACTS: LockFacts = LockFacts {
 };
 
 impl LockFacts {
+    /// The function may give back `lock`, which it then takes on no return.
+    pub(crate) fn give_back(&mut self, lock: ObjRef) {
+        if let Some(acq) = self.acquires.get_mut(&lock) {
+            acq.on_every_return = false;
+        }
+        self.gives_back.insert(lock);
+    }
+
     /// Copy with every source location zeroed (Early Cutoff).
     pub(crate) fn without_locations(&self) -> Self {
         Self {
@@ -224,15 +235,28 @@ pub fn may_rebind(facts: &crate::EffectSummary, lock: &ObjRef) -> bool {
     }
 }
 
-/// Whether the function with facts `facts` may give back a lock under the name `lock` (its own
-/// names) where it has not taken it ([`LockFacts::gives_back`]).
-pub fn may_give_back(facts: &crate::EffectSummary, lock: &ObjRef) -> bool {
-    facts.lock_facts().gives_back.contains(lock)
+/// The locks the function with facts `facts`, called as `bc` binds it, may give back
+/// ([`LockFacts::gives_back`]), in the caller's names. [`ANY_LOCK`] is one the caller has no name
+/// for: a lock it hands over, itself or in an object made for the call (`with Unlock(LOCK)`).
+pub(crate) fn given_back<'f>(
+    facts: &'f EffectSummary,
+    bc: &'f BoundCallee,
+) -> impl Iterator<Item = ObjRef> + 'f {
+    let made = |p: u8| (bc.params.get(usize::from(p))).is_some_and(|arg| arg.fresh);
+    (facts.lock_facts().gives_back.iter()).filter_map(move |lock| {
+        let any = matches!(lock, ObjRef::Param { param, attr } if attr.is_none() || made(*param));
+        lock.through(bc).or(any.then_some(ANY_LOCK))
+    })
+}
+
+/// Whether that function may give back `lock` (its own name).
+pub fn may_give_back(facts: &EffectSummary, bc: &BoundCallee, lock: &ObjRef) -> bool {
+    given_back(facts, bc).any(|given| given == ANY_LOCK || Some(given) == lock.through(bc))
 }
 
 /// Whether `f` calls a method `release`: without one it gives no lock back
 /// ([`unheld_releases`]).
-pub(crate) fn calls_release(f: &IrFunction) -> bool {
+pub fn calls_release(f: &IrFunction) -> bool {
     (f.blocks.iter().flat_map(|b| &b.insts))
         .any(|i| matches!(&i.kind, InstKind::MethodCall { method, .. } if method == "release"))
 }
@@ -353,6 +377,13 @@ pub(crate) fn add_rebinds(t: &mut EffectSummary, rebinds: &BTreeSet<ObjRef>, bc:
     }
 }
 
+/// Add to the caller's facts `t` the locks a callee may give back ([`given_back`]).
+pub(crate) fn add_given_back(t: &mut EffectSummary, facts: &EffectSummary, bc: &BoundCallee) {
+    for lock in given_back(facts, bc) {
+        t.lock_facts_mut().give_back(lock);
+    }
+}
+
 /// A guard on an attribute the function assigns itself.
 fn assigned(g: &InputGuard, own_writes: &BTreeMap<u8, BTreeSet<String>>) -> bool {
     g.subject.attr.as_ref().is_some_and(|a| {
@@ -392,7 +423,7 @@ impl crate::ProjectIndex {
             let lead = callgraph::lead_hops(site, path, &bc.callee, d.via);
             let rewrite = callgraph::rewrites(callee, d.from);
             for (lock, acq) in &facts.lock_facts().acquires {
-                if may_rebind(facts, lock) || may_give_back(facts, lock) {
+                if may_rebind(facts, lock) || may_give_back(facts, bc, lock) {
                     continue;
                 }
                 let Some((lock, acq)) = through_call(
@@ -443,8 +474,8 @@ impl crate::ProjectIndex {
                 rewrite,
             } = target;
             let taken = (facts.lock_facts().acquires.iter())
-                .filter(|(name, acq)| {
-                    acq.on_every_return && !may_rebind(facts, name) && !may_give_back(facts, name)
+                .filter(|(n, acq)| {
+                    acq.on_every_return && !may_rebind(facts, n) && !may_give_back(facts, bc, n)
                 })
                 .find_map(|(name, acq)| {
                     let caps = &self.param_capacities;
@@ -482,15 +513,18 @@ impl crate::ProjectIndex {
                             attr: Some(a.clone()),
                         })
                     });
-                let facts = callee.lock_facts();
-                let names = attrs.chain(facts.rebinds.iter().chain(&facts.gives_back).cloned());
+                let names = attrs.chain(callee.lock_facts().rebinds.iter().cloned());
                 names
                     .filter_map(|name| name.through(bc))
+                    .chain(given_back(callee, bc))
                     .collect::<Vec<_>>()
             })
             .collect()
     }
 }
+
+/// The names an instruction binds, for [`lock_steps`].
+type Rebound<'r> = &'r dyn Fn(&Inst) -> Vec<ObjRef>;
 
 /// What an acquisition holds: the lock and its class.
 #[derive(Debug, Clone, PartialEq)]
@@ -514,7 +548,9 @@ pub struct LockSteps {
 /// back the acquisitions of its lock, an `ExitWith` those of its `with` statement, and an
 /// instruction binding the name of a lock those of that name, which no longer reaches the held
 /// object: `rebound` gives the names an instruction binds ([`rebound_name`]) and its calls may
-/// bind (`ProjectIndex::site_rebinds`), empty where only whether a lock is held matters.
+/// bind (`ProjectIndex::site_rebinds`), empty where only whether a lock is held matters. `None`
+/// asks what `f` gives back: a value whose class heki cannot tell may then be a lock (of the class
+/// `""`), and one no name reaches is [`ANY_LOCK`].
 pub fn lock_steps<'i>(
     tcx: &TypeCtx<'_>,
     f: &IrFunction,
@@ -522,9 +558,19 @@ pub fn lock_steps<'i>(
     types: &FxHashMap<VarId, Val>,
     def: &dyn Fn(VarId) -> Option<&'i Inst>,
     live: &Live,
-    rebound: &dyn Fn(&Inst) -> Vec<ObjRef>,
+    rebound: Option<Rebound<'_>>,
 ) -> LockSteps {
-    let class_of = |v: VarId| lock_class(tcx, f, types, def, v);
+    let class_of = |v: VarId| {
+        let known = |c: &String| tcx.project.protocol(c).is_none();
+        let other = matches!(types.get(&v), Some(Val::Inst(c, _)) if known(c));
+        lock_class(tcx, f, types, def, v)
+            .or_else(|| (rebound.is_none() && !other).then(String::new))
+    };
+    let named = |v: VarId| {
+        let class = class_of(v)?;
+        let any = (rebound.is_none() && !class.is_empty()).then_some(ANY_LOCK);
+        Some((class, obj_ref(tcx, f, key, types, def, v).or(any)?))
+    };
     let mut steps = LockSteps {
         taken: Acquisitions::default(),
         changes: FxHashMap::default(),
@@ -536,9 +582,7 @@ pub fn lock_steps<'i>(
         for (i, inst) in bb.insts.iter().enumerate() {
             match lock_step(tcx, &inst.kind, def, &class_of) {
                 Some(LockStep::Acquire(v)) => {
-                    let (Some(class), Some(lock)) =
-                        (class_of(v), obj_ref(tcx, f, key, types, def, v))
-                    else {
+                    let Some((class, lock)) = named(v) else {
                         continue;
                     };
                     let mgr = matches!(inst.kind, InstKind::EnterWith { .. }).then_some(v);
@@ -551,12 +595,12 @@ pub fn lock_steps<'i>(
                     steps.takes.insert((bb.id, i), lock);
                 }
                 Some(LockStep::Release(v)) => {
-                    if let Some(lock) = obj_ref(tcx, f, key, types, def, v) {
+                    if let Some((_, lock)) = named(v) {
                         steps.releases.insert((bb.id, i), lock);
                     }
                 }
                 None => {
-                    let names = rebound(inst);
+                    let names = rebound.map_or_else(Vec::new, |names| names(inst));
                     if !names.is_empty() {
                         bound.push(((bb.id, i), names));
                     }
@@ -565,8 +609,9 @@ pub fn lock_steps<'i>(
         }
     }
     for (at, names) in bound {
-        let given = steps.taken.released(|t| names.contains(&t.lock));
-        steps.changes.insert(at, Change::Give(given));
+        let any = (names.contains(&ANY_LOCK)).then_some(Change::Suspend(None));
+        let named = || Change::Give(steps.taken.released(|t| names.contains(&t.lock)));
+        steps.changes.insert(at, any.unwrap_or_else(named));
     }
     for bb in &f.blocks {
         for (i, inst) in bb.insts.iter().enumerate() {
@@ -673,16 +718,14 @@ pub fn lock_step<'i>(
             ..
         } => {
             let class = class_of(*recv)?;
+            let bare = args.is_empty() && kwargs.is_empty();
             match method.as_str() {
-                "release" => Some(LockStep::Release(*recv)),
-                "acquire" if *is_awaited => {
-                    (args.is_empty() && kwargs.is_empty()).then_some(LockStep::Acquire(*recv))
-                }
+                "release" if bare || !class.is_empty() => Some(LockStep::Release(*recv)),
+                "acquire" if *is_awaited => bare.then_some(LockStep::Acquire(*recv)),
                 "acquire" => {
-                    let blocks = tcx
-                        .kb
-                        .lookup(&format!("{class}.acquire"))
-                        .is_some_and(|e| e.effects.contains(&ExecEffectKind::BlockingSync));
+                    let entry = tcx.kb.lookup(&format!("{class}.acquire"));
+                    let blocks = class.is_empty()
+                        || entry.is_some_and(|e| e.effects.contains(&ExecEffectKind::BlockingSync));
                     let waits =
                         star_from.is_none() && acquire_waits_without_limit(def, args, kwargs);
                     (blocks && waits).then_some(LockStep::Acquire(*recv))

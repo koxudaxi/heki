@@ -55,7 +55,9 @@ It does not report:
   function the holder calls first, or by the function taking the lock or one on the way to it.
   The name then reaches another lock.
 - a lock some function of the module releases without holding it: another thread gives it back
-  as a signal, so taking it again waits for that thread, by design.
+  as a signal, so taking it again waits for that thread, by design. A module gets no
+  report when it starts a task, or a thread running one of its own functions, that releases a lock
+  it is handed: any lock of the module may be given back that way.
 - `acquire(blocking=False)` and an `acquire` with a timeout of 0 or more, which return.
 - an `acquire` whose arguments are not literals, are unpacked with `*` or `**`, or do not fit
   `acquire(blocking, timeout)`, which is not judged.
