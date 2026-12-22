@@ -2283,6 +2283,337 @@ fn a_declared_and_a_cached_value_at_one_place_keep_both_origins() {
     }
 }
 
+const SEVERAL_ARGUMENTS: &str = r#"from functools import cache
+
+
+@cache
+def defaults(lang: str) -> dict:
+    return {"lang": lang}
+
+
+@cache
+def settings(lang: str) -> dict:
+    return {"lang": lang}
+
+
+def localize(view: dict, config: dict) -> None:
+    view["title"] = "Preview"
+    config["localized"] = True
+
+
+def reads_view(view: dict, config: dict) -> None:
+    config["title"] = view["title"]
+
+
+def cached_first(lang: str) -> None:
+    localize(defaults(lang), settings(lang))
+
+
+def declared_first(lang: str) -> None:
+    localize(settings(lang), defaults(lang))
+
+
+def copy_under_a_flag(lang: str, own: bool) -> None:
+    localize(dict(defaults(lang)) if own else defaults(lang), settings(lang))
+
+
+def one_object_twice(lang: str) -> None:
+    config = settings(lang)
+    localize(config, config)
+
+
+def two_objects_of_one_producer() -> None:
+    localize(settings("en"), settings("ja"))
+
+
+def one_argument(lang: str) -> None:
+    reads_view(defaults(lang), settings(lang))
+
+
+def either_helper(lang: str, swap: bool) -> None:
+    helper = reads_view if swap else localize
+    helper({"title": ""}, settings(lang))
+"#;
+
+/// A call is judged for each shared object it hands over to be changed, whichever parameter
+/// takes it: the objects of one producer give one report, and so does an object the call hands
+/// over twice or to several functions it may run.
+#[test]
+fn a_call_changing_several_shared_arguments_is_reported_for_each() {
+    let p = Project::new("mut202_several_arguments");
+    p.write("m.py", SEVERAL_ARGUMENTS).write(
+        "pyproject.toml",
+        "[[tool.heki.readonly-returns]]\nname = \"r\"\nproducers = [\"m.settings\"]\n",
+    );
+    let diags = diagnostics(&p, &["--select", "MUT114,MUT202"]);
+    let mut lines: Vec<(u64, &str, &str)> = (diags.iter())
+        .map(|d| {
+            let producer = d["message"].as_str().unwrap().split('`').nth(3).unwrap();
+            let rule = d["rule_code"].as_str().unwrap();
+            (d["line"].as_u64().unwrap(), rule, producer)
+        })
+        .collect();
+    lines.sort_unstable();
+    let cached = |line| (line, "MUT114", "m.defaults");
+    let declared = |line| (line, "MUT202", "m.settings");
+    assert_eq!(
+        lines,
+        vec![
+            cached(24),
+            declared(24),
+            cached(28),
+            declared(28),
+            cached(32),
+            declared(32),
+            declared(37),
+            declared(41),
+            declared(45),
+            declared(50),
+        ]
+    );
+}
+
+/// A cached function whose result a shallow `readonly-returns` contract protects, and helpers
+/// changing below one parameter and the object of the other.
+const ALIASED_ARGUMENTS: &str = r#"from functools import cache
+
+
+@cache
+def settings(lang: str) -> dict[str, list[int]]:
+    return {"items": [], "size": [len(lang)]}
+
+
+def below_first(a, b) -> None:
+    a["items"].append(1)
+    b["updated"] = [1]
+
+
+def below_last(a, b) -> None:
+    b["updated"] = [1]
+    a["items"].append(1)
+
+
+def change(lang: str) -> None:
+    s = settings(lang)
+"#;
+
+/// Two changes of one object in one call may break different contracts: a run without options
+/// fails when either breaks one, in whatever order the call hands the object over, and reports
+/// the call once. It passes when none does: the change of what only the cache shares is a guess
+/// it leaves out.
+#[test]
+fn a_call_changing_one_object_twice_breaks_what_either_change_breaks() {
+    let contract = "[[tool.heki.readonly-returns]]\nname = \"r\"\nproducers = [\"m.settings\"]\ndeep = false\n";
+    for (i, (call, code)) in [
+        ("below_first(s, s)", 1),
+        ("below_first(b=s, a=s)", 1),
+        ("below_last(s, s)", 1),
+        ("below_last(b=s, a=s)", 1),
+        ("below_first(s, settings(lang))", 1),
+        ("below_first(b=settings(lang), a=s)", 1),
+        ("below_first(s, {})", 0),
+        ("below_first(b={}, a=s)", 0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let p = Project::new(&format!("mut202_aliased_arguments_{i}"));
+        p.write("m.py", &format!("{ALIASED_ARGUMENTS}    {call}\n"))
+            .write("pyproject.toml", contract);
+        let (exit, stdout, stderr) = p.heki(&["check", "--output-format", "json"]);
+        assert_eq!(exit, code, "{call}: {stdout}{stderr}");
+        let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(diags.len(), usize::from(code == 1), "{call}: {stdout}");
+        assert!(diags.iter().all(|d| d["rule_code"] == "MUT202"), "{call}");
+    }
+}
+
+/// Calls of helpers with the parameters their arguments bind, by the rules each line gets.
+const BOUND_BY_THE_CALL: &str = r#"import asyncio
+from functools import cache, partial
+
+
+@cache
+def defaults(lang: str) -> dict:
+    return {"lang": lang}
+
+
+def settings(lang: str) -> list:
+    return [{}]
+
+
+def edit(a, b, c=None) -> None:
+    a["title"] = "Preview"
+    b["title"] = "Preview"
+
+
+def direct(lang: str) -> None:
+    edit(defaults(lang), settings(lang), {})  # MUT114 MUT202
+    edit(settings(lang), defaults(lang))  # MUT114 MUT202
+    edit(b=settings(lang), a={}, c=defaults(lang))  # MUT202
+    edit({}, defaults(lang), settings(lang))  # MUT114
+
+
+def through_partial(lang: str, rest: list) -> None:
+    partial(edit, {})(defaults(lang), settings(lang))  # MUT114
+    partial(edit, {})(settings(lang), defaults(lang))  # MUT202
+    partial(partial(edit, {}), {})(settings(lang))
+    partial(edit, {})(b=settings(lang))  # MUT202
+    partial(edit, c={})(defaults(lang), settings(lang))  # MUT114 MUT202
+    partial(edit, *rest)(settings(lang), defaults(lang))
+    run = partial(edit, {}, {})
+    run(settings(lang))
+
+
+def unpacked(lang: str, rest: list) -> None:
+    edit(defaults(lang), *settings(lang))  # MUT114
+    edit(settings(lang), *rest)  # MUT202
+    edit(*rest, settings(lang))
+    edit(*rest, b=settings(lang))  # MUT202
+    partial(edit, {})(settings(lang), *rest)  # MUT202
+
+
+class Editor:
+    def edit(self, a, b) -> None:
+        a["title"] = "Preview"
+
+    def bound(self, lang: str, rest: list) -> None:
+        run = self.edit
+        run(settings(lang), {})  # MUT202
+        partial(self.edit, {})(settings(lang))
+        self.edit(settings(lang), *rest)  # MUT202
+        self.edit(*rest, settings(lang))
+
+
+async def on_a_worker(lang: str, rest: list) -> None:
+    await asyncio.to_thread(edit, defaults(lang), settings(lang))  # MUT114 MUT202
+    await asyncio.to_thread(edit, defaults(lang), *settings(lang))  # MUT114
+    await asyncio.to_thread(edit, *rest, settings(lang))
+    await partial(asyncio.to_thread, edit)({}, {}, settings(lang))
+    await partial(asyncio.to_thread, partial(edit, {}))({}, settings(lang))
+"#;
+
+/// An argument is judged by the parameter it binds: the ones a `functools.partial` object holds
+/// come first, and past an argument `*` unpacks heki cannot tell the parameter.
+#[test]
+fn an_argument_is_changed_where_the_parameter_it_binds_is() {
+    let p = Project::new("mut202_bound_arguments");
+    p.write("m.py", BOUND_BY_THE_CALL).write(
+        "pyproject.toml",
+        "[[tool.heki.readonly-returns]]\nname = \"r\"\nproducers = [\"m.settings\"]\ndeep = false\n",
+    );
+    assert_marked(&p, BOUND_BY_THE_CALL, &["MUT114", "MUT202"]);
+}
+
+/// The rules besides `MUT202` and `MUT114` that read which parameter an argument binds, each
+/// with a helper leaving its second parameter alone.
+const BOUND_FOR_OTHER_RULES: &str = r#"from functools import partial
+
+import pandas as pd
+
+
+def fill(a, b=None) -> None:
+    a.append(1)
+
+
+def stack(a, b=None):
+    return pd.concat([a, a])
+
+
+def below_a_copy(meta: dict) -> dict:
+    copied = dict(meta)
+    fill(copied["direct"])  # MUT115
+    partial(fill, [])(copied["held"])
+    fill(*copied["unpacked"])
+    return copied
+
+
+def given_or_new(given: list | None) -> list:
+    direct = given or []
+    fill(direct)  # MUT112
+    held = given or []
+    partial(fill, [])(held)
+    unpacked = given or []
+    fill(*unpacked)
+    return direct + held + unpacked
+
+
+def part_or_new(whole, new=None) -> list:
+    return [] if new else whole[0]
+
+
+def part_of_given(given: list, rest: list) -> list:
+    direct = part_or_new(given, rest)
+    direct.append(1)  # MUT112
+    held = partial(part_or_new, [[]])(len(rest))
+    held.append(1)
+    arguments = [[[]]]
+    unpacked = part_or_new(*arguments)
+    unpacked.append(1)
+    return direct + held + unpacked
+
+
+def rebuilt(parts: list, seed) -> object:
+    direct = held = unpacked = pd.DataFrame()
+    for part in parts:
+        direct = stack(direct)  # DATA101
+        held = partial(stack, seed)(held)
+        unpacked = stack(*unpacked)
+    return direct, held, unpacked
+
+
+def searched(rows: list[int], queries: list[int]) -> int:
+    total = 0
+    for q in queries:
+        total += rows.index(q)  # OPT112
+        partial(fill, [])(rows)
+        fill([], *rows)
+    return total
+
+
+def searched_and_changed(rows: list[int], queries: list[int]) -> int:
+    total = 0
+    for q in queries:
+        total += rows.index(q)  # OPT112
+        fill(rows)
+    return total
+"#;
+
+/// The other rules reading what a helper does with an argument bind it as the call does.
+#[test]
+fn every_rule_binds_an_argument_as_the_call_does() {
+    let p = Project::new("bound_arguments_other_rules");
+    p.write("m.py", BOUND_FOR_OTHER_RULES);
+    let rules = ["MUT112", "MUT115", "DATA101", "OPT112"];
+    let diags = assert_marked(&p, BOUND_FOR_OTHER_RULES, &rules);
+    let advice: Vec<bool> = (diags.iter())
+        .filter(|d| d["rule_code"] == "OPT112")
+        .map(|d| d.to_string().contains("the loop changes the list"))
+        .collect();
+    assert_eq!(advice, [false, true]);
+}
+
+/// Checks that `rules` report exactly the lines of `source`, the project's `m.py`, that name
+/// them in a comment, and returns the reports.
+#[track_caller]
+fn assert_marked(p: &Project, source: &str, rules: &[&str]) -> Vec<Value> {
+    let diags = diagnostics(p, &["--select", &rules.join(",")]);
+    let mut found: Vec<(usize, &str)> = (diags.iter())
+        .map(|d| {
+            let line = usize::try_from(d["line"].as_u64().unwrap()).unwrap();
+            (line, d["rule_code"].as_str().unwrap())
+        })
+        .collect();
+    found.sort_unstable();
+    let mut marked: Vec<(usize, &str)> = (source.lines().zip(1..))
+        .filter_map(|(text, line)| Some((text.split_once("  # ")?.1, line)))
+        .flat_map(|(codes, line)| codes.split(' ').map(move |code| (line, code)))
+        .collect();
+    marked.sort_unstable();
+    assert_eq!(found, marked);
+    diags
+}
+
 /// Functions returning a tuple display on one exit and an element of it read by a computed index
 /// on the other, in both orders, and tuples read at a position counted from the end.
 const POSITIONS_BY_EXIT: &str = r#"from functools import lru_cache

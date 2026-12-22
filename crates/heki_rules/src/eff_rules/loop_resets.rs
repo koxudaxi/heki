@@ -232,7 +232,7 @@ impl<'s, 'i> LoopResets<'s, 'i> {
                 .take(1 + args.len() + kwargs.len())
                 .then_some(())?;
             let recv = call.recv.map(|(v, _)| v);
-            (bind_arguments(decl, site.binds_recv, recv, args, kwargs).into_iter())
+            (bind_arguments(decl, site.binds_recv, recv, (0, args), kwargs).into_iter())
                 .find(|(i, _)| *i == param)?
                 .1
         };

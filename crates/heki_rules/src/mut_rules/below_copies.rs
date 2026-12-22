@@ -1405,7 +1405,8 @@ impl<'a> Mut202Fn<'a> {
         // itself to one that changes what its parameter holds.
         let shape = &self.ix.shape;
         let call = site_call(&|v| shape.inst(v), self.sites, inst, false)?;
-        for (key, _, pos, var) in call.bound_arguments(self.cx) {
+        let slots = (self.tcx).own_slots(&inst.kind, &|v| shape.inst(v), &self.types);
+        for (key, _, pos, var) in call.bound_arguments(self.cx, slots) {
             let p = u8::try_from(pos).ok().filter(|p| *p < 64)?;
             let facts_run = self.facts_run_by_call(inst.span, key);
             let below = self.copies_below(facts, var, Step::Below);
