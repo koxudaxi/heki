@@ -2502,7 +2502,7 @@ impl<'a> Extractor<'a> {
             is_generator: is_generator_function(f, cx.module),
             makes_context_manager: crate::decorators::makes_context_manager(f, cx.module),
             is_cached_property: decorated_as(cx.module, f, &["cached_property"]),
-            cached_per_arguments: readonly::unbounded_cache(&f.decorators, cx.module)
+            cached_per_arguments: readonly::unbounded_cache(f, cx.module)
                 .then(|| (0..f.params.len().min(64)).fold(0, |m, i| m | 1u64 << i)),
             kept: opt_in
                 .kept_values

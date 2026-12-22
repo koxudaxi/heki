@@ -144,20 +144,22 @@ created once per object, as it is while nothing asks for a reload and the connec
 open.
 
 A client a cache keeps is created once per key in the same way, while the entry stays in the
-cache. Only a cache that never evicts counts: a function decorated with `functools.cache`, or with
-`functools.lru_cache(maxsize=None)`, runs once per distinct arguments. A method's receiver is
-part of them, also where `*args` collects it, so `Api().client()` makes a client in each
-iteration. A body that never returns normally (it always raises) stores nothing, and a loop that
-catches the exception runs it again. A call inside a `try` whose handler goes round the loop is
-reported for the same reason, since heki does not know which arguments raise. `@lru_cache`,
-`lru_cache()` and `lru_cache(maxsize=32)` keep 128 or 32 results and may evict one before its key
-comes again, so a call through them stays reported, as does a size an unpacked argument may set
-(`lru_cache(**options)`). So is a client created only where a lookup of a key misses in a dict
-held by an attribute or a module global (`key in self._sessions` false, `self._sessions.get(key)`
-`None`, or the `except KeyError:` clause of a `try` that reads only `self._sessions[key]`), when
-every way on stores the client under that key (`self._sessions[key] = session`, or
-`self._sessions.setdefault(key, session)` after an `in` test) and the function never empties,
-rebinds or evicts from the dict,
+cache. Only a cache that never evicts counts: a function decorated with `functools.cache`, or
+with `functools.lru_cache(maxsize=None)`, runs once per distinct arguments, and a function
+without parameters has one key, so it runs once under `functools.lru_cache` of any size above 0
+(`@lru_cache(maxsize=1)` on `def client():`). A method's receiver is part of the arguments, also
+where `*args` collects it, so `Api().client()` makes a client in each iteration. A body that
+never returns normally (it always raises) stores nothing, and a loop that catches the exception
+runs it again. A call inside a `try` whose handler goes round the loop is reported for the same
+reason, since heki does not know which arguments raise. `@lru_cache`, `lru_cache()` and
+`lru_cache(maxsize=32)` keep 128 or 32 results and may evict one before its key comes again, so a
+call of a function with parameters through them stays reported, as does a size an unpacked
+argument may set (`lru_cache(**options)`). So is a client created only where a lookup of a key
+misses in a dict held by an attribute or a module global (`key in self._sessions` false,
+`self._sessions.get(key)` `None`, or the `except KeyError:` clause of a `try` that reads only
+`self._sessions[key]`), when every way on stores the client under that key
+(`self._sessions[key] = session`, or `self._sessions.setdefault(key, session)` after an `in`
+test) and the function never empties, rebinds or evicts from the dict,
 or pops or deletes the item before it returns. heki has to infer the container to be a `dict`: a
 list's `in` tests its elements. The call is not reported unless a data-sized loop around it
 constructs an argument or the object holding the dict in each iteration (`session(Key(url))`), or
