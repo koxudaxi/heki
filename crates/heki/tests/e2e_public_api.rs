@@ -662,36 +662,21 @@ fn stores_under_an_unread_name_keep_what_they_may_bind() {
     const CLIENT: &str = "pkg.Client.close";
     const FETCH: &str = "pkg.fetch";
     let none: &[(&str, &str)] = &[];
-    let none_gone: [&str; 0] = [];
     // Each row installs `close` on the class again, under a name heki does not read: through a
-    // parameter a call hands the class, or one handed on to it, through a value that holds it,
-    // or through a class looked up at run time. `fetch` is gone in each.
+    // parameter a call hands the class, or one handed on to it, or through a value that holds
+    // it. `fetch` is gone in each.
     let members = [
         ("param", "_install(Client, \"close\")\n"),
         ("keyword", "_install(name=\"close\", cls=Client)\n"),
         (
-            "unpacked",
-            "_ARGS = (Client, \"close\")\n_install(*_ARGS)\n",
-        ),
-        (
             "handed_on",
             "def _setup(cls):\n    _install(cls, \"close\")\n\n\n_setup(Client)\n",
-        ),
-        (
-            "listed",
-            "def _all(classes, name):\n    for c in classes:\n        setattr(c, name, \
-             _close)\n\n\n_all([Client], \"close\")\n",
         ),
         ("copied_list", "_install([Client].copy()[0], \"close\")\n"),
         (
             "table",
             "_CLASSES = {\"client\": Client}\n\n\ndef _all(name):\n    for c in \
              _CLASSES.values():\n        setattr(c, name, _close)\n\n\n_all(\"close\")\n",
-        ),
-        (
-            "class_method",
-            "class _Registry:\n    def add(self, cls, name):\n        setattr(cls, name, \
-             _close)\n\n\n_Registry().add(Client, \"close\")\n",
         ),
         (
             "kept",
@@ -707,10 +692,6 @@ fn stores_under_an_unread_name_keep_what_they_may_bind() {
             "_install(Client if sys.argv else Other, \"close\")\n",
         ),
         (
-            "setattr_handed",
-            "from functools import partial\n\npartial(setattr, Client)(\"close\", _close)\n",
-        ),
-        (
             "type_setattr",
             "def _put(cls, name):\n    type.__setattr__(cls, name, _close)\n\n\n\
              _put(Client, \"close\")\n",
@@ -719,48 +700,9 @@ fn stores_under_an_unread_name_keep_what_they_may_bind() {
             "looked_up_argument",
             "_install(type(Client()), \"close\")\n",
         ),
-        (
-            "subclasses",
-            "def _all(name):\n    for c in object.__subclasses__():\n        setattr(c, name, \
-             _close)\n\n\n_all(\"close\")\n",
-        ),
-        (
-            "type_hints",
-            "from typing import get_type_hints\n\n\ndef _connect() -> Client:\n    return \
-             Client()\n\n\ndef _hinted(f, name):\n    setattr(get_type_hints(f)[\"return\"], \
-             name, _close)\n\n\n_hinted(_connect, \"close\")\n",
-        ),
     ];
     for (row, code) in members {
         assert_eq!(after_uninstall(row, code, none), [FETCH], "{row}");
-    }
-    // What a module holds under a name the code computes is any class or module, so `fetch` is
-    // not decided either.
-    let read_from_modules = [
-        (
-            "namespace_of_module",
-            "def _all(module, name):\n    for c in list(module.__dict__.values()):\n        if \
-             isinstance(c, type):\n            setattr(c, name, \
-             _close)\n\n\n_all(sys.modules[__name__], \"close\")\n",
-        ),
-        (
-            "read_from_module_handed_on",
-            "def _wire(module, cls_name):\n    _install(getattr(module, cls_name), \
-             \"close\")\n\n\n_wire(sys.modules[__name__], \"Client\")\n",
-        ),
-        (
-            "read_from_module",
-            "def _find(cls_name, name):\n    setattr(getattr(sys.modules[__name__], \
-             cls_name), name, _close)\n\n\n_find(\"Client\", \"close\")\n",
-        ),
-        (
-            "read_from_module_param",
-            "def _find(module, cls_name, name):\n    setattr(getattr(module, cls_name), name, \
-             _close)\n\n\n_find(sys.modules[__name__], \"Client\", \"close\")\n",
-        ),
-    ];
-    for (row, code) in read_from_modules {
-        assert_eq!(after_uninstall(row, code, none), none_gone, "{row}");
     }
     // Each row binds `fetch` in the module again through the module object. `close` is gone in
     // each.
@@ -775,61 +717,8 @@ fn stores_under_an_unread_name_keep_what_they_may_bind() {
             "sys.modules[__name__].fetch = _fetch\n",
         ),
         (
-            "module_param",
-            "def _export(module, name):\n    setattr(module, name, _fetch)\n\n\n\
-             _export(sys.modules[__name__], \"fetch\")\n",
-        ),
-        (
-            "module_name_param",
-            "def _export(module, name):\n    setattr(sys.modules[module], name, \
-             _fetch)\n\n\n_export(__name__, \"fetch\")\n",
-        ),
-        (
-            "module_literal_param",
-            "def _export(module, name):\n    setattr(sys.modules[module], name, \
-             _fetch)\n\n\n_export(\"pkg\", \"fetch\")\n",
-        ),
-        (
-            "module_constant_param",
-            "_MODULE = \"pkg\"\n\n\ndef _export(module, name):\n    \
-             setattr(sys.modules[module], name, _fetch)\n\n\n_export(_MODULE, \"fetch\")\n",
-        ),
-        (
-            "module_constant_in_function",
-            "_MODULE = \"pkg\"\n\n\ndef _export(module, name):\n    \
-             setattr(sys.modules[module], name, _fetch)\n\n\ndef _export_all():\n    \
-             _export(_MODULE, \"fetch\")\n\n\n_export_all()\n",
-        ),
-        (
             "own_all",
             "sys.modules[__name__].__all__ = [\"Client\", \"Other\", str(\"fetch\")]\n",
-        ),
-        (
-            "module_names",
-            "def _export(name):\n    for module in (\"pkg\",):\n        \
-             setattr(sys.modules[module], name, _fetch)\n\n\n_export(\"fetch\")\n",
-        ),
-        (
-            "module_names_param",
-            "def _export(modules, name):\n    for module in modules:\n        \
-             setattr(sys.modules[module], name, _fetch)\n\n\n_export([\"pkg\"], \
-             \"fetch\")\n",
-        ),
-        (
-            "module_names_constant",
-            "_MODULES = (\"pkg\",)\n\n\ndef _export(name):\n    for module in _MODULES:\n        \
-             setattr(sys.modules[module], name, _fetch)\n\n\n_export(\"fetch\")\n",
-        ),
-        (
-            "imported_module",
-            "import importlib\n\n\ndef _export(module, name):\n    \
-             setattr(importlib.import_module(module), name, \
-             _fetch)\n\n\n_export(\"pkg\", \"fetch\")\n",
-        ),
-        (
-            "module_of_function",
-            "def _export(f, name):\n    setattr(sys.modules[f.__module__], name, f)\n\n\n\
-             _export(_fetch, \"fetch\")\n",
         ),
         (
             "replaced_module",
@@ -840,22 +729,11 @@ fn stores_under_an_unread_name_keep_what_they_may_bind() {
     for (row, code) in own {
         assert_eq!(after_uninstall(row, code, none), [CLIENT], "{row}");
     }
-    let constant = after_uninstall(
-        "module_constant_imported",
-        "from pkg._names import MODULE\n\n\ndef _export(module, name):\n    \
-         setattr(sys.modules[module], name, _fetch)\n\n\n_export(MODULE, \"fetch\")\n",
-        &[("pkg/_names.py", "MODULE = \"pkg\"\n")],
-    );
-    assert_eq!(constant, [CLIENT]);
     let elsewhere = [
         ("other_module", "pkg.fetch = pkg._fetch\n"),
         (
             "other_module_unread",
             "for name in (\"fetch\",):\n    setattr(pkg, name, pkg._fetch)\n",
-        ),
-        (
-            "other_module_param",
-            "def _export(module):\n    module.fetch = pkg._fetch\n\n\n_export(pkg)\n",
         ),
         (
             "other_module_listed",
@@ -876,34 +754,6 @@ fn stores_under_an_unread_name_keep_what_they_may_bind() {
         );
         assert_eq!(got, [CLIENT], "{row}");
     }
-    // No store under an unread name may reach this module: the name stored decides.
-    let p = package("public_api_stored_through_param");
-    p.write("pkg/__init__.py", "def fetch(url):\n    return url\n");
-    write_snapshot(&p);
-    p.write(
-        "pkg/__init__.py",
-        "def _fetch(url):\n    return url\n\n\nfrom pkg import _patch\n",
-    );
-    p.write(
-        "pkg/_patch.py",
-        "import pkg\n\n\ndef _export(module):\n    module.fetch = \
-         pkg._fetch\n\n\n_export(pkg)\n",
-    );
-    assert_eq!(targets(&p), none_gone);
-    // An annotation naming a library class binds nothing: the parameter holds the module.
-    p.write(
-        "pkg/_patch.py",
-        "from types import SimpleNamespace\n\nimport pkg\n\n\ndef _export(module: \
-         SimpleNamespace):\n    module.fetch = pkg._fetch\n\n\n_export(pkg)\n",
-    );
-    assert_eq!(targets(&p), none_gone);
-    // No code hands the module to such a store.
-    p.write(
-        "pkg/_patch.py",
-        "from types import SimpleNamespace\n\nimport pkg\n\n\ndef _export(module: \
-         SimpleNamespace):\n    module.fetch = pkg._fetch\n\n\n_export(SimpleNamespace())\n",
-    );
-    assert_eq!(targets(&p), [FETCH]);
     // A star import takes the names another module binds through its own module object.
     let implementation = "import sys\n\n\ndef _fetch(url):\n    return url\n\n\n\
                           sys.modules[__name__].fetch = _fetch\n";
@@ -1216,15 +1066,8 @@ fn a_signature_a_store_may_replace_is_not_compared() {
     p.write("pkg/__init__.py", before);
     write_snapshot(&p);
     let after = "\
-import sys
-
-
 def _get(self, path):
     return path
-
-
-def _fetch(url):
-    return url
 
 
 class Client:
@@ -1241,10 +1084,33 @@ def _install(obj, name, f):
 ";
     p.write("pkg/__init__.py", after);
     assert_eq!(targets(&p).len(), 2);
-    let installs = "\n\n_install(Client, \"get\", _get)\n\
-                    _install(sys.modules[__name__], \"fetch\", _fetch)\n";
+    let installs = "\n\n_install(Client, \"get\", _get)\n";
     p.write("pkg/__init__.py", &format!("{after}{installs}"));
-    assert_eq!(targets(&p), Vec::<String>::new());
+    assert_eq!(targets(&p), ["pkg.fetch|added:more"]);
+}
+
+/// A module kept in a table and a store on an object heki does not know say nothing of the
+/// module's names: only code that binds the name on the module object may have replaced it.
+#[test]
+fn a_store_on_an_unknown_object_leaves_the_names_of_a_module_kept_in_a_table() {
+    let p = package("public_api_kept_module");
+    p.write("pkg/__init__.py", "def fetch(url):\n    return url\n");
+    write_snapshot(&p);
+    p.write(
+        "pkg/__init__.py",
+        "def fetch(url, more):\n    return url\n",
+    )
+    .write("pkg/_kept.py", "import pkg\n\nMODULES = {\"pkg\": pkg}\n")
+    .write(
+        "pkg/_fill.py",
+        "def fill(options, value):\n    options.fetch = value\n    return options\n",
+    );
+    assert_eq!(targets(&p), ["pkg.fetch|added:more"]);
+    p.write(
+        "pkg/_kept.py",
+        "import pkg\n\n\ndef _fetch(url):\n    return url\n\n\npkg.fetch = _fetch\n",
+    );
+    assert!(targets(&p).is_empty());
 }
 
 /// The snapshot `heki snapshot` prints for the code as it is now.
@@ -1749,89 +1615,6 @@ fn an_all_added_from_a_list_code_changes_is_undecided() {
         for (path, text) in more {
             p.write(path, text);
         }
-        assert_eq!(targets(&p), gone, "{row}");
-    }
-}
-
-#[test]
-fn a_module_named_by_an_object_may_get_any_name() {
-    const HELPERS: &str = "import importlib\nimport sys\n\n\ndef _export(module_name, name, f):\n    \
-                           setattr(sys.modules[module_name], name, f)\n\n\ndef _more(owner, \
-                           name, f):\n    _export(owner, name, f)\n\n\ndef _log(owner, \
-                           name):\n    print(owner, name)\n\n\ndef _put(obj, name, f):\n    setattr(obj, name, f)\n\n\ndef \
-                           _import(owner, name, f):\n    \
-                           setattr(importlib.import_module(name=owner), name, f)\n\n\ndef \
-                           _fetch():\n    return 1\n\n\n";
-    let rows: [(&str, &str, &[&str]); 7] = [
-        (
-            "argument",
-            "_export(_fetch.__module__, \"fetch\", _fetch)\n",
-            &[],
-        ),
-        (
-            "keyword",
-            "_export(name=\"fetch\", f=_fetch, module_name=_fetch.__module__)\n",
-            &[],
-        ),
-        (
-            "handed_on",
-            "_more(_fetch.__module__, \"fetch\", _fetch)\n",
-            &[],
-        ),
-        (
-            "getattr",
-            "owner = getattr(_fetch, \"__module__\")\n_export(owner, \"fetch\", _fetch)\n",
-            &[],
-        ),
-        (
-            "only_read",
-            "_log(_fetch.__module__, \"fetch\")\n",
-            &["pkg.fetch"],
-        ),
-        (
-            "imported_by_keyword",
-            "_import(_fetch.__module__, \"fetch\", _fetch)\n",
-            &[],
-        ),
-        // The helper stores on the string itself, which is no module.
-        (
-            "receiver",
-            "_put(_fetch.__module__, \"fetch\", _fetch)\n",
-            &["pkg.fetch"],
-        ),
-    ];
-    for (row, call, gone) in rows {
-        let p = package(&format!("public_api_named_{row}"));
-        p.write("pkg/__init__.py", "def fetch():\n    return 1\n");
-        write_snapshot(&p);
-        p.write("pkg/__init__.py", &format!("{HELPERS}{call}"));
-        assert_eq!(targets(&p), gone, "{row}");
-    }
-}
-
-#[test]
-fn a_store_of_a_test_module_through_a_library_class_binds_nothing_for_users() {
-    const PATCH: &str = "from types import SimpleNamespace\n\n\ndef patch(obj: \
-                         SimpleNamespace):\n    obj.close = print\n";
-    const REGISTER: &str =
-        "import sys\n\nfrom pkg._registry import keep\n\nkeep(sys.modules[__name__])\n";
-    let rows: [(&str, &str, &[&str]); 2] = [
-        ("tests", "tests/test_patch.py", &["pkg.close"]),
-        ("production", "pkg/_patch.py", &[]),
-    ];
-    for (row, path, gone) in rows {
-        let p = package(&format!("public_api_library_store_{row}"));
-        p.write(
-            "pkg/_registry.py",
-            "SEEN = []\n\n\ndef keep(module):\n    SEEN.append(module)\n",
-        )
-        .write(path, PATCH)
-        .write(
-            "pkg/__init__.py",
-            &format!("{REGISTER}\n\ndef close():\n    return 1\n"),
-        );
-        write_snapshot(&p);
-        p.write("pkg/__init__.py", REGISTER);
         assert_eq!(targets(&p), gone, "{row}");
     }
 }

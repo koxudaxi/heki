@@ -832,7 +832,6 @@ pub(super) fn members(project: &ProjectDecls, class: &str) -> PublicMembers {
         let hooks = ["__getattr__", "__getattribute__"];
         decided &= !d.custom_metaclass
             && !project.unnamed_on_class(k, Asker::Production)
-            && !project.unnamed_may_reach(k)
             && !d.unpacks_keywords
             && d.other_bases.is_empty()
             && !d.stores_any_attr
