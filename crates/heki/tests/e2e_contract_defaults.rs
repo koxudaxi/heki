@@ -408,7 +408,23 @@ fn inspect_and_recommend_read_the_effective_values() {
     assert_inspect_and_recommend_agree(&longhand, &shorthand);
 }
 
-/// `heki inspect` and `heki recommend` print the same JSON for both projects.
+/// The `heki recommend` report without its import walls, which a project with an
+/// `import-boundaries-defaults` table gets none of, and without the text, which repeats the
+/// other fields.
+fn without_walls(json: &str) -> Value {
+    let mut report = without_places(json);
+    let fields = report.as_object_mut().unwrap();
+    fields.remove("import_walls").unwrap();
+    fields.remove("content").unwrap();
+    let why = "`import-boundaries-defaults` changes what a contract judges, so no \
+               import-boundaries contract is proposed";
+    let notes = fields["notes"].as_array_mut().unwrap();
+    notes.retain(|note| note != why);
+    report
+}
+
+/// `heki inspect` and `heki recommend` print the same JSON for both projects, the import walls
+/// apart.
 fn assert_inspect_and_recommend_agree(longhand: &Project, shorthand: &Project) {
     for symbol in [
         "pkg.m.bad_write",
@@ -432,7 +448,7 @@ fn assert_inspect_and_recommend_agree(longhand: &Project, shorthand: &Project) {
     assert_eq!(code, 0, "{expected}{err}");
     let (code, found, err) = shorthand.heki(&args);
     assert_eq!(code, 0, "{found}{err}");
-    assert_eq!(without_places(&found), without_places(&expected));
+    assert_eq!(without_walls(&found), without_walls(&expected));
 }
 
 #[test]

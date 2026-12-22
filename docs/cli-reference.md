@@ -735,7 +735,7 @@ Options:
           Do not run `heki recommend`, which takes longer than `heki check` on a large project
 
       --contracts <WHICH>
-          Experimental: `high` writes up to 3 coarse `effect-boundaries` contracts `heki recommend` finds the code keeps with high confidence enabled, with their `message`, so that `heki check` fails on a change that breaks one, and leaves fine-grained ownership contracts out (inspect them with `heki recommend`). `all` enables every ready contract across all four contract kinds (`write-owners`, `read-owners`, `call-owners`, `effect-boundaries`) and comments out the other keys. When an enabled contract names a module by the name the source roots `heki recommend` proposes give it, `src` is enabled with them, and the baseline is of what `heki check` reports with the configuration written. `commented` (the default answer) comments out up to 3 coarse `effect-boundaries` candidates. Without it, `heki init` asks when there are high-confidence coarse contracts
+          Experimental: `high` writes the `import-boundaries` contracts the package structure shows and no import crosses, at most 3, enabled with their `message`, so that `heki check` fails on a change that breaks one, and leaves ownership contracts out (inspect them with `heki recommend`). `all` enables the ownership contracts (`write-owners`, `read-owners`, `call-owners`) the code keeps with high confidence too. When an enabled contract needs the source roots `heki recommend` proposes, `src` is enabled with them, and the baseline is of what `heki check` reports with the configuration written. `commented` (the default answer) comments them out. `effect-boundaries` candidates, up to 3, are always commented out. Without it, `heki init` asks when there are contracts to enable
           
           [possible values: commented, high, all]
 
@@ -789,7 +789,7 @@ Examples:
   heki init
       answer a few questions, then write the configuration and what the answers chose
   heki init --contracts high
-      the same, with up to 3 high-confidence coarse `effect-boundaries` contracts enabled, so that `heki check` fails on a change that breaks one
+      the same, with the import walls no import crosses enabled, at most 3, so that `heki check` fails on a change that breaks one
   heki init --yes --dry-run
       show what the default answers would write, and write nothing
   heki init --yes --skill claude-code --agents-md

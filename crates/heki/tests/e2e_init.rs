@@ -123,7 +123,7 @@ fn pytest_settings_that_change_while_a_question_waits_leave_the_advice() {
     let expected = answered(&p, &args, "n\n");
     assert_eq!(expected.0, 0, "{}", expected.2);
     assert!(
-        expected.1.contains("\n+[[effect-boundaries]]\n"),
+        expected.1.contains("\n+[[import-boundaries]]\n"),
         "{}",
         expected.1
     );
@@ -376,13 +376,15 @@ fn the_proposed_keys_are_commented_out_and_hold_once_uncommented() {
     let stderr = stderr.replace(recommend, "");
     assert_eq!(p.heki(&["check"]), (code, stdout, stderr));
 
-    // A coarse `effect-boundaries` candidate is written commented out by default, and holds once
-    // uncommented.
+    // An import wall and an `effect-boundaries` candidate are written commented out by default.
     let q = backend_project("init_recommend_coarse_commented");
     let (code, _, stderr) = q.heki(&["init", "--yes", "--no-baseline"]);
     assert_eq!(code, 0, "{stderr}");
     let text = q.read("heki.toml");
-    assert!(text.contains("\n# [[effect-boundaries]]\n"), "{text}");
+    assert!(
+        text.contains("\n# [[import-boundaries]]\n") && text.contains(PRICING_BOUNDARY),
+        "{text}"
+    );
     assert!(
         stderr.contains(
             "heki.toml holds the keys heki recommend proposes, commented out: review them (`heki recommend` shows the evidence of each) and remove the `#` of those you keep.\n"
@@ -391,7 +393,7 @@ fn the_proposed_keys_are_commented_out_and_hold_once_uncommented() {
     );
     assert!(
         stderr.contains(
-            "heki recommend found 1 contract(s) the code keeps with high confidence (1 effect-boundaries), with `src = [\"backend\"]`, the source roots they are named under. Keeping them is the maintainers' decision: `heki init --force --contracts high` writes them enabled.\n"
+            "heki recommend found 1 contract(s) the code keeps with high confidence (1 import-boundaries), with `src = [\"backend\"]`, the source roots they are named under. Keeping them is the maintainers' decision: `heki init --force --contracts high` writes them enabled.\n"
         ),
         "{stderr}"
     );
@@ -1688,7 +1690,7 @@ fn concise(p: &Project) -> (i32, String) {
 }
 
 #[test]
-fn high_writes_the_ready_contracts_enabled_and_heki_check_keeps_them() {
+fn all_writes_the_ready_contracts_enabled_and_heki_check_keeps_them() {
     let p = sample_service("init_contracts_high");
     p.write("handler.py", BLOCKING);
     let (code, stdout, stderr) = p.heki(&["init", "--yes", "--contracts", "high"]);
@@ -1704,7 +1706,7 @@ fn high_writes_the_ready_contracts_enabled_and_heki_check_keeps_them() {
     );
     assert!(
         stderr.contains(
-            "`--contracts high` enables no contract: heki recommend found no `effect-boundaries` contract the code keeps with high confidence.\n"
+            "No wall is enabled: the imports of sample-service show no package that only the top of the project uses, and none that the rest builds on. Declare the walls you intend: https://heki.koxudaxi.dev/adoption/#a-layered-application\n"
         ),
         "{stderr}"
     );
@@ -1716,8 +1718,8 @@ fn high_writes_the_ready_contracts_enabled_and_heki_check_keeps_them() {
     );
     assert_eq!(concise(&p), (0, String::new()));
 
-    // `--contracts all` is the explicit opt-in escape hatch that enables every ready contract
-    // across all four kinds, including `write-owners`.
+    // `--contracts all` is the explicit opt-in that enables every ready contract
+    // of its kinds, `write-owners` among them.
     let (code, stdout, stderr) = p.heki(&["init", "--yes", "--force", "--contracts", "all"]);
     assert_eq!((code, stdout.as_str()), (0, ""), "{stderr}");
     assert_eq!(
@@ -1765,8 +1767,8 @@ fn yes_takes_the_default_answer_and_leaves_the_contracts_commented_out() {
         dry_run(&["--contracts", "commented"]),
         (default.clone(), stderr.clone())
     );
-    assert!(default.contains("+# [[effect-boundaries]]\n"), "{default}");
-    assert!(!default.contains("\n+[[effect-boundaries]]\n"), "{default}");
+    assert!(default.contains("+# [[import-boundaries]]\n"), "{default}");
+    assert!(!default.contains("\n+[["), "{default}");
     // Nothing is written, so the option alone writes them enabled.
     assert!(
         stderr.contains("Keeping them is the maintainers' decision: `heki init --contracts high` writes them enabled.\n"),
@@ -1774,7 +1776,7 @@ fn yes_takes_the_default_answer_and_leaves_the_contracts_commented_out() {
     );
     // Run twice with `heki check` and `heki recommend` between them, it prints the same bytes.
     let high = dry_run(&["--contracts", "high"]);
-    assert!(high.0.contains("\n+[[effect-boundaries]]\n"), "{}", high.0);
+    assert!(high.0.contains("\n+[[import-boundaries]]\n"), "{}", high.0);
     assert_eq!(p.heki(&["check"]).0, 0);
     assert_eq!(p.heki(&["recommend"]).0, 0);
     assert_eq!(dry_run(&["--contracts", "high"]), high);
@@ -1809,20 +1811,20 @@ fn the_contracts_question_needs_an_answer_or_an_option_without_a_terminal() {
     assert_eq!(
         stderr,
         format!(
-            "error: `heki init` needs an answer, and the standard input is not a terminal: Enable the 1 contract(s) the code keeps with high confidence (1 effect-boundaries), with `src = [\"backend\"]`, the source roots they are named under, so that heki check fails on a change that breaks one?\n  = help: pass `--yes` to take the default answers, or answer this question with `--contracts high` or `--contracts commented`\n  = docs: {DOCS}\n"
+            "error: `heki init` needs an answer, and the standard input is not a terminal: Enable the 1 contract(s) the code keeps with high confidence (1 import-boundaries), with `src = [\"backend\"]`, the source roots they are named under, so that heki check fails on a change that breaks one?\n  = help: pass `--yes` to take the default answers, or answer this question with `--contracts high` or `--contracts commented`\n  = docs: {DOCS}\n"
         )
     );
     assert_eq!(files(&p.dir), before);
     let (code, _, stderr) = p.heki(&[&others[..], &["--contracts", "commented"]].concat());
     assert_eq!(code, 0, "{stderr}");
-    assert!(p.read("heki.toml").contains("\n# [[effect-boundaries]]\n"));
+    assert!(p.read("heki.toml").contains("\n# [[import-boundaries]]\n"));
 }
 
 #[test]
 fn a_terminal_is_asked_last_and_only_when_a_contract_can_be_enabled() {
     let p = backend_project("init_contracts_asked");
     let others = ["--config", "heki.toml", "--no-baseline", "--agents-md"];
-    let question = "Enable the 1 contract(s) the code keeps with high confidence (1 effect-boundaries), with `src = [\"backend\"]`, the source roots they are named under, so that heki check fails on a change that breaks one? [y/N] ";
+    let question = "Enable the 1 contract(s) the code keeps with high confidence (1 import-boundaries), with `src = [\"backend\"]`, the source roots they are named under, so that heki check fails on a change that breaks one? [y/N] ";
     // The input ends before an answer: nothing is written.
     let before = files(&p.dir);
     let (code, _, stderr) = answered(&p, &others, "");
@@ -1838,7 +1840,7 @@ fn a_terminal_is_asked_last_and_only_when_a_contract_can_be_enabled() {
     let (code, _, stderr) = answered(&p, &others, "\n");
     assert_eq!(code, 0, "{stderr}");
     assert!(stderr.contains(question), "{stderr}");
-    assert!(p.read("heki.toml").contains("\n# [[effect-boundaries]]\n"));
+    assert!(p.read("heki.toml").contains("\n# [[import-boundaries]]\n"));
     // `y` enables them.
     let (code, _, stderr) = answered(&p, &[&others[..], &["--force"]].concat(), "y\n");
     assert_eq!(code, 0, "{stderr}");
@@ -1848,11 +1850,11 @@ fn a_terminal_is_asked_last_and_only_when_a_contract_can_be_enabled() {
     );
     assert!(
         p.read("heki.toml")
-            .ends_with(&format!("\n{ENABLED}{PRICING_BOUNDARY}"))
+            .ends_with(&format!("\n{ENABLED}{SHOP_WALL}"))
     );
     assert_eq!(concise(&p).0, 1);
 
-    // No coarse contract on `sample_service` (only a medium-confidence `write-owners`): no
+    // No import wall on `sample_service` (only a medium-confidence `write-owners`): no
     // question is asked, and `--contracts high` enables nothing.
     let q = sample_service("init_contracts_medium");
     q.write("app/admin.py", "def reset(o) -> None:\n    o.items = []\n");
@@ -1863,23 +1865,13 @@ fn a_terminal_is_asked_last_and_only_when_a_contract_can_be_enabled() {
         q.heki(&[&["init", "--force", "--contracts", "high"][..], &others[..]].concat());
     assert_eq!(code, 0, "{stderr}");
     assert!(
-        stderr.contains("\n`--contracts high` enables no contract: heki recommend found no `effect-boundaries` contract the code keeps with high confidence.\n"),
+        stderr.contains("\nNo wall is enabled: the imports of sample-service show no package that only the top of the project uses, and none that the rest builds on. Declare the walls you intend: https://heki.koxudaxi.dev/adoption/#a-layered-application\n"),
         "{stderr}"
     );
     let text = q.read("heki.toml");
     assert!(
         !text.contains("write-owners") && !text.contains(ENABLED),
         "{text}"
-    );
-
-    // A project with zero contracts of any kind prints the plain "found none" message.
-    let empty = Project::new("init_contracts_none");
-    empty.write("app.py", "def f() -> int:\n    return 1\n");
-    let (code, _, stderr) = empty.heki(&["init", "--yes", "--contracts", "high"]);
-    assert_eq!(code, 0, "{stderr}");
-    assert!(
-        stderr.contains("\n`--contracts high` enables no contract: heki recommend found none the code keeps with high confidence.\n"),
-        "{stderr}"
     );
 }
 
@@ -1926,7 +1918,7 @@ fn every_ready_contract_is_enabled_and_the_commented_ones_are_the_first_three_of
     );
     assert!(!p.read("heki.toml").contains("read-owners"));
 
-    // With `--contracts all`, every ready contract across all four kinds is enabled.
+    // With `--contracts all`, every ready contract is enabled.
     let (code, _, stderr) = p.heki(&["init", "--yes", "--force", "--contracts", "all"]);
     assert_eq!(code, 0, "{stderr}");
     let enabled = p.read("heki.toml");
@@ -1954,13 +1946,13 @@ fn a_dry_run_with_the_contracts_enabled_applies_to_a_project_that_checks_clean()
     assert_eq!(code, 0, "{stderr}");
     assert!(
         stderr.contains(
-            "heki.toml enables the 1 contract(s) the code keeps with high confidence (1 effect-boundaries)"
+            "heki.toml enables the 1 contract(s) the code keeps with high confidence (1 import-boundaries)"
         ),
         "{stderr}"
     );
     assert!(
         patch.contains("+++ b/heki-baseline.toml\n")
-            && patch.contains("\n+[[effect-boundaries]]\n"),
+            && patch.contains("\n+[[import-boundaries]]\n"),
         "{patch}"
     );
     apply(&p, &patch);
@@ -2062,8 +2054,9 @@ fn a_contract_short_of_high_confidence_stays_commented_out_beside_one_enabled() 
 }
 
 /// The files of a project whose modules below `backend` import each other as from a source root
-/// there: `heki recommend` proposes `src = ["backend"]` and names its contract of high confidence,
-/// on `pricing`, under it. `heki check` without `src` sees no import of `config.env`.
+/// there: `heki recommend` proposes `src = ["backend"]`, and under it an import wall around
+/// `shop.api` and a boundary around `pricing`. `heki check` without `src` sees no import of
+/// `config.env`.
 fn backend_project(name: &str) -> Project {
     let p = Project::new(name);
     p.write(
@@ -2079,6 +2072,23 @@ fn backend_project(name: &str) -> Project {
         "def price_0() -> int:\n    return 0\n\n\ndef price_1() -> int:\n    return 1\n\n\n\
          def price_2() -> int:\n    return 2\n\n\nasync def serve() -> int:\n    return price_0()\n",
     );
+    let mut main = String::new();
+    for i in 0..5 {
+        let imports: String = (0..4)
+            .map(|k| {
+                format!(
+                    "import shop.{}{}\n",
+                    ["services.s", "stores.t"][k % 2],
+                    (i + k) % 5
+                )
+            })
+            .collect();
+        p.write(&format!("backend/shop/api/r{i}.py"), &imports)
+            .write(&format!("backend/shop/services/s{i}.py"), "")
+            .write(&format!("backend/shop/stores/t{i}.py"), "");
+        let _ = writeln!(main, "import shop.api.r{i}");
+    }
+    p.write("backend/shop/main.py", &main);
     p
 }
 
@@ -2087,11 +2097,18 @@ const BACKEND_SRC: &str = "\n# The source roots `heki recommend` proposes: the m
      # of the project name them, and the contracts enabled below use those names.\n\
      src = [\"backend\"]\n";
 
-/// The contract of [`backend_project`] as `heki init` writes it enabled.
-const PRICING_BOUNDARY: &str = "[[effect-boundaries]]\nname = \"pricing without blocking calls\"\n\
-     scopes = [\"pricing\"]\nforbid = [\"blocking\"]\nmessage = \"no function here reaches a \
-     blocking call: await an async client or move the call out of these modules, or ask a \
-     maintainer to change this contract\"\n";
+/// The wall of [`backend_project`] as `heki init` writes it enabled.
+const SHOP_WALL: &str = "[[import-boundaries]]\nname = \"imports of shop.api.*\"\n\
+     importers = [\"shop.*\"]\nexclude = [\"shop.api.*\", \"shop.main\"]\n\
+     forbid-imports = [\"shop.api.*\"]\nmessage = \"in `shop`, only itself and `shop.main` may import \
+     `shop.api.*`, which builds on the rest of `shop`: move what both sides need into a module \
+     below them, or ask a maintainer to change this contract\"\n";
+
+/// The boundary of [`backend_project`], which `heki init` writes commented out only.
+const PRICING_BOUNDARY: &str = "\n# [[effect-boundaries]]\n# name = \"pricing without blocking \
+     calls\"\n# scopes = [\"pricing\"]\n# forbid = [\"blocking\"]\n# message = \"no function here \
+     reaches a blocking call: await an async client or move the call out of these modules, or ask \
+     a maintainer to change this contract\"\n";
 
 #[test]
 fn high_enables_the_proposed_src_with_the_contracts_and_the_baseline_is_read_with_it() {
@@ -2104,11 +2121,15 @@ fn high_enables_the_proposed_src_with_the_contracts_and_the_baseline_is_read_wit
     assert_eq!(concise(&p).0, 1);
     let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high"]);
     assert_eq!(code, 0, "{stderr}");
-    assert_eq!(
-        p.read("heki.toml"),
-        format!(
-            "{HEADER}baseline = \"heki-baseline.toml\"\n{BACKEND_SRC}{LINT_SECTION}\n{ENABLED}{PRICING_BOUNDARY}"
-        )
+    let text = p.read("heki.toml");
+    assert!(
+        text.starts_with(&format!(
+            "{HEADER}baseline = \"heki-baseline.toml\"\n{BACKEND_SRC}\n# The keys"
+        )) && text.ends_with(&format!(
+            "{PROPOSED_END}{}{LINT_SECTION}\n{ENABLED}{SHOP_WALL}",
+            &PRICING_BOUNDARY[1..]
+        )),
+        "{text}"
     );
     // The baseline holds both: it is of the configuration written, `src` included.
     assert!(
@@ -2120,24 +2141,19 @@ fn high_enables_the_proposed_src_with_the_contracts_and_the_baseline_is_read_wit
              waiting call `time.sleep` on the event loop (1 call down, on every path)\n\
              `heki check --no-baseline` shows them.\n\n\
              heki.toml enables the 1 contract(s) the code keeps with high confidence (1 \
-             effect-boundaries), and heki check fails on a change that breaks \
+             import-boundaries), and heki check fails on a change that breaks \
              one. It sets `src = [\"backend\"]` too, the source roots they are named under. Look \
              over them before you commit heki.toml.\n"
         ),
         "{stderr}"
     );
-    assert!(!stderr.contains("commented out"), "{stderr}");
     assert_eq!(concise(&p), (0, String::new()));
-    // A function of `pricing` that reaches the blocking call through the import `src` resolves
-    // fails the run.
-    p.write(
-        "backend/pricing.py",
-        "from config.env import load\n\n\ndef price_3() -> dict:\n    return load()\n",
-    );
+    // An import across the wall that `src` resolves fails the run.
+    p.write("backend/shop/services/s0.py", "import shop.api.r0\n");
     let (code, stdout) = concise(&p);
     assert_eq!(code, 1, "{stdout}");
     assert!(
-        stdout.contains("EFF201 [error, heuristic] `price_3` reaches sleep"),
+        stdout.starts_with("backend/shop/services/s0.py:1:8: IMP201 "),
         "{stdout}"
     );
 }
@@ -2149,16 +2165,16 @@ fn src_stays_commented_out_with_the_contracts_unless_they_are_enabled() {
     // The question shows `src`, and No leaves it commented out with the contract.
     let (code, _, stderr) = answered(&p, &[&others[..], &["--no-baseline"]].concat(), "\n");
     assert_eq!(code, 0, "{stderr}");
-    let question = "Enable the 1 contract(s) the code keeps with high confidence (1 effect-boundaries), with `src = [\"backend\"]`, the source roots they are named under, so that heki check fails on a change that breaks one? [y/N] ";
+    let question = "Enable the 1 contract(s) the code keeps with high confidence (1 import-boundaries), with `src = [\"backend\"]`, the source roots they are named under, so that heki check fails on a change that breaks one? [y/N] ";
     assert!(stderr.contains(question), "{stderr}");
     let text = p.read("heki.toml");
     assert!(
-        text.contains("\n# src = [\"backend\"]\n\n# [[effect-boundaries]]\n")
+        text.contains("\n# src = [\"backend\"]\n\n# [[import-boundaries]]\n")
             && !text.contains(ENABLED),
         "{text}"
     );
     assert!(
-        stderr.contains("\nheki recommend found 1 contract(s) the code keeps with high confidence (1 effect-boundaries), with `src = [\"backend\"]`, the source roots they are named under. Keeping them is the maintainers' decision: `heki init --force --contracts high` writes them enabled.\n"),
+        stderr.contains("\nheki recommend found 1 contract(s) the code keeps with high confidence (1 import-boundaries), with `src = [\"backend\"]`, the source roots they are named under. Keeping them is the maintainers' decision: `heki init --force --contracts high` writes them enabled.\n"),
         "{stderr}"
     );
     // Without `src`, `heki check` reports nothing, so the baseline question waits for the answer
@@ -2190,9 +2206,12 @@ fn src_stays_commented_out_with_the_contracts_unless_they_are_enabled() {
     // `--no-baseline` writes `src` with the contract and records nothing.
     let (code, _, stderr) = p.heki(&[&high[..], &["--no-baseline"]].concat());
     assert_eq!(code, 0, "{stderr}");
-    let without_baseline =
-        format!("{HEADER}{BACKEND_SRC}{LINT_SECTION}\n{ENABLED}{PRICING_BOUNDARY}");
-    assert_eq!(p.read("heki.toml"), without_baseline);
+    let without_baseline = p.read("heki.toml");
+    assert!(
+        without_baseline.starts_with(&format!("{HEADER}{BACKEND_SRC}"))
+            && without_baseline.ends_with(&format!("{LINT_SECTION}\n{ENABLED}{SHOP_WALL}")),
+        "{without_baseline}"
+    );
     assert!(!stderr.contains("heki-baseline.toml"), "{stderr}");
     // Nor is there a baseline when `heki check` reports nothing with `src` either.
     p.write(
@@ -2207,48 +2226,34 @@ fn src_stays_commented_out_with_the_contracts_unless_they_are_enabled() {
 }
 
 /// `heki recommend` proposes `src = ["backend"]` for the imports below `backend`, and the
-/// contract of high confidence is on `pricing` at the project root, whose name `src` leaves as it
-/// is: the contract is enabled alone, `src` stays commented out with the other keys, and no line
-/// says it is set.
+/// contract of high confidence is on `app` at the project root, whose name `src` leaves as it is:
+/// the contract is enabled alone, `src` stays commented out with the other keys, and no line says
+/// it is set.
 #[test]
-fn high_leaves_src_commented_out_when_no_enabled_contract_needs_it() {
-    let p = backend_project("init_contracts_src_unneeded");
-    let pricing = p.read("backend/pricing.py");
-    std::fs::remove_file(p.dir.join("backend/pricing.py")).unwrap();
-    p.write("pricing.py", &pricing)
-        .write("handler.py", BLOCKING);
-    let (code, _, stderr) = answered(&p, &["--config", "heki.toml", "--agents-md"], "\n\n");
-    assert_eq!(code, 0, "{stderr}");
-    assert!(
-        stderr.contains("[Y/n] Enable the 1 contract(s) the code keeps with high confidence (1 effect-boundaries), so that heki check fails on a change that breaks one? [y/N] "),
-        "{stderr}"
-    );
-    assert!(
-        stderr.contains("\nheki recommend found 1 contract(s) the code keeps with high confidence (1 effect-boundaries). Keeping them"),
-        "{stderr}"
-    );
-    let (code, _, stderr) = p.heki(&["init", "--yes", "--force", "--contracts", "high"]);
+fn src_stays_commented_out_when_no_enabled_contract_needs_it() {
+    let p = sample_service("init_contracts_src_unneeded");
+    p.write("handler.py", BLOCKING)
+        .write("backend/config/env.py", "X = 1\n")
+        .write("backend/main.py", "from config.env import X\n\nY = X\n");
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "all"]);
     assert_eq!(code, 0, "{stderr}");
     let text = p.read("heki.toml");
     assert!(
-        text.starts_with(&format!("{HEADER}baseline = \"heki-baseline.toml\"\n\n"))
-            && text.ends_with(&format!(
-                "{PROPOSED_END}# src = [\"backend\"]\n{LINT_SECTION}\n{ENABLED}{PRICING_BOUNDARY}"
-            )),
+        text.ends_with(&format!(
+            "{PROPOSED_END}# src = [\"backend\"]\n{LINT_SECTION}\n{ENABLED}{}",
+            order_writers("")
+        )),
         "{text}"
     );
     assert!(
-        stderr.contains(
-            "\nheki.toml enables the 1 contract(s) the code keeps with high confidence (1 \
-             effect-boundaries), and heki check fails on a change that breaks \
-             one. Look over them before you commit heki.toml.\nheki.toml holds the other keys \
-             heki recommend proposes, commented out"
-        ),
+        stderr.contains(&format!(
+            "\n{ENABLES_ORDER}heki.toml holds the other keys heki recommend proposes, commented out"
+        )),
         "{stderr}"
     );
     // The baseline is of the configuration written, without `src`.
     assert!(
-        stderr.contains("\nUpdated heki-baseline.toml (1 entries, 1 diagnostic(s))\n"),
+        stderr.contains("\nCreated heki-baseline.toml (1 entries, 1 diagnostic(s))\n"),
         "{stderr}"
     );
     assert_eq!(concise(&p), (0, String::new()));
@@ -2295,7 +2300,7 @@ fn preexisting_heki_ignore_is_recorded_in_baseline_and_new_one_fails() {
 }
 
 #[test]
-fn coarse_preset_keeps_only_effect_boundaries_up_to_three_and_omits_ownership_tables() {
+fn effect_boundaries_are_written_commented_out_up_to_three_and_ownership_tables_only_with_all() {
     let p = Project::new("init_coarse_cap");
     // `alpha` stays free of blocking calls (reads env), `beta` stays free of env reads (sleeps
     // synchronously), and `models`/`store` form a high-confidence `write-owners` candidate.
@@ -2330,7 +2335,7 @@ fn coarse_preset_keeps_only_effect_boundaries_up_to_three_and_omits_ownership_ta
         "from app.models import Order\n\n\ndef first(o: Order) -> str:\n    return o.items[0] + o.tags[0]\n",
     );
 
-    // Commented (default) keeps only coarse `effect-boundaries` (at most 3) and omits
+    // Commented (default) keeps at most 3 `effect-boundaries` and omits
     // fine-grained ownership tables while counting merged candidates (2 attributes, 1 block).
     let (code, _, stderr) = p.heki(&["init", "--yes", "--no-baseline"]);
     assert_eq!(code, 0, "{stderr}");
@@ -2349,73 +2354,28 @@ fn coarse_preset_keeps_only_effect_boundaries_up_to_three_and_omits_ownership_ta
         "{stderr}"
     );
 
-    // High enables only coarse `effect-boundaries` (at most 3) and omits ownership tables.
-    let (code, _, stderr) = p.heki(&[
-        "init",
-        "--yes",
-        "--force",
-        "--no-baseline",
-        "--contracts",
-        "high",
-    ]);
+    // High enables none of them, and points to the ownership candidates too.
+    let force = ["init", "--yes", "--force", "--no-baseline", "--contracts"];
+    let (code, _, stderr) = p.heki(&[&force[..], &["high"]].concat());
     assert_eq!(code, 0, "{stderr}");
-    let high = p.read("heki.toml");
-    let high_count = high.matches("\n[[effect-boundaries]]\n").count();
-    assert!((1..=3).contains(&high_count), "{high}");
-    assert!(!high.contains("write-owners"), "{high}");
+    assert_eq!(p.read("heki.toml"), commented);
     assert!(
         stderr
             .contains("fine-grained ownership candidate(s): run `heki recommend` to inspect them."),
         "{stderr}"
     );
 
-    // `--contracts all` enables both coarse boundaries and fine-grained ownership tables.
-    let (code, _, stderr) = p.heki(&[
-        "init",
-        "--yes",
-        "--force",
-        "--no-baseline",
-        "--contracts",
-        "all",
-    ]);
+    // `--contracts all` enables the ownership tables only.
+    let (code, _, stderr) = p.heki(&[&force[..], &["all"]].concat());
     assert_eq!(code, 0, "{stderr}");
     let all = p.read("heki.toml");
-    assert!(all.contains("\n[[effect-boundaries]]\n"), "{all}");
+    assert!(all.contains("\n# [[effect-boundaries]]\n"), "{all}");
+    assert!(!all.contains("\n[[effect-boundaries]]\n"), "{all}");
     assert!(all.contains("\n[[write-owners]]\n"), "{all}");
     assert!(
         !stderr.contains("fine-grained ownership candidate(s)"),
         "{stderr}"
     );
-}
-
-#[test]
-fn table_scoped_effect_boundary_keeps_required_src() {
-    let p = Project::new("init_table_scope_src");
-    let source = repo_root().join("tests/sample_service");
-    for (rel, bytes) in files(&source) {
-        if rel.starts_with("app/") {
-            p.write(
-                &format!("backend/{rel}"),
-                &String::from_utf8(bytes).unwrap(),
-            );
-        } else {
-            p.write(&rel, &String::from_utf8(bytes).unwrap());
-        }
-    }
-    p.write(
-        "backend/pricing.py",
-        "import os\n\n_ = os.environ.get(\"X\")\n\n\ndef price_0() -> int:\n    return 0\n\n\n\
-         def price_1() -> int:\n    return 1\n\n\ndef price_2() -> int:\n    return 2\n",
-    );
-    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high"]);
-    assert_eq!(code, 0, "{stderr}");
-    let config = p.read("heki.toml");
-    assert!(config.contains("\nsrc = [\"backend\"]\n"), "{config}");
-    assert!(
-        config.contains("scopes = [{ modules = [\"pricing\"], exclude = [\"pricing.<module>\"] }]"),
-        "{config}"
-    );
-    assert_eq!(concise(&p), (0, String::new()));
 }
 
 #[test]
@@ -2479,14 +2439,11 @@ fn provisional_baseline_does_not_block_required_src_on_contracts_high() {
     let config = p.read("heki.toml");
     assert!(config.contains("\nsrc = [\"backend\"]\n"), "{config}");
     assert_eq!(concise(&p), (0, String::new()));
-    // The boundary catches a blocking call introduced through `config.env.load`.
-    p.write(
-        "backend/pricing.py",
-        "from config.env import load\n\n\ndef price_3() -> dict:\n    return load()\n",
-    );
+    // The wall catches an import that `src` resolves.
+    p.write("backend/shop/services/s0.py", "import shop.api.r0\n");
     let (code, stdout) = concise(&p);
     assert_eq!(code, 1, "{stdout}");
-    assert!(stdout.contains("EFF201"), "{stdout}");
+    assert!(stdout.contains("IMP201"), "{stdout}");
 }
 
 #[test]
@@ -2512,86 +2469,6 @@ fn table_module_selector_matches_complete_module_names_only() {
 }
 
 #[test]
-fn boundary_calling_into_src_keeps_required_src_on_contracts_high() {
-    let p = Project::new("init_boundary_call_dep_src");
-    let source = repo_root().join("tests/sample_service");
-    for (rel, bytes) in files(&source) {
-        if rel.starts_with("app/") {
-            p.write(
-                &format!("backend/{rel}"),
-                &String::from_utf8(bytes).unwrap(),
-            );
-        } else {
-            p.write(&rel, &String::from_utf8(bytes).unwrap());
-        }
-    }
-    p.write(
-        "backend/app/store.py",
-        &format!(
-            "{}\n\ndef item_count() -> int:\n    return 0\n",
-            p.read("backend/app/store.py")
-        ),
-    );
-    p.write(
-        "pricing.py",
-        "from app.store import item_count\n\n\ndef price_0() -> int:\n    return item_count()\n\n\n\
-         def price_1() -> int:\n    return 1\n\n\ndef price_2() -> int:\n    return 2\n\n\n\
-         async def serve() -> int:\n    return item_count()\n",
-    );
-    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high"]);
-    assert_eq!(code, 0, "{stderr}");
-    let config = p.read("heki.toml");
-    assert!(config.contains("\nsrc = [\"backend\"]\n"), "{config}");
-    assert_eq!(concise(&p), (0, String::new()));
-    // Adding a blocking call inside `item_count` is caught by both `EFF201` and `EFF101`.
-    p.write(
-        "backend/app/store.py",
-        &format!(
-            "import time\n{}",
-            p.read("backend/app/store.py").replace(
-                "def item_count() -> int:\n    return 0\n",
-                "def item_count() -> int:\n    time.sleep(1)\n    return 0\n",
-            )
-        ),
-    );
-    let (code, stdout) = concise(&p);
-    assert_eq!(code, 1, "{stdout}");
-    assert!(
-        stdout.contains("EFF201 [error, heuristic] `price_0` reaches sleep"),
-        "{stdout}"
-    );
-    assert!(
-        stdout.contains("EFF201 [error, heuristic] `serve` reaches sleep"),
-        "{stdout}"
-    );
-}
-
-#[test]
-fn boundary_reexport_call_keeps_required_src_on_contracts_high() {
-    let p = Project::new("init_boundary_reexport_src");
-    p.write("shared.py", "def count() -> int:\n    return 0\n");
-    p.write("backend/app/__init__.py", "");
-    p.write("backend/app/store.py", "from shared import count\n");
-    p.write(
-        "pricing.py",
-        "from app.store import count\n\n\ndef price_0() -> int:\n    return count()\n\n\n\
-         def price_1() -> int:\n    return 1\n\n\ndef price_2() -> int:\n    return 2\n\n\n\
-         async def serve() -> int:\n    return count()\n",
-    );
-    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high"]);
-    assert_eq!(code, 0, "{stderr}");
-    let config = p.read("heki.toml");
-    assert!(config.contains("\nsrc = [\"backend\"]\n"), "{config}");
-    p.write(
-        "shared.py",
-        "import time\n\n\ndef count() -> int:\n    time.sleep(1)\n    return 0\n",
-    );
-    let (code, stdout) = concise(&p);
-    assert_eq!(code, 1, "{stdout}");
-    assert!(stdout.contains("EFF201"), "{stdout}");
-}
-
-#[test]
 fn method_selector_ignores_free_functions_for_source_roots() {
     let p = Project::new("init_method_selector_src");
     p.write(
@@ -2614,81 +2491,6 @@ fn method_selector_ignores_free_functions_for_source_roots() {
         .as_array()
         .map(|xs| xs.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>());
     assert_eq!(src, Some(vec!["backend"]), "{stdout}");
-}
-
-#[test]
-fn unrelated_same_name_function_in_backend_does_not_enable_src() {
-    let p = backend_project("init_zero_hop_unrelated_name");
-    let pricing = p.read("backend/pricing.py");
-    std::fs::remove_file(p.dir.join("backend/pricing.py")).unwrap();
-    p.write("pricing.py", &pricing);
-    p.write(
-        "backend/main.py",
-        &format!(
-            "{}\n\ndef pricing() -> int:\n    return 0\n",
-            p.read("backend/main.py")
-        ),
-    );
-    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-baseline", "--contracts", "high"]);
-    assert_eq!(code, 0, "{stderr}");
-    let text = p.read("heki.toml");
-    assert!(text.contains("\n# src = [\"backend\"]\n"), "{text}");
-}
-
-#[test]
-fn exclusion_in_table_selector_keeps_required_src() {
-    let p = Project::new("init_table_exclusion_src");
-    let source = repo_root().join("tests/sample_service");
-    for (rel, bytes) in files(&source) {
-        if rel.starts_with("app/") {
-            p.write(
-                &format!("backend/{rel}"),
-                &String::from_utf8(bytes).unwrap(),
-            );
-        } else {
-            p.write(&rel, &String::from_utf8(bytes).unwrap());
-        }
-    }
-    p.write("backend/prices/__init__.py", "");
-    p.write(
-        "backend/prices/pricing.py",
-        "def p0() -> int:\n    return 0\n\n\ndef p1() -> int:\n    return 1\n\n\n\
-         def p2() -> int:\n    return 2\n\n\nasync def serve() -> int:\n    return p0()\n",
-    );
-    p.write(
-        "backend/prices/settings.py",
-        "import time\n\ntime.sleep(1)\n",
-    );
-    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high"]);
-    assert_eq!(code, 0, "{stderr}");
-    let config = p.read("heki.toml");
-    assert!(config.contains("\nsrc = [\"backend\"]\n"), "{config}");
-    assert!(config.contains("prices.settings.<module>"), "{config}");
-    assert_eq!(concise(&p), (0, String::new()));
-}
-
-#[test]
-fn namespace_reexport_keeps_required_src_on_contracts_high() {
-    let p = Project::new("init_namespace_reexport_src");
-    p.write("shared.py", "def count() -> int:\n    return 0\n");
-    p.write("backend/app/store.py", "from shared import count\n");
-    p.write(
-        "pricing.py",
-        "import app.store\n\n\ndef price_0() -> int:\n    return app.store.count()\n\n\n\
-         def price_1() -> int:\n    return 1\n\n\ndef price_2() -> int:\n    return 2\n\n\n\
-         async def serve() -> int:\n    return app.store.count()\n",
-    );
-    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high"]);
-    assert_eq!(code, 0, "{stderr}");
-    let config = p.read("heki.toml");
-    assert!(config.contains("\nsrc = [\"backend\"]\n"), "{config}");
-    p.write(
-        "shared.py",
-        "import time\n\n\ndef count() -> int:\n    time.sleep(1)\n    return 0\n",
-    );
-    let (code, stdout) = concise(&p);
-    assert_eq!(code, 1, "{stdout}");
-    assert!(stdout.contains("EFF201"), "{stdout}");
 }
 
 #[test]
@@ -2720,25 +2522,6 @@ fn nested_exclude_in_table_selector_allows_source_root() {
 }
 
 #[test]
-fn unrelated_import_in_sibling_function_does_not_enable_src() {
-    let p = backend_project("init_unrelated_sibling_import");
-    let pricing = p.read("backend/pricing.py");
-    std::fs::remove_file(p.dir.join("backend/pricing.py")).unwrap();
-    p.write("helper.py", "from config.env import load\n\n\ndef count() -> int:\n    return 0\n\n\ndef bootstrap() -> dict:\n    return load()\n");
-    p.write(
-        "pricing.py",
-        &format!(
-            "from helper import count\n\n{}",
-            pricing.replace("return 0", "return count()")
-        ),
-    );
-    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-baseline", "--contracts", "high"]);
-    assert_eq!(code, 0, "{stderr}");
-    let text = p.read("heki.toml");
-    assert!(text.contains("\n# src = [\"backend\"]\n"), "{text}");
-}
-
-#[test]
 fn invalid_module_glob_without_opening_char_is_rejected() {
     let p = Project::new("init_invalid_module_glob");
     p.write("app.py", "def f() -> int:\n    return 1\n");
@@ -2748,75 +2531,6 @@ fn invalid_module_glob_without_opening_char_is_rejected() {
     );
     let (code, _, stderr) = p.heki(&["check"]);
     assert_eq!(code, 2, "{stderr}");
-}
-
-#[test]
-fn importlib_of_project_module_under_src_keeps_required_src() {
-    let p = Project::new("init_importlib_env_src");
-    p.write("backend/model.py", "X = 1\n");
-    p.write(
-        "backend/main.py",
-        "import os\nfrom model import X\n\n\ndef val() -> int:\n    return X + len(os.environ)\n",
-    );
-    p.write(
-        "pricing.py",
-        "import importlib\n\n\ndef p0() -> object:\n    return importlib.import_module(\"model\")\n\n\n\
-         def p1() -> int:\n    return 1\n\n\ndef p2() -> int:\n    return 2\n",
-    );
-    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high"]);
-    assert_eq!(code, 0, "{stderr}");
-    let config = p.read("heki.toml");
-    assert!(config.contains("\nsrc = [\"backend\"]\n"), "{config}");
-    assert!(config.contains("reads-environment"), "{config}");
-    assert_eq!(concise(&p), (0, String::new()));
-}
-
-#[test]
-fn unrelated_annotation_trial_does_not_enable_unneeded_src() {
-    let p = backend_project("init_annotation_trial_src");
-    let pricing = p.read("backend/pricing.py");
-    std::fs::remove_file(p.dir.join("backend/pricing.py")).unwrap();
-    p.write("pricing.py", &pricing);
-    p.write(
-        "report.py",
-        "def total(prices: list[float]) -> float:\n    return sum(prices)\n",
-    );
-    let (code, _, stderr) = p.heki(&["init", "--yes", "--no-baseline", "--contracts", "high"]);
-    assert_eq!(code, 0, "{stderr}");
-    let text = p.read("heki.toml");
-    assert!(text.contains("\n# src = [\"backend\"]\n"), "{text}");
-}
-
-#[test]
-fn library_reexport_and_duplicate_site_keep_required_src() {
-    // Library re-export through `backend/app/store.py`.
-    let p = Project::new("init_library_reexport_src");
-    p.write("backend/app/__init__.py", "");
-    p.write("backend/app/store.py", "from math import ceil as count\n");
-    p.write(
-        "pricing.py",
-        "from app.store import count\n\n\ndef price_0() -> int:\n    return count(1.2)\n\n\n\
-         def price_1() -> int:\n    return 1\n\n\ndef price_2() -> int:\n    return 2\n\n\n\
-         async def serve() -> int:\n    return count(1.2)\n",
-    );
-    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high"]);
-    assert_eq!(code, 0, "{stderr}");
-    assert!(p.read("heki.toml").contains("\nsrc = [\"backend\"]\n"));
-
-    // Duplicate call to `shared.count` directly and via re-export in the same function.
-    let q = Project::new("init_duplicate_site_src");
-    q.write("shared.py", "def count() -> int:\n    return 0\n");
-    q.write("backend/app/__init__.py", "");
-    q.write("backend/app/store.py", "from shared import count\n");
-    q.write(
-        "pricing.py",
-        "import shared\nfrom app.store import count\n\n\ndef price_0() -> int:\n    return shared.count() + count()\n\n\n\
-         def price_1() -> int:\n    return 1\n\n\ndef price_2() -> int:\n    return 2\n\n\n\
-         async def serve() -> int:\n    return shared.count()\n",
-    );
-    let (code, _, stderr) = q.heki(&["init", "--yes", "--contracts", "high"]);
-    assert_eq!(code, 0, "{stderr}");
-    assert!(q.read("heki.toml").contains("\nsrc = [\"backend\"]\n"));
 }
 
 #[test]
@@ -2909,46 +2623,6 @@ fn forced_pyproject_update_removes_stale_commented_contracts() {
     assert_eq!(code, 0, "{stderr}");
     let after = p.read("pyproject.toml");
     assert!(!after.contains("write-owners"), "{after}");
-}
-
-#[test]
-fn recommend_compares_callee_fingerprints_with_matching_facts() {
-    let p = Project::new("init_recommend_facts_parity");
-    p.write("backend/helper.py", "def value() -> int:\n    return 1\n");
-    p.write(
-        "backend/main.py",
-        "from helper import value\n\n\ndef run() -> int:\n    return value()\n",
-    );
-    p.write(
-        "pricing.py",
-        "import os\n\n\ndef loc_0() -> str:\n    return os.getenv(\"LOCATION\", \"\")\n\n\n\
-         def loc_1() -> int:\n    return 1\n\n\ndef loc_2() -> int:\n    return 2\n\n\n\
-         async def serve() -> str:\n    return loc_0()\n",
-    );
-    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high"]);
-    assert_eq!(code, 0, "{stderr}");
-    let config = p.read("heki.toml");
-    assert!(config.contains("[[effect-boundaries]]"), "{config}");
-    assert!(config.contains("# src = [\"backend\"]"), "{config}");
-}
-
-#[test]
-fn renamed_module_importlib_change_keeps_required_src_on_contracts_high() {
-    let p = Project::new("init_renamed_importlib_src");
-    p.write("app/app/models.py", "VALUE = 1\n");
-    p.write(
-        "app/pricing.py",
-        "import importlib\n\n\ndef price_0() -> object:\n    return importlib.import_module(\"app.models\")\n\n\n\
-         def price_1() -> int:\n    return 1\n\n\ndef price_2() -> int:\n    return 2\n\n\n\
-         async def serve() -> object:\n    return importlib.import_module(\"app.models\")\n",
-    );
-    p.write("app/other.py", "from app.models import VALUE\n");
-    p.write("app/admin.py", "def reset(o) -> None:\n    o.items = []\n");
-    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high", "--no-baseline"]);
-    assert_eq!(code, 0, "{stderr}");
-    let config = p.read("heki.toml");
-    assert!(config.contains("\nsrc = [\"app\"]\n"), "{config}");
-    assert_eq!(concise(&p).0, 0);
 }
 
 #[test]
@@ -3127,79 +2801,6 @@ fn partial_path_recommend_includes_left_out_decorator_reexport() {
 }
 
 #[test]
-fn uniterated_generator_call_does_not_force_src_on_contracts_high() {
-    let p = Project::new("init_uniterated_gen_no_src");
-    p.write("backend/app/__init__.py", "");
-    p.write(
-        "backend/app/store.py",
-        "def count() -> int:\n    return 0\n",
-    );
-    p.write(
-        "helpers.py",
-        "from app.store import count\n\n\ndef gen():\n    yield count()\n",
-    );
-    p.write(
-        "pricing.py",
-        "from helpers import gen\n\n\ndef price_0():\n    return gen()\n\n\n\
-         def price_1() -> int:\n    return 1\n\n\ndef price_2() -> int:\n    return 2\n\n\n\
-         async def serve():\n    return price_0()\n",
-    );
-    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high", "--no-baseline"]);
-    assert_eq!(code, 0, "{stderr}");
-    let config = p.read("heki.toml");
-    assert!(config.contains("[[effect-boundaries]]"), "{config}");
-    assert!(config.contains("# src = [\"backend\"]"), "{config}");
-    assert_eq!(concise(&p).0, 0);
-}
-
-#[test]
-fn class_body_importlib_change_keeps_required_src_on_contracts_high() {
-    let p = Project::new("init_class_body_importlib_src");
-    p.write("backend/models.py", "VALUE = 1\n");
-    p.write(
-        "backend/main.py",
-        "from models import VALUE\n\n\ndef read() -> int:\n    return VALUE\n",
-    );
-    p.write(
-        "pricing.py",
-        "import importlib\nimport os\n\nX = os.getenv(\"MODE\", \"\")\n\n\n\
-         class A:\n    model = importlib.import_module(\"models\")\n\n\n\
-         def price_0() -> int:\n    return 0\n\n\ndef price_1() -> int:\n    return 1\n\n\n\
-         def price_2() -> int:\n    return 2\n\n\nasync def serve() -> int:\n    return price_0()\n",
-    );
-    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high", "--no-baseline"]);
-    assert_eq!(code, 0, "{stderr}");
-    assert_eq!(concise(&p).0, 0, "{}", p.read("heki.toml"));
-}
-
-#[test]
-fn unstarted_worker_call_does_not_force_src_on_contracts_high() {
-    let p = Project::new("init_unstarted_worker_no_src");
-    p.write("backend/app/__init__.py", "");
-    p.write(
-        "backend/app/store.py",
-        "def count() -> int:\n    return 0\n",
-    );
-    p.write(
-        "helpers.py",
-        "from app.store import count\n\n\ndef touch() -> int:\n    return count()\n",
-    );
-    p.write(
-        "pricing.py",
-        "import asyncio\nfrom helpers import touch\n\n\n\
-         def price_0():\n    return asyncio.to_thread(touch)\n\n\n\
-         def price_1() -> int:\n    return 1\n\n\ndef price_2() -> int:\n    return 2\n\n\n\
-         async def serve():\n    return price_0()\n",
-    );
-    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high", "--no-baseline"]);
-    assert_eq!(code, 0, "{stderr}");
-    let config = p.read("heki.toml");
-    assert!(config.contains("[[effect-boundaries]]"), "{config}");
-    assert!(config.contains("# src = [\"backend\"]"), "{config}");
-    assert_eq!(concise(&p).0, 0);
-}
-
-#[test]
 fn local_methodless_class_does_not_block_source_root_selector() {
     let p = Project::new("init_local_methodless_class_selector");
     p.write("app.py", "VALUE = 1\n");
@@ -3222,30 +2823,6 @@ fn local_methodless_class_does_not_block_source_root_selector() {
 }
 
 #[test]
-fn transitive_class_body_call_keeps_required_src_on_contracts_high() {
-    let p = Project::new("init_transitive_class_body_src");
-    p.write("backend/models.py", "VALUE = 1\n");
-    p.write(
-        "backend/main.py",
-        "from models import VALUE\n\n\ndef read() -> int:\n    return VALUE\n",
-    );
-    p.write(
-        "helper.py",
-        "import importlib\n\n\ndef fetch() -> object:\n    return importlib.import_module(\"models\")\n",
-    );
-    p.write(
-        "pricing.py",
-        "import os\nfrom helper import fetch\n\nX = os.getenv(\"MODE\", \"\")\n\n\n\
-         class A:\n    model = fetch()\n\n\n\
-         def price_0() -> int:\n    return 0\n\n\ndef price_1() -> int:\n    return 1\n\n\n\
-         def price_2() -> int:\n    return 2\n\n\nasync def serve() -> int:\n    return price_0()\n",
-    );
-    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high", "--no-baseline"]);
-    assert_eq!(code, 0, "{stderr}");
-    assert_eq!(concise(&p).0, 0, "{}", p.read("heki.toml"));
-}
-
-#[test]
 fn local_class_ownership_target_blocks_source_root() {
     let p = Project::new("init_local_class_ownership_target");
     p.write(
@@ -3264,52 +2841,4 @@ fn local_class_ownership_target_blocks_source_root() {
     assert_eq!(code, 0, "{stderr}");
     let rec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     assert!(rec["config"].get("src").is_none(), "{stdout}");
-}
-
-#[test]
-fn direct_unstarted_worker_does_not_force_src_on_contracts_high() {
-    let p = Project::new("init_direct_unstarted_worker_no_src");
-    p.write("backend/app/__init__.py", "");
-    p.write(
-        "backend/app/store.py",
-        "def count() -> int:\n    return 0\n",
-    );
-    p.write(
-        "pricing.py",
-        "import asyncio\nfrom app.store import count\n\n\n\
-         def price_0():\n    return asyncio.to_thread(count)\n\n\n\
-         def price_1() -> int:\n    return 1\n\n\ndef price_2() -> int:\n    return 2\n\n\n\
-         async def serve():\n    return price_0()\n",
-    );
-    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high", "--no-baseline"]);
-    assert_eq!(code, 0, "{stderr}");
-    let config = p.read("heki.toml");
-    assert!(config.contains("[[effect-boundaries]]"), "{config}");
-    assert!(config.contains("# src = [\"backend\"]"), "{config}");
-    assert_eq!(concise(&p).0, 0);
-}
-
-#[test]
-fn class_body_generator_factory_keeps_required_src_on_contracts_high() {
-    let p = Project::new("init_class_body_gen_factory_src");
-    p.write("backend/models.py", "VALUE = 1\n");
-    p.write(
-        "backend/main.py",
-        "from models import VALUE\n\n\ndef read() -> int:\n    return VALUE\n",
-    );
-    p.write(
-        "helper.py",
-        "import importlib\n\n\ndef gen():\n    yield importlib.import_module(\"models\")\n\n\n\
-         def fetch():\n    return gen()\n",
-    );
-    p.write(
-        "pricing.py",
-        "import os\nfrom helper import fetch\n\nX = os.getenv(\"MODE\", \"\")\n\n\n\
-         class A:\n    model = list(fetch())\n\n\n\
-         def price_0() -> int:\n    return 0\n\n\ndef price_1() -> int:\n    return 1\n\n\n\
-         def price_2() -> int:\n    return 2\n\n\nasync def serve() -> int:\n    return price_0()\n",
-    );
-    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high", "--no-baseline"]);
-    assert_eq!(code, 0, "{stderr}");
-    assert_eq!(concise(&p).0, 0, "{}", p.read("heki.toml"));
 }

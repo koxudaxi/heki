@@ -232,9 +232,9 @@ pub const EXPERIMENTAL_FEATURES: &[ExperimentalFeature] = &[
         kind: ExperimentalKind::CliOption,
         target: "heki init --contracts",
         since: "0.27.0",
-        reason: "The contracts it enables are those `heki recommend`, which is experimental, keeps \
-            with high confidence: which contracts it proposes and when it is sure of one can still \
-            change.",
+        reason: "The contracts it enables come from `heki recommend`, which is experimental: which \
+            import walls it draws from the package structure, which contracts it proposes and when \
+            it is sure of one can still change.",
         tracking: None,
     },
     ExperimentalFeature {

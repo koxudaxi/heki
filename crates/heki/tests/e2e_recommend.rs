@@ -241,6 +241,11 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
          \x20 For every block, accesses inside code heki cannot follow (unresolved calls, \
          libraries without a catalog) are not seen.\n\
          \n\
+         Import walls (from the package structure)\n\
+         \x20 None: the imports of t show no package that only the top of the project uses, and \
+         none that the rest builds on. Declare the walls you intend: \
+         https://heki.koxudaxi.dev/adoption/#a-layered-application\n\
+         \n\
          Notes\n\
          \x20 - heki check fails on 1 report(s) shown now (exit code 1): a Ratchet baseline \
          records them, so that it fails only on new ones (`heki check --baseline \

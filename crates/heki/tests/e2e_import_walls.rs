@@ -1,0 +1,898 @@
+//! The import walls `heki recommend` draws from the packages and file roles of a project, and
+//! `heki init --contracts high` enables: one entry layer, one boundary between file roles, and
+//! one foundation at most, each at the edge of its conditions.
+
+mod common;
+
+use common::{Project, repo_file};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+/// Modules by path, each with the modules it imports and the number of functions it defines.
+#[derive(Default)]
+struct Tree(BTreeMap<String, (Vec<String>, usize)>);
+
+impl Tree {
+    /// Module `name` (`app.api.r0`), importing `imports` too.
+    fn module(&mut self, name: &str, imports: &[String]) -> &mut Self {
+        let module = self.0.entry(name.to_owned()).or_default();
+        module.0.extend(imports.iter().cloned());
+        self
+    }
+
+    fn functions(&mut self, name: &str, functions: usize) -> &mut Self {
+        self.0.entry(name.to_owned()).or_default().1 = functions;
+        self
+    }
+
+    fn write(&self, name: &str) -> Project {
+        self.write_below("", name)
+    }
+
+    /// The modules in files below the folder `dir`.
+    fn write_below(&self, dir: &str, name: &str) -> Project {
+        let p = Project::new(name);
+        for (module, (imports, functions)) in &self.0 {
+            let mut text: String = imports.iter().map(|m| format!("import {m}\n")).collect();
+            for f in 0..*functions {
+                text.push_str(&format!("\n\ndef f{f}() -> None:\n    pass\n"));
+            }
+            p.write(&format!("{dir}{}.py", module.replace('.', "/")), &text);
+        }
+        p
+    }
+
+    /// Each wall `heki recommend` shows, as its form, and how many imports cross it.
+    fn walls(&self, name: &str) -> Vec<(String, usize)> {
+        let report = recommended(&self.write(name));
+        (report["import_walls"]["walls"].as_array().unwrap().iter())
+            .map(|w| {
+                let crossings = w["crossings"].as_array().unwrap().len();
+                (w["form"].as_str().unwrap().to_owned(), crossings)
+            })
+            .collect()
+    }
+}
+
+/// `prefix0`, `prefix1`, ... of `n` modules.
+fn names(prefix: &str, n: usize) -> Vec<String> {
+    (0..n).map(|i| format!("{prefix}{i}")).collect()
+}
+
+/// The report of `heki recommend`, which its published schema accepts.
+fn recommended(p: &Project) -> Value {
+    let (code, stdout, stderr) = p.heki(&["recommend", "--output-format", "json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let report = serde_json::from_str(&stdout).unwrap();
+    let schema = serde_json::from_str(&repo_file("docs/schemas/recommend-3.json")).unwrap();
+    assert_eq!(common::schema::errors(&schema, &report), [""; 0]);
+    report
+}
+
+fn concise(p: &Project) -> (i32, String) {
+    let (code, stdout, _) = p.heki(&["check", "--output-format", "concise"]);
+    (code, stdout)
+}
+
+/// `app.main` imports the `routes` modules of `app.api`, which make `imports` imports of the ten
+/// modules of `app.services` and `app.stores`.
+fn entry(routes: usize, imports: usize) -> Tree {
+    let mut tree = Tree::default();
+    let api = names("app.api.r", routes);
+    let below = [names("app.services.s", 5), names("app.stores.t", 5)].concat();
+    tree.module("app.main", &api);
+    for name in &below {
+        tree.module(name, &[]);
+    }
+    for i in 0..imports {
+        // The k-th import of a route is of the k-th module from the route's own place on.
+        let (route, k) = (i % routes, i / routes);
+        tree.module(&api[route], &below[(route + k) % 10..][..1]);
+    }
+    tree
+}
+
+/// `features` packages of `app`, each with a `repository` defining a function and a `service`
+/// that imports it; the first `more` services import a second repository.
+fn roles(features: usize, more: usize) -> Tree {
+    let mut tree = Tree::default();
+    for f in 0..features {
+        let repository = format!("app.f{f}.repository");
+        tree.functions(&repository, 1);
+        let mut imports = vec![repository];
+        if f < more {
+            imports.push(format!("app.f{}.repository", (f + 1) % features));
+        }
+        tree.module(&format!("app.f{f}.service"), &imports);
+    }
+    tree
+}
+
+/// `app.core`, of three modules defining `functions` functions, used by `users` modules of three
+/// packages, beside `others` modules that use nothing.
+fn foundation(users: usize, others: usize, functions: usize) -> Tree {
+    let mut tree = Tree::default();
+    tree.functions("app.core.a", functions)
+        .module("app.core.b", &[])
+        .module("app.core.c", &[]);
+    for u in 0..users {
+        let user = format!("app.p{}.u{u}", u % 3);
+        tree.module(&user, &["app.core.a".to_owned()]);
+    }
+    for name in names("app.other.o", others) {
+        tree.module(&name, &[]);
+    }
+    tree
+}
+
+fn clean(form: &str) -> Vec<(String, usize)> {
+    vec![(form.to_owned(), 0)]
+}
+
+#[test]
+fn an_entry_layer_is_enabled_and_holds_modules_added_later() {
+    let p = entry(5, 20).write("walls_entry");
+    p.write("pyproject.toml", "[project]\nname = \"shop\"\n");
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stderr.contains(
+            "\nheki.toml enables the 1 contract(s) the code keeps with high confidence (1 \
+             import-boundaries), and heki check fails on a change that breaks one. Look over \
+             them before you commit heki.toml.\n"
+        ),
+        "{stderr}"
+    );
+    let config = p.read("heki.toml");
+    assert!(
+        config.ends_with(
+            "\n[[import-boundaries]]\nname = \"imports of app.api.*\"\nimporters = [\"app.*\"]\n\
+             exclude = [\"app.api.*\", \"app.main\"]\nforbid-imports = [\"app.api.*\"]\n\
+             message = \"in `app`, only itself and `app.main` may import `app.api.*`, which builds on the \
+             rest of `app`: move what both sides need into a module below them, or ask a \
+             maintainer to change this contract\"\n"
+        ),
+        "{config}"
+    );
+    assert_eq!(concise(&p), (0, String::new()));
+    // A module added beside the layer that uses what lies below it keeps the wall.
+    p.write("app/jobs/nightly.py", "import app.services.s0\n");
+    p.write("app/api/r9.py", "import app.api.r0\nimport app.stores.t0\n");
+    assert_eq!(concise(&p), (0, String::new()));
+    p.write("app/jobs/nightly.py", "import app.api.r0\n");
+    let (code, stdout) = concise(&p);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(
+        stdout.starts_with("app/jobs/nightly.py:1:8: IMP201 ") && stdout.lines().count() == 1,
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_wall_says_which_package_it_judges_when_others_import_the_layer_too() {
+    // `cli`, outside `app`, imports the layer: the wall judges the modules of `app` alone.
+    let mut tree = entry(5, 20);
+    tree.module("cli.run", &["app.api.r0".to_owned()]);
+    let p = tree.write("walls_outside_entry");
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high"]);
+    assert_eq!(code, 0, "{stderr}");
+    let config = p.read("heki.toml");
+    assert!(
+        config
+            .contains("\nmessage = \"in `app`, only itself and `app.main` may import `app.api.*`"),
+        "{config}"
+    );
+    assert_eq!(concise(&p), (0, String::new()));
+    // What a foundation or a role imports from outside `app` is not judged, and its text says so.
+    let mut tree = foundation(20, 0, 10);
+    tree.module("cli.run", &["app.core.a".to_owned()])
+        .module("app.core.b", &["cli.names".to_owned()])
+        .module("cli.names", &[]);
+    let report = recommended(&tree.write("walls_outside_foundation"));
+    let wall = &report["import_walls"]["walls"][0];
+    assert_eq!(
+        wall["keeps"],
+        "`app.core.*` imports only itself from `app`, which builds on it"
+    );
+    assert_eq!(wall["crossings"], serde_json::json!([]));
+}
+
+#[test]
+fn an_entry_layer_makes_twenty_imports_of_half_the_packages_or_a_hundred() {
+    assert_eq!(entry(5, 20).walls("walls_entry_20"), clean("entry"));
+    assert_eq!(entry(5, 19).walls("walls_entry_19"), []);
+    // Four modules beside it: it reaches two of the seven other places.
+    let beside = |mut tree: Tree| {
+        for name in names("app.x", 4) {
+            tree.module(&name, &[]);
+        }
+        tree
+    };
+    assert_eq!(beside(entry(5, 50)).walls("walls_entry_narrow"), []);
+    assert_eq!(beside(entry(11, 99)).walls("walls_entry_99"), []);
+    assert_eq!(
+        beside(entry(11, 100)).walls("walls_entry_100"),
+        clean("entry")
+    );
+}
+
+#[test]
+fn an_entry_layer_is_a_package_the_program_loads_and_that_reaches_several_places() {
+    // Two importing modules of the layer are not three.
+    let mut tree = entry(2, 20);
+    tree.module("app.api.r2", &[]);
+    assert_eq!(tree.walls("walls_entry_reaching"), []);
+    // One in six of its modules is imported: the others are scripts.
+    let mut tree = entry(5, 20);
+    tree.0.get_mut("app.main").unwrap().0.truncate(1);
+    assert_eq!(tree.walls("walls_entry_used"), clean("entry"));
+    tree.module("app.api.r5", &[]);
+    assert_eq!(tree.walls("walls_entry_unused"), []);
+    // It imports only one other package.
+    let mut tree = entry(5, 0);
+    for route in names("app.api.r", 5) {
+        tree.module(&route, &names("app.services.s", 5));
+    }
+    assert_eq!(tree.walls("walls_entry_one_package"), []);
+    // Four entry layers, each making a hundred imports, are features beside each other; three
+    // are not.
+    let layers = |n: usize| {
+        let mut tree = entry(10, 100);
+        let below = [names("app.services.s", 5), names("app.stores.t", 5)].concat();
+        for layer in 1..n {
+            for route in names(&format!("app.api{layer}.r"), 10) {
+                tree.module(&route, &below);
+                tree.module("app.main", &[route]);
+            }
+        }
+        tree
+    };
+    let entries = |walls: Vec<(String, usize)>| walls.iter().filter(|w| w.0 == "entry").count();
+    assert_eq!(entries(layers(3).walls("walls_entry_three")), 1);
+    assert_eq!(entries(layers(4).walls("walls_entry_four")), 0);
+}
+
+#[test]
+fn a_small_package_the_layer_does_not_import_assembles_the_program() {
+    let assembled = |boot: usize| {
+        let mut tree = entry(5, 20);
+        for name in names("app.boot.b", boot) {
+            tree.module(&name, &[]);
+        }
+        tree.module("app.boot.b0", &["app.api.r0".to_owned()]);
+        tree
+    };
+    assert_eq!(assembled(3).walls("walls_boot_3"), clean("entry"));
+    let crossed = vec![("entry".to_owned(), 1)];
+    assert_eq!(assembled(4).walls("walls_boot_4"), crossed);
+    // The layer imports it too, so it lies beside the layer.
+    let mut tree = assembled(3);
+    tree.module("app.api.r0", &["app.boot.b0".to_owned()]);
+    assert_eq!(tree.walls("walls_boot_back"), crossed);
+    // The root package may import it; with a third module the table would be long.
+    let mut tree = entry(5, 20);
+    tree.module("app.__init__", &["app.api.r0".to_owned()]);
+    assert_eq!(tree.walls("walls_entry_root"), clean("entry"));
+    tree.module("app.wsgi", &["app.api.r0".to_owned()]);
+    assert_eq!(tree.walls("walls_entry_long"), []);
+}
+
+#[test]
+fn a_file_role_never_imports_the_roles_importing_it() {
+    let p = roles(10, 10).write("walls_role");
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high"]);
+    assert_eq!(code, 0, "{stderr}");
+    let config = p.read("heki.toml");
+    assert!(
+        config.ends_with(
+            "\n[[import-boundaries]]\nname = \"imports in app.*.repository\"\n\
+             importers = [\"app.*.repository\"]\nforbid-imports = [\"app.*.service\"]\n\
+             message = \"`app.*.repository` never imports `app.*.service`, which build on it: \
+             move the code that needs both to the importing side, or pass the value in, or ask a \
+             maintainer to change this contract\"\n"
+        ),
+        "{config}"
+    );
+    assert_eq!(concise(&p), (0, String::new()));
+    // A new feature is held by the wall, whichever way its modules import each other.
+    p.write("app/new/service.py", "import app.new.repository\n")
+        .write("app/new/repository.py", "import app.f0.repository\n");
+    assert_eq!(concise(&p), (0, String::new()));
+    p.write("app/new/service.py", "")
+        .write("app/new/repository.py", "import app.new.service\n");
+    let (code, stdout) = concise(&p);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(
+        stdout.starts_with("app/new/repository.py:1:8: IMP201 "),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_role_wall_needs_ten_modules_of_each_role_with_code_and_twenty_imports() {
+    assert_eq!(roles(10, 10).walls("walls_role_10"), clean("role"));
+    assert_eq!(roles(10, 9).walls("walls_role_19"), []);
+    assert_eq!(roles(9, 9).walls("walls_role_9"), []);
+    // Fewer functions than modules: the role is configuration.
+    let mut tree = roles(10, 10);
+    tree.functions("app.f0.repository", 0);
+    assert_eq!(tree.walls("walls_role_empty"), []);
+    // The imports of four modules only, however many they are.
+    let mut tree = roles(10, 0);
+    for service in 0..10 {
+        tree.0
+            .insert(format!("app.f{service}.service"), (vec![], 0));
+    }
+    let repositories: Vec<String> = (0..10).map(|f| format!("app.f{f}.repository")).collect();
+    for service in 0..4 {
+        tree.module(&format!("app.f{service}.service"), &repositories);
+    }
+    assert_eq!(tree.walls("walls_role_four"), []);
+}
+
+#[test]
+fn a_role_wall_forbids_the_three_roles_importing_it_most() {
+    let mut tree = roles(10, 10);
+    // `view` imports it 23 times, `api` 22 times, `task` 21 times, and `service` 20 times.
+    for (role, imports) in [("task", 21), ("api", 22), ("view", 23)] {
+        for i in 0..imports {
+            let repository = format!("app.f{}.repository", (i + i / 10) % 10);
+            tree.module(&format!("app.f{}.{role}", i % 10), &[repository]);
+        }
+    }
+    let report = recommended(&tree.write("walls_role_three"));
+    let wall = &report["import_walls"]["walls"][0];
+    assert_eq!(
+        wall["entry"]["forbid-imports"],
+        serde_json::json!(["app.*.view", "app.*.api", "app.*.task"])
+    );
+    assert_eq!(
+        (&wall["modules"], &wall["evidence"]),
+        (&10.into(), &66.into())
+    );
+    // Three roles of five modules, which import it more often, are no roles of a wall and take no
+    // place of one.
+    let mut tree = roles(10, 10);
+    for role in ["job", "page", "view"] {
+        for i in 0..25 {
+            let repository = format!("app.f{}.repository", (i + i / 5) % 10);
+            tree.module(&format!("app.f{}.{role}", i % 5), &[repository]);
+        }
+    }
+    let wall = &recommended(&tree.write("walls_role_small"))["import_walls"]["walls"][0];
+    assert_eq!(
+        wall["entry"]["forbid-imports"],
+        serde_json::json!(["app.*.service"])
+    );
+}
+
+#[test]
+fn a_foundation_imports_nothing_else_of_the_project() {
+    let p = foundation(20, 58, 10).write("walls_foundation");
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high"]);
+    assert_eq!(code, 0, "{stderr}");
+    let config = p.read("heki.toml");
+    assert!(
+        config.ends_with(
+            "\n[[import-boundaries]]\nname = \"imports in app.core.*\"\n\
+             importers = [\"app.core.*\"]\nallow-imports = [\"app.core.*\"]\n\
+             forbid-imports = [\"app.*\"]\nmessage = \"`app.core.*` imports only itself from \
+             `app`, which builds on it: move the code that needs more into the modules using it, \
+             or ask a maintainer to change this contract\"\n"
+        ),
+        "{config}"
+    );
+    assert_eq!(concise(&p), (0, String::new()));
+    p.write("app/core/new.py", "import app.core.a\nimport json\n");
+    assert_eq!(concise(&p), (0, String::new()));
+    p.write("app/core/new.py", "import app.p0.u0\n");
+    let (code, stdout) = concise(&p);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(
+        stdout.starts_with("app/core/new.py:1:8: IMP201 "),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_foundation_has_twenty_users_or_a_third_of_the_others_and_ten_functions() {
+    // The others are the users and the modules beside them.
+    assert_eq!(
+        foundation(20, 58, 10).walls("walls_users_20"),
+        clean("foundation")
+    );
+    assert_eq!(foundation(19, 39, 10).walls("walls_users_19"), []);
+    assert_eq!(
+        foundation(19, 38, 10).walls("walls_users_third"),
+        clean("foundation")
+    );
+    assert_eq!(foundation(20, 0, 9).walls("walls_functions_9"), []);
+    assert_eq!(
+        foundation(5, 0, 10).walls("walls_users_5"),
+        clean("foundation")
+    );
+    assert_eq!(foundation(4, 0, 10).walls("walls_users_4"), []);
+    // Users in two packages only.
+    let mut tree = foundation(0, 0, 10);
+    for u in 0..20 {
+        tree.module(&format!("app.p{}.u{u}", u % 2), &["app.core.a".to_owned()]);
+    }
+    assert_eq!(tree.walls("walls_two_packages"), []);
+}
+
+#[test]
+fn a_foundation_may_import_two_other_places_of_less_than_a_third_of_the_project() {
+    let with_below = |places: usize| {
+        let mut tree = foundation(20, 0, 10);
+        for place in names("app.q", places) {
+            tree.module("app.core.b", &[format!("{place}.a")])
+                .module(&format!("{place}.a"), &[])
+                .module(&format!("{place}.b"), &[]);
+        }
+        tree
+    };
+    let mut tree = with_below(2);
+    // Two modules of a package: it is named whole.
+    tree.module("app.core.c", &["app.q1.b".to_owned()]);
+    let report = recommended(&tree.write("walls_below_2"));
+    let wall = &report["import_walls"]["walls"][0];
+    assert_eq!(
+        wall["entry"]["allow-imports"],
+        serde_json::json!(["app.core.*", "app.q0.a", "app.q1.*"])
+    );
+    assert_eq!(
+        wall["keeps"],
+        "`app.core.*` imports only itself and `app.q0.a` and `app.q1.*` from `app`, which builds \
+         on it"
+    );
+    assert_eq!(with_below(3).walls("walls_below_3"), []);
+    // A package of a third of the project is no small place.
+    let large = |modules: usize| {
+        let mut tree = foundation(20, 0, 10);
+        for name in names("app.q.m", modules) {
+            tree.module(&name, &[]);
+        }
+        tree.module("app.core.b", &names("app.q.m", 2));
+        tree
+    };
+    assert_eq!(large(11).walls("walls_below_third"), clean("foundation"));
+    assert_eq!(large(12).walls("walls_below_more"), []);
+}
+
+#[test]
+fn a_wall_imports_in_up_to_three_files_cross_is_written_commented_out_with_them() {
+    let crossed = |crossings: usize, imports: usize| {
+        let mut tree = entry(5, imports);
+        for i in 0..crossings {
+            tree.module(&format!("app.services.s{i}"), &["app.api.r0".to_owned()]);
+        }
+        tree
+    };
+    let near = |form: &str, n: usize| vec![(form.to_owned(), n)];
+    assert_eq!(crossed(3, 30).walls("walls_near_3"), near("entry", 3));
+    assert_eq!(crossed(3, 29).walls("walls_near_29"), []);
+    assert_eq!(crossed(4, 50).walls("walls_near_4"), []);
+    // Four imports in one file cross it in one file.
+    let mut tree = entry(5, 50);
+    tree.module("app.services.s0", &names("app.api.r", 4));
+    assert_eq!(tree.walls("walls_near_one_file"), near("entry", 4));
+    let mut tree = roles(20, 20);
+    let services: Vec<String> = (0..4).map(|f| format!("app.f{f}.service")).collect();
+    tree.module("app.f9.repository", &services);
+    assert_eq!(tree.walls("walls_near_role"), near("role", 4));
+    let mut tree = foundation(40, 0, 10);
+    tree.module("app.core.b", &names("app.p0.u", 1)[..]).module(
+        "app.core.b",
+        &["app.p1.u1", "app.p1.u4", "app.p2.u2"].map(str::to_owned),
+    );
+    assert_eq!(tree.walls("walls_near_foundation"), near("foundation", 4));
+    let p = crossed(2, 20).write("walls_near");
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high"]);
+    assert_eq!(code, 0, "{stderr}");
+    let config = p.read("heki.toml");
+    let keeping = "in `app`, only itself and `app.main` may import `app.api.*`, which builds on \
+                   the rest of `app`, but for 2 import(s):\n  app/services/s0.py:1 imports \
+                   app.api.r0\n  app/services/s1.py:1 imports app.api.r0\nTo keep it, move what \
+                   both sides need into a module below them; `heki recommend` then proposes its \
+                   table with every key it needs.\n";
+    let above: String = keeping.lines().map(|l| format!("# {l}\n")).collect();
+    assert!(
+        config.contains(&format!("{above}# [[import-boundaries]]\n")),
+        "{config}"
+    );
+    let said =
+        format!("\nNo wall is enabled: the code keeps none heki recommend found.\n{keeping}");
+    assert!(stderr.contains(&said), "{stderr}");
+    assert_eq!(concise(&p), (0, String::new()));
+}
+
+#[test]
+fn a_nearly_kept_wall_is_proposed_with_the_keys_it_needs_once_nothing_crosses_it() {
+    // The package is below a source root, and the configuration does not run the rule.
+    let mut tree = entry(5, 20);
+    tree.module("app.services.s0", &["app.api.r0".to_owned()]);
+    let p = tree.write_below("backend/", "walls_near_recommend");
+    let config = "[lint]\nselect = [\"EFF101\"]\n";
+    p.write("heki.toml", config);
+    let (code, stdout, stderr) = p.heki(&["recommend"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stdout.contains(
+            "\nImport walls (from the package structure)\n  in `app`, only itself and `app.main` \
+             may import `app.api.*`, which builds on the rest of `app`\n    judges 10 module(s); \
+             20 import(s) go the other way\n      backend/app/services/s0.py:1 imports \
+             app.api.r0\n    To keep it, move what both sides need into a module below them; \
+             `heki recommend` then proposes its table with every key it needs.\n    \
+             [[import-boundaries]]\n    name = \"imports of app.api.*\"\n"
+        ),
+        "{stdout}"
+    );
+    let block = |p: &Project| -> String {
+        let report = recommended(p);
+        report["config_toml"].as_str().unwrap().to_owned()
+    };
+    assert!(!block(&p).contains("import-boundaries"));
+    p.write("backend/app/services/s0.py", "");
+    let proposed = block(&p);
+    assert!(proposed.contains("src = [\"backend\"]"), "{proposed}");
+    assert!(proposed.contains("IMP201"), "{proposed}");
+    p.write("heki.toml", &proposed);
+    assert_eq!(concise(&p), (0, String::new()));
+    p.write("backend/app/services/s0.py", "import app.api.r0\n");
+    let (code, stdout) = concise(&p);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(
+        stdout.starts_with("backend/app/services/s0.py:1:8: IMP201 "),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn an_import_a_comment_hides_crosses_the_wall() {
+    let p = entry(5, 20).write("walls_suppressed");
+    p.write(
+        "app/services/s0.py",
+        "import app.api.r0  # heki: ignore[IMP201]\n",
+    );
+    let wall = &recommended(&p)["import_walls"]["walls"][0];
+    assert_eq!(wall["crossings"][0]["path"], "app/services/s0.py");
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(!p.read("heki.toml").contains("\n[[import-boundaries]]"));
+}
+
+#[test]
+fn a_wall_with_a_name_the_project_reads_two_ways_is_rejected() {
+    // `app.foo.bar` is a module, and `app.foo` binds the function `bar` of it.
+    let mut tree = foundation(20, 0, 10);
+    tree.module("app.core.b", &["app.foo.bar".to_owned()]);
+    let p = tree.write("walls_two_readings");
+    p.write("app/foo/__init__.py", "from .bar import bar\n")
+        .write("app/foo/bar.py", "def bar() -> None:\n    pass\n");
+    let rejected = "`app.core.*` imports only itself and `app.foo.bar` from `app`, which builds \
+                    on it: import-boundaries.allow-imports entry `app.foo.bar` names both the \
+                    module `app.foo.bar` and the name `bar` the package `app.foo` binds";
+    let walls = &recommended(&p)["import_walls"];
+    assert_eq!(walls["walls"], serde_json::json!([]));
+    assert_eq!(walls["rejected"], serde_json::json!([rejected]));
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stderr.contains(rejected), "{stderr}");
+    assert_eq!(concise(&p), (0, String::new()));
+}
+
+#[test]
+fn no_wall_is_proposed_where_the_configuration_changes_what_it_reports() {
+    let p = foundation(20, 0, 10).write("walls_withheld");
+    let own = "[[import-boundaries]]\nname = \"own\"\nimporters = [\"app.p0.*\"]\n\
+               forbid-imports = [\"app.p1.*\"]\n";
+    for (config, why) in [
+        (
+            "[lint]\nignore = [\"IMP201\"]\n".to_owned(),
+            "the configuration ignores IMP201",
+        ),
+        (
+            "[lint.per-file-ignores]\n\"app/core/a.py\" = [\"IMP\"]\n".to_owned(),
+            "`per-file-ignores` hides IMP201 in app/core/a.py",
+        ),
+        (
+            "[import-boundaries-defaults]\nunresolved = \"report\"\n".to_owned(),
+            "`import-boundaries-defaults` changes what a contract judges",
+        ),
+        (
+            format!("[lint]\nselect = [\"EFF101\"]\n\n{own}"),
+            "the project's own import-boundaries do not run without IMP201",
+        ),
+    ] {
+        p.write("heki.toml", &config);
+        let report = recommended(&p);
+        assert_eq!(report["import_walls"], Value::Null, "{config}");
+        let note = format!("{why}, so no import-boundaries contract is proposed");
+        let notes = report["notes"].as_array().unwrap();
+        assert!(notes.iter().any(|n| *n == note), "{notes:?}");
+    }
+    // What hides no crossing of a wall withholds none.
+    for config in [
+        "[lint.per-file-ignores]\n\"tests/**\" = [\"IMP\"]\n",
+        own,
+        "[lint]\nselect = [\"EFF101\"]\n",
+    ] {
+        p.write("heki.toml", config)
+            .write("tests/test_a.py", "import app.core.a\n");
+        let walls = &recommended(&p)["import_walls"]["walls"];
+        assert_eq!(walls.as_array().unwrap().len(), 1, "{config}");
+    }
+}
+
+#[test]
+fn recommend_puts_a_kept_wall_in_the_block_and_leaves_out_a_declared_one() {
+    let p = foundation(20, 0, 10).write("walls_recommend");
+    p.write("heki.toml", "[lint]\nselect = [\"EFF101\"]\n");
+    let (code, stdout, stderr) = p.heki(&["recommend"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stdout.contains(
+            "  `app.core.*` imports only itself from `app`, which builds on it\n    judges 3 \
+             module(s); 20 module(s) use it\n"
+        ),
+        "{stdout}"
+    );
+    let report = recommended(&p);
+    let wall = &report["import_walls"]["walls"][0];
+    assert_eq!(report["config"]["import-boundaries"][0], wall["entry"]);
+    let block = report["config_toml"].as_str().unwrap();
+    assert!(block.contains(wall["toml"].as_str().unwrap()), "{block}");
+    let selected = report["config"]["lint"]["extend-select"]
+        .as_array()
+        .unwrap();
+    assert!(selected.iter().any(|rule| rule == "IMP201"), "{selected:?}");
+    // With the wall declared, it is not proposed again, and nothing says there is none.
+    p.write("heki.toml", wall["toml"].as_str().unwrap());
+    let report = recommended(&p);
+    assert_eq!(report["import_walls"]["walls"], serde_json::json!([]));
+    assert_eq!(report["import_walls"]["declared"], 1);
+    let content = report["content"].as_str().unwrap();
+    assert!(!content.contains("None: the imports of"), "{content}");
+}
+
+#[test]
+fn without_a_wall_init_says_what_it_looked_for() {
+    let p = entry(5, 19).write("walls_none");
+    p.write("pyproject.toml", "[project]\nname = \"shop\"\n");
+    let none = "the imports of shop show no package that only the top of the project uses, and \
+                none that the rest builds on. Declare the walls you intend: \
+                https://heki.koxudaxi.dev/adoption/#a-layered-application\n";
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high"]);
+    assert_eq!(code, 0, "{stderr}");
+    let said = format!("\nNo wall is enabled: {none}");
+    assert!(stderr.contains(&said), "{stderr}");
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--force"]);
+    assert_eq!(code, 0, "{stderr}");
+    let said = format!("\nNo wall is proposed: {none}");
+    assert!(stderr.contains(&said), "{stderr}");
+    let (code, stdout, stderr) = p.heki(&["recommend"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains(&format!("\n  None: {none}")), "{stdout}");
+    // A project without a name or a package holding it.
+    let q = Project::new("walls_none_unnamed");
+    q.write("pyproject.toml", "")
+        .write("a.py", "")
+        .write("b.py", "");
+    let (_, stdout, _) = q.heki(&["recommend"]);
+    assert!(
+        stdout.contains("None: the imports of the project show"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_wall_code_beside_the_program_crosses_is_rejected() {
+    let mut tree = entry(5, 20);
+    for name in names("app.examples.e", 4) {
+        tree.module(&name, &["app.api.r0".to_owned()]);
+    }
+    let p = tree.write("walls_samples");
+    let rejected = "in `app`, only itself and `app.main` may import `app.api.*`, which builds on the rest \
+                    of `app`: IMP201 reports app/examples/e0.py:1";
+    let report = recommended(&p);
+    assert_eq!(report["import_walls"]["walls"], serde_json::json!([]));
+    assert_eq!(
+        report["import_walls"]["rejected"],
+        serde_json::json!([rejected])
+    );
+    let content = report["content"].as_str().unwrap();
+    assert!(
+        content.contains(&format!("  Rejected: {rejected}\n")),
+        "{content}"
+    );
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stderr.contains(&format!("\nheki recommend rejected a wall: {rejected}\n")),
+        "{stderr}"
+    );
+    assert!(!p.read("heki.toml").contains("import-boundaries"));
+}
+
+#[test]
+fn a_table_heki_check_refuses_is_not_proposed() {
+    // The entry the boundaries take from the defaults names nothing.
+    let mut tree = foundation(20, 0, 0);
+    tree.functions("app.core.b", 7);
+    let p = tree.write("walls_refused");
+    p.write(
+        "app/core/a.py",
+        "async def f0() -> int:\n    return f1()\n\n\ndef f1() -> int:\n    return 1\n\n\n\
+         def f2() -> int:\n    return 2\n",
+    );
+    let config = "[effect-boundaries-defaults]\nallow-calls = [\"app.gone.f\"]\n";
+    p.write("heki.toml", config);
+    let kinds = |report: &Value| {
+        let contracts = report["contracts"].as_array().unwrap().iter();
+        contracts
+            .filter(|c| c["kind"] == "effect-boundaries")
+            .count()
+    };
+    // An entry of those keys only warns, unless the configuration makes it an error.
+    let report = recommended(&p);
+    assert!(kinds(&report) > 0);
+    // An entry of the project's own contract is listed as one that matches nothing.
+    let own = "\n[[effect-boundaries]]\nscopes = [\"app.gone\"]\nforbid = [\"blocking\"]\n";
+    p.write("heki.toml", &format!("{config}{own}"));
+    let report = recommended(&p);
+    assert_eq!(report["unmatched_entries"][0]["entry"], "app.gone");
+    assert!(!report["notes"].to_string().contains("not proposed"));
+    let strict = format!("[lint]\nunmatched-contract-entries = \"error\"\n\n{config}");
+    p.write("heki.toml", &strict);
+    let report = recommended(&p);
+    assert_eq!(kinds(&report), 0);
+    let notes = report["notes"].to_string();
+    assert!(
+        notes.contains("not proposed, since heki check would refuse it: `allow-calls` entry"),
+        "{notes}"
+    );
+}
+
+#[test]
+fn the_walls_are_of_the_package_holding_the_program_or_of_several_at_the_top() {
+    // `lib.app` holds everything: it is the root, not `lib`.
+    let renamed = |tree: Tree, to: &str| {
+        let rename = |m: &str| m.replacen("app", to, 1);
+        let modules = tree.0.into_iter().map(|(name, (imports, functions))| {
+            let imports = imports.iter().map(|m| rename(m)).collect();
+            (rename(&name), (imports, functions))
+        });
+        Tree(modules.collect())
+    };
+    let report = recommended(&renamed(entry(5, 20), "lib.app").write("walls_nested"));
+    let wall = &report["import_walls"]["walls"][0]["entry"];
+    assert_eq!(wall["importers"], serde_json::json!(["lib.app.*"]));
+    assert_eq!(
+        wall["exclude"],
+        serde_json::json!(["lib.app.api.*", "lib.app.main"])
+    );
+    // A package whose name only begins like that of a test is the project's own code.
+    let named = renamed(entry(5, 20), "testcontainers");
+    assert_eq!(named.walls("walls_test_prefix"), clean("entry"));
+    // Packages beside each other at the top, with the scripts and tests beside them left out.
+    let at_the_top = |tree: Tree| {
+        let top = |m: &str| m.trim_start_matches("app.").to_owned();
+        let modules = tree.0.into_iter().map(|(name, (imports, functions))| {
+            let imports = imports.iter().map(|m| top(m)).collect();
+            (top(&name), (imports, functions))
+        });
+        Tree(modules.collect())
+    };
+    let mut flat = at_the_top(foundation(20, 0, 10));
+    for name in [names("scripts.s", 40), names("tests.test_t", 40)].concat() {
+        flat.module(&name, &["core.a".to_owned()]);
+    }
+    let report = recommended(&flat.write("walls_flat"));
+    assert_eq!(report["import_walls"]["modules"], 23);
+    let wall = &report["import_walls"]["walls"][0];
+    assert_eq!(
+        wall["entry"]["forbid-imports"],
+        serde_json::json!(["<project>"])
+    );
+    assert_eq!(
+        wall["keeps"],
+        "`core.*` imports only itself from the project, which builds on it"
+    );
+    assert_eq!(wall["crossings"], serde_json::json!([]));
+    let report = recommended(&at_the_top(roles(10, 10)).write("walls_flat_role"));
+    let wall = &report["import_walls"]["walls"][0]["entry"];
+    assert_eq!(wall["importers"], serde_json::json!(["*.repository"]));
+    assert_eq!(wall["forbid-imports"], serde_json::json!(["*.service"]));
+    // An entry wall without `importers` judges every module, so it needs the source root that
+    // names them.
+    let p = at_the_top(entry(5, 20)).write_below("backend/", "walls_flat_src");
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high"]);
+    assert_eq!(code, 0, "{stderr}");
+    let config = p.read("heki.toml");
+    assert!(config.contains("\nsrc = [\"backend\"]\n"), "{config}");
+    assert!(
+        config.contains("\nexclude = [\"api.*\", \"main\"]\nforbid-imports = [\"api.*\"]\n"),
+        "{config}"
+    );
+    assert_eq!(concise(&p), (0, String::new()));
+    p.write("backend/services/s0.py", "import api.r0\n");
+    assert_eq!(concise(&p).0, 1);
+}
+
+#[test]
+fn imports_that_never_run_are_no_evidence() {
+    let p = entry(5, 0).write("walls_type_checking");
+    for route in 0..5 {
+        let imports: String = (0..4)
+            .map(|k| format!("    import app.{}{k}\n", ["services.s", "stores.t"][k % 2]))
+            .collect();
+        let text = format!("from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n{imports}");
+        p.write(&format!("app/api/r{route}.py"), &text);
+    }
+    assert_eq!(
+        recommended(&p)["import_walls"]["walls"],
+        serde_json::json!([])
+    );
+}
+
+#[test]
+fn an_effect_wall_is_written_commented_out_and_checks_once_enabled() {
+    // The package holds tests, and its `__init__.py` no code, or it has none.
+    for (name, dir, package, init) in [
+        ("walls_empty_init", "shop/api", "shop.api", true),
+        ("walls_namespace", "plugins/billing", "billing", false),
+    ] {
+        let p = Project::new(name);
+        p.write("pyproject.toml", "[project]\nname = \"shop\"\n")
+            .write(
+                &format!("{dir}/orders.py"),
+                &format!(
+                    "from {package}.pricing import total\n\n\nasync def create(p: list[float]) -> \
+                     float:\n    return total(p)\n\n\nasync def preview(p: list[float]) -> \
+                     float:\n    return total(p) * 1.1\n"
+                ),
+            )
+            .write(
+                &format!("{dir}/pricing.py"),
+                "def total(p: list[float]) -> float:\n    return sum(p)\n",
+            )
+            .write(
+                &format!("{dir}/tests/test_orders.py"),
+                &format!(
+                    "import asyncio\n\nfrom {package}.orders import create\n\n\ndef \
+                     test_create() -> None:\n    assert asyncio.run(create([1.0])) == 1.0\n"
+                ),
+            );
+        if init {
+            p.write(&format!("{dir}/__init__.py"), "")
+                .write("shop/__init__.py", "")
+                .write(&format!("{dir}/tests/__init__.py"), "");
+        }
+        p.write(
+            if init {
+                "shop/jobs.py"
+            } else {
+                "plugins/sync/jobs.py"
+            },
+            "import requests\n\n\ndef sync() -> None:\n    requests.get(\"https://x.example\", \
+             timeout=5)\n",
+        );
+        for contracts in ["high", "all"] {
+            let init = ["init", "--yes", "--force", "--contracts", contracts];
+            let (code, _, stderr) = p.heki(&init);
+            assert_eq!(code, 0, "{stderr}");
+            assert_eq!(concise(&p), (0, String::new()));
+            let config = p.read("heki.toml");
+            let scopes = format!("# scopes = [\"{package}.orders\", \"{package}.pricing\"]\n");
+            assert!(config.contains(&scopes), "{config}");
+            assert!(!config.contains("\n[[effect-boundaries]]"), "{config}");
+        }
+        // The keys it holds commented out, enabled, are a configuration `heki check` takes.
+        let report = recommended(&p);
+        let enabled = report["config_toml"].as_str().unwrap();
+        assert!(enabled.contains("[[effect-boundaries]]"), "{enabled}");
+        p.write("heki.toml", enabled);
+        let (code, _, stderr) = p.heki(&["check"]);
+        assert_eq!(code, 0, "{stderr}");
+    }
+}

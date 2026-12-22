@@ -348,8 +348,8 @@ Three layers carry the checks, and only the last one is written by hand:
 3. A dedicated `heki.toml` holds the core boundaries the team wants enforced, and nothing else.
 
 A contract list nobody can review stops protecting anything. Keep a wall when breaking it is a
-decision for the maintainers. `heki init --contracts high` enables up to three coarse
-`effect-boundaries` walls the code keeps with high confidence (and sets
+decision for the maintainers. `heki init --contracts high` enables at most three
+[import walls](recommend.md#import-walls) that no import crosses today (and sets
 `inline-suppressions = "report"` to audit `# heki: ignore[...]` comments), leaving fine-grained
 ownership candidates to `heki recommend` (or `--contracts all`). Look over `heki.toml` before the
 commit, and delete a table that guards nothing the maintainers want kept.
@@ -364,7 +364,7 @@ the architecture. Declare the wall the team wants, and record what already cross
 a new one fails at once.
 
 [`heki init --contracts high`](getting-started.md#set-up-a-repository-heki-init) (experimental)
-takes up to three coarse `effect-boundaries` candidates that the code keeps with high confidence,
+enables at most three import walls that no import crosses today,
 and only when someone chooses it with the option or a `y` at its last question. `--yes` leaves them
 commented out. Fine-grained ownership contracts (`write-owners`, `read-owners`, `call-owners`)
 stay out of `heki.toml` by default so the file stays reviewable; inspect them with `heki recommend`

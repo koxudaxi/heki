@@ -6,11 +6,11 @@ project root, set heki up for it
 
 1. `uvx heki check` runs the default rules, with no configuration.
 2. `uvx heki init --contracts high` writes `heki.toml` with `inline-suppressions = "report"` (so
-   new `# heki: ignore[...]` comments fail the run while existing ones enter the baseline) and up
-   to three high-confidence coarse `effect-boundaries` walls, plus a
+   new `# heki: ignore[...]` comments fail the run while existing ones enter the baseline) and at
+   most three [import walls](recommend.md#import-walls) that no import crosses today, plus a
    [Ratchet baseline](#ratchet-baselines) of today's findings, so that heki fails only on new ones.
    Run `heki recommend` to inspect fine-grained ownership candidates (or pass `--contracts all` to
-   enable every ready contract across all four kinds).
+   enable the ready ones too).
 
 Look over `heki.toml` before you commit it. Each wall is a decision once you keep it, and a change
 that breaks one fails the run. The [starter recipes](#starter-recipes) below are the common setups
@@ -141,10 +141,16 @@ assigns to `get_settings().debug` or appends to `get_settings().hosts` as `MUT20
 [Imports](imports.md#architecture-import-boundaries) and
 [State Ownership](ownership.md#which-contract-do-i-need).
 
+When the project crosses a new wall today, record those imports in the baseline, so that only a new
+one fails: `heki check --update-baseline --record-contract domain-is-a-leaf` with a baseline in the
+configuration, `heki check --baseline heki-baseline.toml --update-baseline` for a first one
+([Ratchet baselines](#ratchet-baselines)). To let test modules inside the package import what a wall
+keeps apart, name them in its `exclude` (`"app.tests.*"`).
+
 ### Walls for a team or a coding agent
 
-The walls the code already keeps come from `heki init --contracts high` (up to three coarse
-`effect-boundaries` contracts; `--contracts all` opts into all four kinds). Declare the rest of the
+`heki init --contracts high` enables the import walls the package structure already keeps, at most
+three ([Import walls](recommend.md#import-walls)). Declare the rest of the
 architecture as contracts, whose reports fail the run, and give the file an owner, so that a wall
 moves only in a reviewed change. Replace the `inline-suppressions = "report"` line that `heki init`
 wrote under `[lint]` with `[lint.inline-suppressions]` (keeping both is a duplicate TOML key):
