@@ -4471,6 +4471,24 @@ fn resets_on_other_arms_search_down_to_their_own_resets() {
     assert!(check_linear(400, shape).is_empty());
 }
 
+/// The lines of the `code` reports the suppression comments of `p` hide, each report on its own.
+fn suppressed_lines(p: &Project, code: &str) -> Vec<u64> {
+    let args = [
+        &["check"][..],
+        &EVERY_RULE,
+        &["--report-suppressed", "hidden.json"],
+    ]
+    .concat();
+    run(p, &args, &[0, 1]);
+    let hidden: Value = serde_json::from_str(&p.read("hidden.json")).unwrap();
+    let mut lines: Vec<u64> = (hidden["suppressed"].as_array().unwrap().iter())
+        .filter(|entry| entry["code"] == code)
+        .map(|entry| entry["line"].as_u64().unwrap())
+        .collect();
+    lines.sort_unstable();
+    lines
+}
+
 /// `n` pairs of objects in one loop, each pair's first reset by a helper: only the lookup on
 /// the reset object makes a connection on each iteration, and the loop's resets are indexed
 /// once.
@@ -4486,7 +4504,7 @@ fn loop_resets_share_the_receiver_index() {
         text.push_str("    for job in jobs:\n");
         for i in 0..n {
             text.push_str(&format!(
-                "        a{i}.reset()\n        b{i}.get().execute(job)\n        a{i}.get().execute(job)  # EFF102\n"
+                "        a{i}.reset()\n        b{i}.get().execute(job)\n        a{i}.get().execute(job)  # heki: ignore[EFF102]\n"
             ));
         }
         text
@@ -4497,12 +4515,15 @@ fn loop_resets_share_the_receiver_index() {
         p
     };
     let n = 400;
-    let clients: Vec<u64> = (check_linear(n, shape).iter())
-        .filter(|d| d["rule_code"] == "EFF102")
-        .map(|d| d["line"].as_u64().unwrap())
-        .collect();
+    // The comment of each call that makes a connection hides its report, so nothing folds.
+    let found = check_linear(n, shape);
+    assert!(
+        found.iter().all(|d| d["rule_code"] != "EFF102"),
+        "{found:#?}"
+    );
+    let clients = suppressed_lines(&shape(n), "EFF102");
     let marked: Vec<u64> = (source(n).lines().enumerate())
-        .filter(|(_, line)| line.ends_with("# EFF102"))
+        .filter(|(_, line)| line.ends_with("# heki: ignore[EFF102]"))
         .map(|(i, _)| i as u64 + 1)
         .collect();
     assert_eq!(marked.len(), n);
@@ -4521,7 +4542,7 @@ fn blocks_going_round_are_walked_once_per_loop() {
         );
         for i in 0..n {
             let (mark, leave) = if i % 2 == 1 {
-                ("  # EFF102", "")
+                ("  # heki: ignore[EFF102]", "")
             } else {
                 ("", "\n            break")
             };
@@ -4537,12 +4558,15 @@ fn blocks_going_round_are_walked_once_per_loop() {
         p
     };
     let n = 400;
-    let clients: Vec<u64> = (check_linear(n, shape).iter())
-        .filter(|d| d["rule_code"] == "EFF102")
-        .map(|d| d["line"].as_u64().unwrap())
-        .collect();
+    // The comment of each call that makes a connection hides its report, so nothing folds.
+    let found = check_linear(n, shape);
+    assert!(
+        found.iter().all(|d| d["rule_code"] != "EFF102"),
+        "{found:#?}"
+    );
+    let clients = suppressed_lines(&shape(n), "EFF102");
     let marked: Vec<u64> = (source(n).lines().enumerate())
-        .filter(|(_, line)| line.ends_with("# EFF102"))
+        .filter(|(_, line)| line.ends_with("# heki: ignore[EFF102]"))
         .map(|(i, _)| i as u64 + 1)
         .collect();
     assert_eq!(marked.len(), n / 2);
@@ -14184,9 +14208,16 @@ fn helpers_returning_rows(links: usize) -> String {
         "CONN = sqlite3.connect(\"app.db\")".to_owned(),
         String::new(),
         String::new(),
-        "def book(i):".to_owned(),
-        "    return CONN.execute(\"SELECT * FROM b WHERE a = ?\", (i,)).fetchone()".to_owned(),
     ];
+    // A query of its own for every eight loops: output folds more than ten that share one.
+    for k in 0..links.div_ceil(8) {
+        out.extend([
+            format!("def book_{k}(i):"),
+            "    return CONN.execute(\"SELECT * FROM b WHERE a = ?\", (i,)).fetchone()".to_owned(),
+            String::new(),
+            String::new(),
+        ]);
+    }
     for k in 0..links {
         let returned = if k + 1 == links {
             "CONN.execute(\"SELECT id FROM a\").fetchall()".to_owned()
@@ -14202,10 +14233,45 @@ fn helpers_returning_rows(links: usize) -> String {
             String::new(),
             format!("def each_{k}():"),
             format!("    for r in h{k}():"),
-            "        book(r[0])".to_owned(),
+            format!("        book_{}(r[0])", k / 8),
         ]);
     }
     out.join("\n") + "\n"
+}
+
+/// A function with thousands of statements in one loop over items heki does not follow, or with
+/// a loop for each: the types behind the loop's items are read once per function, and a report
+/// folds by its own call alone. No walk counts a map built again per report: the least time of
+/// three runs is compared with that of the same loops over a parameter.
+#[test]
+fn statements_in_loops_over_unknown_items_share_the_types() {
+    let timed = |name: &str, items: &str, each: bool| {
+        let n = if each { 2_000 } else { 4_000 };
+        let looped = format!("    for x in {items}:\n");
+        let mut source =
+            "from sqlalchemy.orm import Session\n\n\ndef run(db: Session, ids: list[str], load) -> None:\n"
+                .to_owned();
+        source.push_str(if each { "" } else { &looped });
+        for i in 0..n {
+            source.push_str(if each { &looped } else { "" });
+            source.push_str(&format!("        db.execute(\"SELECT {i}\", x)\n"));
+        }
+        let p = Project::new(name);
+        p.write("m.py", &source);
+        let ((_, stdout, stderr), took) =
+            common::timed(|| p.check(&["--select", "EFF103", "--output-format", "concise", "."]));
+        assert_eq!(stdout.lines().count(), n, "{stderr}");
+        ((), took)
+    };
+    for each in [false, true] {
+        let ((), over_ids) =
+            common::least_time(|| timed("bounds_statements_over_ids", "ids", each));
+        let limit = over_ids * 3 / 2 + std::time::Duration::from_secs(1);
+        let ((), over_unknown) = common::least_time_below(limit, || {
+            timed("bounds_statements_over_unknown", "load()", each)
+        });
+        assert!(over_unknown < limit, "{over_ids:?} {over_unknown:?}");
+    }
 }
 
 /// A module's return facts are decided in a bounded number of passes, each from the facts of

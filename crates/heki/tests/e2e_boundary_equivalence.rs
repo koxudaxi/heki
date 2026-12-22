@@ -377,10 +377,10 @@ const GAPS: &[(&str, &str, &str)] = &[
     ),
     ("shutdown-no-wait", "to-thread", "EFF101 [heuristic]"),
     ("shutdown-no-wait", "partial", "EFF101 [heuristic]"),
-    // The items a loop steps through are the data's ("Origin") when they come from a parameter,
-    // a catalog call, or a project function returning such items (also through
-    // `asyncio.to_thread` or `functools.partial`): the rows a module constant holds leave
-    // "Origin" open.
+    // The items a loop steps through are the data's when they come from a parameter, a catalog
+    // call, or a project function returning such items (also through `asyncio.to_thread` or
+    // `functools.partial`). The rows a module constant holds are not followed, and a statement of
+    // `sqlite3` over such items is not exact.
     ("query-rows", "module-constant", "EFF103 [heuristic]"),
     ("query-cursor", "module-constant", "EFF103 [heuristic]"),
 ];

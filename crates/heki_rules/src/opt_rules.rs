@@ -333,7 +333,7 @@ impl<'a, 'c> TripCounts<'a, 'c> {
     /// Why the data does not decide the trip count of the loop `c` pays off over, as the record
     /// of "Trip count open"; `None` when it does, or when `c` pays off from one iteration
     /// (`OPT101`, `OPT102`). The code fixes or caps the count (`OptCandidate::fixed_trips`), or the
-    /// loop's items are not the data's as `EFF103`'s "Origin" establishes them
+    /// loop's items are not the data's as `EFF102`'s "Origin" establishes them
     /// ([`DataOrigins::of_loop_items`]): a loop over a receiver's attribute, a project function's
     /// result, or `range` of a configured number runs as many times as the program's structure
     /// has parts, however large the input, and the rewrite pays off only with a large count.

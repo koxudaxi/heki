@@ -897,6 +897,11 @@ const LEVELS_GROWN: &str =
 const STORAGE: &str = "from sqlite3 import Cursor\n";
 const STORAGE_OWN: &str = "class Cursor:\n    def execute(self, query):\n        return [query]\n";
 const ROWS_USER: &str = "from pkg.storage import Cursor\n\n\ndef ids(cursor: Cursor):\n    out = ()\n    for row in cursor.execute(\"SELECT id FROM t\"):\n        out = out + (row,)\n    return out\n";
+// A class whose members a loop queries for (`EFF103`): an enumeration, then a class another
+// module cannot count.
+const KIND_ENUM: &str = "import enum\n\n\nclass Kind(enum.Enum):\n    A = 1\n    B = 2\n";
+const KIND_META: &str = "class Listed(type):\n    def __iter__(cls):\n        return iter(cls.registry)\n\n\nclass Kind(metaclass=Listed):\n    registry = []\n";
+const KIND_USER: &str = "from sqlalchemy.orm import Session\n\nfrom pkg.levels_kind import Kind\n\n\ndef each(session: Session):\n    for kind in Kind:\n        session.execute(kind)\n";
 // A module-level list its own loop treats as fixed, and the module that may grow it.
 const QUEUE_CFG: &str =
     "import httpx\n\nQUEUE = []\n\n\ndef run():\n    for item in QUEUE:\n        httpx.Client()\n";
@@ -11949,6 +11954,26 @@ fn steps_small_displays() -> Vec<Step> {
             vec![save("pkg/storage.py", STORAGE)],
         )
         .present(&[("pkg/rows_user.py", "OPT103")]),
+        // `ProjectDecls::is_enumeration`: a loop over the members of a class another module makes
+        // an enumeration stays heuristic, and is exact while the class is another one.
+        Step::new(
+            "a module queries for each member of an enumeration in another module",
+            vec![
+                Action::Create("pkg/levels_kind.py", KIND_ENUM.to_owned()),
+                Action::Create("pkg/kind_user.py", KIND_USER.to_owned()),
+            ],
+        )
+        .present(&[("pkg/kind_user.py", "EFF103 [heuristic]")]),
+        Step::new(
+            "the class iterates through a metaclass of the project",
+            vec![save("pkg/levels_kind.py", KIND_META)],
+        )
+        .present(&[("pkg/kind_user.py", "EFF103")]),
+        Step::new(
+            "it is an enumeration again",
+            vec![save("pkg/levels_kind.py", KIND_ENUM)],
+        )
+        .present(&[("pkg/kind_user.py", "EFF103 [heuristic]")]),
         // `ModuleDecls::grown_globals`: the module owning the list and a third module reading
         // it are re-checked when another module starts or stops growing it.
         Step::new(

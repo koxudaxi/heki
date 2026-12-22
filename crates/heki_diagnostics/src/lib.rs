@@ -437,9 +437,9 @@ pub struct Diagnostic {
     /// What the report shares with others that output may fold into one: the blocking root cause
     /// and effect of an `async def` boundary (`EFF101` / `EFF105`), with the blocking call a
     /// helper on its chain makes, so that sites reaching the API through different helpers stay
-    /// apart (each is a fix of its own); the property and the writes a `MUT111` reader reads it
-    /// after, which one invalidation at those writes fixes. Folding happens after
-    /// suppressions and baselines, which see every report (`heki_rules::fold_root_causes`).
+    /// apart (each is a fix of its own); the helper and API a loop of `EFF102` or `EFF103` reaches;
+    /// the property and the writes a `MUT111` reader reads it after, which one invalidation at
+    /// those writes fixes. Folding happens after suppressions and baselines, which see every report.
     #[serde(skip)]
     pub fold_key: Option<FoldKey>,
     /// Why a heuristic report of an exact rule is not exact: the premises of its claim it did

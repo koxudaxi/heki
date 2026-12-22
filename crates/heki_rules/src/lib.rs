@@ -597,7 +597,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         unsafe_fix: false,
         auto_fix_default: false,
         resolved_code: None,
-        summary: "A loop over data whose every iteration sends a database statement; its heuristic reports, a loop that can run a database query on every iteration.",
+        summary: "A loop whose every iteration sends a database statement; its heuristic reports, a loop that can run a database query on every iteration.",
         doc: include_str!("../rule-docs/EFF103.md"),
     },
     RuleMeta {

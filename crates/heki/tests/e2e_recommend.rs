@@ -1875,7 +1875,7 @@ fn paths_are_written_as_heki_check_writes_them() {
 }
 
 /// Heuristic reports of exact claims, one per closer: `EFF101` (a branch skips the wait: code),
-/// `EFF103` (a loop over a library result the catalog does not size: heki's catalog), `OPT113`
+/// `EFF102` (a loop over a library result the catalog does not size: heki's catalog), `OPT113`
 /// (items of unknown type: two annotations), and `OPT110` (a loop the code counts: a condition of
 /// the exact tier, nothing to apply). `handle_quietly`'s report is suppressed.
 const HEURISTIC_CLAIMS: [(&str, &str); 4] = [
@@ -1887,9 +1887,8 @@ const HEURISTIC_CLAIMS: [(&str, &str); 4] = [
     ),
     (
         "app/queries.py",
-        "import json\nimport sqlite3\n\nSQL = \"SELECT * FROM t WHERE id = ?\"\n\n\n\
-         def process(db: sqlite3.Cursor, text: str):\n    for x in json.loads(text):\n        \
-         db.execute(SQL, (x,))\n",
+        "import json\n\nimport requests\n\n\ndef process(text: str):\n    \
+         for x in json.loads(text):\n        requests.get(x)\n",
     ),
     (
         "app/joins.py",
@@ -1970,7 +1969,7 @@ fn heuristic_reports_are_counted_by_the_premise_they_leave_open_and_why() {
     assert_eq!(section["reports"], json!(4), "{section:#}");
     assert_eq!(
         section["by_rule"],
-        json!([{"rule": "EFF101", "reports": 1}, {"rule": "EFF103", "reports": 1},
+        json!([{"rule": "EFF101", "reports": 1}, {"rule": "EFF102", "reports": 1},
                {"rule": "OPT110", "reports": 1}, {"rule": "OPT113", "reports": 1}])
     );
     let row = |name: &str, cause: &str, closer: &str, reports: u64, only: u64| {
@@ -2048,7 +2047,7 @@ fn heuristic_reports_are_counted_by_the_premise_they_leave_open_and_why() {
     assert_eq!(
         lines[..3],
         [
-            "  4 heuristic report(s) of exact claims: EFF101 1, EFF103 1, OPT110 1, OPT113 1",
+            "  4 heuristic report(s) of exact claims: EFF101 1, EFF102 1, OPT110 1, OPT113 1",
             "  premise: cause                                 reports  only open  closed by",
             "  Every return: not-made-on-every-return               1          1  code",
         ],

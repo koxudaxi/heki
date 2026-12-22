@@ -207,6 +207,13 @@ from both. A call's result or a loop's item decides no such test: one typed `Mod
 
 A list whose length constructing its instance checks at 16 or fewer (a pydantic `Field(max_length=3)`, also in `Annotated[...]`, or `conlist(str, max_length=3)`, a `__post_init__` raising above three items) may still grow afterwards, so a loop over it read through a parameter is reported as heuristic, not exact. A cap heki does not read as a number (a name bound more than once or imported, or a call in the `Annotated[...]` metadata of a type alias such as `Tags = Annotated[list[str], Field(max_length=3)]`) may be 16 or fewer too: a loop under it is reported as heuristic, also over an immutable field. A module constant counts by its value. An immutable field (`tuple[str, ...]`) nothing rebinds after construction keeps the checked length for good, and a loop over it is not reported: a frozen dataclass or pydantic model (`ConfigDict(frozen=True)`, `class Config: frozen = True`) that no code stores the field of through `object.__setattr__`, or a class no code of the project stores the field of.
 
+When more than ten loops make their client through one API in one helper, `heki check` prints the
+first of them, with the number of the others at the end of its message:
+``(+12 more calls in loops that reach `sqlite3.connect` in the same function)``. Exact and
+heuristic reports are grouped apart. Loops that each contain a call of their own are not grouped, and
+neither are exact reports whose helper makes one of several APIs' calls.
+Suppression comments and baselines still take every loop as a report of its own.
+
 ## What a report states
 
 A report states that every iteration of the loop that completes makes a new client, session,
@@ -221,7 +228,10 @@ Its premises:
 - **Origin**: the loop steps through items of a parameter, the rows of a query, the lines of a
   file, or the entries of a directory, also as a project function returns them, and the code does
   not fix their number. Open in a heuristic report: a loop whose size the code does not fix at 16
-  or fewer counts, and a size heki cannot bound counts as data-sized.
+  or fewer counts, and a size heki cannot bound counts as data-sized. Not followed, so open: the
+  rows a module global holds (`ROWS = conn.execute(...).fetchall()`), the rows a function returns
+  of a value another module gives it or of a parameter without an annotation, a function calling
+  itself, and a chain of more than eight functions each returning what the next returns.
 - **Every iteration**: the call returns on every iteration that completes, exception edges into
   handlers included. Open in a heuristic report: the call counts as running on every iteration
   unless heki shows that it runs once per object, per process, or per run of the loop (the cases

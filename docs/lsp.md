@@ -135,8 +135,9 @@ Code actions edit the version of the document their diagnostics were computed on
   makes the checks pass again.
 
 One difference is deliberate. When more than ten `async def` boundaries of one certainty and
-severity reach the same blocking call, `heki check` reports them once, with a count. The server groups them per file, so the file
-you edit always shows its own boundary.
+severity reach the same blocking call, or more than ten loops reach one API in the same helper
+(`EFF102`, `EFF103`), `heki check` reports them once, with a count. The server groups them per file,
+so the file you edit always shows its own boundary or loop.
 
 ## When the server re-analyzes
 

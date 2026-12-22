@@ -260,6 +260,50 @@ impl Project {
     }
 }
 
+/// Every report of [`Project::check`] with `args` in the JSON format, also those of the loops
+/// output folds into one report with a count: each report shown for others is taken without its
+/// count and suppressed in the file, until a run shows none. A line with two such reports of one
+/// rule loses one, so the caller's expected list fails.
+pub fn unfolded(p: &Project, args: &[&str]) -> Vec<serde_json::Value> {
+    let run = [&["--output-format", "json"][..], args].concat();
+    let mut every: Vec<serde_json::Value> = Vec::new();
+    loop {
+        let (code, stdout, stderr) = p.check(&run);
+        assert!(code == 0 || code == 1, "exit {code}: {stdout}{stderr}");
+        let mut shown: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
+        let mut folded = false;
+        for d in &mut shown {
+            let message = d["message"].as_str().unwrap().to_owned();
+            let Some((own, _)) = message
+                .split_once(" (+")
+                .filter(|(_, count)| count.contains(" more calls in loops"))
+            else {
+                continue;
+            };
+            folded = true;
+            d["message"] = own.into();
+            every.push(d.clone());
+            let (file, code) = (
+                d["path"].as_str().unwrap(),
+                d["rule_code"].as_str().unwrap(),
+            );
+            let at = usize::try_from(d["line"].as_u64().unwrap()).unwrap() - 1;
+            let mut lines: Vec<String> = p.read(file).lines().map(str::to_owned).collect();
+            lines[at].push_str(&format!("  # heki: ignore[{code}]"));
+            p.write(file, &(lines.join("\n") + "\n"));
+        }
+        if !folded {
+            every.extend(shown);
+            every.sort_by_key(|d| {
+                let at = |key: &str| d[key].as_u64().unwrap();
+                let word = |key: &str| d[key].as_str().unwrap().to_owned();
+                (word("path"), at("line"), at("column"), word("rule_code"))
+            });
+            return every;
+        }
+    }
+}
+
 impl Drop for Project {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);

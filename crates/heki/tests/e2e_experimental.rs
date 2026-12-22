@@ -214,7 +214,7 @@ fn docs_check_fails_where_a_page_marks_a_rule_differently_from_the_registry() {
     // The row of a stable rule does not, where the page names the rule in a link.
     let (code, out) = docs.check_with(
         "docs/effects.md",
-        "| a loop over data whose every iteration sends a database statement |",
+        "| a loop whose every iteration sends a database statement |",
         "| an experimental loop over data whose every iteration sends a database statement |",
     );
     assert_eq!(code, 1);
@@ -330,8 +330,8 @@ fn docs_check_fails_where_a_page_marks_a_rule_heuristic_differently_from_the_rul
     // The row of an exact rule does not say heuristic.
     let (code, out) = docs.check_with(
         "docs/effects.md",
-        "| a loop over data whose every iteration sends a database statement | exact, default |",
-        "| a loop over data whose every iteration sends a database statement | heuristic, default |",
+        "| a loop whose every iteration sends a database statement | exact, default |",
+        "| a loop whose every iteration sends a database statement | heuristic, default |",
     );
     assert_eq!(code, 1);
     assert!(
