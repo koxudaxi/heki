@@ -694,8 +694,9 @@ def hand_written_pages() -> list[Path]:
 
 def stale_release_pins() -> list[str]:
     """The pins of a heki release in the pages that are not the workspace version: the pre-commit
-    examples' `rev:` and the commands' `heki==`, which `set_release_versions.py` rewrites at a
-    release, and every `heki==` of a hand-written page it does not rewrite."""
+    examples' `rev:`, the commands' `heki==`, and the refs of the GitHub Action, which
+    `set_release_versions.py` rewrites at a release, and every `heki==` or use of the action of a
+    hand-written page it does not rewrite."""
     version = set_release_versions.manifest_versions(ROOT)[set_release_versions.WORKSPACE_VERSION]
     stale = []
     for name, revs in set_release_versions.precommit_revs(ROOT).items():
@@ -706,13 +707,26 @@ def stale_release_pins() -> list[str]:
         if not pins:
             stale.append(f"{name}: no `heki==` pin")
         stale += [f"{name}: heki=={pin}, not heki=={version}" for pin in pins if pin != version]
+    action = "koxudaxi/heki@"
+    for name, refs in set_release_versions.action_refs(ROOT).items():
+        if not refs:
+            stale.append(f"{name}: no use of `{action}`")
+        stale += [
+            f"{name}: {action}{ref}, not {action}v{version}" for ref in refs if ref != f"v{version}"
+        ]
     rewritten = {ROOT / name for name in set_release_versions.PACKAGE_PIN_DOCS}
+    action_pages = {ROOT / name for name in set_release_versions.ACTION_REF_DOCS}
     for page in hand_written_pages():
         text = page.read_text(encoding="utf-8")
         if page not in rewritten and set_release_versions.PACKAGE_PIN.search(text):
             stale.append(
                 f"{shown(page)}: pins `heki==`, which a release does not rewrite "
                 "(add the page to PACKAGE_PIN_DOCS in scripts/set_release_versions.py)"
+            )
+        if page not in action_pages and set_release_versions.ACTION_REF.search(text):
+            stale.append(
+                f"{shown(page)}: uses `{action}`, whose ref a release does not rewrite "
+                "(add the page to ACTION_REF_DOCS in scripts/set_release_versions.py)"
             )
     return stale
 

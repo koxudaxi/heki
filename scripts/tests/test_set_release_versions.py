@@ -117,6 +117,59 @@ def test_the_repository_pins_its_own_release_in_the_commands() -> None:
     assert {v for pins in release.package_pins(ROOT).values() for v in pins} == {version}
 
 
+def test_every_page_that_uses_the_action_is_listed() -> None:
+    docs = sorted((ROOT / "docs").rglob("*.md"))
+    pages = ["README.md", *(str(page.relative_to(ROOT)) for page in docs)]
+    shown = {
+        page
+        for page in pages
+        if release.ACTION_REF.search((ROOT / page).read_text(encoding="utf-8"))
+    }
+    assert shown == set(release.ACTION_REF_DOCS)
+
+
+def test_the_action_examples_use_the_release_tag(checkout: Path) -> None:
+    used = release.action_refs(checkout)
+    assert set(used) == set(release.ACTION_REF_DOCS)
+    assert all(used.values())
+    assert {ref for refs in used.values() for ref in refs} == {f"v{CHECKOUT_VERSION}"}
+    release.main(["0.2.0-rc.1", "--root", str(checkout)])
+    assert release.action_refs(checkout) == {
+        name: ["v0.2.0-rc.1"] * len(refs) for name, refs in used.items()
+    }
+
+
+def test_the_repository_uses_its_own_release_in_the_action_examples() -> None:
+    version = release.manifest_versions(ROOT)[release.WORKSPACE_VERSION]
+    assert {ref for refs in release.action_refs(ROOT).values() for ref in refs} == {f"v{version}"}
+
+
+@pytest.mark.parametrize(
+    ("text", "refs"),
+    [
+        ("    - uses: koxudaxi/heki@v0.6.0", ["v0.6.0"]),
+        ("the action (`uses: koxudaxi/heki@v0.2.0-rc.1`)", ["v0.2.0-rc.1"]),
+        ("ends a sentence: koxudaxi/heki@v0.6.0.", ["v0.6.0"]),
+        ("a ref no release makes: koxudaxi/heki@v0 or koxudaxi/heki@main", ["v0", "main"]),
+        ("github.com/koxudaxi/heki@v0.6.0 and koxudaxi/heki-pre-commit@v0.6.0", []),
+        ("gh skill install koxudaxi/heki heki and claude plugin install heki@heki", []),
+    ],
+)
+def test_an_action_ref_follows_the_repository_name(text: str, refs: list[str]) -> None:
+    assert [m["value"] for m in release.ACTION_REF.finditer(text)] == refs
+
+
+def test_a_page_without_its_action_ref_fails_before_anything_is_written(checkout: Path) -> None:
+    page = checkout / "docs" / "coding-agents.md"
+    text = page.read_text(encoding="utf-8").replace("koxudaxi/heki@", "koxudaxi/heki at ")
+    page.write_text(text, encoding="utf-8")
+    before = texts(checkout)
+    expected = re.escape("docs/coding-agents.md action ref: expected a line")
+    with pytest.raises(SystemExit, match=expected):
+        release.main(["9.8.7", "--root", str(checkout)])
+    assert texts(checkout) == before
+
+
 @pytest.mark.parametrize(
     ("text", "pins"),
     [

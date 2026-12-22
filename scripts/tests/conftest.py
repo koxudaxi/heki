@@ -44,7 +44,11 @@ def checkout(tmp_path: Path) -> Path:
     `CHECKOUT_VERSION`, and a CHANGELOG."""
     for name in MANIFESTS:
         shutil.copy(ROOT / name, tmp_path / name)
-    pinned = {*set_release_versions.PRECOMMIT_DOCS, *set_release_versions.PACKAGE_PIN_DOCS}
+    pinned = {
+        *set_release_versions.PRECOMMIT_DOCS,
+        *set_release_versions.PACKAGE_PIN_DOCS,
+        *set_release_versions.ACTION_REF_DOCS,
+    }
     for name in sorted(pinned):
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / name, tmp_path / name)

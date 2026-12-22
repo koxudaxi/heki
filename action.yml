@@ -6,7 +6,7 @@ branding:
 
 inputs:
   version:
-    description: "heki version to install (for example `0.35.0`); omit for the latest release"
+    description: "heki version to install (for example `0.35.0`). When omitted, the action runs the release its ref names (the tag `vX.Y.Z` runs heki X.Y.Z), and the latest release for a ref that is no release tag."
     required: false
     default: ""
   since:
@@ -36,6 +36,7 @@ runs:
       working-directory: ${{ inputs.working-directory }}
       env:
         HEKI_ACTION_VERSION: ${{ inputs.version }}
+        HEKI_ACTION_REF: ${{ github.action_ref }}
         HEKI_ACTION_SINCE: ${{ inputs.since }}
         HEKI_ACTION_ARGS: ${{ inputs.args }}
         HEKI_ACTION_PATHS: ${{ inputs.paths }}
@@ -46,6 +47,8 @@ runs:
         pkg="heki"
         if [ -n "$HEKI_ACTION_VERSION" ]; then
           pkg="heki==$HEKI_ACTION_VERSION"
+        elif [[ "$HEKI_ACTION_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]]; then
+          pkg="heki==${HEKI_ACTION_REF#v}"
         fi
         cmd=(uvx "$pkg" check)
         since="$HEKI_ACTION_SINCE"
