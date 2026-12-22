@@ -9673,7 +9673,7 @@ impl<'a> Extractor<'a> {
             &self.types,
             &def,
             &self.live,
-            &|_| Vec::new(),
+            None,
         );
         let given = locks::unheld_releases(self.shape, &steps);
         if given.is_empty() {
@@ -9681,10 +9681,7 @@ impl<'a> Extractor<'a> {
         }
         let facts = self.summary.lock_facts_mut();
         for lock in given {
-            if let Some(acq) = facts.acquires.get_mut(&lock) {
-                acq.on_every_return = false;
-            }
-            facts.gives_back.insert(lock);
+            facts.give_back(lock);
         }
     }
 
@@ -15211,7 +15208,7 @@ impl<'a> Extractor<'a> {
                         &self.types,
                         &def,
                         &self.live,
-                        &|_| Vec::new(),
+                        Some(&|_| Vec::new()),
                     );
                 let mut out = FxHashSet::default();
                 if steps.taken.is_empty() {

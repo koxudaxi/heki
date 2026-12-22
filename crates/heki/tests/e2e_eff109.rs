@@ -2219,3 +2219,465 @@ class Board:
         "{diags:#?}"
     );
 }
+
+/// Asserts that `modules` have exactly the `EFF109` reports `expected`, all of them exact.
+fn assert_exact(name: &str, modules: &[(&str, &str)], expected: &[&str]) {
+    let p = Project::new(name);
+    for (path, source) in modules {
+        p.write(path, source);
+    }
+    let diags = diagnostics(&p, SELECT);
+    let expected: Vec<_> = (expected.iter())
+        .map(|q| ((*q).to_owned(), "exact".to_owned()))
+        .collect();
+    assert_eq!(qualname_tiers(&diags), expected, "{diags:#?}");
+}
+
+/// A helper gives back the lock it is handed, so its caller no longer holds it: a module global,
+/// an alias of one, a closure variable, through a function in between, by position and by
+/// keyword, as one lock of a list, and by a helper that takes the lock again itself after giving
+/// it back. The same retake before the lock is given back, and in a function that keeps it,
+/// waits for itself.
+#[test]
+fn eff109_leaves_a_lock_given_back_through_a_parameter() {
+    let source = r#"import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+
+LOCK = threading.Lock()
+
+
+@contextmanager
+def unlocked(lock: threading.Lock) -> Iterator[None]:
+    lock.release()
+    try:
+        yield
+    finally:
+        lock.acquire()
+
+
+def give(lock: threading.Lock) -> None:
+    lock.release()
+
+
+def give_named(*, lock) -> None:
+    lock.release()
+
+
+def give_all(locks: list[threading.Lock]) -> None:
+    for lock in locks:
+        lock.release()
+
+
+def between() -> None:
+    give(LOCK)
+
+
+def swap(lock: threading.Lock) -> None:
+    lock.release()
+    size()
+    lock.acquire()
+
+
+def size() -> int:
+    with LOCK:
+        return 1
+
+
+def report() -> int:
+    with LOCK:
+        with unlocked(LOCK):
+            return size()
+
+
+def direct() -> None:
+    LOCK.acquire()
+    give(LOCK)
+    LOCK.acquire()
+    give(LOCK)
+
+
+def alias() -> int:
+    held = LOCK
+    held.acquire()
+    give(held)
+    return size()
+
+
+def named() -> int:
+    LOCK.acquire()
+    give_named(lock=LOCK)
+    return size()
+
+
+def listed() -> int:
+    LOCK.acquire()
+    give_all([LOCK])
+    return size()
+
+
+def through() -> int:
+    LOCK.acquire()
+    between()
+    return size()
+
+
+def swapped() -> None:
+    with LOCK:
+        swap(LOCK)
+
+
+def closure() -> int:
+    lock = threading.Lock()
+
+    def inner() -> int:
+        with lock:
+            return 1
+
+    lock.acquire()
+    give(lock)
+    return inner()
+
+
+def stuck_before() -> None:
+    LOCK.acquire()
+    size()
+    give(LOCK)
+
+
+def stuck() -> int:
+    with LOCK:
+        return size()
+"#;
+    assert_exact(
+        "eff109_given_global",
+        &[("pool.py", source)],
+        &["stuck_before", "stuck"],
+    );
+}
+
+/// The lock is an attribute of `self` and the helper's parameter tells no lock class: none,
+/// a protocol, the object holding the lock, or a context manager made from the lock. The twin
+/// that hands over another lock of the object, and the one that hands over none, wait.
+#[test]
+fn eff109_leaves_a_lock_given_back_through_a_parameter_of_no_lock_class() {
+    let source = r#"import threading
+from typing import Protocol
+
+
+class Releases(Protocol):
+    def release(self) -> None: ...
+
+
+class Unlock:
+    def __init__(self, lock) -> None:
+        self._inner = lock
+
+    def __enter__(self) -> None:
+        self._inner.release()
+
+    def __exit__(self, *args: object) -> None:
+        self._inner.acquire()
+
+
+def give(lock):
+    lock.release()
+
+
+def give_protocol(lock: Releases) -> None:
+    lock.release()
+
+
+def give_owned(owner):
+    owner._lock.release()
+
+
+class Pool:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._other = threading.Lock()
+
+    def size(self) -> int:
+        with self._lock:
+            return 1
+
+    def untyped(self) -> int:
+        self._lock.acquire()
+        give(self._lock)
+        return self.size()
+
+    def protocol(self) -> int:
+        self._lock.acquire()
+        give_protocol(self._lock)
+        return self.size()
+
+    def owned(self) -> int:
+        self._lock.acquire()
+        give_owned(self)
+        return self.size()
+
+    def entered(self) -> int:
+        with self._lock:
+            with Unlock(self._lock):
+                return self.size()
+
+    def stuck_other(self) -> int:
+        self._other.acquire()
+        with self._lock:
+            give(self._other)
+            return self.size()
+
+    def stuck(self) -> int:
+        with self._lock:
+            return self.size()
+"#;
+    assert_exact(
+        "eff109_given_attribute",
+        &[("pool.py", source)],
+        &["Pool.stuck_other", "Pool.stuck"],
+    );
+}
+
+/// A thread or a task gives the lock back at a time of its own, so taking the lock again waits
+/// for it: started by the holder, by a method called before, or by a function in between. heki does
+/// not know which lock a thread is handed, so no lock of the module is reported. In the twins what
+/// is started gives nothing back.
+#[test]
+fn eff109_leaves_a_lock_a_thread_or_task_gives_back_through_a_parameter() {
+    let threads = r#"import threading
+
+
+def finish(done):
+    done.release()
+    done.release()
+
+
+class Job:
+    def __init__(self) -> None:
+        self._done = threading.Lock()
+        self._lock = threading.Lock()
+
+    def start(self) -> None:
+        self._done.acquire()
+        threading.Thread(target=finish, args=(self._done,)).start()
+
+    def wait(self) -> None:
+        self._done.acquire()
+        self._done.acquire()
+
+    def again(self) -> None:
+        with self._lock:
+            self._lock.acquire()
+"#;
+    assert_exact("eff109_given_thread", &[("job.py", threads)], &[]);
+    let keeping = threads.replace("    done.release()\n", "    print(done)\n");
+    assert_exact(
+        "eff109_kept_thread",
+        &[("job.py", &keeping)],
+        &["Job.wait", "Job.again"],
+    );
+    let tasks = r#"import asyncio
+
+DONE = asyncio.Lock()
+TASKS = []
+
+
+async def finish(done: asyncio.Lock) -> None:
+    done.release()
+
+
+def spawn() -> None:
+    TASKS.append(asyncio.create_task(finish(DONE)))
+
+
+async def wait() -> None:
+    await DONE.acquire()
+    spawn()
+    await DONE.acquire()
+"#;
+    assert_exact("eff109_given_task", &[("job.py", tasks)], &[]);
+    let later = tasks.replace("async def finish", "def finish").replace(
+        "TASKS.append(asyncio.create_task(finish(DONE)))",
+        "asyncio.get_running_loop().call_later(0.1, finish, DONE)",
+    );
+    assert_exact("eff109_given_later", &[("job.py", &later)], &[]);
+    let keeping = tasks.replace(
+        "    done.release()\n",
+        "    async with done:\n        pass\n",
+    );
+    assert_exact("eff109_kept_task", &[("job.py", &keeping)], &["wait"]);
+}
+
+/// What `threading.Thread` and `threading.Timer` run is known, not the lock they hand it: a
+/// function of the module that gives back its parameter, the lock of the object it is handed, or,
+/// in a lambda, a lock it names itself. In the twins the thread runs a method giving back a lock of
+/// its own object, which leaves the other lock held, and `filter` runs the function in the caller.
+#[test]
+fn eff109_leaves_the_locks_of_a_module_whose_threads_give_back_a_lock_they_are_handed() {
+    let source = r#"import threading
+from functools import partial
+
+DONE = threading.Lock()
+
+
+def finish(done):
+    done.release()
+
+
+def finish_owner(job):
+    job._done.release()
+
+
+class Job:
+    def __init__(self) -> None:
+        self._done = threading.Lock()
+
+    def finish(self) -> None:
+        self._done.release()
+
+    def run(self) -> None:
+        START
+        DONE.acquire()
+        DONE.acquire()
+"#;
+    let starts = [
+        ("threading.Thread(target=finish, args=(DONE,)).start()", 0),
+        ("threading.Timer(0.1, finish, args=(DONE,)).start()", 0),
+        ("threading.Thread(target=partial(finish, DONE)).start()", 0),
+        ("threading.Thread(target=lambda: finish(DONE)).start()", 0),
+        (
+            "threading.Thread(target=finish_owner, args=(self,)).start()",
+            0,
+        ),
+        ("threading.Thread(target=self.finish).start()", 1),
+        ("list(filter(finish, [self._done]))", 1),
+    ];
+    for (i, (start, reports)) in starts.into_iter().enumerate() {
+        let module = source.replace("START", start);
+        let expected = &["Job.run"][..reports];
+        assert_exact(
+            &format!("eff109_started_{i}"),
+            &[("job.py", &module)],
+            expected,
+        );
+    }
+}
+
+/// A coroutine awaited in another function gives the lock back there, also from an asynchronous
+/// context manager: the retake elsewhere in the module still waits for itself.
+#[test]
+fn eff109_keeps_a_lock_a_coroutine_awaited_elsewhere_gives_back() {
+    let source = r#"import asyncio
+from contextlib import asynccontextmanager
+
+LOCK = asyncio.Lock()
+
+
+@asynccontextmanager
+async def unlocked(lock):
+    lock.release()
+    try:
+        yield
+    finally:
+        await lock.acquire()
+
+
+async def give(lock) -> None:
+    lock.release()
+
+
+async def size() -> int:
+    async with LOCK:
+        return 1
+
+
+async def pause() -> int:
+    async with LOCK:
+        async with unlocked(LOCK):
+            return await size()
+
+
+async def hand_over() -> int:
+    await LOCK.acquire()
+    await give(LOCK)
+    return await size()
+
+
+async def stuck() -> int:
+    async with LOCK:
+        return await size()
+"#;
+    assert_exact("eff109_given_awaited", &[("pool.py", source)], &["stuck"]);
+}
+
+/// What a helper releases is no lock of its caller: it took the lock itself (`with`, or a waiting
+/// `acquire()`, also of a lock no name reaches), the parameter is of a class that is no lock, or
+/// `release` takes an argument as a pool's does, by position or by keyword.
+#[test]
+fn eff109_keeps_a_lock_a_balanced_helper_does_not_give_back() {
+    let source = r#"import threading
+
+LOCK = threading.Lock()
+OTHER = threading.Lock()
+LOCKS: dict[str, threading.Lock] = {}
+
+
+class Lease:
+    def release(self) -> None:
+        pass
+
+
+def entered(lock):
+    with lock:
+        lock.release()
+        lock.acquire()
+
+
+def taken(lock):
+    lock.acquire()
+    try:
+        print(lock)
+    finally:
+        lock.release()
+
+
+def taken_item(key: str) -> None:
+    lock = LOCKS[key]
+    lock.acquire()
+    lock.release()
+
+
+def drop(lease: Lease) -> None:
+    lease.release()
+
+
+def put(pool, item):
+    pool.release(item)
+
+
+def put_named(pool, item):
+    pool.release(item=item)
+
+
+def count(slots: threading.Semaphore) -> None:
+    slots.release()
+
+
+def size() -> int:
+    with LOCK:
+        return 1
+
+
+def stuck(pool, slots: threading.Semaphore) -> int:
+    with LOCK:
+        entered(OTHER)
+        taken(OTHER)
+        taken_item("a")
+        drop(Lease())
+        put(pool, 1)
+        put_named(pool, 1)
+        count(slots)
+        return size()
+"#;
+    assert_exact("eff109_balanced", &[("pool.py", source)], &["stuck"]);
+}

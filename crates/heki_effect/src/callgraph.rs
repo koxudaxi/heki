@@ -3073,6 +3073,8 @@ fn apply_edge(
     drops: &[CallDrop],
 ) -> u64 {
     keep_bound(s, site, bc, callee);
+    // Also what only starts there: a coroutine not awaited gives a lock back at any time.
+    crate::locks::add_given_back(s, callee, bc);
     let Some(d) = delivery(|k| index.summary(k), site, callee) else {
         return 0;
     };
@@ -3461,18 +3463,7 @@ fn transfer(
             }
         }
         crate::locks::add_rebinds(t, &callee.rebinds, bc);
-        let given: Vec<_> = (callee.gives_back.iter())
-            .filter_map(|name| name.through(bc))
-            .collect();
-        if !given.is_empty() {
-            let facts = t.lock_facts_mut();
-            for name in &given {
-                if let Some(acq) = facts.acquires.get_mut(name) {
-                    acq.on_every_return = false;
-                }
-            }
-            facts.gives_back.extend(given);
-        }
+        crate::locks::add_given_back(t, facts, bc);
     }
 
     // e. The objects the callee uses one operation at a time, in the caller's names.

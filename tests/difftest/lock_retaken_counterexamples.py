@@ -17,6 +17,8 @@ from __future__ import annotations
 import asyncio
 import sys
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 WAIT = 0.5
 
@@ -100,6 +102,49 @@ class Handoff:
         self._lock.acquire()
         self.unlock()
         return self.size()
+
+
+# Held: a helper gives back the lock it is handed, which it does not know to be a lock.
+def give(lock) -> None:
+    lock.release()
+
+
+class Handed:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+
+    def size(self) -> int:
+        with self._lock:
+            return 0
+
+    def add_handed(self) -> int:
+        self._lock.acquire()
+        give(self._lock)
+        return self.size()
+
+
+# Held: a context manager gives back the module's lock it is handed, for its body.
+SHARED = threading.Lock()
+
+
+@contextmanager
+def unlocked(lock: threading.Lock) -> Iterator[None]:
+    lock.release()
+    try:
+        yield
+    finally:
+        lock.acquire()
+
+
+def shared_size() -> int:
+    with SHARED:
+        return 0
+
+
+def add_shared() -> int:
+    with SHARED:
+        with unlocked(SHARED):
+            return shared_size()
 
 
 def drain_released(store: Store) -> int:
@@ -246,6 +291,8 @@ def main() -> int:
         ("Every implementation: the subclass's method", RETURNED, lambda: Quiet().run()),
         ("Held: taken on one path only", RETURNED, lambda: Store().add_once(False)),
         ("Held: a helper gave it back", RETURNED, lambda: Handoff().add_unlocked()),
+        ("Held: a helper gave back the lock it was handed", RETURNED, lambda: Handed().add_handed()),
+        ("Held: a context manager gave back the lock it was handed", RETURNED, add_shared),
         ("Held: the code iterating the generator gave it back", RETURNED, lambda: drain_released(Store())),
         ("Same lock: the name bound to another lock", RETURNED, lambda: Rebound().add_fresh()),
         ("Same lock: another object's lock", RETURNED, lambda: Store().add_other(Store())),

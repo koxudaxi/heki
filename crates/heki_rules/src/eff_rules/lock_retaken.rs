@@ -30,9 +30,9 @@ use heki_ast::text;
 use heki_diagnostics::{Diagnostic, RelatedLocation};
 use heki_effect::ProjectDecls;
 use heki_effect::held::{self, Change, HeldSet};
-use heki_effect::locks::{self, LockSteps, ObjRef, SiteLock, Taken};
+use heki_effect::locks::{self, ANY_LOCK, LockSteps, ObjRef, SiteLock, Taken};
 use heki_effect::ownership;
-use heki_effect::{EffectSummary, FuncKey, TypeCtx, Val, anchors_call_site};
+use heki_effect::{EffectSummary, FuncKey, Runner, TypeCtx, Val, anchors_call_site};
 
 use heki_ir::walk::{Answer, FnShape};
 use heki_ir::{BlockId, FunctionKind, Inst, InstKind, IrFunction, VarId};
@@ -72,23 +72,40 @@ fn handoff_key(f: &IrFunction, lock: &ObjRef) -> Option<ModuleLock> {
     }
 }
 
+/// Whether `f` gives back a lock it is handed or one no name reaches, not one of its own `self`.
+fn gives_back_handed(f: &EffectSummary) -> bool {
+    (f.lock_facts().gives_back.iter()).any(|lock| match lock {
+        ObjRef::Param { attr, .. } => attr.is_none() || f.owner_class_qualname.is_none(),
+        _ => *lock == ANY_LOCK,
+    })
+}
+
 /// The locks some function of the module releases where it does not hold them: a signal
 /// between threads. A lock of an open receiver counts: an instance of the class may be one.
+/// `None`: any may be, as a task or a thread running a function of this file gives one back.
 fn handoffs(
     cx: &CheckContext<'_>,
     tcx: &TypeCtx<'_>,
     unit: &ModuleUnit<'_>,
     sites: &SitesBySpan<'_>,
-) -> FxHashSet<ModuleLock> {
+) -> Option<FxHashSet<ModuleLock>> {
     let mut out = FxHashSet::default();
-    for f in unit.input.ir.functions.iter().filter(|f| !f.is_class_body) {
-        let releases =
-            f.blocks.iter().flat_map(|b| &b.insts).any(
-                |i| matches!(&i.kind, InstKind::MethodCall { method, .. } if method == "release"),
-            );
-        if !releases {
-            continue;
-        }
+    let file = cx.index.files.get(&unit.input.path);
+    let handed = (file.into_iter().flat_map(|f| f.unawaited_handoffs()))
+        // `filter` and its like, which test the result, run the function in the caller.
+        .flat_map(|(_, calls)| calls.iter().filter(|c| !c.tests_result))
+        .flat_map(|call| &call.callees)
+        .filter_map(|callee| file?.functions.get(callee).map(|f| &**f));
+    let tasks = sites.all().flat_map(|site| {
+        let callees = (site.project_callees().iter()).filter_map(|bc| cx.index.summary(&bc.callee));
+        let task = |f: &EffectSummary| f.is_async && !f.is_generator && !f.makes_context_manager;
+        callees.filter(move |f| site.runner == Runner::Worker || !site.is_awaited && task(f))
+    });
+    if handed.chain(tasks).any(gives_back_handed) {
+        return None;
+    }
+    let functions = unit.input.ir.functions.iter().filter(|f| !f.is_class_body);
+    for f in functions.filter(|f| locks::calls_release(f)) {
         let key = CheckContext::key(unit, f);
         let types = tcx.infer(f).into_iter();
         let types = types.map(|(v, held)| (v, held.closed().clone())).collect();
@@ -97,7 +114,7 @@ fn handoffs(
             out.extend(handoff_key(f, &lock));
         }
     }
-    out
+    Some(out)
 }
 
 /// The methods by which code takes and gives back a lock, each with whether it is looked up by
@@ -150,7 +167,9 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mu
         if steps.locks.taken.is_empty() {
             continue;
         }
-        let signals = signals.get_or_insert_with(|| handoffs(cx, &tcx, unit, sites));
+        let Some(signals) = signals.get_or_insert_with(|| handoffs(cx, &tcx, unit, sites)) else {
+            return;
+        };
         let summary = cx.index.summary(&key);
         // The globals the function sets (`global _LIB; _LIB = lib`).
         let sets: FxHashSet<String> = f
@@ -318,7 +337,7 @@ fn lock_steps<'f>(
         }
         names
     };
-    let locks = locks::lock_steps(tcx, f, key, types, &def, &live, &rebound);
+    let locks = locks::lock_steps(tcx, f, key, types, &def, &live, Some(&rebound));
     Steps {
         shape: FnShape::new(f),
         live,

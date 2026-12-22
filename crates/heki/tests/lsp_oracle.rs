@@ -15040,6 +15040,9 @@ fn steps_eff109() -> Vec<Step> {
         "        with self._lock:\n            return self.size()\n",
         "        with self._lock:\n            self.pause()\n            return self.size()\n",
     );
+    let give = "\n\ndef give(lock):\n    lock.release()\n";
+    // Only the holder of the module global is left to report, and it hands the lock over.
+    let handing = "from pkg.lock_pool import LOCK, give, refill\n\n\ndef drain():\n    with LOCK:\n        give(LOCK)\n        return refill(force=True)\n".to_owned();
     let wrapped = "from pkg.lock_pool import LOCK, Pool, refill\n\n\nclass Spool(Pool):\n    def grow(self):\n        with self._lock:\n            self.closed = True\n            return self.checked_size()\n\n\ndef drain():\n    with LOCK:\n        return refill()\n";
     vec![
         Step::new(
@@ -15158,6 +15161,33 @@ fn steps_eff109() -> Vec<Step> {
         .present(&[("pkg/lock_use.py", "EFF109")]),
         Step::new(
             "both files as they were again",
+            vec![
+                save("pkg/lock_pool.py", LOCK_POOL),
+                save("pkg/lock_use.py", LOCK_USE),
+            ],
+        )
+        .present(&[("pkg/lock_use.py", "EFF109")]),
+        Step::new(
+            "the other holder hands the global lock to a function of the other module that gives it back",
+            vec![
+                Action::Save("pkg/lock_pool.py", format!("{LOCK_POOL}{give}")),
+                Action::Save("pkg/lock_use.py", handing),
+            ],
+        )
+        .absent(&[("pkg/lock_use.py", "EFF109")]),
+        Step::new(
+            "that function no longer gives the lock back",
+            vec![Action::Save(
+                "pkg/lock_pool.py",
+                format!(
+                    "{LOCK_POOL}{}",
+                    give.replace("lock.release()", "print(lock)")
+                ),
+            )],
+        )
+        .present(&[("pkg/lock_use.py", "EFF109")]),
+        Step::new(
+            "both files as they were at the start",
             vec![
                 save("pkg/lock_pool.py", LOCK_POOL),
                 save("pkg/lock_use.py", LOCK_USE),
