@@ -8591,7 +8591,8 @@ const FN_OK: &str = "from pkg.fn_base import FnBase\n\n\nclass Ok(FnBase):\n    
 /// function and the methods of a class while they carry the decorator. The help of a report in another module stops
 /// naming an allowed method once it no longer writes the attribute. A table of `call-owners`
 /// targets selects the classes of another module, whose construction it then names: a renamed
-/// class leaves it.
+/// class leaves it. One with `decorated-with` selects a function while one of its definitions
+/// carries the decorator.
 fn steps_function_tables() -> Vec<Step> {
     let contract = format!(
         "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"fn-tables\"\ntargets = [\"FnBase.count\"]\nallowed-writers = [{{ subclasses-of = [\"pkg.fn_base.FnBase\"], methods = \"bump\" }}]\n"
@@ -8605,6 +8606,14 @@ fn steps_function_tables() -> Vec<Step> {
         "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"ct-jobs\"\ntargets = [{{ modules = [\"pkg.ct_model\"], names = [\"Ct*\"] }}]\nforbidden-callers = [\"pkg.ct_use\"]\n"
     );
     let ct_use = "from pkg.ct_model import CtJob\n\n\ndef make():\n    return CtJob()\n";
+    let marked = format!(
+        "{CONFIG}\n[[tool.heki.call-owners]]\nname = \"cd-marked\"\ntargets = [{{ decorated-with = [\"pkg.cd_reg.register\"] }}]\nallowed-callers = [\"pkg.cd_reg\"]\n"
+    );
+    let cd_model = |decorator: &str| {
+        format!(
+            "import sys\n\nfrom pkg.cd_reg import register\n\nif sys.platform == \"win32\":\n\n{decorator}    def start():\n        pass\n\nelse:\n\n    def start():\n        pass\n"
+        )
+    };
     let decorated = format!(
         "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"fn-decorated\"\ntargets = [\"FnBase.count\"]\nallowed-writers = [{{ decorated-with = [\"pkg.fn_reg.register\"] }}]\n"
     );
@@ -8718,6 +8727,41 @@ fn steps_function_tables() -> Vec<Step> {
             ],
         )
         .absent(&[("pkg/ct_use.py", "MUT204")]),
+        Step::new(
+            "a call target table names a decorator no definition of the called function carries",
+            vec![
+                Action::Configure(marked),
+                Action::Create(
+                    "pkg/cd_reg.py",
+                    "def register(obj):\n    return obj\n".to_owned(),
+                ),
+                Action::Create("pkg/cd_model.py", cd_model("")),
+                Action::Create(
+                    "pkg/cd_use.py",
+                    "from pkg.cd_model import start\n\n\ndef use():\n    start()\n".to_owned(),
+                ),
+            ],
+        )
+        .absent(&[("pkg/cd_use.py", "MUT204")]),
+        Step::new(
+            "one of its two definitions takes the decorator",
+            vec![save("pkg/cd_model.py", &cd_model("    @register\n"))],
+        )
+        .present(&[("pkg/cd_use.py", "MUT204")]),
+        Step::new(
+            "it loses the decorator again",
+            vec![save("pkg/cd_model.py", &cd_model(""))],
+        )
+        .absent(&[("pkg/cd_use.py", "MUT204")]),
+        Step::new(
+            "the files of the decorated target and the contract are removed",
+            vec![
+                Action::Delete("pkg/cd_use.py"),
+                Action::Delete("pkg/cd_model.py"),
+                Action::Delete("pkg/cd_reg.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
     ]
 }
 

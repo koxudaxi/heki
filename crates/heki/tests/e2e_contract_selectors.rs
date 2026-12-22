@@ -1684,6 +1684,450 @@ fn decorated_with_allows_the_methods_of_the_classes_a_registry_marks() {
     );
 }
 
+/// Functions with one definition and with several, each writing `pkg.state.COUNTS`: whichever
+/// branch a run takes binds the name.
+const REDEFINED: &str = r#"import sys
+from typing import overload
+
+from pkg import state
+from pkg.registry import other, register
+
+if sys.platform == "win32":
+
+    @register
+    def alike(key: str) -> None:
+        state.COUNTS[key] = 1
+
+else:
+
+    @register
+    def alike(key: str) -> None:
+        state.COUNTS[key] = 2
+
+
+if sys.platform == "win32":
+
+    @register
+    def differing(key: str) -> None:
+        state.COUNTS[key] = 1
+
+else:
+
+    @other
+    def differing(key: str) -> None:
+        state.COUNTS[key] = 2
+
+
+try:
+    import fast
+
+    @other
+    def caught(key: str) -> None:
+        state.COUNTS[key] = fast.count()
+
+except ImportError:
+
+    @register
+    def caught(key: str) -> None:
+        state.COUNTS[key] = 2
+
+
+if sys.platform == "win32":
+
+    def plain_first(key: str) -> None:
+        state.COUNTS[key] = 1
+
+else:
+
+    @register
+    def plain_first(key: str) -> None:
+        state.COUNTS[key] = 2
+
+
+try:
+    import faster
+
+    @register
+    def plain_last(key: str) -> None:
+        state.COUNTS[key] = faster.count()
+
+except ImportError:
+
+    def plain_last(key: str) -> None:
+        state.COUNTS[key] = 2
+
+
+@overload
+def signed(key: str) -> None: ...
+@overload
+def signed(key: int) -> None: ...
+@register
+def signed(key) -> None:
+    state.COUNTS[key] = 1
+
+
+@register
+@overload
+def signed_plain(key: str) -> None: ...
+@overload
+def signed_plain(key: int) -> None: ...
+def signed_plain(key) -> None:
+    state.COUNTS[key] = 1
+
+
+if sys.platform == "win32":
+
+    @overload
+    def signed_twice(key: str) -> None: ...
+    @overload
+    def signed_twice(key: int) -> None: ...
+    @register
+    def signed_twice(key) -> None:
+        state.COUNTS[key] = 1
+
+else:
+
+    @overload
+    def signed_twice(key: str) -> None: ...
+    @overload
+    def signed_twice(key: int) -> None: ...
+    def signed_twice(key) -> None:
+        state.COUNTS[key] = 2
+
+
+class Box:
+    @register
+    @property
+    def getter(self) -> int:
+        state.COUNTS["get"] = 1
+        return 1
+
+    @register
+    @property
+    def with_setter(self) -> int:
+        state.COUNTS["get"] = 1
+        return 1
+
+    @with_setter.setter
+    def with_setter(self, value: int) -> None:
+        state.COUNTS["set"] = value
+
+
+def plain(key: str) -> None:
+    state.COUNTS[key] = 3
+"#;
+
+/// The functions of [`REDEFINED`] that `contract` reports with `rule`, by name.
+fn redefined(name: &str, rule: &str, contract: &str) -> Vec<String> {
+    let p = Project::new(&format!("selectors_redefined_{name}"));
+    let called = [
+        "alike",
+        "differing",
+        "caught",
+        "plain_first",
+        "plain_last",
+        "signed",
+        "signed_plain",
+        "signed_twice",
+        "plain",
+    ];
+    let users: String = (called.iter())
+        .map(|f| format!("\n\ndef {f}():\n    m.{f}(\"a\")\n"))
+        .collect();
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write("heki.toml", contract)
+        .write("pkg/__init__.py", "")
+        .write("pkg/state.py", "COUNTS: dict[str, int] = {}\n")
+        .write(
+            "pkg/registry.py",
+            "def register(f):\n    return f\n\n\ndef other(f):\n    return f\n",
+        )
+        .write("pkg/m.py", REDEFINED)
+        .write("pkg/use.py", &format!("from pkg import m\n{users}"));
+    let (code, stdout, stderr) = p.check(&["--select", rule, "--output-format", "json"]);
+    assert!(code == 0 || code == 1, "{stdout}{stderr}");
+    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let mut out: Vec<String> = (diags.iter())
+        .map(|d| d["qualname"].as_str().unwrap().to_owned())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// A name with several definitions is allowed by `decorated-with` when each of them carries a
+/// listed decorator, since heki judges what the definitions do together: a definition with
+/// another decorator, or none, would pass as an allowed writer otherwise. So it is with every
+/// list that takes code out of a contract. The `typing.overload` signatures and the accessors
+/// of a property are no definitions of their own.
+#[test]
+fn decorated_with_takes_out_a_name_whose_every_definition_carries_the_decorator() {
+    let left_in = [
+        "Box.with_setter",
+        "caught",
+        "differing",
+        "plain",
+        "plain_first",
+        "plain_last",
+        "signed_plain",
+        "signed_twice",
+    ];
+    let cases = [
+        (
+            "allowed",
+            "MUT201",
+            "[[write-owners]]\nname = \"counts\"\ntargets = [\"pkg.state.COUNTS\"]\nallowed-writers = [{ decorated-with = [\"pkg.registry.register\"] }]\n",
+        ),
+        (
+            "boundary_exclude",
+            "EFF201",
+            "[[effect-boundaries]]\nname = \"counts\"\nscopes = [\"pkg.m\"]\nexclude = [{ decorated-with = [\"pkg.registry.register\"] }]\nforbid-writes = [\"pkg.state.COUNTS\"]\n",
+        ),
+        (
+            "forbidden_exclude",
+            "MUT201",
+            "[[write-owners]]\nname = \"counts\"\ntargets = [\"pkg.state.COUNTS\"]\nforbidden-writers = [{ modules = [\"pkg.m\"], exclude = [{ decorated-with = [\"pkg.registry.register\"] }] }]\n",
+        ),
+    ];
+    for (name, rule, contract) in cases {
+        assert_eq!(redefined(name, rule, contract), left_in, "{name}");
+    }
+}
+
+/// A name with several definitions is in a forbidden list, a scope, or the targets by
+/// `decorated-with` when one of them carries a listed decorator: what that definition does is
+/// what the contract forbids, whatever the others carry. So it is with an `exclude` entry of a
+/// table that allows. The signatures and accessors beside a plain definition mark nothing.
+#[test]
+fn decorated_with_covers_a_name_one_definition_of_which_carries_the_decorator() {
+    let covered = [
+        "alike",
+        "caught",
+        "differing",
+        "plain_first",
+        "plain_last",
+        "signed",
+        "signed_twice",
+    ];
+    let with_getter: Vec<&str> = ["Box.getter"].into_iter().chain(covered).collect();
+    let cases = [
+        (
+            "forbidden",
+            "MUT201",
+            "[[write-owners]]\nname = \"counts\"\ntargets = [\"pkg.state.COUNTS\"]\nforbidden-writers = [{ decorated-with = [\"pkg.registry.register\"] }]\n",
+            &with_getter[..],
+        ),
+        (
+            "scopes",
+            "EFF201",
+            "[[effect-boundaries]]\nname = \"counts\"\nscopes = [{ decorated-with = [\"pkg.registry.register\"] }]\nforbid-writes = [\"pkg.state.COUNTS\"]\n",
+            &with_getter[..],
+        ),
+        (
+            "allowed_exclude",
+            "MUT201",
+            "[[write-owners]]\nname = \"counts\"\ntargets = [\"pkg.state.COUNTS\"]\nallowed-writers = [{ modules = [\"pkg.m\"], exclude = [{ decorated-with = [\"pkg.registry.register\"] }] }]\n",
+            &with_getter[..],
+        ),
+        (
+            "targets",
+            "MUT204",
+            "[[call-owners]]\nname = \"registered\"\ntargets = [{ decorated-with = [\"pkg.registry.register\"] }]\nallowed-callers = [\"pkg.registry\"]\n",
+            &covered[..],
+        ),
+    ];
+    for (name, rule, contract, expected) in cases {
+        assert_eq!(redefined(name, rule, contract), expected, "{name}");
+    }
+}
+
+/// The targets of a call contract may call each other, as parts of the guarded operation. A
+/// function is one when every definition of it is selected: what the undecorated definition of
+/// `start` calls is outside the operation, and so are the calls of `start`. The same holds where
+/// each target is judged alone.
+#[test]
+fn a_target_by_one_of_its_definitions_is_no_allowed_caller_of_the_others() {
+    let calls = |name: &str, targets: &str, each_other: &str| {
+        let p = Project::new(&format!("selectors_redefined_targets_{name}"));
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "[project]\nname = \"t\"\n\n[[tool.heki.call-owners]]\nname = \"registered\"\ntargets = [{targets}]\nallowed-callers = [\"pkg.registry\"]\n{each_other}"
+            ),
+        )
+        .write("pkg/__init__.py", "")
+        .write("pkg/registry.py", "def register(f):\n    return f\n")
+        .write(
+            "pkg/m.py",
+            r#"import sys
+
+from pkg.registry import register
+
+
+@register
+def stop() -> None: ...
+
+
+if sys.platform == "win32":
+
+    @register
+    def start() -> None:
+        stop()
+
+else:
+
+    def start() -> None:
+        stop()
+
+
+@register
+def restart() -> None:
+    stop()
+    start()
+
+
+def plain() -> None:
+    start()
+"#,
+        );
+        let lines = reports_lines(&p, "MUT204").into_iter();
+        lines.map(|(_, line)| line).collect::<Vec<u64>>()
+    };
+    let marked = r#"{ decorated-with = ["pkg.registry.register"] }"#;
+    assert_eq!(calls("together", marked, ""), [14, 19, 29]);
+    // An entry naming the function names each of its definitions.
+    let named = format!("{marked}, \"pkg.m.start\"");
+    assert_eq!(calls("named", &named, ""), [29]);
+    let alone = "targets-call-each-other = \"report\"\n";
+    assert_eq!(calls("alone", marked, alone), [14, 19, 24, 25, 29]);
+}
+
+/// A call counts as announcing the change (`invalidators`) when every definition of the function
+/// carries the decorator: on the other branch nothing is announced.
+#[test]
+fn decorated_with_takes_a_call_as_announcing_where_every_definition_carries_the_decorator() {
+    let p = Project::new("selectors_redefined_invalidators");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.invalidation]]\nname = \"counts\"\ntargets = [\"pkg.box.Box.items\"]\ninvalidators = [{ decorated-with = [\"pkg.registry.register\"] }]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/registry.py",
+        "def register(f):\n    return f\n\n\ndef other(f):\n    return f\n",
+    )
+    .write(
+        "pkg/box.py",
+        r#"import sys
+
+from pkg.registry import other, register
+
+if sys.platform == "win32":
+
+    @register
+    def alike() -> None: ...
+
+    @register
+    def differing() -> None: ...
+
+    @register
+    def plain_last() -> None: ...
+
+else:
+
+    @register
+    def alike() -> None: ...
+
+    @other
+    def differing() -> None: ...
+
+    def plain_last() -> None: ...
+
+
+class Box:
+    def __init__(self) -> None:
+        self.items: list[int] = []
+
+    def announced(self) -> None:
+        self.items.append(1)
+        alike()
+
+    def by_one(self) -> None:
+        self.items.append(1)
+        differing()
+
+    def by_one_of_two(self) -> None:
+        self.items.append(1)
+        plain_last()
+"#,
+    );
+    assert_eq!(
+        reports_lines(&p, "MUT208"),
+        [("pkg/box.py".to_owned(), 36), ("pkg/box.py".to_owned(), 40)]
+    );
+}
+
+/// The home's walk ends (`ends-at`) at a function one definition of which carries the decorator,
+/// unless a definition carries none: the walk goes on there, and what it reads is compared.
+#[test]
+fn a_walk_goes_on_in_a_function_with_an_undecorated_definition() {
+    let p = Project::new("selectors_redefined_ends_at");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.walk-mirrors]]\nname = \"models\"\nhome = \"pkg.m.generate\"\nmirrors = [\"pkg.stats.count\"]\nends-at = [{ decorated-with = [\"pkg.registry.register\"] }]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/registry.py",
+        "def register(f):\n    return f\n\n\ndef other(f):\n    return f\n",
+    )
+    .write(
+        "pkg/m.py",
+        r#"import sys
+
+from pkg.registry import other, register
+
+
+@register
+def write_model(schema) -> None: ...
+
+
+if sys.platform != "win32":
+
+    def plain_first(operation) -> None:
+        write_model(operation["body"])
+
+    @register
+    def differing(header) -> None: ...
+
+else:
+
+    @register
+    def plain_first(operation) -> None: ...
+
+    @other
+    def differing(header) -> None: ...
+
+
+def generate(doc) -> None:
+    plain_first(doc["operation"])
+    differing(doc["header"])
+"#,
+    )
+    .write(
+        "pkg/stats.py",
+        "def count(doc):\n    operation = doc[\"operation\"]\n    return [operation[\"id\"]]\n",
+    );
+    let (_, listed, stderr) = p.heki(&["inspect", "--walk", "models"]);
+    let compared = listed.lines().take_while(|l| !l.starts_with("mirror"));
+    let places: Vec<&str> = compared
+        .filter(|l| l.starts_with("  "))
+        .filter_map(|l| l.split_whitespace().next())
+        .collect();
+    assert_eq!(places, ["header", "operation/body"], "{listed}{stderr}");
+    assert_eq!(reports_lines(&p, "MUT209").len(), 2);
+}
+
 #[test]
 fn groups_hold_function_tables() {
     let cases = [

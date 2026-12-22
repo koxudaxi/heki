@@ -7,15 +7,16 @@
 //! facts.
 
 use super::{
-    AccessGroups, Accessed, Allowance, AllowanceKeys, CallTargetText, ContractClasses,
-    DelegatedReport, Delegations, FunctionMatcher, InsideAllowed, MemberPattern, MergedReports,
-    Named, Overrides, References, Sites, UnresolvedMode, allows_own_receiver, attribution,
-    binds_receiver, counts_references, delegated_reports, escaping_for, implemented_within,
-    matched_name, named_protocols, placed_functions, project_classes, targets_call_each_other,
+    AccessGroups, Accessed, Allowance, AllowanceKeys, ContractClasses, DelegatedReport,
+    Delegations, FunctionMatcher, InsideAllowed, MemberPattern, MergedReports, Named, Overrides,
+    References, Sites, UnresolvedMode, allows_own_receiver, attribution, binds_receiver,
+    counts_references, delegated_reports, escaping_for, implemented_within, matched_name,
+    named_protocols, placed_functions, project_classes, targets_call_each_other,
 };
 use crate::allowance_uses::AllowanceUses;
 use crate::allowance_uses::par;
 use crate::patterns::{ModuleIndex, PartIndex};
+use crate::selector::{selected_functions, selected_methods};
 use crate::{
     CheckContext, DottedPattern, RuleConfigError, SitesByCaller, def_spellings, last_name,
     module_of, split_last_dot,
@@ -27,13 +28,93 @@ use heki_effect::{
     AccessKind, BoundCallee, CallHop, CallSite, ContractClass, ExternalAccess, FuncKey,
     ProjectDecls, SiteRole,
 };
-use heki_env::flags;
+use heki_env::{CallOwnerTarget, FunctionEntry, flags};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
+
+/// A `call-owners` target as the rules read it: a pattern as written, or one function a
+/// selector table selects, by its dotted name.
+pub(crate) struct CallTargetText {
+    /// The diagnostic target and baseline key.
+    pub text: String,
+    /// A function a selector table selects: the target names that function alone. Read as a
+    /// pattern, its `Class.method` text would name the overrides in every subclass too, the
+    /// ones the table's exclusions and module restriction leave out included.
+    selected: bool,
+    /// What the target does is part of the guarded operation, so it may call the other targets:
+    /// a table selects the function as a list allowing it does, by each of its definitions.
+    pub(super) in_operation: bool,
+}
+
+impl CallTargetText {
+    /// A target text as configured.
+    pub(crate) fn pattern(text: &str) -> Self {
+        Self {
+            text: text.to_owned(),
+            selected: false,
+            in_operation: true,
+        }
+    }
+
+    /// The matcher of the functions the target names: a pattern names what
+    /// [`FunctionMatcher::new`] names, a selected function itself only.
+    pub(crate) fn matcher(
+        &self,
+        cx: &CheckContext<'_>,
+        all_classes: &ContractClasses,
+        context: &'static str,
+    ) -> Result<FunctionMatcher, RuleConfigError> {
+        if self.selected {
+            FunctionMatcher::named(&self.text, context)
+        } else {
+            FunctionMatcher::new(cx, all_classes, &self.text, context)
+        }
+    }
+}
+
+/// The targets of `call-owners` entries: a pattern as written, and for a selector table each
+/// function it selects, which names that function and nothing else ([`CallTargetText`]). The
+/// rules and the contract roles read targets from here alone.
+pub(crate) fn call_owner_targets(
+    cx: &CheckContext<'_>,
+    entries: &[CallOwnerTarget],
+    context: &'static str,
+) -> Result<Vec<CallTargetText>, RuleConfigError> {
+    let mut texts = Vec::new();
+    for entry in entries {
+        let mut operation = None;
+        let selected = match entry {
+            CallOwnerTarget::Entry(FunctionEntry::Table(table)) => {
+                let read = |key| selected_functions(cx, (entry.text(), table), key, false);
+                let selected = read(context)?;
+                operation = Some(read("call-owners.allowed-callers")?);
+                selected
+            }
+            CallOwnerTarget::Methods(table) => Arc::new(selected_methods(
+                cx,
+                &project_classes(cx),
+                (entry.text(), table),
+                context,
+            )?),
+            CallOwnerTarget::Entry(pattern) => {
+                texts.push(CallTargetText::pattern(pattern.text()));
+                continue;
+            }
+        };
+        let mut keys: Vec<&FuncKey> = selected.iter().collect();
+        keys.sort();
+        texts.extend(keys.iter().map(|k| CallTargetText {
+            text: format!("{}.{}", k.module, k.qualname),
+            selected: true,
+            in_operation: operation.as_ref().is_none_or(|o| o.contains(*k)),
+        }));
+    }
+    Ok(texts)
+}
 
 /// One call target: a project function, a method (with its overrides in subclasses), or a class
 /// (constructing it).
@@ -971,11 +1052,12 @@ pub(crate) fn mut204<'c>(
         let unresolved = UnresolvedMode::named(rule.unresolved.as_deref());
         let context = "call-owners.targets";
         let subclasses = Subclasses::of(rule.subclasses, flags::SUBCLASSES);
-        let texts = super::call_owner_targets(cx, &rule.targets, context)?;
+        let texts = call_owner_targets(cx, &rule.targets, context)?;
         let targets = parse_call_targets(cx, &all_classes, &texts, context, subclasses)?;
         // The targets may call each other: a call of the guarded operation is checked where it
         // is made, so what the operation does inside is part of it.
-        let guarded = Arc::clone(&targets.functions);
+        let operation = (0..texts.len()).filter(|&t| texts[t].in_operation);
+        let guarded = (Arc::clone(&targets.functions), operation.collect());
         rules.push(CallOwnerRule {
             label: heki_env::contract_label(&rule.name),
             targets,
@@ -986,7 +1068,7 @@ pub(crate) fn mut204<'c>(
                 },
                 Overrides::Project(cx),
             )?
-            .with_targets(guarded)
+            .with_targets(guarded.0, guarded.1)
             .with_attribution(attribution(rule.attribution.as_deref()))
             .with_own_receiver(allows_own_receiver(rule.own_receiver.as_deref()))
             .with_protocols(named_protocols(

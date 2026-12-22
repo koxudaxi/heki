@@ -3,9 +3,7 @@
 
 use crate::allowance_uses::{AllowanceUses, OwnerMarks};
 use crate::premises::{self, OpenCause, Told};
-use crate::selector::{
-    FunctionSelector, attribute_target, selected_by_entry, selected_functions, selected_methods,
-};
+use crate::selector::{FunctionSelector, attribute_target, selected_by_entry, selected_functions};
 use crate::{
     CheckContext, DottedPattern, FnSites, GLOB_CHARACTERS, ModuleUnit, RuleConfigError,
     SitesByCaller, SitesBySpan, def_spellings, has_glob_syntax, last_name, module_of,
@@ -2846,18 +2844,19 @@ impl std::ops::Deref for Matchers {
 }
 
 /// The functions a `call-owners` contract guards, and which of its targets (indices into the
-/// matchers) the allowance treats as guarded: all of them, or the group a call of the contract
-/// is judged for (`targets-call-each-other = "report"`).
+/// matchers, ascending) the allowance treats as part of the guarded operation: those that are it
+/// in every definition ([`CallTargetText`]), or of them the group a call of the contract is
+/// judged for (`targets-call-each-other = "report"`).
 #[derive(Debug, Clone, PartialEq)]
 struct GuardedTargets {
     matchers: Arc<FunctionMatchers>,
-    only: Option<Vec<usize>>,
+    only: Vec<usize>,
 }
 
 impl GuardedTargets {
     fn any(&self, key: &FuncKey) -> bool {
-        (self.matchers.matching(key).iter())
-            .any(|&i| (self.only.as_ref()).is_none_or(|o| o.binary_search(&i).is_ok()))
+        let named = self.matchers.matching(key);
+        named.iter().any(|i| self.only.binary_search(i).is_ok())
     }
 }
 
@@ -2969,77 +2968,6 @@ fn is_public_underscore_name(name: &str) -> bool {
         ["_asdict", "_field_defaults", "_fields", "_make", "_replace"];
     let inner = name.strip_prefix('_').and_then(|n| n.strip_suffix('_'));
     inner.is_some_and(|n| !n.is_empty()) || NAMEDTUPLE_API.contains(&name)
-}
-
-/// A `call-owners` target as the rules read it: a pattern as written, or one function a
-/// selector table selects, by its dotted name.
-pub(crate) struct CallTargetText {
-    /// The diagnostic target and baseline key.
-    pub text: String,
-    /// A function a selector table selects: the target names that function alone. Read as a
-    /// pattern, its `Class.method` text would name the overrides in every subclass too, the
-    /// ones the table's exclusions and module restriction leave out included.
-    selected: bool,
-}
-
-impl CallTargetText {
-    /// A target text as configured.
-    pub(crate) fn pattern(text: &str) -> Self {
-        Self {
-            text: text.to_owned(),
-            selected: false,
-        }
-    }
-
-    /// The matcher of the functions the target names: a pattern names what
-    /// [`FunctionMatcher::new`] names, a selected function itself only.
-    pub(crate) fn matcher(
-        &self,
-        cx: &CheckContext<'_>,
-        all_classes: &ContractClasses,
-        context: &'static str,
-    ) -> Result<FunctionMatcher, RuleConfigError> {
-        if self.selected {
-            FunctionMatcher::named(&self.text, context)
-        } else {
-            FunctionMatcher::new(cx, all_classes, &self.text, context)
-        }
-    }
-}
-
-/// The targets of `call-owners` entries: a pattern as written, and for a selector table each
-/// function it selects, which names that function and nothing else ([`CallTargetText`]). The
-/// rules and the contract roles read targets from here alone.
-pub(crate) fn call_owner_targets(
-    cx: &CheckContext<'_>,
-    entries: &[CallOwnerTarget],
-    context: &'static str,
-) -> Result<Vec<CallTargetText>, RuleConfigError> {
-    let mut texts = Vec::new();
-    for entry in entries {
-        let selected = match entry {
-            CallOwnerTarget::Entry(FunctionEntry::Table(table)) => {
-                selected_functions(cx, (entry.text(), table), context, false)?
-            }
-            CallOwnerTarget::Methods(table) => Arc::new(selected_methods(
-                cx,
-                &project_classes(cx),
-                (entry.text(), table),
-                context,
-            )?),
-            CallOwnerTarget::Entry(pattern) => {
-                texts.push(CallTargetText::pattern(pattern.text()));
-                continue;
-            }
-        };
-        let mut keys: Vec<&FuncKey> = selected.iter().collect();
-        keys.sort();
-        texts.extend(keys.iter().map(|k| CallTargetText {
-            text: format!("{}.{}", k.module, k.qualname),
-            selected: true,
-        }));
-    }
-    Ok(texts)
 }
 
 /// A `call-owners` target as the summaries read it, before the project's functions are listed:
@@ -3586,13 +3514,11 @@ impl Allowance {
         self.names_allowed(key) || !self.in_scope(key)
     }
 
-    /// The same allowance, with the guarded functions `targets` allowed too.
-    pub(crate) fn with_targets(self, targets: Arc<FunctionMatchers>) -> Self {
+    /// The same allowance, with the guarded functions `only` (indices into `matchers`, ascending)
+    /// allowed too.
+    pub(crate) fn with_targets(self, matchers: Arc<FunctionMatchers>, only: Vec<usize>) -> Self {
         Self {
-            targets: Some(GuardedTargets {
-                matchers: targets,
-                only: None,
-            }),
+            targets: Some(GuardedTargets { matchers, only }),
             ..self
         }
     }
@@ -3602,9 +3528,11 @@ impl Allowance {
     /// just those.
     pub(crate) fn guarding_only(&self, group: &[usize]) -> Self {
         Self {
-            targets: self.targets.clone().map(|t| GuardedTargets {
-                only: Some(group.to_vec()),
-                ..t
+            targets: self.targets.as_ref().map(|t| GuardedTargets {
+                matchers: Arc::clone(&t.matchers),
+                only: (group.iter().copied())
+                    .filter(|i| t.only.binary_search(i).is_ok())
+                    .collect(),
             }),
             ..self.clone()
         }
@@ -8708,8 +8636,8 @@ pub(crate) fn delegated_reports<'k>(
 mod call_owners;
 
 pub(crate) use call_owners::{
-    CallTargets, FunctionMatchers, Subclasses, call_verb, called_members, group_texts, mut204,
-    parse_call_targets, site_callee,
+    CallTargetText, CallTargets, FunctionMatchers, Subclasses, call_owner_targets, call_verb,
+    called_members, group_texts, mut204, parse_call_targets, site_callee,
 };
 
 /// A store binding `__setattr__` or `__delattr__` after a class body, and what it does to the

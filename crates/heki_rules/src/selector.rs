@@ -9,11 +9,12 @@ use crate::mut_rules::{
     parse_targets, with_subclasses,
 };
 use crate::{CheckContext, DottedPattern, NamePart, RuleConfigError, module_of};
-use heki_effect::resolver::{ClassDecl, PROTOCOL_BASES};
+use heki_effect::resolver::{ClassDecl, DecoratorObjects, PROTOCOL_BASES};
 use heki_effect::{Asker, ContractClass, FuncKey, ProjectDecls};
 use heki_env::{AttributeTable, ClassEntry, ClassTable, FunctionEntry, FunctionTable, TESTS};
 use heki_semantic::mangling;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::borrow::Cow;
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// Why a selector table names nothing, or why one of its `exclude` entries removes nothing, in
@@ -508,6 +509,8 @@ struct FunctionKeys {
     names: Vec<NamePart>,
     subclasses_of: Vec<String>,
     decorated_with: Vec<String>,
+    /// The definitions `decorated-with` needs a decorator on ([`every_definition`]).
+    every_definition: Option<bool>,
     methods: Option<NamePart>,
 }
 
@@ -520,6 +523,16 @@ enum FunctionKey {
     SubclassesOf,
     DecoratedWith,
     Methods,
+}
+
+/// Which definitions of one name, judged together, `decorated-with` needs a listed decorator on:
+/// every one (`Some(true)`) for a key that takes code out of what the contract checks or counts it
+/// as doing what is asked for, one (`Some(false)`) for a key saying what is checked. `ends-at`
+/// says what is compared and stops the walk there: one, and none without a decorator (`None`).
+fn every_definition(context: &str) -> Option<bool> {
+    let key = context.rsplit('.').next().unwrap_or(context);
+    let takes_out = key.starts_with("allow") || matches!(key, "exclude" | "invalidators");
+    (key != "ends-at").then_some(takes_out)
 }
 
 fn name_parts(texts: &[String], context: &'static str) -> Result<Vec<NamePart>, RuleConfigError> {
@@ -567,26 +580,30 @@ fn derives_from_cached(project: &ProjectDecls, fqn: &str, bases: &FxHashSet<Stri
     bases.contains(&canon) || bases.iter().any(|base| project.derives_from(&canon, base))
 }
 
-/// Whether the project function `key` carries one of the decorators in `listed`, or is a method
-/// of a project class carrying one, told by the object each decorator is bound to. The
-/// declarations keep the decorators of a function but those that return it as defined
-/// (`staticmethod`, `typing.final`), and only when each definition of its name has one.
-fn decorated_in(project: &ProjectDecls, key: &FuncKey, listed: &FxHashSet<String>) -> bool {
-    let mut own = (project.function_decl(key))
+/// Whether the definitions of the project function `key` that `every` asks for
+/// ([`every_definition`]) carry one of the decorators in `listed`, or it is a method of a project
+/// class carrying one, told by the object each decorator is bound to. The declarations keep the decorators of a function but those that
+/// return it as defined (`staticmethod`, `typing.final`).
+fn decorated_in(
+    project: &ProjectDecls,
+    key: &FuncKey,
+    listed: &FxHashSet<String>,
+    every: Option<bool>,
+) -> bool {
+    let definitions = (project.function_decl(key))
         .and_then(|f| f.decorator_objects.as_deref())
-        .into_iter()
-        .flatten()
-        .flat_map(|definition| definition.iter());
+        .unwrap_or_default();
+    let marked = |d: &DecoratorObjects| d.iter().any(|o| listed.contains(&project.canonical(o)));
     let by_class = || {
         (owner_class(project, key))
             .and_then(|class| project.class_decl(&class))
             .is_some_and(|decl| carries(project, decl, listed))
     };
-    own.any(|d| listed.contains(&project.canonical(d))) || by_class()
-}
-
-fn decorated(project: &ProjectDecls, key: &FuncKey, written: &[String]) -> bool {
-    decorated_in(project, key, &decorators(project, written))
+    let as_asked = |d: &DecoratorObjects| match every {
+        Some(every) => !every || marked(d),
+        None => !d.is_empty(),
+    };
+    definitions.iter().any(marked) && definitions.iter().all(as_asked) || by_class()
 }
 
 /// The class holding the method `key` by its fqn, when `key` is a method of a project class.
@@ -596,15 +613,17 @@ fn owner_class(project: &ProjectDecls, key: &FuncKey) -> Option<String> {
     project.is_project_class(&fqn).then_some(fqn)
 }
 
-/// A function table onto `nodes` after the entries of its `exclude`; its position.
+/// A function table onto `nodes` after the entries of its `exclude`, which take code out of what
+/// it selects, and so back into what it takes out; its position.
 fn push_function(
     table: &FunctionTable,
     context: &'static str,
+    every: Option<bool>,
     nodes: &mut Vec<FunctionNode>,
 ) -> Result<usize, RuleConfigError> {
-    let exclude = function_excluded(table, context, nodes)?;
+    let exclude = function_excluded(table, context, every.map(|e| !e), nodes)?;
     nodes.push(FunctionNode {
-        selects: FunctionSelects::Table(Box::new(FunctionKeys::new(table, context)?)),
+        selects: FunctionSelects::Table(Box::new(FunctionKeys::new(table, context, every)?)),
         exclude,
     });
     Ok(nodes.len() - 1)
@@ -615,6 +634,7 @@ fn push_function(
 fn function_excluded(
     table: &FunctionTable,
     context: &'static str,
+    every: Option<bool>,
     nodes: &mut Vec<FunctionNode>,
 ) -> Result<Vec<(String, usize)>, RuleConfigError> {
     let mut exclude = Vec::new();
@@ -628,7 +648,7 @@ fn function_excluded(
                 });
                 nodes.len() - 1
             }
-            FunctionEntry::Table(t) => push_function(t, context, nodes)?,
+            FunctionEntry::Table(t) => push_function(t, context, every, nodes)?,
         };
         exclude.push((e.text().to_owned(), at));
     }
@@ -636,8 +656,12 @@ fn function_excluded(
 }
 
 impl FunctionKeys {
-    /// The keys of `table`.
-    fn new(table: &FunctionTable, context: &'static str) -> Result<Self, RuleConfigError> {
+    /// The keys of `table`, with [`Self::every_definition`].
+    fn new(
+        table: &FunctionTable,
+        context: &'static str,
+        every_definition: Option<bool>,
+    ) -> Result<Self, RuleConfigError> {
         let mut literal_modules = FxHashSet::default();
         let mut glob_modules = Vec::new();
         for module in &table.modules {
@@ -656,6 +680,7 @@ impl FunctionKeys {
             names: name_parts(&table.names, context)?,
             subclasses_of: table.subclasses_of.clone(),
             decorated_with: table.decorated_with.clone(),
+            every_definition,
             methods: (table.methods.as_ref())
                 .map(|m| NamePart::new(m, m, context))
                 .transpose()?,
@@ -731,10 +756,13 @@ impl FunctionKeys {
                 Some(refs) => derives_from_cached(project, &c, &refs.bases),
                 None => derives_from(project, &c, &self.subclasses_of),
             }),
-            FunctionKey::DecoratedWith => match refs {
-                Some(refs) => decorated_in(project, func, &refs.decorators),
-                None => decorated(project, func, &self.decorated_with),
-            },
+            FunctionKey::DecoratedWith => {
+                let listed = refs.map_or_else(
+                    || Cow::Owned(decorators(project, &self.decorated_with)),
+                    |refs| Cow::Borrowed(&refs.decorators),
+                );
+                decorated_in(project, func, &listed, self.every_definition)
+            }
             FunctionKey::Methods => {
                 owner_class(project, func).is_some()
                     && (self.methods.iter())
@@ -760,9 +788,10 @@ impl FunctionKeys {
 }
 
 /// The project functions of the function tables one check has matched, by the inline form of
-/// each table, those of the tables covering nested code apart ([`selected_functions`]).
+/// each table, those of the tables covering nested code and of each reading of the definitions
+/// ([`every_definition`]) apart ([`selected_functions`]).
 #[derive(Default)]
-pub(crate) struct TableSelections(Mutex<[FxHashMap<String, Arc<FxHashSet<FuncKey>>>; 2]>);
+pub(crate) struct TableSelections(Mutex<[FxHashMap<String, Arc<FxHashSet<FuncKey>>>; 6]>);
 
 /// The project functions the function table `table`, written `text`, of the key `context`
 /// selects (`nested`: [`FunctionSelector::covering_nested`]), matched once per check: every
@@ -777,7 +806,11 @@ pub(crate) fn selected_functions(
         let tables = cx.table_selections.0.lock();
         tables.unwrap_or_else(PoisonError::into_inner)
     };
-    if let Some(selected) = kept()[usize::from(nested)].get(text) {
+    // The text of a table has the keys of the tables in its `exclude` too.
+    let apart = usize::from(text.contains("decorated-with"));
+    let read = every_definition(context).map_or(2, usize::from) * apart;
+    let read_alike = usize::from(nested) + 2 * read;
+    if let Some(selected) = kept()[read_alike].get(text) {
         return Ok(Arc::clone(selected));
     }
     let selector = FunctionSelector::new(table, context)?;
@@ -787,7 +820,7 @@ pub(crate) fn selected_functions(
         selector
     };
     let selected = Arc::new(selector.selected(cx.decls, &cx.code_keys()));
-    kept()[usize::from(nested)].insert(text.to_owned(), Arc::clone(&selected));
+    kept()[read_alike].insert(text.to_owned(), Arc::clone(&selected));
     Ok(selected)
 }
 
@@ -797,7 +830,8 @@ impl FunctionSelector {
         context: &'static str,
     ) -> Result<Self, RuleConfigError> {
         let mut nodes = Vec::new();
-        let exclude = function_excluded(table, context, &mut nodes)?;
+        let every = every_definition(context);
+        let exclude = function_excluded(table, context, every.map(|e| !e), &mut nodes)?;
         let mut literal_excludes = FxHashSet::default();
         let mut other_excludes = Vec::new();
         let mut literal_nodes = FxHashSet::default();
@@ -817,7 +851,7 @@ impl FunctionSelector {
             }
         }
         Ok(Self {
-            keys: FunctionKeys::new(table, context)?,
+            keys: FunctionKeys::new(table, context, every)?,
             exclude,
             literal_excludes,
             other_excludes,
