@@ -1269,10 +1269,8 @@ pub struct StoresElsewhere {
     /// instance of it or of a subclass. It constructs one
     /// passing an argument a case of the library constructor's row tests to pick the state
     /// (`Offline(transport=...)` of a subclass of `httpx.Client`), or unpacking arguments that
-    /// may, calls a catalog method setting the state on one
-    /// (`heki_kb::EcosystemEntry::sets_receiver_state`: `session.mount(prefix, adapter)`), or
-    /// changes or hands on the container the state is kept in
-    /// (`heki_kb::keeping_delegates_in`: `session.adapters[prefix] = adapter`).
+    /// may, or calls a catalog method setting the state on one
+    /// (`heki_kb::EcosystemEntry::sets_receiver_state`: `session.mount(prefix, adapter)`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub state_set_on: BTreeSet<String>,
     /// The globals of project modules, by fqn, on whose object it calls a catalog method that
@@ -15495,16 +15493,13 @@ impl ProjectDecls {
     /// whose class has the MRO `mro` (R3): a project class before the library class binds a
     /// name of [`EffectiveEcosystemKb::replaceable_names`] (Django's `Manager.get_queryset`, `QuerySet._fetch_all`,
     /// the `__init__` of a subclass of `httpx.Client`), in its body or methods or by a store
-    /// elsewhere, also through an instance of it ([`Self::bound_on_instances`]) or under a name
-    /// heki cannot read ([`Self::unnamed_on_instances`]), a project
+    /// elsewhere, also through an instance of it ([`Self::bound_on_instances`]), a project
     /// function decorating it binds its name to another object ([`Self::decorator_result`]), a
     /// decorator heki does not follow hands such a class to project code and a store through a
     /// value that may be a class object binds one of the names ([`Self::decorated_unfollowed`]),
     /// code may give an instance of such a class, or of the
     /// library class, a state the library's rows do not describe ([`Self::state_set_on`]: a
-    /// transport passed to the inherited constructor, an adapter mounted on it), a store lands
-    /// on the library class or on an instance of it under such a name or the method's own
-    /// ([`Self::bound_on_library_class`]), or a project
+    /// transport passed to the inherited constructor, an adapter mounted on it), or a project
     /// class deriving from the base whose methods the call runs on an instance it makes binds
     /// one of them otherwise than as the catalog allows ([`Self::effect_methods_replaced`]:
     /// a model's `save` behind `QuerySet.create`). The call then runs that binding, which the
@@ -15523,18 +15518,12 @@ impl ProjectDecls {
         {
             return true;
         }
-        let (library, method) = symbol.rsplit_once('.').unwrap_or((symbol, ""));
-        if self.bound_on_library_class(library, method, asker) {
-            return true;
-        }
+        let library = symbol
+            .rsplit_once('.')
+            .map_or(symbol, |(library, _)| library);
         let before = &mro[..mro.iter().position(|c| c == library).unwrap_or(mro.len())];
         let own = before.iter().filter(|c| self.is_project_class(c));
         let names = kb.replaceable_names(symbol);
-        // A name heki cannot read, stored on an instance, may be the method's own.
-        let looked_up: Vec<&str> = names.iter().copied().chain([method]).collect();
-        if (own.clone()).any(|c| self.unnamed_on_instances(c, &looked_up, asker)) {
-            return true;
-        }
         if names.is_empty() {
             return false;
         }
@@ -15559,39 +15548,11 @@ impl ProjectDecls {
                         .any(|n| self.bound_on_instances(c, d, n, asker))
             })
         };
-        // A value stored under such a name through a receiver of no project class (no
-        // annotation, `Any`, a protocol, a union of such, a library class), which may be an
-        // instance or the class object of any class (R1): of the library class, or of one whose
-        // state it keeps (a mounted adapter, a client's transport), whose rows' names its methods
-        // then run. Any value replaces the state the library reads under a name (a dict of
-        // adapters, a connection pool, [`Self::value_stored_on`]), one that may be a callable the
-        // method it calls (`response.request = None` replaces no session's `request`,
-        // [`Self::callable_stored_on`]).
-        let objects = || {
-            let library = std::iter::once(library).chain(kb.state_keepers(library));
-            (mro.first().cloned().into_iter())
-                .chain(library.map(str::to_owned))
-                .collect()
-        };
-        // A store on the library class itself, or on one whose state it keeps, under a name the
-        // rows of that class look up, or one that may be such a name.
-        let bound = |c: &str, names: &[&str]| {
-            (names.iter()).any(|n| self.bound_on_library_class(c, n, asker))
-        };
-        let called = |n: &str| self.callable_stored_on(n, objects, asker);
-        let replaced = |n: &str| {
-            self.value_stored_on(n, objects, asker) && (!kb.calls_looked_up(n) || called(n))
-        };
         own.clone().any(binds)
             || own.clone().any(on_instances)
             || names.iter().any(|n| self.lookup_rebound(before, n, asker))
             || own.clone().any(state_set)
             || self.state_set_on(library, asker)
-            || kb.delegates_of(symbol).any(|n| replaced(n))
-            || kb.keepers_looked_up(library).any(replaced)
-            || names.iter().any(|n| called(n))
-            || bound(library, &names)
-            || (kb.state_keepers(library)).any(|k| bound(k, &kb.looked_up(k).collect::<Vec<_>>()))
             || (own.into_iter().any(unfollowed)
                 && names.iter().any(|n| self.bound_on_classes(n, asker)))
     }

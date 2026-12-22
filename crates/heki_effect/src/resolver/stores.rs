@@ -38,7 +38,7 @@ use heki_ir::{
     BinOpKind, BlockId, BuiltinKind, CompareOpKind, FunctionId, InPlaceChanges, Inst, InstKind,
     IrFunction, LastBindings, Terminator, UnaryOpKind, VarId,
 };
-use heki_kb::{EffectiveEcosystemKb, FieldItems, StubLayers, keeping_delegates_in};
+use heki_kb::{EffectiveEcosystemKb, FieldItems, StubLayers};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::{Borrow, Cow};
 use std::cell::{OnceCell, RefCell};
@@ -200,8 +200,7 @@ fn untyped_callable_key(attr: &str) -> String {
 }
 
 /// The key an answer of [`ProjectDecls::callable_stored_on`] notes for a store under
-/// `attr`, and one of [`ProjectDecls::value_stored_on`]
-/// ([`Elsewhere::untyped_values`]).
+/// `attr` ([`Elsewhere::untyped_values`]).
 fn untyped_value_key(attr: &str) -> String {
     format!("^?{attr}")
 }
@@ -2600,8 +2599,7 @@ fn insts(f: &IrFunction) -> impl Iterator<Item = &Inst> {
 /// (`register(ITEMS)`, `return self.items`, the same test the module of a table uses on
 /// its own loads, [`heki_ir::Change::HandedOn`]) is listed too, as
 /// [`ChangedLoad::handed_on`], and so is a model's configuration
-/// ([`Classifier::thaws_config`]) and the container a library object may keep its delegates in
-/// ([`Classifier::changes_delegates`]).
+/// ([`Classifier::thaws_config`]).
 fn changed_loads<'f>(
     input: &'f ModuleInput<'_>,
     cx: &TypeCtx<'_>,
@@ -4817,15 +4815,6 @@ impl<'c, 'f> Classifier<'c, 'f> {
             if let LoadOf::Attr(model, MODEL_CONFIG) = load.of {
                 self.thaws_config(&mut out, model, load.dst);
             }
-            if let LoadOf::Attr(obj, attr) = load.of
-                && load.inner == 0
-            {
-                let waits = self.type_waits(obj);
-                waiting |= waits && keeping_delegates_in(attr).next().is_some();
-                if !waits {
-                    self.changes_delegates(out.foreign, obj, attr);
-                }
-            }
             if load.handed_on {
                 if self.container_waits(load.dst) || self.receiver_waits(load) {
                     waiting = true;
@@ -4895,12 +4884,6 @@ impl<'c, 'f> Classifier<'c, 'f> {
             }
         }
         for load in &self.s.changed {
-            if let LoadOf::Attr(obj, attr) = load.of
-                && load.inner == 0
-                && self.type_waits(obj)
-            {
-                self.changes_delegates(out.foreign, obj, attr);
-            }
             let adds = || *self.added_to(&budget, &additions, load.dst) != Added::default();
             if self.receiver_waits(load) && (load.handed_on || adds())
                 || load.handed_on && self.container_waits(load.dst)
@@ -5927,9 +5910,9 @@ impl<'c, 'f> Classifier<'c, 'f> {
 
     /// Files a store under `name` through `obj` that its declarations do not name the class of
     /// ([`StoresElsewhere::tied_stores`]), but the names [`Self::untyped_value`] files: a special
-    /// method through a receiver that may be a class object, and any name on a library class or
-    /// an instance of one, `*` for a name heki cannot read. Python looks a special method up on
-    /// the class: one stored on an instance (`client.__init__ = f`) runs for no call.
+    /// method through a receiver that may be a class object, and through a parameter a name heki
+    /// cannot read, `*` or `head*tail`. Python looks a special method up on the class: one stored
+    /// on an instance (`client.__init__ = f`) runs for no call.
     fn tied(&self, foreign: &mut Foreign, obj: VarId, name: &AttrName<'_>) {
         let (project, kb) = (self.cx.project, self.cx.kb);
         let mut names: Vec<String> = match name {
@@ -5950,44 +5933,24 @@ impl<'c, 'f> Classifier<'c, 'f> {
             };
             (foreign.tied_stores).insert((tie.clone(), name, true));
         };
-        let global = self.global_receiver(obj).map(StoreTie::Global);
         for n in &names {
-            let unread = n.contains('*');
-            (global.iter().filter(|_| unread)).for_each(|tie| file(tie, n));
             if let Some(tie) = &tie {
                 let param = matches!(tie, StoreTie::Param(..));
                 let any = param || *tie == StoreTie::Any;
-                if n == "__new__" || (any && is_special_name(n)) || (param && unread) {
+                if n == "__new__" || (any && is_special_name(n)) || (param && n.contains('*')) {
                     file(tie, n);
                 }
             }
         }
-        let (on_class, classes) = match (&tie, self.types.ty(obj)) {
-            (Some(StoreTie::Library(c)), _) => (true, vec![c.as_str()]),
-            (_, Some(Ty::OneOf(named))) => (true, named.iter().map(String::as_str).collect()),
-            _ => {
-                let members = self.types.ty(obj).map_or(&[][..], Ty::members).iter();
-                (false, members.map(|o| o.class.as_str()).collect())
-            }
+        let classes = match (&tie, self.types.ty(obj)) {
+            (Some(StoreTie::Library(c)), _) => std::slice::from_ref(c),
+            (_, Some(Ty::OneOf(named))) => &named[..],
+            _ => &[],
         };
-        // On an instance of a project class, a name heki cannot read may be one the methods of
-        // the class's library base look up. A method storing on its own `self` gives its class
-        // attributes it expects, and the keys of such an instance's namespace add none.
-        if let Some(unread) = names.iter().find(|n| n.contains('*'))
-            && !on_class
-            && !self.is_own_instance(obj)
-        {
-            let copies = |c: &str| matches!(name, AttrName::KeyOf(of) if of.iter().all(|s| project.keys_exist_in(s, c)));
-            let adds = |c: &&&str| project.is_project_class(c) && !copies(c);
-            let own: Vec<String> = (classes.iter().filter(adds).map(|c| (*c).to_owned())).collect();
-            if !own.is_empty() {
-                file(&StoreTie::Classes(own), unread);
-            }
-        }
-        let library = |c: &&str| !project.is_project_class(c) && !of_any_class(c);
-        for class in (classes.into_iter().filter(library)).flat_map(|c| kb.classes_named(c)) {
+        let library = |c: &&String| !project.is_project_class(c) && !of_any_class(c);
+        for class in (classes.iter().filter(library)).flat_map(|c| kb.classes_named(c)) {
             let tie = StoreTie::Library(class);
-            for n in (names.iter()).filter(|n| on_class || !is_special_name(n)) {
+            for n in (names.iter()).filter(|n| n.contains('*') || is_special_name(n)) {
                 file(&tie, n);
             }
         }
@@ -6265,47 +6228,6 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 Some(g) => (out.foreign.state_set_through).extend(rows.map(|c| (g.clone(), c))),
                 None => out.foreign.state_set_on.extend(rows),
             }
-        }
-    }
-
-    /// Notes the classes of the object `obj` whose container under `attr` the function changes in
-    /// place, or hands to code that may change it, where the methods of a library class run the
-    /// objects the container holds ([`heki_kb::keeping_delegates_in`]): `session.adapters[prefix]
-    /// = adapter` sets a state on the session as `session.mount(prefix, adapter)` does
-    /// ([`Self::receiver_state`]). Through a receiver of no class it counts as a store of the
-    /// attribute ([`Self::untyped_value`]).
-    fn changes_delegates(&self, foreign: &mut Foreign, obj: VarId, attr: &str) {
-        let keeping: Vec<&str> = keeping_delegates_in(attr).collect();
-        if keeping.is_empty() {
-            return;
-        }
-        let project = self.cx.project;
-        if let Some(global) = self.global_receiver(obj) {
-            let held = keeping.iter().map(|c| (global.clone(), (*c).to_owned()));
-            foreign.state_set_through.extend(held);
-            return;
-        }
-        // Of the library classes along the MRO of `class`, those that keep such a container.
-        let keeps = |class: &str| -> Vec<String> {
-            (project.mro(class).iter())
-                .filter(|c| !project.is_project_class(c))
-                .flat_map(|c| self.cx.kb.classes_named(c))
-                .filter(|c| keeping.contains(&c.as_str()))
-                .collect()
-        };
-        let members = self.types.ty(obj).map_or(&[][..], Ty::members);
-        for class in members.iter().map(|o| project.canonical(&o.class)) {
-            match project.is_project_class(&class) {
-                // A mixin's `self` may be an instance of a subclass that derives from such a
-                // library class too (`class Client(OfflineMixin, requests.Session)`).
-                true => (foreign.state_set_on).extend(
-                    (self.instance_classes(&class).into_iter()).filter(|c| !keeps(c).is_empty()),
-                ),
-                false => foreign.state_set_on.extend(keeps(&class)),
-            }
-        }
-        if self.holders(obj).is_empty() && self.library_instance(obj).is_none() {
-            self.untyped_value(foreign, obj, attr, None);
         }
     }
 
@@ -7037,12 +6959,9 @@ impl<'c, 'f> Classifier<'c, 'f> {
     }
 
     /// Whether the receiver `obj` may be a module heki does not know: any value but a class
-    /// object, a method's `self`, and an instance of a class no module is one of.
+    /// object and an instance of a class no module is one of. A method's `self` has a holder
+    /// ([`Self::holders`]), which the callers ask too.
     fn may_be_module(&self, obj: VarId) -> bool {
-        let selfs = self.s.selfs.as_ref();
-        if selfs.is_some_and(|(_, selfs)| selfs.contains(&obj)) {
-            return false;
-        }
         let holds_modules = |o: &Obj| {
             is_any_module(&o.class)
                 || of_any_class(&o.class)
@@ -8380,10 +8299,9 @@ impl Elsewhere {
     }
 
     /// Files a store under `name` through an instance of the project class `class` in
-    /// [`Self::on_instances`], one built at run time as [`Self::store_on_class`] does.
+    /// [`Self::on_instances`].
     fn store_on_instance(&mut self, class: &str, name: &str, by: Asker) {
-        let built = if name.contains('*') { "*" } else { "" };
-        let names = (self.on_instances.entry(format!("{class}{built}"))).or_default();
+        let names = (self.on_instances.entry(class.to_owned())).or_default();
         also_by(
             &mut names.entry(name.to_owned()).or_default().through_global,
             by,
@@ -8858,13 +8776,8 @@ impl ProjectDecls {
                     // Filed once the stores are in ([`Self::file_stores_on_held_objects`]).
                     StoreTie::Handed(_, _, false) | StoreTie::Global(_) => continue,
                     StoreTie::Classes(classes) => {
-                        let name = name.pattern();
-                        for class in classes.iter().map(|c| self.canonical(c)) {
-                            if name.contains('*') {
-                                out.store_on_instance(&class, name, by);
-                            } else {
-                                seen_by(new_classes.entry(class), by);
-                            }
+                        for class in classes {
+                            seen_by(new_classes.entry(self.canonical(class)), by);
                         }
                         continue;
                     }
@@ -9388,14 +9301,11 @@ impl ProjectDecls {
         (self.elsewhere.untyped_values.get(name)).is_some_and(|s| seen(s.any, asker))
     }
 
-    /// Whether code the code `asker` names sees may bind `name` on the library class `class`, as
-    /// the catalog names it, or on an instance of it, which any value of the class may be: a store
-    /// naming the class, or through a parameter it is handed to or a global holding an instance
-    /// of it ([`Elsewhere::hooked_classes`]), and a special method also through a receiver that
-    /// may be any class.
+    /// Whether code the code `asker` names sees may bind the special method `name` on the library
+    /// class `class`, as the catalog names it: a store naming the class, or through a parameter it
+    /// is handed to ([`Elsewhere::hooked_classes`]), or through a receiver that may be any class.
     pub(super) fn bound_on_library_class(&self, class: &str, name: &str, asker: Asker) -> bool {
-        self.hooked_class(class, name, asker)
-            || (is_special_name(name) && self.bound_on_any_class(name, asker))
+        self.hooked_class(class, name, asker) || self.bound_on_any_class(name, asker)
     }
 
     /// Whether the value `with` binds for an instance of `class` may come of another method than
@@ -9775,38 +9685,15 @@ impl ProjectDecls {
     /// ([`crate::TypeCtx::stored_callable_on`]), while what it returns stays what the class's
     /// method returns.
     /// Through an instance of library classes, only where such an object may be one of the
-    /// classes `objects` gives ([`StoresElsewhere::untyped_on`]).
+    /// classes `objects` gives ([`StoresElsewhere::untyped_on`]). Python looks a special method up
+    /// on the class, so one stored on an instance is found by no call.
     pub(crate) fn callable_stored_on(
         &self,
         attr: &str,
         objects: impl FnOnce() -> Vec<String>,
         asker: Asker,
     ) -> bool {
-        self.values_stored_on(attr, objects, |s| seen(s.callable, asker))
-    }
-
-    /// Whether a module whose stores the code `asker` names sees stores any value under `attr`
-    /// through such a receiver, a dict or an instance without `__call__` too: code that reads
-    /// the name on an object, as a library method reads the state it keeps
-    /// ([`Self::replaces_delegate`]), may find that value.
-    pub(super) fn value_stored_on(
-        &self,
-        attr: &str,
-        objects: impl FnOnce() -> Vec<String>,
-        asker: Asker,
-    ) -> bool {
-        self.values_stored_on(attr, objects, |s| seen(s.any, asker))
-    }
-
-    /// Whether `stored` holds of the values stored under `attr` through a receiver of no project
-    /// class that may be an object of one of the classes `objects` gives. Python looks a special
-    /// method up on the class, so one stored on an instance is found by no call.
-    fn values_stored_on(
-        &self,
-        attr: &str,
-        objects: impl FnOnce() -> Vec<String>,
-        stored: impl Fn(&ValuesSeen) -> bool,
-    ) -> bool {
+        let stored = |s: &ValuesSeen| seen(s.callable, asker);
         self.read(|k| k.note(KeyKind::GrownGlobal, &untyped_value_key(attr)));
         self.read(|k| k.note(KeyKind::GrownGlobal, &untyped_key(attr)));
         (self.elsewhere.untyped_values.get(attr))
@@ -10184,9 +10071,9 @@ impl ProjectDecls {
 
     /// Files the stores on objects other declarations tell the classes of, with the code that
     /// sees each: those through the globals of project modules
-    /// ([`StoreTie::Global`]) under the classes of the instances the globals
+    /// ([`StoreTie::Global`]) under the project classes of the instances the globals
     /// hold, as a store through a receiver typed with the class is filed
-    /// ([`Elsewhere::on_instances`], [`Self::bound_on_library_class`]); and those through a
+    /// ([`Elsewhere::on_instances`]); and those through a
     /// parameter annotated with another class than that of an instance a call hands it
     /// ([`StoreTie::Handed`]). The globals' types read the other joins of [`Self::elsewhere`], so
     /// this runs once they are in.
@@ -10245,9 +10132,7 @@ impl ProjectDecls {
             for (tie, name, callable) in &s.tied_stores {
                 let name = name.pattern();
                 match tie {
-                    StoreTie::Param(fqn, k) | StoreTie::Handed(fqn, k, _)
-                        if name.contains('*') || matches!(tie, StoreTie::Handed(..)) =>
-                    {
+                    StoreTie::Handed(fqn, k, _) => {
                         let stored = names.entry((fqn, *k)).or_default();
                         *stored.entry(name).or_default() |= *callable;
                     }
@@ -10255,11 +10140,7 @@ impl ProjectDecls {
                         let held = held_by(fqn);
                         let classes = held.iter().flatten().flat_map(Ty::members);
                         filed.extend(classes.map(|o| (o.class.clone(), name.to_owned(), by)));
-                        if unknown(&held)
-                            && !name.contains('*')
-                            && !is_special_name(name)
-                            && !self.names_definition(fqn)
-                        {
+                        if unknown(&held) && !is_special_name(name) && !self.names_definition(fqn) {
                             on_any.push((name.to_owned(), *callable, by));
                         }
                     }
@@ -10273,21 +10154,22 @@ impl ProjectDecls {
                     on_any.extend((names.iter()).map(|(n, called)| ((*n).to_owned(), *called, by)));
                 }
                 for (class, handed_by) in classes {
-                    let project = self.is_project_class(class);
+                    if past || !self.is_project_class(class) {
+                        continue;
+                    }
                     let mro = self.mro(class);
                     let member = |n: &str| {
                         (mro.iter()).any(|c| self.class(c).is_some_and(|d| d.members.contains(n)))
                     };
-                    let takes = |(n, called): &(&&str, &bool)| {
-                        !project || (!past && **called && member(n) && !binds(class, n))
-                    };
+                    let takes =
+                        |(n, called): &(&&str, &bool)| **called && member(n) && !binds(class, n);
                     let by = both(by, *handed_by);
                     let taken = names.iter().filter(takes);
                     filed.extend(taken.map(|(n, _)| ((*class).to_owned(), (*n).to_owned(), by)));
                 }
             }
         }
-        filed.retain(|(class, ..)| self.protocol(class).is_none());
+        filed.retain(|(class, ..)| self.is_project_class(class) && self.protocol(class).is_none());
         for (name, callable, by) in on_any {
             let values = self.elsewhere.untyped_values.entry(name).or_default();
             values.store(callable, by);
@@ -10296,12 +10178,8 @@ impl ProjectDecls {
             seen_by(self.elsewhere.state_set_on.entry(class), by);
         }
         for (class, attr, by) in filed {
-            if self.is_project_class(&class) {
-                let class = self.canonical(&class);
-                self.elsewhere.store_on_instance(&class, &attr, by);
-            } else if !is_special_name(&attr) {
-                self.elsewhere.store_on_class(&class, &attr, by);
-            }
+            let class = self.canonical(&class);
+            self.elsewhere.store_on_instance(&class, &attr, by);
         }
     }
 
@@ -10335,17 +10213,6 @@ impl ProjectDecls {
         self.attr_store(class, decl, name).is_some()
             || seen(elsewhere.typed, asker)
             || seen(elsewhere.through_global, asker)
-    }
-
-    /// Whether code the code `asker` names sees stores a name heki cannot read, which may be one of
-    /// `names`, on an instance of the canonical class `class`, other than a method on its own
-    /// `self`.
-    pub(super) fn unnamed_on_instances(&self, class: &str, names: &[&str], asker: Asker) -> bool {
-        self.read(|k| k.note(KeyKind::GrownGlobal, class));
-        let stored = self.elsewhere.on_instances.get(&format!("{class}*"));
-        stored.into_iter().flatten().any(|(built, on)| {
-            seen(on.through_global, asker) && names.iter().any(|n| fits_built(built, n))
-        })
     }
 
     /// The stores of other modules of `name` on the instances of the canonical class `class`.
