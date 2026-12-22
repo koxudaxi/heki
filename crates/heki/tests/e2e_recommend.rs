@@ -1742,7 +1742,7 @@ fn the_heuristic_reports_of_a_rule_not_suggested_are_not_counted_as_open_premise
     // keeps it.
     assert_eq!(
         section(&p),
-        "Why some reports are heuristic\n  No heuristic reports of exact claims here."
+        "Why some reports are heuristic\n  No heuristic reports of the exact rules heki recommend suggests."
     );
     let (_, report, _) = recommend_json(&p, &[]);
     assert_eq!(report["open_premises"]["reports"], json!(0), "{report:#}");
@@ -2069,7 +2069,7 @@ fn closing_the_cause_in_the_code_makes_the_report_exact() {
     let (_, out, _) = p.heki(&["recommend"]);
     assert!(
         out.contains(
-            "\nWhy some reports are heuristic\n  No heuristic reports of exact claims here.\n"
+            "\nWhy some reports are heuristic\n  No heuristic reports of the exact rules heki recommend suggests.\n"
         ),
         "{out}"
     );
