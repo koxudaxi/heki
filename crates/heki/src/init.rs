@@ -31,7 +31,7 @@ use heki_rules::project::{
 use heki_rules::recommend::block::ContractTable;
 use heki_rules::recommend::contracts::{ContractKind, MAX_BLOCKS_SHOWN};
 use heki_rules::recommend::types::Narrowing;
-use heki_rules::recommend::{Advice, Request, Surroundings, recommend};
+use heki_rules::recommend::{Advice, Discovery, Request, Surroundings, recommend};
 use heki_rules::{RuleSelection, Selectors};
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -179,16 +179,9 @@ fn plan(args: &InitArgs) -> Result<Plan> {
         proposed: None,
     };
     let baseline_choice = on_off(args.baseline, args.no_baseline);
-    // The files that do not parse are found whatever the options say: without the analysis the
-    // run only loads the project.
-    let (analysis, errors) = if run_recommend || baseline_choice != Some(false) {
-        let analysis = analyze(&root, &config_path, &base.text())?;
-        let errors = analysis.project.errors.clone();
-        (Some(analysis), errors)
-    } else {
-        (None, load(&root, &config_path, &base.text())?.errors)
-    };
-    let unparsable = unparsable(&root, &errors);
+    // The files that do not parse are found whatever the options say, before any analysis.
+    let mut project = load(&root, &config_path, &base.text())?;
+    let unparsable = unparsable(&root, &project.errors);
     // A module that has a syntax error today is usually one to repair, so it is excluded for good
     // only when asked for: deliberately broken data is the case `--exclude-unparseable` keeps.
     let exclude = !unparsable.is_empty()
@@ -206,18 +199,18 @@ fn plan(args: &InitArgs) -> Result<Plan> {
     } else {
         (Vec::new(), unparsable)
     };
+    let analyzes = run_recommend || baseline_choice != Some(false);
     // What the baseline and the advice record is what `heki check` finds with the exclusions
     // written: a file left out no longer resolves its module name.
-    let analysis = match analysis {
-        Some(_) if !excluded.is_empty() => {
-            let config = Config {
-                excluded: &excluded,
-                ..base.clone()
-            };
-            Some(analyze(&root, &config_path, &config.text())?)
-        }
-        analysis => analysis,
-    };
+    if analyzes && !excluded.is_empty() {
+        let config = Config {
+            excluded: &excluded,
+            ..base.clone()
+        };
+        project = load(&root, &config_path, &config.text())?;
+    }
+    let errors = project.errors.clone();
+    let analysis = (analyzes.then(|| Analysis::of(project, run_recommend))).transpose()?;
     let mut problems = Vec::new();
     let mut wanted = match (&analysis, baseline_choice) {
         (_, Some(false)) | (None, _) => Some(false),
@@ -242,14 +235,15 @@ fn plan(args: &InitArgs) -> Result<Plan> {
     if wants_section {
         sections(&root, args.force, &mut texts, &mut kept)?;
     }
-    // The unreadable files of the scan the written configuration uses: the one with the
-    // exclusions, when they were taken.
-    let written_errors =
-        (analysis.as_ref()).map_or(errors.as_slice(), |a| a.project.errors.as_slice());
-    problems.extend(failure::of_files(unread(written_errors)));
-    let advice = (analysis.filter(|_| run_recommend))
-        .map(|analysis| advise(&root, analysis))
-        .transpose()?;
+    problems.extend(failure::of_files(unread(&errors)));
+    let advice = match analysis {
+        Some(Analysis {
+            found: Found::Discovery(discovery),
+            selection,
+            ..
+        }) => Some(advise(&root, *discovery, selection)?),
+        _ => None,
+    };
     let scope = match args.contracts {
         Some(InitContracts::All) => ContractScope::All,
         Some(InitContracts::Commented | InitContracts::High) | None => ContractScope::Coarse,
@@ -273,7 +267,7 @@ fn plan(args: &InitArgs) -> Result<Plan> {
             proposed,
             ..base.clone()
         };
-        let analysis = analyze(&root, &config_path, &config.text())?;
+        let analysis = Analysis::of(load(&root, &config_path, &config.text())?, false)?;
         if wanted.is_none() {
             wanted = baseline_wanted(&root, &analysis, baseline_choice, &asker, &mut problems)?;
         }
@@ -372,7 +366,7 @@ fn baseline_wanted(
     if reports == 0 {
         return Ok(None);
     }
-    let unread = unread(&analysis.project.errors).count();
+    let unread = unread(&analysis.project().errors).count();
     if unread > 0 {
         problems.push(not_written("baseline", &shown_path(&path), unread));
         return Ok(Some(false));
@@ -1073,12 +1067,17 @@ fn commented(toml: &str) -> String {
         .collect()
 }
 
-/// The project, the rule selection, and the reports of `heki check` with the configuration
-/// `text` in the file `config`.
+/// The rule selection and the reports of `heki check` on a loaded project.
 struct Analysis {
-    project: Project,
+    found: Found,
     selection: RuleSelection,
     diags: Vec<Diagnostic>,
+}
+
+/// The analyzed project, with the discovery run the advice goes on from when it is asked for.
+enum Found {
+    Project(Box<Project>),
+    Discovery(Box<Discovery>),
 }
 
 /// The project at `root` loaded with the configuration `text` in the file `config`.
@@ -1092,29 +1091,47 @@ fn load(root: &Path, config: &Path, text: &str) -> Result<Project> {
     })?)
 }
 
-fn analyze(root: &Path, config: &Path, text: &str) -> Result<Analysis> {
-    let project = load(root, config, text)?;
-    let spinner = Spinner::start(format!(
-        "Analyzing {}",
-        counted(project.files.len(), "file")
-    ));
-    let selection = selection(&Selectors::default(), &project)?;
-    let indexed = Indexed::build(project, selection, None, Facts::Check)?;
-    let (mut diags, _) = indexed.diagnose()?;
-    drop(spinner);
-    add_file_reports(&mut diags, &indexed.project.errors);
-    let Indexed {
-        project,
-        index,
-        selection,
-        ..
-    } = indexed;
-    drop(index);
-    Ok(Analysis {
-        project,
-        selection,
-        diags,
-    })
+impl Analysis {
+    /// What `heki check` reports on `project`: the reports of the discovery run that `heki check`
+    /// prints when `advises`, else those of its own analysis.
+    fn of(project: Project, advises: bool) -> Result<Self> {
+        let spinner = Spinner::start(format!(
+            "Analyzing {}",
+            counted(project.files.len(), "file")
+        ));
+        let selection = selection(&Selectors::default(), &project)?;
+        let (found, selection, mut diags) = if advises {
+            let discovery = Discovery::discover(project, &selection, None)?;
+            let diags = discovery.check_reports(&selection);
+            (Found::Discovery(Box::new(discovery)), selection, diags)
+        } else {
+            let indexed = Indexed::build(project, selection, None, Facts::Check)?;
+            let rules = heki_ir::walk::phase("rules");
+            let (diags, _) = indexed.diagnose()?;
+            drop(rules);
+            (
+                Found::Project(Box::new(indexed.project)),
+                indexed.selection,
+                diags,
+            )
+        };
+        drop(spinner);
+        let mut analysis = Self {
+            found,
+            selection,
+            diags: Vec::new(),
+        };
+        add_file_reports(&mut diags, &analysis.project().errors);
+        analysis.diags = diags;
+        Ok(analysis)
+    }
+
+    fn project(&self) -> &Project {
+        match &self.found {
+            Found::Project(project) => project,
+            Found::Discovery(discovery) => discovery.project(),
+        }
+    }
 }
 
 /// A Ratchet baseline of every report, as `heki check --update-baseline` writes a new one.
@@ -1132,7 +1149,7 @@ struct NewBaseline {
 
 fn new_baseline(root: &Path, analysis: &Analysis) -> NewBaseline {
     let path = root.join(BASELINE_FILE);
-    let (diags, project) = (&analysis.diags, &analysis.project);
+    let (diags, project) = (&analysis.diags, analysis.project());
     let key_path = project.baseline_key();
     let written = BaselineVersion::default();
     let counts = baseline_counts(diags, &key_path, written);
@@ -1288,21 +1305,21 @@ fn with_section(text: &str, force: bool, shown: &Path) -> Result<Option<String>>
     Ok(Some(format!("{}{SECTION}{}", &text[..start], &text[end..])))
 }
 
-/// `heki recommend` on the analyzed project, as it runs with the configuration `heki init`
-/// writes.
-fn advise(root: &Path, analysis: Analysis) -> Result<Advice> {
+/// `heki recommend` on the project `discovery` analyzed, as it runs with the configuration
+/// `heki init` writes.
+fn advise(root: &Path, discovery: Discovery, current: RuleSelection) -> Result<Advice> {
     let paths = [root.to_path_buf()];
-    let errors = shown_errors(&analysis.project.errors);
-    let surroundings = Surroundings::read(&analysis.project, &shown_text)?;
+    let project = discovery.project();
+    let errors = shown_errors(&project.errors);
+    let surroundings = Surroundings::read(project, &shown_text)?;
     let spinner = Spinner::start(format!(
         "Analyzing {} for heki recommend",
-        counted(analysis.project.files.len(), "file")
+        counted(project.files.len(), "file")
     ));
     recommend(Request {
-        project: analysis.project,
+        discovery,
         root: shown_dir(root),
-        current: analysis.selection,
-        snapshot: None,
+        current,
         baseline: None,
         paths: &paths,
         analyzed_paths: &paths,
@@ -1313,6 +1330,7 @@ fn advise(root: &Path, analysis: Analysis) -> Result<Advice> {
         // every ready one.
         all: true,
         focus: None,
+        tries_unseen: false,
         diff: false,
         narrowing: Narrowing::default(),
         surroundings,

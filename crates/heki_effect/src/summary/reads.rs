@@ -267,7 +267,7 @@ impl<'a> Extractor<'a> {
         let builtin = |c: &String| {
             c.starts_with("builtins.")
                 && c != "builtins.object"
-                && self.cx.project.value_classes(c).is_empty()
+                && !self.cx.project.has_value_class(c)
         };
         let classes = self.instance_classes(bb, other);
         !classes.is_empty() && classes.iter().all(builtin)

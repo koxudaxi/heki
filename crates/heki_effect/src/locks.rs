@@ -30,7 +30,8 @@ use crate::held::{Acquisitions, Change};
 use crate::ownership::Live;
 use crate::resolver::{TypeCtx, Val};
 use crate::{
-    BoundCallee, CallHop, CallSite, EffectGuards, FuncKey, InputGuard, Runner, SharedChain,
+    BoundCallee, CallHop, CallSite, EffectGuards, EffectSummary, FuncKey, InputGuard, Runner,
+    SharedChain,
 };
 use crate::{callgraph, owned_chain};
 use heki_ast::Span;
@@ -335,6 +336,21 @@ pub(crate) fn through_call(
             on_every_return: false,
         },
     ))
+}
+
+/// Add to the caller's facts `t` the names `rebinds` a callee may bind, in the caller's names
+/// ([`ObjRef::through`]). The functions of a large call cycle hold the same thousands of names:
+/// one the caller has is not copied to find that out.
+pub(crate) fn add_rebinds(t: &mut EffectSummary, rebinds: &BTreeSet<ObjRef>, bc: &BoundCallee) {
+    for name in rebinds {
+        let held = (t.locks.as_deref()).is_some_and(|facts| facts.rebinds.contains(name));
+        if held && !matches!(name, ObjRef::Param { .. }) {
+            continue;
+        }
+        if let Some(name) = name.through(bc) {
+            t.lock_facts_mut().rebinds.insert(name);
+        }
+    }
 }
 
 /// A guard on an attribute the function assigns itself.

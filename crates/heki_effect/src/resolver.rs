@@ -6190,8 +6190,8 @@ pub struct ProjectDecls {
     /// The answers of [`Self::attr_read`] and class-access caches so far; cleared with the
     /// indexes they read ([`Self::forget_class_reads`]).
     attr_reads: KeptAnswers<class_access::AttrReadKey, class_access::KeptAttrRead>,
-    /// [`Self::outside_instances`], by class.
-    outside_instances: KeptAnswers<String, Option<Arc<[String]>>>,
+    /// The answers about the instances of a class so far.
+    kept_instances: class_access::KeptInstances,
     /// [`Self::reads_own_class`], by class and asker.
     own_class_reads: KeptAnswers<(String, Asker), bool>,
     /// The classes [`Self::binds_before`] asks, by base and asker, cleared with the MROs.
@@ -6783,7 +6783,7 @@ impl ProjectDecls {
             effect_methods_replaced: Default::default(),
             object_attr_reads: Default::default(),
             attr_reads: Default::default(),
-            outside_instances: Default::default(),
+            kept_instances: Default::default(),
             own_class_reads: Default::default(),
             binders: Default::default(),
             never_has: Default::default(),
@@ -7080,7 +7080,8 @@ impl ProjectDecls {
         self.first_definitions.clear();
         self.path_lookups.clear();
         self.attr_reads.clear();
-        self.outside_instances.clear();
+        self.kept_instances.special_methods.clear();
+        self.kept_instances.outside.clear();
         self.own_class_reads.clear();
         self.binders.clear();
         self.never_has.clear();
@@ -8169,9 +8170,25 @@ impl ProjectDecls {
                 (c.as_str(), names)
             })
             .collect();
-        for p in &protocols {
+        let required_by = |p: &String| {
             let mut required = closure(p, true);
             required.retain(|n| !IMPLICIT_MEMBERS.contains(n));
+            required
+        };
+        let required: Vec<FxHashSet<&str>> = protocols.iter().map(required_by).collect();
+        // The classes with each member a protocol requires: a protocol is compared only with
+        // those that have the member the fewest classes have, never with every class.
+        let mut having: FxHashMap<&str, Vec<&String>> = (required.iter().flatten())
+            .map(|n| (*n, Vec::new()))
+            .collect();
+        for c in &classes {
+            for name in &members[c.as_str()] {
+                having.entry(name).and_modify(|classes| classes.push(c));
+            }
+        }
+        let budget =
+            Budget::unmetered("heki_effect::resolver::ProjectDecls::protocol_implementations");
+        for (p, required) in protocols.iter().zip(required) {
             if required.is_empty() {
                 let unlisted = ImplementedBy {
                     every: None,
@@ -8183,10 +8200,12 @@ impl ProjectDecls {
             }
             // A class naming the protocol as a base implements it whatever its methods take.
             // Decided once per class: the roots below ask again for each class along an MRO.
-            let implementers: FxHashSet<&str> = (classes.iter())
-                .map(String::as_str)
+            let rarest = (required.iter()).min_by_key(|n| having[*n].len());
+            let implementers: FxHashSet<&str> = (rarest.into_iter().flat_map(|n| &having[n]))
+                .map(|c| c.as_str())
                 .filter(|c| {
-                    (members.get(c)).is_some_and(|m| required.iter().all(|n| m.contains(n)))
+                    budget.take(1)
+                        && required.iter().all(|n| members[c].contains(n))
                         && (self.mro(c).iter().any(|b| b == p)
                             || (required.iter())
                                 .all(|n| self.takes_protocol_calls(p, c, n, &library[*c])))
@@ -8197,12 +8216,12 @@ impl ProjectDecls {
             // sees no test class, so a production class under a test base that implements the
             // protocol too is a root of its own there.
             let roots = |seen: &dyn Fn(&str) -> bool| -> Vec<String> {
-                let mut roots: Vec<String> = (classes.iter())
-                    .filter(|c| seen(c) && satisfies(c))
+                let mut roots: Vec<String> = (implementers.iter())
+                    .filter(|c| seen(c))
                     .filter(|c| {
                         (self.mro(c).iter().skip(1)).all(|b| b == p || !seen(b) || !satisfies(b))
                     })
-                    .cloned()
+                    .map(|c| (*c).to_owned())
                     .collect();
                 roots.sort();
                 roots
@@ -11153,6 +11172,20 @@ impl ProjectDecls {
         self.value_classes_for(class, Asker::Tests)
     }
 
+    /// Whether [`Self::value_classes`] of `class` lists a class: one project class deriving from
+    /// it tells, so every value handed to a library call may ask.
+    pub(crate) fn has_value_class(&self, class: &str) -> bool {
+        let class = self.canonical(class);
+        if let Some((kind, level)) = ContainerFamily::level_of(&class) {
+            let members = self.implementers(kind, level, Asker::Tests);
+            return !members.classes.is_empty();
+        }
+        self.read(|k| k.note(KeyKind::Subclasses, &class));
+        let derived = self.subclasses.get(&class);
+        derived.is_some_and(|d| d.iter().any(|c| self.is_project_class(c)))
+            || !self.own_value_classes(&class, Asker::Tests).is_empty()
+    }
+
     /// The classes an object typed `class` may be an object of: `class` itself, which
     /// [`Self::value_classes`] leaves out when it is a library class, and those. A store through a
     /// receiver typed with the library class lands on it ([`Self::callable_stored_on`]).
@@ -12074,53 +12107,6 @@ impl ProjectDecls {
             && !(by_name && read.getattribute)
     }
 
-    /// Where the special method `name` that Python looks up on the class of an instance of
-    /// `class` comes from, over every class the instance may be under R2 ([`Self::value_classes`]),
-    /// the one that may run the most. A class of the project defines it when it binds the name
-    /// or has a metaclass heki does not know (which may add it); past them, a builtin type has
-    /// the interpreter's own, `object` or a plain base `object`'s (a `NamedTuple` a tuple's, a
-    /// `TypedDict` a dict's, [`runtime_builtin`]), and any other class outside the project may
-    /// define it, as heki does not read it. Every
-    /// base outside the project of a class the instance may be counts, wherever its MRO puts it.
-    /// An instance of a nominal container ABC that is no project implementer is taken to run what
-    /// the family's builtins run (a `Mapping` a `dict`'s), as R2 takes a `dict` that is a
-    /// `defaultdict`; whether the family is closed is the caller's question
-    /// ([`Self::established_abc`]).
-    pub(crate) fn special_method_owner(&self, class: &str, name: &str) -> MethodOwner {
-        let outside = |c: &str| {
-            if matches!(c, "object" | "builtins.object")
-                || PLAIN_BASES.contains(&c) && runtime_builtin(c).is_none()
-            {
-                MethodOwner::Object
-            } else if c.starts_with("builtins.") || runtime_builtin(c).is_some() {
-                MethodOwner::Builtin
-            } else {
-                MethodOwner::Library(c.to_owned())
-            }
-        };
-        let class = self.canonical(class);
-        let mut owner = if self.is_project_class(&class) {
-            MethodOwner::Object
-        } else if ContainerFamily::nominal_abc(&class).is_some() {
-            MethodOwner::Builtin
-        } else {
-            outside(&class)
-        };
-        for c in self.value_classes(&class) {
-            self.read(|k| k.note(KeyKind::ClassFact, &c));
-            let Some(d) = self.class(&c) else { continue };
-            if d.custom_metaclass || d.members.contains(name) {
-                return MethodOwner::Project;
-            }
-            for base in d.bases.iter().map(|b| self.canonical(b)) {
-                if !self.is_project_class(&base) {
-                    owner = owner.max(outside(&base));
-                }
-            }
-        }
-        owner
-    }
-
     /// Whether no class a value of the class `class` may be (R2) binds one of the special
     /// methods `names` in the project or through a metaclass heki does not know.
     pub fn special_methods_not_in_project(&self, class: &str, names: &[&str]) -> bool {
@@ -12186,7 +12172,7 @@ impl ProjectDecls {
             out.dedup();
             (out.len() < DISPATCH_CLASS_LIMIT).then(|| out.into())
         };
-        self.kept(&self.outside_instances, class.to_owned(), compute)
+        self.kept(&self.kept_instances.outside, class.to_owned(), compute)
     }
 
     /// Whether an object of the class `class` outside the project may be an instance of a class

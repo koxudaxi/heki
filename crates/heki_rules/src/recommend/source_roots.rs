@@ -22,6 +22,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 use std::path::{Path, PathBuf};
 
 /// The fewest imports below directories that are no source root `heki check` says a line about,
@@ -173,9 +174,43 @@ impl SourceRoots {
 /// The files a module layout names otherwise than the layout now, each with its module name now
 /// and then, and the qualnames of what it defines ([`TreeFile::definitions`]).
 #[derive(Debug, Default)]
-pub(super) struct Renamed(pub(super) Vec<RenamedFile<String>>);
+pub(super) struct Renamed {
+    pub(super) files: Vec<RenamedFile<String>>,
+    /// Where each module name, now and then, is among the files.
+    by_module: BTreeMap<String, Vec<usize>>,
+}
 
 impl Renamed {
+    fn of(files: Vec<RenamedFile<String>>) -> Self {
+        let mut by_module: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for (i, f) in files.iter().enumerate() {
+            for name in [&f.now, &f.then] {
+                by_module.entry(name.clone()).or_default().push(i);
+            }
+        }
+        Self { files, by_module }
+    }
+
+    /// The files `pattern`, read as Python imports it, may name a definition of now or then: a
+    /// name it matches starts with its literal head, and so does the module's name, or it is a
+    /// prefix of the head.
+    fn may_name(&self, pattern: &DottedPattern) -> Vec<usize> {
+        let head = literal_head(pattern);
+        let below = (self
+            .by_module
+            .range::<str, _>((Bound::Included(head), Bound::Unbounded)))
+        .take_while(|(module, _)| module.starts_with(head))
+        .filter(|(module, _)| {
+            head.is_empty() || matches!(module.as_bytes().get(head.len()), None | Some(b'.'))
+        })
+        .map(|(_, files)| files);
+        let above = (head.match_indices('.')).filter_map(|(i, _)| self.by_module.get(&head[..i]));
+        let mut files: Vec<usize> = below.chain(above).flatten().copied().collect();
+        files.sort_unstable();
+        files.dedup();
+        files
+    }
+
     /// Whether a name the contracts of `cfg` give definitions by would name a definition of one
     /// of the files otherwise ([`name_change`]): the contracts name it under the new layout, so
     /// they need it.
@@ -187,19 +222,37 @@ impl Renamed {
         decls_now: &ProjectDecls,
         decls_then: &ProjectDecls,
     ) -> bool {
-        let rows: Vec<_> = self
-            .0
-            .iter()
-            .map(|f| (f.now.as_str(), f.then.as_str(), f.definitions.as_slice()))
-            .collect();
-        first_name_change(
-            &configured_names(cfg),
-            &rows,
-            (decls_now, Some(decls_then)),
-            true,
-            DottedPattern::names_as_imported,
-        )
-        .is_some()
+        configured_names(cfg).iter().any(|name| {
+            // A selector table reads the declarations of any of the files.
+            let files = match &name.selector {
+                Some(_) => (0..self.files.len()).collect(),
+                None => (name.patterns.iter())
+                    .flat_map(|p| self.may_name(p))
+                    .collect::<BTreeSet<usize>>(),
+            };
+            let rows: Vec<_> = (files.into_iter())
+                .map(|i| &self.files[i])
+                .map(|f| (f.now.as_str(), f.then.as_str(), f.definitions.as_slice()))
+                .collect();
+            first_name_change(
+                std::slice::from_ref(name),
+                &rows,
+                (decls_now, Some(decls_then)),
+                true,
+                DottedPattern::names_as_imported,
+            )
+            .is_some()
+        })
+    }
+}
+
+/// The dotted names every full name `pattern` matches starts with: its module part, or its text
+/// without one, up to the first name with a character of the glob syntax.
+fn literal_head(pattern: &DottedPattern) -> &str {
+    let text = pattern.module().unwrap_or(pattern.name()).text();
+    match text.find(crate::GLOB_CHARACTERS) {
+        Some(glob) => text[..glob].rfind('.').map_or("", |dot| &text[..dot]),
+        None => text,
     }
 }
 
@@ -651,7 +704,7 @@ impl<'p> Missed<'p> {
         }
         if let Some(names) = &block.names {
             let renamed = renamed_files(tree, current, current, names).into_iter();
-            out.renamed = Renamed(
+            out.renamed = Renamed::of(
                 renamed
                     .map(|f| RenamedFile {
                         now: f.now.to_owned(),

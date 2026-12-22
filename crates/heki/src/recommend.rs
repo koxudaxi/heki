@@ -18,7 +18,7 @@ use heki_diagnostics::{RatchetBaseline, Stylesheet, unified_diff};
 use heki_rules::SummarySnapshot;
 use heki_rules::project::{CommandPaths, Project};
 use heki_rules::recommend::types::Narrowing;
-use heki_rules::recommend::{Advice, Focus, Request, Surroundings, recommend};
+use heki_rules::recommend::{Advice, Discovery, Focus, Request, Surroundings, recommend};
 use heki_rules::selection::RuleSelection;
 use std::io::Write;
 use std::process::ExitCode;
@@ -126,9 +126,8 @@ fn advise(
     ));
     let request = Request {
         root,
-        project,
+        discovery: Discovery::discover(project, &current, snapshot)?,
         current,
-        snapshot,
         baseline,
         paths: &args.paths,
         analyzed_paths: &paths.analyzed,
@@ -137,6 +136,7 @@ fn advise(
         errors,
         all: args.all,
         focus: args.focus.map(|RecommendFocus::Types| Focus::Types),
+        tries_unseen: true,
         diff: args.diff,
         narrowing: Narrowing {
             paths: args.only_path.clone(),

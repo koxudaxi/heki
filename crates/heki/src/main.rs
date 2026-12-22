@@ -28,6 +28,7 @@ mod since;
 mod skill;
 mod stack;
 mod suppressed;
+mod timing;
 mod version;
 mod watch;
 
@@ -1235,7 +1236,7 @@ fn removed_rows() -> Vec<Vec<(Cell, String)>> {
 
 fn run(cli: Cli) -> Result<ExitCode> {
     match cli.command {
-        Commands::Check(args) => check::run(&args),
+        Commands::Check(args) => timing::timed("check", || check::run(&args)),
         Commands::Server(args) => {
             let selectors = heki_lsp::Selectors {
                 heuristic: args.modes.heuristic(),
@@ -1251,8 +1252,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Commands::Snapshot(args) => check::run_snapshot(&args),
         Commands::Assumptions(args) => run_assumptions(args),
         Commands::Inspect(args) => inspect::run(&args),
-        Commands::Recommend(args) => recommend::run(&args),
-        Commands::Init(args) => init::run(&args),
+        Commands::Recommend(args) => timing::timed("recommend", || recommend::run(&args)),
+        Commands::Init(args) => timing::timed("init", || init::run(&args)),
         Commands::LibraryTypes(LibraryTypesArgs {
             command: LibraryTypesCommand::Show(args),
         }) => library_env::show(&args),

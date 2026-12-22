@@ -3460,12 +3460,7 @@ fn transfer(
                 crate::locks::add_acquisition(&mut t.lock_facts_mut().acquires, lock, acq);
             }
         }
-        let rebinds: Vec<_> = (callee.rebinds.iter())
-            .filter_map(|name| name.through(bc))
-            .collect();
-        if !rebinds.is_empty() {
-            t.lock_facts_mut().rebinds.extend(rebinds);
-        }
+        crate::locks::add_rebinds(t, &callee.rebinds, bc);
         let given: Vec<_> = (callee.gives_back.iter())
             .filter_map(|name| name.through(bc))
             .collect();

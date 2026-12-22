@@ -23,19 +23,20 @@ mod takeaways;
 pub mod types;
 
 use crate::project::{
-    Facts, Indexed, ParsedFile, Project, ProjectError, baseline_key, paths_leave_out, regressed,
+    Facts, Indexed, ParsedFile, Project, ProjectError, RulesRun, baseline_key, paths_leave_out,
+    regressed, retain_unsuppressed,
 };
 use crate::selection::{RuleSelection, SelectionError, Selectors, not_failing_note};
 use crate::{
     CORE_RULES, Certainty, Consequence, RuleConfigError, SummarySnapshot, fold_root_causes,
 };
 use heki_diagnostics::{Diagnostic, RatchetBaseline, Stylesheet};
-use heki_effect::{ProjectDeclarations, ProjectIndex};
+use heki_effect::ProjectDeclarations;
 use heki_env::{ConfigLayout, HekiConfig, LintConfig, Severity};
-use heki_kb::EffectiveEcosystemKb;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
 use serde::Serialize;
+use std::cell::Cell;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
@@ -86,13 +87,11 @@ impl heki_env::Explain for RecommendError {
 
 /// What `heki recommend` analyzes, and how it writes paths.
 pub struct Request<'a> {
-    pub project: Project,
+    pub discovery: Discovery,
     /// The project root as the output writes it (`.` for the working directory).
     pub root: String,
     /// The rule selection the advice is relative to: the command line over the configuration.
     pub current: RuleSelection,
-    /// The summary snapshot `MUT103` compares with, when the current selection runs it.
-    pub snapshot: Option<SummarySnapshot>,
     /// The Ratchet baseline the current configuration compares with.
     pub baseline: Option<RatchetBaseline>,
     /// The paths given on the command line.
@@ -112,6 +111,10 @@ pub struct Request<'a> {
     pub all: bool,
     /// The section printed in full, alone.
     pub focus: Option<Focus>,
+    /// Whether the report is read, not the block, its contracts, and the suggestions alone: what
+    /// heki could not see is then tried ([`RunLabel::SlotTrial`],
+    /// [`RunLabel::HypotheticalCatalog`]), which changes none of them.
+    pub tries_unseen: bool,
     /// Also apply the exact suggestion groups to the files' text ([`Advice::edited`]).
     pub diff: bool,
     /// The suggestion groups the output lists and `diff` applies: the analysis is the whole
@@ -121,7 +124,63 @@ pub struct Request<'a> {
     pub surroundings: Surroundings,
     /// Told the phase the advice is in, for a person waiting on it (`Searching contract
     /// candidates`); one at most per phase.
-    pub phase: &'a dyn Fn(&str),
+    pub phase: &'a dyn Fn(&'static str),
+}
+
+/// The discovery run: a project analyzed once with every rule selected.
+pub struct Discovery {
+    analyzed: Indexed,
+    /// What every analysis of the project under its own catalog is summarized against.
+    decls: ProjectDeclarations,
+    /// The reports of every rule, before inline suppressions.
+    reports: Vec<Diagnostic>,
+}
+
+impl Discovery {
+    /// The discovery run of `project` for advice relative to `current`, comparing with
+    /// `snapshot`, the summary snapshot of `MUT103` when `current` runs it.
+    pub fn discover(
+        project: Project,
+        current: &RuleSelection,
+        snapshot: Option<SummarySnapshot>,
+    ) -> Result<Self, RecommendError> {
+        let selection = discovery_selection(&project.env.cfg.lint, current)?;
+        let decls = project.declarations();
+        let analyzed =
+            Indexed::build_declared(project, selection, snapshot, Facts::Recommend, &decls)?;
+        let _rules = heki_ir::walk::phase("rules");
+        // The heuristic reports of exact claims record what they leave open, and why.
+        let reports = analyzed.reports(&analyzed.project.units(), true)?;
+        Ok(Self {
+            analyzed,
+            decls,
+            reports,
+        })
+    }
+
+    pub fn project(&self) -> &Project {
+        &self.analyzed.project
+    }
+
+    /// What `heki check` reports with the selection `current` on the project, whose configuration
+    /// declares no contract: a rule's reports do not depend on which other rules are selected but
+    /// for a contract report, which takes the place of a default rule's.
+    pub fn check_reports(&self, current: &RuleSelection) -> Vec<Diagnostic> {
+        let Project { env, files, .. } = self.project();
+        debug_assert!(!env.cfg.declares_contracts());
+        let mut reports: Vec<Diagnostic> = (self.reports.iter())
+            .filter(|d| current.is_enabled(&d.rule_code))
+            .cloned()
+            .collect();
+        let run = RulesRun {
+            selection: current,
+            snapshot: self.analyzed.snapshot.is_some(),
+            lint: &env.cfg.lint,
+        };
+        retain_unsuppressed(&mut reports, files, &run);
+        current.take_heuristic(&mut reports);
+        reports
+    }
 }
 
 /// What the advice reads of the disk besides the project's files and configuration, read before
@@ -405,10 +464,14 @@ pub fn json_schema() -> serde_json::Value {
 /// The report on `request`'s project.
 pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     let Request {
-        project,
+        discovery:
+            Discovery {
+                analyzed: mut discovery,
+                decls,
+                reports: mut diags,
+            },
         root,
         current,
-        snapshot,
         baseline,
         paths,
         analyzed_paths,
@@ -417,18 +480,29 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         errors,
         all,
         focus,
+        tries_unseen,
         diff,
         narrowing,
         surroundings,
-        phase,
+        phase: told,
     } = request;
+    // Each phase is timed until the next one starts (`HEKI_TIMING`).
+    let timed = Cell::new(None);
+    let time = |name| {
+        drop(timed.take());
+        timed.set(Some(heki_ir::walk::phase(name)));
+    };
+    let phase = |name| {
+        time(name);
+        told(name);
+    };
     let Surroundings {
         left_out: (left_out, left_out_files),
         snapshot_saved,
         type_checker,
     } = surroundings;
     let explicit_snapshot = snapshot_option(&check_options);
-    let has_effects = snapshot.as_ref().map(|s| s.functions.is_some());
+    let has_effects = (discovery.snapshot.as_ref()).map(|s| s.functions.is_some());
     let snapshot_state = match (explicit_snapshot, snapshot_saved) {
         (Some(path), _) => rules::SnapshotState::Explicit { path, has_effects },
         (None, true) => rules::SnapshotState::RootFile { has_effects },
@@ -440,25 +514,29 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         (false, Some(Focus::Types)) => types::Listing::Exact,
         (false, None) => types::Listing::First,
     };
-    let env = &project.env;
+    let Project { env, files, .. } = &discovery.project;
     // Without a configuration file, the keys go into a new `pyproject.toml`.
     let layout = env
         .config_file
         .as_deref()
         .map_or(ConfigLayout::PyProject, ConfigLayout::of);
+    // The output names thousands of places in these files: the path of each is written once.
+    let written: FxHashMap<PathBuf, String> = files
+        .iter()
+        .map(|f| (f.path.clone(), shown(&f.path)))
+        .collect();
+    let shown: &dyn Fn(&Path) -> String =
+        &|path| written.get(path).cloned().unwrap_or_else(|| shown(path));
     let config_file = env.config_file.as_deref().map(shown);
-    let functions = project.files.iter().map(|f| f.ir.functions.len()).sum();
-    let files = project.files.len();
-    let selection = discovery_selection(&env.cfg.lint, &current)?;
+    let functions = files.iter().map(|f| f.ir.functions.len()).sum();
+    let files = files.len();
     let mut runs = vec![Run {
         label: RunLabel::Discovery,
     }];
-    // Every analysis of the project under its own catalog is summarized against these.
-    let decls = project.declarations();
-    let mut discovery =
-        Indexed::build_declared(project, selection, snapshot, Facts::Recommend, &decls)?;
-    // The heuristic reports of exact claims record what they leave open, and why.
-    let (diags, _) = discovery.diagnose_units(&discovery.project.units(), true)?;
+    time("Reading the reports");
+    // The selection of the discovery run withholds no report.
+    let run = discovery.rules_run();
+    retain_unsuppressed(&mut diags, &discovery.project.files, &run);
     let files_analyzed = &discovery.project.files;
     let open_premises = premises::open_premises(&diags, shown);
     let mut discovered = blind_spots::Discovered::of(
@@ -467,14 +545,18 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         &discovery.project.env.cfg.test_files,
         shown,
     );
-    let slot_edits = any_slots::prepare(
-        &mut discovered.unresolved,
-        &discovery.index,
-        &discovery.decls,
-        files_analyzed,
-        discovery.project.env.runtime.pep649_deferred_annotations,
-        shown,
-    );
+    let slot_edits = if tries_unseen {
+        any_slots::prepare(
+            &mut discovered.unresolved,
+            &discovery.index,
+            &discovery.decls,
+            files_analyzed,
+            discovery.project.env.runtime.pep649_deferred_annotations,
+            shown,
+        )
+    } else {
+        Vec::new()
+    };
     let mut rules = rules::advise(&rules::Inputs {
         current: &current,
         baseline: baseline.as_ref(),
@@ -522,7 +604,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
             label: RunLabel::SlotTrial,
         });
     }
-    let project = any_slots::trial(project, selection, &mut discovered.unresolved, slot_edits)?;
+    let mut project = any_slots::trial(project, selection, &mut discovered.unresolved, slot_edits)?;
     let left_out_files = (!left_out.truncated).then_some(&left_out_files[..]);
     let searched = source_roots::Searched::of(&project);
     let missed = source_roots::Missed::of(searched, left_out_files);
@@ -534,6 +616,11 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     }
     let tried = discovered.to_try(&roots);
     let (project, trial) = if tried.is_empty() {
+        (project, blind_spots::Trial::default())
+    } else if !tries_unseen {
+        // The project goes on with the catalog its configuration gives, as after the trial.
+        let cfg = project.env.cfg.clone();
+        project.set_config(cfg)?;
         (project, blind_spots::Trial::default())
     } else {
         phase("Trying what heki could not see");
@@ -563,18 +650,25 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     };
     // The configuration as the trials and the verification run apply it, `src` included.
     let tried = project.env.cfg.clone();
+    let mut contract_runs = None;
     let section = if generated.is_empty() {
         contracts::Section::untried(generated)
     } else {
         phase("Checking contract candidates");
         let trial = contracts::trial_config(&tried, &generated);
         let rules_run = contracts::trial_rules(&generated);
+        let in_block = rules.iter().filter(|r| r.in_block).map(|r| r.code.clone());
+        let every_rule = in_block.chain(rules_run.iter().map(|r| (*r).to_owned()));
+        let contract_runs = contract_runs.insert(contracts::ContractRuns::of(
+            &decls,
+            &generated,
+            &trial,
+            every_rule.collect(),
+        ));
         let mut generated = generated;
-        let read = |index: &ProjectIndex, kb: &EffectiveEcosystemKb| {
-            generated.read_members(index, kb);
-        };
+        let read = |run: &Indexed| generated.read_members(run);
         let (analyzed, kept, suppressed) =
-            analyze_reading(project, trial, &rules_run, &decls, read)?;
+            contract_runs.run_declaring(project, trial, &rules_run, read)?;
         project = analyzed;
         runs.push(Run {
             label: RunLabel::ContractTrial,
@@ -591,10 +685,13 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     // The pattern trial: each class pattern of the blocks shown, declared alone in place of the
     // class's targets.
     let mut section = section;
-    if let Some(trial) = section.pattern_config(&tried) {
+    if let Some(trial) = section.pattern_config(&tried)
+        && let Some(contract_runs) = &mut contract_runs
+    {
         phase("Checking class patterns");
         let rules_run = section.pattern_rules();
-        let (analyzed, kept, suppressed) = analyze(project, trial, &rules_run, &decls)?;
+        let (analyzed, kept, suppressed) =
+            contract_runs.run_declaring(project, trial, &rules_run, |_| ())?;
         project = analyzed;
         runs.push(Run {
             label: RunLabel::PatternTrial,
@@ -624,7 +721,10 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         for rule in section.rules() {
             rules_run.push(rule);
         }
-        let (analyzed, kept, _) = analyze(project, applied, &rules_run, &decls)?;
+        let (analyzed, kept, _) = match &mut contract_runs {
+            Some(runs) => runs.run_declaring(project, applied, &rules_run, |_| ())?,
+            None => analyze(project, applied, &rules_run, &decls)?,
+        };
         project = analyzed;
         section.judge_verified(&tried, &kept, shown);
         rules::recount(
@@ -643,6 +743,8 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
             label: RunLabel::Verification,
         });
     }
+    // The index of the last run goes before the report is written.
+    drop(contract_runs);
     let needs_src = |cfg: &HekiConfig| {
         renamed.changes_names_of(
             cfg,
@@ -656,6 +758,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         src,
         ..additions(&rules, &section, &current, &needs_src)
     };
+    time("Writing the report");
     let block = block::render(&additions, &user, layout);
     let mut notes = Vec::new();
     notes.extend(left_out_note(&left_out));
@@ -759,31 +862,21 @@ fn selection_of(lint: &LintConfig, codes: Vec<String>) -> Result<RuleSelection, 
 /// ([`Project::declarations`]): the analysis is summarized against them when `cfg` keeps the
 /// catalog they were made under.
 fn analyze(
-    project: Project,
-    cfg: HekiConfig,
-    codes: &[&str],
-    declarations: &ProjectDeclarations,
-) -> Result<(Project, Vec<Diagnostic>, Vec<Diagnostic>), RecommendError> {
-    analyze_reading(project, cfg, codes, declarations, |_, _| ())
-}
-
-/// [`analyze`], with `read` given the index of the run before it is dropped.
-fn analyze_reading(
     mut project: Project,
     cfg: HekiConfig,
     codes: &[&str],
     declarations: &ProjectDeclarations,
-    read: impl FnOnce(&ProjectIndex, &EffectiveEcosystemKb),
 ) -> Result<(Project, Vec<Diagnostic>, Vec<Diagnostic>), RecommendError> {
     let own = project.set_config(cfg)?;
     let codes = codes.iter().map(|c| (*c).to_owned()).collect();
     let selection = selection_of(&project.env.cfg.lint, codes)?;
     let indexed = Indexed::build_declared(project, selection, None, Facts::Check, declarations)?;
+    let rules = heki_ir::walk::phase("rules");
     let (kept, suppressed) = indexed.diagnose_with_suppressed()?;
+    drop(rules);
     let Indexed {
         mut project, index, ..
     } = indexed;
-    read(&index, &project.env.kb);
     drop(index);
     project.set_config(own)?;
     Ok((project, kept, suppressed))
@@ -811,7 +904,7 @@ fn candidates(
         .map(|f| f.path.as_path())
         .collect();
     Ok(contracts::generate(
-        index,
+        (index, &discovery.decls),
         &env.kb,
         &env.cfg,
         &declared,
@@ -832,11 +925,12 @@ type UnderSourceRoots = (
 );
 
 /// [`UnderSourceRoots`] of `project`, every rule selected as for the discovery run, so that the
-/// census and callee fingerprint comparison use the same `Facts::Recommend` settings.
+/// census and callee fingerprint comparison use the same `Facts::Recommend` settings: a call
+/// cycle that carries fewer facts may settle within its passes where the discovery run's did not.
 fn under_source_roots(
     project: Project,
     current: &RuleSelection,
-    callees_before: &rustc_hash::FxHashMap<(std::path::PathBuf, String), u64>,
+    callees_before: &FxHashMap<(PathBuf, String), u64>,
 ) -> Result<UnderSourceRoots, RecommendError> {
     let decls = project.declarations();
     let selection = discovery_selection(&project.env.cfg.lint, current)?;

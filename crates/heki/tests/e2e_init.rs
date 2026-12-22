@@ -106,6 +106,58 @@ fn sample_service(name: &str) -> Project {
     p
 }
 
+/// The pytest settings change while `heki init` waits for an answer: the runs after it read them
+/// again, as each trial does, and propose the same contracts.
+#[test]
+fn pytest_settings_that_change_while_a_question_waits_leave_the_advice() {
+    let p = backend_project("init_pytest_settings_change");
+    p.write("app.py", BLOCKING);
+    let args = [
+        "--dry-run",
+        "--config",
+        "heki.toml",
+        "--contracts",
+        "high",
+        "--agents-md",
+    ];
+    let expected = answered(&p, &args, "n\n");
+    assert_eq!(expected.0, 0, "{}", expected.2);
+    assert!(
+        expected.1.contains("\n+[[effect-boundaries]]\n"),
+        "{}",
+        expected.1
+    );
+    let mut child = heki_command()
+        .arg("init")
+        .args(args)
+        .current_dir(&p.dir)
+        .env("HEKI_INIT_TERMINAL", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stderr = child.stderr.take().unwrap();
+    let mut asked = Vec::new();
+    while !asked.ends_with(b"[Y/n] ") {
+        let mut byte = [0];
+        stderr.read_exact(&mut byte).unwrap();
+        asked.push(byte[0]);
+    }
+    p.write("pytest.ini", "[pytest]\npython_files = check_*.py\n");
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(b"n\n").unwrap();
+    drop(stdin);
+    stderr.read_to_end(&mut asked).unwrap();
+    let out = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8(asked).unwrap();
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert_eq!(
+        (String::from_utf8(out.stdout).unwrap(), stderr),
+        (expected.1, expected.2)
+    );
+}
+
 #[test]
 fn yes_writes_the_configuration_and_a_baseline_of_the_reports_now() {
     let p = Project::new("init_yes");

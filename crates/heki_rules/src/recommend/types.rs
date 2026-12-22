@@ -523,7 +523,7 @@ struct Unmet {
 struct Cx<'a> {
     index: &'a heki_effect::ProjectIndex,
     kb: &'a heki_kb::EffectiveEcosystemKb,
-    decls: ProjectDecls,
+    decls: &'a ProjectDecls,
     files: FxHashMap<&'a Path, &'a crate::project::ParsedFile>,
     shown: &'a dyn Fn(&Path) -> String,
     tests: &'a heki_env::TestFiles,
@@ -580,7 +580,7 @@ pub fn suggest(
         let cx = Cx {
             index: &indexed.index,
             kb: &indexed.project.env.kb,
-            decls: indexed.index.project_decls(),
+            decls: &indexed.decls,
             files: (indexed.project.files.iter())
                 .map(|f| (f.path.as_path(), f))
                 .collect(),
@@ -864,7 +864,7 @@ fn claim(cx: &Cx<'_>, c: &Candidate<'_>) -> Vec<Unmet> {
         )];
     }
     let kinds = s.read_kinds_of(c.param);
-    match heki_effect::read_override(&cx.decls, c.lit.kind, kinds) {
+    match heki_effect::read_override(cx.decls, c.lit.kind, kinds) {
         Some(ReadOverride::Binds { class, method }) => vec![unmet(
             "The builtin's own reads",
             &format!("`{class}` binds `{method}`, which a read of it runs"),

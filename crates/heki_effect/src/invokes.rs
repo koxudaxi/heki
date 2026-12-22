@@ -568,7 +568,7 @@ fn class_method_runs(
             return true;
         }
         if name == "*" {
-            return !project.value_classes(class).is_empty();
+            return project.has_value_class(class);
         }
         match project.special_method_owner(class, name) {
             MethodOwner::Project => true,
@@ -818,7 +818,7 @@ fn of_library_class(project: &ProjectDecls, h: &Handed<'_>) -> bool {
         !project.is_project_class(class)
             && !CALLABLE_CLASSES.contains(&class)
             && !abstract_value(project, class)
-            && project.value_classes(class).is_empty()
+            && !project.has_value_class(class)
     };
     match h.val {
         Some(Val::Inst(class, _)) => library(class),
