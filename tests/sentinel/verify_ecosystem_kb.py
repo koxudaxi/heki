@@ -12,9 +12,9 @@ interpreter there:
      come from the constructors below (`CONSTRUCTORS`, which do no I/O) and from the rows
      themselves, followed from them; a row no instance reaches fails.
   2. Every `[[entries]]` row resolves, and each of its `aliases` is the row's own object. A
-     method listed `async_safe` is a coroutine function, unless it is a builder (3); one with a
-     blocking effect is not, nor an async generator function. A row for iterating the result of
-     a call (`watchfiles.watch().__iter__`) names a generator function.
+     method listed `async_safe` is a coroutine or async generator function, unless it is a
+     builder (3); one with a blocking effect is neither. A row for iterating the result of a
+     call (`watchfiles.watch().__iter__`) names a generator function.
   3. A method with `return_type = "Self"` returns an instance of the receiver's class, also on
      an instance of a subclass. A receiver the constructors cannot build comes from a chain of
      calls on a constructed root (`CHAINS`), and a subclass instance is that receiver re-classed.
@@ -84,7 +84,6 @@ BLOCKING = {
 SYNC_ASYNC_SAFE = {
     "anyio.create_task_group",
     "anyio.abc.TaskGroup.start_soon",
-    "watchfiles.awatch",
 }
 
 # How the sentinel builds an instance of a client class without I/O: keyword arguments of its
@@ -270,10 +269,17 @@ for symbol, class_path in rows["held_classes"].items():
 
 for symbol, entry in rows["entries"].items():
     # `watchfiles.watch().__iter__`: iterating what a generator function returns runs its body.
-    call, made, _ = symbol.partition("().")
+    call, made, member = symbol.partition("().")
     if made:
-        if not inspect.isgeneratorfunction(resolve(call)):
-            failures.append(f"{symbol}: {call} is no generator function")
+        try:
+            iterates = member == "__iter__" and inspect.isgeneratorfunction(resolve(call))
+        except Exception as e:
+            failures.append(f"{symbol}: does not resolve: {e!r}")
+            continue
+        if not iterates:
+            failures.append(f"{symbol}: not the __iter__ of what a generator function returns")
+        if entry.get("async_safe") or entry.get("aliases"):
+            failures.append(f"{symbol}: async_safe and aliases are not checked for such a row")
         continue
     try:
         # A row for a value of a class made with arguments names the method of the class in `api`.
@@ -311,11 +317,11 @@ for symbol, entry in rows["entries"].items():
     if (
         entry.get("async_safe")
         and not builder
-        and not inspect.iscoroutinefunction(body)
+        and not is_async
         and not returns_awaitable
         and symbol not in rows["sync_async_safe"]
     ):
-        failures.append(f"{symbol}: async_safe, but no coroutine function")
+        failures.append(f"{symbol}: async_safe, but no coroutine or async generator function")
     if set(entry.get("effects", [])) & set(rows["blocking"]) and is_async:
         failures.append(f"{symbol}: blocking, but a coroutine or async generator function")
     if entry.get("task_scope"):

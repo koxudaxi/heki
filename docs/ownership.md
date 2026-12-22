@@ -300,7 +300,7 @@ An exact `MUT114` report is an error, so it fails the run (in test code it is a 
 
 ### A shared return value changed
 
-For a value that is shared without a cache, name its producers in a `readonly-returns` contract, with `deep = true` to cover what is below the result. `MUT202` reports a change of what a producer returned, directly or through the functions that return it. Tier: heuristic, contract ([`MUT202`](rules/readonly-return-mutation.md)).
+For a value that is shared without a cache, name its producers in a `readonly-returns` contract, with `deep = true` to cover what is below the result. `MUT202` reports a change of what a producer returned, directly or through the functions that return it. A call that changes several shared arguments (`localize(defaults(lang), settings(lang))`) gives a report for each, `MUT114` for a cached one and `MUT202` for one of a producer. An argument counts as the parameter it binds, also in a call of a `functools.partial` object; heki cannot tell which parameter an unpacked argument (`*rows`) or a positional one after it binds, and reports nothing for it. Tier: heuristic, contract ([`MUT202`](rules/readonly-return-mutation.md)).
 
 Suppose `root.child` is a property that returns a shared object. With `deep = true`,
 `root.child.items.append(1)` changes the list stored on that object, and so does

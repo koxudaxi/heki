@@ -103,7 +103,9 @@ loops, whether `heki check` shows the report by default:
   constant range, a display, an enumeration (`for kind in Kind`, `range(len(Kind))`, a
   comprehension over one in the same function), a slice, or rows whose number the query fixes (a
   `LIMIT` with a literal count at the end of its text, `fetchmany` of a constant, a `SELECT` of
-  aggregates only without `GROUP BY`), in the loop or in the function returning them.
+  aggregates only without `GROUP BY`), in the loop or in the function returning them. A list or dict
+  that a module binds and a module's tuple of calls count as fixed up to 16 items: over a longer one
+  the loop is shown.
 - Over items heki does not follow, three more kinds of loop are not shown by default: a `while`
   loop, a loop over batches (`range` with a step other than 1 or -1, `itertools.batched`, the
   `more_itertools` functions such as `chunked`), and a statement of `sqlite3` or `duckdb`. What
