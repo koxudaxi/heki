@@ -253,23 +253,6 @@ pub const THREAD_LOCAL_CLASSES: &[&str] = &[
     "_threading_local.local",
 ];
 
-/// The attributes of the library classes that keep the objects their methods run in a container,
-/// by the class: a session sends through the adapter under the longest prefix of the URL, a client
-/// through the transport of the pattern the URL matches. Code changing the container changes what
-/// the methods run, as a store of the attribute does ([`EcosystemEntry::delegates_to`]).
-const DELEGATE_CONTAINERS: &[(&str, &str)] = &[
-    ("httpx.Client", "_mounts"),
-    ("requests.Session", "adapters"),
-];
-
-/// The library classes that keep the objects their methods run in a container under `attr`
-/// (`requests.Session` for `adapters`).
-pub fn keeping_delegates_in(attr: &str) -> impl Iterator<Item = &'static str> {
-    (DELEGATE_CONTAINERS.iter())
-        .filter(move |(_, name)| *name == attr)
-        .map(|(class, _)| *class)
-}
-
 /// The collection ABCs of `collections.abc` and their `typing` aliases, which a class statement
 /// puts in the MRO in their place. They define no `__new__`, so a subclass's instance is made by
 /// `object.__new__`, and the catalog's `<class>.__setattr__` rows say that storing an attribute
@@ -2608,18 +2591,6 @@ pub struct EffectiveEcosystemKb {
     /// ([`Self::may_set_state`]).
     #[serde(default)]
     pub state_names: BTreeSet<String>,
-    /// A class some case keeping a receiver's state tests an argument for
-    /// ([`EcosystemEntry::sets_receiver_state`]: `requests.adapters.HTTPAdapter` of
-    /// `requests.Session.mount`), or a case of the constructor of a class with states
-    /// (`httpx.HTTPTransport` of `httpx.Client`) -> the classes whose state such an argument
-    /// keeps ([`Self::state_keepers`]).
-    #[serde(default)]
-    pub kept_states: BTreeMap<String, BTreeSet<String>>,
-    /// A name a catalog row looks up on an instance of its class ([`Self::replaceable_names`])
-    /// -> the classes whose rows look it up ([`Self::classes_looking_up`]): the row's symbol and
-    /// the symbol's class, as [`Self::rows_of`] gives the row for both.
-    #[serde(default)]
-    pub looked_up_by: BTreeMap<String, BTreeSet<String>>,
     /// The classes and the flags some case tests an argument for ([`ArgCase::instance_of`],
     /// [`ArgCase::flag`]), with the catalog classes of [`Self::api_classes`]: what of an
     /// argument's class and flags can decide a case or a method ([`Self::decides_class`]).
@@ -2697,29 +2668,10 @@ impl EffectiveEcosystemKb {
                 method.into_iter().chain(params)
             })
             .collect();
-        let mut kept_states: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        for e in entries.values() {
-            let class = (e.symbol.rsplit_once('.')).map_or(e.symbol.as_str(), |(class, _)| class);
-            let receiver = (e.sets_receiver_state.iter().flatten()).map(|c| (c, class));
-            // A constructor's case picking a state of its class keeps that state with the
-            // argument it tests (a client's transport).
-            let constructed = (e.cases.iter())
-                .filter(|c| c.return_type.is_some() && has_states(&e.symbol))
-                .map(|c| (c, e.symbol.as_str()));
-            for (case, class) in receiver.chain(constructed) {
-                let tested =
-                    (case.instance_of.iter()).chain(case.also.iter().flat_map(|a| &a.instance_of));
-                for arg in tested {
-                    (kept_states.entry(arg.clone()).or_default()).insert(class.to_owned());
-                }
-            }
-        }
-        let mut kb = Self {
+        Self {
             class_aliases,
             effect_method_names,
             state_names,
-            kept_states,
-            looked_up_by: BTreeMap::new(),
             entries,
             opaque_packages,
             user_symbols: BTreeSet::new(),
@@ -2748,22 +2700,7 @@ impl EffectiveEcosystemKb {
             case_flags,
             digest,
             environment: None,
-        };
-        let mut looked_up_by: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        for symbol in kb.entries.keys() {
-            // The row is one of its own symbol's and of its class's.
-            let class = symbol.rsplit_once('.').map(|(class, _)| class);
-            for name in kb.replaceable_names(symbol) {
-                let classes = looked_up_by.entry(name.to_owned()).or_default();
-                classes.extend(
-                    std::iter::once(symbol.as_str())
-                        .chain(class)
-                        .map(str::to_owned),
-                );
-            }
         }
-        kb.looked_up_by = looked_up_by;
-        kb
     }
 
     /// Embed `kb/ecosystem/*.toml` via `include_str!` and merge user `overrides`, in order:
@@ -3172,29 +3109,6 @@ impl EffectiveEcosystemKb {
             .collect()
     }
 
-    /// The classes with an argument of which a case of the rows of `class` keeps its state
-    /// ([`Self::kept_states`]: a
-    /// `requests.Session`'s mounted `requests.adapters.HTTPAdapter`, an `httpx.Client`'s
-    /// `httpx.HTTPTransport`).
-    pub fn state_keepers<'k>(&'k self, class: &'k str) -> impl Iterator<Item = &'k str> + 'k {
-        (self.kept_states.iter())
-            .filter(move |(_, kept)| kept.contains(class))
-            .map(|(keeper, _)| keeper.as_str())
-    }
-
-    /// The names the rows of the [`Self::state_keepers`] of `class` look up
-    /// ([`Self::replaceable_names`]): a session's mounted adapter's `send`, a client's
-    /// transport's `handle_request`.
-    pub fn keepers_looked_up<'k>(&'k self, class: &'k str) -> impl Iterator<Item = &'k str> + 'k {
-        self.state_keepers(class)
-            .flat_map(|keeper| self.looked_up(keeper))
-    }
-
-    /// The names the rows of the catalog class `class` look up ([`Self::replaceable_names`]).
-    pub fn looked_up<'k>(&'k self, class: &'k str) -> impl Iterator<Item = &'k str> + 'k {
-        (self.rows_of(class)).flat_map(|symbol| self.replaceable_names(symbol))
-    }
-
     /// The symbols of the rows of the catalog class `class`: its own and its methods'
     /// (`requests.Session`, `requests.Session.get`).
     pub fn rows_of<'k>(&'k self, class: &'k str) -> impl Iterator<Item = &'k str> + 'k {
@@ -3276,20 +3190,6 @@ impl EffectiveEcosystemKb {
             names.extend(["__init__", "__new__", method]);
         }
         names
-    }
-
-    /// The classes whose rows ([`Self::rows_of`]) look up `name` on an instance
-    /// ([`Self::replaceable_names`], [`Self::looked_up_by`]).
-    pub fn classes_looking_up<'k>(&'k self, name: &str) -> impl Iterator<Item = &'k str> + 'k {
-        (self.looked_up_by.get(name).into_iter().flatten()).map(String::as_str)
-    }
-
-    /// Whether the library methods that look `name` up on an instance call it (`request` of a
-    /// `requests.Session`): a class whose rows look it up has a row for its method of that name.
-    /// They read any other name as a state (`adapters`).
-    pub fn calls_looked_up(&self, name: &str) -> bool {
-        (self.classes_looking_up(name))
-            .any(|class| self.lookup(&format!("{class}.{name}")).is_some())
     }
 
     /// The library base whose methods the call of `symbol` runs on an instance it makes, and

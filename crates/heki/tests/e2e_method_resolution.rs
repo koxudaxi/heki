@@ -13476,16 +13476,18 @@ fn a_store_in_an_init_code_hands_an_object_may_reach_any_object_of_the_class() {
 
 /// Stores that cannot reach the object of the call: through an instance of a library class no
 /// class of the object derives from, of a subclass's `__init__` into its own instances where the
-/// call constructs the object, and of an `update` from a choice between two displays naming other
-/// keys. The getter's annotation, or the method, stays exact. Beside each, the nearest store that
-/// may reach it: the class derives from the library class, the object is a parameter, a base's
-/// `__init__` stores it, code hands the object on or takes the subclass's `__init__`
+/// call constructs the object, of an `update` from a choice between two displays naming other
+/// keys, and of a special method, which Python looks up on the class. The getter's annotation, or
+/// the method, stays exact. Beside each, the nearest store that may reach it: the class derives
+/// from the library class, the receiver's annotation allows any object, the object is a parameter,
+/// a base's `__init__` stores it, code hands the object on or takes the subclass's `__init__`
 /// for it, another method of the subclass stores it, one of
 /// the displays names it or grew before the call. A name code binds
 /// again makes no object of the class, and is not followed.
 const OTHER_OBJECTS_STORES: &str = r#"import argparse
 import time
 from types import SimpleNamespace
+from typing import Any
 
 import pkg.other_objects as module
 
@@ -13560,6 +13562,9 @@ class Scope(SimpleNamespace):
     def patch(self):
         time.sleep(1)
 
+    def __call__(self):
+        time.sleep(1)
+
 
 Scope.scope = Remote()
 
@@ -13567,21 +13572,32 @@ Scope.scope = Remote()
 def swap(ns: SimpleNamespace):
     ns.scope = Local()
     ns.patch = lambda: None
+    ns.__call__ = lambda: None
 
 
 async def stored_on_its_base():
     Scope().scope.send()  # EFF101 [heuristic]
     Scope().patch()  # EFF101 [heuristic]
+    Scope.__call__(Scope())  # EFF101
 
 
 class Plain:
     def patch(self):
         time.sleep(1)
 
+    def push(self):
+        time.sleep(1)
+
+
+class Swapper:
+    def swap(self, target: Remote | Any):
+        target.push = lambda: None
+
 
 async def one_of_two(either: Plain | Scope, plain: Plain):
     either.patch()  # EFF101 [heuristic]
     plain.patch()  # EFF101
+    plain.push()  # EFF101 [heuristic]
 
 
 class Parent:

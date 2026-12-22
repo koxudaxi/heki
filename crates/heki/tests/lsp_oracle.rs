@@ -6735,47 +6735,26 @@ fn steps_library_state_unfollowed() -> Vec<Step> {
     ]
 }
 
-/// What other modules do to replace what a library client runs (`FunctionDecl::returns_param`
-/// of a class decorator, `StoresElsewhere::state_set_on` of a store into a library instance): a
-/// decorator that returns a subclass overriding `request` leaves every session's claim open (any
-/// session may be an instance of the subclass, as for a subclass binding `request` itself), so
-/// does a helper storing `send` on a session it is handed once the decorator returns its class
-/// again, also through a parameter without an annotation or a protocol types, which may hold any
-/// session, and both claims hold once the helper stores data. So does a change of the container
-/// the session keeps its adapters in, or handing it on, and a store under a name heki cannot read
-/// on an instance of the subclass, which any session may be.
-fn steps_library_state_replaced() -> Vec<Step> {
+/// What a class decorator of another module does to a session subclass
+/// (`FunctionDecl::returns_param`): one that returns a subclass overriding `request` leaves every
+/// session's claim open (any session may be an instance of the subclass, as for a subclass binding
+/// `request` itself), and the claims hold once it returns the class it gets.
+fn steps_library_client_decorated() -> Vec<Step> {
     const KEEPS: &str = "def offline(cls):\n    return cls\n";
     const AWAY: &str = "import requests\n\n\ndef offline(cls):\n    class Offline(cls):\n        def request(self, method, url, **kwargs):\n            return requests.Response()\n\n    return Offline\n";
     const CLASSES: &str = "import requests\n\nfrom pkg.replst_deco import offline\n\n\n@offline\nclass Local(requests.Session):\n    pass\n";
     const USE: &str = "import requests\n\nfrom pkg.replst_classes import Local\n\n\nasync def fetch(url):\n    return requests.Session().get(url)\n\n\nasync def local(url):\n    return Local().get(url)\n";
-    const DATA: &str = "import requests\n\n\ndef configure(session: requests.Session):\n    session.verify = False\n";
-    const ADAPTERS: &str = "def configure(options):\n    options.adapters = {}\n";
-    const UNNAMED: &str = "from pkg.replst_classes import Local\n\n\ndef patch(client: Local, name, value):\n    setattr(client, name, value)\n";
-    let sends = DATA.replace("session.verify = False", "session.send = print");
-    let holds = DATA.replace("verify = False", "adapters[\"https://\"] = print");
-    let reads = DATA.replace("session.verify = False", "print(len(session.adapters))");
-    let hands = (DATA.replace("Session)", "Session, fill)"))
-        .replace("session.verify = False", "fill(session.adapters)");
-    let untyped = |text: &str| text.replace("session: requests.Session", "session");
-    let protocol = |text: &str| {
-        text.replace(
-            "def configure(session: requests.Session)",
-            "class Client(Protocol):\n    send: Callable\n    verify: bool\n\n\ndef configure(session: Client)",
-        )
-        .replace("import requests\n", "from typing import Callable, Protocol\n")
-    };
+    const CERTAIN: Reported = &[(7, "EFF101"), (11, "EFF101")];
     vec![
         Step::new(
-            "the decorator returns its class and the helper stores data",
+            "the decorator returns its class",
             vec![
                 Action::Create("pkg/replst_deco.py", KEEPS.to_owned()),
                 Action::Create("pkg/replst_classes.py", CLASSES.to_owned()),
                 Action::Create("pkg/replst_use.py", USE.to_owned()),
-                Action::Create("pkg/replst_configure.py", DATA.to_owned()),
             ],
         )
-        .reported("pkg/replst_use.py", &[(7, "EFF101"), (11, "EFF101")]),
+        .reported("pkg/replst_use.py", CERTAIN),
         Step::new(
             "the decorator returns a subclass overriding `request`",
             vec![save("pkg/replst_deco.py", AWAY)],
@@ -6785,111 +6764,10 @@ fn steps_library_state_replaced() -> Vec<Step> {
             &[(7, "EFF101 [heuristic]"), (11, "EFF101 [heuristic]")],
         ),
         Step::new(
-            "the decorator returns its class and the helper stores `send` on the session",
-            vec![
-                save("pkg/replst_deco.py", KEEPS),
-                save("pkg/replst_configure.py", &sends),
-            ],
+            "the decorator returns its class again",
+            vec![save("pkg/replst_deco.py", KEEPS)],
         )
-        .reported(
-            "pkg/replst_use.py",
-            &[(7, "EFF101 [heuristic]"), (11, "EFF101 [heuristic]")],
-        ),
-        Step::new(
-            "the helper stores data again",
-            vec![save("pkg/replst_configure.py", DATA)],
-        )
-        .reported("pkg/replst_use.py", &[(7, "EFF101"), (11, "EFF101")]),
-        Step::new(
-            "the helper stores `send` through a parameter without an annotation",
-            vec![save("pkg/replst_configure.py", &untyped(&sends))],
-        )
-        .reported(
-            "pkg/replst_use.py",
-            &[(7, "EFF101 [heuristic]"), (11, "EFF101 [heuristic]")],
-        ),
-        Step::new(
-            "the helper stores data through it",
-            vec![save("pkg/replst_configure.py", &untyped(DATA))],
-        )
-        .reported("pkg/replst_use.py", &[(7, "EFF101"), (11, "EFF101")]),
-        Step::new(
-            "the helper stores `send` through a parameter a protocol types",
-            vec![save("pkg/replst_configure.py", &protocol(&sends))],
-        )
-        .reported(
-            "pkg/replst_use.py",
-            &[(7, "EFF101 [heuristic]"), (11, "EFF101 [heuristic]")],
-        ),
-        Step::new(
-            "the helper stores data through it",
-            vec![save("pkg/replst_configure.py", &protocol(DATA))],
-        )
-        .reported("pkg/replst_use.py", &[(7, "EFF101"), (11, "EFF101")]),
-        Step::new(
-            "another module stores a dict under `adapters`, which a session reads",
-            vec![Action::Create(
-                "pkg/replst_adapters.py",
-                ADAPTERS.to_owned(),
-            )],
-        )
-        .reported(
-            "pkg/replst_use.py",
-            &[(7, "EFF101 [heuristic]"), (11, "EFF101 [heuristic]")],
-        ),
-        Step::new(
-            "the module stores a callable there, then data again",
-            vec![
-                save("pkg/replst_adapters.py", &ADAPTERS.replace("{}", "print")),
-                save("pkg/replst_adapters.py", ADAPTERS),
-            ],
-        )
-        .reported(
-            "pkg/replst_use.py",
-            &[(7, "EFF101 [heuristic]"), (11, "EFF101 [heuristic]")],
-        ),
-        Step::new(
-            "only a test module stores it",
-            vec![
-                Action::Create("tests/test_replst.py", ADAPTERS.to_owned()),
-                save("pkg/replst_adapters.py", ""),
-            ],
-        )
-        .reported("pkg/replst_use.py", &[(7, "EFF101"), (11, "EFF101")]),
-        Step::new(
-            "the helper stores an adapter in the container of the session",
-            vec![save("pkg/replst_configure.py", &holds)],
-        )
-        .reported(
-            "pkg/replst_use.py",
-            &[(7, "EFF101 [heuristic]"), (11, "EFF101 [heuristic]")],
-        ),
-        Step::new(
-            "it only reads the container, then hands it on",
-            vec![
-                save("pkg/replst_configure.py", &reads),
-                save("pkg/replst_configure.py", &hands),
-            ],
-        )
-        .reported(
-            "pkg/replst_use.py",
-            &[(7, "EFF101 [heuristic]"), (11, "EFF101 [heuristic]")],
-        ),
-        Step::new(
-            "it only reads the container",
-            vec![save("pkg/replst_configure.py", &reads)],
-        )
-        .reported("pkg/replst_use.py", &[(7, "EFF101"), (11, "EFF101")]),
-        Step::new(
-            "another module stores a name heki cannot read on an instance of the subclass",
-            vec![save("pkg/replst_adapters.py", UNNAMED)],
-        )
-        .reported(
-            "pkg/replst_use.py",
-            &[(7, "EFF101 [heuristic]"), (11, "EFF101 [heuristic]")],
-        ),
-        Step::new("it stores none", vec![save("pkg/replst_adapters.py", "")])
-            .reported("pkg/replst_use.py", &[(7, "EFF101"), (11, "EFF101")]),
+        .reported("pkg/replst_use.py", CERTAIN),
     ]
 }
 
@@ -7040,34 +6918,19 @@ fn steps_library_subclass_state() -> Vec<Step> {
     ]
 }
 
-/// What another module stores on the object a library client is, found at the join of every
-/// module's stores (`StoreTie`): through a session it imports, through a class a call hands a
-/// parameter, and through a parameter annotated with another class. Each store leaves the calls
-/// it reaches open while its file is there, and they are certain again once it is gone; a test
-/// module's leaves them alone, and a function nothing calls binds nothing.
-fn steps_library_client_replaced() -> Vec<Step> {
+/// What another module mounts on the object a library client is, found at the join of every
+/// module's stores (`StoreTie`): an adapter mounted on a session it imports leaves the calls on
+/// that session open while its file is there, and they are certain again once it is gone. One a
+/// test module mounts leaves them alone.
+fn steps_library_client_mounted() -> Vec<Step> {
     const SHARED: &str = "import requests\n\nsession = requests.Session()\n";
     const USE: &str = "import httpx\n\nfrom pkg.repcl_shared import session\n\n\nasync def fetch(url):\n    return session.get(url)\n\n\nasync def load(url):\n    return httpx.Client().get(url)\n";
-    const IMPORTED: &str =
-        "from pkg.repcl_shared import session\n\nsession.request = lambda *a, **kw: None\n";
-    const INSTALL: &str = "import httpx\n\n\ndef fake(self, **kw):\n    return None\n\n\ndef install(cls):\n    cls.__init__ = fake\n";
-    const OFFLINE: &str = "import httpx\n\n\nclass Holder:\n    handle_request = None\n\n\ndef offline(transport: Holder):\n    transport.handle_request = lambda request: None\n\n\noffline(httpx.HTTPTransport())\n";
+    const MOUNTS: &str = "import requests\n\nfrom pkg.repcl_shared import session\n\n\nclass Offline(requests.adapters.HTTPAdapter):\n    def send(self, request, **kwargs):\n        return requests.Response()\n\n\nsession.mount(\"https://\", Offline())\n";
     const CERTAIN: Reported = &[(7, "EFF101"), (11, "EFF101")];
-    const CLIENT: Reported = &[(7, "EFF101"), (11, "EFF101 [heuristic]")];
     const STORE: &str = "pkg/repcl_store.py";
-    let installs = format!("{INSTALL}\n\ninstall(httpx.Client)\n");
-    let built = |head: &str| {
-        format!(
-            "import httpx\n\n\ndef install(cls, key):\n    setattr(cls, f\"{head}{{key}}\", lambda *a: None)\n\n\ninstall(httpx.Client, \"d\")\n"
-        )
-    };
-    let gone = || {
-        Step::new("the store is gone", vec![Action::Delete(STORE)])
-            .reported("pkg/repcl_use.py", CERTAIN)
-    };
     vec![
         Step::new(
-            "a session of another module and a client nobody replaces",
+            "a session of another module and a client nobody changes",
             vec![
                 Action::Create("pkg/repcl_shared.py", SHARED.to_owned()),
                 Action::Create("pkg/repcl_use.py", USE.to_owned()),
@@ -7075,48 +6938,18 @@ fn steps_library_client_replaced() -> Vec<Step> {
         )
         .reported("pkg/repcl_use.py", CERTAIN),
         Step::new(
-            "a third module stores `request` on the imported session",
-            vec![Action::Create(STORE, IMPORTED.to_owned())],
+            "a third module mounts an adapter on the imported session",
+            vec![Action::Create(STORE, MOUNTS.to_owned())],
         )
         .reported(
             "pkg/repcl_use.py",
             &[(7, "EFF101 [heuristic]"), (11, "EFF101")],
         ),
-        gone(),
+        Step::new("the third module is gone", vec![Action::Delete(STORE)])
+            .reported("pkg/repcl_use.py", CERTAIN),
         Step::new(
-            "a function nothing calls stores `__init__` on a class",
-            vec![Action::Create(STORE, INSTALL.to_owned())],
-        )
-        .reported("pkg/repcl_use.py", CERTAIN),
-        Step::new(
-            "a call hands it the client's class",
-            vec![save(STORE, &installs)],
-        )
-        .reported("pkg/repcl_use.py", CLIENT),
-        gone(),
-        Step::new(
-            "a call hands a transport to a parameter annotated with another class",
-            vec![Action::Create(STORE, OFFLINE.to_owned())],
-        )
-        .reported("pkg/repcl_use.py", CLIENT),
-        gone(),
-        Step::new(
-            "a name built with a prefix no method of the client has",
-            vec![Action::Create(STORE, built("_cache_"))],
-        )
-        .reported("pkg/repcl_use.py", CERTAIN),
-        Step::new(
-            "the prefix becomes the one of `send`",
-            vec![save(STORE, &built("sen"))],
-        )
-        .reported("pkg/repcl_use.py", CLIENT),
-        gone(),
-        Step::new(
-            "a test module makes the same stores",
-            vec![
-                Action::Create("tests/test_repcl.py", IMPORTED.to_owned()),
-                Action::Create("tests/test_repcl_install.py", installs.clone()),
-            ],
+            "a test module mounts it",
+            vec![Action::Create("tests/test_repcl.py", MOUNTS.to_owned())],
         )
         .reported("pkg/repcl_use.py", CERTAIN),
     ]
@@ -21091,8 +20924,8 @@ sessions!(editing, Session::start, {
     library_state_set: steps_library_state_set,
     library_state_handed: steps_library_state_handed,
     library_state_unfollowed: steps_library_state_unfollowed,
-    library_state_replaced: steps_library_state_replaced,
-    library_client_replaced: steps_library_client_replaced,
+    library_client_decorated: steps_library_client_decorated,
+    library_client_mounted: steps_library_client_mounted,
     stored_constructed: steps_stored_constructed,
     getter_constants: steps_getter_constants,
     getter_receivers: steps_getter_receivers,
