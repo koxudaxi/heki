@@ -783,8 +783,8 @@ the run now.
 
     ```yaml
     # On pull requests, runs `heki check --since <base-sha>` automatically,
-    # preserving cross-file analysis and blocking newly added inline suppressions
-    # (`# heki: ignore`, `# noqa`, `# type: ignore`, ...) with no baseline needed.
+    # preserving cross-file analysis and blocking newly added comments that suppress
+    # heki rules (`# heki: ignore`, a bare `# noqa`) with no baseline needed.
     # The tag is the heki release the action runs (`with: version:` sets another).
     - uses: koxudaxi/heki@v0.35.0
     ```
@@ -841,10 +841,42 @@ $ uvx heki==0.35.0 check --since origin/main
 
 `--since <ref>` still analyzes the whole project for cross-file soundness, then reports only
 findings on added or modified lines, in touched functions, or with a call-chain hop on a changed
-line (plus untracked Python files). It also enables `lint.inline-suppressions = { deny = "all" }`
-on added and modified lines unless the configuration explicitly sets
-`lint.inline-suppressions = "allow"`, so newly introduced `# type: ignore`, `# noqa`, or
-`# heki: ignore` comments in a pull request fail without flagging legacy suppressions.
+line (plus untracked Python files). Of those, it leaves out the ones the code had at `<ref>`
+already, so adding a log line to a function with an old finding does not fail the run. A note on
+stderr counts them, in every output format:
+
+```text
+note: 2 report(s) in the changed code were there at `origin/main` and do not fail this run
+```
+
+To know them, heki also analyzes the project as it was at the merge base of `<ref>` and `HEAD`, in
+memory: the files Git has in that commit, with the text they had. The configuration, the ignore
+files, the Python environment and the files Git ignores are those of the run. It does so only when
+the change has a finding to compare, and such a run takes up to twice as long. The two sides are
+matched as a [Ratchet baseline](#ratchet-baselines) matches its entries: by rule, path, function,
+target, the number of sites, and exact against heuristic. So a second blocking call of the same
+kind in a function is new and shows both, a finding that turns from heuristic to exact is new, and
+renaming a function brings its findings back. A file that Git shows as renamed keeps its findings.
+A contract that names the new name of a renamed module finds nothing in the old one, so its
+findings are new. With a baseline configured, a finding fails the run only when neither the
+baseline nor `<ref>` has it. heki reports every finding of the change, and the note says why, when
+it cannot tell what the base was: Git cannot read a file the analysis needs (a partial clone
+without its remote), a submodule with analyzed files changed or is gone, or a symbolic link to a
+Python file changed.
+
+`--since` also reports the comments on added and modified lines that suppress heki rules, as
+[`inline-suppressions = "report"`](configuration.md#denying-inline-suppressions) does:
+`# heki: ignore`, a bare `# noqa`, and a `# noqa` that names a heki rule. A comment that was
+there before is not reported. A `# type: ignore` or a `# noqa: E501` belongs to another tool and
+passes. To report new comments of other tools too, set
+`lint.inline-suppressions = { deny = "all" }`, or a table that names the tools. With
+`lint.inline-suppressions = "allow"`, no comment is reported.
+
+On a project with no heki configuration, run without a baseline, the line
+`Not shown: N heuristic report(s)` counts the heuristic reports of the change. With `--since` it is
+printed on stderr in every output format. heki does not analyze the base for this line alone: when
+the change has no other finding, the count may include reports `<ref>` had, and the line says that
+`--heuristic` lists only the ones it did not have.
 
 When you already manage a file list yourself (for example in pre-commit), `--touched` filters by
 explicit paths instead:

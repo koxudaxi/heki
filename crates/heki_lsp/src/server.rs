@@ -34,9 +34,11 @@ use crate::watch::{
 };
 use heki_ast::LineIndex;
 use heki_diagnostics::Diagnostic;
-use heki_effect::ModuleLayout;
+use heki_effect::{ModuleLayout, ProjectTree};
 use heki_env::Explain as _;
-use heki_rules::project::{Facts, FileError, IGNORE_FILES, ProjectOptions, canonical, find_root};
+use heki_rules::project::{
+    Facts, FileError, IGNORE_FILES, ProjectOptions, canonical, find_root, own_path,
+};
 use heki_rules::{FileText, RunTexts};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeSet;
@@ -124,37 +126,9 @@ struct Publish {
     version: Option<i32>,
 }
 
-/// The path a file is known by: its directory resolved (symbolic links, an 8.3 short name on
-/// Windows) and its own name as that directory lists it, as discovery names the files it walks.
-/// What the file resolves to is taken only for the spelling of that name (its case, where the
-/// file system ignores case): a document's key must not follow the file elsewhere. A symbolic
-/// link resolves to another file, and on Windows a file resolved while it is being deleted is
-/// found in `\$Extend\$Deleted`, so a `didClose` racing the deletion would miss the document,
-/// which then stays open and keeps the deleted module in the project. A path whose directory
-/// does not exist is kept as it is.
-fn file_path(path: &Path) -> PathBuf {
-    let Some((dir, name)) = path
-        .parent()
-        .zip(path.file_name())
-        .and_then(|(parent, name)| Some((canonical(parent).ok()?, name)))
-    else {
-        return path.to_path_buf();
-    };
-    let spelled = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
-    match canonical(path) {
-        Ok(resolved)
-            if resolved.parent() == Some(dir.as_path())
-                && spelled(&resolved) == spelled(Path::new(name)) =>
-        {
-            resolved
-        }
-        _ => dir.join(name),
-    }
-}
-
 /// The workspace folder, resolved.
 fn folder_path(path: &Path) -> PathBuf {
-    canonical(path).unwrap_or_else(|_| file_path(path))
+    canonical(path).unwrap_or_else(|_| own_path(path))
 }
 
 /// The paths of the workspace folders `folders` names, as it names them.
@@ -165,7 +139,7 @@ fn folder_paths(folders: Vec<WorkspaceFolder>) -> Vec<PathBuf> {
 }
 
 fn path_of(uri: &Url) -> Option<PathBuf> {
-    uri.to_file_path().ok().map(|p| file_path(&p))
+    uri.to_file_path().ok().map(|p| own_path(&p))
 }
 
 fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
@@ -219,7 +193,7 @@ impl Folder {
     fn new(named: PathBuf, config: Option<&Path>) -> Self {
         let root = folder_path(&named);
         Self {
-            config: config.map(|c| file_path(&root.join(c))),
+            config: config.map(|c| own_path(&root.join(c))),
             root,
             named,
             workspace: None,
@@ -251,7 +225,7 @@ impl Folder {
             .map(|main| heki_env::included_files(&main))
             .unwrap_or_default()
             .iter()
-            .map(|i| file_path(i))
+            .map(|i| own_path(i))
             .collect()
     }
 
@@ -277,8 +251,8 @@ impl Folder {
     /// root that is a package, change with it.
     fn layout_changed(&self, deleted: &FxHashSet<PathBuf>) -> bool {
         self.workspace.as_ref().is_some_and(|ws| {
-            let gone = |p: &Path| deleted.contains(p);
-            ModuleLayout::detect_without(&ws.env.root, &ws.env.cfg, &gone) != ws.env.layout
+            let tree = ProjectTree::without(deleted.iter().cloned());
+            ModuleLayout::detect_in(&ws.env.root, &ws.env.cfg, &tree) != ws.env.layout
         })
     }
 }
@@ -407,12 +381,8 @@ impl State {
             .iter()
             .map(|(p, d)| (p.clone(), (*d.text).clone()))
             .collect();
-        let removed: FxHashSet<PathBuf> = self
-            .deleted
-            .iter()
-            .filter(|p| !self.analyzed_docs.contains_key(*p))
-            .cloned()
-            .collect();
+        let gone = (self.deleted.iter()).filter(|p| !self.analyzed_docs.contains_key(*p));
+        let tree = ProjectTree::without(gone.cloned());
         let paths = [self.folders[i].root.clone()];
         let config = self.folders[i].config.clone();
         // The root the load below finds, as `ProjectOptions` searches from the folder.
@@ -422,7 +392,7 @@ impl State {
             working_dir: Some(&paths[0]),
             config: config.as_deref(),
             overrides: Some(&overrides),
-            removed: Some(&removed),
+            tree: Some(&tree),
             python: heki_env::environment::Choices {
                 python: self.python.as_deref(),
                 discover: None,
@@ -1047,12 +1017,10 @@ impl State {
                 let watched =
                     |path: &Path| path.extension().is_some_and(|e| e == "py" || e == "toml");
                 // An open document is there, as in `Self::load`.
-                let gone = |path: &Path| {
-                    watched(path)
-                        && self.deleted.contains(path)
-                        && !self.analyzed_docs.contains_key(path)
-                };
-                folder.rechecked.extend(ws.note_data_directories(&gone));
+                let gone = (self.deleted.iter())
+                    .filter(|path| watched(path) && !self.analyzed_docs.contains_key(*path));
+                let tree = ProjectTree::without(gone.cloned());
+                folder.rechecked.extend(ws.note_data_directories(&tree));
             }
         }
     }

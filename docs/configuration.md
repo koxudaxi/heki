@@ -292,9 +292,9 @@ the installed release changed, and the changelog on GitHub lists every release.
   test code a `warning`, which does not fail the run (`severity` and `fail` in
   [`[tool.heki.lint]`](#rule-selection-toolhekilint) take the name `invalid-syntax`). In text output (`full`
   and `concise`), when more than five files of one severity fail to parse or decode, heki collapses
-  them into a single summary line on stderr so real findings stay visible; pass `--show-parse-errors` to list
-  every parse error individually, or exclude intentionally broken fixture directories with
-  `extend-exclude`. Machine formats (`json`, `sarif`, `github`) always include every
+  them into a single summary line on stderr, which says so when they fail the run, so real findings
+  stay visible; pass `--show-parse-errors` to list every parse error individually, or exclude
+  intentionally broken fixture directories with `extend-exclude`. Machine formats (`json`, `sarif`, `github`) always include every
   `invalid-syntax` report.
 - Ignore files apply from the top of the Git working tree that holds the project root down, as
   Git reads them: `.gitignore`, `.git/info/exclude`, and the global excludes file
@@ -806,6 +806,10 @@ a.py:4:30: inline-suppression [error] `# noqa` suppresses heki rules inline
   [`report-unused-suppressions`](#unused-suppressions), an entry of a comment that is gone is an
   error, as other entries that match nothing are.
 - `"report"` is the table `deny = ["heki"]` below, and `"allow"`, the default, reports nothing.
+  With `heki check --since REF`, the default is `"report"`, and the line alone decides: a comment on
+  an added or modified line is reported also when the code had a comment there at `REF`. Every
+  other report the code had at `REF` is left out
+  ([Continuous integration](adoption.md#continuous-integration)).
 
 Written as a table, the setting denies the suppression comments of other tools as well as heki's
 own: a linter's `# noqa`, a type checker's `# type: ignore`, coverage's `# pragma: no cover`. A

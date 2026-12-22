@@ -8,8 +8,8 @@ use heki_diagnostics::{Diagnostic, RatchetBaseline};
 use heki_effect::positions::Relocation;
 use heki_effect::resolver::DerivedPasses;
 use heki_effect::{
-    CallSite, DeclKeys, DeclPasses, FileSummary, FuncKey, ProjectIndex, SiteRole, UnreadModule,
-    summarize_project_with_reads,
+    CallSite, DeclKeys, DeclPasses, FileSummary, FuncKey, ProjectIndex, ProjectTree, SiteRole,
+    UnreadModule, summarize_project_with_reads,
 };
 pub use heki_rules::Selectors;
 use heki_rules::project::{
@@ -941,7 +941,7 @@ impl Workspace {
             &selection,
             snapshot.as_ref(),
             modules_of(&files),
-            &|path| opts.removed.is_some_and(|removed| removed.contains(path)),
+            opts.tree.unwrap_or(&ProjectTree::default()),
         ));
         let reach = contract_reach(env_cfg, &selection);
         let example_owners = ExampleOwners::new(env_cfg);
@@ -1139,7 +1139,7 @@ impl Workspace {
             stats: EngineStats::default(),
         };
         ws.stats.indexed_files = ws.index.files.len();
-        ws.note_data_directories(&|_| false);
+        ws.note_data_directories(&ProjectTree::default());
         let extras = ws.check_extras(texts);
         let (env, index) = (&ws.env, &ws.index);
         let project_shared =
@@ -2731,12 +2731,12 @@ impl Workspace {
     }
 
     /// Look again for the directories that `IMP107` may read as namespace packages
-    /// ([`data_directories`], with `gone`); returns the files whose checks that affects. A change
+    /// ([`data_directories`], with `tree`); returns the files whose checks that affects. A change
     /// of files that are no modules, or the deletion of a module, can change them.
-    pub fn note_data_directories(&mut self, gone: &dyn Fn(&Path) -> bool) -> Vec<PathBuf> {
+    pub fn note_data_directories(&mut self, tree: &ProjectTree) -> Vec<PathBuf> {
         let (selection, snapshot) = (&self.selection, self.snapshot.as_ref());
         let files = modules_of(&self.files);
-        let held = data_directories(&self.env.root, selection, snapshot, files, gone);
+        let held = data_directories(&self.env.root, selection, snapshot, files, tree);
         let change = self.decls.set_data_directories(held);
         self.check_reads.reading(&change).cloned().collect()
     }

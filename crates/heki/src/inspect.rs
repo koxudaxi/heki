@@ -1114,7 +1114,7 @@ fn with_baseline(
         return Ok(diags.into_iter().map(|d| (d, None)).collect());
     };
     let baseline = heki_rules::load_baseline(&path)?;
-    let regressed = regressed(&baseline, &diags, &indexed.project.files);
+    let regressed = regressed(&baseline, &diags, &indexed.project.baseline_key());
     Ok(diags
         .into_iter()
         .zip(regressed)

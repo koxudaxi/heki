@@ -200,7 +200,7 @@ pub(crate) fn run(args: &CheckArgs, question: &str) -> Result<ExitCode> {
             &diags,
             project.files.len() + project.errors.iter().filter(|e| e.kind.is_report()).count(),
             &withheld,
-            heuristic_hint(&withheld, &project.env.cfg, baseline.is_some()),
+            heuristic_hint(&withheld, &project.env.cfg, baseline.is_some(), None),
             shown_errors(&project.errors),
         ),
         guidance: GUIDANCE,

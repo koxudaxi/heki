@@ -31,6 +31,10 @@ $ cargo fmt --all -- --check
   name on stderr the way it took (`hit`, `warm`, or `cold` with the reason), and
   `HEKI_CACHE_REFRESH_LIMIT` sets how many files a restored run may analyze again before it
   analyzes the whole project (`none`: no limit). Both are for tests and measurements only.
+- `e2e_since_histories.rs` generates small Git histories and compares the reports of
+  `heki check --since` with those of two full checks, one of the new files and one of a checkout of
+  the base. `HEKI_SINCE_HISTORIES=0..1000` runs that range of histories: run some hundreds after a
+  change to discovery, the module layout or baseline keys.
 
 ### Coverage
 

@@ -200,7 +200,7 @@ fn read_with_policy(
         analysis.snapshot.as_deref(),
         format,
     )?;
-    project.note_data_directories(&selection, snapshot.as_ref());
+    project.note_data_directories(&selection, snapshot.as_ref(), &Default::default());
     Ok((project, selection, snapshot))
 }
 
@@ -258,6 +258,15 @@ impl Analyzed {
             selection: &self.selection,
             snapshot: self.snapshot,
             lint: &self.project.env.cfg.lint,
+        }
+    }
+
+    /// The file errors the run reports on: of the files of `--since` or `--touched`.
+    fn shown_errors(&self, format: OutputFormat) -> Vec<&FileError> {
+        let errors = &self.project.errors;
+        match &self.since {
+            Some(since) => since.filter_errors(errors, format),
+            None => Touched::errors(self.touched.as_ref(), errors, format),
         }
     }
 }
@@ -1083,7 +1092,8 @@ fn fix_in_memory(
         let key_path = a.project.baseline_key();
         baseline.keep_shown(&mut shown, &key_path, a.touched.as_ref())?;
         if let Some(since) = &a.since {
-            since.keep(&mut shown);
+            a.analysis = a.analysis.filter(|_| !since.compares(&shown, &a.project));
+            since.keep(&mut shown, &a.found.diags, args, &a.project, &a.rules_run());
         }
         // The next pass replaces `a`, which the keys borrow.
         drop(key_path);
@@ -1098,15 +1108,9 @@ fn fix_in_memory(
                 continue;
             };
             let fixed = fix_python_source(&shown_text(&file.path), &file.source, groups);
-            if let Some(since) = &mut remapped_since
-                && !fixed.applied.is_empty()
-            {
-                let edits: Vec<&TextEdit> = fixed
-                    .applied
-                    .iter()
-                    .flat_map(|&idx| groups[idx].iter())
-                    .collect();
-                since.remap_file(&file.path, &file.source, &edits);
+            if let Some(since) = &mut remapped_since {
+                let edits = fixed.applied.iter().flat_map(|&idx| groups[idx].iter());
+                since.remap_file(&file.path, &file.source, edits.collect());
             }
             pass += fixed.applied.len();
             *applied_to.entry(file.path.clone()).or_default() += fixed.applied.len();
@@ -1305,14 +1309,10 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
         } else {
             ExitCode::from(1)
         };
-        let shown = match &run.last.since {
-            Some(since) => since.filter_errors(&run.last.project.errors, args.output_format),
-            None => Touched::errors(
-                run.last.touched.as_ref(),
-                &run.last.project.errors,
-                args.output_format,
-            ),
-        };
+        let mut shown = run.last.shown_errors(args.output_format);
+        if let Some(since) = &run.last.since {
+            since.keep_errors(&mut shown, args, &run.last.project, &run.last.rules_run());
+        }
         // A file that does not parse has no fix: its report is shown, as `heki check` shows it,
         // and fails no preview, as in Ruff, where the exit code of `--diff` says whether fixes
         // are pending.
@@ -1334,10 +1334,8 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
         analyzed = if run.fixes == 0 {
             run.last
         } else {
-            let refreshed = args
-                .since
-                .as_deref()
-                .map(|r| crate::since::collect(r, &paths.analyzed))
+            let refreshed = (since_diff.as_ref())
+                .map(|since| since.again(&paths.analyzed))
                 .transpose()?;
             let read = read_pass(args, &paths, None)?;
             analyze(args, &paths, read, &baseline, refreshed.as_ref())?
@@ -1349,16 +1347,16 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
         let touched = Touched::selecting(analyzed.touched.as_ref());
         crate::suppressed::write(path, &analyzed.hidden, &analyzed.project, touched)?;
     }
+    // The report analyzes the base then: a large project would not fit in memory twice.
+    if (analyzed.since.as_ref()).is_some_and(|s| s.compares(&diags, &analyzed.project)) {
+        analyzed.analysis = None;
+    }
     let output = heki_ir::walk::phase("output");
     let code = report(args, &analyzed, diags, &baseline, &styles)?;
     drop(output);
-    let Analyzed {
-        project, analysis, ..
-    } = analyzed;
     // The process ends here: freeing the index and the parsed files one allocation at a time
     // would only cost time.
-    std::mem::forget(analysis);
-    std::mem::forget(project);
+    std::mem::forget(analyzed);
     let refused: Vec<Problem> = refused.iter().map(Problem::new).collect();
     finish(args.output_format, &refused, code)
 }
@@ -2141,9 +2139,10 @@ fn report(
     let found = diags.len() - left_out;
     let mut regressions = 0;
     let mut notices = Notices::new(fmt);
+    let since = (analyzed.since.as_ref()).map(|since| (since, diags.clone()));
     let compared = baseline.keep_shown(&mut diags, &key_path, touched)?;
-    if let Some(since) = &analyzed.since {
-        since.keep(&mut diags);
+    if let Some((since, all)) = &since {
+        since.keep(&mut diags, all, args, project, &run);
     }
     let held = compared.as_ref().map_or(0, |(_, held)| *held);
     if let (Some(bp), Some(baseline), Some((cmp, _))) = (baseline_path, recorded, compared)
@@ -2300,11 +2299,7 @@ fn report(
     if !analyzed.whole_project {
         note_imports_left_out(project, &analyzed.found.imports, fmt)?;
     }
-    let file_errors = match &analyzed.since {
-        Some(since) => since.filter_errors(&project.errors, fmt),
-        None => Touched::errors(touched, &project.errors, fmt),
-    };
-    let errors: Vec<&FileError> = failures(file_errors).collect();
+    let errors: Vec<&FileError> = failures(analyzed.shown_errors(fmt)).collect();
     // Suppressions and the baseline saw every report; only output folds them, among the ones
     // it shows.
     fold_root_causes(&mut diags);
@@ -2340,7 +2335,7 @@ fn report(
     );
     let format = format_of(args.output_format);
     let (rendered, collapsed_syntax) =
-        output::collapse_syntax_errors(&diags, text, args.show_parse_errors);
+        output::collapse_syntax_errors(&diags, text, args.show_parse_errors, fail_on);
     print!(
         "{}",
         render(&rendered, &notices, format, styles, &source_line)
@@ -2366,10 +2361,7 @@ fn report(
             ),
             baseline_path.as_deref().map(|bp| (bp, held)),
             touched.map(Touched::file_count),
-            analyzed
-                .since
-                .as_ref()
-                .map(|s| (s.git_ref.as_str(), s.file_count())),
+            analyzed.since.as_ref().map(ResolvedSince::summary),
             &checked_note(analyzed),
             &notes,
         );
@@ -2379,27 +2371,31 @@ fn report(
     }
     // Every format: a JSON array has no place for it.
     not_shown_note(not_shown, fmt);
+    let (cfg, git_ref) = (&project.env.cfg, args.since.as_deref());
+    let withheld = if let Some((since, all)) = &since {
+        since.note(fmt);
+        since.withheld(&analyzed.found.withheld, all, project)
+    } else {
+        Touched::shown(touched, &analyzed.found.withheld)
+    };
+    let heuristic = heki_rules::heuristic_hint(&withheld, cfg, baseline_path.is_some(), git_ref);
     if text {
         for note in &analyzed.found.hook_notes {
             eprintln!("{note}");
         }
         let not_failing = not_failing_hint(&diags, fail_on, baseline_path.is_some())
             .map(|note| notes.dim(note).to_string());
-        let cfg = &project.env.cfg;
-        let heuristic = heki_rules::heuristic_hint(
-            &Touched::shown(touched, &analyzed.found.withheld),
-            cfg,
-            baseline_path.is_some(),
-        );
         // A file given as a path selects what is shown, as `--touched` does.
         let next = analyzed.found.missed_roots.clone().or_else(|| {
             (passed && heki_rules::shows_next_steps(cfg, baseline_path.is_some()))
                 .then(|| heki_rules::RECOMMEND_HINT.to_owned())
         });
         closing_lines([not_failing, heuristic, next], passed);
+    } else if let Some(note) = heuristic.filter(|_| analyzed.since.is_some()) {
+        log_line(fmt, &note);
     }
     if matches!(args.output_format, OutputFormat::Full) {
-        rule_pages(&rendered, &notes);
+        rule_pages(&diags, &notes);
     }
     let code = if failed || any_failing(&diags, fail_on) {
         ExitCode::from(1)

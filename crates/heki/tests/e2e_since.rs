@@ -153,56 +153,67 @@ fn since_preserves_cross_file_soundness_for_changed_callees() {
 }
 
 #[test]
-fn since_blocks_new_inline_suppressions_on_diff_lines_while_legacy_stay_clean() {
+fn since_reports_added_comments_that_suppress_heki_and_leaves_those_of_other_tools() {
     let r = Repo::new("inline_suppressions");
     r.init_git()
         .write(
             "app/legacy.py",
-            "x = 1  # type: ignore\ny = 2  # noqa: F401\n",
+            "x = 1  # type: ignore\ny = 2  # heki: ignore\n",
         )
         .write(
             "app/work.py",
-            "def f(a):\n    old = a  # type: ignore\n    return old\n",
+            "def f(a):\n    old = a  # heki: ignore\n    return old\n",
         )
         .commit_all("initial");
 
-    // Adding a harmless line in `f` must not flag the legacy `# type: ignore` on line 2.
+    // Comments of a type checker and of Ruff, added next to a comment that was there before.
     r.write(
         "app/work.py",
-        "def f(a):\n    old = a  # type: ignore\n    extra = 1\n    return old + extra\n",
+        "def f(a):\n    old = a  # heki: ignore\n    typed = a  # type: ignore[arg-type]\n    width = a  # noqa: E501\n    return old\n",
     );
     let (code, stdout, stderr) = r.check(&["--since", "HEAD", "--output-format", "concise"]);
     assert_eq!(code, 0, "{stdout}{stderr}");
     assert!(stdout.is_empty(), "{stdout}");
 
-    // Adding `# type: ignore`, `# noqa: F401`, and `# heki: ignore[EFF101]` on diff lines fails.
+    // With comments that suppress heki rules added too, the configuration decides which of the
+    // added ones are reported. Without the setting it is the ones `"report"` counts.
     r.write(
         "app/work.py",
-        "import time\n\ndef f(a):\n    old = a  # type: ignore\n    added_type = a  # type: ignore\n    added_noqa = 1  # noqa: F401\n    return old\n\nasync def g():\n    time.sleep(1)  # heki: ignore[EFF101]\n",
+        "import time\n\ndef f(a):\n    old = a  # heki: ignore\n    typed = a  # type: ignore[arg-type]\n    width = a  # noqa: E501\n    return old\n\nasync def g():\n    time.sleep(1)  # noqa\n    time.sleep(2)  # heki: ignore[EFF101]\n    time.sleep(3)  # noqa: EFF101\n",
     );
-    let (code, stdout, stderr) = r.check(&["--since", "HEAD", "--output-format", "concise"]);
-    assert_eq!(code, 1, "{stdout}{stderr}");
-    assert!(
-        stdout.contains("app/work.py:5:21: inline-suppression"),
-        "{stdout}"
-    );
-    assert!(
-        stdout.contains("app/work.py:6:21: inline-suppression"),
-        "{stdout}"
-    );
-    assert!(
-        stdout.contains("app/work.py:10:20: inline-suppression"),
-        "{stdout}"
-    );
-    // Legacy suppressions in both `legacy.py` and untouched line 4 of `work.py` are not reported.
-    assert!(!stdout.contains("app/legacy.py"), "{stdout}");
-    assert!(!stdout.contains("app/work.py:4:"), "{stdout}");
-
-    // Explicit `lint.inline-suppressions = "allow"` opts out of blocking suppressions.
-    r.write("heki.toml", "[lint]\ninline-suppressions = \"allow\"\n");
-    let (code, stdout, stderr) = r.check(&["--since", "HEAD", "--output-format", "concise"]);
-    assert_eq!(code, 0, "{stdout}{stderr}");
-    assert!(stdout.is_empty(), "{stdout}");
+    for (config, reported) in [
+        ("", &[10, 11, 12][..]),
+        ("[lint]\ninline-suppressions = \"report\"\n", &[10, 11, 12]),
+        ("[lint]\ninline-suppressions = \"allow\"\n", &[]),
+        (
+            "[lint]\ninline-suppressions = { deny = \"all\" }\n",
+            &[5, 6, 10, 11, 12],
+        ),
+        (
+            "[lint]\ninline-suppressions = { deny = [\"type-checkers\"] }\n",
+            &[5],
+        ),
+    ] {
+        r.write("heki.toml", config);
+        let (code, stdout, stderr) = r.check(&["--since", "HEAD", "--output-format", "concise"]);
+        assert_eq!(
+            code,
+            i32::from(!reported.is_empty()),
+            "{config}{stdout}{stderr}"
+        );
+        let places: Vec<String> = stdout
+            .lines()
+            .map(|l| l.split(" [error]").next().unwrap().to_owned())
+            .collect();
+        let expected: Vec<String> = reported
+            .iter()
+            .map(|line| {
+                let col = if *line == 5 || *line == 6 { 16 } else { 20 };
+                format!("app/work.py:{line}:{col}: inline-suppression")
+            })
+            .collect();
+        assert_eq!(places, expected, "{config}{stdout}");
+    }
 }
 
 #[test]
@@ -211,7 +222,7 @@ fn since_checks_untracked_files_and_supports_fix_and_diff_and_baseline() {
     r.init_git()
         .write(
             "app/legacy.py",
-            "x = 1  # type: ignore\n\ndef slow_old(items):\n    out = []\n    for i in items:\n        out = out + [i]\n    return out\n",
+            "x = 1  # heki: ignore\n\ndef slow_old(items):\n    out = []\n    for i in items:\n        out = out + [i]\n    return out\n",
         )
         .commit_all("initial");
 
@@ -228,10 +239,10 @@ fn since_checks_untracked_files_and_supports_fix_and_diff_and_baseline() {
     r.write("heki.toml", "baseline = \"heki-baseline.toml\"\n")
         .commit_all("add baseline");
 
-    // Untracked file with both a fixable OPT101 and a new `# type: ignore`.
+    // Untracked file with both a fixable OPT101 and a new `# heki: ignore`.
     r.write(
         "app/new_file.py",
-        "def slow_new(items):\n    out = []\n    for i in items:\n        out = out + [i]\n    return out\n\nz = 1  # type: ignore\n",
+        "def slow_new(items):\n    out = []\n    for i in items:\n        out = out + [i]\n    return out\n\nz = 1  # heki: ignore\n",
     );
     let (code, stdout, stderr) = r.check(&[
         "--extend-select",
@@ -358,7 +369,7 @@ fn collapses_large_invalid_syntax_bursts_in_text_while_preserving_show_and_json(
     assert!(stdout.contains("app/api.py:4:5: EFF101"), "{stdout}");
     assert!(!stdout.contains("invalid-syntax"), "{stdout}");
     assert!(
-        stderr.contains("Skipped 7 file(s) with syntax errors (`fixtures/bad_1.py`, `fixtures/bad_2.py`, `fixtures/bad_3.py`, ...); pass `--show-parse-errors`"),
+        stderr.contains("7 file(s) do not parse and fail the run (`fixtures/bad_1.py`, `fixtures/bad_2.py`, `fixtures/bad_3.py`, ...): fix them, or leave them out with `extend-exclude`. `--show-parse-errors` lists each."),
         "{stderr}"
     );
 
@@ -366,10 +377,7 @@ fn collapses_large_invalid_syntax_bursts_in_text_while_preserving_show_and_json(
     let (code, stdout, stderr) = r.check(&["--output-format", "concise", "--show-parse-errors"]);
     assert_eq!(code, 1, "{stdout}{stderr}");
     assert_eq!(stdout.matches("invalid-syntax").count(), 7, "{stdout}");
-    assert!(
-        !stderr.contains("Skipped 7 file(s) with syntax errors"),
-        "{stderr}"
-    );
+    assert!(!stderr.contains("do not parse"), "{stderr}");
 
     // JSON and SARIF preserve every individual `invalid-syntax` entry.
     let (code, stdout, stderr) = r.check(&["--output-format", "json"]);
@@ -382,6 +390,97 @@ fn collapses_large_invalid_syntax_bursts_in_text_while_preserving_show_and_json(
         .filter(|d| d["rule_code"] == "invalid-syntax")
         .count();
     assert_eq!(syntax_count, 7, "{stdout}");
+}
+
+#[test]
+fn collapsed_syntax_errors_say_they_fail_the_run_and_link_their_page() {
+    let r = Repo::new("syntax_collapse_fails");
+    r.write("app.py", "def ok():\n    return 1\n");
+    for i in 1..=6 {
+        r.write(&format!("bad_{i}.py"), "def broken(:\n");
+    }
+    let (code, stdout, stderr) = r.check(&["--output-format", "full"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(
+        stderr.contains("\n6 file(s) do not parse and fail the run (`bad_1.py`, `bad_2.py`, `bad_3.py`, ...): fix them, or leave them out with `extend-exclude`. `--show-parse-errors` lists each.\n"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.ends_with("configuration/#which-files-are-checked\n"),
+        "{stderr}"
+    );
+
+    // A baseline that holds the six reports: they fail nothing.
+    let (code, stdout, stderr) = r.check(&["--baseline", "b.toml", "--update-baseline"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let (code, stdout, stderr) = r.check(&["--baseline", "b.toml", "--output-format", "full"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(!stderr.contains("fail the run"), "{stderr}");
+}
+
+#[test]
+fn since_counts_only_the_withheld_reports_of_the_change() {
+    let r = Repo::new("withheld_count");
+    let possibly_blocking = "import time\n\n\nasync def handler(delay):\n    time.sleep(delay)\n";
+    r.init_git()
+        .write("legacy.py", possibly_blocking)
+        .write("app.py", "def ready():\n    return 1\n")
+        .commit_all("initial");
+    let formats = ["full", "concise", "json", "sarif", "github"];
+
+    // The change has no withheld report: the one of the untouched file is not counted.
+    r.write("app.py", "def ready():\n    return 2\n");
+    for format in formats {
+        let (code, stdout, stderr) = r.check(&["--since", "HEAD", "--output-format", format]);
+        assert_eq!(code, 0, "{format}: {stdout}{stderr}");
+        assert!(!stderr.contains("Not shown:"), "{format}: {stderr}");
+    }
+
+    r.write("app.py", possibly_blocking);
+    let note = "Not shown: 1 heuristic report(s), which may be wrong about the code (`--heuristic` lists those `HEAD` did not have).\n";
+    for format in formats {
+        let (code, stdout, stderr) = r.check(&["--since", "HEAD", "--output-format", format]);
+        assert_eq!(code, 0, "{format}: {stdout}{stderr}");
+        assert!(stderr.ends_with(note), "{format}: {stderr}");
+        assert!(!stdout.contains("Not shown:"), "{format}: {stdout}");
+    }
+
+    // One that was there before is counted where the base is not analyzed: the change has no
+    // report to compare, and the line does not say that the option lists it.
+    r.commit_all("possibly blocking");
+    r.write(
+        "app.py",
+        &possibly_blocking.replace("    time", "    print(1)\n    time"),
+    );
+    let (_, _, stderr) = r.since_head(&[]);
+    assert!(stderr.ends_with(note), "{stderr}");
+    let (code, stdout, stderr) = r.since_head(&["--heuristic"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(stdout.is_empty(), "{stdout}");
+    // Beside a report to compare, only the withheld ones the base did not have are counted.
+    r.commit_all("log line");
+    let two = format!(
+        "{}\n\nasync def waits():\n    time.sleep(1)\n",
+        possibly_blocking
+    );
+    r.write("app.py", &two);
+    let (code, stdout, stderr) = r.since_head(&[]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(!stderr.contains("Not shown:"), "{stderr}");
+    let three = format!("{two}\n\nasync def delays(delay):\n    time.sleep(delay)\n");
+    r.write("app.py", &three);
+    let (_, _, stderr) = r.since_head(&[]);
+    assert!(stderr.contains(note), "{stderr}");
+
+    // Without `--since` a text run counts the whole project, and the other formats have no note.
+    let (_, _, stderr) = r.check(&["--output-format", "concise"]);
+    assert!(
+        stderr.contains("Not shown: 3 heuristic report(s), which may be wrong about the code (`--heuristic` lists them)."),
+        "{stderr}"
+    );
+    let (_, _, stderr) = r.check(&["--output-format", "github"]);
+    assert!(!stderr.contains("Not shown:"), "{stderr}");
 }
 
 #[test]
@@ -449,7 +548,7 @@ fn since_handles_spaces_deletions_interhunk_binary_and_multiline_fix_remap() {
         )
         .write(
             "app/interhunk.py",
-            "a = 1\nlegacy = 2  # type: ignore\nc = 3\n",
+            "a = 1\nlegacy = 2  # heki: ignore\nc = 3\n",
         )
         .write("app/remap.py", "def f(items):\n    return items\n\nx = 1\n")
         .write("app/triple_plus.py", "a = 1\nb = 2\nc = 3\nd = 4\n")
@@ -460,7 +559,7 @@ fn since_handles_spaces_deletions_interhunk_binary_and_multiline_fix_remap() {
     assert_eq!(code, 2, "{stderr}");
 
     // 1. Tracked file with spaces in its path is detected.
-    r.write("has spaces/mod.py", "x = 1  # type: ignore\n");
+    r.write("has spaces/mod.py", "x = 1  # heki: ignore\n");
     // 2. Deletion-only change removing early `return` exposes EFF101.
     r.write(
         "app/delete_only.py",
@@ -470,12 +569,12 @@ fn since_handles_spaces_deletions_interhunk_binary_and_multiline_fix_remap() {
     r.git(&["config", "diff.interHunkContext", "3"]);
     r.write(
         "app/interhunk.py",
-        "a = 10\nlegacy = 2  # type: ignore\nc = 30\n",
+        "a = 10\nlegacy = 2  # heki: ignore\nc = 30\n",
     );
     // 4. Added `++ value` line (`+++ value` in diff) must not drop subsequent hunks.
     r.write(
         "app/triple_plus.py",
-        "a = 1\nb = ++ 2\nc = 3\nd = 4  # type: ignore\n",
+        "a = 1\nb = ++ 2\nc = 3\nd = 4  # heki: ignore\n",
     );
     // 5. Staged NUL-byte Python file (classified binary by git) is still reported as invalid-syntax.
     std::fs::write(r.dir.join("app/zero_byte.py"), b"x = 1\0\n").unwrap();
@@ -499,19 +598,19 @@ fn since_handles_spaces_deletions_interhunk_binary_and_multiline_fix_remap() {
     assert!(stdout.contains("app/zero_byte.py:1:"), "{stdout}");
 
     // 6. Multiline OPT101 fix (the rule is opt-in: the run names it) shifting line numbers still
-    // reports a newly added `# type: ignore` and never rewrites an untouched following function
+    // reports a newly added `# heki: ignore` and never rewrites an untouched following function
     // that shifts onto the old edited line.
     let r2 = Repo::new("multiline_fix_remap");
     r2.init_git()
         .write(
             "app/m.py",
-            "def f(items):\n    out = []\n    for i in items:\n        out = out + [\n            i\n        ]\n    return out\n\ndef untouched(items):\n    xs = []\n    for j in items:\n        xs = xs + [j]\n    return xs\n",
+            "def f(items):\n    out = list(items)\n    return out\n\ndef untouched(items):\n    xs = []\n    for j in items:\n        xs = xs + [j]\n    return xs\n",
         )
         .commit_all("initial");
-    // Edit only inside `f`'s multiline list concat and add a suppression below it.
+    // Write a multiline list concat in `f` and add a suppression below it.
     r2.write(
         "app/m.py",
-        "def f(items):\n    out = []\n    for i in items:\n        out = out + [\n            i + 1\n        ]\n    z = 1  # type: ignore\n    return out\n\ndef untouched(items):\n    xs = []\n    for j in items:\n        xs = xs + [j]\n    return xs\n",
+        "def f(items):\n    out = []\n    for i in items:\n        out = out + [\n            i + 1\n        ]\n    z = 1  # heki: ignore\n    return out\n\ndef untouched(items):\n    xs = []\n    for j in items:\n        xs = xs + [j]\n    return xs\n",
     );
     let (code, stdout, stderr) = r2.check(&[
         "--since",
@@ -535,7 +634,7 @@ fn since_handles_spaces_deletions_interhunk_binary_and_multiline_fix_remap() {
         .write("app/a.py", "x = 1\n")
         .commit_all("initial");
     r3.git(&["config", "diff.external", "true"]);
-    r3.write("app/a.py", "x = 1  # noqa: F401\n");
+    r3.write("app/a.py", "x = 1  # heki: ignore\n");
     let (code, stdout, stderr) = r3.check(&["--since", "HEAD", "--output-format", "concise"]);
     assert_eq!(code, 1, "{stdout}{stderr}");
     assert!(stdout.contains("inline-suppression"), "{stdout}");
@@ -580,4 +679,1091 @@ fn since_does_not_apply_symlink_diffs_to_unchanged_targets() {
     let (code, stdout, stderr) = r.check(&["--since", "HEAD", "--diff"]);
     assert_eq!(code, 0, "{stdout}{stderr}");
     assert!(stdout.is_empty(), "{stdout}");
+}
+
+/// An async handler that waits, with a line of its own for `extra`.
+fn handler(extra: &str) -> String {
+    format!("import time\n\n\nasync def handler():\n{extra}    time.sleep(1)\n")
+}
+
+const LOG_LINE: &str = "    print(\"called\")\n";
+
+fn there_at_head(reports: usize) -> String {
+    format!(
+        "note: {reports} report(s) in the changed code were there at `HEAD` and do not fail this run\n"
+    )
+}
+
+impl Repo {
+    /// `heki check --since HEAD` with the concise output.
+    fn since_head(&self, args: &[&str]) -> (i32, String, String) {
+        self.check(&[&["--since", "HEAD", "--output-format", "concise"], args].concat())
+    }
+
+    /// Nothing is shown, and the note counts `reports` that `HEAD` had.
+    #[track_caller]
+    fn only_old(&self, reports: usize) {
+        let (code, stdout, stderr) = self.since_head(&[]);
+        assert_eq!(code, 0, "{stdout}{stderr}");
+        assert!(stdout.is_empty(), "{stdout}");
+        assert!(stderr.contains("No new reports in changes"), "{stderr}");
+        assert!(stderr.contains(&there_at_head(reports)), "{stderr}");
+    }
+
+    /// The run fails on each of `reports`, shows as many, and has no note on old ones.
+    #[track_caller]
+    fn only_new(&self, reports: &[&str]) {
+        let (code, stdout, stderr) = self.since_head(&[]);
+        assert_eq!(code, 1, "{stdout}{stderr}");
+        for report in reports {
+            assert!(stdout.contains(report), "{report}: {stdout}");
+        }
+        assert_eq!(stdout.lines().count(), reports.len(), "{stdout}");
+        assert!(!stderr.contains("were there at"), "{stderr}");
+    }
+}
+
+#[test]
+fn since_leaves_out_a_report_the_base_had_in_every_format() {
+    let r = Repo::new("old_report");
+    r.init_git()
+        .write("app.py", &handler(""))
+        .commit_all("initial");
+    r.write("app.py", &handler(LOG_LINE));
+    let status = r.git(&["status", "--porcelain"]);
+    for format in ["full", "concise", "json", "sarif", "github"] {
+        let (code, stdout, stderr) = r.check(&["--since", "HEAD", "--output-format", format]);
+        assert_eq!(code, 0, "{format}: {stdout}{stderr}");
+        assert!(!stdout.contains("EFF101"), "{format}: {stdout}");
+        assert_eq!(stderr.matches(&there_at_head(1)).count(), 1, "{stderr}");
+    }
+    assert_eq!(r.git(&["status", "--porcelain"]), status);
+
+    // A second waiting call of the kind shows both: the baseline matching counts sites.
+    let twice = format!("{LOG_LINE}    time.sleep(2)\n");
+    r.write("app.py", &handler(&twice))
+        .only_new(&["app.py:6:5: EFF101", "app.py:7:5: EFF101"]);
+    let (code, stdout, _) = r.check(&["--since", "HEAD", "--output-format", "github"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert_eq!(stdout.matches("::error").count(), 2, "{stdout}");
+    // A waiting call of another kind shows itself alone, beside the note.
+    r.write("app.py", &handler("    open(\"log\").read()\n"));
+    let args = ["--extend-select", "EFF105"];
+    let (code, stdout, stderr) = r.since_head(&args);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(stdout.contains("app.py:5:5: EFF105"), "{stdout}");
+    assert!(!stdout.contains("EFF101"), "{stdout}");
+    assert!(stderr.contains(&there_at_head(1)), "{stderr}");
+}
+
+#[test]
+fn since_reports_what_an_edit_makes_of_unchanged_lines() {
+    let r = Repo::new("new_on_old_lines");
+    let sync = handler("").replace("async def", "def");
+    let returns_early = handler("    return 1\n");
+    r.init_git()
+        .write("turned.py", &sync)
+        .write("early.py", &returns_early)
+        .write("pkg/__init__.py", "")
+        .write(
+            "pkg/util.py",
+            "import time\n\n\ndef helper():\n    return 1\n",
+        )
+        .write(
+            "pkg/api.py",
+            "from pkg.util import helper\n\n\nasync def endpoint():\n    return helper()\n",
+        )
+        .commit_all("initial");
+    r.write("turned.py", &handler(""))
+        .write("early.py", &handler(""))
+        .write(
+            "pkg/util.py",
+            "import time\n\n\ndef helper():\n    time.sleep(1)\n    return 1\n",
+        )
+        .only_new(&[
+            "turned.py:5:5: EFF101",
+            "early.py:5:5: EFF101",
+            "pkg/api.py:5:12: EFF101",
+        ]);
+    // Once they are committed, another edit of the same functions fails nothing.
+    r.commit_all("waiting")
+        .write("turned.py", &handler(LOG_LINE))
+        .write(
+            "pkg/util.py",
+            "import time\n\n\ndef helper():\n    time.sleep(2)\n    return 1\n",
+        )
+        .only_old(2);
+}
+
+#[test]
+fn since_follows_renamed_files_and_takes_renamed_functions_as_new() {
+    let r = Repo::new("renames");
+    r.init_git()
+        .write("jobs/old.py", &handler(""))
+        .write("gone.py", "def gone():\n    return 1\n")
+        .write("kept.py", &handler(""))
+        .commit_all("initial");
+    // Git may be told not to look for renames: the diff of the run does.
+    r.git(&["config", "diff.renames", "false"]);
+    r.git(&["mv", "jobs/old.py", "jobs/new name.py"]);
+    r.write("jobs/new name.py", &handler(LOG_LINE)).only_old(1);
+
+    let renamed = handler("").replace("handler", "on_event");
+    r.write("kept.py", &renamed)
+        .write("added.py", &handler(LOG_LINE));
+    std::fs::remove_file(r.dir.join("gone.py")).unwrap();
+    let (code, stdout, stderr) = r.since_head(&[]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(stdout.contains("kept.py:5:5: EFF101"), "{stdout}");
+    assert!(stdout.contains("added.py:6:5: EFF101"), "{stdout}");
+    assert_eq!(stdout.lines().count(), 2, "{stdout}");
+    assert!(stderr.contains(&there_at_head(1)), "{stderr}");
+    // The same from a directory below the top, and with that directory as the path.
+    let (code, stdout, stderr) = r.since_head(&["jobs"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(stderr.contains(&there_at_head(1)), "{stderr}");
+}
+
+#[test]
+fn since_knows_the_targets_of_a_renamed_module() {
+    let r = Repo::new("renamed_module");
+    let helpers = |extra: &str| {
+        format!(
+            "def helper():\n    return 1\n\n\ndef uses():\n{extra}    return helper()\n\n\ndef other():\n    return 2\n"
+        )
+    };
+    let user = "def run():\n    return helper()\n";
+    r.init_git()
+        .write(
+            "heki.toml",
+            "[[call-owners]]\nname = \"helper\"\ntargets = [\"pkg.*.helper\"]\nallowed-callers = [\"pkg.*.other\"]\n",
+        )
+        .write("pkg/__init__.py", "")
+        .write("pkg/old.py", &helpers(""))
+        .write("pkg/older.py", &helpers(""))
+        .write("user.py", &format!("from pkg.old import helper\n\n\n{user}"))
+        .commit_all("initial");
+    r.git(&["mv", "pkg/old.py", "pkg/new.py"]);
+    r.write("pkg/new.py", &helpers(LOG_LINE))
+        .write("pkg/older.py", &helpers(LOG_LINE))
+        .write(
+            "user.py",
+            &format!(
+                "from pkg.new import helper\n\n\n{}",
+                user.replace("helper()", "helper() + 1")
+            ),
+        )
+        .only_old(3);
+}
+
+#[test]
+fn since_reads_deleted_files_of_the_base() {
+    let r = Repo::new("deleted_helper");
+    let helper = "import time\n\n\ndef helper():\n    time.sleep(1)\n";
+    let caller = "from old.waits import helper\n\n\nasync def endpoint():\n    helper()\n";
+    r.init_git()
+        .write("app.py", caller)
+        .write("old/__init__.py", "")
+        .write("old/waits.py", helper)
+        .commit_all("initial");
+    // The base waits through a file, and a directory, that is gone from the disk: the call of
+    // the change is the same one, now without the helper.
+    std::fs::remove_dir_all(r.dir.join("old")).unwrap();
+    r.write("app.py", &handler("").replace("handler", "endpoint"))
+        .only_old(1);
+}
+
+#[test]
+fn since_compares_files_that_do_not_parse_or_decode() {
+    let r = Repo::new("syntax");
+    r.init_git()
+        .write("broken.py", "def broken(:\n")
+        .write("stops.py", "x = 1\n")
+        .commit_all("initial");
+    std::fs::write(r.dir.join("latin.py"), b"x = '\xe9'\n").unwrap();
+    r.commit_all("undecodable");
+    r.write("broken.py", "y = 1\n\n\ndef broken(:\n");
+    std::fs::write(r.dir.join("latin.py"), b"x = '\xe9\xe9'\n").unwrap();
+    r.only_old(2);
+
+    r.write("stops.py", "x = = 1\n");
+    let (code, stdout, stderr) = r.since_head(&[]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(stdout.contains("stops.py:1:5: invalid-syntax"), "{stdout}");
+    assert_eq!(stdout.lines().count(), 1, "{stdout}");
+    assert!(stderr.contains(&there_at_head(2)), "{stderr}");
+}
+
+#[test]
+fn since_compares_contract_reports_also_those_no_baseline_holds() {
+    let r = Repo::new("contracts");
+    let core =
+        |extra: &str| format!("import time\n\n\ndef plan():\n{extra}    return time.time()\n");
+    r.init_git()
+        .write(
+            "heki.toml",
+            "[[effect-boundaries]]\nname = \"pure\"\nscopes = [\"core\"]\nforbid = [\"nondeterminism\"]\nbaseline = \"never\"\n",
+        )
+        .write("core.py", &core(""))
+        .commit_all("initial");
+    r.write("core.py", &core(LOG_LINE)).only_old(1);
+    r.write("core.py", &core("    import random\n    random.random()\n"));
+    let (code, stdout, stderr) = r.since_head(&[]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(stdout.contains("EFF201"), "{stdout}");
+}
+
+#[test]
+fn since_applies_a_baseline_beside_the_base() {
+    let r = Repo::new("baseline_beside");
+    r.init_git()
+        .write("old.py", &handler(""))
+        .write("recorded.py", "x = 1\n")
+        .commit_all("initial");
+    // The baseline holds a report the base did not have, and lost the one the base had.
+    r.write("old.py", "x = 1\n")
+        .write("recorded.py", &handler(""));
+    let baseline = ["--baseline", "b.toml"];
+    let (code, _, stderr) = r.check(&["--baseline", "b.toml", "--update-baseline"]);
+    assert_eq!(code, 0, "{stderr}");
+    r.write("old.py", &handler(LOG_LINE))
+        .write("recorded.py", &handler(LOG_LINE));
+    let (code, stdout, stderr) = r.since_head(&baseline);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(stderr.contains(&there_at_head(1)), "{stderr}");
+    let (code, stdout, stderr) = r.since_head(&["--no-baseline"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(stdout.contains("recorded.py:6:5: EFF101"), "{stdout}");
+    assert_eq!(stdout.lines().count(), 1, "{stdout}");
+}
+
+#[test]
+fn since_compares_a_dirty_tree_with_the_merge_base() {
+    let r = Repo::new("dirty_tree");
+    r.init_git()
+        .write("app.py", &handler(""))
+        .write("other.py", "x = 1\n")
+        .commit_all("initial");
+    r.git(&["checkout", "-b", "work"]);
+    r.write("app.py", &handler(LOG_LINE)).commit_all("log");
+    r.git(&["checkout", "main"]);
+    // What the branch did not fork from says nothing about its reports.
+    r.write("app.py", "x = 1\n").commit_all("gone on main");
+    r.git(&["checkout", "work"]);
+    // Staged, unstaged and untracked at once.
+    r.write("other.py", &handler(""));
+    r.git(&["add", "other.py"]);
+    r.write("other.py", &handler(LOG_LINE))
+        .write("new.py", &handler(""));
+    let (code, stdout, stderr) = r.check(&["--since", "main", "--output-format", "json"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let reports: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let paths: Vec<&str> = (reports.as_array().unwrap().iter())
+        .map(|d| d["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, ["new.py", "other.py"], "{stdout}");
+    assert!(
+        stderr.contains(
+            "note: 1 report(s) in the changed code were there at `main` and do not fail this run"
+        ),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn since_compares_exact_reports_with_heuristic_ones_and_snapshots_with_the_same_file() {
+    let r = Repo::new("certainty");
+    let waits = |argument: &str| {
+        format!("import time\n\n\nasync def handler(delay):\n    time.sleep({argument})\n")
+    };
+    r.init_git()
+        .write("app.py", &waits("delay"))
+        .commit_all("initial");
+    r.write("app.py", &waits("1"));
+    let (code, stdout, stderr) = r.since_head(&["--heuristic"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(stdout.contains("app.py:5:5: EFF101"), "{stdout}");
+    assert!(!stderr.contains("were there at"), "{stderr}");
+
+    // `MUT103` compares both sides with the snapshot in the project.
+    r.write("heki.toml", "[lint]\nextend-select = [\"MUT103\"]\n")
+        .write("app.py", "def handler():\n    return 1\n");
+    let snapshot = common::heki_command()
+        .args(["snapshot", "--write"])
+        .current_dir(&r.dir)
+        .output()
+        .expect("run heki");
+    assert!(snapshot.status.success());
+    let sleeps = "import time\n\n\ndef handler():\n    time.sleep(1)\n    return 1\n";
+    r.write("app.py", sleeps).commit_all("sleeps");
+    r.write("app.py", &sleeps.replace("return 1", "return 2"));
+    let (code, stdout, stderr) = r.since_head(&[]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(stderr.contains(&there_at_head(1)), "{stderr}");
+}
+
+#[test]
+fn since_fixes_only_what_the_base_did_not_have() {
+    let r = Repo::new("fix_new_only");
+    let grows = |name: &str, extra: &str| {
+        format!(
+            "def {name}(items):\n{extra}    out = []\n    for i in items:\n        out = out + [i]\n    return out\n"
+        )
+    };
+    r.init_git()
+        .write("app.py", &grows("old", ""))
+        .commit_all("initial");
+    r.write("app.py", &grows("old", LOG_LINE));
+    let select = ["--extend-select", "OPT101", "--since", "HEAD"];
+    let (code, stdout, stderr) = r.check(&[&select[..], &["--diff"]].concat());
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(stdout.is_empty(), "{stdout}");
+    assert_eq!(stderr.matches(&there_at_head(1)).count(), 1, "{stderr}");
+
+    let both = format!("{}\n\n{}", grows("old", LOG_LINE), grows("new", ""));
+    r.write("app.py", &both);
+    let (code, stdout, stderr) = r.check(&[&select[..], &["--fix"]].concat());
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(stderr.contains("Fixed 1 issue(s)"), "{stderr}");
+    assert_eq!(stderr.matches(&there_at_head(1)).count(), 1, "{stderr}");
+    let after = std::fs::read_to_string(r.dir.join("app.py")).unwrap();
+    assert_eq!(after.matches("out = out + [i]").count(), 1, "{after}");
+}
+
+#[test]
+fn since_shows_every_report_when_git_cannot_read_the_base() {
+    let r = Repo::new("missing_blob");
+    r.init_git()
+        .write("app.py", &handler(""))
+        .write("gone.py", "x = 1\n")
+        .commit_all("initial");
+    let blob = r.git(&["rev-parse", "HEAD:gone.py"]);
+    let (dir, name) = blob.trim().split_at(2);
+    let object = r.dir.join(".git/objects").join(dir).join(name);
+    std::fs::remove_file(r.dir.join("gone.py")).unwrap();
+    r.write("app.py", &handler(LOG_LINE)).only_old(1);
+    std::fs::remove_file(object).unwrap();
+    let (code, stdout, stderr) = r.since_head(&[]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(stdout.contains("app.py:6:5: EFF101"), "{stdout}");
+    assert!(
+        stderr.contains("note: heki could not analyze the project at `HEAD` (git cannot read its `gone.py`), so a report may have been there already\n"),
+        "{stderr}"
+    );
+}
+
+/// A project whose contract names the calls of `Store.save`, with `calls` in one function.
+fn saves(calls: &str) -> String {
+    format!(
+        "class Store:\n    def save(self):\n        return 1\n\n\ndef run(x, s: Store):\n{calls}    return s\n"
+    )
+}
+
+const SAVES_CONTRACT: &str = "\
+[[call-owners]]
+name = \"saves\"
+targets = [\"**.Store.save\"]
+allowed-callers = [\"app.Store.save\"]
+unresolved = \"report\"
+";
+
+#[test]
+fn since_counts_what_a_baseline_holds_once() {
+    let r = Repo::new("held_twice");
+    let old = saves("    x.save()\n");
+    r.init_git()
+        .write("heki.toml", SAVES_CONTRACT)
+        .write("app.py", &old)
+        .commit_all("initial");
+    let record = ["--heuristic", "--baseline", "b.toml", "--update-baseline"];
+    let (code, _, stderr) = r.check(&record);
+    assert_eq!(code, 0, "{stderr}");
+    // The unresolved call is in the baseline and at `HEAD`. It allows no call beside it, on
+    // either side, although a resolved call may be the unresolved one of before.
+    r.write("app.py", &saves("    x.save()\n    s.save()\n"));
+    let args = ["--heuristic", "--baseline", "b.toml"];
+    let (code, stdout, stderr) = r.since_head(&args);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(stdout.contains("app.py:8:5: MUT204"), "{stdout}");
+    assert_eq!(stdout.lines().count(), 1, "{stdout}");
+    // The baseline holds the old one, so the note on `HEAD` has none to count.
+    assert!(!stderr.contains("were there at"), "{stderr}");
+}
+
+#[test]
+fn since_fixes_only_what_neither_a_baseline_nor_the_base_had() {
+    let r = Repo::new("fix_new_to_both");
+    let grows = |name: &str| {
+        format!(
+            "def {name}(items):\n    out = []\n    for i in items:\n        out = out + [i]\n    return out\n"
+        )
+    };
+    r.init_git()
+        .write("app.py", &grows("old"))
+        .write("recorded.py", "x = 1\n")
+        .commit_all("initial");
+    r.write("app.py", "x = 1\n")
+        .write("recorded.py", &grows("kept"));
+    let select = ["--extend-select", "OPT101", "--baseline", "b.toml"];
+    let (code, _, stderr) = r.check(&[&select[..], &["--update-baseline"]].concat());
+    assert_eq!(code, 0, "{stderr}");
+    // One is in the baseline, one was at `HEAD`, and only the third is new to both.
+    let app = grows("old").replace("    out = []\n", "    print(1)\n    out = []\n");
+    r.write("app.py", &format!("{app}\n\n{}", grows("new")));
+    let since = ["--since", "HEAD", "--fix"];
+    let (code, stdout, stderr) = r.check(&[&select[..], &since].concat());
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(stderr.contains("Fixed 1 issue(s)"), "{stderr}");
+    let read = |rel: &str| std::fs::read_to_string(r.dir.join(rel)).unwrap();
+    assert_eq!(read("app.py").matches("out = out + [i]").count(), 1);
+    assert_eq!(read("recorded.py"), grows("kept"));
+}
+
+const WAITS: &str = "import time\n\n\ndef helper():\n    time.sleep(1)\n";
+
+/// An async function that calls `helper` of `module`, with a line of its own for `extra`.
+fn calls_helper(module: &str, extra: &str) -> String {
+    format!("from {module} import helper\n\n\nasync def endpoint():\n{extra}    helper()\n")
+}
+
+/// A project whose workspace takes its members from `packages`.
+const WORKSPACE: &str =
+    "[project]\nname = \"t\"\n\n[tool.uv.workspace]\nmembers = [\"packages/*\"]\n";
+
+#[test]
+fn since_knows_the_files_the_base_did_not_have() {
+    let r = Repo::new("new_without_hunks");
+    r.init_git()
+        .write("old.py", WAITS)
+        .write("new.pyi", "def helper() -> None: ...\n")
+        .write("app.py", &calls_helper("new", ""))
+        .commit_all("initial");
+    // `new.py` has no changed line: at `HEAD`, only its stub was there and nothing waited.
+    r.git(&["mv", "old.py", "new.py"]);
+    r.write("app.py", &calls_helper("new", LOG_LINE))
+        .only_new(&["app.py:6:5: EFF101"]);
+
+    // An empty file has no changed line either. This one makes `beta` a package an import finds.
+    let r = Repo::new("new_empty");
+    r.init_git()
+        .write("pyproject.toml", WORKSPACE)
+        .write("packages/b/pyproject.toml", "[project]\nname = \"b\"\n")
+        .write("packages/b/beta/waits.py", WAITS)
+        .write("app.py", &calls_helper("beta.waits", ""))
+        .commit_all("initial");
+    r.write("packages/b/beta/__init__.py", "")
+        .write("app.py", &calls_helper("beta.waits", LOG_LINE));
+    r.git(&["add", "-A"]);
+    r.only_new(&["app.py:6:5: EFF101"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn since_keeps_apart_a_file_and_the_link_that_replaced_it() {
+    let r = Repo::new("became_a_link");
+    r.init_git()
+        .write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki]\nextend-exclude = [\"z.py\"]\n",
+        )
+        .write(
+            "app.py",
+            "import time\n\n\nasync def handler():\n    return 1\n",
+        )
+        .write("z.py", &handler(""))
+        .commit_all("initial");
+    std::fs::remove_file(r.dir.join("z.py")).unwrap();
+    std::os::unix::fs::symlink("app.py", r.dir.join("z.py")).unwrap();
+    // The run names the file by the link or by its own name, as the directory lists them.
+    r.write("app.py", &handler(LOG_LINE))
+        .only_new(&[".py:6:5: EFF101"]);
+
+    // A link of the base that is another now: git keeps where it led, heki does not follow it.
+    r.write("app.py", &handler("")).commit_all("linked");
+    std::fs::remove_file(r.dir.join("z.py")).unwrap();
+    r.write("app.py", &handler(LOG_LINE));
+    let (code, stdout, stderr) = r.since_head(&[]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(stdout.contains("app.py:6:5: EFF101"), "{stdout}");
+    assert!(
+        stderr.contains("note: heki could not analyze the project at `HEAD` (the symbolic link `z.py` changed), so a report may have been there already\n"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn since_finds_the_source_roots_and_packages_of_the_base() {
+    // The last Python file below `src` made it a source root.
+    let r = Repo::new("lost_source_root");
+    let inlined = handler("").replace("handler", "endpoint");
+    r.init_git()
+        .write("src/waits.py", WAITS)
+        .write("app.py", &calls_helper("waits", ""))
+        .commit_all("initial");
+    std::fs::remove_dir_all(r.dir.join("src")).unwrap();
+    r.write("app.py", &inlined).only_old(1);
+
+    // A package marker of today makes `src` a package, and no source root.
+    let r = Repo::new("new_package_marker");
+    r.init_git()
+        .write("src/waits.py", WAITS)
+        .write("app.py", &calls_helper("waits", ""))
+        .commit_all("initial");
+    r.write("src/__init__.py", "").write("app.py", &inlined);
+    r.git(&["add", "-A"]);
+    r.only_old(1);
+
+    // A workspace member the workspace names, gone with its `pyproject.toml`.
+    let r = Repo::new("lost_member");
+    r.init_git()
+        .write(
+            "pyproject.toml",
+            &WORKSPACE.replace("packages/*", "packages/b"),
+        )
+        .write("packages/b/pyproject.toml", "[project]\nname = \"b\"\n")
+        .write("packages/b/beta/__init__.py", WAITS)
+        .write("app.py", &calls_helper("beta", ""))
+        .commit_all("initial");
+    std::fs::remove_dir_all(r.dir.join("packages")).unwrap();
+    r.write("app.py", &inlined).only_old(1);
+}
+
+#[test]
+fn since_renames_modules_and_no_variable_called_like_one() {
+    let r = Repo::new("variable_like_module");
+    let grows = |extra: &str| {
+        format!(
+            "def grows(items):\n{extra}    out = []\n    for i in items:\n        out = out + [i]\n    return out\n"
+        )
+    };
+    r.init_git()
+        .write("heki.toml", "[lint]\nextend-select = [\"OPT101\"]\n")
+        .write("out.py", "def write():\n    return 1\n")
+        .write("app.py", &grows(""))
+        .commit_all("initial");
+    r.git(&["mv", "out.py", "other.py"]);
+    r.write("app.py", &grows(LOG_LINE)).only_old(1);
+    let (code, stdout, stderr) = r.check(&["--since", "HEAD", "--diff"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(stdout.is_empty(), "{stdout}");
+}
+
+#[test]
+fn since_knows_a_call_on_either_class_after_one_moved() {
+    let r = Repo::new("renamed_member");
+    let class = "class Store:\n    def save(self):\n        return 1\n";
+    let caller = |module: &str, extra: &str| {
+        format!(
+            "from pkg.b import Store as B\nfrom {module} import Store as A\n\n\ndef run(s: A | B):\n{extra}    s.save()\n"
+        )
+    };
+    r.init_git()
+        .write(
+            "heki.toml",
+            &SAVES_CONTRACT.replace("app.Store.save", "pkg.b.Store.save"),
+        )
+        .write("pkg/__init__.py", "")
+        .write("pkg/a.py", class)
+        .write("pkg/b.py", class)
+        .write("app.py", &caller("pkg.a", ""))
+        .commit_all("initial");
+    // The names of the two classes change their order.
+    r.git(&["mv", "pkg/a.py", "pkg/z.py"]);
+    r.write("app.py", &caller("pkg.z", LOG_LINE));
+    let (code, stdout, stderr) = r.since_head(&["--heuristic"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(stderr.contains(&there_at_head(1)), "{stderr}");
+}
+
+#[test]
+fn since_leaves_out_of_the_base_what_the_run_leaves_out() {
+    // A deleted module that shadows one of the standard library changes what `time.sleep` is,
+    // unless an exclude or an ignore file keeps it out of the analysis on both sides.
+    let r = Repo::new("excluded_of_the_base");
+    r.init_git()
+        .write("time.py", "def sleep(seconds):\n    return seconds\n")
+        .write("app.py", &handler(""))
+        .commit_all("initial");
+    let ruff = "[project]\nname = \"t\"\n\n[tool.ruff]\nextend-exclude = [\"time.py\"]\n";
+    std::fs::remove_file(r.dir.join("time.py")).unwrap();
+    r.write("app.py", &handler(LOG_LINE));
+    r.only_new(&["app.py:6:5: EFF101"]);
+    r.write("pyproject.toml", ruff).only_old(1);
+    r.write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write(".hekiignore", "time.py\n")
+        .only_old(1);
+    // Its bytes are read only when it is analyzed.
+    std::fs::write(r.dir.join("time.py"), b"x = '\xe9'\n").unwrap();
+    r.write("app.py", &handler("")).commit_all("undecodable");
+    std::fs::remove_file(r.dir.join("time.py")).unwrap();
+    r.write("app.py", &handler(LOG_LINE)).only_old(1);
+}
+
+#[test]
+fn since_takes_files_git_does_not_track_as_they_are() {
+    let r = Repo::new("ignored_and_untracked");
+    r.init_git()
+        .write(".gitignore", "generated.py\n")
+        .write(".ignore", "!generated.py\n")
+        .write("app.py", &calls_helper("generated", ""))
+        .commit_all("initial");
+    // Git tells nothing of a file it ignores: the one of today stands for that of the base.
+    r.write("generated.py", WAITS)
+        .write("app.py", &calls_helper("generated", LOG_LINE))
+        .only_old(1);
+    // An untracked file it does not ignore is new.
+    std::fs::remove_file(r.dir.join("generated.py")).unwrap();
+    r.write("app.py", &calls_helper("untracked", ""))
+        .commit_all("other helper");
+    r.write("untracked.py", WAITS)
+        .write("app.py", &calls_helper("untracked", LOG_LINE))
+        .only_new(&["app.py:6:5: EFF101"]);
+}
+
+#[test]
+fn since_tells_when_a_submodule_changed() {
+    let r = Repo::new("submodule");
+    let library = Repo::new("submodule_library");
+    library
+        .init_git()
+        .write("helpers.py", "def helper():\n    return 1\n")
+        .commit_all("initial");
+    let source = library.dir.to_str().unwrap();
+    let add = [
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        source,
+        "vendored",
+    ];
+    r.init_git().git(&add);
+    r.write("app.py", &calls_helper("vendored.helpers", ""))
+        .commit_all("initial");
+    r.write("vendored/helpers.py", WAITS)
+        .write("app.py", &calls_helper("vendored.helpers", LOG_LINE));
+    let (code, stdout, stderr) = r.since_head(&[]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(stdout.contains("app.py:6:5: EFF101"), "{stdout}");
+    assert!(
+        stderr.contains("(git cannot read its `vendored/helpers.py`)"),
+        "{stderr}"
+    );
+    // A run that leaves the submodule out needs none of its files.
+    r.write(
+        "pyproject.toml",
+        "[tool.heki]\nextend-exclude = [\"vendored\"]\n",
+    );
+    let (_, _, stderr) = r.since_head(&[]);
+    assert!(!stderr.contains("could not analyze"), "{stderr}");
+
+    // It lost its last Python file: `time.py` hid the module of the library.
+    let r = Repo::new("submodule_emptied");
+    let library = Repo::new("submodule_time");
+    library
+        .init_git()
+        .write("time.py", "def sleep(seconds):\n    return seconds\n")
+        .commit_all("initial");
+    let source = library.dir.to_str().unwrap();
+    let allow = "protocol.file.allow=always";
+    r.init_git()
+        .write("pyproject.toml", "[tool.heki]\nsrc = [\"vendor\"]\n")
+        .write("app.py", &handler(""))
+        .git(&["-c", allow, "submodule", "add", source, "vendor"]);
+    r.commit_all("initial");
+    std::fs::remove_file(r.dir.join("vendor/time.py")).unwrap();
+    r.write("app.py", &handler(LOG_LINE));
+    let (code, stdout, stderr) = r.since_head(&[]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(stdout.contains("app.py:6:5: EFF101"), "{stdout}");
+    // Without its repository, git does not say what it held.
+    r.git(&["rm", "-q", "-f", "vendor"]);
+    let (code, _, stderr) = r.since_head(&[]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(
+        stderr.contains("(the submodule `vendor` changed"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn since_checks_a_project_below_the_top_of_the_repository() {
+    let r = Repo::new("project_below_the_top");
+    r.init_git()
+        .write("service/pyproject.toml", "[project]\nname = \"service\"\n")
+        .write("service/src/old.py", WAITS)
+        .write("service/app.py", &calls_helper("old", ""))
+        .write("other/tool.py", &handler(""))
+        .commit_all("initial");
+    r.git(&["mv", "service/src/old.py", "service/src/new.py"]);
+    r.git(&["mv", "other/tool.py", "other/moved.py"]);
+    r.write("service/app.py", &calls_helper("new", LOG_LINE))
+        .write("other/moved.py", &handler(LOG_LINE));
+    let service = r.dir.join("service");
+    let at = |dir: &std::path::Path, paths: &[&str]| {
+        let out = common::heki_command()
+            .args(["check", "--since", "HEAD", "--output-format", "concise"])
+            .args(paths)
+            .current_dir(dir)
+            .output()
+            .expect("run heki");
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        (out.status.code(), text(&out.stdout), text(&out.stderr))
+    };
+    let (code, stdout, stderr) = at(&service, &[]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(stderr.contains(&there_at_head(1)), "{stderr}");
+    // A path beside the project: its file is no part of the project's names, and is compared by
+    // the path of the run.
+    let (code, stdout, stderr) = at(&service, &[".", "../other"]);
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    assert!(stdout.contains("../other/moved.py:6:5: EFF101"), "{stdout}");
+    assert_eq!(stdout.lines().count(), 1, "{stdout}");
+    assert!(stderr.contains(&there_at_head(1)), "{stderr}");
+}
+
+#[test]
+fn since_writes_nothing_to_git_or_the_work_tree() {
+    let r = Repo::new("writes_nothing");
+    r.init_git()
+        .write("app.py", &handler(""))
+        .write("same.py", "x = 1\n")
+        .commit_all("initial");
+    // A file written again as it was: git would refresh its index on a diff.
+    let past = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+    let same = std::fs::File::options()
+        .append(true)
+        .open(r.dir.join("same.py"))
+        .unwrap();
+    same.set_modified(past).unwrap();
+    r.write("app.py", &handler(LOG_LINE));
+    let index = std::fs::read(r.dir.join(".git/index")).unwrap();
+    r.only_old(1);
+    assert_eq!(std::fs::read(r.dir.join(".git/index")).unwrap(), index);
+}
+
+#[test]
+fn since_looks_for_the_directories_the_base_had() {
+    let r = Repo::new("directory_of_the_base");
+    r.init_git()
+        .write(
+            "pyproject.toml",
+            "[project]\nname = \"pkg\"\n\n[build-system]\nrequires = [\"setuptools\"]\n",
+        )
+        .write("heki.toml", "[lint]\nextend-select = [\"IMP107\"]\n")
+        .write("pkg/__init__.py", "")
+        .write("pkg/old/__init__.py", "def read():\n    return 1\n")
+        .write("pkg/old/names.txt", "a\n");
+    let snapshot = common::heki_command()
+        .args(["snapshot", "--write"])
+        .current_dir(&r.dir)
+        .output()
+        .expect("run heki");
+    assert!(snapshot.status.success());
+    // At `HEAD` the module is gone and its directory still imports, as a namespace package.
+    std::fs::remove_file(r.dir.join("pkg/old/__init__.py")).unwrap();
+    r.commit_all("initial");
+    r.write("pkg/__init__.py", "x = 1\n").only_old(1);
+    // Without the last file of the directory, the import fails for certain.
+    std::fs::remove_dir_all(r.dir.join("pkg/old")).unwrap();
+    r.only_new(&["pkg/__init__.py:1:1: IMP107"]);
+    // Then neither side has the directory.
+    r.commit_all("gone");
+    r.write("pkg/__init__.py", "x = 2\n").only_old(1);
+    // A build script of the base may have made the module.
+    r.write(
+        "setup.py",
+        "from setuptools import setup\n\nsetup(ext_modules=[])\n",
+    )
+    .commit_all("builds");
+    std::fs::remove_file(r.dir.join("setup.py")).unwrap();
+    r.write("pkg/__init__.py", "x = 3\n")
+        .only_new(&["pkg/__init__.py:1:1: IMP107"]);
+}
+
+#[test]
+fn since_judges_the_base_by_the_contracts_of_the_run() {
+    let r = Repo::new("contracts_of_the_run");
+    let helper = "def helper():\n    return 1\n";
+    let caller = |module: &str, extra: &str| {
+        format!("from pkg.{module} import helper\n\n\ndef run():\n{extra}    return helper()\n")
+    };
+    let contract = |target: &str| {
+        format!(
+            "[[call-owners]]\nname = \"helper\"\ntargets = [\"{target}\"]\nallowed-callers = [\"pkg.old.*\", \"pkg.new.*\"]\n"
+        )
+    };
+    r.init_git()
+        .write("pkg/__init__.py", "")
+        .write("pkg/old.py", helper)
+        .write("user.py", &caller("old", ""))
+        .commit_all("initial");
+    // A contract the change adds: the violation was there before it.
+    r.write("heki.toml", &contract("pkg.old.helper"))
+        .write("user.py", &caller("old", LOG_LINE))
+        .only_old(1);
+    // One that names a module the base does not have finds nothing there.
+    r.git(&["mv", "pkg/old.py", "pkg/new.py"]);
+    r.write("user.py", &caller("new", LOG_LINE));
+    r.write("heki.toml", &contract("pkg.new.helper"))
+        .only_new(&["user.py:6:12: MUT204"]);
+    // One that matches both names finds the same call.
+    r.write("heki.toml", &contract("pkg.*.helper")).only_old(1);
+}
+
+#[test]
+fn since_follows_a_file_whose_name_changes_its_case() {
+    let r = Repo::new("case_only");
+    r.init_git()
+        .write(
+            "Waits.py",
+            &format!(
+                "{WAITS}\n\n{}",
+                handler("").replace("import time\n\n\n", "")
+            ),
+        )
+        .write("app.py", &calls_helper("Waits", ""))
+        .commit_all("initial");
+    // On a file system that ignores case, the disk finds `Waits.py` afterwards too.
+    r.git(&["mv", "Waits.py", "waits.py"]);
+    let edited = r.dir.join("waits.py");
+    let text = std::fs::read_to_string(&edited).unwrap();
+    let logs = |text: &str| text.replace("handler():\n", &format!("handler():\n{LOG_LINE}"));
+    std::fs::write(&edited, logs(&text)).unwrap();
+    r.write("app.py", &calls_helper("waits", LOG_LINE))
+        .only_old(2);
+}
+
+/// Where the file system tells the two names apart.
+#[cfg(target_os = "linux")]
+#[test]
+fn since_keeps_apart_a_link_and_its_target_of_the_same_letters() {
+    let r = Repo::new("link_of_same_letters");
+    r.init_git()
+        .write("App.py", &handler(""))
+        .write("app.py", "x = 1\n")
+        .commit_all("initial");
+    std::fs::remove_file(r.dir.join("app.py")).unwrap();
+    std::os::unix::fs::symlink("App.py", r.dir.join("app.py")).unwrap();
+    r.write("App.py", &handler(LOG_LINE)).only_old(1);
+}
+
+#[cfg(unix)]
+#[test]
+fn since_lacks_the_new_target_of_a_link_that_led_nowhere() {
+    let r = Repo::new("link_led_nowhere");
+    r.init_git().write("app.py", "x = 1\n");
+    std::os::unix::fs::symlink("added.py", r.dir.join("link.py")).unwrap();
+    r.commit_all("initial");
+    r.write("added.py", &handler(""))
+        .only_new(&[".py:5:5: EFF101"]);
+}
+
+#[test]
+fn since_reads_only_the_files_the_base_needs() {
+    let r = Repo::new("unread_blobs");
+    r.init_git()
+        .write("a/app.py", &handler(""))
+        .write("b/gone.py", "x = 1\n")
+        .commit_all("initial");
+    let blob = r.git(&["rev-parse", "HEAD:b/gone.py"]);
+    let (dir, name) = blob.trim().split_at(2);
+    std::fs::remove_file(r.dir.join(".git/objects").join(dir).join(name)).unwrap();
+    std::fs::remove_file(r.dir.join("b/gone.py")).unwrap();
+    r.write("a/app.py", &handler(LOG_LINE));
+    let (code, stdout, stderr) = r.since_head(&["a"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(stderr.contains(&there_at_head(1)), "{stderr}");
+    let (code, _, stderr) = r.since_head(&[]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(
+        stderr.contains("(git cannot read its `b/gone.py`)"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn since_renames_no_module_in_a_quoted_key() {
+    let r = Repo::new("quoted_key");
+    let caller = |key: &str, extra: &str| {
+        format!(
+            "from model import Model\n\n\ndef change(m: Model):\n{extra}    m.extras[\"{key}\"] = 1\n"
+        )
+    };
+    r.init_git()
+        .write(
+            "heki.toml",
+            "[[write-owners]]\nname = \"extras\"\ntargets = ['model.Model.extras[\"old.a\"]', 'model.Model.extras[\"new.a\"]']\nallowed-writers = [\"model.Model.*\"]\n",
+        )
+        .write(
+            "model.py",
+            "class Model:\n    def __init__(self):\n        self.extras = {}\n",
+        )
+        .write("old.py", "a = 1\n")
+        .write("app.py", &caller("old.a", ""))
+        .commit_all("initial");
+    r.git(&["mv", "old.py", "new.py"]);
+    r.write("app.py", &caller("old.a", LOG_LINE)).only_old(1);
+    r.write("app.py", &caller("new.a", LOG_LINE))
+        .only_new(&["app.py:6:5: MUT201"]);
+}
+
+#[test]
+fn since_leaves_old_syntax_errors_out_of_a_preview() {
+    let r = Repo::new("preview_syntax");
+    r.init_git()
+        .write("broken.py", "def broken(:\n")
+        .write("app.py", &handler(""))
+        .commit_all("initial");
+    r.write("broken.py", "x = 1\n\n\ndef broken(:\n")
+        .write("app.py", &handler(LOG_LINE));
+    let (code, stdout, stderr) = r.check(&["--since", "HEAD", "--diff"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(!stderr.contains("invalid-syntax"), "{stderr}");
+    assert_eq!(stderr.matches(&there_at_head(2)).count(), 1, "{stderr}");
+    r.write("stops.py", "x = = 1\n");
+    let (code, _, stderr) = r.check(&["--since", "HEAD", "--diff"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(stderr.matches("invalid-syntax").count(), 1, "{stderr}");
+    assert!(stderr.contains("stops.py"), "{stderr}");
+}
+
+#[test]
+fn since_follows_a_renamed_file_that_does_not_parse_from_a_directory_below() {
+    let r = Repo::new("broken_renamed_below");
+    r.init_git()
+        .write("a/b.py", "def broken(:\n    pass\n")
+        .commit_all("initial");
+    r.git(&["mv", "a/b.py", "a/c.py"]);
+    r.write("a/c.py", "def broken(:\n    pass\n# more\n")
+        .only_old(1);
+    let out = common::heki_command()
+        .args(["check", "--since", "HEAD"])
+        .current_dir(r.dir.join("a"))
+        .output()
+        .expect("run heki");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains(&there_at_head(1)), "{stderr}");
+}
+
+#[test]
+fn since_compares_the_warnings_of_test_code() {
+    let r = Repo::new("test_code");
+    let lost = |extra: &str| {
+        format!(
+            "def ordered(values: list[int]) -> list[int]:\n{extra}    list(values).sort()\n    return values\n"
+        )
+    };
+    r.init_git()
+        .write("tests/broken.py", "def broken(:\n")
+        .write("tests/lost.py", &lost(""))
+        .write("app/broken.py", "def broken(:\n")
+        .commit_all("initial");
+    r.write("tests/broken.py", "x = 1\n\n\ndef broken(:\n")
+        .write("tests/lost.py", &lost(LOG_LINE))
+        .write("app/broken.py", "x = 1\n\n\ndef broken(:\n")
+        .only_old(3);
+
+    // What the change adds to test code is shown, and passes.
+    r.write("tests/new_broken.py", "def broken(:\n")
+        .write("tests/new_lost.py", &lost(""));
+    let (code, stdout, stderr) = r.since_head(&[]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("tests/new_broken.py:1:12: invalid-syntax [warning]"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("tests/new_lost.py:2:5: MUT119 [warning]"),
+        "{stdout}"
+    );
+    assert_eq!(stdout.lines().count(), 2, "{stdout}");
+    assert!(stderr.contains(&there_at_head(3)), "{stderr}");
+    // `--fail-on warning` fails on those alone.
+    let (code, stdout, stderr) = r.since_head(&["--fail-on", "warning"]);
+    assert_eq!((code, stdout.lines().count()), (1, 2), "{stdout}{stderr}");
+    let (code, _, stderr) = r.check(&["--since", "HEAD", "--diff"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(stderr.matches("invalid-syntax").count(), 1, "{stderr}");
+    assert!(stderr.contains("tests/new_broken.py"), "{stderr}");
+}
+
+#[test]
+fn since_collapses_the_new_broken_files_of_each_severity() {
+    let r = Repo::new("test_code_collapse");
+    r.init_git();
+    for i in 1..=6 {
+        r.write(&format!("tests/old_{i}.py"), "def broken(:\n")
+            .write(&format!("app/old_{i}.py"), "def broken(:\n");
+    }
+    r.commit_all("initial");
+    for i in 1..=6 {
+        r.write(&format!("tests/old_{i}.py"), "x = 1\ndef broken(:\n")
+            .write(&format!("app/old_{i}.py"), "x = 1\ndef broken(:\n");
+    }
+    r.only_old(12);
+    let (_, _, stderr) = r.since_head(&[]);
+    assert!(!stderr.contains("do not parse"), "{stderr}");
+
+    for i in 1..=6 {
+        r.write(&format!("tests/new_{i}.py"), "def broken(:\n");
+    }
+    let in_tests = "\n6 file(s) do not parse (`tests/new_1.py`, `tests/new_2.py`, `tests/new_3.py`, ...): fix them";
+    let (code, stdout, stderr) = r.since_head(&[]);
+    assert_eq!((code, stdout.as_str()), (0, ""), "{stderr}");
+    assert!(stderr.contains(in_tests), "{stderr}");
+    for i in 1..=6 {
+        r.write(&format!("app/new_{i}.py"), "def broken(:\n");
+    }
+    let in_app = "\n6 file(s) do not parse and fail the run (`app/new_1.py`, `app/new_2.py`, `app/new_3.py`, ...): fix them";
+    let (code, stdout, stderr) = r.since_head(&[]);
+    assert_eq!((code, stdout.as_str()), (1, ""), "{stderr}");
+    assert!(
+        stderr.contains(in_tests) && stderr.contains(in_app),
+        "{stderr}"
+    );
+    assert!(stderr.contains(&there_at_head(12)), "{stderr}");
+}
+
+#[test]
+fn since_says_which_source_roots_the_project_misses_now() {
+    let r = Repo::new("missed_roots");
+    let route = "from shop.rates import rate\n";
+    r.init_git()
+        .write("app.py", &handler(""))
+        .write("backend/shop/__init__.py", "")
+        .write("backend/shop/rates.py", "def rate():\n    return 1\n");
+    for i in 0..10 {
+        r.write(&format!("backend/shop/route_{i}.py"), route);
+    }
+    r.commit_all("initial");
+    let line = |imports: usize| {
+        format!(
+            "{imports} import(s) name files below `backend`, which is no source root, so heki did not follow them: set `src = [\"backend\"]`\n"
+        )
+    };
+    // The base is analyzed for the old report: it misses 10 imports, the project now 12.
+    r.write("app.py", &handler(LOG_LINE))
+        .write("backend/shop/route_10.py", route)
+        .write("backend/shop/route_11.py", route)
+        .only_old(1);
+    for _ in 0..2 {
+        // Without the cache's entry, then from it.
+        let (_, _, stderr) = r.check_cached(&["--since", "HEAD"]);
+        assert!(stderr.contains(&there_at_head(1)), "{stderr}");
+        assert_eq!(stderr.matches("source root").count(), 1, "{stderr}");
+        assert!(stderr.contains(&line(12)), "{stderr}");
+    }
+    let (_, _, stderr) = r.check(&["--since", "HEAD", "--output-format", "json"]);
+    assert_eq!(stderr, there_at_head(1));
+
+    // Only the base misses the source root.
+    r.git(&["mv", "backend/shop", "shop"]);
+    std::fs::remove_dir_all(r.dir.join("backend")).unwrap();
+    r.only_old(1);
+    let (_, _, stderr) = r.since_head(&[]);
+    assert!(!stderr.contains("source root"), "{stderr}");
 }

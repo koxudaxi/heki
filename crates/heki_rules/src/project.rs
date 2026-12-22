@@ -19,7 +19,7 @@ use heki_effect::library_types::store::EnvironmentStore;
 use heki_effect::resolver::RootPackage;
 use heki_effect::{
     Contracts, ModuleFound, ModuleInput, ModuleLayout, OptInFacts, ProjectDeclarations,
-    ProjectDecls, ProjectIndex, TypedWrites, UnreadModule, analyze_declared_project,
+    ProjectDecls, ProjectIndex, ProjectTree, TypedWrites, UnreadModule, analyze_declared_project,
     project_declarations,
 };
 use heki_env::environment::{self, Choices, Process, Selection};
@@ -39,6 +39,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use thiserror::Error;
 
 mod file_reports;
+mod places;
+pub use places::own_path;
+use places::{place_in, restored_files, rules_of};
 
 /// Directories skipped during discovery unless `exclude` replaces this list (Ruff-style).
 pub const DEFAULT_EXCLUDE: &[&str] = &[
@@ -288,7 +291,7 @@ fn canonical_or_given(path: &Path) -> PathBuf {
 
 /// Project-relative POSIX path (falls back to the display path outside the root).
 pub fn rel_posix(path: &Path, root: &Path) -> String {
-    let abs = canonical_or_given(path);
+    let abs = canonical_allowing_missing(&Path::new(".").join(path)).unwrap_or_default();
     relative_path(path, &abs, root)
 }
 
@@ -586,12 +589,7 @@ fn ignore_rules_above(
         let on_the_way = (dir.strip_prefix(&scope).ok())
             .filter(|way| !way.as_os_str().is_empty())?
             .to_path_buf();
-        let rules = read.entry(scope.clone()).or_insert_with(|| {
-            Arc::new(Mutex::new(ScopeRules {
-                rules: Some(ignore_rules(&scope, in_working_tree, hidden)),
-                nested: (!in_working_tree).then(|| NestedTrees::new(scope.clone(), hidden)),
-            }))
-        });
+        let rules = rules_of(&scope, in_working_tree, hidden, read);
         let mut walked = PathBuf::new();
         let left_out = on_the_way.components().find_map(|c| {
             walked.push(c);
@@ -600,7 +598,7 @@ fn ignore_rules_above(
         });
         match left_out {
             Some(left_out) => scope.push(left_out),
-            None => return Some((Arc::clone(rules), on_the_way)),
+            None => return Some((rules, on_the_way)),
         }
     }
 }
@@ -756,33 +754,28 @@ fn module_in(name: &str) -> Option<&str> {
 /// or not, and no bytecode. `exclude` does not count: it leaves files out of the analysis, not
 /// out of the project. What was a module is [`ModuleFound::Open`] when a `pyproject.toml` or a
 /// `setup.py` above it builds extension modules ([`heki_env::builds_extension_modules`]): it may
-/// be one of them. `gone` tells the files to take as deleted.
+/// be one of them. The project holds the files of `tree`.
 pub fn data_directories<'a>(
     root: &Path,
     selection: &RuleSelection,
     snapshot: Option<&SummarySnapshot>,
     files: impl Iterator<Item = (&'a str, &'a Path)>,
-    gone: &dyn Fn(&Path) -> bool,
+    tree: &ProjectTree,
 ) -> BTreeMap<String, ModuleFound> {
     let mut read = RulesRead::default();
     let mut holds_file = |dir: &Path| {
         let source = |e: &ignore::DirEntry| e.file_name() != "__pycache__";
-        walk(dir, root, false, false, &mut read, source)
-            .flatten()
-            .any(|e| !e.file_type().is_some_and(|t| t.is_dir()) && !gone(e.path()))
+        let mut walked = walk(dir, root, false, false, &mut read, source).flatten();
+        tree.restored(dir).next().is_some()
+            || walked.any(|e| !e.file_type().is_some_and(|t| t.is_dir()) && !tree.lacks(e.path()))
     };
     // Each directory is listed once for all the modules asked in it.
     let mut listed: FxHashMap<PathBuf, FxHashSet<String>> = FxHashMap::default();
     let mut has_file = |module: &Path| {
         let dir = module.parent().unwrap_or(module);
         let modules = listed.entry(dir.to_path_buf()).or_insert_with(|| {
-            let files = (std::fs::read_dir(dir).into_iter().flatten().flatten())
-                .filter(|e| !e.file_type().is_ok_and(|t| t.is_dir()));
-            let module = |e: std::fs::DirEntry| {
-                let name = e.file_name();
-                let module = module_in(name.to_str()?).filter(|_| !gone(&e.path()))?;
-                Some(module.to_owned())
-            };
+            let files = (tree.entries(dir).into_iter()).filter(|path| !tree.is_dir(path));
+            let module = |path: PathBuf| Some(module_in(path.file_name()?.to_str()?)?.to_owned());
             files.filter_map(module).collect()
         });
         (module.file_name().and_then(|name| name.to_str()))
@@ -802,17 +795,16 @@ pub fn data_directories<'a>(
                 (["pyproject.toml", "setup.py"]
                     .map(|file| dir.join(file))
                     .iter())
-                .filter(|file| !gone(file))
-                .filter_map(|file| std::fs::read_to_string(file).ok())
+                .filter(|file| tree.is_file(file))
+                .filter_map(|file| tree.read(file).ok())
                 .any(|text| heki_env::builds_extension_modules(&text))
             })
         })
     };
     let was_module = |name: &str| snapshot.is_some_and(|s| s.api.modules.contains_key(name));
     let mut found = |name: &str, dir: &Path| {
-        let init = dir.join("__init__.py");
-        let is_dir = dir.is_dir();
-        if has_file(dir) || (is_dir && init.is_file() && !gone(&init)) {
+        let is_dir = tree.is_dir(dir);
+        if has_file(dir) || tree.is_file(&dir.join("__init__.py")) {
             Some(ModuleFound::File)
         } else if is_dir && holds_file(dir) {
             Some(ModuleFound::Namespace)
@@ -826,7 +818,9 @@ pub fn data_directories<'a>(
     let asked = crate::snapshot::directories_asked(selection, snapshot, files);
     (asked.into_iter())
         .filter_map(|(name, dir)| {
-            let found = found(&name, &dir)?;
+            let dir = Path::new(".").join(dir);
+            let held_in = canonical_allowing_missing(dir.parent()?).ok()?;
+            let found = found(&name, &held_in.join(dir.file_name()?))?;
             Some((name, found))
         })
         .collect()
@@ -844,21 +838,26 @@ pub fn collect_files(
     root: &Path,
     exclude: &ExcludeSet,
 ) -> Result<Vec<PathBuf>, ProjectError> {
-    Ok(discovered_files(paths, root, exclude)?
-        .into_iter()
-        .map(|f| f.path)
-        .collect())
+    Ok(
+        discovered_files(paths, root, exclude, &ProjectTree::default())?
+            .into_iter()
+            .map(|f| f.path)
+            .collect(),
+    )
 }
 
 struct DiscoveredFile {
     path: PathBuf,
     rel: String,
+    /// The one path of the file, however a run names it: where [`ProjectTree`] knows it.
+    place: PathBuf,
 }
 
 fn discovered_files(
     paths: &[PathBuf],
     root: &Path,
     exclude: &ExcludeSet,
+    tree: &ProjectTree,
 ) -> Result<Vec<DiscoveredFile>, ProjectError> {
     let mut candidates = Vec::new();
     for p in paths {
@@ -883,17 +882,15 @@ fn discovered_files(
         }
     }
     let resolved = par::each(candidates, |(path, explicit)| {
-        let absolute = canonical_or_given(&path);
-        let rel = relative_path(&path, &absolute, root);
-        (explicit || !is_excluded(&rel, exclude))
-            .then_some((absolute, DiscoveredFile { path, rel }))
+        let place = place_in(tree, &path)?;
+        let rel = relative_path(&path, &place, root);
+        (explicit || !is_excluded(&rel, exclude)).then_some(DiscoveredFile { path, rel, place })
     });
     // Keep the spelling of the first path that included each file, including a symlink.
     let mut seen = FxHashSet::default();
-    let mut files: Vec<_> = resolved
-        .into_iter()
-        .flatten()
-        .filter_map(|(path, file)| seen.insert(path).then_some(file))
+    let mut files: Vec<_> = (resolved.into_iter().flatten())
+        .chain(restored_files(tree, paths, root, exclude))
+        .filter(|file| seen.insert(file.place.clone()))
         .collect();
     files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(files)
@@ -1280,11 +1277,10 @@ pub struct ProjectOptions<'a> {
     /// In-memory sources replacing files on disk (keyed like [`ParsedFile::path`]); one that is
     /// not on the disk is a file of the project when discovery would find it there.
     pub overrides: Option<&'a FxHashMap<PathBuf, String>>,
-    /// Files the caller knows are gone although the disk may still list them (a deletion the
-    /// editor reported; on Windows a deleted file stays listed until its last handle closes):
-    /// discovery leaves them out, and the module layout counts them absent. An open document's
-    /// path does not belong here: its text is in `overrides`.
-    pub removed: Option<&'a FxHashSet<PathBuf>>,
+    /// What the project holds where that is not the disk: discovery, the module layout and the
+    /// texts read are of this tree. An open document is no file of it that is gone: its text is
+    /// in `overrides`.
+    pub tree: Option<&'a ProjectTree>,
     /// `--python` and `--discover-python` of the command line, or the editor's `python`
     /// initialization option.
     pub python: Choices<'a>,
@@ -1424,10 +1420,7 @@ impl ProjectEnv<CatalogInputs> {
         let python =
             environment::select(&root, &cfg.library_types, opts.python, &Process::current())
                 .map_err(ProjectError::Environment)?;
-        let removed = opts.removed;
-        let layout = ModuleLayout::detect_without(&root, &cfg, &|p| {
-            removed.is_some_and(|r| r.contains(&display_path(p)))
-        });
+        let layout = ModuleLayout::detect_in(&root, &cfg, opts.tree.unwrap_or(&Default::default()));
         Ok(Self {
             root,
             config_file,
@@ -1604,10 +1597,9 @@ impl ProjectSources {
         let env = ProjectEnv::read(opts)?;
         let exclude = exclude_set(&env.cfg)?;
         let paths = opts.paths.to_vec();
-        let mut found = discovered_files(&paths, &env.root, &exclude)?;
-        if let Some(removed) = opts.removed {
-            found.retain(|f| !removed.contains(&display_path(&f.path)));
-        }
+        let disk = ProjectTree::default();
+        let tree = opts.tree.unwrap_or(&disk);
+        let mut found = discovered_files(&paths, &env.root, &exclude, tree)?;
         // An open document that is not on the disk yet belongs to the project as it will once
         // saved (`discovers`); its text is in `overrides`.
         if let Some(overrides) = opts.overrides {
@@ -1617,6 +1609,7 @@ impl ProjectSources {
             found.extend(unsaved.map(|p| DiscoveredFile {
                 path: p.clone(),
                 rel: rel_posix(p, &env.root),
+                place: p.clone(),
             }));
             found.sort_by(|a, b| a.path.cmp(&b.path));
         }
@@ -1624,11 +1617,16 @@ impl ProjectSources {
             let path = f.path;
             let source = match opts.overrides.and_then(|o| o.get(&display_path(&path))) {
                 Some(text) => Ok(text.clone()),
-                None => heki_ast::read_source(&path).map_err(|e| FileError::unreadable(&path, &e)),
+                None => tree.read(&f.place),
             };
-            source.map(|source| {
-                ProjectFile::new(&path, f.rel, source, &env.layout, &env.cfg.test_files)
-            })
+            let source = source.map_err(|e| FileError::unreadable(&path, &e))?;
+            Ok(ProjectFile::new(
+                &path,
+                f.rel,
+                source,
+                &env.layout,
+                &env.cfg.test_files,
+            ))
         });
         let error_order = if results.iter().any(Result::is_err) {
             results
@@ -1674,12 +1672,12 @@ impl ProjectSources {
         &mut self,
         selection: &RuleSelection,
         snapshot: Option<&SummarySnapshot>,
+        tree: &ProjectTree,
     ) {
         let files = (self.files.iter()).map(|f| (f.module_name.as_str(), f.path.as_path()));
         let unread = (self.unread.iter()).map(|m| (m.module_name.as_str(), m.path.as_path()));
         let files = files.chain(unread);
-        self.data_directories =
-            data_directories(&self.env.root, selection, snapshot, files, &|_| false);
+        self.data_directories = data_directories(&self.env.root, selection, snapshot, files, tree);
     }
 
     /// The project's configuration with its catalogs, as [`Self::parse`] gives the project it
@@ -2396,15 +2394,15 @@ pub fn baseline_key<T>(files: &[ProjectFile<T>]) -> impl Fn(&Path) -> String + '
     }
 }
 
-/// For each of `diags` (reports on `files`), whether `baseline` counts it among the regressions,
-/// the reports `heki check` prints with the baseline.
+/// For each of `diags`, whether `baseline` counts it among the regressions, the reports `heki
+/// check` prints with the baseline. `key_path` gives the path of a file in the baseline.
 pub fn regressed(
     baseline: &RatchetBaseline,
     diags: &[Diagnostic],
-    files: &[ParsedFile],
+    key_path: &dyn Fn(&Path) -> String,
 ) -> Vec<bool> {
     let mut regressions = diags.to_vec();
-    baseline.keep_regressions(&mut regressions, &baseline_key(files));
+    baseline.keep_regressions(&mut regressions, key_path);
     // `keep_regressions` keeps the regressions in their order, so one pass pairs them up.
     let mut next = regressions.iter().peekable();
     diags
