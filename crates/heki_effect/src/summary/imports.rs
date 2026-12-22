@@ -1035,9 +1035,10 @@ impl Extractor<'_> {
         let project = self.cx.project;
         let is_sys_modules = matches!(
             inst,
-            InstKind::SubscriptLoad { obj, .. }
+            InstKind::SubscriptLoad { obj, index, .. }
                 if matches!(held(*obj), Some(Val::Ref(h)) if h == SYS_MODULES)
                     && !self.derived_from_hook(*obj)
+                    && !self.arg_from_hook(*index)
         );
         // Any value derived from a package `__getattr__` hook (attribute access, `getattr`,
         // `from`-import, or module alias/re-export) stays open except for direct `sys.modules[...]`
@@ -1224,8 +1225,9 @@ impl Extractor<'_> {
         };
         match &inst.kind {
             InstKind::Copy { .. } => false,
-            InstKind::SubscriptLoad { obj, .. } => {
+            InstKind::SubscriptLoad { obj, index, .. } => {
                 !matches!(self.val(*obj).map(Val::closed), Some(Val::Ref(h)) if h == SYS_MODULES)
+                    || self.arg_from_hook(*index)
             }
             InstKind::AttrLoad { obj, attr, .. } => !matches!(
                 self.val(*obj).map(Val::closed),
@@ -1236,7 +1238,9 @@ impl Extractor<'_> {
             } if self.callee_symbol(*callee_var) == Some("builtins.getattr") => !matches!(
                 (
                     args.first().and_then(|o| self.val(*o).map(Val::closed)),
-                    args.get(1).and_then(|a| self.resolved_str(*a)),
+                    args.get(1)
+                        .filter(|&&a| !self.arg_from_hook(a))
+                        .and_then(|a| self.resolved_str(*a)),
                 ),
                 (Some(Val::Ref(pkg)), Some(attr)) if !self.attr_from_hook(pkg, &attr, true)
             ),

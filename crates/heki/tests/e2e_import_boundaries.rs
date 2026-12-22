@@ -4218,8 +4218,10 @@ forbid = ["reads-environment"]
         )
         .write(
             "use_unpack.py",
-            "def run(name: str, extra: tuple) -> object:\n    \
-             return __import__(name, {}, {}, [], *extra)\n",
+            "def run(name: str, extra: tuple, kw: dict) -> object:\n    \
+             a = __import__(name, {}, {}, [], *extra)\n    \
+             b = __import__(name, **kw)\n    \
+             return a, b\n",
         )
         .write("c9.py", "import unrelated.secret as m\n")
         .write("use_chain.py", "from c0 import m\nV = m\n")
@@ -4265,6 +4267,7 @@ forbid = ["reads-environment"]
 
     let (_, out4, err4) = p4.heki(&["check", "--output-format", "json"]);
     assert!(!out4.is_empty(), "{err4}");
+    let _ = p4.heki(&["inspect", "use_unpack.run"]);
     let diags4: Vec<Value> = serde_json::from_str(&out4).unwrap();
     for path in ["use_clean_loader.py", "use_cstar.py", "use_bh_other.py"] {
         assert!(
@@ -4512,5 +4515,54 @@ module-reads = "report"
             && d["rule_code"] == "IMP201"
             && d["certainty"] == "exact"),
         "absolute dynamic import ignores package arg provenance and stays exact IMP201: {diags7:#?}"
+    );
+
+    // 11. Transitive late external star import rebinding a loader alias (`bridge` -> `from json
+    // import *`, `lib` -> `from importlib import import_module as dumps; from bridge import *`),
+    // shadowed module-lookup keys in `sys.modules[K]` and `getattr(pkg, K)`, and 2-hop transitive
+    // project star shadow (`tstar2 -> h1 -> h2 -> math`).
+    let p8 = project(
+        "imp201_exactness_guards_v12",
+        r#"
+[[tool.heki.import-boundaries]]
+name = "transitive-late-star-and-lookup-keys"
+importers = ["use_late_bridge", "use_key_shadow", "use_tstar2"]
+forbid-imports = ["target", "tstar2.sin"]
+module-reads = "report"
+"#,
+    );
+    p8.write("target.py", "T = 1\n")
+        .write("bridge.py", "from json import *\n")
+        .write(
+            "lib_rebind.py",
+            "from importlib import import_module as dumps\nfrom bridge import *\n",
+        )
+        .write(
+            "use_late_bridge.py",
+            "import lib_rebind\n\n\ndef run() -> object:\n    return lib_rebind.dumps(\"target\")\n",
+        )
+        .write("shad/__init__.py", "class sub:\n    KEY = \"json\"\n")
+        .write("shad/sub.py", "KEY = \"target\"\n")
+        .write("pkg_k/__init__.py", "")
+        .write("pkg_k/target.py", "X = 1\n")
+        .write(
+            "use_key_shadow.py",
+            "import sys\nimport shad\nimport pkg_k\n\nK = shad.sub.KEY\n\n\n\
+             def read_sys() -> object:\n    return sys.modules[K]\n\n\n\
+             def read_ga() -> object:\n    return getattr(pkg_k, K)\n",
+        )
+        .write("tstar2/__init__.py", "from .h1 import *\n")
+        .write("tstar2/h1.py", "from .h2 import *\n")
+        .write("tstar2/h2.py", "from math import *\n")
+        .write("tstar2/sin.py", "X = 1\n")
+        .write("use_tstar2.py", "from tstar2 import sin\n");
+    let (_, out8, err8) = p8.heki(&["check", "--output-format", "json"]);
+    assert!(!out8.is_empty(), "{err8}");
+    let diags8: Vec<Value> = serde_json::from_str(&out8).unwrap();
+    assert!(
+        diags8
+            .iter()
+            .all(|d| !(d["rule_code"] == "IMP201" && d["certainty"] == "exact")),
+        "transitive late star rebind, shadowed lookup keys, and 2-hop star shadow must not emit exact IMP201: {diags8:#?}"
     );
 }

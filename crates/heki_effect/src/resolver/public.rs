@@ -560,16 +560,36 @@ impl ProjectDecls {
     /// implicitly bound child submodules (`from .sub import X` installing `sm.sub`), and treating
     /// any external/unread star source or budget exhaustion conservatively as shadowing.
     pub fn package_star_may_shadow(&self, budget: &Budget, package: &str, name: &str) -> bool {
-        let Some(root) = self.module(package).filter(|m| m.star_imports.is_some()) else {
+        let Some(stars) = self.module(package).and_then(|m| m.star_imports.as_deref()) else {
             return false;
         };
+        self.star_sources_may_shadow(budget, stars, name)
+    }
+
+    fn star_sources_may_shadow(&self, budget: &Budget, seeds: &[String], name: &str) -> bool {
         let may_export = |sm: &ModuleDecls| match sm.exports.as_deref() {
             Some(exports) => exports.iter().any(|n| n == name),
             None => sm.binds("__all__") || !name.starts_with('_'),
         };
+        let source_shadows = |src: &str| {
+            self.module(src).is_none_or(|sm| {
+                sm.unread
+                    || (may_export(sm)
+                        && (sm.binds(name)
+                            || self.holds_module(&format!("{}.{name}", sm.module_name))))
+            })
+        };
+        if seeds.iter().any(|src| source_shadows(src)) {
+            return true;
+        }
+        let start: Vec<&str> = seeds
+            .iter()
+            .filter_map(|src| self.module(src).filter(|sm| may_export(sm)))
+            .map(|sm| sm.module_name.as_str())
+            .collect();
         let walked = reach(
             budget,
-            [root.module_name.as_str()],
+            start,
             |mod_name, out| {
                 if let Some(stars) = self
                     .module(mod_name)
@@ -588,19 +608,7 @@ impl ProjectDecls {
                 let shadows = self
                     .module(mod_name)
                     .and_then(|m| m.star_imports.as_deref())
-                    .is_some_and(|stars| {
-                        stars.iter().any(|src| {
-                            self.module(src).is_none_or(|sm| {
-                                sm.unread
-                                    || (may_export(sm)
-                                        && (sm.binds(name)
-                                            || self.holds_module(&format!(
-                                                "{}.{name}",
-                                                sm.module_name
-                                            ))))
-                            })
-                        })
-                    });
+                    .is_some_and(|stars| stars.iter().any(|src| source_shadows(src)));
                 if shadows {
                     Visit::Stop(())
                 } else {
@@ -612,8 +620,9 @@ impl ProjectDecls {
     }
 
     /// Whether another module or a late star import may rebind the import `name` of `m`.
-    /// External star imports keep `name` open unless the stdlib module is known never to export
-    /// `"importlib"` (`importlib`, `os.path`).
+    /// External star imports (direct or transitive through project star re-exports) keep `name`
+    /// open unless the stdlib module is known never to export `"importlib"` (`importlib`,
+    /// `os.path`).
     pub(crate) fn import_rebound_by_project(
         &self,
         m: &ModuleDecls,
@@ -623,22 +632,22 @@ impl ProjectDecls {
         if self.alias_rebound(&m.module_name, name, asker) {
             return true;
         }
-        match self.late_star_binding(m, name) {
-            StarBinding::Unbound => false,
-            StarBinding::Bound { .. } | StarBinding::BoundOrUnbound { .. } => true,
-            StarBinding::Open => {
-                let stars = m.star_imports.as_deref().unwrap_or_default();
-                let from = m
-                    .late_stars
-                    .as_deref()
-                    .and_then(|late| late.get(name).copied())
-                    .unwrap_or(0) as usize;
-                let late = stars.get(from..).unwrap_or_default();
-                late.iter().any(|src| {
-                    !(name == "importlib" && matches!(src.as_str(), "importlib" | "os.path"))
-                })
-            }
-        }
+        let stars = m.star_imports.as_deref().unwrap_or_default();
+        let from = m
+            .late_stars
+            .as_deref()
+            .and_then(|late| late.get(name).copied())
+            .unwrap_or(0) as usize;
+        let late: Vec<String> = stars
+            .get(from..)
+            .unwrap_or_default()
+            .iter()
+            .filter(|src| !(name == "importlib" && matches!(src.as_str(), "importlib" | "os.path")))
+            .cloned()
+            .collect();
+        !late.is_empty()
+            && (!matches!(self.late_star_binding(m, name), StarBinding::Unbound)
+                || self.star_sources_may_shadow(&self.star_shadow_budget(), &late, name))
     }
 }
 

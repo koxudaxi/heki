@@ -1286,13 +1286,13 @@ impl<'i> ImportGraph<'i> {
         decls: &ProjectDecls,
         resolves: impl Fn(&str) -> bool,
     ) -> Self {
-        let mut star_shadow = (decls.star_shadow_budget(), FxHashMap::default());
         Self::assemble(
             files,
             Vec::new(),
             FxHashMap::default(),
             |graph, m, facts| {
                 resolves(&graph.modules[m]).then(|| {
+                    let mut star_shadow = (decls.star_shadow_budget(), FxHashMap::default());
                     (facts.sites.iter().enumerate())
                         .map(|(j, site)| {
                             let (target, hook_open) =
