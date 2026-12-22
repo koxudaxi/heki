@@ -85,8 +85,8 @@ SITE_PAGE_LINK = re.compile(
 EXAMPLE_IMAGE = ROOT / generated_files.EXAMPLE_IMAGE
 # The example of the README, as `crates/heki/tests/e2e_readme_examples.rs` reads it: from its
 # heading to the sentence after its files, which comes before the image of `heki check` on them.
-EXAMPLE_START = "\n### Example\n"
-EXAMPLE_END = "\nBoth files pass Ruff"
+EXAMPLE_START = "\n## Example\n"
+EXAMPLE_END = "\nAs of "
 EXAMPLE_COMMAND = "heki check"
 # The blocks of the example that are files of its project.
 EXAMPLE_FILE_LANGUAGES = ("python",)
@@ -468,7 +468,7 @@ def example_image(heki: Path) -> str:
     files = readme_example(README.read_text(encoding="utf-8"))
     command = EXAMPLE_COMMAND
     out = run_in_project(heki, files, [*command.split()[1:], "--color", "always"])
-    # The example's error fails the run (exit code 1); exit code 2 says the example could not be
+    # The example's errors fail the run (exit code 1); exit code 2 says the example could not be
     # checked.
     if out.returncode not in (0, 1):
         sys.exit(f"`{command}` on the README's example failed ({out.returncode}):\n{out.stderr}")

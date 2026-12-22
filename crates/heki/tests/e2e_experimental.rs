@@ -173,16 +173,17 @@ fn docs_check_fails_on_a_stale_example_image() {
     // bold bright red.
     let image = docs.0.read("docs/assets/example-check.svg");
     assert!(
-        image.contains(r#"class="b f1">MUT114</tspan>"#)
-            && image.matches(r#"class="b f9">error</tspan>"#).count() == 1
-            && image.contains(r#"class="b f9">1 error(s)</tspan>"#)
-            && image.contains("> in 2 file(s).</tspan>"),
+        image.contains(r#"class="b f1">EFF101</tspan>"#)
+            && image.contains(r#"class="b f1">MUT119</tspan>"#)
+            && image.matches(r#"class="b f9">error</tspan>"#).count() == 2
+            && image.contains(r#"class="b f9">2 error(s)</tspan>"#)
+            && image.contains("> in 3 file(s).</tspan>"),
         "{image}"
     );
     assert_eq!(docs.build_docs(&["--check"]).0, 0);
 
     // The image follows the code of the example.
-    let (code, out) = docs.check_with("README.md", "def request_headers(", "def build_headers(");
+    let (code, out) = docs.check_with("README.md", "async def greet(", "async def hello(");
     assert_eq!(code, 1);
     assert!(
         out.starts_with("Generated docs are out of date")

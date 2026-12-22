@@ -295,6 +295,10 @@ A file an older heki wrote names a contract without `name` by its position among
 of its kind (from 1). The kind is the rule's: `call-owners` for `MUT204` (`heki rule --all
 --output-format json` gives each rule's `contract_kind`). The names are no part of the key.
 
+When a public function outside the owners writes a `write-owners` target, the entry records that
+function and none of its callers, so new code that calls it passes. When the function's name starts
+with `_`, heki reports its callers, and a new caller fails the run.
+
 The target of a contract rule's entry is what the code reaches, as heki names it, not the
 contract's spelling: the member a write or read reaches (`app.models.Order._items`), the
 function a call runs, the effect an effect boundary forbids (`reads-environment`), or the module
