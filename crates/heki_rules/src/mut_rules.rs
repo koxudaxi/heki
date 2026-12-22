@@ -608,11 +608,6 @@ pub(crate) fn mut101_mut111(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                 ) {
                         d.certainty = crate::premises::tier("MUT101", w.exact).at_most(d.certainty);
                         d.key_qualname = Some(format!("{class_qualname}.{p_name}"));
-                        // The member written, as `MUT208` names it: the attribute of the
-                        // writer's class.
-                        d.finding = (cx.index.summary(&w.writer.key))
-                            .and_then(|s| s.owner_class_qualname.as_deref())
-                            .map(|class| format!("{}.{class}.{}", w.writer.key.module, w.attr));
                     }
                 }
                 if read {
@@ -7100,8 +7095,6 @@ impl<'a> Mut202Fn<'a> {
     /// Report the change `inst` makes to a shared value: under `MUT202` for a declared
     /// producer, of the contracts under whose sharing it is a change, and under `MUT114` for a
     /// cached function, exact when its narrowed claim holds ([`Self::cached_change_steps`]).
-    /// A `MUT202` report of the cached function whose result changes takes the place of the
-    /// `MUT114` report once every rule has reported (`gates::take_twin_reports`).
     fn report(&self, out: &mut Vec<Diagnostic>, inst: &'a Inst, change: &SharedChange) {
         let SharedChange {
             origin,
@@ -7196,7 +7189,6 @@ impl<'a> Mut202Fn<'a> {
         };
         let tier = premises::tier("MUT114", exact.is_some());
         d.certainty = tier.at_most(d.certainty);
-        d.finding = Some(r.producer.clone());
         if self.cx.open_premises && tier == Certainty::Heuristic {
             let mut open: Vec<OpenPremise> = Vec::new();
             self.cached_change_steps(inst, changed, r, chain, &mut |(cause, about)| {

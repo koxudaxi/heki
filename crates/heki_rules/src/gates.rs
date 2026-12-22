@@ -10,7 +10,7 @@ use heki_diagnostics::{
     BaselineKey, Certainty, ContractLocation, Diagnostic, EntryContract, Reached, ReportContract,
 };
 use heki_effect::code_kind::is_test_module;
-use heki_env::{BaselineMode, DefinedAt, HekiConfig, Severity};
+use heki_env::{BaselineMode, DefinedAt, HekiConfig};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What a contract says about its reports besides what they are: `fail = true`, and
@@ -254,7 +254,7 @@ pub(crate) fn add_contract_facts(cx: &CheckContext<'_>, diags: &mut [Diagnostic]
                 .filter(|s| s.iter().any(|s| s.fails || s.never_baselined))
         })
         .collect();
-    let facts = |d: &mut Diagnostic, in_test_code: bool| {
+    for d in diags {
         d.fails_run_by_config = selection.fails_run(&d.rule_code);
         if let Some(kind) = contract_table_of_rule(&d.rule_code) {
             add_contract_stances(config, kind, &stances, d);
@@ -262,98 +262,10 @@ pub(crate) fn add_contract_facts(cx: &CheckContext<'_>, diags: &mut [Diagnostic]
         // A report no rule makes (a suppression comment) keeps the severity it was made with.
         if let Some(rule) = find_rule(&d.rule_code) {
             let fails = d.fails_run_by_config;
+            let in_test_code = is_test_module(&cx.rel_path(&d.path), &config.test_files);
             d.severity = rule.report_severity(config, d.certainty, fails, in_test_code);
         }
-    };
-    for d in diags {
-        let in_test_code = is_test_module(&cx.rel_path(&d.path), &config.test_files);
-        facts(d, in_test_code);
-        // A contract report taking default rules' reports in their place claims what they do,
-        // fails the run where one of them does, and is as severe as the most severe of them and
-        // itself ([`Diagnostic::takes_report_of`]).
-        for taken in &mut d.takes_report_of {
-            facts(taken, in_test_code);
-            d.fails_run_by_config |= taken.fails_run_by_config;
-            if taken.severity == Severity::Error {
-                d.severity = Severity::Error;
-            }
-            if taken.certainty == Certainty::Exact {
-                d.certainty = Certainty::Exact;
-            }
-        }
     }
-}
-
-/// The default rule that reports, by contract rule, a finding a report of the contract rule can
-/// stand for ([`take_twin_reports`]), and whether the default rule's claim establishes the
-/// contract rule's. A blocking call the default rule claims is reached, and a change of a cached
-/// function's result, are what the contract forbids. A write leaving a cached property stale
-/// does not establish that no invalidator of the contract runs: the invalidator need not clear
-/// the property.
-const TWINS: [(&str, &str, bool); 4] = [
-    ("EFF201", "EFF101", true),
-    ("EFF201", "EFF105", true),
-    ("MUT202", "MUT114", true),
-    ("MUT208", "MUT101", false),
-];
-
-/// One report per finding of a contract rule and the default rule that reports it too
-/// ([`TWINS`]): a contract report takes the place of the default rule's reports of its site (its
-/// file, span and function) whose finding ([`Diagnostic::finding`]) it names, reaches or targets
-/// ([`Diagnostic::takes_report_of`]), which gives it the stronger tier and severity of theirs
-/// and its own ([`add_contract_facts`]) where their claim establishes its own. A default report
-/// whose claim does not, and whose tier is the stronger, stays: taking it would either weaken it
-/// or claim more than holds. Where the contract rule does not run, or reports nothing there, the
-/// default rule's reports stay.
-/// `diags` are sorted ([`heki_diagnostics::sort_diagnostics`]): the reports of one place are
-/// next to each other.
-pub(crate) fn take_twin_reports(diags: &mut Vec<Diagnostic>) {
-    let same_place =
-        |a: &Diagnostic, b: &Diagnostic| a.path == b.path && a.span.start == b.span.start;
-    let mut taken = vec![false; diags.len()];
-    let mut start = 0;
-    while start < diags.len() {
-        let end = start
-            + diags[start..]
-                .iter()
-                .take_while(|d| same_place(d, &diags[start]))
-                .count();
-        for c in start..end {
-            for t in start..end {
-                if !taken[t] && stands_for(&diags[c], &diags[t]) {
-                    taken[t] = true;
-                    let report = diags[t].clone();
-                    diags[c].takes_report_of.push(report);
-                }
-            }
-        }
-        start = end;
-    }
-    let mut taken = taken.into_iter();
-    diags.retain(|_| !taken.next().expect("a flag per report"));
-}
-
-/// Whether the contract report `contract` stands for the default report `other` of its place
-/// ([`take_twin_reports`]).
-fn stands_for(contract: &Diagnostic, other: &Diagnostic) -> bool {
-    let twins = (TWINS.iter()).find(|(c, d, _)| *c == contract.rule_code && *d == other.rule_code);
-    // An exact claim that the call runs one of several calls establishes the contract's only
-    // where the contract forbids each of them.
-    let covered = (other.claim_sinks.iter()).all(|c| contract.claim_sinks.contains(c));
-    let carried = |&(_, _, establishes): &(&str, &str, bool)| {
-        establishes && covered || other.certainty == Certainty::Heuristic
-    };
-    let names = |finding: &String| match &contract.finding {
-        Some(own) => own == finding,
-        None => {
-            contract.target == finding.as_str()
-                || contract.reached.iter().any(|r| r.name == *finding)
-        }
-    };
-    twins.is_some_and(carried)
-        && contract.span == other.span
-        && contract.qualname == other.qualname
-        && other.finding.as_ref().is_some_and(names)
 }
 
 /// The facts the contracts of `kind` give the report `d` of a contract rule: whether one fails

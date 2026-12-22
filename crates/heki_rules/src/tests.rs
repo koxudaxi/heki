@@ -188,7 +188,10 @@ fn expectations(src: &str) -> (Vec<Expect>, Vec<Expect>) {
             .chars()
             .take_while(char::is_ascii_alphanumeric)
             .collect();
-        let first = i + 1;
+        // Markers of the same lines stand one under the other.
+        let first = (i + 1..lines.len())
+            .find(|j| !lines[*j].trim().starts_with('#'))
+            .unwrap();
         let last = (first..lines.len())
             .take_while(|j| {
                 let l = lines[*j].trim();
@@ -250,7 +253,7 @@ fn semantic_fixtures_all_tp_detected_and_no_tn() {
     });
     let diags = check_with_contracts(&[("tests/semantic/fixtures.py", FIXTURES)], &config, &[]);
     let (tp, tn) = expectations(FIXTURES);
-    assert_eq!(tp.len(), 93, "{tp:?}");
+    assert_eq!(tp.len(), 94, "{tp:?}");
     assert_eq!(tn.len(), 88, "{tn:?}");
     let in_range = |e: &Expect, d: &Diagnostic| e.code == d.rule_code && e.lines.contains(&d.line);
     for e in &tp {

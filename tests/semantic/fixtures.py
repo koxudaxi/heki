@@ -1012,6 +1012,7 @@ def get_declared_schema(name: str) -> dict[str, list[str]]:
 
 
 def declared_schema_top_tp() -> None:
+    # EXPECT: MUT114 (changes the shared cached return value)
     # EXPECT: MUT202 (a `readonly-returns` contract names the cached function)
     get_declared_schema("user")["other"] = []
 

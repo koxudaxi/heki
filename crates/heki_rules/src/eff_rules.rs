@@ -309,48 +309,10 @@ pub(crate) fn eff101_105(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                 d.certainty = tier.at_most(d.certainty);
                 d.key_target = (d.target != r.root_cause.as_str()).then_some(r.root_cause.clone());
                 d.fold_key = Some(fold_key);
-                d.finding = claimed_finding(r, tier);
-                d.claim_sinks = claimed_sinks(r, tier);
                 d.open_records = open_premises.into_iter().map(OpenRecord::from).collect();
             }
         }
     }
-}
-
-/// What an `EFF101` or `EFF105` report claims ([`blocking_finding`]): the chain it shows and the
-/// call ending it, for an exact report only a blocking call the reported call is itself. An
-/// exact claim through helpers establishes that the blocking call runs, not that it runs through
-/// the calls a boundary's chain shows: another implementation of a method, or a helper the
-/// boundary allows, may make it.
-fn claimed_finding(r: &BoundaryReport, tier: Certainty) -> Option<String> {
-    let chain: Vec<&CallHop> = r.chain.iter().collect();
-    let direct = r.must.as_ref().is_some_and(|must| must.chain.len() == 1);
-    (tier == Certainty::Heuristic || direct)
-        .then(|| blocking_finding(r.effect, &chain, &chain[chain.len().saturating_sub(1)..]))
-}
-
-/// The calls an exact claim that the call runs one of several names, the call each target
-/// ends in ([`Diagnostic::claim_sinks`]); none for another report.
-fn claimed_sinks(r: &BoundaryReport, tier: Certainty) -> Vec<String> {
-    let one_of = r.must.as_ref().filter(|must| !must.witnesses.is_empty());
-    let sinks = one_of
-        .filter(|_| tier == Certainty::Exact)
-        .map(SiteMust::sinks);
-    sinks.into_iter().flatten().map(str::to_owned).collect()
-}
-
-/// What a report of blocking calls is about ([`Diagnostic::finding`]): the effect, each call of
-/// the chain to it and each call with the effect, with their places. A report of one path never
-/// stands for another path to the same call, nor for another call of the same function, either
-/// of which may not run.
-fn blocking_finding(effect: ExecEffectKind, chain: &[&CallHop], sinks: &[&CallHop]) -> String {
-    let calls = |hops: &[&CallHop]| {
-        (hops.iter())
-            .map(|h| format!("{}@{}:{}", h.callee, h.path.display(), h.span.start))
-            .collect::<Vec<_>>()
-            .join(" > ")
-    };
-    format!("{}:{}|{}", effect_name(effect), calls(chain), calls(sinks))
 }
 
 /// What keeps the event loop running instead of a blocking call of effect `e`.
@@ -3922,10 +3884,6 @@ struct Reach<'a> {
     /// Followed call edges.
     edges: Vec<Followed<'a>>,
     exec: BTreeMap<ExecEffectKind, Found>,
-    /// By the place of a library call and an effect: the targets of the call the boundary forbids
-    /// for it, those the call leaves out included (`CallSite::left_out`): an exact claim that the
-    /// call runs one of several is the boundary's only where each is (`Diagnostic::claim_sinks`).
-    forbidden_targets: BTreeMap<(&'a std::path::Path, u32, ExecEffectKind), BTreeSet<String>>,
     writes: BTreeMap<WriteBucket, Found>,
     /// The item writes whose receiver or key the followed calls pass ([`Self::passed_values`]).
     keyed_writes: Vec<KeyedWrite>,
@@ -4291,7 +4249,6 @@ impl<'a> Reach<'a> {
             judged_members: FxHashSet::default(),
             edges: Vec::new(),
             exec: BTreeMap::new(),
-            forbidden_targets: BTreeMap::new(),
             writes: BTreeMap::new(),
             keyed_writes: Vec::new(),
             keyed_names: Vec::new(),
@@ -4408,14 +4365,11 @@ impl<'a> Reach<'a> {
                             }
                             continue;
                         }
+                        // A target the call leaves out is no finding of its own.
+                        if site.left_out() {
+                            continue;
+                        }
                         for e in forbidden {
-                            let place = (path, site.span.start, *e);
-                            let targets = reach.forbidden_targets.entry(place).or_default();
-                            targets.insert(symbol.clone());
-                            // A target the call leaves out is no finding of its own.
-                            if site.left_out() {
-                                continue;
-                            }
                             let nodes = &reach.nodes;
                             note(&mut reach.exec, *e, (func.fqn(), site.span), || {
                                 let mut chain = chain_to(nodes, i);
@@ -6618,36 +6572,31 @@ impl<'a> Reach<'a> {
             let sites = d.sites.max(1);
             d.reached = vec![Reached { name, sites }];
         };
-        // A blocking call's report names the effect and the call that has it, as `EFF101` and
-        // `EFF105` name what they report ([`Diagnostic::finding`]).
-        let mut emit =
-            |found: &Found, target: String, message: String, entry, finding, claim_sinks| {
-                let span = found.chain.first().map_or(found.span, |h| h.span);
-                if let Some(d) = cx.emit(
-                    out,
-                    "EFF201",
-                    unit,
-                    span,
-                    &key.qualname,
-                    format!("{}:{target}", b.name),
-                    message,
-                    help(),
-                    &found.chain,
-                ) {
-                    d.sites = u32::try_from(found.sites.len()).unwrap_or(u32::MAX);
-                    d.unresolved_sites = listed_sites(found);
-                    of_boundary(d, entry);
-                    let sites = d.sites.max(1);
-                    d.reached = (found.called_reached()).unwrap_or_else(|| {
-                        vec![Reached {
-                            name: target,
-                            sites,
-                        }]
-                    });
-                    d.finding = finding;
-                    d.claim_sinks = claim_sinks;
-                }
-            };
+        let mut emit = |found: &Found, target: String, message: String, entry| {
+            let span = found.chain.first().map_or(found.span, |h| h.span);
+            if let Some(d) = cx.emit(
+                out,
+                "EFF201",
+                unit,
+                span,
+                &key.qualname,
+                format!("{}:{target}", b.name),
+                message,
+                help(),
+                &found.chain,
+            ) {
+                d.sites = u32::try_from(found.sites.len()).unwrap_or(u32::MAX);
+                d.unresolved_sites = listed_sites(found);
+                of_boundary(d, entry);
+                let sites = d.sites.max(1);
+                d.reached = (found.called_reached()).unwrap_or_else(|| {
+                    vec![Reached {
+                        name: target,
+                        sites,
+                    }]
+                });
+            }
+        };
         let forbid = |position: Option<usize>| position.map(|p| ("forbid", p));
         for (effect, found) in &self.exec {
             let sink = found.chain.last().map_or("", |h| h.callee.as_str());
@@ -6663,25 +6612,11 @@ impl<'a> Reach<'a> {
                 "`{}` reaches {token} (`{sink}`{via})",
                 key.qualname
             ));
-            let chain: Vec<&CallHop> = found.chain.iter().collect();
-            let claim_sinks = (found.chain.last())
-                .and_then(|h| {
-                    self.forbidden_targets
-                        .get(&(h.path.as_path(), h.span.start, *effect))
-                })
-                .map(|targets| targets.iter().cloned().collect())
-                .unwrap_or_default();
             emit(
                 found,
                 name.to_owned(),
                 message,
                 forbid(b.effects.get(effect).copied()),
-                Some(blocking_finding(
-                    *effect,
-                    &chain,
-                    &chain[chain.len().saturating_sub(1)..],
-                )),
-                claim_sinks,
             );
         }
         let via_first = |found: &Found| {
@@ -6699,21 +6634,14 @@ impl<'a> Reach<'a> {
                         "`{}` writes `{attr}` ({}{via})",
                         key.qualname, found.kind
                     ));
-                    emit(found, attr.clone(), message, found.entry, None, Vec::new());
+                    emit(found, attr.clone(), message, found.entry);
                 }
                 WriteBucket::UnresolvedKey(container) => {
                     let message = format!(
                         "`{}` writes an entry of `{container}` under a key heki cannot tell ({}{via}), where {} names some of its entries",
                         key.qualname, found.kind, b.label
                     );
-                    emit(
-                        found,
-                        format!("{container}[?]"),
-                        message,
-                        found.entry,
-                        None,
-                        Vec::new(),
-                    );
+                    emit(found, format!("{container}[?]"), message, found.entry);
                 }
             }
         }
@@ -6725,14 +6653,7 @@ impl<'a> Reach<'a> {
                 "`{}` reads `{attr}` ({}{via})",
                 key.qualname, found.kind
             ));
-            emit(
-                found,
-                format!("reads:{attr}"),
-                message,
-                found.entry,
-                None,
-                Vec::new(),
-            );
+            emit(found, format!("reads:{attr}"), message, found.entry);
         }
         for (group, found) in &self.calls {
             let (target, called) = group_texts(cx.decls, &b.forbid_calls, group, None);
@@ -6743,14 +6664,7 @@ impl<'a> Reach<'a> {
             let message = forbids(format!("`{}` {} {called}{via}", key.qualname, found.kind));
             // The first of the targets the call matches, as the report's target lists them.
             let first = group.first().map(|&t| ("forbid-calls", t));
-            emit(
-                found,
-                format!("calls:{target}"),
-                message,
-                first,
-                None,
-                Vec::new(),
-            );
+            emit(found, format!("calls:{target}"), message, first);
         }
         for (&token, (found, how, name)) in &self.environment {
             // The verb of `nondeterminism` is the first site's.
@@ -6787,8 +6701,6 @@ impl<'a> Reach<'a> {
                 token.name().to_owned(),
                 message,
                 forbid(b.token_place(token)),
-                None,
-                Vec::new(),
             );
         }
         for (kind, found) in &self.unjudged {
@@ -6870,7 +6782,7 @@ impl<'a> Reach<'a> {
                     (target, message)
                 }
             };
-            emit(found, target, message, None, None, Vec::new());
+            emit(found, target, message, None);
         }
         if let Some(position) = b.mutates_params {
             let (bits, sites) = self.mutated_params(cx, f.params.len());

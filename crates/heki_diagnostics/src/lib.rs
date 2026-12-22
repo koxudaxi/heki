@@ -2,6 +2,7 @@
 //! and line-number-independent Ratchet baselines.
 
 mod fix;
+mod full;
 mod heuristic_reason;
 mod json;
 mod moves;
@@ -512,10 +513,9 @@ pub struct Diagnostic {
     /// Written by no output format.
     #[serde(skip)]
     pub folded: Vec<(String, u32)>,
-    /// A contract of the report has `fail = true`, `lint.fail` names its rule, or a report it
-    /// takes fails the run ([`Self::takes_report_of`]): the report fails the run whatever its
-    /// tier and severity ([`Self::fails_run`]). Set once the contracts of a report are known
-    /// (`heki_rules::check_project`) and written by no output format.
+    /// A contract of the report has `fail = true`, or `lint.fail` names its rule: the report
+    /// fails the run whatever its tier and severity ([`Self::fails_run`]). Set once the contracts
+    /// of a report are known (`heki_rules::check_project`) and written by no output format.
     #[serde(skip)]
     pub fails_run_by_config: bool,
     /// A contract of the report has `baseline = "never"`: a Ratchet baseline neither records the
@@ -523,27 +523,6 @@ pub struct Diagnostic {
     /// [`baseline_counts`]). Set with [`Self::fails_run_by_config`]; written by no output format.
     #[serde(skip)]
     pub baseline_never: bool,
-    /// What a report is about where a contract rule and a default rule can report one finding
-    /// at one place: the effect, the calls to it and the calls that have it, with their places
-    /// (`EFF101`, `EFF105`, and `EFF201` for a forbidden effect), the member a write changes
-    /// (`MUT101`), the cached function whose result changes (`MUT114`). A contract report without one names a
-    /// finding by what it reaches ([`Self::reached`]) or targets. Written by no output format.
-    #[serde(skip)]
-    pub finding: Option<String>,
-    /// Where the reported call runs one of several targets: the calls an exact claim of a
-    /// blocking call names (`EFF101`, `EFF105`: the call each target ends in), and the calls of
-    /// those targets an effect boundary forbids (`EFF201`). A contract report stands for an exact
-    /// default report only when it forbids each call that claim names
-    /// ([`Self::takes_report_of`]). Empty for the other reports. Written by no output format.
-    #[serde(skip)]
-    pub claim_sinks: Vec<String>,
-    /// The reports of a default rule this contract report takes the place of: those of its site
-    /// whose finding it reaches ([`Self::finding`]). The report has the stronger tier of theirs
-    /// and its own, fails the run and is as severe where one of them does, and where a comment
-    /// suppresses this report but not them, they are shown. Set once every rule has reported
-    /// (`heki_rules::check_project`) and written by no output format.
-    #[serde(skip)]
-    pub takes_report_of: Vec<Diagnostic>,
 }
 
 /// Why a heuristic report of an exact rule is not exact.
@@ -822,7 +801,7 @@ pub fn render(
     sources: &dyn Sources,
 ) -> String {
     match format {
-        OutputFormat::Full => render_full(diags, styles, sources),
+        OutputFormat::Full => full::render_full(diags, styles, sources),
         OutputFormat::Concise => render_concise(diags, styles),
         OutputFormat::Github => render_github(diags, notices),
         OutputFormat::Sarif => {
@@ -842,49 +821,6 @@ fn severity_label(d: &Diagnostic, styles: &Stylesheet) -> String {
         paint(severity, d.severity.word()),
         label.unwrap_or_default()
     )
-}
-
-fn render_full(diags: &[Diagnostic], styles: &Stylesheet, sources: &dyn Sources) -> String {
-    let mut out = String::new();
-    let equals = paint(styles.gutter, '=');
-    for d in diags {
-        let path = path_text(&d.path);
-        let severity = styles.severity(d.severity);
-        // A report of no rule (`invalid-syntax`) has a name only.
-        let slug = (d.rule_slug != d.rule_code).then(|| format!(" ({})", d.rule_slug));
-        let _ = writeln!(
-            out,
-            "{} {}{} {} {}",
-            styles.location(&path, d.line, d.column),
-            paint(styles.rule_code, &d.rule_code),
-            slug.unwrap_or_default(),
-            severity_label(d, styles),
-            d.message.as_str()
-        );
-        if let Some(text) = line_of(sources, &d.path, d.line) {
-            write_excerpt(&mut out, styles, severity, &text, d.line, d.column);
-        }
-        heuristic_reason::write_line(&mut out, d, styles);
-        for r in &d.related {
-            let _ = writeln!(
-                out,
-                "  {equals} {}: {} {}",
-                paint(styles.related, "related"),
-                styles.location(&path_text(&r.path), r.line, r.column),
-                r.message.as_str()
-            );
-        }
-        if let Some(help) = &d.help {
-            let _ = writeln!(
-                out,
-                "  {equals} {}: {}",
-                paint(styles.help, "help"),
-                help.as_str()
-            );
-        }
-        out.push('\n');
-    }
-    out
 }
 
 /// The source line `text` (line `line`) with a caret under byte column `column`, painted in
@@ -3431,9 +3367,6 @@ mod tests {
             folded: Vec::new(),
             fails_run_by_config: false,
             baseline_never: false,
-            finding: None,
-            claim_sinks: Vec::new(),
-            takes_report_of: Vec::new(),
         }
     }
 
@@ -3754,12 +3687,13 @@ mod tests {
             offset += u32::try_from(line.len()).unwrap();
         }
         let ign = InlineIgnores::from_comments(src, &spans, |word| word == "async-blocking-call");
-        assert!(ign.is_suppressed(1, "EFF101", "async-blocking-call"));
-        assert!(!ign.is_suppressed(1, "MUT201", "write-owner-violation"));
-        assert!(ign.is_suppressed(2, "MUT201", "write-owner-violation"));
-        assert!(ign.is_suppressed(2, "EFF101", "ASYNC-BLOCKING-CALL"));
-        assert!(ign.is_suppressed(3, "DATA101", "loop-carried-concat"));
-        assert!(!ign.is_suppressed(4, "DATA101", "loop-carried-concat"));
+        let suppressed = |line, code, slug| ign.suppressing(line, code, slug).count() > 0;
+        assert!(suppressed(1, "EFF101", "async-blocking-call"));
+        assert!(!suppressed(1, "MUT201", "write-owner-violation"));
+        assert!(suppressed(2, "MUT201", "write-owner-violation"));
+        assert!(suppressed(2, "EFF101", "ASYNC-BLOCKING-CALL"));
+        assert!(suppressed(3, "DATA101", "loop-carried-concat"));
+        assert!(!suppressed(4, "DATA101", "loop-carried-concat"));
     }
 
     #[test]
@@ -3769,7 +3703,10 @@ mod tests {
         let src = "a = 1  # heki: ignore\n";
         let spans = [Span { start: 7, end: 400 }, Span { start: 9, end: 8 }];
         let ign = InlineIgnores::from_comments(src, &spans, |_| false);
-        assert!(!ign.is_suppressed(1, "EFF101", "async-blocking-call"));
+        assert_eq!(
+            ign.suppressing(1, "EFF101", "async-blocking-call").count(),
+            0
+        );
     }
 
     #[cfg(unix)]

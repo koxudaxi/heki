@@ -101,14 +101,18 @@ fn fixture_markers(src: &str) -> (Vec<Marker>, Vec<Marker>) {
             .chars()
             .take_while(char::is_ascii_alphanumeric)
             .collect();
-        let last = (i + 1..lines.len())
+        // Markers of the same lines stand one under the other.
+        let first = (i + 1..lines.len())
+            .find(|j| !lines[*j].trim().starts_with('#'))
+            .unwrap();
+        let last = (first..lines.len())
             .take_while(|j| {
                 let l = lines[*j].trim();
                 !l.is_empty() && !l.starts_with('#')
             })
             .last()
             .unwrap();
-        set.push((code, (i as u64 + 2)..=(last as u64 + 1)));
+        set.push((code, (first as u64 + 1)..=(last as u64 + 1)));
     }
     (tp, tn)
 }

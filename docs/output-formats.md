@@ -101,6 +101,31 @@ file, an included one, a defaults table, or a group. SARIF output adds the same 
 steps of the report's chain, and the [language server](lsp.md) to its related information. The
 places are no part of a baseline key.
 
+## Reports at one place
+
+A contract and a default rule may both report one call or write: `EFF201` says that a boundary
+forbids a blocking call, and `EFF101` that the call blocks the event loop. The `full` output of
+`heki check` prints reports at one place with the same call chain as one entry when one of them is
+of a contract: the first line of each report with its own help under it, then the source line and
+the chain once.
+
+```console
+$ heki check
+app/pages.py:5:12: EFF101 (async-blocking-call) [error] `app.loader.load_title` always runs the waiting call `requests.get` on the event loop (1 call down, on every path)
+  = help: offload it with `asyncio.to_thread`, or use an async client
+app/pages.py:5:12: EFF201 (effect-boundary-violation) [error, heuristic] `show` reaches blocking-net (`requests.get` via `app.loader.load_title`), which effect boundary `pages` forbids
+  |
+5 |     return load_title(url)
+  |            ^
+  = related: app/pages.py:5:12: `show` calls `app.loader.load_title`
+  = related: app/loader.py:5:12: `load_title` calls `requests.get`
+
+Found 2 error(s) in 2 file(s) (1 heuristic).
+```
+
+Every other format has each report apart. The summary, the exit code, suppression comments and
+baselines go by reports: this run found two.
+
 ## What an effect boundary cannot judge
 
 An effect boundary with `unresolved = "report"` reports, under `EFF201`, the calls, writes, and

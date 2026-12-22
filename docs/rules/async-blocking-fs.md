@@ -30,11 +30,6 @@ file only past `if selection == "python": return`.
 This rule is opt-in: enable it with `--extend-select EFF105` or `extend-select = ["EFF105"]`.
 Selecting the `EFF` prefix does not enable it.
 
-Where an effect boundary forbids the file system (`blocking-fs`) and its rule (`EFF201`)
-reports the same call through the same chain at the same place, that report takes the place of
-this one, with this rule's tier and its severity where it is the stronger: a heuristic report,
-or an exact one of a call made in the reported function itself.
-
 ## What a report states
 
 A report states that whenever the reported call returns, the blocking filesystem call at the end

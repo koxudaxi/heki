@@ -173,14 +173,10 @@ returns on some path a value the memo may not hold or changes the container betw
 or read and the return, a memo that is not known to be a builtin `dict` or whose function has no
 return annotation naming the kind, and a call that may run a function heki does not see, such as
 a method called on a value typed by a protocol whose one implementer in the project is cached. A
-cached or memo function named as a producer of a `readonly-returns` contract reports under
-`MUT202` instead where that rule runs on the file. The `MUT202` report keeps the tier, the
-severity, and the failing of the run this rule's report has, also under the contract's
-`fail = false`, and a comment that suppresses `MUT202` but not this rule on the line leaves this
-rule's report as with no contract. Where `MUT202` does not run on the file, and for a change below the result that a
-contract without `deep = true` leaves out, this rule reports the change as with no contract. A
-function that returns the value of a contract producer keeping no cache on some paths and a
-cached one on others hands out both: a change of what it returns is reported under each rule.
+change of what a cached or memo function returns has a `MUT202` report too where a
+`readonly-returns` contract names the function. A function that returns the value of a contract
+producer keeping no cache on some paths and a cached one on others hands out both: a change of
+what it returns is reported under each rule.
 
 Mutations through attributes, subscripts, container methods, in-place operators, and helpers
 that mutate their argument are followed for the heuristic reports, with the same container

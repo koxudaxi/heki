@@ -281,11 +281,13 @@ fn a_contract_an_opt_in_rule_and_a_suppression_comment_fail_in_test_code_too() {
     let p = project("severity_contract", contract);
     p.write("tests/__init__.py", "")
         .write("tests/test_api.py", BLOCKING);
-    // The contract's report takes the place of the default rule's, and stays an error.
-    let failing = vec!["tests/test_api.py EFF201 error exact".to_owned()];
-    assert_eq!(check(&p, &[]), (1, failing));
-    // Suppressed, it gives the default rule's report back, a warning; the comment is a report
-    // that fails the run.
+    // The contract's report is an error beside the default rule's warning.
+    let reports = vec![
+        "tests/test_api.py EFF101 warning exact".to_owned(),
+        "tests/test_api.py EFF201 error heuristic".to_owned(),
+    ];
+    assert_eq!(check(&p, &[]), (1, reports));
+    // The comment that suppresses it is a report that fails the run.
     p.write(
         "tests/test_api.py",
         &BLOCKING.replace("sleep(1)", "sleep(1)  # heki: ignore[EFF201]"),
@@ -308,18 +310,18 @@ fn a_contract_an_opt_in_rule_and_a_suppression_comment_fail_in_test_code_too() {
 }
 
 #[test]
-fn a_contract_that_does_not_fail_is_as_severe_as_the_default_report_it_stands_for() {
-    // A heuristic report of a contract with `fail = false` is a warning. Standing for an exact
-    // report of `EFF101`, it is an error where that report is one, and a warning in test code.
+fn a_contract_that_does_not_fail_leaves_the_severity_of_the_default_report_beside_it() {
     let boundary = "relax-async-in-tests = false\n\n[[tool.heki.effect-boundaries]]\nname = \"no-waits\"\nscopes = [\"*\"]\nforbid = [\"blocking\"]\nfail = false\n";
     let p = project("severity_contract_advisory", boundary);
     p.write("tests/test_api.py", BLOCKING)
         .write("app.py", BLOCKING);
-    let reports = vec![
-        "app.py EFF201 error exact".to_owned(),
-        "tests/test_api.py EFF201 warning exact".to_owned(),
+    let reports = [
+        "app.py EFF101 error exact",
+        "app.py EFF201 warning heuristic",
+        "tests/test_api.py EFF101 warning exact",
+        "tests/test_api.py EFF201 warning heuristic",
     ];
-    assert_eq!(check(&p, &[]), (1, reports));
+    assert_eq!(check(&p, &[]), (1, reports.map(str::to_owned).to_vec()));
     assert_eq!(check(&p, &["tests"]).0, 0);
 }
 
