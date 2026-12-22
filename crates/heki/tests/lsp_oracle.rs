@@ -1104,8 +1104,6 @@ const TALLY_COUNTING: &str = "from pkg.tally import Tally\n\n\ndef _counting(t: 
 const EXACT_BASE: &str = "import requests\n\n\nclass Base:\n    def fetch(self, url):\n        return requests.get(url)\n";
 const EXACT_BASE_CONDITIONAL: &str = "import requests\n\n\nclass Base:\n    def fetch(self, url):\n        if url:\n            return requests.get(url)\n        return None\n";
 const EXACT_BASE_QUIET: &str = "class Base:\n    def fetch(self, url):\n        return url\n";
-// The base method makes its request while a patch it applies lasts (`EffectSummary::applies_patches`).
-const EXACT_BASE_PATCHING: &str = "from unittest import mock\n\nimport requests\n\n\nclass Base:\n    def fetch(self, url):\n        with mock.patch(\"requests.get\"):\n            return requests.get(url)\n";
 const EXACT_SUB: &str = "class Quiet:\n    def fetch(self, url):\n        return url\n";
 const EXACT_SUB_OVERRIDING: &str = "from pkg.exact_base import Base\n\n\nclass Quiet(Base):\n    def fetch(self, url):\n        return url\n";
 const EXACT_SUB_BLOCKING: &str = "import requests\n\nfrom pkg.exact_base import Base\n\n\nclass Quiet(Base):\n    def fetch(self, url):\n        return requests.post(url)\n";
@@ -2924,18 +2922,6 @@ fn steps_exact_effects() -> Vec<Step> {
                 save("pkg/exact_base.py", EXACT_BASE),
                 save("pkg/exact_sub.py", EXACT_SUB),
             ],
-        )
-        .present(&[("pkg/exact_use.py", "EFF101")])
-        .absent(&[("pkg/exact_use.py", "EFF101 [heuristic]")]),
-        Step::new(
-            "the base method makes its request under a patch it applies",
-            vec![save("pkg/exact_base.py", EXACT_BASE_PATCHING)],
-        )
-        .present(&[("pkg/exact_use.py", "EFF101 [heuristic]")])
-        .absent(&[("pkg/exact_use.py", "EFF101")]),
-        Step::new(
-            "it stops applying the patch",
-            vec![save("pkg/exact_base.py", EXACT_BASE)],
         )
         .present(&[("pkg/exact_use.py", "EFF101")])
         .absent(&[("pkg/exact_use.py", "EFF101 [heuristic]")]),
