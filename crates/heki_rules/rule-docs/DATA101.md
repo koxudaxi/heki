@@ -42,7 +42,7 @@ Its premises:
 - **Every iteration**: the reallocating call returns on every iteration that completes,
   exception edges into handlers included. Open in a heuristic report: one that runs on some
   iterations only counts.
-- **Origin**: the loop steps through items the data decides (as for `EFF103`), and the code does
+- **Origin**: the loop steps through items the data decides (as for `EFF102`), and the code does
   not fix its trip count. Open in a heuristic report: a trip count heki cannot bound counts as
   data-sized.
 - **Reallocates**: the call copies all of its inputs into a new value on every call, as the

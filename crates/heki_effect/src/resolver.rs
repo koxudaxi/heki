@@ -12664,11 +12664,14 @@ impl ProjectDecls {
     /// Whether every member of the project enumeration `class` is an `int`: it mixes `int` in
     /// (an `IntEnum`, an `IntFlag`, `class Exit(int, Enum)`).
     pub(crate) fn int_enum(&self, class: &str) -> bool {
+        self.is_enumeration(class) && enum_mixin(&self.mro(class)) == Some("builtins.int")
+    }
+
+    /// Whether `class` is an enumeration: the code fixes how many members iterating it gives.
+    pub fn is_enumeration(&self, class: &str) -> bool {
         let mro = self.mro(class);
-        for c in mro.iter() {
-            self.read(|k| k.note(KeyKind::ClassFact, c));
-        }
-        mro.iter().any(|c| ENUMS.contains(&c.as_str())) && enum_mixin(&mro) == Some("builtins.int")
+        (mro.iter()).for_each(|c| self.read(|k| k.note(KeyKind::ClassFact, c)));
+        mro.iter().any(|c| ENUMS.contains(&c.as_str()))
     }
 
     /// Whether reading `attr` on the class object of the project enumeration `class` gives one
@@ -12680,11 +12683,7 @@ impl ProjectDecls {
         {
             return false;
         }
-        let mro = self.mro(class);
-        for c in mro.iter() {
-            self.read(|k| k.note(KeyKind::ClassFact, c));
-        }
-        mro.iter().any(|c| ENUMS.contains(&c.as_str()))
+        self.is_enumeration(class)
             && self.own_method(class, attr).is_none()
             && self.class(&format!("{class}.{attr}")).is_none()
     }

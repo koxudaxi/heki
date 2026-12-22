@@ -12,7 +12,7 @@ use crate::mut_rules::{
     split_item, write_attribute, write_hits,
 };
 use crate::opt_rules::{Creators, Sizes};
-use crate::premises::{self, OpenCause};
+use crate::premises::{self, ConditionCause, OpenCause};
 use crate::{
     CheckContext, ModuleUnit, NamePart, RuleConfigError, RuleSelection, SitesByCaller,
     has_glob_syntax, split_last_dot,
@@ -20,7 +20,7 @@ use crate::{
 use heki_ast::Span;
 use heki_diagnostics::{
     Certainty, ContractEntry, Diagnostic, FoldKey, OpenPremise, OpenRecord, Reached, ReadAccess,
-    UnresolvedCall, UnresolvedRead, UnresolvedSite, UnresolvedWrite,
+    RelatedLocation, UnresolvedCall, UnresolvedRead, UnresolvedSite, UnresolvedWrite,
 };
 use heki_effect::ProjectDecls;
 use heki_effect::guards::{loop_bit, per_item_bit};
@@ -353,117 +353,6 @@ fn blocking_finding(effect: ExecEffectKind, chain: &[&CallHop], sinks: &[&CallHo
     format!("{}:{}|{}", effect_name(effect), calls(chain), calls(sinks))
 }
 
-/// Async boundaries reaching one blocking root cause are folded into the first beyond this many.
-pub const ROOT_CAUSE_GROUP_THRESHOLD: usize = 10;
-
-/// Root-Cause Grouping of output: when more than [`ROOT_CAUSE_GROUP_THRESHOLD`] of `diags`
-/// share a rule, a certainty, a severity, and a [`Diagnostic::fold_key`], only the first (by
-/// path and position) stays, with the count of the others in its message. Run on the reports
-/// that are shown, after suppressions and baselines: each report is a site of its own for both.
-/// The exact and the heuristic reports of a rule state different claims, so they never share a
-/// group, and a warning (a report in test code) never stands for errors, which fail the run.
-pub fn fold_root_causes(diags: &mut Vec<Diagnostic>) {
-    let mut groups: BTreeMap<(&str, [&str; 2], &FoldKey), Vec<usize>> = BTreeMap::new();
-    for (i, d) in diags.iter().enumerate() {
-        if let Some(group) = fold_group(d) {
-            groups.entry(group).or_default().push(i);
-        }
-    }
-    let mut folded: FxHashMap<usize, usize> = FxHashMap::default();
-    let mut dropped: FxHashSet<usize> = FxHashSet::default();
-    for members in groups
-        .into_values()
-        .filter(|m| m.len() > ROOT_CAUSE_GROUP_THRESHOLD)
-    {
-        let first = *members
-            .iter()
-            .min_by_key(|&&i| (&diags[i].path, diags[i].span, &diags[i].qualname))
-            .expect("a group has members");
-        folded.insert(first, members.len() - 1);
-        dropped.extend(members.into_iter().filter(|&i| i != first));
-    }
-    for (&i, &more) in &folded {
-        let d = &mut diags[i];
-        // An exact report's group shares the call each of its reports claims.
-        let more = if d.rule_code == "EFF101" && d.certainty == Certainty::Exact {
-            format!(
-                " (+{more} more async call sites that always run `{}`)",
-                d.target.as_str()
-            )
-        } else if d.rule_code == "MUT111" {
-            format!(" (+{more} more functions reading it after the same writes)")
-        } else {
-            format!(" (+{more} more async call sites reaching the same blocking root cause)")
-        };
-        d.message.push_str(&more);
-    }
-    *diags = std::mem::take(diags)
-        .into_iter()
-        .enumerate()
-        .filter(|(i, _)| !dropped.contains(i))
-        .map(|(_, d)| d)
-        .collect();
-}
-
-/// The group output may fold `d` into ([`fold_root_causes`]): its rule, its certainty and its
-/// severity, and its [`Diagnostic::fold_key`].
-fn fold_group(d: &Diagnostic) -> Option<(&str, [&'static str; 2], &FoldKey)> {
-    let key = d.fold_key.as_ref()?;
-    Some((&d.rule_code, [d.certainty.word(), d.severity.word()], key))
-}
-
-/// Reports counted as output shows them once [`fold_root_causes`] folds them: a group of more
-/// than [`ROOT_CAUSE_GROUP_THRESHOLD`] counts once. The counts of parts of the reports (the
-/// files of a watch) add up ([`Self::add`]) before they are folded.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct FoldedCount {
-    /// The reports of no group, by rule code.
-    single: BTreeMap<String, usize>,
-    groups: BTreeMap<(String, [&'static str; 2], FoldKey), usize>,
-}
-
-impl FoldedCount {
-    pub fn of<'d>(reports: impl IntoIterator<Item = &'d Diagnostic>) -> Self {
-        let mut count = Self::default();
-        for d in reports {
-            match fold_group(d) {
-                Some((rule, tier, key)) => {
-                    let group = (rule.to_owned(), tier, key.clone());
-                    *count.groups.entry(group).or_default() += 1;
-                }
-                None => *count.single.entry(d.rule_code.clone()).or_default() += 1,
-            }
-        }
-        count
-    }
-
-    pub fn add(&mut self, other: &Self) {
-        for (rule, n) in &other.single {
-            *self.single.entry(rule.clone()).or_default() += n;
-        }
-        for (group, n) in &other.groups {
-            *self.groups.entry(group.clone()).or_default() += n;
-        }
-    }
-
-    /// How many reports output shows.
-    pub fn shown(&self) -> usize {
-        self.by_rule().values().sum()
-    }
-
-    /// How many reports of each rule output shows, by rule code.
-    pub fn by_rule(&self) -> BTreeMap<&str, usize> {
-        let folded = |n: usize| if n > ROOT_CAUSE_GROUP_THRESHOLD { 1 } else { n };
-        let mut counts: BTreeMap<&str, usize> = (self.single.iter())
-            .map(|(rule, &n)| (rule.as_str(), n))
-            .collect();
-        for ((rule, _, _), &n) in &self.groups {
-            *counts.entry(rule.as_str()).or_default() += folded(n);
-        }
-        counts
-    }
-}
-
 /// What keeps the event loop running instead of a blocking call of effect `e`.
 fn unblocking_help(e: ExecEffectKind) -> &'static str {
     match e {
@@ -655,6 +544,7 @@ pub(crate) fn eff102_103(
                             chain: chain.to_vec(),
                             chain_site,
                             repeats,
+                            data_loops: around,
                             sites: list,
                         });
                     }
@@ -692,6 +582,23 @@ pub(crate) fn eff102_103(
             } else {
                 query_help_state.query_help(&q.repeats, &chain, q.at)
             };
+            // The call the loop ends at, where a helper makes it, by what the check of another
+            // file keeps of it: the helper and the API. An exact report that one of several calls
+            // runs has no such call, as which one may differ between the loops.
+            let end = match &verdict.exact {
+                Some(e) => match e.must.witnesses.as_slice() {
+                    [end] => Some(&**end),
+                    _ => None,
+                },
+                None => q.chain.last(),
+            };
+            let fold_key = (end.filter(|end| end.caller != key)).map(|end| FoldKey {
+                text: format!(
+                    "{}|{}|{}",
+                    end.caller.module, end.caller.qualname, end.callee
+                ),
+                places: Vec::new(),
+            });
             let d = cx
                 .emit(
                     out,
@@ -707,11 +614,12 @@ pub(crate) fn eff102_103(
                 .expect("the rule runs on the unit: it found no call otherwise");
             d.certainty = tier.at_most(d.certainty);
             d.key_target = (d.target != root.as_str()).then_some(root);
+            d.fold_key = fold_key;
             debug_assert!(
                 !cx.open_premises || tier == Certainty::Exact || !verdict.open.is_empty(),
                 "a heuristic {code} report records why it is not exact"
             );
-            d.open_records = verdict.open.into_iter().map(OpenRecord::from).collect();
+            d.open_records = verdict.open;
         }
     }
 }
@@ -727,6 +635,8 @@ struct LoopClaim {
     heuristic_verb: &'static str,
     /// What every iteration does, in an exact report ("sends a database statement").
     exact_verb: &'static str,
+    /// The claim says the data decides the loop's items ("Origin").
+    over_the_data: bool,
 }
 
 /// `EFF102`'s claim: a client made on every iteration. A constructor that raised may have made
@@ -737,6 +647,7 @@ const CLIENT_PER_ITERATION: LoopClaim = LoopClaim {
     conditional: &premises::CONDITIONAL_ALLOCATION,
     heuristic_verb: "allocates an unpooled client",
     exact_verb: "allocates an unpooled client",
+    over_the_data: true,
 };
 
 /// `EFF103`'s claim: a statement sent on every iteration. A library call counts once it is
@@ -747,6 +658,7 @@ const QUERY_PER_ITERATION: LoopClaim = LoopClaim {
     conditional: &premises::CONDITIONAL_STATEMENT,
     heuristic_verb: "runs a database query",
     exact_verb: "sends a database statement",
+    over_the_data: false,
 };
 
 /// A call in a loop that may have the effect of its claim on every iteration (`EFF102`,
@@ -761,22 +673,41 @@ struct LoopCall<'s> {
     /// The call site `chain` starts at.
     chain_site: &'s CallSite,
     repeats: Repeats<'s>,
+    /// The data-sized loops around the call, a [`loop_bit`] each.
+    data_loops: u64,
     /// The call sites at the instruction.
     sites: &'s [&'s CallSite],
 }
 
 /// What establishes an `EFF102` or `EFF103` report: the origins of the items the loop steps
-/// through, and what the call has done whenever it returns.
+/// through (`None`: not followed), and what the call has done whenever it returns.
 struct EstablishedLoopCall {
-    origins: DataOrigins,
+    origins: Option<DataOrigins>,
     must: SiteMust,
 }
 
 /// The decision on one `EFF102` or `EFF103` claim ([`established_loop_calls`]): established,
-/// or, when the run records them ([`CheckContext::open_premises`]), the premises it leaves open.
+/// or, when the run records them ([`CheckContext::open_premises`]), the premises and the
+/// condition it leaves open.
 struct LoopVerdict {
     exact: Option<EstablishedLoopCall>,
-    open: Vec<OpenPremise>,
+    open: Vec<OpenRecord>,
+}
+
+/// A step of the decision on a loop that does not hold.
+#[derive(Clone, Copy)]
+enum OpenStep {
+    Premise(&'static OpenCause),
+    Condition(&'static ConditionCause),
+}
+
+impl OpenStep {
+    fn open_at(self, at: Option<RelatedLocation>) -> OpenRecord {
+        match self {
+            Self::Premise(cause) => cause.open_at(at, None).into(),
+            Self::Condition(cause) => cause.open_at(at, None),
+        }
+    }
 }
 
 /// Where the items of a loop over data come from, as a report names them
@@ -845,12 +776,11 @@ impl EstablishedLoopCall {
             ([witness], _) => format!("`{}`", witness.callee),
             (witnesses, _) => each_witness(witnesses),
         };
-        format!(
-            "{}{} {}: {what}",
-            self.origins.every_iteration(),
-            self.origins.clause_end(),
-            claim.exact_verb
-        )
+        let every = match &self.origins {
+            Some(o) => format!("{}{}", o.every_iteration(), o.clause_end()),
+            None => "every iteration".to_owned(),
+        };
+        format!("{every} {}: {what}", claim.exact_verb)
     }
 }
 
@@ -859,10 +789,11 @@ impl EstablishedLoopCall {
 /// statement) and runs on every iteration that completes of a loop around it, exception edges
 /// included, whose items the data decides: a parameter or a part of one, or a catalog call's
 /// rows, lines, directory entries, or the lines of its text (`heki_kb::EcosystemEntry::items`).
-/// A loop whose trip count the code fixes is not one, at any count. When the run records open
-/// premises, a claim that is not established says which, from the same steps: those of the
-/// must-fact along the reported chain, and those of the loop around the call that leaves the
-/// fewest open (the first such).
+/// A loop whose trip count the code fixes is not one, at any count. `EFF103` does not claim whose
+/// items they are, so a loop over any other is one unless [`round_trips`] says why not. When the
+/// run records open premises, a claim that is not established says which, from the same steps:
+/// those of the must-fact along the reported chain, and those of the loop around the call that
+/// leaves the fewest open (the first such).
 fn established_loop_calls(
     cx: &CheckContext<'_>,
     unit: &ModuleUnit<'_>,
@@ -875,44 +806,62 @@ fn established_loop_calls(
     let owner = "heki_rules::eff_rules::established_loop_calls";
     let budget = Budget::of_function(owner, f);
     let path = &unit.input.path;
+    // What the loops step through, asked once per loop.
+    let left_out: RefCell<FxHashMap<usize, Option<&ConditionCause>>> = RefCell::default();
     with_paths(tcx, f, &types, owner, |paths, ix| {
-        // The premises of loop `li` for the call at `at` sending with `progress`, told to
-        // `steps` ("Every iteration", then "Origin"): the items' origins when every one holds.
+        // The premises of loop `li` for the call `q` sending one of `ends` with `progress`, told
+        // to `steps` ("Every iteration", then "Origin" or the condition in its place): the items'
+        // origins when every one holds.
         let loop_steps = |li: usize,
-                          at: (BlockId, usize),
+                          q: &LoopCall<'_>,
+                          ends: &[&CallHop],
                           progress: Progress,
-                          steps: &mut dyn FnMut(&'static OpenCause) -> ControlFlow<()>|
-         -> Option<DataOrigins> {
+                          steps: &mut dyn FnMut(OpenStep) -> ControlFlow<()>|
+         -> Option<Option<DataOrigins>> {
             let mut open = false;
-            if paths.on_every_iteration(li, at, progress) != Answer::Known(Must::Every) {
+            if paths.on_every_iteration(li, q.at, progress) != Answer::Known(Must::Every) {
                 open = true;
-                if steps(&premises::NOT_EVERY_ITERATION).is_break() {
+                if steps(OpenStep::Premise(&premises::NOT_EVERY_ITERATION)).is_break() {
                     return None;
                 }
             }
+            let fixed = match q.claim.over_the_data {
+                true => OpenStep::Premise(&premises::FIXED_BY_THE_CODE),
+                false => OpenStep::Condition(&premises::ROUND_TRIPS_FIXED),
+            };
             let call_items =
                 &mut |inst: &heki_ir::Inst| tcx.bounded_items(&types, &|v| ix.shape.inst(v), inst);
             if !ix.fixed_trips(&f.loops[li], call_items).is_open() {
                 open = true;
-                if steps(&premises::FIXED_BY_THE_CODE).is_break() {
+                if steps(fixed).is_break() || !q.claim.over_the_data {
                     return None;
                 }
             }
-            match DataOrigins::of_loop_items(tcx, origins, &budget, (f.id, li)) {
-                Ok(origins) => (!open).then_some(origins),
-                Err(cause) => {
-                    let _ = steps(cause);
-                    None
+            let not_the_data = match DataOrigins::of_loop_items(tcx, origins, &budget, (f.id, li)) {
+                Ok(origins) => return (!open).then_some(Some(origins)),
+                Err(cause) if q.claim.over_the_data => OpenStep::Premise(cause),
+                // A loop that is not data-sized retries or polls.
+                Err(_) if q.data_loops & loop_bit(&f.loops[li]) == 0 => fixed,
+                Err(_) => {
+                    let decide =
+                        || round_trips::left_out(tcx, (origins, &budget), (f.id, li), &types);
+                    let items = *left_out.borrow_mut().entry(li).or_insert_with(decide);
+                    match items.or_else(|| round_trips::in_process(ends)) {
+                        Some(cause) => OpenStep::Condition(cause),
+                        None => return (!open).then_some(None),
+                    }
                 }
-            }
+            };
+            let _ = steps(not_the_data);
+            None
         };
         let loops_around =
             |at: (BlockId, usize)| (0..f.loops.len()).filter(move |&li| ix.shape.in_loop(li, at.0));
         // The open premises of the loop around `q` that leaves the fewest open.
-        let loop_open_premises = |q: &LoopCall<'_>, progress: Progress| {
-            let mut fewest: Option<Vec<OpenPremise>> = None;
+        let loop_open_premises = |q: &LoopCall<'_>, ends: &[&CallHop], progress: Progress| {
+            let mut fewest: Option<Vec<OpenRecord>> = None;
             for li in loops_around(q.at) {
-                let mut open: Vec<OpenPremise> = Vec::new();
+                let mut open: Vec<OpenRecord> = Vec::new();
                 // The loop's first instruction in the source: its header's, or for a `while`
                 // loop whose test is a phi, its body's.
                 let lp = &f.loops[li];
@@ -922,10 +871,10 @@ fn established_loop_calls(
                     .min_by_key(|i| i.span.start);
                 let at = first
                     .map(|i| cx.related_at(path, i.span, "the loop around the call".to_owned()));
-                loop_steps(li, q.at, progress, &mut |cause| {
-                    let premise = cause.open_at(at.clone(), None);
-                    if !open.contains(&premise) {
-                        open.push(premise);
+                loop_steps(li, q, ends, progress, &mut |step| {
+                    let record = step.open_at(at.clone());
+                    if !open.contains(&record) {
+                        open.push(record);
                     }
                     ControlFlow::Continue(())
                 });
@@ -943,7 +892,11 @@ fn established_loop_calls(
                         let mut open = loop_chain_open_premises(cx, path, q);
                         let at = cx.related_at(path, q.span, "the call".to_owned());
                         let builtin = format!("`{}`", by.api);
-                        open.push(premises::REPEATED_BY_A_BUILTIN.open_at(Some(at), Some(builtin)));
+                        open.push(
+                            premises::REPEATED_BY_A_BUILTIN
+                                .open_at(Some(at), Some(builtin))
+                                .into(),
+                        );
                         open
                     });
                     return LoopVerdict {
@@ -958,10 +911,9 @@ fn established_loop_calls(
                 let Some((site, must)) = established else {
                     let open = cx.open_premises.then(|| {
                         let mut open = loop_chain_open_premises(cx, path, q);
-                        open.extend(loop_open_premises(
-                            q,
-                            q.chain_site.progress_for(q.claim.effect),
-                        ));
+                        let ends: Vec<&CallHop> = q.chain.last().into_iter().collect();
+                        let progress = q.chain_site.progress_for(q.claim.effect);
+                        open.extend(loop_open_premises(q, &ends, progress));
                         open
                     });
                     return LoopVerdict {
@@ -970,15 +922,19 @@ fn established_loop_calls(
                     };
                 };
                 let progress = site.progress_for(q.claim.effect);
-                let exact = loops_around(q.at).find_map(|li| {
-                    let origins = loop_steps(li, q.at, progress, &mut |_| ControlFlow::Break(()))?;
-                    Some(EstablishedLoopCall {
+                let ends: Vec<&CallHop> = must.witnesses.iter().map(|w| &**w).collect();
+                // The first loop whose items the data decides, else the first over any other.
+                let exact = loops_around(q.at)
+                    .filter_map(|li| {
+                        loop_steps(li, q, &ends, progress, &mut |_| ControlFlow::Break(()))
+                    })
+                    .min_by_key(Option::is_none)
+                    .map(|origins| EstablishedLoopCall {
                         origins,
                         must: must.clone(),
-                    })
-                });
-                let open =
-                    (exact.is_none() && cx.open_premises).then(|| loop_open_premises(q, progress));
+                    });
+                let open = (exact.is_none() && cx.open_premises)
+                    .then(|| loop_open_premises(q, &ends, progress));
                 LoopVerdict {
                     exact,
                     open: open.unwrap_or_default(),
@@ -994,11 +950,12 @@ fn loop_chain_open_premises(
     cx: &CheckContext<'_>,
     path: &Path,
     q: &LoopCall<'_>,
-) -> Vec<OpenPremise> {
+) -> Vec<OpenRecord> {
     let gaps = cx.must_explainer().map_or_else(Vec::new, |explainer| {
         explainer.gaps_along(path, q.chain_site, q.claim.effect, &q.chain)
     });
-    chain_open_premises(cx, q.claim.conditional, &q.chain, &gaps)
+    let open = chain_open_premises(cx, q.claim.conditional, &q.chain, &gaps);
+    open.into_iter().map(OpenRecord::from).collect()
 }
 
 /// The most project calls returning items of the argument they are passed
@@ -1125,6 +1082,7 @@ use loop_help::{QueryHelpState, Repeats, client_help};
 
 mod escaping_input;
 mod fanout_exclusive;
+mod folding;
 mod held_across_io;
 mod lock_retaken;
 mod loop_help;
@@ -1133,6 +1091,7 @@ mod never_iterated;
 mod path_held;
 pub(crate) mod recursion_handlers;
 mod retried_effects;
+mod round_trips;
 mod set_order_output;
 mod unawaited_callables;
 mod unlocked_writes;
@@ -1141,6 +1100,7 @@ mod unshielded_cleanup;
 mod yield_in_scope;
 
 pub(crate) use escaping_input::Entries;
+pub use folding::{FoldedCount, ROOT_CAUSE_GROUP_THRESHOLD, fold_root_causes};
 pub use unlocked_writes::GuardedView;
 
 /// `EFF106` (opt-in): `await` / blocking network I/O while a sync lock or DB transaction is

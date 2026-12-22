@@ -1,4 +1,4 @@
-//! The items of a call's result as a loop's origin (`EFF103`'s "Origin"): the rows a project
+//! The items of a call's result as a loop's origin, in the reports of `EFF103`: the rows a project
 //! function returns, by what every `return` of it gives (`FunctionDecl::returns`), directly, in
 //! another module, awaited, through `asyncio.to_thread`, or through `functools.partial`, are the
 //! data's as the rows of the catalog call written in the loop are; and rows whose number the code
@@ -8,14 +8,10 @@
 mod common;
 
 use common::Project;
-use serde_json::Value;
 
 /// `(line, code with its tier, message)` of every `EFF103` report in `pkg/app.py`.
 fn reports(p: &Project) -> Vec<(u64, String, String)> {
-    let (code, stdout, stderr) = p.check(&["--select", "EFF103", "--output-format", "json"]);
-    assert!(code == 0 || code == 1, "exit {code}: {stdout}{stderr}");
-    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
-    diags
+    common::unfolded(p, &["--select", "EFF103"])
         .iter()
         .filter(|d| d["path"] == "pkg/app.py")
         .map(|d| {

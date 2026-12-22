@@ -17,7 +17,7 @@ crates/heki_effect/src/infer.rs 6172
 crates/heki_effect/src/lib.rs 6328
 crates/heki_effect/src/order_flow.rs 3227
 crates/heki_effect/src/readonly.rs 2561
-crates/heki_effect/src/resolver.rs 26356
+crates/heki_effect/src/resolver.rs 26355
 crates/heki_effect/src/resolver/fields.rs 3017
 crates/heki_effect/src/resolver/fixtures.rs 2861
 crates/heki_effect/src/resolver/getattr_exports.rs 2550
@@ -31,14 +31,13 @@ crates/heki_ir/src/facts.rs 5855
 crates/heki_ir/src/lib.rs 2313
 crates/heki_kb/src/lib.rs 11122
 crates/heki_lsp/src/engine.rs 3643
-crates/heki_rules/src/eff_rules.rs 6949
+crates/heki_rules/src/eff_rules.rs 6909
 crates/heki_rules/src/imp_rules.rs 2382
 crates/heki_rules/src/inspect.rs 2889
 crates/heki_rules/src/lib.rs 3812
 crates/heki_rules/src/mut_rules.rs 8996
 crates/heki_rules/src/mut_rules/conditional_ownership.rs 2118
 crates/heki_rules/src/opt_rules.rs 2613
-crates/heki_rules/src/premises.rs 2086
 crates/heki_rules/src/project.rs 2918
 crates/heki_rules/src/recommend/contracts.rs 3250
 crates/heki_rules/src/recommend/types.rs 2873

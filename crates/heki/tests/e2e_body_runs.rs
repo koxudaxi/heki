@@ -1111,7 +1111,7 @@ fn reported_and_marked(name: &str, files: &[(&str, &str)], rules: &[&str]) -> (M
     for (path, text) in files {
         p.write(path, text);
     }
-    let mut reported: Marks = found(&diagnostics(&p, &[]))
+    let mut reported: Marks = found(&common::unfolded(&p, &[]))
         .into_iter()
         .filter(|(_, _, _, r, _)| rules.contains(&r.as_str()))
         .map(|(path, line, _, rule, _)| (path, line, rule))
@@ -1584,7 +1584,7 @@ fn builtins_call_a_callable_once_per_item() {
     for (path, text) in files {
         p.write(path, text);
     }
-    let diags = diagnostics(&p, &["--select", "EFF102,EFF103"]);
+    let diags = common::unfolded(&p, &["--select", "EFF102,EFF103"]);
     // The line of `PER_ITEM` holding `code`.
     let at = |code: &str| {
         PER_ITEM

@@ -36,7 +36,7 @@ counts), and how large the loop or the container is. The message claims no size 
 estimate. A loop or a container that the code fixes at 16 or fewer items is not reported, since the
 rewrite would not pay off. The exact tier also asks that the data decide how many times the loop
 runs: the loop steps through a parameter (`*args` included) or a part of one, the rows of a query,
-the lines of a file, or the entries of a directory, as `EFF103`'s Origin establishes them, and the
+the lines of a file, or the entries of a directory, as `EFF102`'s Origin establishes them, and the
 code does not fix or cap their number. A proven report over any other loop is heuristic, for example
 over a loop whose trip count the code fixes at more than 16 or caps with a length test every path to
 the loop passes, over the program's structure (an attribute of `self`, a project function's result,

@@ -2114,8 +2114,9 @@ Code actions edit the version of the document their diagnostics were computed on
   makes the checks pass again.
 
 One difference is deliberate. When more than ten `async def` boundaries of one certainty and
-severity reach the same blocking call, `heki check` reports them once, with a count. The server groups them per file, so the file
-you edit always shows its own boundary.
+severity reach the same blocking call, or more than ten loops reach one API in the same helper
+(`EFF102`, `EFF103`), `heki check` reports them once, with a count. The server groups them per file,
+so the file you edit always shows its own boundary or loop.
 
 ## When the server re-analyzes
 
@@ -3596,7 +3597,7 @@ Three rules are exact and run by default, and two more are exact by default and 
 | --- | --- | --- |
 | [`EFF101`](https://heki.koxudaxi.dev/rules/async-blocking-call/) | a call in an `async def` that always runs a network, database, subprocess, or sleep call that waits on the event loop, however many helpers below | exact, default |
 | [`EFF102`](https://heki.koxudaxi.dev/rules/loop-unpooled-client/) | a loop over data whose every iteration makes an HTTP, database, or RPC client, or a sessionless request | exact, default |
-| [`EFF103`](https://heki.koxudaxi.dev/rules/loop-db-query/) | a loop over data whose every iteration sends a database statement | exact, default |
+| [`EFF103`](https://heki.koxudaxi.dev/rules/loop-db-query/) | a loop whose every iteration sends a database statement | exact, default |
 
 `EFF102` and `EFF103` also have heuristic reports, where a premise of the claim is open (a loop that can make a client or run a query on every iteration). They appear with `--heuristic`.
 
@@ -3744,6 +3745,8 @@ method's receiver (`self`), and a parameter annotated with a class are not.
 The first page of the docs shows [`EFF101` two helpers below an `async def` and `EFF103` one helper below a loop](https://heki.koxudaxi.dev/), with their output.
 
 The chain a blocking-call report shows (`EFF101`, both tiers, and `EFF105`) is one real path to the call, chosen in this order: a path the call's arguments allow (a helper that dispatches on `isinstance(item, Response)` shows the branch an argument of known class takes), then a path on the normal flow before one through cleanup code (an `except` handler or a `finally` body), then the shortest. Which path is shown never decides whether the report exists or its tier. Output folds many reports into one (`(+N more)`) only when they reach the same blocking call through the same helper: sites that call one API directly still fold together, and sites that reach different blocking calls through different helpers stay separate groups.
+
+`EFF102` and `EFF103` reports fold the same way, per rule, certainty and severity: when more than ten loops reach one API in the same helper, output shows the first with `(+N more)`. Loops that each contain a call of their own do not fold together. Suppression comments, baselines, `--since` and `--touched` read the reports before they are folded.
 
 A test in a helper that an argument decides (`isinstance`, `hasattr`, a `None` test) follows the argument when the caller knows its exact class: a constant, a literal default of an omitted argument, a display or comprehension, an `io.StringIO` or `io.BytesIO` it constructs, or the result of a call of plain project functions whose every return is a constant or display of one class (`snapshot = permission_snapshot()`, where every return is a dict). An `async def` returns a coroutine, so its returns decide nothing, unless an override in a subclass may run instead. An instance of a subclass does not count. Such an argument fails an `isinstance` test of project classes whose bases are project classes without a metaclass or builtin classes (`wait(3)` against `class Job`, `None` against `class Failed(Exception)`). A test of an ABC, a protocol, or a class with a metaclass stays open, since its metaclass may answer otherwise. An `isinstance` test also follows the caller's own parameter passed on as itself. `self` is an instance of its method's class or of a subclass, and so is a parameter annotated with one class, without `Optional` or a `None` default, of the class it names (R2). A test of that class or of a base of it holds (`infer_model(model)` in `def wrap(model: Model)` takes the branch of `isinstance(model, Model)`), and a test of another class stays open, since a subclass may derive from both. A call's result or a loop's item decides no such test, since one typed `Model` may be `None`. A comparison of the parameter with literals (`selection == "python"`, `!=`, `in` or `not in` a tuple, list or set display of literals, a `match` case) follows a string, number or `None` argument: strings equal by their text, and numbers by their value (`True == 1`, `2.0 == 2`). A float with a fraction decides no comparison. A branch the argument rules out reaches nothing, so the effects behind it are not reported for that call. A helper that reaches one effect in several branches under different tests (`if delay is not None: time.sleep(delay)`, then the same for `backoff`) reaches it at a call unless the arguments rule out every branch, so `pause()` does not wait. With more than four such branches, or more than four tests in one, only the tests every branch needs count.
 
@@ -10835,7 +10838,7 @@ Work that runs where it should not: blocking calls on the event loop, clients an
 | ---- | ---- | ------- | ------: |
 | EFF101 | [async-blocking-call](https://heki.koxudaxi.dev/rules/async-blocking-call/) | A call in `async def` that always runs a network, database, subprocess, or sleep call that waits on the event loop; its heuristic reports, a call that can reach a blocking call. |  |
 | EFF102 | [loop-unpooled-client](https://heki.koxudaxi.dev/rules/loop-unpooled-client/) | A loop over data whose every iteration makes an unpooled HTTP/DB/RPC client or a sessionless request; its heuristic reports, a loop that can make one on every iteration. |  |
-| EFF103 | [loop-db-query](https://heki.koxudaxi.dev/rules/loop-db-query/) | A loop over data whose every iteration sends a database statement; its heuristic reports, a loop that can run a database query on every iteration. |  |
+| EFF103 | [loop-db-query](https://heki.koxudaxi.dev/rules/loop-db-query/) | A loop whose every iteration sends a database statement; its heuristic reports, a loop that can run a database query on every iteration. |  |
 | EFF105 | [async-blocking-fs](https://heki.koxudaxi.dev/rules/async-blocking-fs/) | A call in `async def` that always runs blocking local filesystem I/O on the event loop, and in its heuristic reports a call that can reach it. | 🔌 |
 | EFF106 | [lock-or-tx-held-across-io](https://heki.koxudaxi.dev/rules/lock-or-tx-held-across-io/) | `await` or blocking network I/O while holding a `threading` lock or a DB transaction. | ≈ 🔌 |
 | EFF107 | [unretained-async-task](https://heki.koxudaxi.dev/rules/unretained-async-task/) | An `asyncio.create_task` result bound to a local variable but never awaited, returned, or stored. | ≈ 🔌 |
@@ -12585,10 +12588,13 @@ on its own along the reported chain and loop, so they cannot disagree with its t
 a loop the data does not size is heuristic for a condition of the exact tier that is no premise,
 "Trip count open" (the claim holds, but the change pays off only over a loop the data sizes): the
 code fixes the loop at more than 16 trips or caps it, or, for a rewrite, the loop's items are not
-the data's as `EFF103`'s Origin establishes them (a loop over an attribute of `self`, a project
+the data's as `EFF102`'s Origin establishes them (a loop over an attribute of `self`, a project
 function's result, `range` of a configured number, or a `while` loop runs as many times as the
-program has parts). The report records that condition, with its cause, in the same list as the
-premises it left open, if any.
+program has parts). An `EFF103` report has a condition of its own, "Round trip per item": its claim says
+nothing of what the loop steps through, and a report over items heki does not follow is heuristic when
+the loop is a `while` loop, a loop over batches, or one whose count the code fixes, or when the
+statement goes to `sqlite3` or `duckdb`. The report records the condition, with its cause, in the
+same list as the premises it left open, if any.
 
 An exact report's message states its claim and the witnesses of its premises, nothing else: no
 cost estimate such as "(N+1)", and no advice (that goes into the help).
@@ -12814,6 +12820,11 @@ not all read by a person. A script that shares no code with heki checked every o
 import statement of the report with Python's `ast` module and looked up the module among the
 project's files. One reader read 60 reports of each run, drawn at random with at most five of one
 project.
+
+The row of `EFF103` counts reports over items the data decides. A run on 97 repositories
+(2026-12-22) measured the reports over any other items: 186, in 14 repositories. All were
+read, and in each the call named runs on every iteration that completes. 56 of them were also
+judged by the classes above: 0 C / 18 P / 38 B / 0 F.
 
 | Rule | Certified | Census: reports / false | Holdout: reports / false | Real bugs |
 | ---- | --------- | ----------------------: | -----------------------: | --------: |

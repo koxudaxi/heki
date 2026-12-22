@@ -1,0 +1,194 @@
+//! The exact tier of `EFF103` over loops whose items heki does not follow: its claim says nothing
+//! of the items, so such a loop is an exact report unless one statement for all of its items
+//! could save no round trip (end to end, through the real binary).
+
+mod common;
+
+use common::Project;
+use serde_json::Value;
+
+const HEAD: &str = "import itertools\nimport sqlite3\n\nimport duckdb\nimport more_itertools\nimport app.kinds\nfrom sqlalchemy import select\nfrom sqlalchemy.orm import Session\n\nfrom app import kinds\nfrom app.kinds import Color\n\n\n";
+
+const KINDS: &str = "import enum\n\n\nclass Color(enum.StrEnum):\n    RED = \"r\"\n    BLUE = \"b\"\n\n\nclass Plain:\n    pass\n";
+
+/// The one `EFF103` report of `body` in `app/jobs.py`, with its `open_premises` record.
+fn report(body: &str) -> (Value, Value) {
+    let p = Project::new("query_loops");
+    p.write("app/__init__.py", "")
+        .write("app/kinds.py", KINDS)
+        .write("app/jobs.py", &format!("{HEAD}{body}"));
+    let (code, stdout, _) = p.check(&["--select", "EFF103", "--output-format", "json"]);
+    let found: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    assert_eq!((code, found.len()), (1, 1), "{body}{stdout}");
+    let (_, stdout, _) = p.heki(&["dump-open-premises", "--select", "EFF103", "."]);
+    let dumped: Value = serde_json::from_str(&stdout).unwrap();
+    (found[0].clone(), dumped["reports"][0].clone())
+}
+
+/// `for x in <items>:` in a function of a session and `ids`, running a statement per item.
+fn loop_over(items: &str) -> String {
+    format!(
+        "def run(db: Session, ids: list[int], n: int, load, f) -> None:\n    for x in {items}:\n        db.execute(select(x))\n"
+    )
+}
+
+const EXECUTE: &str = "sqlalchemy.orm.Session.execute";
+
+/// `body` gives an exact warning that says `message`.
+fn shown(body: &str, message: &str) {
+    let (d, dumped) = report(body);
+    assert_eq!(d["message"], message, "{body}");
+    assert_eq!(
+        (&d["certainty"], &d["severity"]),
+        (&"exact".into(), &"warning".into())
+    );
+    assert_eq!(dumped["open_conditions"], Value::Array(vec![]), "{body}");
+}
+
+/// `body` gives a heuristic report whose claim holds: only the condition is open, for `cause`.
+fn kept_out(body: &str, cause: &str) {
+    let (d, dumped) = report(body);
+    assert_eq!(d["certainty"], "heuristic", "{body}");
+    assert_eq!(dumped["open_premises"], Value::Array(vec![]), "{body}");
+    let open = &dumped["open_conditions"];
+    assert_eq!(
+        (&open[0]["condition"], &open[0]["cause"], &open[1]),
+        (&"Round trip per item".into(), &cause.into(), &Value::Null),
+        "{body}"
+    );
+}
+
+#[test]
+fn a_loop_over_items_heki_does_not_follow_is_exact() {
+    let every = format!("every iteration sends a database statement: `{EXECUTE}`");
+    for items in [
+        "load()",
+        "load().rows",
+        "enumerate(load())",
+        "range(n)",
+        "range(n, 0, -1)",
+        "kinds.registry()",
+        "kinds.Plain.everything",
+        "kinds.Plain",
+        "[*load()]",
+        "[0, *load()]",
+        "{f(x) for x in load()}",
+        "[x.value for x in load() if x]",
+        "ids + load()",
+    ] {
+        shown(&loop_over(items), &every);
+    }
+    shown(
+        "def run(db: Session, load) -> None:\n    print([db.execute(select(x)) for x in load()])\n",
+        &every,
+    );
+    shown(
+        "def run(db: Session, load) -> None:\n    dict(db.execute(select(x)) for x in load())\n",
+        &every,
+    );
+    shown(
+        "def run(db: Session, load) -> None:\n    names = {\"a\": 1}\n    names.update(load())\n    for x in names:\n        db.execute(select(x))\n",
+        &every,
+    );
+    // Items heki follows are named, also when a loop inside or around steps through others.
+    let over_ids =
+        format!("every iteration over parameter `ids` sends a database statement: `{EXECUTE}`");
+    shown(&loop_over("ids"), &over_ids);
+    shown(
+        "def run(db: Session, ids: list[int], load) -> None:\n    for y in load():\n        for x in ids:\n            db.execute(select(x, y))\n",
+        &over_ids,
+    );
+}
+
+#[test]
+fn the_message_names_the_call_every_iteration_makes() {
+    // The shortest chain ends at `execute`, which only some calls of `find` make.
+    let body = "def find(db: Session, i: int, deep: bool) -> object:\n    if deep:\n        return db.execute(select(i))\n    return first(db, i) or 0\n\n\ndef first(db: Session, i: int) -> object:\n    return db.scalar(select(i))\n\n\ndef both(db: Session, i: int, deep: bool) -> object:\n    first(db, i)\n    if deep:\n        return db.execute(select(i))\n    return None\n\n\ndef run(db: Session, deep: bool, load) -> None:\n    for i in load():\n        both(db, i, deep)\n";
+    shown(
+        body,
+        "every iteration sends a database statement: `sqlalchemy.orm.Session.scalar` (through `app.jobs.both`)",
+    );
+}
+
+#[test]
+fn a_statement_some_iterations_leave_out_stays_heuristic() {
+    let skip = "        if x:\n            continue\n        db.execute";
+    let body = loop_over("load()").replace("        db.execute", skip);
+    let (d, dumped) = report(&body);
+    assert_eq!(d["certainty"], "heuristic");
+    let open = &dumped["open_premises"];
+    assert_eq!(
+        (&open[0]["premise"], &open[1]),
+        (&"Every iteration".into(), &Value::Null)
+    );
+    assert_eq!(dumped["open_conditions"], Value::Array(vec![]));
+}
+
+#[test]
+fn a_while_loop_a_batch_and_a_database_in_the_process_are_kept_out() {
+    kept_out(
+        "def run(db: Session, queue: list[int]) -> None:\n    while queue:\n        db.execute(select(queue.pop()))\n",
+        "while-loop",
+    );
+    for items in [
+        "range(0, len(ids), 500)",
+        "range(0, n, n)",
+        "enumerate(range(0, len(ids), 500))",
+        "[ids[i : i + 9] for i in range(0, len(ids), 9)]",
+        "itertools.batched(ids, 500)",
+        "more_itertools.chunked(ids, 500)",
+        "range(n, 0, -9223372036854775807 - 1)",
+    ] {
+        kept_out(&loop_over(items), "batches");
+    }
+    for connection in ["sqlite3.Connection", "duckdb.DuckDBPyConnection"] {
+        let body = loop_over("load()").replace("Session", connection);
+        kept_out(&body, "database-in-the-process");
+        // Over items the data decides, the report stays exact.
+        let (d, _) = report(&body.replace("load()", "ids"));
+        assert_eq!(d["certainty"], "exact");
+    }
+    // A step of one is no batch.
+    let every = format!("every iteration sends a database statement: `{EXECUTE}`");
+    shown(&loop_over("range(0, n, 1)"), &every);
+}
+
+#[test]
+fn a_loop_over_an_enumeration_runs_as_often_as_the_code_says() {
+    for items in [
+        "Color",
+        "kinds.Color",
+        "list(Color)",
+        "sorted(kinds.Color)",
+        "range(len(Color))",
+        "range(len(kinds.Color))",
+        "[c.value for c in Color]",
+        "{c.value: c for c in Color}",
+        "{c: 1 for c in Color if c.value}.items()",
+        "{c.value for c in Color}",
+        "[c.value for c in Color if c.value]",
+        "set(Color)",
+        "app.kinds.Color",
+        "range(40)",
+        "ids[:100]",
+    ] {
+        kept_out(&loop_over(items), "fixed-by-the-code");
+    }
+    for comprehension in [
+        "[db.execute(select(x)) for x in Color]",
+        "dict(db.execute(select(x)) for x in Color)",
+    ] {
+        kept_out(
+            &format!("def run(db: Session) -> None:\n    print({comprehension})\n"),
+            "fixed-by-the-code",
+        );
+    }
+    kept_out(
+        "def run(db: Session) -> None:\n    from app.kinds import Color as Local\n\n    for x in Local:\n        db.execute(select(x))\n",
+        "fixed-by-the-code",
+    );
+    // A loop that only retries inside one over the data adds no loop the data sizes.
+    let retry = "def run(db: Session, n: int, queue: list[int]) -> None:\n    while queue:\n        queue.pop()\n        for _ in range(n):\n            try:\n                db.execute(select(1))\n                break\n            except ValueError:\n                pass\n";
+    let (d, _) = report(retry);
+    assert_eq!(d["certainty"], "heuristic");
+}

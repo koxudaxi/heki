@@ -61,6 +61,21 @@ fn heuristic(name: &str, select: &str, source: &str, rule: &str, open: &[(&str, 
     report
 }
 
+/// The one `EFF103` report of `source`: heuristic with its claim established, for `cause` of the
+/// condition of the exact tier.
+fn kept_out(name: &str, source: &str, cause: &str) -> Value {
+    let report = heuristic(name, EFF103, source, "EFF103", &[]);
+    let open: Vec<(String, String)> = (conditions_of(&report).into_iter())
+        .map(|(condition, cause, ..)| (condition, cause))
+        .collect();
+    assert_eq!(
+        open,
+        [("Round trip per item".to_owned(), cause.to_owned())],
+        "{report:#?}"
+    );
+    report
+}
+
 /// The one report of `source`: exact, of `rule`, with nothing open.
 fn exact(name: &str, select: &str, source: &str, rule: &str) {
     let found = reports(name, select, source);
@@ -431,15 +446,9 @@ fn a_loop_over_a_fixed_display_is_fixed_by_the_code() {
     let open = db(
         "def process(db: sqlite3.Cursor, items: list[str]):\n    for x in items:\n        for k in [\"a\", \"b\", \"c\"]:\n            db.execute(SQL, (x, k))\n",
     );
-    let report = heuristic(
-        "op_fixed",
-        EFF103,
-        &open,
-        "EFF103",
-        &[("Origin", "fixed-by-the-code")],
-    );
+    let report = kept_out("op_fixed", &open, "fixed-by-the-code");
     // At the inner loop.
-    assert_eq!(closer_line_detail(&report, 0).1, Some(8));
+    assert_eq!(report["open_conditions"][0]["at"]["line"], 8);
     let closed = db(QUERY_EACH_ITEM);
     exact("op_fixed_closed", EFF103, &closed, "EFF103");
 }
@@ -447,13 +456,7 @@ fn a_loop_over_a_fixed_display_is_fixed_by_the_code() {
 #[test]
 fn a_loop_over_a_slice_is_fixed_by_the_code() {
     let open = db(&QUERY_EACH_ITEM.replace("in items:", "in items[:1000]:"));
-    heuristic(
-        "op_slice",
-        EFF103,
-        &open,
-        "EFF103",
-        &[("Origin", "fixed-by-the-code")],
-    );
+    kept_out("op_slice", &open, "fixed-by-the-code");
     exact("op_slice_closed", EFF103, &db(QUERY_EACH_ITEM), "EFF103");
 }
 
@@ -462,13 +465,7 @@ fn a_loop_over_the_receiver_is_not_over_the_data() {
     let open = db(
         "class Store:\n    def __init__(self, db: sqlite3.Cursor, items: list[str]):\n        self.db = db\n        self.items = items\n\n    def process(self, items: list[str]):\n        for x in self.items:\n            self.db.execute(SQL, (x,))\n",
     );
-    heuristic(
-        "op_receiver",
-        EFF103,
-        &open,
-        "EFF103",
-        &[("Origin", "items-not-from-the-data")],
-    );
+    kept_out("op_receiver", &open, "database-in-the-process");
     let closed = open.replace("in self.items:", "in items:");
     exact("op_receiver_closed", EFF103, &closed, "EFF103");
 }
@@ -478,13 +475,7 @@ fn a_loop_over_a_project_function_result_is_not_over_the_data() {
     let open = db(
         "def load(items):\n    if items:\n        return list(items)\n    return [1, 2]\n\n\ndef process(db: sqlite3.Cursor, items: list[str]):\n    for x in load(items):\n        db.execute(SQL, (x,))\n",
     );
-    heuristic(
-        "op_project_items",
-        EFF103,
-        &open,
-        "EFF103",
-        &[("Origin", "items-not-from-the-data")],
-    );
+    kept_out("op_project_items", &open, "database-in-the-process");
     let closed = open.replace("in load(items):", "in items:");
     exact("op_project_items_closed", EFF103, &closed, "EFF103");
 }
@@ -494,14 +485,7 @@ fn a_loop_over_a_library_result_the_catalog_does_not_size() {
     let open = db(
         "import json\n\n\ndef process(db: sqlite3.Cursor, text: str, items: list[str]):\n    for x in json.loads(text):\n        db.execute(SQL, (x,))\n",
     );
-    let report = heuristic(
-        "op_library_items",
-        EFF103,
-        &open,
-        "EFF103",
-        &[("Origin", "library-call-without-items")],
-    );
-    assert_eq!(closer_line_detail(&report, 0).0, "heki-catalog");
+    kept_out("op_library_items", &open, "database-in-the-process");
     let closed = open.replace("in json.loads(text):", "in items:");
     exact("op_library_items_closed", EFF103, &closed, "EFF103");
 }
@@ -511,15 +495,9 @@ fn a_while_loop_steps_through_no_items() {
     let open = db(
         "def process(db: sqlite3.Cursor, items: list[str]):\n    while items:\n        x = items.pop()\n        db.execute(SQL, (x,))\n",
     );
-    let report = heuristic(
-        "op_while",
-        EFF103,
-        &open,
-        "EFF103",
-        &[("Origin", "no-items-followed")],
-    );
+    let report = kept_out("op_while", &open, "while-loop");
     // A `while` loop is located at its body when its test is a phi.
-    assert_eq!(closer_line_detail(&report, 0).1, Some(8));
+    assert_eq!(report["open_conditions"][0]["at"]["line"], 8);
     exact("op_while_closed", EFF103, &db(QUERY_EACH_ITEM), "EFF103");
 }
 
@@ -528,15 +506,17 @@ fn each_loop_premise_open_is_recorded() {
     let open = db(
         "import json\n\n\ndef process(db: sqlite3.Cursor, text: str, items: list[str]):\n    for x in json.loads(text):\n        if x:\n            continue\n        db.execute(SQL, (x,))\n",
     );
-    heuristic(
+    let report = heuristic(
         "op_loop_several",
         EFF103,
         &open,
         "EFF103",
-        &[
-            ("Every iteration", "not-every-iteration"),
-            ("Origin", "library-call-without-items"),
-        ],
+        &[("Every iteration", "not-every-iteration")],
+    );
+    assert_eq!(
+        conditions_of(&report)[0].1,
+        "database-in-the-process",
+        "{report:#?}"
     );
     let closed = open
         .replace("in json.loads(text):", "in items:")
@@ -1798,7 +1778,7 @@ fn a_rewrite_in_a_loop_the_code_counts_leaves_the_trip_count_open() {
 }
 
 /// The exact tier of a size-dependent rewrite asks for a loop whose items the data decides, as
-/// `EFF103`'s "Origin" establishes them: a parameter (`*args` included), the lines of a file, the
+/// `EFF102`'s "Origin" establishes them: a parameter (`*args` included), the lines of a file, the
 /// rows of a query, the entries of a directory.
 #[test]
 fn a_rewrite_over_a_loop_the_data_sizes_is_exact() {

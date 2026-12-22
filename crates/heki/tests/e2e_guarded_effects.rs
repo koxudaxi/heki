@@ -44,11 +44,7 @@ use serde_json::Value;
 
 /// `(path, line, rule)` of every diagnostic of `rules`.
 fn reported(p: &Project, args: &[&str], rules: &[&str]) -> Vec<(String, u64, String)> {
-    let mut all = vec!["--output-format", "json"];
-    all.extend_from_slice(args);
-    let (code, stdout, stderr) = p.check(&all);
-    assert!(code == 0 || code == 1, "{stdout}{stderr}");
-    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let diags = common::unfolded(p, args);
     let mut out: Vec<(String, u64, String)> = diags
         .iter()
         .map(|d| {

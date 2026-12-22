@@ -128,6 +128,9 @@ impl Steps {
     /// Some of the value's items may be left out: by a filter, by a condition on what a
     /// comprehension produces, or by a set or the keys of a dict, which keeps one of equal items.
     const DROPS: u8 = 8;
+    /// Only a bound of the count is asked ([`ItemOrigins::bounds_of`]): items left out keep
+    /// it, and what the walk does not follow is a source.
+    const BOUND: u8 = 16;
 
     fn has(self, flag: u8) -> bool {
         self.flags & flag != 0
@@ -167,6 +170,9 @@ impl Steps {
     /// The steps with some items left out first: what is left are some of the source's items,
     /// but no count of them.
     fn dropped(self) -> Option<Self> {
+        if self.has(Self::BOUND) {
+            return Some(self);
+        }
         (!self.has(Self::COUNT)).then(|| self.with(Self::DROPS))
     }
 
@@ -246,6 +252,31 @@ impl<'m> ItemOrigins<'m> {
         self.of_value(budget, f, iterable)
     }
 
+    /// The sources that bound how many items a loop over the value `v` of function `f` steps
+    /// through, for a reader that asks which loops are no loop over the data. Items may be left
+    /// out on the way, and [`ItemSource::Call`] is any instruction the walk does not follow: a
+    /// call, a load, or a `range` of no length ([`Self::is_batch_range`]).
+    pub fn bounds_of(
+        &self,
+        budget: &Budget,
+        f: FunctionId,
+        v: VarId,
+    ) -> Answer<BTreeSet<ItemOrigin>> {
+        self.origins_of(budget, (f, v, Steps::default().with(Steps::BOUND)))
+    }
+
+    /// Whether `inst` of function `f` is a `range(...)` with another step than 1 or -1: each of
+    /// its items stands for several of the data.
+    pub fn is_batch_range(&self, f: FunctionId, inst: &crate::Inst) -> bool {
+        let ix = self.index(f);
+        match ix.item_step(inst) {
+            Some((ItemStep::Range(args), _)) => {
+                matches!(args[..], [_, _, step] if !matches!(ix.fixed_int(step), Some(1 | -1)))
+            }
+            _ => false,
+        }
+    }
+
     /// Where the items of the value `v` of function `f` come from, charged to `budget`: what a
     /// loop over it would step through (a function's returned value, [`Self::of_loop`]).
     pub fn of_value(
@@ -254,6 +285,10 @@ impl<'m> ItemOrigins<'m> {
         f: FunctionId,
         v: VarId,
     ) -> Answer<BTreeSet<ItemOrigin>> {
+        self.origins_of(budget, (f, v, Steps::default()))
+    }
+
+    fn origins_of(&self, budget: &Budget, question: Key) -> Answer<BTreeSet<ItemOrigin>> {
         // `own` decides a question's successors with its own fact; `next` hands them on.
         let pending: RefCell<Vec<Key>> = RefCell::new(Vec::new());
         let own = |key: Key| {
@@ -263,7 +298,7 @@ impl<'m> ItemOrigins<'m> {
         };
         let next = |_: Key, out: &mut Vec<Key>| out.append(&mut pending.borrow_mut());
         self.closure
-            .ask(budget, (f, v, Steps::default()), own, next)
+            .ask(budget, question, own, next)
             .and_then(|fact| match &fact.0 {
                 Some(origins) => Answer::Known(origins.iter().copied().collect()),
                 None => Answer::Open,
@@ -374,7 +409,7 @@ impl<'m> ItemOrigins<'m> {
                 }
             }
             // A `LoadName` reads a name a `del` may have unbound: never a constant.
-            InstKind::LoadName { .. } => walk.fail(),
+            InstKind::LoadName { .. } => walk.fail_at(b, i),
             InstKind::LoadGlobal {
                 name,
                 is_lazy_import: false,
@@ -391,8 +426,11 @@ impl<'m> ItemOrigins<'m> {
                 if constant {
                     walk.add_source(Some(ItemSource::Fixed));
                 } else {
-                    walk.fail();
+                    walk.fail_at(b, i);
                 }
+            }
+            InstKind::AttrLoad { .. } if steps.has(Steps::BOUND) && steps.parts == 0 => {
+                walk.call_at(b, i);
             }
             InstKind::AttrLoad { obj, .. }
             | InstKind::SubscriptLoad {
@@ -424,7 +462,7 @@ impl<'m> ItemOrigins<'m> {
                 walk.ask(*lhs, steps);
                 walk.ask(*rhs, steps);
             }
-            _ => walk.fail(),
+            _ => walk.fail_at(b, i),
         }
     }
 
@@ -465,10 +503,10 @@ impl<'m> ItemOrigins<'m> {
         }
     }
 
-    /// What a list or set `root` (of display `kind`) holds when the function only appends to it
-    /// (`append`, `add`) or adds each item of another value to it (`extend` of a list, `update`
-    /// of a set with one argument, as an unpacking element of a comprehension does): each value
-    /// as [`Decision::produces`] reads it. Any other use of it but copying, iterating, testing,
+    /// What a list, set, or dict `root` (of display `kind`) holds when the function only appends to
+    /// it (`append`, `add`; for a bound, a store under a key) or adds each item of another value to
+    /// it (`extend` of a list, `update` of a set with one argument, as an unpacking element of a
+    /// comprehension does): each value as [`Decision::produces`] reads it. Any other use of it but copying, iterating, testing,
     /// and returning it may add items the walk does not see, and an append in a loop over the
     /// list itself adds as many items as it finds there.
     fn of_appends(
@@ -479,6 +517,7 @@ impl<'m> ItemOrigins<'m> {
         walk: &mut Decision,
     ) {
         let shape = &ix.shape;
+        let bound = walk.steps.has(Steps::BOUND);
         let aliases: RefCell<Vec<VarId>> = RefCell::new(Vec::new());
         let appends: RefCell<Vec<(BlockId, usize, Produced)>> = RefCell::new(Vec::new());
         let alias_of = |u: &Use| match *u {
@@ -524,7 +563,15 @@ impl<'m> ItemOrigins<'m> {
                                 appends.borrow_mut().push((b, i as usize, produced));
                                 true
                             }
-                            _ => false,
+                            InstKind::SubscriptStore { obj, index, .. }
+                                if *obj == a && kind == BuiltinKind::Dict && bound =>
+                            {
+                                let produced = Produced::One(*index);
+                                appends.borrow_mut().push((b, i as usize, produced));
+                                true
+                            }
+                            // For a bound, also what steps through its items (`d.items()`).
+                            _ => bound && ix.item_step(&ix.f.block(b).insts[i as usize]).is_some(),
                         },
                     };
                     if !allowed {
@@ -594,7 +641,7 @@ impl<'m> ItemOrigins<'m> {
                     }
                 }
                 ItemStep::Zip(_) => walk.fail(),
-                ItemStep::Range(args) => Self::of_range(ix, &args, walk),
+                ItemStep::Range(args) => Self::of_range(ix, (b, i), &args, walk),
             };
         }
         let comprehension = match &inst.kind {
@@ -634,7 +681,7 @@ impl<'m> ItemOrigins<'m> {
 
     /// `range(...)`: fixed for constant bounds; one item per item of `x` for `range(len(x))`
     /// and `range(k, len(x))` (step 1) with a constant `k`.
-    fn of_range(ix: &FnIndex<'m>, args: &[VarId], walk: &mut Decision) {
+    fn of_range(ix: &FnIndex<'m>, (b, i): (BlockId, usize), args: &[VarId], walk: &mut Decision) {
         let int = |v: VarId| matches!(scalar(ix, v), Some(Scalar::Int(_)));
         let one = |v: VarId| scalar(ix, v) == Some(Scalar::Int(1));
         if args.iter().all(|a| int(*a)) {
@@ -648,7 +695,7 @@ impl<'m> ItemOrigins<'m> {
         };
         match measured {
             Some(x) => walk.ask_counted(x),
-            None => walk.fail(),
+            None => walk.fail_at(b, i),
         }
     }
 }
@@ -688,6 +735,15 @@ impl Decision {
 
     fn fail(&mut self) {
         self.fact = Fact::failed();
+    }
+
+    /// Instruction `i` of block `b` gives no items the walk follows.
+    fn fail_at(&mut self, b: BlockId, i: usize) {
+        if self.steps.has(Steps::BOUND) {
+            self.call_at(b, i);
+        } else {
+            self.fail();
+        }
     }
 
     /// Add `source` read through the steps; `None`, or a source the steps cannot read (an item
@@ -801,7 +857,9 @@ impl Decision {
             (Produced::One(value), Some(steps)) if shape.copy_root(value) == item => {
                 self.ask(iterable, steps);
             }
-            (Produced::One(_), Some(_)) if every => self.ask_counted(iterable),
+            (Produced::One(_), Some(steps)) if every || steps.has(Steps::BOUND) => {
+                self.ask_counted(iterable);
+            }
             (Produced::Each(value), Some(steps)) if shape.copy_root(value) == item => {
                 self.ask(value, steps);
             }

@@ -259,11 +259,7 @@ def eff103(sc, strip):
             body = block("try:", ["v = int(x)"]) + block("except ValueError:", ["continue"]) + body
         else:
             body = block("if flag:", body)
-    origin = (
-        sc.pick(["range(3)", '["1", "2"]'])
-        if strip == "Origin"
-        else sc.pick(["items", "sorted(items)", "list(items)"])
-    )
+    origin = sc.pick(["items", "sorted(items)", "list(items)"])
     entry = sc.name("process")
     signature = f"db: sqlite3.Cursor, items: list[str], {params}"
     if sc.dispatch:
@@ -1817,7 +1813,7 @@ STRIPS = {
     "EFF101": ["Every return", "Every implementation", "Waits"],
     "EFF105": ["Every return", "Every implementation", "Touches the file system"],
     "EFF102": ["Origin", "Every iteration", "Every return", "Every implementation", "Allocates"],
-    "EFF103": ["Origin", "Every iteration", "Every return", "Every implementation", "Sends"],
+    "EFF103": ["Every iteration", "Every return", "Every implementation", "Sends"],
     "EFF109": ["Non-reentrant", "Held", "Same lock", "Every implementation", "Every return"],
     "EFF116": ["Generator function", "Every implementation", "Never iterated"],
     "DATA101": ["Loop-carried on every path", "Every iteration", "Origin", "Reallocates"],

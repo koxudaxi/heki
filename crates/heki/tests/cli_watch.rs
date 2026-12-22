@@ -962,11 +962,11 @@ fn watch_counts_withheld_reports_as_they_fold() {
             "app/b.py",
             &format!("from app.net import maybe_wait\n\n\nasync def k(flag: bool) -> None:\n{calls}"),
         )
-        // A heuristic `EFF102` report of no group (the loop makes a request only when `flag`
-        // is set): the counts of the files add up by rule.
+        // A heuristic `MUT114` report, which no output folds (the change is of an object below the
+        // cached one): the counts of the files add up by rule.
         .write(
             "app/c.py",
-            "import requests\n\n\ndef fetch_all(urls, flag):\n    for u in urls:\n        if flag:\n            requests.get(u, timeout=5)\n",
+            "from functools import cache\n\n\n@cache\ndef table():\n    return {\"a\": []}\n\n\ndef fill(x):\n    table()[\"a\"].append(x)\n",
         );
     let out = common::heki_command()
         .args(["check", "--watch", "--output-format", "concise"])

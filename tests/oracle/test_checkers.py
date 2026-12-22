@@ -1160,7 +1160,7 @@ class PremiseTable(unittest.TestCase):
             self.dumped("EFF101", "heuristic", "Every implementation", "Waits"),
             # Exact reports, and reports of other rules, record nothing to check.
             self.dumped("EFF101", "exact"),
-            self.dumped("EFF103", "heuristic", "Origin"),
+            self.dumped("EFF103", "heuristic", "Sends"),
             # A report in a helper is about another claim.
             self.dumped("EFF101", "heuristic", "Origin", qualname="step_s0_2"),
         ]
