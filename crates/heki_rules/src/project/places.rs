@@ -2,12 +2,39 @@
 //! [`ProjectTree`] holds that the disk does not.
 
 use super::{
-    DiscoveredFile, ExcludeSet, NestedTrees, RulesRead, ScopeRules, canonical, canonical_or_given,
-    ignore_rules, ignore_rules_above, ignore_scope, is_excluded, relative_path,
+    CatalogInputs, DiscoveredFile, ExcludeSet, NestedTrees, ProjectEnv, ProjectError,
+    ProjectSources, RulesRead, ScopeRules, canonical, canonical_or_given, ignore_rules,
+    ignore_rules_above, ignore_scope, is_excluded, relative_path,
 };
-use heki_effect::ProjectTree;
+use heki_effect::{ModuleLayout, ProjectTree};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
+
+impl<C> ProjectEnv<C> {
+    /// The settings of this environment with another `layout` and `catalogs`.
+    pub(super) fn with<D>(&self, layout: ModuleLayout, catalogs: D) -> ProjectEnv<D> {
+        ProjectEnv {
+            root: self.root.clone(),
+            config_file: self.config_file.clone(),
+            cfg: self.cfg.clone(),
+            runtime: self.runtime,
+            layout,
+            python: self.python.clone(),
+            catalogs,
+        }
+    }
+}
+
+impl ProjectSources {
+    /// The project of the run `run` as `tree` has it. The configuration is the one the run
+    /// read: its file may be a pipe, which can be read only once.
+    pub fn read_in(tree: &ProjectTree, run: &ProjectSources<()>) -> Result<Self, ProjectError> {
+        let (root, cfg) = (&run.env.root, &run.env.cfg);
+        let layout = ModuleLayout::detect_in(root, cfg, tree);
+        let env = run.env.with(layout, CatalogInputs::new(root, cfg)?);
+        Self::discover(env, &run.paths, None, tree)
+    }
+}
 
 /// The path a file is known by: its directory resolved (symbolic links, an 8.3 short name on
 /// Windows) and its own name as that directory lists it, as discovery names the files it walks.

@@ -4,7 +4,7 @@
 # whenever a file shrinks.
 
 crates/heki/src/cache.rs 2472
-crates/heki/src/check.rs 3105
+crates/heki/src/check.rs 3100
 crates/heki_diagnostics/src/lib.rs 4253
 crates/heki_diagnostics/src/suppression/directives.rs 2042
 crates/heki_effect/src/attempts.rs 2039
@@ -39,7 +39,7 @@ crates/heki_rules/src/mut_rules.rs 8996
 crates/heki_rules/src/mut_rules/conditional_ownership.rs 2135
 crates/heki_rules/src/opt_rules.rs 2613
 crates/heki_rules/src/premises.rs 2214
-crates/heki_rules/src/project.rs 2919
+crates/heki_rules/src/project.rs 2918
 crates/heki_rules/src/recommend/contracts.rs 3272
 crates/heki_rules/src/recommend/types.rs 2873
 crates/heki_rules/src/unmatched.rs 3190

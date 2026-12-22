@@ -378,13 +378,14 @@ The old violations go to the baseline file, which `CODEOWNERS` protects, not to 
 An agent copies the suppression comments it sees into new code, and silences a linter or a type
 checker with a `# noqa` or a `# type: ignore` as readily as heki.
 For pull requests without a baseline yet, `heki check --since origin/main` (or the 1-line GitHub
-Action `uses: koxudaxi/heki@v0.35.0`) fails only on reports the base did not have. It also reports
-the comments on added or modified lines that suppress heki rules (`# heki: ignore`, a bare
-`# noqa`, a `# noqa` that names a heki rule) and leaves the comments on other lines alone.
+Action `uses: koxudaxi/heki@v0.35.0`) fails only on reports the base did not have. It also denies
+the inline suppression comments on added or modified lines (`# heki: ignore`, `# noqa`,
+`# type: ignore`, and other tools') and leaves the comments on other lines alone. A project that
+wants only heki's own comments checked sets `lint.inline-suppressions = { deny = ["heki"] }`.
+For whole-repository enforcement,
 [`lint.inline-suppressions`](configuration.md#denying-inline-suppressions) written as a table
 reports every suppression comment, heki's and other tools', except where an `allow` table in
-`heki.toml` allows it. With `--since` it reports those on added or modified lines, and without it
-those of the whole repository.
+`heki.toml` allows it.
 `heki check --report-suppressed <PATH>` lists the heki reports such comments hide
 ([Auditing inline suppressions](adoption.md#auditing-inline-suppressions)).
 

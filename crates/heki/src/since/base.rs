@@ -6,19 +6,17 @@
 //! Nothing is checked out. What git cannot tell of the base stops the analysis, and every report
 //! of the changes is shown.
 
-use super::{apply_inline_policy, run_git};
-use crate::CheckArgs;
+use super::{SinceRun, run_git};
 use crate::check::add_file_reports;
 use anyhow::{Context as _, Result, bail};
 use heki_diagnostics::{
     BaselineKey, BaselineVersion, Diagnostic, RatchetBaseline, baseline_counts, path_text,
 };
+use heki_effect::code_kind::is_test_module;
 use heki_effect::{ProjectDecls, ProjectTree, module_prefix};
-use heki_rules::project::{
-    Facts, Indexed, Project, ProjectOptions, ProjectSources, RulesRun, is_suppression_report,
-    own_path,
-};
-use heki_rules::{SNAPSHOT_FILE, SummarySnapshot, matching_code_families};
+use heki_env::TestFiles;
+use heki_rules::matching_code_families;
+use heki_rules::project::{Facts, Indexed, ProjectSources, is_suppression_report, own_path};
 use rustc_hash::FxHashMap;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,59 +34,49 @@ pub(super) struct Base {
     /// The reports as a Ratchet baseline would record them, those a run shows and those with the
     /// heuristic ones it withholds, or why there are none.
     pub(super) reports: OnceCell<Result<[RatchetBaseline; 2], String>>,
+    /// The renames ([`Self::renamed_files`]) the reports follow.
+    pub(super) renamed: OnceCell<FxHashMap<String, String>>,
 }
 
 impl Base {
-    /// The reports of the base under the settings of the run `run` of `project`.
-    pub(super) fn reports(
-        &self,
-        args: &CheckArgs,
-        project: &ProjectSources<()>,
-        run: &RulesRun<'_>,
-    ) -> Option<&[RatchetBaseline; 2]> {
+    /// The reports of the base under the settings of the run.
+    pub(super) fn reports(&self, run: SinceRun<'_>) -> Option<&[RatchetBaseline; 2]> {
         let reports = self.reports.get_or_init(|| {
             let _phase = heki_ir::walk::phase("base");
-            self.analyze(args, project, run)
-                .map_err(|cause| format!("{cause:#}"))
+            self.analyze(run).map_err(|cause| format!("{cause:#}"))
         });
         reports.as_ref().ok()
     }
 
     fn analyze(
         &self,
-        args: &CheckArgs,
-        project: &ProjectSources<()>,
-        run: &RulesRun<'_>,
+        (project, selection, snapshot): SinceRun<'_>,
     ) -> Result<[RatchetBaseline; 2]> {
         let root = &project.env.root;
         let tree = self.tree()?;
-        let mut sources = Project::read(&ProjectOptions {
-            paths: &project.paths,
-            config: args.analysis.config.as_deref(),
-            target_version: args.analysis.target_version.as_deref(),
-            tree: Some(&tree),
-            python: args.analysis.environment.choices(),
-            ..ProjectOptions::default()
-        })?;
+        let mut sources = ProjectSources::read_in(&tree, project)?;
         if let Some(unread) = sources.errors.iter().find(|e| !e.kind.is_report()) {
             bail!("git cannot read its `{}`", path_text(&unread.path));
         }
-        apply_inline_policy(&mut sources.env.cfg.lint);
-        let snapshot = (args.analysis.snapshot.clone())
-            .or_else(|| run.snapshot.then(|| root.join(SNAPSHOT_FILE)))
-            .map(|path| SummarySnapshot::load(&path))
-            .transpose()?;
-        sources.note_data_directories(run.selection, snapshot.as_ref(), &tree);
-        let selection = run.selection.clone();
+        sources.note_data_directories(selection, snapshot, &tree);
+        // One that is no source of the analysis, such as a build script.
+        if let Some(unread) = tree.unread() {
+            let unread = unread.strip_prefix(&self.repo_root).unwrap_or(unread);
+            bail!("git cannot read its `{}`", path_text(unread));
+        }
+        let (selection, snapshot) = (selection.clone(), snapshot.cloned());
         let indexed = Indexed::build(sources.parse()?, selection, snapshot, Facts::Check)?;
         let (mut diags, withheld) = indexed.diagnose()?;
         add_file_reports(&mut diags, &indexed.project.errors);
-        let names = NamesNow::of(&indexed, project, self.renamed_files(root)?);
+        let renamed = self.renamed_files(root)?;
+        let renamed = self.renamed.get_or_init(|| renamed);
+        let names = NamesNow::of(&indexed, project, renamed);
         let key_path = indexed.project.baseline_key();
         let recorded = |diags: &mut [Diagnostic]| {
             judge_all_but_comments(diags);
             let counts = baseline_counts(diags, &key_path, BaselineVersion::default());
-            let counts = (counts.into_iter()).map(|(key, sites)| (names.key(key), sites));
+            let counts = counts.into_iter();
+            let counts = counts.filter_map(|(key, sites)| Some((names.key(key)?, sites)));
             let recorded = RatchetBaseline::from_counts(counts.collect(), BTreeMap::new());
             matching_code_families(recorded)
         };
@@ -100,7 +88,8 @@ impl Base {
     /// The files of the base.
     fn tree(&self) -> Result<ProjectTree> {
         let (mut gone, mut there) = (BTreeSet::new(), BTreeSet::new());
-        // The Python files whose text the disk does not have, with the blob git keeps of it.
+        // The files whose text the disk does not have, with the blob git keeps of it: a link may
+        // lead to one of any kind, and a build script or manifest tells what a build makes.
         let mut texts: FxHashMap<PathBuf, String> = FxHashMap::default();
         // Every file, whatever its kind: they decide which directories there are.
         let differing = self.differing("--no-renames --no-abbrev --ignore-submodules=none", &[])?;
@@ -126,14 +115,14 @@ impl Base {
             }
             let regular = |mode: &str| mode.starts_with("100");
             if regular(old) && regular(now) {
-                texts.extend(python.then(|| (own_path(&place), blob.to_owned())));
+                texts.insert(own_path(&place), blob.to_owned());
                 continue;
             }
             if now != ABSENT {
                 gone.insert(own_path(&place));
             }
             if regular(old) {
-                texts.extend(python.then(|| (place.clone(), blob.to_owned())));
+                texts.insert(place.clone(), blob.to_owned());
                 there.insert(place);
             }
         }
@@ -150,7 +139,7 @@ impl Base {
     /// The Python files below `root` that git takes for renamed since the base, as the diff of
     /// the run pairs them ([`super::collect`]): the path of each now by the one it had, relative
     /// to `root`.
-    fn renamed_files(&self, root: &Path) -> Result<FxHashMap<String, String>> {
+    pub(super) fn renamed_files(&self, root: &Path) -> Result<FxHashMap<String, String>> {
         let renames = self.differing("--find-renames --diff-filter=R", &["*.py", "*.pyi"])?;
         let mut fields = renames.split_terminator('\0');
         let rel = |path: &str| {
@@ -180,10 +169,12 @@ const LINK: &str = "120000";
 const SUBMODULE: &str = "160000";
 
 /// What the files of the base and their modules are called now: a file keeps its reports when it
-/// moves, and so does code that names something in it.
+/// moves, and so does code that names something in it. One that leaves the test code does not: a
+/// report that is a warning there may be an error where the file is now.
 struct NamesNow<'b> {
     /// The path of each renamed file by the one it had.
-    renamed: FxHashMap<String, String>,
+    renamed: &'b FxHashMap<String, String>,
+    test_files: &'b TestFiles,
     /// The name of each module of the base the project still has, `None` where its files now
     /// define several.
     modules: FxHashMap<&'b str, Option<&'b str>>,
@@ -194,7 +185,7 @@ impl<'b> NamesNow<'b> {
     fn of(
         indexed: &'b Indexed,
         project: &'b ProjectSources<()>,
-        renamed: FxHashMap<String, String>,
+        renamed: &'b FxHashMap<String, String>,
     ) -> Self {
         let now: FxHashMap<&str, &str> = (project.files.iter())
             .map(|file| (file.rel.as_str(), file.module_name.as_str()))
@@ -211,13 +202,15 @@ impl<'b> NamesNow<'b> {
         }
         Self {
             renamed,
+            test_files: &project.env.cfg.test_files,
             modules,
             base: &indexed.decls,
         }
     }
 
-    /// The key of a report of the base as the same report has it now.
-    fn key(&self, key: BaselineKey) -> BaselineKey {
+    /// The key of a report of the base as the same report has it now, `None` when its file left
+    /// the test code.
+    fn key(&self, key: BaselineKey) -> Option<BaselineKey> {
         // The target of an import rule is a module or a name in one. Another rule names a
         // variable or a member as well, which may be spelled as a module is.
         let now = self.names_in(&key.target, key.rule_code.starts_with("IMP"));
@@ -226,11 +219,16 @@ impl<'b> NamesNow<'b> {
         if key.target.split('|').is_sorted() {
             now.sort_unstable();
         }
-        BaselineKey {
-            target: now.join("|"),
-            path: (self.renamed.get(&key.path).cloned()).unwrap_or(key.path),
-            ..key
+        let in_tests = |rel: &str| is_test_module(rel, self.test_files);
+        let moved = self.renamed.get(&key.path);
+        if moved.is_some_and(|path| in_tests(&key.path) && !in_tests(path)) {
+            return None;
         }
+        Some(BaselineKey {
+            target: now.join("|"),
+            path: moved.cloned().unwrap_or(key.path),
+            ..key
+        })
     }
 
     /// `text` with each dotted name in it that names a module of the base, or something the

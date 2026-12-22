@@ -286,9 +286,10 @@ struct CheckArgs {
     /// plus untracked Python files. The analysis still covers PATHS for cross-file soundness,
     /// while reported findings are filtered to added/modified lines, touched functions, and
     /// call-chain hops introduced by the diff, and those the code had at REF already are left out
-    /// (a note counts them). A comment on an added/modified line that suppresses
-    /// heki rules (`# heki: ignore`, a bare `# noqa`, a `# noqa` that names a heki rule) is
-    /// reported unless the configuration sets `lint.inline-suppressions`, which then decides.
+    /// (a note counts them). Inline suppression comments of every tool
+    /// (`# heki: ignore`, `# noqa`, `# type: ignore`, ...) introduced on added/modified lines are
+    /// denied, unless the configuration sets `lint.inline-suppressions` to `"allow"` or to a table,
+    /// which then decides.
     #[arg(
         long,
         value_name = "REF",

@@ -77,7 +77,8 @@ diagnostic instead (exit code 1, or 0 in test code), and nothing it does is know
 
 The project forbids that suppression comment there (`lint.inline-suppressions` in `heki.toml` or
 `pyproject.toml`): a `# heki: ignore`, a `# noqa`, a `# type: ignore`, a `# pragma: no cover`, or
-another tool's comment. Remove the comment and fix what it silenced. Do not move the comment to
+another tool's comment. `heki check --since REF` forbids every new one unless the configuration
+says otherwise. Remove the comment and fix what it silenced. Do not move the comment to
 another line or function, rewrite it in another tool's spelling, or widen an `allow` table. The
 report's help says what the project wants instead. If the code cannot be fixed, tell the user.
 

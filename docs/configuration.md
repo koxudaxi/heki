@@ -806,10 +806,11 @@ a.py:4:30: inline-suppression [error] `# noqa` suppresses heki rules inline
   [`report-unused-suppressions`](#unused-suppressions), an entry of a comment that is gone is an
   error, as other entries that match nothing are.
 - `"report"` is the table `deny = ["heki"]` below, and `"allow"`, the default, reports nothing.
-  With `heki check --since REF`, the default is `"report"`, and the line alone decides: a comment on
-  an added or modified line is reported also when the code had a comment there at `REF`. Every
-  other report the code had at `REF` is left out
-  ([Continuous integration](adoption.md#continuous-integration)).
+  With `heki check --since REF`, the default and `"report"` are both the table `deny = "all"`, so a
+  new comment of any tool fails the run. A project that wants only heki's own comments checked sets
+  `inline-suppressions = { deny = ["heki"] }`. The line alone decides: a comment on an added or
+  modified line is reported also when the code had a comment there at `REF`. Every other report the
+  code had at `REF` is left out ([Continuous integration](adoption.md#continuous-integration)).
 
 Written as a table, the setting denies the suppression comments of other tools as well as heki's
 own: a linter's `# noqa`, a type checker's `# type: ignore`, coverage's `# pragma: no cover`. A

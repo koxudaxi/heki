@@ -5,8 +5,9 @@ use std::collections::BTreeSet;
 use std::io;
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
-/// The contents of the Python file at a path where they are not those of the disk.
+/// The contents of the file at a path where they are not those of the disk.
 pub type Contents = dyn Fn(&Path) -> Option<io::Result<Vec<u8>>> + Send + Sync;
 
 /// What a project holds: the files of the disk, or those with the differences of another state of
@@ -20,6 +21,8 @@ pub struct ProjectTree {
     there: BTreeSet<PathBuf>,
     /// Asked only for the files an analysis reads.
     contents: Option<Box<Contents>>,
+    /// The first restored file [`Self::read`] had no text of.
+    unread: OnceLock<PathBuf>,
 }
 
 impl ProjectTree {
@@ -50,6 +53,7 @@ impl ProjectTree {
             gone,
             there,
             contents: Some(contents),
+            unread: OnceLock::new(),
         };
         // A directory comes before those below it.
         for dir in dirs.into_iter().rev() {
@@ -79,11 +83,19 @@ impl ProjectTree {
 
     /// The text of the file at `path`. That of a restored file is never the disk's.
     pub fn read(&self, path: &Path) -> io::Result<String> {
-        match self.contents.as_ref().and_then(|of| of(path)) {
-            Some(contents) => Ok(decode_source(contents?)?),
+        let contents = match self.contents.as_ref().and_then(|of| of(path)) {
+            Some(contents) => contents,
             None if self.there.contains(path) => Err(io::ErrorKind::NotFound.into()),
-            None => read_source(path),
-        }
+            None => return read_source(path),
+        };
+        let contents = contents.inspect_err(|_| _ = self.unread.set(path.to_path_buf()))?;
+        Ok(decode_source(contents)?)
+    }
+
+    /// The first file asked for whose text the disk does not have and nothing gave: what was
+    /// concluded without it may not hold for this tree.
+    pub fn unread(&self) -> Option<&Path> {
+        self.unread.get().map(PathBuf::as_path)
     }
 
     pub fn is_file(&self, path: &Path) -> bool {

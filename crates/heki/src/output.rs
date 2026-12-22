@@ -7,6 +7,7 @@ use crate::color::print_part;
 use heki_diagnostics::{Cell, Certainty, Diagnostic, Stylesheet, path_text};
 use heki_env::Severity;
 use heki_env::problem::INVALID_SYNTAX;
+use heki_rules::project::FileError;
 use heki_rules::recommend;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -193,6 +194,16 @@ pub(crate) fn not_shown_note(not_shown: usize, fmt: OutputFormat) {
                 "note: {not_shown} report(s) that would fail the run are not shown, as they do not touch the touched files; run `heki check` without `--touched` to see them"
             ),
         );
+    }
+}
+
+/// Add to `diags`, in report order, the reports of the files of `errors` that do not parse or
+/// decode ([`FileError::diagnostic`]): a baseline then records them, and they fail the run as
+/// their severity says.
+pub(crate) fn add_file_reports(diags: &mut Vec<Diagnostic>, errors: &[FileError]) {
+    for report in errors.iter().filter_map(FileError::diagnostic) {
+        let at = diags.partition_point(|d| d.sort_key() <= report.sort_key());
+        diags.insert(at, report);
     }
 }
 

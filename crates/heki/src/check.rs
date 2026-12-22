@@ -7,10 +7,10 @@
 use crate::cache::{BaselineInput, Cache, Captured, Command, Findings, Key};
 use crate::color::{print_part, stderr_styles, stdout_styles};
 use crate::failure;
-pub(crate) use crate::output::rule_pages;
 use crate::output::{self, closing_lines, not_failing_hint, not_shown_note, summary};
+pub(crate) use crate::output::{add_file_reports, rule_pages};
 use crate::progress::{Spinner, counted};
-use crate::since::{ResolvedSince, SinceDiff};
+use crate::since::{ResolvedSince, SinceDiff, SinceRun};
 use crate::{AnalysisArgs, CheckArgs, OutputFormat, SnapshotArgs};
 use anyhow::{Result, bail};
 use heki_ast::LineIndex;
@@ -242,8 +242,8 @@ struct Analyzed {
     /// is given.
     hidden: Vec<Hidden>,
     selection: RuleSelection,
-    /// Whether the run compared with a summary snapshot.
-    snapshot: bool,
+    /// The summary snapshot the run compared with.
+    snapshot: Option<SummarySnapshot>,
     /// The files of `--touched`, when it is given.
     touched: Option<Touched>,
     /// The git diff of `--since`, when it is given.
@@ -256,9 +256,14 @@ impl Analyzed {
     fn rules_run(&self) -> RulesRun<'_> {
         RulesRun {
             selection: &self.selection,
-            snapshot: self.snapshot,
+            snapshot: self.snapshot.is_some(),
             lint: &self.project.env.cfg.lint,
         }
+    }
+
+    /// The run as the base of `--since` is checked.
+    fn run(&self) -> SinceRun<'_> {
+        (&self.project, &self.selection, self.snapshot.as_ref())
     }
 
     /// The file errors the run reports on: of the files of `--since` or `--touched`.
@@ -347,7 +352,6 @@ fn analyze(
         );
         (cache, key)
     });
-    let snapshot_used = snapshot.is_some();
     // A run that leaves files out reads the by-name imports of the import facts: the modules
     // they load may be among the files left out ([`note_imports_left_out`]).
     let facts = if whole_project {
@@ -401,7 +405,7 @@ fn analyze(
             found,
             hidden: Vec::new(),
             selection,
-            snapshot: snapshot_used,
+            snapshot,
             whole_project,
         });
     }
@@ -461,6 +465,7 @@ fn analyze(
         project,
         index,
         selection,
+        snapshot,
         kept,
         ..
     } = indexed;
@@ -474,7 +479,7 @@ fn analyze(
         found,
         hidden,
         selection,
-        snapshot: snapshot_used,
+        snapshot,
         touched,
         since,
         whole_project,
@@ -1093,7 +1098,7 @@ fn fix_in_memory(
         baseline.keep_shown(&mut shown, &key_path, a.touched.as_ref())?;
         if let Some(since) = &a.since {
             a.analysis = a.analysis.filter(|_| !since.compares(&shown, &a.project));
-            since.keep(&mut shown, &a.found.diags, args, &a.project, &a.rules_run());
+            since.keep(&mut shown, &a.found.diags, a.run());
         }
         // The next pass replaces `a`, which the keys borrow.
         drop(key_path);
@@ -1311,7 +1316,7 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
         };
         let mut shown = run.last.shown_errors(args.output_format);
         if let Some(since) = &run.last.since {
-            since.keep_errors(&mut shown, args, &run.last.project, &run.last.rules_run());
+            since.keep_errors(&mut shown, args.output_format, run.last.run());
         }
         // A file that does not parse has no fix: its report is shown, as `heki check` shows it,
         // and fails no preview, as in Ruff, where the exit code of `--diff` says whether fixes
@@ -1335,7 +1340,7 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
             run.last
         } else {
             let refreshed = (since_diff.as_ref())
-                .map(|since| since.again(&paths.analyzed))
+                .map(|since| since.again(&paths.analyzed, &run.last.project.env.root))
                 .transpose()?;
             let read = read_pass(args, &paths, None)?;
             analyze(args, &paths, read, &baseline, refreshed.as_ref())?
@@ -2142,7 +2147,7 @@ fn report(
     let since = (analyzed.since.as_ref()).map(|since| (since, diags.clone()));
     let compared = baseline.keep_shown(&mut diags, &key_path, touched)?;
     if let Some((since, all)) = &since {
-        since.keep(&mut diags, all, args, project, &run);
+        since.keep(&mut diags, all, analyzed.run());
     }
     let held = compared.as_ref().map_or(0, |(_, held)| *held);
     if let (Some(bp), Some(baseline), Some((cmp, _))) = (baseline_path, recorded, compared)
@@ -2372,9 +2377,10 @@ fn report(
     // Every format: a JSON array has no place for it.
     not_shown_note(not_shown, fmt);
     let (cfg, git_ref) = (&project.env.cfg, args.since.as_deref());
+    let shows_next_steps = heki_rules::shows_next_steps(cfg, baseline_path.is_some());
     let withheld = if let Some((since, all)) = &since {
         since.note(fmt);
-        since.withheld(&analyzed.found.withheld, all, project)
+        since.withheld(&analyzed.found.withheld, all, project, shows_next_steps)
     } else {
         Touched::shown(touched, &analyzed.found.withheld)
     };
@@ -2387,8 +2393,7 @@ fn report(
             .map(|note| notes.dim(note).to_string());
         // A file given as a path selects what is shown, as `--touched` does.
         let next = analyzed.found.missed_roots.clone().or_else(|| {
-            (passed && heki_rules::shows_next_steps(cfg, baseline_path.is_some()))
-                .then(|| heki_rules::RECOMMEND_HINT.to_owned())
+            (passed && shows_next_steps).then(|| heki_rules::RECOMMEND_HINT.to_owned())
         });
         closing_lines([not_failing, heuristic, next], passed);
     } else if let Some(note) = heuristic.filter(|_| analyzed.since.is_some()) {
@@ -2407,16 +2412,6 @@ fn report(
         &failure::of_files(errors.iter().copied()),
         code,
     )
-}
-
-/// Add to `diags`, in report order, the reports of the files of `errors` that do not parse or
-/// decode ([`FileError::diagnostic`]): a baseline then records them, and they fail the run as
-/// their severity says.
-pub(crate) fn add_file_reports(diags: &mut Vec<Diagnostic>, errors: &[FileError]) {
-    for report in errors.iter().filter_map(FileError::diagnostic) {
-        let at = diags.partition_point(|d| d.sort_key() <= report.sort_key());
-        diags.insert(at, report);
-    }
 }
 
 /// The file errors that fail the run (exit code 2): the files that cannot be read or changed
@@ -2760,7 +2755,7 @@ fn checked_note(analyzed: &Analyzed) -> String {
         .filter(|r| {
             r.activation != heki_rules::Activation::Contract
                 && analyzed.selection.is_enabled(r.code)
-                && (analyzed.snapshot || !SNAPSHOT_RULES.contains(&r.code))
+                && (analyzed.snapshot.is_some() || !SNAPSHOT_RULES.contains(&r.code))
         })
         .collect();
     let contracts = analyzed.project.env.cfg.declares_contracts();
