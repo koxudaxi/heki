@@ -29,7 +29,11 @@ on its own flag parameter and its caller passes `False`: `close(wait=False)` ove
 `shutdown(wait=wait)`. So does `result()` / `exception()` of a `concurrent.futures.Future` known
 to be done: under `if f.done():` (also after `if not f.done(): return`, a `while not f.done():`
 poll, or with `and`), or once `await asyncio.wrap_future(f)` has returned, on every path to the
-call). A function SQLAlchemy's
+call. `wait()` of a `subprocess.Popen` returns at once too when the child is known to have exited:
+where `poll()` or `returncode` was not `None` on every path to the call (`if p.poll() is not None:`,
+after `if p.returncode is None: return` or a `while p.poll() is None:` poll, also through a name,
+`code = p.poll()`). `communicate()` reads the pipes as well and stays reported there).
+A function SQLAlchemy's
 `AsyncSession.run_sync(fn)` / `AsyncConnection.run_sync(fn)` runs is called on the event loop:
 its database I/O through the session or connection it receives is awaited for it, its other
 blocking calls are reported. Where an argument decides what a library call does, a literal

@@ -55,6 +55,7 @@ version, run `heki baseline upgrade` once
 - An effect boundary follows a function without a return annotation that returns an attribute of a module-level object (`return _DB.conn`, where `__init__` binds `self.conn = sqlite3.connect(url)`), so `EFF201` reports the database call through it (#2505, #2221).
 - A `call-owners` target that names a `classmethod` or `staticmethod` a class inherits (`m.Child.build`) matches the calls of it for `MUT204`, where it named nothing and failed the run (#2505, #2246).
 - `reads-environment-variables` covers `os.path.expandvars`, `os.path.expanduser`, `pathlib.Path.home`, `Path.expanduser` and `shutil.which`, so an effect boundary forbidding it reports them under `EFF201` (#2505, #1972).
+- `EFF101` no longer reports `Popen.wait()` on a child process known to have exited: under `if p.poll() is not None:` or `if p.returncode is not None:`, after `if p.poll() is None: return` or a `while p.poll() is None:` loop, and through a name (`code = p.poll()`). The call returns the stored exit code at once. A `wait()` that a path without such a test reaches, and `communicate()`, are still reported (#2503).
 
 ### Documentation
 
