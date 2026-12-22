@@ -276,6 +276,7 @@ impl Watcher<'_> {
                     &ws.withheld_heuristic(),
                     &ws.env.cfg,
                     ws.baseline_path().is_some(),
+                    None,
                 )
             });
             crate::color::print_part(note);
@@ -455,7 +456,7 @@ impl Report {
                 self.record_unreadable(ws, p, &FileError::unreadable(p, &e));
             }
         }
-        rechecked.extend(ws.note_data_directories(&|_| false));
+        rechecked.extend(ws.note_data_directories(&heki_effect::ProjectTree::default()));
         for (p, out) in ws.refresh_edited(affected, rechecked, &Source::read, &texts) {
             self.record(&p, out);
         }

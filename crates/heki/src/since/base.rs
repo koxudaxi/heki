@@ -1,0 +1,306 @@
+//! The reports a project had at the base of a `--since` diff.
+//!
+//! The base is analyzed in memory, from the tree git holds of it: the files that differ from it
+//! leave the project, return to it or take the text they had. The disk gives the rest, with what
+//! git does not track, and the settings, the rules and the contracts are those of the run.
+//! Nothing is checked out. What git cannot tell of the base stops the analysis, and every report
+//! of the changes is shown.
+
+use super::{apply_inline_policy, run_git};
+use crate::CheckArgs;
+use crate::check::add_file_reports;
+use anyhow::{Context as _, Result, bail};
+use heki_diagnostics::{
+    BaselineKey, BaselineVersion, Diagnostic, RatchetBaseline, baseline_counts, path_text,
+};
+use heki_effect::{ProjectDecls, ProjectTree, module_prefix};
+use heki_rules::project::{
+    Facts, Indexed, Project, ProjectOptions, ProjectSources, RulesRun, is_suppression_report,
+    own_path,
+};
+use heki_rules::{SNAPSHOT_FILE, SummarySnapshot, matching_code_families};
+use rustc_hash::FxHashMap;
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{BufRead as _, BufReader, ErrorKind, Read as _, Write as _};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::{Mutex, PoisonError};
+
+/// The base of a diff, analyzed when its reports are first asked for.
+#[derive(Debug)]
+pub(super) struct Base {
+    pub(super) repo_root: PathBuf,
+    /// The commit or tree the diff is taken against.
+    pub(super) oid: String,
+    /// The reports as a Ratchet baseline would record them, those a run shows and those with the
+    /// heuristic ones it withholds, or why there are none.
+    pub(super) reports: OnceCell<Result<[RatchetBaseline; 2], String>>,
+}
+
+impl Base {
+    /// The reports of the base under the settings of the run `run` of `project`.
+    pub(super) fn reports(
+        &self,
+        args: &CheckArgs,
+        project: &ProjectSources<()>,
+        run: &RulesRun<'_>,
+    ) -> Option<&[RatchetBaseline; 2]> {
+        let reports = self.reports.get_or_init(|| {
+            let _phase = heki_ir::walk::phase("base");
+            self.analyze(args, project, run)
+                .map_err(|cause| format!("{cause:#}"))
+        });
+        reports.as_ref().ok()
+    }
+
+    fn analyze(
+        &self,
+        args: &CheckArgs,
+        project: &ProjectSources<()>,
+        run: &RulesRun<'_>,
+    ) -> Result<[RatchetBaseline; 2]> {
+        let root = &project.env.root;
+        let tree = self.tree()?;
+        let mut sources = Project::read(&ProjectOptions {
+            paths: &project.paths,
+            config: args.analysis.config.as_deref(),
+            target_version: args.analysis.target_version.as_deref(),
+            tree: Some(&tree),
+            python: args.analysis.environment.choices(),
+            ..ProjectOptions::default()
+        })?;
+        if let Some(unread) = sources.errors.iter().find(|e| !e.kind.is_report()) {
+            bail!("git cannot read its `{}`", path_text(&unread.path));
+        }
+        apply_inline_policy(&mut sources.env.cfg.lint);
+        let snapshot = (args.analysis.snapshot.clone())
+            .or_else(|| run.snapshot.then(|| root.join(SNAPSHOT_FILE)))
+            .map(|path| SummarySnapshot::load(&path))
+            .transpose()?;
+        sources.note_data_directories(run.selection, snapshot.as_ref(), &tree);
+        let selection = run.selection.clone();
+        let indexed = Indexed::build(sources.parse()?, selection, snapshot, Facts::Check)?;
+        let (mut diags, withheld) = indexed.diagnose()?;
+        add_file_reports(&mut diags, &indexed.project.errors);
+        let names = NamesNow::of(&indexed, project, self.renamed_files(root)?);
+        let key_path = indexed.project.baseline_key();
+        let recorded = |diags: &mut [Diagnostic]| {
+            judge_all_but_comments(diags);
+            let counts = baseline_counts(diags, &key_path, BaselineVersion::default());
+            let counts = (counts.into_iter()).map(|(key, sites)| (names.key(key), sites));
+            let recorded = RatchetBaseline::from_counts(counts.collect(), BTreeMap::new());
+            matching_code_families(recorded)
+        };
+        let shown = recorded(&mut diags);
+        diags.extend(withheld);
+        Ok([shown, recorded(&mut diags)])
+    }
+
+    /// The files of the base.
+    fn tree(&self) -> Result<ProjectTree> {
+        let (mut gone, mut there) = (BTreeSet::new(), BTreeSet::new());
+        // The Python files whose text the disk does not have, with the blob git keeps of it.
+        let mut texts: FxHashMap<PathBuf, String> = FxHashMap::default();
+        // Every file, whatever its kind: they decide which directories there are.
+        let differing = self.differing("--no-renames --no-abbrev --ignore-submodules=none", &[])?;
+        // `:<mode of the base> <mode now> <blob of the base> <blob now> <status>`, then the path.
+        let mut fields = differing.split_terminator('\0');
+        while let (Some(entry), Some(path)) = (fields.next(), fields.next()) {
+            let mut parts = entry.split([':', ' ']).skip(1);
+            let mut part = || parts.next().unwrap_or_default();
+            let (old, now, blob) = (part(), part(), part());
+            let place = self.repo_root.join(path);
+            let python = super::is_python_path(&place);
+            if old == SUBMODULE {
+                // Its texts are in a repository of its own: one the analysis needs ends it.
+                let files = run_git(&place, &["ls-tree", "-r", "-z", "--name-only", blob])
+                    .with_context(|| format!("the submodule `{path}` changed"))?;
+                let files = files.split_terminator('\0').map(|file| place.join(file));
+                there.extend(files.filter(|file| super::is_python_path(file)));
+                gone.insert(place);
+                continue;
+            }
+            if old == LINK && python {
+                bail!("the symbolic link `{path}` changed");
+            }
+            let regular = |mode: &str| mode.starts_with("100");
+            if regular(old) && regular(now) {
+                texts.extend(python.then(|| (own_path(&place), blob.to_owned())));
+                continue;
+            }
+            if now != ABSENT {
+                gone.insert(own_path(&place));
+            }
+            if regular(old) {
+                texts.extend(python.then(|| (place.clone(), blob.to_owned())));
+                there.insert(place);
+            }
+        }
+        let untracked = ["ls-files", "--others", "--exclude-standard", "-z"];
+        let untracked = run_git(&self.repo_root, &untracked)?;
+        let untracked = untracked.split_terminator('\0');
+        gone.extend(untracked.map(|path| own_path(&self.repo_root.join(path))));
+        let blobs = Blobs::of(&self.repo_root)?;
+        let contents = move |path: &Path| Some(blobs.read(texts.get(path)?));
+        let top = &self.repo_root;
+        Ok(ProjectTree::of_commit(top, gone, there, Box::new(contents)))
+    }
+
+    /// The Python files below `root` that git takes for renamed since the base, as the diff of
+    /// the run pairs them ([`super::collect`]): the path of each now by the one it had, relative
+    /// to `root`.
+    fn renamed_files(&self, root: &Path) -> Result<FxHashMap<String, String>> {
+        let renames = self.differing("--find-renames --diff-filter=R", &["*.py", "*.pyi"])?;
+        let mut fields = renames.split_terminator('\0');
+        let rel = |path: &str| {
+            let place = self.repo_root.join(path);
+            Some(path_text(place.strip_prefix(root).ok()?))
+        };
+        let mut renamed = FxHashMap::default();
+        while let (Some(_), Some(old), Some(now)) = (fields.next(), fields.next(), fields.next()) {
+            renamed.extend(rel(old).zip(rel(now)));
+        }
+        Ok(renamed)
+    }
+
+    /// What `git diff --raw` with `options` lists of `paths` (of every path without one): the
+    /// files of the working tree that differ from the base.
+    fn differing(&self, options: &str, paths: &[&str]) -> Result<String> {
+        let args = ["diff", "--raw", "-z", "--no-ext-diff"].into_iter();
+        let args = args.chain(options.split(' ')).chain([&*self.oid, "--"]);
+        let args: Vec<&str> = args.chain(paths.iter().copied()).collect();
+        run_git(&self.repo_root, &args)
+    }
+}
+
+/// The modes by which `git diff --raw` tells what is at a path.
+const ABSENT: &str = "000000";
+const LINK: &str = "120000";
+const SUBMODULE: &str = "160000";
+
+/// What the files of the base and their modules are called now: a file keeps its reports when it
+/// moves, and so does code that names something in it.
+struct NamesNow<'b> {
+    /// The path of each renamed file by the one it had.
+    renamed: FxHashMap<String, String>,
+    /// The name of each module of the base the project still has, `None` where its files now
+    /// define several.
+    modules: FxHashMap<&'b str, Option<&'b str>>,
+    base: &'b ProjectDecls,
+}
+
+impl<'b> NamesNow<'b> {
+    fn of(
+        indexed: &'b Indexed,
+        project: &'b ProjectSources<()>,
+        renamed: FxHashMap<String, String>,
+    ) -> Self {
+        let now: FxHashMap<&str, &str> = (project.files.iter())
+            .map(|file| (file.rel.as_str(), file.module_name.as_str()))
+            .collect();
+        let mut modules = FxHashMap::default();
+        for file in &indexed.project.files {
+            let rel = renamed.get(&file.rel).unwrap_or(&file.rel);
+            if let Some(&name) = now.get(rel.as_str()) {
+                let known = modules
+                    .entry(file.module_name.as_str())
+                    .or_insert(Some(name));
+                *known = known.filter(|known| *known == name);
+            }
+        }
+        Self {
+            renamed,
+            modules,
+            base: &indexed.decls,
+        }
+    }
+
+    /// The key of a report of the base as the same report has it now.
+    fn key(&self, key: BaselineKey) -> BaselineKey {
+        // The target of an import rule is a module or a name in one. Another rule names a
+        // variable or a member as well, which may be spelled as a module is.
+        let now = self.names_in(&key.target, key.rule_code.starts_with("IMP"));
+        let mut now: Vec<&str> = now.split('|').collect();
+        // The members a call may reach are listed in the order of their names.
+        if key.target.split('|').is_sorted() {
+            now.sort_unstable();
+        }
+        BaselineKey {
+            target: now.join("|"),
+            path: (self.renamed.get(&key.path).cloned()).unwrap_or(key.path),
+            ..key
+        }
+    }
+
+    /// `text` with each dotted name in it that names a module of the base, or something the
+    /// module binds, as it is called now. A name in quotes is a key or an argument, not code.
+    fn names_in(&self, text: &str, names_modules: bool) -> String {
+        let in_name = |c: char| c.is_alphanumeric() || c == '_' || c == '.';
+        let parts = text.split_inclusive(|c| !in_name(c));
+        let mut quoted: Option<char> = None;
+        parts
+            .map(|part| {
+                let mark = part.chars().next_back().filter(|c| matches!(c, '"' | '\''));
+                if let Some(open) = quoted {
+                    quoted = quoted.filter(|_| mark != Some(open));
+                    return part.to_owned();
+                }
+                quoted = mark;
+                let name = part.trim_end_matches(|c| !in_name(c));
+                let module = module_prefix(name, |module| self.base.module(module).is_some());
+                let now = module.and_then(|module| {
+                    let of_module = name[module.len()..].strip_prefix('.');
+                    let bound = of_module.and_then(|member| member.split('.').next());
+                    let binds = |bound| self.base.module(module).is_some_and(|m| m.binds(bound));
+                    (names_modules || bound.is_some_and(binds)).then_some(module)?;
+                    let now = (*self.modules.get(module)?)?;
+                    Some(format!("{now}{}", &part[module.len()..]))
+                });
+                now.unwrap_or_else(|| part.to_owned())
+            })
+            .collect()
+    }
+}
+
+/// Let the comparison judge every report but those on suppression comments, which their line
+/// alone decides: also a report of a contract that no recorded baseline may hold.
+pub(super) fn judge_all_but_comments(diags: &mut [Diagnostic]) {
+    for d in diags {
+        d.baseline_never = is_suppression_report(&d.rule_code);
+    }
+}
+
+/// The blobs of a repository, read one at a time by a `git cat-file --batch` that waits for the
+/// next name.
+struct Blobs(Mutex<(Child, BufReader<ChildStdout>)>);
+
+impl Blobs {
+    fn of(repo_root: &Path) -> Result<Self> {
+        let mut git = Command::new("git")
+            .args(["cat-file", "--batch"])
+            .current_dir(repo_root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let answers = git.stdout.take().expect("stdout is piped");
+        Ok(Self(Mutex::new((git, BufReader::new(answers)))))
+    }
+
+    /// The contents of `blob`. git answers `<name> blob <size>`, the contents and a line end, or
+    /// `<name> missing` (a partial clone without its remote).
+    fn read(&self, blob: &str) -> std::io::Result<Vec<u8>> {
+        let mut git = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (git, answers) = &mut *git;
+        writeln!(git.stdin.as_mut().expect("stdin is piped"), "{blob}")?;
+        let mut header = String::new();
+        answers.read_line(&mut header)?;
+        let size = header.trim_end().rsplit(' ').next().map(str::parse);
+        let size: usize = size.and_then(Result::ok).ok_or(ErrorKind::NotFound)?;
+        let mut contents = vec![0; size + 1];
+        answers.read_exact(&mut contents)?;
+        contents.truncate(size);
+        Ok(contents)
+    }
+}

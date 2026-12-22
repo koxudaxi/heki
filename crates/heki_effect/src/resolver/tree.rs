@@ -1,0 +1,108 @@
+//! The files of a project as its discovery and its module layout ask for them.
+
+use heki_ast::{decode_source, read_source};
+use std::collections::BTreeSet;
+use std::io;
+use std::ops::Bound;
+use std::path::{Path, PathBuf};
+
+/// The contents of the Python file at a path where they are not those of the disk.
+pub type Contents = dyn Fn(&Path) -> Option<io::Result<Vec<u8>>> + Send + Sync;
+
+/// What a project holds: the files of the disk, or those with the differences of another state of
+/// the project, such as a commit. Every path is absolute, with only the links of its directory
+/// resolved: a symbolic link has a path of its own.
+#[derive(Default)]
+pub struct ProjectTree {
+    /// What the disk has and the project does not: files, links, and directories with all below.
+    gone: BTreeSet<PathBuf>,
+    /// The files the project has and the disk does not, or not as the file they are.
+    there: BTreeSet<PathBuf>,
+    /// Asked only for the files an analysis reads.
+    contents: Option<Box<Contents>>,
+}
+
+impl ProjectTree {
+    /// The disk without the files `gone`, which it may still list: a deletion the editor reported
+    /// (on Windows a deleted file stays listed until its last handle closes).
+    pub fn without(gone: impl IntoIterator<Item = PathBuf>) -> Self {
+        Self {
+            gone: gone.into_iter().collect(),
+            ..Self::default()
+        }
+    }
+
+    /// The tree a commit of the repository at `top` had: the disk without `gone`, and with
+    /// `there` and `contents`. A commit has no empty directory, so one that held only files of
+    /// `gone` is gone too.
+    pub fn of_commit(
+        top: &Path,
+        gone: BTreeSet<PathBuf>,
+        there: BTreeSet<PathBuf>,
+        contents: Box<Contents>,
+    ) -> Self {
+        let below_top = |dir: &&Path| dir.starts_with(top) && *dir != top;
+        let dirs: BTreeSet<PathBuf> = (gone.iter())
+            .flat_map(|path| path.ancestors().skip(1).take_while(below_top))
+            .map(Path::to_path_buf)
+            .collect();
+        let mut tree = Self {
+            gone,
+            there,
+            contents: Some(contents),
+        };
+        // A directory comes before those below it.
+        for dir in dirs.into_iter().rev() {
+            let entries = tree.entries(&dir);
+            if entries.iter().all(|entry| entry.ends_with("__pycache__")) {
+                tree.gone.insert(dir);
+            }
+        }
+        tree
+    }
+
+    /// Whether the disk has at `path` something the project does not.
+    pub fn lacks(&self, path: &Path) -> bool {
+        self.lacks_as(|| path)
+    }
+
+    /// [`Self::lacks`] for a path that takes a look at the disk to know.
+    pub fn lacks_as<P: AsRef<Path>>(&self, path: impl FnOnce() -> P) -> bool {
+        !self.gone.is_empty() && (path().as_ref().ancestors()).any(|p| self.gone.contains(p))
+    }
+
+    /// The files below `dir` that the disk does not have as they are.
+    pub fn restored(&self, dir: &Path) -> impl Iterator<Item = &PathBuf> {
+        let after = (Bound::Excluded(dir), Bound::Unbounded);
+        (self.there.range::<Path, _>(after)).take_while(move |path| path.starts_with(dir))
+    }
+
+    /// The text of the file at `path`. That of a restored file is never the disk's.
+    pub fn read(&self, path: &Path) -> io::Result<String> {
+        match self.contents.as_ref().and_then(|of| of(path)) {
+            Some(contents) => Ok(decode_source(contents?)?),
+            None if self.there.contains(path) => Err(io::ErrorKind::NotFound.into()),
+            None => read_source(path),
+        }
+    }
+
+    pub fn is_file(&self, path: &Path) -> bool {
+        self.there.contains(path) || path.is_file() && !self.lacks(path)
+    }
+
+    pub fn is_dir(&self, path: &Path) -> bool {
+        self.restored(path).next().is_some() || path.is_dir() && !self.lacks(path)
+    }
+
+    /// What `dir` holds.
+    pub fn entries(&self, dir: &Path) -> BTreeSet<PathBuf> {
+        let on_disk = (dir.read_dir().into_iter().flatten().flatten()).map(|entry| entry.path());
+        let restored = (self.restored(dir)).filter_map(|path| {
+            let below = path.strip_prefix(dir).ok()?;
+            Some(dir.join(below.components().next()?))
+        });
+        (on_disk.filter(|path| !self.lacks(path)))
+            .chain(restored)
+            .collect()
+    }
+}

@@ -42,12 +42,14 @@ shown, also with `--output-format json`, and with a baseline it shows every regr
 $ heki check --touched app/users.py
 ```
 
-Or compare with the run before the change: record the findings once in a baseline outside the
-project, and each check with it reports only the new ones.
+Or compare with the code before the change. `heki check --since HEAD` analyzes `HEAD` too and
+reports what the uncommitted changes and the untracked files add, so an old report in a function
+the change touches does not fail the run and nothing has to be recorded first. When the change is
+committed already, name the branch it goes to (`--since origin/main`). A new report in code the
+change neither touches nor calls through shows only in a check of the whole project.
 
 ```console
-$ heki check --baseline /tmp/heki-before.toml --update-baseline   # before the change
-$ heki check --baseline /tmp/heki-before.toml                       # before finishing
+$ heki check --since HEAD
 ```
 
 ## Before finishing: `heki check`
@@ -376,13 +378,14 @@ The old violations go to the baseline file, which `CODEOWNERS` protects, not to 
 An agent copies the suppression comments it sees into new code, and silences a linter or a type
 checker with a `# noqa` or a `# type: ignore` as readily as heki.
 For pull requests without a baseline yet, `heki check --since origin/main` (or the 1-line GitHub
-Action `uses: koxudaxi/heki@v0.35.0`) automatically denies newly added inline suppression comments
-(`# heki: ignore`, `# noqa`, `# type: ignore`, and other tools') on diff lines while leaving
-untouched legacy lines alone.
-For whole-repository enforcement,
+Action `uses: koxudaxi/heki@v0.35.0`) fails only on reports the base did not have. It also reports
+the comments on added or modified lines that suppress heki rules (`# heki: ignore`, a bare
+`# noqa`, a `# noqa` that names a heki rule) and leaves the comments on other lines alone.
 [`lint.inline-suppressions`](configuration.md#denying-inline-suppressions) written as a table
-reports every such comment, heki's and other tools', except where an `allow` table in `heki.toml`
-allows it, and `heki check --report-suppressed <PATH>` lists the heki reports they hide
+reports every suppression comment, heki's and other tools', except where an `allow` table in
+`heki.toml` allows it. With `--since` it reports those on added or modified lines, and without it
+those of the whole repository.
+`heki check --report-suppressed <PATH>` lists the heki reports such comments hide
 ([Auditing inline suppressions](adoption.md#auditing-inline-suppressions)).
 
 To stop agents from copying a legacy API into new code, see

@@ -4,7 +4,7 @@
 # whenever a file shrinks.
 
 crates/heki/src/cache.rs 2472
-crates/heki/src/check.rs 3109
+crates/heki/src/check.rs 3105
 crates/heki_diagnostics/src/lib.rs 4253
 crates/heki_diagnostics/src/suppression/directives.rs 2042
 crates/heki_effect/src/attempts.rs 2039
@@ -17,7 +17,7 @@ crates/heki_effect/src/infer.rs 6172
 crates/heki_effect/src/lib.rs 6435
 crates/heki_effect/src/order_flow.rs 3227
 crates/heki_effect/src/readonly.rs 2584
-crates/heki_effect/src/resolver.rs 26383
+crates/heki_effect/src/resolver.rs 26370
 crates/heki_effect/src/resolver/fields.rs 3017
 crates/heki_effect/src/resolver/fixtures.rs 2861
 crates/heki_effect/src/resolver/getattr_exports.rs 2550
@@ -34,12 +34,12 @@ crates/heki_lsp/src/engine.rs 3643
 crates/heki_rules/src/eff_rules.rs 6949
 crates/heki_rules/src/imp_rules.rs 2400
 crates/heki_rules/src/inspect.rs 2889
-crates/heki_rules/src/lib.rs 3816
+crates/heki_rules/src/lib.rs 3812
 crates/heki_rules/src/mut_rules.rs 8996
 crates/heki_rules/src/mut_rules/conditional_ownership.rs 2135
 crates/heki_rules/src/opt_rules.rs 2613
 crates/heki_rules/src/premises.rs 2214
-crates/heki_rules/src/project.rs 2921
+crates/heki_rules/src/project.rs 2919
 crates/heki_rules/src/recommend/contracts.rs 3272
 crates/heki_rules/src/recommend/types.rs 2873
 crates/heki_rules/src/unmatched.rs 3190

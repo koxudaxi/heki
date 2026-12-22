@@ -77,7 +77,7 @@ pub use unit::ModuleUnit;
 use allowance_uses::{AllowanceUses, Judging, par};
 use heki_ast::text::{KeyText, Piece, Text};
 use heki_ast::{Place, Span};
-use heki_diagnostics::{Diagnostic, RelatedLocation};
+use heki_diagnostics::{BaselineError, Diagnostic, RatchetBaseline, RelatedLocation};
 use heki_effect::code_kind::CodeKind;
 use heki_effect::positions::Relocation;
 use heki_effect::{
@@ -1270,24 +1270,20 @@ pub fn reports_groups(code: &str) -> bool {
 /// The Ratchet baseline at `path` as the rules read it: the entries of a rule reporting groups
 /// are of groups ([`reports_groups`]), and an unresolved code and the code its reports take once
 /// resolved ([`RuleMeta::resolved_code`]) are matched as one family.
-pub fn load_baseline(
-    path: &std::path::Path,
-) -> Result<heki_diagnostics::RatchetBaseline, heki_diagnostics::BaselineError> {
-    parse_baseline(&heki_diagnostics::RatchetBaseline::read_text(path)?, path)
+pub fn load_baseline(path: &Path) -> Result<RatchetBaseline, BaselineError> {
+    parse_baseline(&RatchetBaseline::read_text(path)?, path)
 }
 
 /// [`load_baseline`] of `text`, read from the file at `path`.
-pub fn parse_baseline(
-    text: &str,
-    path: &std::path::Path,
-) -> Result<heki_diagnostics::RatchetBaseline, heki_diagnostics::BaselineError> {
-    let families = (CORE_RULES.iter())
-        .filter_map(|rule| Some((rule.code, rule.resolved_code?)))
-        .collect();
-    Ok(
-        heki_diagnostics::RatchetBaseline::from_toml_str(text, path, reports_groups)?
-            .with_families(families),
-    )
+pub fn parse_baseline(text: &str, path: &Path) -> Result<RatchetBaseline, BaselineError> {
+    RatchetBaseline::from_toml_str(text, path, reports_groups).map(matching_code_families)
+}
+
+/// `baseline` with an unresolved code and the code its reports take once resolved matched as one.
+pub fn matching_code_families(baseline: RatchetBaseline) -> RatchetBaseline {
+    let families = CORE_RULES.iter();
+    let families = families.filter_map(|rule| Some((rule.code, rule.resolved_code?)));
+    baseline.with_families(families.collect())
 }
 
 // ==================================================================== project check

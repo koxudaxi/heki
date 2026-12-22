@@ -12,8 +12,8 @@ use crate::project::{
 use heki_ast::LineIndex;
 use heki_diagnostics::RatchetBaseline;
 use heki_effect::{
-    ModuleFound, ModuleLayout, ProjectDeclarations, ProjectDecls, is_source_dir, is_stub,
-    module_name_for_path, module_precedence, module_prefix,
+    ModuleFound, ModuleLayout, ProjectDeclarations, ProjectDecls, ProjectTree, is_source_dir,
+    is_stub, module_name_for_path, module_precedence, module_prefix,
 };
 use heki_env::HekiConfig;
 use heki_semantic::ModuleImport;
@@ -477,7 +477,7 @@ pub(super) struct Missed<'p> {
 
 impl<'p> Missed<'p> {
     pub(super) fn of(project: Searched<'p>, left_out: Option<&'p [LeftOutFile]>) -> Self {
-        let env = project.env;
+        let (env, disk) = (project.env, &ProjectTree::default());
         let tree = python_files(project, left_out.unwrap_or_default());
         let current = Names::under(&tree, &env.layout);
         let roots = &env.layout.source_roots;
@@ -496,7 +496,7 @@ impl<'p> Missed<'p> {
                     && !holds_fixture_data(&dir)
                     && *source_dirs
                         .entry(dir.clone())
-                        .or_insert_with(|| is_source_dir(&env.root.join(&dir), &Path::is_file));
+                        .or_insert_with(|| is_source_dir(&env.root.join(&dir), disk));
                 let dotted = is_source_dir
                     .then(|| module_name_for_path(Path::new(&parts[i..].join("/"))))
                     .flatten();

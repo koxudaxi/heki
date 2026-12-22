@@ -1,27 +1,31 @@
 //! `heki check --since <ref>`: diff-only PR gate backed by full-project analysis.
 //!
 //! Collects changed/added `.py`/`.pyi` files and 1-based added/modified line ranges from git,
-//! activates `lint.inline-suppressions = { deny = "all" }` on diff lines unless explicitly set to
-//! `"allow"`, and filters reported diagnostics to added/modified lines, touched function spans, or
-//! call-chain hops introduced by the diff.
+//! reads an unset `lint.inline-suppressions` as `"report"`, and filters reported diagnostics to
+//! added/modified lines, touched function spans, or call-chain hops introduced by the diff, less
+//! those the base of the diff had already ([`base`]).
 
-use crate::OutputFormat;
+mod base;
+
 use crate::check::{log_line, shown_text};
+use crate::{CheckArgs, OutputFormat};
 use anyhow::Result;
+use base::{Base, judge_all_but_comments};
 use heki_ast::raw_ast::{ExceptHandler, Stmt};
 use heki_ast::{LineIndex, Ranged, Span};
-use heki_diagnostics::{Diagnostic, TextEdit, UnresolvedSite};
+use heki_diagnostics::{Diagnostic, RatchetBaseline, TextEdit, UnresolvedSite};
 use heki_env::problem::INVALID_SYNTAX;
-use heki_env::{
-    DeniedTools, Docs, EveryTool, InlineSuppressionTable, InlineSuppressionWord,
-    InlineSuppressions, LintConfig, Problem,
+use heki_env::{Docs, InlineSuppressionWord, InlineSuppressions, LintConfig, Problem};
+use heki_rules::project::{
+    FileError, Project, ProjectSources, RulesRun, canonical, is_suppression_report, regressed,
 };
-use heki_rules::project::{FileError, Project, canonical, is_suppression_report};
-use heki_rules::recommend;
+use heki_rules::{FoldedCount, recommend};
 use rustc_hash::FxHashMap;
 use std::borrow::Cow;
+use std::cell::{Cell, OnceCell};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::rc::Rc;
 
 /// 1-based line ranges added or modified in one file, kept sorted and merged for O(log N) lookup.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,19 +146,27 @@ pub(crate) struct SinceDiff {
     pub(crate) git_ref: String,
     /// Keyed by canonical path on disk.
     files: FxHashMap<PathBuf, FileChanges>,
+    base: Rc<Base>,
 }
 
 impl SinceDiff {
+    /// The diff of the files as they are now, against the same base.
+    pub(crate) fn again(&self, analyzed_paths: &[PathBuf]) -> Result<Self> {
+        let now = collect(&self.git_ref, analyzed_paths)?;
+        let base = Rc::clone(&self.base);
+        Ok(Self { base, ..now })
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.files.is_empty()
     }
 
     /// Remap a file's recorded diff ranges after an in-memory fix pass changes line numbers.
-    pub(crate) fn remap_file(&mut self, path: &Path, old_source: &str, edits: &[&TextEdit]) {
+    pub(crate) fn remap_file(&mut self, path: &Path, old_source: &str, edits: Vec<&TextEdit>) {
         if let Ok(canon) = canonical(path)
             && let Some(changes) = self.files.get_mut(&canon)
         {
-            changes.remap(old_source, edits);
+            changes.remap(old_source, &edits);
         }
     }
 
@@ -201,6 +213,8 @@ impl SinceDiff {
         ResolvedSince {
             git_ref: self.git_ref.clone(),
             files,
+            base: Rc::clone(&self.base),
+            left_out: Cell::default(),
         }
     }
 }
@@ -208,7 +222,7 @@ impl SinceDiff {
 /// Emit empty output when `--since` finds zero changed or untracked Python files.
 pub(crate) fn finish_empty(
     git_ref: &str,
-    args: &crate::CheckArgs,
+    args: &CheckArgs,
     styles: &heki_diagnostics::Stylesheet,
 ) -> Result<std::process::ExitCode> {
     let format = crate::check::format_of(args.output_format);
@@ -259,11 +273,15 @@ impl FileDiffInfo {
 pub(crate) struct ResolvedSince {
     pub(crate) git_ref: String,
     files: FxHashMap<PathBuf, FileDiffInfo>,
+    base: Rc<Base>,
+    /// How many reports of the changes [`Self::keep`] left out, as the base had them.
+    left_out: Cell<usize>,
 }
 
 impl ResolvedSince {
-    pub(crate) fn file_count(&self) -> usize {
-        self.files.len()
+    /// The git ref and the number of changed files, as the last line of a text run names them.
+    pub(crate) fn summary(&self) -> (&str, usize) {
+        (&self.git_ref, self.files.len())
     }
 
     pub(crate) fn contains_file(&self, path: &Path) -> bool {
@@ -304,8 +322,81 @@ impl ResolvedSince {
         })
     }
 
-    pub(crate) fn keep(&self, diags: &mut Vec<Diagnostic>) {
+    /// Whether `diags`, or the files of `project` that do not parse, have a report of the changes
+    /// that the base may have had.
+    pub(crate) fn compares(&self, diags: &[Diagnostic], project: &ProjectSources<()>) -> bool {
+        (diags.iter()).any(|d| !is_suppression_report(&d.rule_code) && self.matches(d))
+            || (project.errors.iter()).any(|e| self.files.contains_key(&e.path))
+    }
+
+    /// Keep the reports of `diags`, the ones of `all` that a baseline leaves in their order,
+    /// that belong to the changes and that the base did not have. `all` is every report of the
+    /// run `run` of `project`: what a baseline or a line outside the changes holds back takes its
+    /// part of what the base had. The base is analyzed only when a report is left to compare.
+    pub(crate) fn keep(
+        &self,
+        diags: &mut Vec<Diagnostic>,
+        all: &[Diagnostic],
+        args: &CheckArgs,
+        project: &ProjectSources<()>,
+        run: &RulesRun<'_>,
+    ) {
         diags.retain(|d| self.matches(d));
+        if diags.iter().any(|d| !is_suppression_report(&d.rule_code))
+            && let Some([old, _]) = self.base.reports(args, project, run)
+        {
+            let there = leave_out(diags, all, old, project);
+            self.left_out.set(FoldedCount::of(there.iter()).shown());
+        }
+    }
+
+    /// Keep the `errors` of a preview, which shows no other report, whose report the base did not
+    /// have, and say how many reports it had ([`Self::note`]).
+    pub(crate) fn keep_errors(
+        &self,
+        errors: &mut Vec<&FileError>,
+        args: &CheckArgs,
+        project: &ProjectSources<()>,
+        run: &RulesRun<'_>,
+    ) {
+        let all: Vec<Diagnostic> = errors.iter().filter_map(|e| e.diagnostic()).collect();
+        let (mut new, of_rules) = (all.clone(), self.left_out.take());
+        self.keep(&mut new, &all, args, project, run);
+        self.left_out.set(of_rules + self.left_out.get());
+        errors.retain(|e| !e.kind.is_report() || new.iter().any(|d| d.path == e.path));
+        self.note(args.output_format);
+    }
+
+    /// Say how many reports of the changes were left out as the base had them, or why none was.
+    pub(crate) fn note(&self, format: OutputFormat) {
+        let (git_ref, left_out) = (&self.git_ref, self.left_out.get());
+        if let Some(Err(cause)) = self.base.reports.get() {
+            log!(
+                format,
+                "note: heki could not analyze the project at `{git_ref}` ({cause}), so a report may have been there already"
+            );
+        } else if left_out > 0 {
+            log!(
+                format,
+                "note: {left_out} report(s) in the changed code were there at `{git_ref}` and do not fail this run"
+            );
+        }
+    }
+
+    /// How many of `withheld`, which the run of `all` withholds, belong to the changes, counted as
+    /// output prints them: without those the base had, if it was analyzed for other reports.
+    pub(crate) fn withheld(
+        &self,
+        withheld: &[Diagnostic],
+        all: &[Diagnostic],
+        project: &ProjectSources<()>,
+    ) -> FoldedCount {
+        let mut new = withheld.to_vec();
+        new.retain(|d| self.matches(d));
+        if let Some(Ok([_, old])) = self.base.reports.get() {
+            leave_out(&mut new, &[all, withheld].concat(), old, project);
+        }
+        FoldedCount::of(new.iter())
     }
 
     /// Keep only file errors belonging to changed files and log a single note for untouched files
@@ -342,19 +433,29 @@ impl ResolvedSince {
     }
 }
 
-/// Activate `lint.inline-suppressions = { deny = "all" }` under `--since` unless the
-/// configuration explicitly sets `inline-suppressions = "allow"` or supplies a custom table.
+/// Take out of `diags`, some of `all` in their order, those that `old`, the reports of the base,
+/// holds of all of them.
+fn leave_out(
+    diags: &mut Vec<Diagnostic>,
+    all: &[Diagnostic],
+    old: &RatchetBaseline,
+    project: &ProjectSources<()>,
+) -> Vec<Diagnostic> {
+    let mut judged = all.to_vec();
+    judge_all_but_comments(&mut judged);
+    let new = regressed(old, &judged, &project.baseline_key());
+    let mut all = all.iter().zip(new);
+    let mut is_new = |d: &Diagnostic| all.find(|(of, _)| *of == d).is_some_and(|(_, new)| new);
+    let (new, there) = diags.drain(..).partition(|d| is_new(d));
+    *diags = new;
+    there
+}
+
+/// Read an unset `lint.inline-suppressions` as `"report"` under `--since`: an added comment that
+/// suppresses heki rules is reported. What the configuration sets is kept.
 pub(crate) fn apply_inline_policy(lint: &mut LintConfig) {
-    match lint.inline_suppressions {
-        Some(InlineSuppressions::Word(InlineSuppressionWord::Allow))
-        | Some(InlineSuppressions::Table(_)) => {}
-        None | Some(InlineSuppressions::Word(InlineSuppressionWord::Report)) => {
-            lint.inline_suppressions = Some(InlineSuppressions::Table(InlineSuppressionTable {
-                deny: Some(DeniedTools::All(EveryTool::All)),
-                ..InlineSuppressionTable::default()
-            }));
-        }
-    }
+    lint.inline_suppressions
+        .get_or_insert(InlineSuppressions::Word(InlineSuppressionWord::Report));
 }
 
 /// Collect changed and untracked Python files relative to `git_ref` from the git repository
@@ -380,6 +481,8 @@ pub(crate) fn collect(git_ref: &str, analyzed_paths: &[PathBuf]) -> Result<Since
     let diff_args = [
         "-c",
         "core.quotepath=false",
+        "-c",
+        "diff.renames=true",
         "-c",
         "diff.noprefix=false",
         "-c",
@@ -425,9 +528,15 @@ pub(crate) fn collect(git_ref: &str, analyzed_paths: &[PathBuf]) -> Result<Since
             files.insert(canon, changes);
         }
     }
+    let base = Rc::new(Base {
+        repo_root,
+        oid: base_oid,
+        reports: OnceCell::new(),
+    });
     Ok(SinceDiff {
         git_ref: git_ref.to_owned(),
         files,
+        base,
     })
 }
 
@@ -441,7 +550,9 @@ fn git_toplevel(dir: &Path) -> Result<PathBuf> {
                 .into(),
         );
     }
-    Ok(PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()))
+    Ok(canonical(Path::new(
+        String::from_utf8_lossy(&out.stdout).trim(),
+    ))?)
 }
 
 fn resolve_base_oid(repo_root: &Path, git_ref: &str) -> Result<String> {
@@ -477,7 +588,10 @@ fn run_git(repo_root: &Path, args: &[&str]) -> Result<String> {
 }
 
 fn git_output(dir: &Path, args: &[&str]) -> Result<std::process::Output> {
-    Ok(Command::new("git").arg("-C").arg(dir).args(args).output()?)
+    // A diff refreshes the index file unless it is told not to.
+    let reads_only = ["-c", "diff.autoRefreshIndex=false", "-C"];
+    let mut git = Command::new("git");
+    Ok(git.args(reads_only).arg(dir).args(args).output()?)
 }
 
 fn is_python_path(path: &Path) -> bool {
@@ -851,6 +965,12 @@ class Foo:
         let resolved = ResolvedSince {
             git_ref: "HEAD".to_owned(),
             files: resolved_files,
+            base: Rc::new(Base {
+                repo_root: PathBuf::new(),
+                oid: String::new(),
+                reports: OnceCell::new(),
+            }),
+            left_out: Cell::default(),
         };
         let diag = Diagnostic {
             path: PathBuf::from("caller.py"),
@@ -892,49 +1012,5 @@ class Foo:
             takes_report_of: Vec::new(),
         };
         assert!(resolved.matches(&diag));
-    }
-
-    #[test]
-    fn apply_inline_policy_enables_deny_all_unless_explicitly_allowed_or_configured() {
-        let mut unset = LintConfig::default();
-        apply_inline_policy(&mut unset);
-        assert!(matches!(
-            unset.inline_suppressions,
-            Some(InlineSuppressions::Table(ref t)) if t.denied() == heki_env::ToolSet::ALL
-        ));
-
-        let mut report = LintConfig {
-            inline_suppressions: Some(InlineSuppressions::Word(InlineSuppressionWord::Report)),
-            ..LintConfig::default()
-        };
-        apply_inline_policy(&mut report);
-        assert!(matches!(
-            report.inline_suppressions,
-            Some(InlineSuppressions::Table(ref t)) if t.denied() == heki_env::ToolSet::ALL
-        ));
-
-        let mut allow = LintConfig {
-            inline_suppressions: Some(InlineSuppressions::Word(InlineSuppressionWord::Allow)),
-            ..LintConfig::default()
-        };
-        apply_inline_policy(&mut allow);
-        assert_eq!(
-            allow.inline_suppressions,
-            Some(InlineSuppressions::Word(InlineSuppressionWord::Allow))
-        );
-
-        let custom_table = InlineSuppressionTable {
-            deny: Some(DeniedTools::Names(vec![heki_env::SuppressionTools::Heki])),
-            ..InlineSuppressionTable::default()
-        };
-        let mut custom = LintConfig {
-            inline_suppressions: Some(InlineSuppressions::Table(custom_table.clone())),
-            ..LintConfig::default()
-        };
-        apply_inline_policy(&mut custom);
-        assert_eq!(
-            custom.inline_suppressions,
-            Some(InlineSuppressions::Table(custom_table))
-        );
     }
 }

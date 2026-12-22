@@ -1,7 +1,7 @@
 //! The members of the project's workspaces ([`WorkspaceMembers`]) in the module layout: each
 //! member's own layout, the way installing the member puts its packages on the import path.
 
-use super::{is_source_dir, source_roots};
+use super::{ProjectTree, is_source_dir, source_roots};
 use globset::{GlobBuilder, GlobMatcher};
 use heki_env::WorkspaceMembers;
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,7 +22,7 @@ pub(super) struct MemberLayout {
 pub(super) fn member_dirs(
     root: &Path,
     workspaces: &[WorkspaceMembers],
-    is_file: &dyn Fn(&Path) -> bool,
+    files: &ProjectTree,
 ) -> BTreeSet<String> {
     let mut members: BTreeSet<String> = BTreeSet::new();
     for workspace in workspaces {
@@ -32,9 +32,9 @@ pub(super) fn member_dirs(
             .filter_map(|pattern| matcher(pattern, false))
             .collect();
         for pattern in &workspace.members {
-            members.extend(expand(root, pattern).into_iter().filter(|member| {
+            members.extend(expand(root, pattern, files).into_iter().filter(|member| {
                 !member.is_empty()
-                    && is_file(&root.join(member).join("pyproject.toml"))
+                    && files.is_file(&root.join(member).join("pyproject.toml"))
                     && !exclude.iter().any(|g| g.is_match(member))
             }));
         }
@@ -48,16 +48,16 @@ pub(super) fn member_dirs(
 pub(super) fn member_layout(
     root: &Path,
     workspaces: &[WorkspaceMembers],
-    is_file: &dyn Fn(&Path) -> bool,
+    files: &ProjectTree,
 ) -> MemberLayout {
-    let members = member_dirs(root, workspaces, is_file);
+    let members = member_dirs(root, workspaces, files);
     let mut layout = MemberLayout::default();
     let mut holders: BTreeMap<String, Vec<&str>> = BTreeMap::new();
     for member in &members {
         let dir = root.join(member);
-        let own = source_roots(&dir, None, is_file);
+        let own = source_roots(&dir, None, files);
         if own.is_empty() {
-            for package in packages_in(&dir, is_file) {
+            for package in packages_in(&dir, files) {
                 holders.entry(package).or_default().push(member);
             }
         } else {
@@ -79,21 +79,20 @@ pub(super) fn member_layout(
 }
 
 /// The regular packages directly in `dir` (`beta/__init__.py`), by name.
-fn packages_in(dir: &Path, is_file: &dyn Fn(&Path) -> bool) -> Vec<String> {
-    subdirectories(dir)
-        .filter(|(path, _)| !is_source_dir(path, is_file))
+fn packages_in(dir: &Path, files: &ProjectTree) -> Vec<String> {
+    subdirectories(dir, files)
+        .filter(|(path, _)| !is_source_dir(path, files))
         .map(|(_, name)| name)
         .collect()
 }
 
 /// The directories in `dir` with their names (a name that is not UTF-8 names no module).
-fn subdirectories(dir: &Path) -> impl Iterator<Item = (std::path::PathBuf, String)> {
-    dir.read_dir()
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.is_dir())
+fn subdirectories(
+    dir: &Path,
+    files: &ProjectTree,
+) -> impl Iterator<Item = (std::path::PathBuf, String)> {
+    (files.entries(dir).into_iter())
+        .filter(|path| files.is_dir(path))
         .filter_map(|path| {
             let name = path.file_name()?.to_str()?.to_owned();
             Some((path, name))
@@ -102,14 +101,14 @@ fn subdirectories(dir: &Path) -> impl Iterator<Item = (std::path::PathBuf, Strin
 
 /// The project-relative directories below `root` that the `members` glob `pattern` names. A
 /// `*` stays within one path segment, and `**` spans several, as uv's globs do.
-fn expand(root: &Path, pattern: &str) -> Vec<String> {
+fn expand(root: &Path, pattern: &str, files: &ProjectTree) -> Vec<String> {
     let Some(segments) = segments(pattern) else {
         return Vec::new();
     };
     let literal = segments.iter().take_while(|s| !is_glob(s)).count();
     let base = segments[..literal].join("/");
     if literal == segments.len() {
-        return if root.join(&base).is_dir() {
+        return if files.is_dir(&root.join(&base)) {
             vec![base]
         } else {
             Vec::new()
@@ -125,7 +124,7 @@ fn expand(root: &Path, pattern: &str) -> Vec<String> {
         Some(rest.len())
     };
     let mut out = Vec::new();
-    walk_dirs(root, &base, depth, &mut |rel| {
+    walk_dirs((root, files), &base, depth, &mut |rel| {
         if glob.is_match(rel) {
             out.push(rel.to_owned());
         }
@@ -135,13 +134,18 @@ fn expand(root: &Path, pattern: &str) -> Vec<String> {
 
 /// Every directory below the project-relative `dir`, at most `depth` levels down (`None`: all of
 /// them, without following symbolic links, which may loop).
-fn walk_dirs(root: &Path, dir: &str, depth: Option<usize>, found: &mut dyn FnMut(&str)) {
+fn walk_dirs(
+    (root, files): (&Path, &ProjectTree),
+    dir: &str,
+    depth: Option<usize>,
+    found: &mut dyn FnMut(&str),
+) {
     let deeper = match depth {
         Some(0) => return,
         Some(d) => Some(d - 1),
         None => None,
     };
-    for (path, name) in subdirectories(&root.join(dir)) {
+    for (path, name) in subdirectories(&root.join(dir), files) {
         let rel = [dir, name.as_str()]
             .iter()
             .filter(|part| !part.is_empty())
@@ -150,7 +154,7 @@ fn walk_dirs(root: &Path, dir: &str, depth: Option<usize>, found: &mut dyn FnMut
             .join("/");
         found(&rel);
         if depth.is_some() || !path.is_symlink() {
-            walk_dirs(root, &rel, deeper, found);
+            walk_dirs((root, files), &rel, deeper, found);
         }
     }
 }

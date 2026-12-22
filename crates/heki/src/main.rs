@@ -285,9 +285,10 @@ struct CheckArgs {
     /// Check only code added or modified since git REF (for example `origin/main` or `HEAD~1`),
     /// plus untracked Python files. The analysis still covers PATHS for cross-file soundness,
     /// while reported findings are filtered to added/modified lines, touched functions, and
-    /// call-chain hops introduced by the diff. Inline suppression comments (`# heki: ignore`,
-    /// `# noqa`, `# type: ignore`, ...) introduced on added/modified lines are denied by default
-    /// unless the configuration explicitly sets `lint.inline-suppressions = "allow"`.
+    /// call-chain hops introduced by the diff, and those the code had at REF already are left out
+    /// (a note counts them). A comment on an added/modified line that suppresses
+    /// heki rules (`# heki: ignore`, a bare `# noqa`, a `# noqa` that names a heki rule) is
+    /// reported unless the configuration sets `lint.inline-suppressions`, which then decides.
     #[arg(
         long,
         value_name = "REF",

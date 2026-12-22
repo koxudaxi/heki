@@ -7,7 +7,7 @@
 use super::{Analyzed, BaselineSplit, printed};
 use crate::experimental::experimental_rule;
 use crate::precision::{self, PublishedMeasurement};
-use crate::project::{ParsedFile, regressed};
+use crate::project::{ParsedFile, baseline_key, regressed};
 use crate::selection::RuleSelection;
 use crate::{Activation, CORE_RULES, Certainty, Consequence, RuleMeta};
 use heki_diagnostics::{Diagnostic, RatchetBaseline, Stylesheet};
@@ -340,7 +340,7 @@ fn split(
     added: &[&Diagnostic],
 ) -> BaselineSplit {
     let all: Vec<Diagnostic> = shown.iter().chain(added).map(|d| (*d).clone()).collect();
-    let flags = regressed(baseline, &all, files);
+    let flags = regressed(baseline, &all, &baseline_key(files));
     let (regressions, allowed): (Vec<_>, Vec<_>) = all
         .into_iter()
         .zip(flags)

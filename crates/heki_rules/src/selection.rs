@@ -554,17 +554,20 @@ pub fn shows_next_steps(cfg: &HekiConfig, baseline: bool) -> bool {
 /// while a report whose premises heki could not establish may be wrong about the code. Nothing
 /// withheld, no line: the heuristic
 /// rules that are off alone are no report the run held back. Only a run [`shows_next_steps`] of
-/// the project configured by `cfg`, run with a `baseline` or without, has it.
+/// the project configured by `cfg`, run with a `baseline` or without, has it. With the option, a
+/// run over the changes `since` a git ref lists only what the ref did not have.
 pub fn heuristic_hint(
     withheld: &crate::FoldedCount,
     cfg: &HekiConfig,
     baseline: bool,
+    since: Option<&str>,
 ) -> Option<String> {
     let reports: usize = withheld.by_rule().values().sum();
+    let listed = since.map_or("them".into(), |at| format!("those `{at}` did not have"));
     (reports > 0 && shows_next_steps(cfg, baseline)).then(|| {
         format!(
             "Not shown: {reports} heuristic report(s), which may be wrong about the code \
-             (`--heuristic` lists them)."
+             (`--heuristic` lists {listed})."
         )
     })
 }
@@ -820,7 +823,8 @@ mod tests {
             heuristic_hint(
                 &crate::FoldedCount::default(),
                 &HekiConfig::default(),
-                false
+                false,
+                None
             ),
             None
         );

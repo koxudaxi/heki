@@ -512,14 +512,14 @@ fn broken_files_collapse_into_a_line_per_severity() {
         p.write(&format!("tests/data/bad_{i}.py"), BROKEN);
     }
     let run = || p.heki(&["check", "--output-format", "concise"]);
-    let note = |dir: &str| {
+    let note = |dir: &str, fails: &str| {
         format!(
-            "Skipped 6 file(s) with syntax errors (`{dir}/bad_1.py`, `{dir}/bad_2.py`, `{dir}/bad_3.py`, ...)"
+            "6 file(s) do not parse{fails} (`{dir}/bad_1.py`, `{dir}/bad_2.py`, `{dir}/bad_3.py`, ...)"
         )
     };
     let (code, stdout, stderr) = run();
     assert_eq!((code, stdout.as_str()), (0, ""), "{stderr}");
-    assert!(stderr.contains(&note("tests/data")), "{stderr}");
+    assert!(stderr.contains(&note("tests/data", "")), "{stderr}");
     // A broken application file is shown beside them.
     p.write("web/bad_1.py", BROKEN);
     let (code, stdout, stderr) = run();
@@ -530,7 +530,7 @@ fn broken_files_collapse_into_a_line_per_severity() {
     );
     assert!(
         stderr.contains("Found 1 error(s) and 6 warning(s) in 7 file(s)")
-            && stderr.contains(&note("tests/data")),
+            && stderr.contains(&note("tests/data", "")),
         "{stderr}"
     );
     for i in 2..=6 {
@@ -539,7 +539,19 @@ fn broken_files_collapse_into_a_line_per_severity() {
     let (code, stdout, stderr) = run();
     assert_eq!((code, stdout.as_str()), (1, ""), "{stderr}");
     assert!(
-        stderr.contains(&note("tests/data")) && stderr.contains(&note("web")),
+        stderr.contains(&note("tests/data", ""))
+            && stderr.contains(&note("web", " and fail the run")),
+        "{stderr}"
+    );
+    let (_, _, stderr) = p.heki(&[
+        "check",
+        "--output-format",
+        "concise",
+        "--fail-on",
+        "warning",
+    ]);
+    assert!(
+        stderr.contains(&note("tests/data", " and fail the run")),
         "{stderr}"
     );
 }

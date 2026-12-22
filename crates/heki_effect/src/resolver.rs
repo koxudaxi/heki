@@ -77,6 +77,8 @@ pub use public::{ImportFinds, ModuleFound, PublicMembers, PublicModule};
 mod returns;
 mod sentinels;
 pub(crate) mod stores;
+mod tree;
+pub use tree::ProjectTree;
 mod type_names;
 mod workspace;
 
@@ -550,16 +552,12 @@ pub enum Distribution {
 
 impl Distribution {
     /// The distribution of the project at `root`, as its `pyproject.toml` describes the build
-    /// (`build`), with the build files at the root (`is_file`): a `setup.py`, and a `setup.cfg`
+    /// (`build`), with the build files at the root (`files`): a `setup.py`, and a `setup.cfg`
     /// that configures setuptools ([`heki_env::setup_cfg_builds`]).
-    fn detect(
-        root: &Path,
-        build: Option<&heki_env::Build>,
-        is_file: &dyn Fn(&Path) -> bool,
-    ) -> Self {
+    fn detect(root: &Path, build: Option<&heki_env::Build>, files: &ProjectTree) -> Self {
         let setup_cfg = root.join("setup.cfg");
         let configures = || {
-            is_file(&setup_cfg)
+            files.is_file(&setup_cfg)
                 && std::fs::read_to_string(&setup_cfg)
                     .is_ok_and(|text| heki_env::setup_cfg_builds(&text))
         };
@@ -567,7 +565,7 @@ impl Distribution {
             Some(heki_env::Build {
                 unread: Some(what), ..
             }) => Self::Unread(what.clone()),
-            _ if is_file(&root.join("setup.py")) => Self::Unread("`setup.py`".to_owned()),
+            _ if files.is_file(&root.join("setup.py")) => Self::Unread("`setup.py`".to_owned()),
             Some(b) if b.setuptools && configures() => Self::Unread("`setup.cfg`".to_owned()),
             Some(_) => Self::Read,
             None if configures() => Self::Unread("`setup.cfg`".to_owned()),
@@ -580,8 +578,7 @@ impl ModuleLayout {
     /// The `pyproject.toml` of every workspace member of the project at `root`: the files that
     /// decide which packages the layout holds ([`Self::detect`]), besides the root's own.
     pub fn member_manifests(root: &Path, cfg: &HekiConfig) -> Vec<PathBuf> {
-        let is_file = |p: &Path| p.is_file();
-        (workspace::member_dirs(root, &cfg.workspaces, &is_file).into_iter())
+        (workspace::member_dirs(root, &cfg.workspaces, &ProjectTree::default()).into_iter())
             .map(|member| root.join(member).join("pyproject.toml"))
             .collect()
     }
@@ -590,33 +587,30 @@ impl ModuleLayout {
     /// detects ([`detect_source_roots`]) and those of the members of the project's uv, Hatch,
     /// and PDM workspaces (`HekiConfig::workspaces`).
     pub fn detect(root: &Path, cfg: &HekiConfig) -> Self {
-        Self::detect_without(root, cfg, &|_| false)
+        Self::detect_in(root, cfg, &ProjectTree::default())
     }
 
-    /// [`Self::detect`] with the files `gone` names counted absent, although the disk may still
-    /// list them: a deletion the editor reported (on Windows a deleted file stays listed until
-    /// its last handle closes).
-    pub fn detect_without(root: &Path, cfg: &HekiConfig, gone: &dyn Fn(&Path) -> bool) -> Self {
-        let is_file = |p: &Path| p.is_file() && !gone(p);
+    /// [`Self::detect`] for a project that holds `files`.
+    pub fn detect_in(root: &Path, cfg: &HekiConfig, files: &ProjectTree) -> Self {
         let (source_roots, member_packages) = match &cfg.src {
             Some(dirs) => (
                 dirs.iter().filter(|d| !d.is_empty()).cloned().collect(),
                 Vec::new(),
             ),
             None => {
-                let mut roots = source_roots(root, cfg.project_name.as_deref(), &is_file);
-                let members = workspace::member_layout(root, &cfg.workspaces, &is_file);
+                let mut roots = source_roots(root, cfg.project_name.as_deref(), files);
+                let members = workspace::member_layout(root, &cfg.workspaces, files);
                 roots.extend(members.source_roots);
                 (roots, members.packages)
             }
         };
         let root_is_package = source_roots.is_empty()
             && member_packages.is_empty()
-            && is_file(&root.join("__init__.py"));
+            && files.is_file(&root.join("__init__.py"));
         Self {
-            root_package: root_is_package.then(|| Arc::new(root_package(root, &is_file))),
-            build_script: is_file(&root.join("setup.py")),
-            distribution: Distribution::detect(root, cfg.build.as_ref(), &is_file),
+            root_package: root_is_package.then(|| Arc::new(root_package(root, files))),
+            build_script: files.is_file(&root.join("setup.py")),
+            distribution: Distribution::detect(root, cfg.build.as_ref(), files),
             source_roots,
             member_packages,
         }
@@ -659,11 +653,11 @@ impl ModuleLayout {
 /// A directory that is not a package (no `__init__.py`, or a stub for one). As a source root it
 /// holds the project's top-level packages, namespace packages, and modules (`src/` is the layout
 /// packaging tools install from); a regular package is imported by its own name (`src.pkg`).
-pub fn is_source_dir(dir: &Path, is_file: &dyn Fn(&Path) -> bool) -> bool {
-    dir.is_dir()
+pub fn is_source_dir(dir: &Path, files: &ProjectTree) -> bool {
+    files.is_dir(dir)
         && !["__init__.py", "__init__.pyi"]
             .iter()
-            .any(|f| is_file(&dir.join(f)))
+            .any(|f| files.is_file(&dir.join(f)))
 }
 
 /// The source roots ty detects without a configured one: `src`, `<project-name>` when
@@ -671,24 +665,20 @@ pub fn is_source_dir(dir: &Path, is_file: &dyn Fn(&Path) -> bool) -> bool {
 /// is not a package and holds a Python file ([`holds_python`]). `project_name` is `project.name`
 /// of the `pyproject.toml`, else the root's own name.
 pub fn detect_source_roots(root: &Path, project_name: Option<&str>) -> Vec<String> {
-    source_roots(root, project_name, &Path::is_file)
+    source_roots(root, project_name, &ProjectTree::default())
 }
 
-/// [`detect_source_roots`], with `is_file` telling which package markers are there.
-fn source_roots(
-    root: &Path,
-    project_name: Option<&str>,
-    is_file: &dyn Fn(&Path) -> bool,
-) -> Vec<String> {
+/// [`detect_source_roots`] in a project that holds `files`.
+fn source_roots(root: &Path, project_name: Option<&str>, files: &ProjectTree) -> Vec<String> {
     let own_name = root.file_name().and_then(|n| n.to_str());
     let named = project_name
         .or(own_name)
-        .filter(|name| root.join(name).join(name).is_dir());
+        .filter(|name| files.is_dir(&root.join(name).join(name)));
     let mut roots: Vec<String> = Vec::new();
     for dir in ["src"].into_iter().chain(named).chain(["python"]) {
         let path = root.join(dir);
-        if is_source_dir(&path, is_file)
-            && holds_python(&path, is_file)
+        if is_source_dir(&path, files)
+            && holds_python(&path, files)
             && !roots.iter().any(|r| r == dir)
         {
             roots.push(dir.to_owned());
@@ -702,26 +692,23 @@ fn source_roots(
 /// crate of a mixed project, its Python package at the root) changes no import there, while
 /// heki's src layout would make the root package development code
 /// ([`crate::code_kind::code_kind`]).
-fn holds_python(dir: &Path, is_file: &dyn Fn(&Path) -> bool) -> bool {
-    (dir.read_dir().into_iter().flatten().flatten()).any(|entry| {
-        let path = entry.path();
-        match entry.file_type() {
-            Ok(kind) if kind.is_dir() => holds_python(&path, is_file),
-            _ => path.extension().is_some_and(|e| e == "py" || e == "pyi") && is_file(&path),
-        }
+fn holds_python(dir: &Path, files: &ProjectTree) -> bool {
+    let python = |path: &Path| path.extension().is_some_and(|e| e == "py" || e == "pyi");
+    (files.entries(dir).iter()).any(|path| {
+        python(path) && files.is_file(path)
+            || !path.is_symlink() && files.is_dir(path) && holds_python(path, files)
     })
 }
 
 /// The project root `root`, a package, as the imports in it may name it.
-fn root_package(root: &Path, is_file: &dyn Fn(&Path) -> bool) -> RootPackage {
-    let mut modules: Vec<String> = (root.read_dir().into_iter().flatten().flatten())
-        .filter_map(|entry| {
-            let path = entry.path();
-            let module = if path.is_dir() {
+fn root_package(root: &Path, files: &ProjectTree) -> RootPackage {
+    let mut modules: Vec<String> = (files.entries(root).iter())
+        .filter_map(|path| {
+            let module = if files.is_dir(path) {
                 path.file_name()
             } else {
                 let python = path.extension().is_some_and(|e| e == "py" || e == "pyi");
-                path.file_stem().filter(|_| python && is_file(&path))
+                path.file_stem().filter(|_| python && files.is_file(path))
             };
             // A name an import can spell: neither a cache folder (`.heki_cache`) nor `my-data`.
             let spelled = |name: &&str| {
@@ -733,7 +720,7 @@ fn root_package(root: &Path, is_file: &dyn Fn(&Path) -> bool) -> RootPackage {
     modules.sort_unstable();
     modules.dedup();
     let mut parts: Vec<&str> = (root.ancestors())
-        .take_while(|dir| is_file(&dir.join("__init__.py")))
+        .take_while(|dir| files.is_file(&dir.join("__init__.py")))
         .filter_map(|dir| dir.file_name()?.to_str())
         .collect();
     parts.reverse();
@@ -743,7 +730,7 @@ fn root_package(root: &Path, is_file: &dyn Fn(&Path) -> bool) -> RootPackage {
     let name = (parts.first())
         .filter(|first| !taken(first))
         .map(|_| parts.join("."));
-    let children = match (&name, names_bound(&root.join("__init__.py"))) {
+    let children = match (&name, names_bound(&root.join("__init__.py"), files)) {
         (Some(_), Some(bound)) => (modules.iter())
             .filter(|module| !bound.contains(module.as_str()))
             .cloned()
@@ -760,8 +747,8 @@ fn root_package(root: &Path, is_file: &dyn Fn(&Path) -> bool) -> RootPackage {
 /// The names the package whose `__init__.py` is `init` binds itself, in its body or under a
 /// `global` declaration. `None` when the file does not tell: a star import may bind any name, and
 /// one heki cannot read or parse binds names it does not know.
-fn names_bound(init: &Path) -> Option<FxHashSet<String>> {
-    let source = heki_ast::read_source(init).ok()?;
+fn names_bound(init: &Path, files: &ProjectTree) -> Option<FxHashSet<String>> {
+    let source = files.read(init).ok()?;
     let parsed = heki_ast::parse_module(&source).ok()?;
     let profile = heki_env::RuntimeProfile::from(heki_env::PythonVersion::PY315);
     let semantic = heki_semantic::analyze_module(&parsed, &source, profile);
