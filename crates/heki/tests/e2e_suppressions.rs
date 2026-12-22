@@ -477,7 +477,14 @@ fn several_unused_codes_of_one_comment_are_one_report() {
         UNUSED,
         "async def handler():\n    return 1  # heki: ignore[EFF101, DATA101]\n",
     );
-    let (code, stdout, _) = p.heki(&["check", "--output-format", "json"]);
+    // `DATA101` is opt-in: the run names it, so its code in the comment is judged too.
+    let (code, stdout, _) = p.heki(&[
+        "check",
+        "--extend-select",
+        "DATA101",
+        "--output-format",
+        "json",
+    ]);
     assert_eq!(code, 1);
     let reports = json_reports(&stdout);
     assert_eq!(
@@ -692,14 +699,14 @@ fn an_exact_baseline_fails_on_an_entry_that_can_shrink() {
 
 #[test]
 fn a_baseline_entry_of_a_withheld_heuristic_report_still_matches() {
-    // `OPT101` is exact, and its report here is heuristic (`x` escapes to `sink`, so the rewrite
-    // is not proven): recorded with `--heuristic`, it is withheld without it.
-    let escaping = "def build(items, sink):\n    x = []\n    for i in items:\n        x = x + [i]\n        sink(x)\n    return x\n";
+    // `EFF102` reports a request in a loop, and its report here is heuristic (the request runs
+    // only when `flag` holds): recorded with `--heuristic`, it is withheld without it.
+    let sometimes = "import requests\n\n\ndef fetch_all(urls, flag):\n    for u in urls:\n        if flag:\n            requests.get(u, timeout=5)\n";
     for (name, config) in [
         ("entries_withheld", UNUSED),
         ("entries_withheld_exact", EXACT),
     ] {
-        withheld_report_matches_its_entry(&project(name, config, escaping));
+        withheld_report_matches_its_entry(&project(name, config, sometimes));
     }
 }
 
@@ -712,16 +719,22 @@ fn withheld_report_matches_its_entry(p: &Project) {
         "--update-baseline",
     ]);
     assert_eq!(code, 0, "{stderr}");
-    assert!(p.read("b.toml").contains("rule_code = \"OPT101\""));
+    assert!(p.read("b.toml").contains("rule_code = \"EFF102\""));
     let (code, _, stderr) = p.heki(&["check", "--baseline", "b.toml"]);
     assert_eq!(code, 0, "{stderr}");
     // A run with a baseline says nothing of the reports it withholds.
     assert!(!stderr.contains("Not shown:"), "{stderr}");
     assert!(!stderr.contains("matched no report"), "{stderr}");
-    p.write("a.py", "def build(items, sink):\n    return list(items)\n");
+    p.write(
+        "a.py",
+        "def fetch_all(urls, flag):\n    return list(urls)\n",
+    );
     let (code, _, stderr) = p.heki(&["check", "--baseline", "b.toml"]);
     assert_eq!(code, 1, "{stderr}");
-    assert!(stderr.contains("OPT101 `x` matched no report"), "{stderr}");
+    assert!(
+        stderr.contains("EFF102 `requests.get` matched no report"),
+        "{stderr}"
+    );
 }
 
 #[test]

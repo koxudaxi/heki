@@ -972,7 +972,8 @@ def after_loop(chunks):
         parts.append(c)
     return pd.concat(parts)
 "#;
-    let diags = check(src, &HekiConfig::default());
+    let files = [("t.py", src)];
+    let diags = check_with(&files, &HekiConfig::default(), &["DATA101"]);
     let got: Vec<(&str, &str, &str)> = diags
         .iter()
         .map(|d| (d.rule_code.as_str(), d.qualname.as_str(), d.target.as_str()))
@@ -982,6 +983,8 @@ def after_loop(chunks):
         vec![("DATA101", "bad", "df"), ("DATA101", "bad_np", "a")],
         "{diags:#?}"
     );
+    // The rule is opt-in: a run that does not name it reports none of this.
+    assert_eq!(codes(&check(src, &HekiConfig::default())), [""; 0]);
 }
 
 // ============================================================================ selection

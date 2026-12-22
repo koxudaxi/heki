@@ -30,17 +30,14 @@ false ([Rule Precision](precision.md#certifications)). Without configuration, it
 - [`EFF103` (loop-db-query)](rules/loop-db-query.md)
 - [`EFF109` (lock-reacquired-while-held)](rules/lock-reacquired-while-held.md)
 - [`EFF116` (generator-never-iterated)](rules/generator-never-iterated.md)
-- [`DATA101` (loop-carried-concat)](rules/loop-carried-concat.md)
-- [`OPT101` (list-quadratic-concat)](rules/list-quadratic-concat.md)
-- [`OPT102` (set-dict-quadratic-merge)](rules/set-dict-quadratic-merge.md)
-- [`OPT113` (nested-loop-equijoin)](rules/nested-loop-equijoin.md)
 
 <!-- End of the generated default-rules. -->
 
-`MUT101`, `MUT111`, and the size-dependent `OPT` rules (`OPT103`, `OPT110`, `OPT111`, `OPT120`,
-`OPT121`, `OPT130`) are exact too, but run only when `select` or `extend-select` names them (in `pyproject.toml` or on the command
-line, by code or name), and `--fix` then applies the proven rewrites of the five with one (not
-`OPT103`): their reports were rarely harmful ([Rule Precision](precision.md)).
+`MUT101`, `MUT111`, `DATA101`, and the `OPT` rules (`OPT101`, `OPT102`, `OPT103`, `OPT110`, `OPT111`,
+`OPT113`, `OPT120`, `OPT121`, `OPT130`) are exact too, but run only when `select` or `extend-select` names them (in `pyproject.toml` or on the command
+line, by code or name), and `--fix` then applies the proven rewrites of the seven `OPT` rules
+with one (not `OPT103` or `OPT113`). `DATA101` and the `OPT` rules report slower code, not a bug,
+and the reports of the others were rarely harmful ([Rule Precision](precision.md)).
 
 A report of an exact rule that did not establish every premise of its claim, such as an `OPT`
 rewrite heki could not prove safe, is heuristic. A text run says how many heuristic rules and
@@ -183,7 +180,7 @@ tests:
 
 ```console
 $ heki check
-Checked 4 file(s) (11 function(s)) with 12 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no reports.
+Checked 4 file(s) (11 function(s)) with 8 rule(s) for changes to objects other code holds and blocking calls and other side effects: no reports.
 Next: `heki recommend` lists the rules worth turning on here and the parameter types the code already keeps.
 $ heki recommend
 heki recommend (experimental) on .: 4 file(s), 11 function(s)
@@ -278,11 +275,12 @@ lists them all.
 
 ## Fix what heki can prove
 
-`--fix` applies the rewrites heki proves safe and always faster (`OPT101`, `OPT102`), and
-`--diff` shows them first:
+`OPT101` and `OPT102` report a list, set, or dict copied on every iteration of a loop. With
+them selected, `--fix` applies the rewrites heki proves safe and always faster, and `--diff`
+shows them first:
 
 ```console
-$ heki check --diff
+$ heki check --extend-select OPT101,OPT102 --diff
 --- a/app/report.py
 +++ b/app/report.py
 @@ -1,5 +1,5 @@
@@ -293,7 +291,7 @@ $ heki check --diff
 +        rows.append(item)
      return rows
 Would fix 1 issue(s) in 1 file(s).
-$ heki check --fix
+$ heki check --extend-select OPT101,OPT102 --fix
 Fixed 1 issue(s) in 1 file(s).
 ```
 
@@ -304,14 +302,12 @@ heuristic whatever the rule's certainty. Here the list is also handed to other c
 loop:
 
 ```console
-$ heki check --heuristic app/shared.py
+$ heki check --extend-select OPT101 app/shared.py
 app/shared.py:4:9: OPT101 (list-quadratic-concat) [warning, heuristic] `rows = rows + [...]` copies the whole list each time it runs in the loop
   |
 4 |         rows = rows + [item]
   |         ^
   = help: append in place with `rows.append(...)` / `rows.extend(...)` [not auto-fixable: Unique(rows): it may be shared: passed to code heki cannot see (line 5)]
-
-Checked 1 file(s) (2 function(s)) with 12 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no errors, 1 warning(s) (1 heuristic).
 ```
 
 [Fixes and Safety](fixes.md) lists which rules are fixed, and what a fix must prove.
@@ -332,7 +328,7 @@ The other forms (`# heki: ignore`, `# noqa: EFF101`) and `per-file-ignores` are 
 ```console
 $ heki check --select EFF,MUT        # only these families
 $ heki check --extend-select EFF105  # add an opt-in rule
-$ heki check --ignore OPT113         # everything except one rule
+$ heki check --ignore EFF103         # everything except one rule
 ```
 
 Codes, code prefixes, and rule names (`async-blocking-call`) are accepted. A prefix does not

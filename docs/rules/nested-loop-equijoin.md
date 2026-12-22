@@ -2,7 +2,7 @@
 
 # nested-loop-equijoin (OPT113)
 
-Family: Complexity Rewrites (OPT) · Exact · Default · Severity `warning` (slower code) · No automatic fix
+Family: Complexity Rewrites (OPT) · Exact · Opt-in · Severity `warning` (slower code) · No automatic fix
 
 Size-dependent nested-loop equi-join (`for a in A: for b in B: if a.k == b.k`) -> `dict` index.
 
@@ -11,6 +11,8 @@ Checks nested loops that join two collections by comparing a key of each with `=
 `for a in A: for b in B: if a.k == b.k:`, including a comprehension as the inner loop
 (`[b for b in B if b.k == a.k]`), or by testing a key of the outer item for membership in a key
 of the inner item: `for ref in refs: for model in models: if ref in model.refs:`.
+
+Opt-in: it runs when `extend-select` names it. It has no automatic rewrite.
 
 A membership test joins the outer key with the items of the inner key, so the advice is an index
 from each of those items to the inner items holding it. It is not reported when the inner key may

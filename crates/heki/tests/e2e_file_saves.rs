@@ -6,7 +6,7 @@ mod common;
 
 use common::Project;
 
-/// `count` functions with an `OPT101` fix each.
+/// `count` functions with an `OPT101` fix each, which a run selecting the rule applies.
 fn fixable(count: usize) -> String {
     (0..count)
         .map(|n| format!("def f_{n}(items):\n    x = []\n    for i in items:\n        x = x + [i]\n    return x\n\n\n"))
@@ -67,7 +67,7 @@ mod write_limit {
         let src = fixable(40);
         p.write("a.py", &src);
         let before = names(&p);
-        let (code, _, stderr) = check_with_small_files(&p, &["--fix"]);
+        let (code, _, stderr) = check_with_small_files(&p, &["--fix", "--extend-select", "OPT101"]);
         assert_eq!(code, 2, "{stderr}");
         assert!(stderr.contains("File too large"), "{stderr}");
         assert_eq!(p.read("a.py"), src);
@@ -116,7 +116,7 @@ mod unix {
         let p = Project::new("save_fix_mode");
         p.write("a.py", &fixable(1));
         set_mode(&p, "a.py", 0o754);
-        let (code, _, stderr) = p.check(&["--fix"]);
+        let (code, _, stderr) = p.check(&["--fix", "--extend-select", "OPT101"]);
         assert_eq!(code, 0, "{stderr}");
         assert!(p.read("a.py").contains("x.append(i)"));
         assert_eq!(mode(&p, "a.py"), 0o754);
@@ -127,7 +127,7 @@ mod unix {
         let p = Project::new("save_fix_long_name");
         let name = format!("{}.py", "a".repeat(235));
         p.write(&name, &fixable(1));
-        let (code, _, stderr) = p.check(&["--fix"]);
+        let (code, _, stderr) = p.check(&["--fix", "--extend-select", "OPT101"]);
         assert_eq!(code, 0, "{stderr}");
         assert!(p.read(&name).contains("x.append(i)"));
     }
@@ -140,7 +140,7 @@ mod unix {
         let src = fixable(1);
         p.write("a.py", &src);
         set_mode(&p, "a.py", 0o444);
-        let (code, _, stderr) = p.check(&["--fix"]);
+        let (code, _, stderr) = p.check(&["--fix", "--extend-select", "OPT101"]);
         assert_eq!(code, 2, "{stderr}");
         assert!(stderr.contains("cannot write the file"), "{stderr}");
         assert_eq!(p.read("a.py"), src);

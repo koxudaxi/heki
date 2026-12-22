@@ -33,7 +33,8 @@ fn unchanged_except(before: &str, after: &str, rewritten: &[&str]) {
     }
 }
 
-const DEFAULT_FIXED: &[&str] = &[
+/// The functions whose rewrites, by `OPT101` and `OPT102`, are faster for every input.
+const ALWAYS_FASTER_FIXED: &[&str] = &[
     "pos_append",
     "pos_extend_pairs",
     "pos_conditional",
@@ -59,14 +60,17 @@ const SIZE_DEPENDENT_FIXED: &[&str] = &[
 ];
 
 #[test]
-fn default_fix_preserves_cpython_output() {
+fn always_faster_fixes_preserve_cpython_output() {
     let p = Project::new("fix_default");
     let original = repo_file(CASES);
     p.write("cases.py", &original);
     let before = run_python(&p.dir, "cases.py");
     assert!(before.contains("naive rewrites diverge: 7/7"));
 
-    let (code, stdout, stderr) = p.check(&["--fix", "--output-format", "concise"]);
+    // Both rules are opt-in: the runs name them.
+    let selected = ["--extend-select", "OPT101,OPT102"];
+    let (code, stdout, stderr) =
+        p.check(&[&selected[..], &["--fix", "--output-format", "concise"]].concat());
     assert!(
         stderr.contains("Fixed 15 issue(s) in 1 file(s)."),
         "{stderr}"
@@ -75,7 +79,7 @@ fn default_fix_preserves_cpython_output() {
     assert_eq!(code, 1, "{stdout}");
     assert!(!stdout.contains("[safe fix"), "{stdout}");
     let fixed = p.read("cases.py");
-    unchanged_except(&original, &fixed, DEFAULT_FIXED);
+    unchanged_except(&original, &fixed, ALWAYS_FASTER_FIXED);
     assert!(fixed.contains("        x.append(i)\n") && fixed.contains("        d[k] = v\n"));
     assert!(
         fixed.contains("            x.append(None)\n"),
@@ -90,7 +94,7 @@ fn default_fix_preserves_cpython_output() {
     assert_eq!(before, after);
 
     // Nothing is left for a second run.
-    let (_, _, stderr) = p.check(&["--fix"]);
+    let (_, _, stderr) = p.check(&[&selected[..], &["--fix"]].concat());
     assert!(
         stderr.contains("Fixed 0 issue(s) in 0 file(s)."),
         "{stderr}"
@@ -133,7 +137,7 @@ fn size_dependent_fixes_need_opt_in_and_preserve_output() {
     p.write("pyproject.toml", "[project]\nname = \"t\"\n");
     let (_, _, stderr) = p.check(&["--fix", "--extend-select", SIZE_DEPENDENT_RULES]);
     assert!(
-        stderr.contains("Fixed 20 issue(s) in 1 file(s)."),
+        stderr.contains("Fixed 5 issue(s) in 1 file(s)."),
         "{stderr}"
     );
     // A report whose rewrite is not proven keeps no fix while its rule is selected.
@@ -147,10 +151,9 @@ fn size_dependent_fixes_need_opt_in_and_preserve_output() {
         p.read("cases.py")
             .contains("        q.append(q.pop(0) + 1)\n")
     );
+    // Only the selected rules rewrite: the functions `OPT101` and `OPT102` would rewrite stay.
     let fixed = p.read("cases.py");
-    let mut rewritten = DEFAULT_FIXED.to_vec();
-    rewritten.extend_from_slice(SIZE_DEPENDENT_FIXED);
-    unchanged_except(&original, &fixed, &rewritten);
+    unchanged_except(&original, &fixed, SIZE_DEPENDENT_FIXED);
     for line in [
         "    allowed_set = set(allowed)\n",
         "    keys_set = set(keys)\n",
@@ -168,7 +171,9 @@ fn diff_previews_without_writing() {
     let p = Project::new("fix_diff");
     let src = "def f(items):\n    x = []\n    for i in items:\n        x = x + [i]\n    return x\n";
     p.write("a.py", src);
-    let (code, stdout, stderr) = p.check(&["--diff"]);
+    // `OPT101` is opt-in: every run names it.
+    let check = |args: &[&str]| p.check(&[&["--extend-select", "OPT101"][..], args].concat());
+    let (code, stdout, stderr) = check(&["--diff"]);
     assert_eq!(code, 1, "{stderr}");
     assert_eq!(
         stdout,
@@ -177,7 +182,7 @@ fn diff_previews_without_writing() {
     assert!(stderr.contains("Would fix 1 issue(s) in 1 file(s)."));
     assert_eq!(p.read("a.py"), src);
     p.write("a.py", "def f():\n    return 1\n");
-    let (code, stdout, _) = p.check(&["--diff"]);
+    let (code, stdout, _) = check(&["--diff"]);
     assert_eq!((code, stdout.as_str()), (0, ""));
 }
 
@@ -209,7 +214,9 @@ fn touched_runs_fix_only_the_reports_they_show() {
     let p = Project::new("fix_touched");
     let src = "def f(items):\n    x = []\n    for i in items:\n        x = x + [i]\n    return x\n";
     p.write("a.py", src).write("b.py", src);
-    let (code, stdout, stderr) = p.check(&["--diff", "--touched", "b.py"]);
+    // `OPT101` is opt-in: every run names it.
+    let check = |args: &[&str]| p.check(&[&["--extend-select", "OPT101"][..], args].concat());
+    let (code, stdout, stderr) = check(&["--diff", "--touched", "b.py"]);
     assert_eq!(code, 1, "{stderr}");
     assert!(stdout.starts_with("--- a/b.py\n+++ b/b.py\n"), "{stdout}");
     assert!(!stdout.contains("a.py"), "{stdout}");
@@ -217,7 +224,7 @@ fn touched_runs_fix_only_the_reports_they_show() {
         stderr.contains("Would fix 1 issue(s) in 1 file(s)."),
         "{stderr}"
     );
-    let (code, stdout, stderr) = p.check(&["--diff", "--touched", "c.py"]);
+    let (code, stdout, stderr) = check(&["--diff", "--touched", "c.py"]);
     assert_eq!((code, stdout.as_str()), (0, ""), "{stderr}");
     assert_eq!(
         stderr
@@ -226,7 +233,7 @@ fn touched_runs_fix_only_the_reports_they_show() {
         1,
         "{stderr}"
     );
-    let (code, _, stderr) = p.check(&["--fix", "--touched", "b.py"]);
+    let (code, _, stderr) = check(&["--fix", "--touched", "b.py"]);
     assert_eq!(code, 0, "{stderr}");
     assert!(
         stderr.contains("Fixed 1 issue(s) in 1 file(s)."),
@@ -235,17 +242,17 @@ fn touched_runs_fix_only_the_reports_they_show() {
     assert_eq!(p.read("a.py"), src);
     assert!(p.read("b.py").contains("x.append(i)"));
     // The fix left nothing in `b.py`; `a.py` still fails the whole run.
-    assert_eq!(p.check(&["--touched", "b.py"]).0, 0);
-    assert_eq!(p.check(&[]).0, 1);
+    assert_eq!(check(&["--touched", "b.py"]).0, 0);
+    assert_eq!(check(&[]).0, 1);
 
     // A file given as a path is touched: the same rewrites, of that file only.
     p.write("b.py", src);
-    let (code, stdout, stderr) = p.check(&["--diff", "b.py"]);
+    let (code, stdout, stderr) = check(&["--diff", "b.py"]);
     assert_eq!(code, 1, "{stderr}");
     assert!(stdout.starts_with("--- a/b.py\n+++ b/b.py\n"), "{stdout}");
     assert!(!stdout.contains("a.py"), "{stdout}");
     assert!(!stderr.contains("not applied"), "{stderr}");
-    let (code, _, stderr) = p.check(&["--fix", "b.py"]);
+    let (code, _, stderr) = check(&["--fix", "b.py"]);
     assert_eq!(code, 0, "{stderr}");
     assert!(
         stderr.contains("Fixed 1 issue(s) in 1 file(s)."),
@@ -258,11 +265,13 @@ fn touched_runs_fix_only_the_reports_they_show() {
 #[test]
 fn opt_diagnostics_carry_evidence_blocker_and_fix_in_json() {
     let p = Project::new("fix_json");
+    // `OPT101` is opt-in: every run names it.
+    let check = |args: &[&str]| p.check(&[&["--extend-select", "OPT101"][..], args].concat());
     p.write(
         "a.py",
         "def ok(items):\n    x = []\n    for i in items:\n        x = x + [i]\n    return x\n\n\ndef shared(items, sink):\n    x = []\n    for i in items:\n        x = x + [i]\n        sink(x)\n    return x\n",
     );
-    let (_, stdout, _) = p.check(&["--output-format", "json"]);
+    let (_, stdout, _) = check(&["--output-format", "json"]);
     let diags: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
     assert_eq!(diags.len(), 2);
     let ok = &diags[0];
@@ -282,13 +291,13 @@ fn opt_diagnostics_carry_evidence_blocker_and_fix_in_json() {
         "{shared}"
     );
     // `--select` / `--ignore` and inline suppressions apply to `OPT` rules too.
-    assert_eq!(p.check(&["--ignore", "OPT"]).0, 0);
+    assert_eq!(check(&["--ignore", "OPT"]).0, 0);
     p.write(
         "a.py",
         "def ok(items):\n    x = []\n    for i in items:\n        x = x + [i]  # heki: ignore[OPT101]\n    return x\n",
     );
-    assert_eq!(p.check(&[]).0, 0);
-    assert_eq!(p.check(&["--fix"]).0, 0);
+    assert_eq!(check(&[]).0, 0);
+    assert_eq!(check(&["--fix"]).0, 0);
     assert!(
         p.read("a.py").contains("x = x + [i]"),
         "suppressed diagnostics are not fixed"
@@ -523,14 +532,16 @@ fn declared_source_encodings_are_read_and_fixes_keep_them() {
     let p = Project::new("fix_latin1");
     let latin1: &[u8] = b"# coding: latin-1\nimport time\n\n\nasync def caf\xe9():\n    time.sleep(1)  # pause \xe9\n\n\ndef build(items):\n    xs = []\n    for item in items:\n        xs = xs + [item]\n    return xs\n";
     std::fs::write(p.dir.join("legacy.py"), latin1).unwrap();
-    let (code, stdout, stderr) = p.check(&["--output-format", "concise"]);
+    // `OPT101` is opt-in: every run names it.
+    let check = |args: &[&str]| p.check(&[&["--extend-select", "OPT101"][..], args].concat());
+    let (code, stdout, stderr) = check(&["--output-format", "concise"]);
     assert_eq!(code, 1, "{stderr}");
     assert!(stdout.contains("legacy.py:6:5: EFF101 "), "{stdout}");
     assert!(stdout.contains("legacy.py:12:9: OPT101 "), "{stdout}");
-    let (code, diff, _) = p.check(&["--diff"]);
+    let (code, diff, _) = check(&["--diff"]);
     assert_eq!(code, 1);
     assert!(diff.contains("+        xs.append(item)"), "{diff}");
-    let (_, _, stderr) = p.check(&["--fix"]);
+    let (_, _, stderr) = check(&["--fix"]);
     assert!(
         stderr.contains("Fixed 1 issue(s) in 1 file(s)."),
         "{stderr}"
@@ -546,7 +557,7 @@ fn declared_source_encodings_are_read_and_fixes_keep_them() {
     )
     .unwrap();
     let out = common::heki_command()
-        .args(["check", "--diff", "near.py"])
+        .args(["check", "--diff", "--extend-select", "OPT101", "near.py"])
         .current_dir(&p.dir)
         .output()
         .unwrap();
@@ -662,7 +673,7 @@ fn diff_header_quotes_a_name_that_is_not_utf8() {
     let lossy = p.dir.join("f\u{fffd}\u{fffd}.py");
     std::fs::write(&lossy, src).unwrap();
     let out = common::heki_command()
-        .args(["check", "--diff", "--no-cache"])
+        .args(["check", "--diff", "--no-cache", "--extend-select", "OPT101"])
         .arg(name)
         .current_dir(&p.dir)
         .output()

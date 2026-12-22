@@ -18,12 +18,14 @@ const SLOW_TOO: &str = "\n\ndef concat_too(items):\n    out = []\n    for x in i
 /// A call that always blocks the event loop: an exact `EFF101` report.
 const BLOCKING: &str = "import time\n\n\nasync def handler():\n    time.sleep(1)\n";
 
-/// A project whose configuration names the baseline `base.toml`.
+/// A project whose configuration names the baseline `base.toml` and selects the opt-in rule
+/// `OPT101`.
 fn with_baseline(name: &str) -> Project {
     let p = Project::new(name);
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki]\nbaseline = \"base.toml\"\n",
+        "[project]\nname = \"t\"\n\n[tool.heki]\nbaseline = \"base.toml\"\n\n[tool.heki.lint]\n\
+         extend-select = [\"OPT101\"]\n",
     );
     p
 }

@@ -25,7 +25,7 @@ fn reported_files(name: &str, lint: &str, code: &str) -> BTreeSet<String> {
     p.write(
         "pyproject.toml",
         &format!(
-            "[project]\nname = \"t\"\n\n[tool.pytest.ini_options]\npython_files = [\"checks_*.py\"]\n\n[tool.heki.lint]\nextend-select = [\"EFF116\"]\n{lint}\n"
+            "[project]\nname = \"t\"\n\n[tool.pytest.ini_options]\npython_files = [\"checks_*.py\"]\n\n[tool.heki.lint]\nextend-select = [\"EFF116\", \"OPT101\"]\n{lint}\n"
         ),
     );
     p.write("pkg/__init__.py", "");

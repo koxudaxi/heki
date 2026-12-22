@@ -11,9 +11,15 @@ mod common;
 use common::Project;
 use serde_json::Value;
 
-/// `(path, line, rule)` of every diagnostic of `rules`.
+/// `(path, line, rule)` of every diagnostic of `rules`, with the opt-in rules the fixtures mark
+/// (`MUT106`, `DATA101`) selected.
 fn reported(p: &Project, rules: &[&str]) -> Vec<(String, u64, String)> {
-    let (code, stdout, stderr) = p.check(&["--output-format", "json", "--extend-select", "MUT106"]);
+    let (code, stdout, stderr) = p.check(&[
+        "--output-format",
+        "json",
+        "--extend-select",
+        "MUT106,DATA101",
+    ]);
     assert!(code == 0 || code == 1, "{stdout}{stderr}");
     let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
     let mut out: Vec<(String, u64, String)> = diags

@@ -251,9 +251,9 @@ struct CheckArgs {
     /// and every report shown. A file outside any project is analyzed alone.
     #[arg(default_value = ".")]
     paths: Vec<PathBuf>,
-    /// Apply the safe fixes of the rules that run: `OPT101`/`OPT102`, and the size-dependent
-    /// rewrites of the opt-in rules a selection names (`OPT110`, `OPT111`, `OPT120`, `OPT121`,
-    /// `OPT130`). `lint.unfixable` keeps the rules it names out.
+    /// Apply the safe fixes of the rules that run: the proven rewrites of the opt-in rules a
+    /// selection names (`OPT101`, `OPT102`, `OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130`).
+    /// `lint.unfixable` keeps the rules it names out.
     #[arg(long)]
     fix: bool,
     /// Removed in 0.25.0: selecting a size-dependent rule is what lets `--fix` apply its

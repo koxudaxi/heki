@@ -5,7 +5,8 @@
 //! 1. its `OPT` diagnostics (`--output-format json`) must be exactly the table below, function by
 //!    function: the rule, and either the proven-safe edits or the first blocker;
 //! 2. CPython must print the same transcript before and after `--fix` with the size-dependent
-//!    rules selected (and after the default `--fix`), and a second run finds nothing left to fix.
+//!    rules selected (and after `--fix` with only `OPT101` and `OPT102`, whose rewrites are faster
+//!    for every input), and a second run finds nothing left to fix.
 
 mod common;
 
@@ -25,6 +26,10 @@ enum V {
 
 /// Expected `OPT` diagnostics of one function (by qualname), in source order.
 type Expect = (&'static str, &'static [(&'static str, V)]);
+
+/// The rules whose rewrites are faster for every input: the `--fix` runs select them, and add the
+/// size-dependent rules to them.
+const ALWAYS_FASTER: &str = "OPT101,OPT102";
 
 fn opt_json(p: &Project, args: &[&str]) -> Vec<Value> {
     // The Soundness lane's rules, by their codes (the size-dependent ones are opt-in):
@@ -98,7 +103,8 @@ fn assert_verdicts(diags: &[Value], expect: &[Expect]) {
     }
 }
 
-/// Verdicts, then CPython equivalence of the default and the size-dependent `--fix`.
+/// Verdicts, then CPython equivalence of the `--fix` of [`ALWAYS_FASTER`] and of the one with the
+/// size-dependent rules too.
 fn check_fixture(name: &str, fixture: &str, expect: &[Expect]) {
     let p = Project::new(name);
     let original = repo_file(fixture);
@@ -110,7 +116,7 @@ fn check_fixture(name: &str, fixture: &str, expect: &[Expect]) {
         &["--fix", "--extend-select", SIZE_DEPENDENT_RULES][..],
     ] {
         p.write("cases.py", &original);
-        let (_, _, stderr) = p.check(&[&["--select", "OPT"][..], args].concat());
+        let (_, _, stderr) = p.check(&[&["--select", ALWAYS_FASTER][..], args].concat());
         assert!(stderr.contains("Fixed "), "{args:?}: {stderr}");
         let fixed = p.read("cases.py");
         assert_eq!(
@@ -1257,7 +1263,7 @@ print(drain(3), __all__)
     );
     let (_, _, stderr) = p.check(&[
         "--select",
-        "OPT",
+        ALWAYS_FASTER,
         "--fix",
         "--extend-select",
         SIZE_DEPENDENT_RULES,
@@ -1735,7 +1741,7 @@ fn counterexamples_found_in_m8_stay_unrewritten() {
     p.write("cases.py", &original);
     let (_, _, stderr) = p.check(&[
         "--select",
-        "OPT",
+        ALWAYS_FASTER,
         "--fix",
         "--extend-select",
         SIZE_DEPENDENT_RULES,
@@ -1837,7 +1843,7 @@ fn release_order_needs_the_kind_of_every_item() {
 // ======================================================================== module-level facts
 
 /// One project's verdicts and, when `runs`, its first file's CPython output before and after
-/// `--fix` with the size-dependent rules selected.
+/// `--fix` with [`ALWAYS_FASTER`] and the size-dependent rules selected.
 fn check_module(name: &str, files: &[(&str, &str)], expect: &[Expect], runs: bool) -> Project {
     let p = Project::new(name);
     for (path, text) in files {
@@ -1848,7 +1854,7 @@ fn check_module(name: &str, files: &[(&str, &str)], expect: &[Expect], runs: boo
         let before = run_python(&p.dir, files[0].0);
         let (_, _, stderr) = p.check(&[
             "--select",
-            "OPT",
+            ALWAYS_FASTER,
             "--fix",
             "--extend-select",
             SIZE_DEPENDENT_RULES,
@@ -1962,7 +1968,7 @@ fn deque_spellings_and_import_insertion() {
         let before = run_python(&p.dir, "cases.py");
         p.check(&[
             "--select",
-            "OPT",
+            ALWAYS_FASTER,
             "--fix",
             "--extend-select",
             SIZE_DEPENDENT_RULES,
@@ -2074,7 +2080,7 @@ fn deque_import_reuse_and_placement() {
             let before = run_python(&p.dir, "cases.py");
             p.check(&[
                 "--select",
-                "OPT",
+                ALWAYS_FASTER,
                 "--fix",
                 "--extend-select",
                 SIZE_DEPENDENT_RULES,
@@ -2105,7 +2111,7 @@ fn the_deque_import_a_fix_adds_is_skipped_by_a_star_import() {
     assert_eq!(before, "mine [0, 1, 2]\n");
     let (_, _, stderr) = p.check(&[
         "--select",
-        "OPT",
+        ALWAYS_FASTER,
         "--fix",
         "--extend-select",
         SIZE_DEPENDENT_RULES,
@@ -2141,7 +2147,7 @@ fn the_deque_import_skips_a_type_parameter_of_the_same_name() {
     assert_eq!(before, "[0, 1, 2]\n");
     let (_, _, stderr) = p.check(&[
         "--select",
-        "OPT",
+        ALWAYS_FASTER,
         "--fix",
         "--extend-select",
         SIZE_DEPENDENT_RULES,
@@ -2263,7 +2269,7 @@ fn the_added_deque_import_takes_a_name_the_module_does_not_use() {
         let before = run_python(&p.dir, "cases.py");
         p.check(&[
             "--select",
-            "OPT",
+            ALWAYS_FASTER,
             "--fix",
             "--extend-select",
             SIZE_DEPENDENT_RULES,
@@ -2504,7 +2510,7 @@ fn check_fixture_unchanged(name: &str, fixture: &str, expect: &[Expect]) {
     }
     let (_, _, stderr) = p.check(&[
         "--select",
-        "OPT",
+        ALWAYS_FASTER,
         "--fix",
         "--extend-select",
         SIZE_DEPENDENT_RULES,
@@ -2551,7 +2557,13 @@ fn lazy_annotations_close_over_only_the_names_they_read_from_the_function() {
         assert_verdicts(&opt_json(&p, &args), expect);
     }
     let before = run_python(&p.dir, "cases.py");
-    let args = ["--select", "OPT", "--fix", "--target-version", "py315"];
+    let args = [
+        "--select",
+        ALWAYS_FASTER,
+        "--fix",
+        "--target-version",
+        "py315",
+    ];
     let (_, _, stderr) = p.check(&args);
     assert!(stderr.contains("Fixed 2 issue(s)"), "{stderr}");
     assert_eq!(

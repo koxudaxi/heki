@@ -229,8 +229,8 @@ def rules_index(rules: list[dict], policy: str) -> str:
         "certified and what each one measured. Each rule's page says what a report states.",
         "",
         "- The default rules are exact. They run by default, and for a prefix such as `EFF` or "
-        "`ALL`. A report of a default rule that did not establish every premise (an `OPT` "
-        "report whose rewrite is not proven) is shown with `lint.heuristic = true` "
+        "`ALL`. A report of a default rule that did not establish every premise (an `EFF101` "
+        "report of a blocking call that only some paths make) is shown with `lint.heuristic = true` "
         "(`--heuristic`) or when `select` / `extend-select` names the rule's code or name.",
         "- The opt-in rules marked 🔌 run only when `select` / `extend-select` names their exact "
         "code or name, and then show every report. A prefix or `ALL` never selects them.",

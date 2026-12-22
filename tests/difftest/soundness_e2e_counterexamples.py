@@ -12,7 +12,7 @@ import collections
 
 
 # ------------------------------------------------------------------------------
-# OPT102 (default `--fix`): the display stores the accumulator inside the new dict
+# OPT102 (unconditional): the display stores the accumulator inside the new dict
 # ------------------------------------------------------------------------------
 def cx_dict_stores_itself(items):
     d = {}
@@ -378,7 +378,7 @@ def old_slice_of_empty(n):
 
 
 # ------------------------------------------------------------------------------
-# OPT101 (default `--fix`): builtins that keep the accumulator or hand it to other code
+# OPT101 (unconditional): builtins that keep the accumulator or hand it to other code
 # ------------------------------------------------------------------------------
 def cx_kept_by_pop_default(items):
     acc = []
@@ -677,7 +677,7 @@ def old_subscript_with_slice_object(n):
 
 
 # ------------------------------------------------------------------------------
-# OPT102 (default `--fix`): insertions that run key code, observed through the order or a
+# OPT102 (unconditional): insertions that run key code, observed through the order or a
 # handler
 # ------------------------------------------------------------------------------
 class RaisingKey:
@@ -782,7 +782,7 @@ def old_entry_reads_what_eq_changes():
 
 
 # ------------------------------------------------------------------------------
-# OPT102 (default `--fix`): the copy compares the keys already there, and rebinding releases
+# OPT102 (unconditional): the copy compares the keys already there, and rebinding releases
 # the replaced values in the old dict's order
 # ------------------------------------------------------------------------------
 class CollidingKey:
@@ -890,7 +890,7 @@ def old_or_replaced_values_released_in_old_order():
 
 
 # ------------------------------------------------------------------------------
-# OPT102 (default `--fix`): `s |= t` grows the set's table in place, `s | t` copies it into a
+# OPT102 (unconditional): `s |= t` grows the set's table in place, `s | t` copies it into a
 # new one, and the two can iterate in different orders (int hashes are not randomized)
 # ------------------------------------------------------------------------------
 def cx_set_iterated_after_growth():
@@ -908,7 +908,7 @@ def old_set_iterated_after_growth():
 
 
 # ------------------------------------------------------------------------------
-# OPT102 (default `--fix`): `s | t` inserts the elements of `t` into a copy of `s` without the
+# OPT102 (unconditional): `s | t` inserts the elements of `t` into a copy of `s` without the
 # slot a removed element left, `s |= t` into `s` itself, and the two compare different pairs
 # ------------------------------------------------------------------------------
 def cx_set_copy_compares_other_elements():
@@ -1453,7 +1453,7 @@ def old_queue_matched_by_class(n):
 
 
 # ------------------------------------------------------------------------------
-# OPT102 (default `--fix`): `s == t` looks each element of `s` up in `t`, in the order of the
+# OPT102 (unconditional): `s == t` looks each element of `s` up in `t`, in the order of the
 # table of `s`, which `s |= {x}` lays out differently from `s = s | {x}`
 # ------------------------------------------------------------------------------
 

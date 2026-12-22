@@ -664,8 +664,16 @@ mod tests {
     fn defaults_prefixes_opt_in_and_ignores() {
         let lint = with_heuristic();
         let d = sel(&lint, &[], &[], &[]);
-        assert!(d.is_enabled("EFF101") && d.is_enabled("MUT201") && d.is_enabled("DATA101"));
+        assert!(d.is_enabled("EFF101") && d.is_enabled("MUT201") && d.is_enabled("MUT119"));
         assert!(!d.is_enabled("EFF105") && !d.is_enabled("MUT103"));
+        // The rules for slow code are opt-in: no prefix selects them, their code does.
+        for code in ["OPT101", "OPT102", "OPT113", "DATA101"] {
+            let family = code.trim_end_matches(|c: char| c.is_ascii_digit());
+            for unnamed in [&[][..], &[family], &["ALL"]] {
+                assert!(!sel(&lint, unnamed, &[], &[]).is_enabled(code), "{code}");
+            }
+            assert!(sel(&lint, &[], &[code], &[]).is_enabled(code), "{code}");
+        }
 
         // A prefix never turns on opt-in rules; an exact code or slug does.
         let eff = sel(&lint, &["EFF"], &[], &[]);
@@ -857,8 +865,8 @@ mod tests {
         let cfg_only = sel(&lint, &[], &[], &[]);
         assert!(cfg_only.is_enabled("MUT201") && !cfg_only.is_enabled("EFF101"));
         assert!(cfg_only.is_enabled("EFF105"));
-        let cli = sel(&lint, &["DATA"], &[], &[]);
-        assert!(cli.is_enabled("DATA101") && !cli.is_enabled("MUT201"));
+        let cli = sel(&lint, &["EFF"], &[], &[]);
+        assert!(cli.is_enabled("EFF101") && !cli.is_enabled("MUT201"));
     }
 
     #[test]

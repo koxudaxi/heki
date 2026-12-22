@@ -215,8 +215,15 @@ fn since_checks_untracked_files_and_supports_fix_and_diff_and_baseline() {
         )
         .commit_all("initial");
 
-    // Record a baseline for legacy without inline-suppressions enabled.
-    let (code, _, stderr) = r.check(&["--baseline", "heki-baseline.toml", "--update-baseline"]);
+    // Record a baseline for legacy without inline-suppressions enabled. `OPT101` is opt-in:
+    // every run names it.
+    let (code, _, stderr) = r.check(&[
+        "--extend-select",
+        "OPT101",
+        "--baseline",
+        "heki-baseline.toml",
+        "--update-baseline",
+    ]);
     assert_eq!(code, 0, "{stderr}");
     r.write("heki.toml", "baseline = \"heki-baseline.toml\"\n")
         .commit_all("add baseline");
@@ -226,7 +233,14 @@ fn since_checks_untracked_files_and_supports_fix_and_diff_and_baseline() {
         "app/new_file.py",
         "def slow_new(items):\n    out = []\n    for i in items:\n        out = out + [i]\n    return out\n\nz = 1  # type: ignore\n",
     );
-    let (code, stdout, stderr) = r.check(&["--since", "HEAD", "--output-format", "concise"]);
+    let (code, stdout, stderr) = r.check(&[
+        "--extend-select",
+        "OPT101",
+        "--since",
+        "HEAD",
+        "--output-format",
+        "concise",
+    ]);
     assert_eq!(code, 1, "{stdout}{stderr}");
     assert!(
         stdout.contains("app/new_file.py:7:8: inline-suppression"),
@@ -236,13 +250,14 @@ fn since_checks_untracked_files_and_supports_fix_and_diff_and_baseline() {
     assert!(!stderr.contains("baseline entry"), "{stderr}");
 
     // `--diff` under `--since` only rewrites the new file, never `app/legacy.py`.
-    let (code, stdout, stderr) = r.check(&["--since", "HEAD", "--diff"]);
+    let (code, stdout, stderr) =
+        r.check(&["--extend-select", "OPT101", "--since", "HEAD", "--diff"]);
     assert_eq!(code, 1, "{stdout}{stderr}");
     assert!(stdout.contains("app/new_file.py"), "{stdout}");
     assert!(!stdout.contains("app/legacy.py"), "{stdout}");
 
     // `--fix` under `--since` rewrites only `app/new_file.py`.
-    let (code, _, stderr) = r.check(&["--since", "HEAD", "--fix"]);
+    let (code, _, stderr) = r.check(&["--extend-select", "OPT101", "--since", "HEAD", "--fix"]);
     assert_eq!(code, 1, "{stderr}");
     assert!(
         std::fs::read_to_string(r.dir.join("app/new_file.py"))
@@ -482,8 +497,9 @@ fn since_handles_spaces_deletions_interhunk_binary_and_multiline_fix_remap() {
     );
     assert!(stdout.contains("app/zero_byte.py:1:"), "{stdout}");
 
-    // 6. Multiline OPT101 fix shifting line numbers still reports a newly added `# type: ignore`
-    // and never rewrites an untouched following function that shifts onto the old edited line.
+    // 6. Multiline OPT101 fix (the rule is opt-in: the run names it) shifting line numbers still
+    // reports a newly added `# type: ignore` and never rewrites an untouched following function
+    // that shifts onto the old edited line.
     let r2 = Repo::new("multiline_fix_remap");
     r2.init_git()
         .write(
@@ -496,8 +512,15 @@ fn since_handles_spaces_deletions_interhunk_binary_and_multiline_fix_remap() {
         "app/m.py",
         "def f(items):\n    out = []\n    for i in items:\n        out = out + [\n            i + 1\n        ]\n    z = 1  # type: ignore\n    return out\n\ndef untouched(items):\n    xs = []\n    for j in items:\n        xs = xs + [j]\n    return xs\n",
     );
-    let (code, stdout, stderr) =
-        r2.check(&["--since", "HEAD", "--fix", "--output-format", "concise"]);
+    let (code, stdout, stderr) = r2.check(&[
+        "--since",
+        "HEAD",
+        "--fix",
+        "--extend-select",
+        "OPT101",
+        "--output-format",
+        "concise",
+    ]);
     assert_eq!(code, 1, "{stdout}{stderr}");
     assert!(stdout.contains("inline-suppression"), "{stdout}");
     let after = std::fs::read_to_string(r2.dir.join("app/m.py")).unwrap();

@@ -7,7 +7,7 @@
 | Command | What it does |
 | --- | --- |
 | `heki check` | Check Python files or directories for blocking calls, mutations, imports, and broken contracts |
-| `heki check --fix` | Apply the safe fixes of the rules that run: `OPT101`/`OPT102`, and the size-dependent rewrites of the opt-in rules a selection names (`OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130`). `lint.unfixable` keeps the rules it names out |
+| `heki check --fix` | Apply the safe fixes of the rules that run: the proven rewrites of the opt-in rules a selection names (`OPT101`, `OPT102`, `OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130`). `lint.unfixable` keeps the rules it names out |
 | `heki check --diff` | Preview fixes as a unified diff without writing files |
 | `heki check --touched` | Show and fail on only the diagnostics in one of these files or with a hop of their call chain (`related`) in one, such as the files a commit or a pull request changed, and let `--fix` and `--diff` rewrite only these files; the analysis still covers PATHS (put PATHS before the option) |
 | `heki check --baseline` | Ratchet baseline TOML file (line-number-independent) |
@@ -96,13 +96,9 @@ Contract tables go in `heki.toml`, or under `[tool.heki]` in `pyproject.toml`.
 - [cached-result-mutation (MUT114)](https://heki.koxudaxi.dev/rules/cached-result-mutation/): Changing in place the list, dict, or set that a functools.lru_cache / functools.cache function returned (the cache hands the same object to later calls with the same arguments), directly or through the functions that return it
 - [change-lost-on-new-object (MUT119)](https://heki.koxudaxi.dev/rules/change-lost-on-new-object/): An in-place change of a builtin container applied to a new object that nothing else holds and no name keeps (list(xs).sort(), env = os.environ.copy().update(...), obj.settings[k] = v with a getter returning a new dict): the change is lost when the statement ends
 - [generator-never-iterated (EFF116)](https://heki.koxudaxi.dev/rules/generator-never-iterated/): A call of a generator function whose generator nothing iterates (a statement, a value only tested for truth, a function handed to a thread, an atexit handler, or a filter predicate), so its body does not run
-- [list-quadratic-concat (OPT101)](https://heki.koxudaxi.dev/rules/list-quadratic-concat/): Unconditionally profitable list quadratic concatenation (x = x + [e] -> x.append(e))
 - [lock-reacquired-while-held (EFF109)](https://heki.koxudaxi.dev/rules/lock-reacquired-while-held/): A non-reentrant lock (threading.Lock, asyncio.Lock) taken again, directly or through a call, while it is held (the thread or task waits for itself)
-- [loop-carried-concat (DATA101)](https://heki.koxudaxi.dev/rules/loop-carried-concat/): Loop-carried quadratic pandas.concat / numpy.vstack / numpy.append accumulation
 - [loop-db-query (EFF103)](https://heki.koxudaxi.dev/rules/loop-db-query/): A loop over data whose every iteration sends a database statement; its heuristic reports, a loop that can run a database query on every iteration
 - [loop-unpooled-client (EFF102)](https://heki.koxudaxi.dev/rules/loop-unpooled-client/): A loop over data whose every iteration makes an unpooled HTTP/DB/RPC client or a sessionless request; its heuristic reports, a loop that can make one on every iteration
-- [nested-loop-equijoin (OPT113)](https://heki.koxudaxi.dev/rules/nested-loop-equijoin/): Size-dependent nested-loop equi-join (for a in A: for b in B: if a.k == b.k) -> dict index
 - [readonly-param-mutation (MUT110)](https://heki.koxudaxi.dev/rules/readonly-param-mutation/): Handing a Sequence / Mapping / AbstractSet / ReadOnly parameter, as itself, to a function whose body (or a helper's) changes it in place at a named line
-- [set-dict-quadratic-merge (OPT102)](https://heki.koxudaxi.dev/rules/set-dict-quadratic-merge/): Unconditionally profitable set/dict quadratic merge ({**d, ...} with d first)
 
 The [rule catalog](https://heki.koxudaxi.dev/rules/) lists every rule, and `heki rule <CODE>` prints the page of one.

@@ -12,7 +12,12 @@ version, run `heki baseline upgrade` once
 
 ### Breaking changes
 
+- `DATA101`, `OPT101`, `OPT102`, and `OPT113` are opt-in rules rather than default rules. A run without a selection reports with eight rules (`EFF101`, `EFF102`, `EFF103`, `EFF109`, `EFF116`, `MUT110`, `MUT114`, `MUT119`), and `heki check --fix` without a selection applies no rewrite (the help of an `OPT101` or `OPT102` report names `heki check --fix` with the rule selected). To keep the four, add `extend-select = ["OPT101", "OPT102", "OPT113", "DATA101"]` under `[tool.heki.lint]` (or pass `--extend-select OPT101,OPT102,OPT113,DATA101`). A prefix (`OPT`, `DATA`) or `ALL` does not select them, and a selected opt-in rule shows its heuristic reports too. In `heki rule --output-format json`, `auto_fix_default` of `OPT101` and `OPT102` stays `true`: it says that the safe rewrite pays off for every input, and `--fix` applies it once the rule is selected. A baseline's entries of these rules match no report while the rules do not run: `heki check` notes that each can shrink, and `heki baseline upgrade` removes them, so select the rules before the upgrade to keep the entries ([From heki 0.35 and earlier](docs/adoption.md#from-heki-035-and-earlier)) (#2510).
 - `IMP107` (`public-api-removed`) is now an experimental, opt-in rule rather than a default rule. A committed `.heki-summary-snapshot.json` no longer runs `IMP107` during a plain `heki check`, and `--snapshot PATH` requires selecting `IMP107` or `MUT103` (or it exits with code 2). To keep checking public-interface removals, add `extend-select = ["IMP107"]` under `[tool.heki.lint]` (or pass `--select IMP107` / `--extend-select IMP107`); because `IMP107` is opt-in, selecting it shows both exact errors and heuristic warnings (only exact reports fail the run by default).
+
+### Changed
+
+- `heki recommend` no longer suggests a rule whose published measurement is right about the code in under 70% of its reports (`EFF112`, `EFF114`, `EFF117`, `MUT111`, `MUT112`): the rule has no row under "Rules to turn on", the `--extend-select` command and the takeaways do not name it or count its reports, and `--all` names it on a line of its own. The JSON output keeps the rule's entry, with the reason (#2510).
 
 ## [0.35.0] - 2026-12-21
 
