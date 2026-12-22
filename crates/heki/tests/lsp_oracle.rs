@@ -21860,13 +21860,11 @@ fn steps_public_api() -> Vec<Step> {
 const STORES_IN_TARGET: &str =
     "def install(target, name, value):\n    setattr(target, name, value)\n";
 
-/// `IMP107`: a module hands the package to a helper of another module, which stores under a name
-/// heki does not read: the package may have the name again, until the helper stores nothing or
-/// the package is handed to it no longer.
+/// `IMP107`: a helper adds names to the `__all__` of the module what it gets is from, itself or
+/// through a function of another module: the package may list the name again, until no code adds
+/// to that list.
 fn steps_unread_store() -> Vec<Step> {
     const GONE: &[(&str, &str)] = &[("lib/__init__.py", "IMP107")];
-    let patch = "import lib\nfrom lib._impl import parse\nfrom lib._tools import install\n\n\
-                 install(lib, \"parse\", parse)\n";
     let adds = "f.__globals__[\"__all__\"].append(f.__name__)";
     let listing =
         "def listed(f):\n    f.__globals__[\"__all__\"].append(f.__name__)\n    return f\n";
@@ -21877,44 +21875,6 @@ fn steps_unread_store() -> Vec<Step> {
                 Action::Write("lib/_tools.py", STORES_IN_TARGET.to_owned()),
                 save("lib/__init__.py", "from lib._impl import fetch as fetch\n"),
             ],
-        )
-        .present(GONE),
-        Step::new(
-            "another module hands the package to the helper",
-            vec![Action::Write("lib/_patch.py", patch.to_owned())],
-        )
-        .absent(GONE),
-        Step::new(
-            "the helper stores nothing",
-            vec![Action::Write(
-                "lib/_tools.py",
-                "def install(target, name, value):\n    pass\n".to_owned(),
-            )],
-        )
-        .present(GONE),
-        Step::new(
-            "it stores again",
-            vec![Action::Write("lib/_tools.py", STORES_IN_TARGET.to_owned())],
-        )
-        .absent(GONE),
-        Step::new(
-            "the module handing the package over is gone",
-            vec![Action::Delete("lib/_patch.py")],
-        )
-        .present(GONE),
-        Step::new(
-            "the helper stores in the module of what it gets",
-            vec![Action::Write(
-                "lib/_tools.py",
-                "import sys\n\n\ndef install(target, name, value):\n    \
-                 setattr(sys.modules[target.__module__], name, value)\n"
-                    .to_owned(),
-            )],
-        )
-        .absent(GONE),
-        Step::new(
-            "it stores in what it gets",
-            vec![Action::Write("lib/_tools.py", STORES_IN_TARGET.to_owned())],
         )
         .present(GONE),
         Step::new(

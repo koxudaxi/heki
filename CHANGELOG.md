@@ -51,6 +51,7 @@ version, run `heki baseline upgrade` once
 - `heki init` and `heki recommend` analyze the project fewer times and print the same as before. `heki init` takes the baseline from the analysis the advice starts from, and the runs that judge the contract candidates share the summaries of the functions. On Django without a cache, `heki init --contracts high` runs about half as many instructions as before, and `heki recommend` about 16 % fewer. With `HEKI_TIMING=1`, both commands print the time of each phase, as `heki check` does (#2532).
 - A `heki check` without a cache runs 29 to 36 % fewer instructions than before this change, measured with one thread on four projects of 1,610 to 6,208 files, and its peak memory stays within 1 %. Types are inferred again only for the functions whose types a check reads, and a pass over a loop types again only the values whose operands changed. The reports are the same (#2537).
 - The cache format version is 19, so the first run after the upgrade analyzes again (#2492, #2499, #2500, #2501, #2505, #2525, #2533).
+- `IMP107` (experimental) no longer leaves out a removed name or a changed signature because code stores under a name built at run time (`setattr(target, name, value)`) on an object that may be the class or the module. Such stores are outside the model of R1 ([What a report states](docs/precision.md#what-a-report-states)). A store that names the attribute (`pkg.fetch = f`) still leaves it out. Where code adds public names that way, write the snapshot again after such a move (#2564).
 
 ### Fixed
 

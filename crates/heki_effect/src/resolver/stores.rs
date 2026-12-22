@@ -13,8 +13,8 @@
 mod construction;
 mod unnamed;
 
+use unnamed::UnnamedReach;
 pub use unnamed::UnnamedStores;
-use unnamed::{HandedArguments, NameFrom, Namespace, Objects, UnnamedReach, Walks, named_objects};
 
 use super::{
     ATTR_HOOKS, Asker, AttrStore, ClassBinding, ClassDecl, ClassDecorator, ClassStore,
@@ -1293,8 +1293,7 @@ fn with_handed(stores: Option<StoresElsewhere>, handed: Handed) -> Option<Box<St
         && handed.unknown.is_empty()
         && handed.classes.is_empty()
         && handed.modules.is_empty()
-        && handed.escaped.is_empty()
-        && handed.unnamed_stores.is_empty();
+        && handed.escaped.is_empty();
     if !none {
         let stores = stores.get_or_insert_with(StoresElsewhere::default);
         stores.handed_params = handed.params;
@@ -1302,7 +1301,6 @@ fn with_handed(stores: Option<StoresElsewhere>, handed: Handed) -> Option<Box<St
         stores.handed_classes.extend(handed.classes);
         stores.handed_modules = handed.modules;
         stores.escaped = handed.escaped;
-        stores.unnamed_stores.extend(handed.unnamed_stores);
     }
     stores.map(Box::new)
 }
@@ -1330,8 +1328,6 @@ struct Handed {
     modules: BTreeSet<(String, u8, String)>,
     /// [`StoresElsewhere::escaped`].
     escaped: BTreeSet<String>,
-    /// [`StoresElsewhere::unnamed_stores`] as the calls and the values of the module tell it.
-    unnamed_stores: UnnamedStores,
     /// The module puts another object in its place (`sys.modules[__name__] = Api()`).
     replaces_module: bool,
 }
@@ -1610,47 +1606,17 @@ fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> Handed {
             Some(Ty::Ref(s)) => Some(s),
             _ => library(v),
         };
-        let walks = Walks::of(f);
-        let objects = Objects {
-            cx,
-            f,
-            shape: &shape,
-            walks: &walks,
-            symbol: &symbol,
-        };
-        // The project classes and modules `v` is.
-        let held = |v: VarId| {
-            let mut held = named(v).map_or_else(Vec::new, |t| named_objects(project, &t));
-            held.extend(objects.own_class(v));
-            held.extend(objects.own_module(v).then(|| cx.module_name().to_owned()));
-            held
-        };
+        let names_itself =
+            |v: VarId| cx.own_name(shape.inst(shape.copy_root(v))) == Some(cx.module_name());
         // The binding of a name to a value of its own name (a `def` or an import in the module
         // body, a join of two definitions of the name) reads nothing: another name is a copy of
         // it, which a join of values is too (`install if offline else wrap`).
         let other_name = |name: Option<&str>, v: VarId| f.var_name(v) != name;
         for inst in insts(f) {
             let mut operands = inst.kind.operands();
-            let callee = match &inst.kind {
-                InstKind::Call { callee_var, .. } => *callee_var,
-                InstKind::SubscriptStore { obj, index, .. } => {
-                    out.replaces_module |=
-                        objects.is_loaded_modules(*obj) && objects.names_itself(*index);
-                    None
-                }
-                _ => None,
-            };
-            for v in operands.iter().copied().filter(|v| Some(*v) != callee) {
-                let stores = objects.stores_attributes(v);
-                let held = held(v);
-                if (stores || !held.is_empty()) && objects.hands_on(input.ir, &inst.kind, v) {
-                    out.unnamed_stores.handed_on.extend(held);
-                    // Called with any object.
-                    if stores {
-                        let any = [Namespace::Class, Namespace::Module];
-                        out.unnamed_stores.untied.extend(any);
-                    }
-                }
+            if let InstKind::SubscriptStore { obj, index, .. } = &inst.kind {
+                out.replaces_module |=
+                    symbol(*obj).as_deref() == Some("sys.modules") && names_itself(*index);
             }
             let member_of = match &inst.kind {
                 InstKind::Call {
@@ -1707,7 +1673,6 @@ fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> Handed {
         });
         for v in joined {
             out.escaped.extend(storing(v));
-            out.unnamed_stores.handed_on.extend(held(v));
         }
         // The cells of the function's names: a name one instruction or a parameter binds, which
         // no nested scope binds, holds that value wherever a nested scope reads it (a join of
@@ -1738,7 +1703,6 @@ fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> Handed {
                 _ => {
                     for v in bound {
                         out.escaped.extend(storing(v));
-                        out.unnamed_stores.handed_on.extend(held(v));
                     }
                     None
                 }
@@ -1750,15 +1714,11 @@ fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> Handed {
             out.escaped.extend(storing_fqn(&own));
         }
         for b in &f.blocks {
-            let (v, returned) = match &b.terminator {
-                Terminator::Return(Some(v)) => (*v, true),
-                Terminator::Raise(Some(v)) => (*v, false),
+            let v = match &b.terminator {
+                Terminator::Return(Some(v)) | Terminator::Raise(Some(v)) => *v,
                 _ => continue,
             };
             out.escaped.extend(storing(v));
-            if returned {
-                out.unnamed_stores.handed_on.extend(held(v));
-            }
         }
         for inst in insts(f) {
             // A call of a function by its name, or as a member of its module (`hooks.install`).
@@ -1831,19 +1791,6 @@ fn handed_params(input: &ModuleInput<'_>, cx: &TypeCtx<'_>) -> Handed {
             for (at, from) in own_params {
                 out.params
                     .extend(param_at(at).map(|k| (callee.clone(), k, own.clone(), from)));
-            }
-            for (at, v) in passed.iter().enumerate() {
-                let mut looked_up = objects.looked_up(*v).iter().copied().collect::<Vec<_>>();
-                looked_up.extend(objects.names_any_module(*v).then_some(Namespace::Named));
-                let modules = objects.modules_given(*v);
-                if looked_up.is_empty() && modules.is_empty() {
-                    continue;
-                }
-                let Some(k) = param_at(at) else { continue };
-                let handed = &mut out.unnamed_stores;
-                (handed.module_params).extend(modules.into_iter().map(|m| (callee.clone(), k, m)));
-                (handed.looked_up_params)
-                    .extend(looked_up.iter().map(|on| (callee.clone(), k, *on)));
             }
             // The project modules the call hands by a name: a name the callee stores through the
             // parameter, or through one it hands the parameter on to, binds a global of theirs.
@@ -4637,7 +4584,6 @@ struct Classifier<'c, 'f> {
     declared: &'c dyn Fn(&str) -> Option<Ty>,
     unfixed: &'c Unfixed<'c>,
     budget: Budget,
-    walks: Walks,
     /// The answers of [`Self::may_be_handed`] by value: many stores of one value walk it once.
     handed: RefCell<FxHashMap<VarId, bool>>,
     /// The values [`Self::hands_on`] reads, where the types tell some container.
@@ -4690,7 +4636,6 @@ impl<'c, 'f> Classifier<'c, 'f> {
             declared,
             unfixed,
             budget: Budget::of_function("store targets", s.f),
-            walks: Walks::of(s.f),
             handed: RefCell::default(),
             handed_vars: OnceCell::new(),
             given_waiting: OnceCell::new(),
@@ -4714,7 +4659,6 @@ impl<'c, 'f> Classifier<'c, 'f> {
             },
             vals: self.vals.clone(),
             budget: Budget::of_function("store targets by the root's name", self.s.f),
-            walks: Walks::of(self.s.f),
             handed: RefCell::default(),
             handed_vars: OnceCell::new(),
             given_waiting: OnceCell::new(),
@@ -7039,9 +6983,6 @@ impl<'c, 'f> Classifier<'c, 'f> {
     ) {
         let deletes = how == Unnamed::Delete;
         // Code gets the namespace of a module it looks up to read it.
-        if matches!(how, Unnamed::Store(_) | Unnamed::Namespace) {
-            self.unnamed_site(out, obj, name, how);
-        }
         // The walk over the instructions ties the stores that go through no namespace.
         if how == Unnamed::Namespace {
             self.tied(out.foreign, obj, name);
@@ -7086,89 +7027,6 @@ impl<'c, 'f> Classifier<'c, 'f> {
                 // project module's global reads a store through a module heki does not name.
                 Holder::AnyModule => {}
             }
-        }
-    }
-
-    /// Notes the receiver `obj` of a store of an attribute heki cannot name where it may be a
-    /// class object or a module heki does not know ([`UnnamedStores`]). A class has no namespace
-    /// to store into (`cls.__dict__` is read-only), and a name built at run time through a
-    /// receiver that may be a class object is noted by the text at its ends
-    /// ([`Self::on_class`]).
-    fn unnamed_site(&self, out: &mut Sink<'_>, obj: VarId, name: &AttrName<'_>, how: Unnamed) {
-        let f = self.s.f;
-        let project = self.cx.project;
-        let ty = self.types.ty(obj);
-        let built = matches!(name, AttrName::Built { .. });
-        // A project function, or an object of a library, by its name.
-        let definition = matches!(ty, Some(Ty::Ref(fqn)) if match project.split_module(fqn) {
-            Some((module, qualname)) => module.functions.contains_key(qualname),
-            None => true,
-        });
-        let class = how != Unnamed::Namespace
-            && !built
-            && !definition
-            && self.may_be_class(obj)
-            && !self.known_class_objects(obj);
-        let mut on: Vec<Namespace> = Vec::new();
-        on.extend(class.then_some(Namespace::Class));
-        on.extend(self.may_be_module(obj).then_some(Namespace::Module));
-        if on.is_empty() {
-            return;
-        }
-        let symbol = |v: VarId| match self.types.ty(v) {
-            Some(Ty::Ref(s)) => Some(s.clone()),
-            _ => None,
-        };
-        let objects = Objects {
-            cx: self.cx,
-            f,
-            shape: &self.s.shape,
-            walks: &self.walks,
-            symbol: &symbol,
-        };
-        let sites = &mut out.foreign.unnamed_stores;
-        // No class object is in `sys.modules`.
-        if let Some(name) = objects.loaded_name(obj) {
-            for from in objects
-                .names(name)
-                .iter()
-                .filter(|_| on.contains(&Namespace::Module))
-            {
-                match from {
-                    NameFrom::Module(module) => {
-                        sites.tied.insert(module.clone());
-                    }
-                    NameFrom::Any | NameFrom::Object => {
-                        sites.looked_up.insert(Namespace::Module);
-                    }
-                    NameFrom::Param(v) if f.owner_class_qualname.is_none() => {
-                        let param = self.own_param_of(*v);
-                        (sites.through_params)
-                            .extend(param.map(|(fqn, k)| (fqn, k, Namespace::Named)));
-                    }
-                    NameFrom::Param(_) | NameFrom::Other => {
-                        sites.untied.insert(Namespace::Module);
-                    }
-                }
-            }
-            return;
-        }
-        let looked_up = objects.looked_up(obj);
-        if !looked_up.is_empty() {
-            (sites.looked_up).extend(on.iter().filter(|on| looked_up.contains(on)));
-            if looked_up.contains(&Namespace::Member) {
-                sites.looked_up.insert(Namespace::Member);
-            }
-            return;
-        }
-        let param = self
-            .own_param_of(obj)
-            .filter(|_| f.owner_class_qualname.is_none());
-        match param {
-            Some((fqn, k)) => {
-                (sites.through_params).extend(on.iter().map(|on| (fqn.clone(), k, *on)));
-            }
-            None => sites.untied.extend(on),
         }
     }
 
@@ -9111,12 +8969,7 @@ impl ProjectDecls {
                 }
             }
         }
-        out.unnamed_reach = self.unnamed_reach(&HandedArguments {
-            classes: &handed,
-            modules: &handed_modules,
-            handovers: &handovers,
-            params: &through_params,
-        });
+        out.unnamed_reach = self.unnamed_reach();
         let joined = (&hook_params, &handovers, &through_params);
         self.join_hooked_classes(&mut out, joined, handed, &mut new_classes);
         let into = (&mut out, &mut touched);

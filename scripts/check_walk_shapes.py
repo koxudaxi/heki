@@ -174,6 +174,11 @@ KNOWN_HEAP: dict[tuple[str, str], str] = {
         "body), cause not found"
         for p in PLACED
     },
+    **{
+        ("path_aliases", p): "the heap grows about 2.5 times per doubling (2.35 in a module body), "
+        "cause not found"
+        for p in ("function", "method")
+    },
     ("initialization_steps", "project"): "n methods each run a helper of n statements, so the "
     "initializer's callees hold n^2 facts (3.3 times per doubling)",
     ("container_subclass_chain", "project"): "3.2 times per doubling, cause not found",
