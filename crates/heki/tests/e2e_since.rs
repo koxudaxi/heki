@@ -332,7 +332,8 @@ fn inherits_tool_ruff_excludes_from_pyproject_unless_heki_overrides_exclude() {
         "[project]\nname = \"t\"\n\n[tool.ruff]\nexclude = [\"tests/functional/\"]\n\n[tool.heki]\nexclude = [\"generated\"]\n",
     );
     let (code, stdout, stderr) = r.check(&["--output-format", "concise"]);
-    assert_eq!(code, 1, "{stdout}{stderr}");
+    // A broken file in test code is a warning.
+    assert_eq!(code, 0, "{stdout}{stderr}");
     assert!(
         stdout.contains("tests/functional/broken.py:1:9: invalid-syntax"),
         "{stdout}"

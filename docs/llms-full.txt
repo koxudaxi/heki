@@ -507,7 +507,7 @@ app/api.py:5:12: EFF101 (async-blocking-call) [error] `app.users.load_user` alwa
 | ---- | ------- |
 | `app/api.py:5:12` | where to look |
 | `EFF101 (async-blocking-call)` | the rule's code and name |
-| `[error]` | its severity: `error` for a bug that can be critical (a wrong result, an exception, a lost update, a deadlock, an event loop held up for every other task, as here, a broken contract), `warning` for slower code or for a bug that is rarely harmful. An error makes `heki check` fail. A warning is shown without failing it, unless `--fail-on warning` (`lint.fail-on = "warning"`) is set. A heuristic report adds `heuristic` (`[warning, heuristic]`): it can be wrong about the code, as a premise of its claim can be open, so it is a warning unless the configuration makes it fail |
+| `[error]` | its severity: `error` for a bug that can be critical (a wrong result, an exception, a lost update, a deadlock, an event loop held up for every other task, as here, a broken contract), `warning` for slower code or for a bug that is rarely harmful. An error makes `heki check` fail. A warning is shown without failing it, unless `--fail-on warning` (`lint.fail-on = "warning"`) is set. A heuristic report adds `heuristic` (`[warning, heuristic]`): it can be wrong about the code, as a premise of its claim can be open, so it is a warning unless the configuration makes it fail. In test code, a report of a default rule and of a file that does not parse is a warning too |
 | the message | what heki established, in one sentence: here, that the call to `load_user` always runs `requests.get`, a call that waits on the network, on the event loop |
 | `related` lines | the hops of the chain of calls behind it, to follow it across files. Editors show them as related information you can jump to |
 | `help` line | what to do about it |
@@ -668,8 +668,8 @@ on, and a pipe gets the text alone.
 
 | Code | Meaning |
 | ---- | ------- |
-| `0` | no diagnostics, or only warnings (they are printed). A heuristic report is a warning unless the configuration makes it fail |
-| `1` | an error found, or any report with `--fail-on warning` (`lint.fail-on = "warning"`), among the Ratchet regressions when a baseline is used. Also when `--update-baseline` refuses a grown entry, a baseline entry matched nothing with [`report-unused-suppressions`](https://heki.koxudaxi.dev/configuration/#unused-suppressions), or `--diff` would change files. A file that does not parse or decode is such an error: an `invalid-syntax` report of its own, as in Ruff, which a baseline records and `extend-exclude` leaves out |
+| `0` | no diagnostics, or only warnings (they are printed). A heuristic report, and in test code a report of a default rule or of a file that does not parse, is a warning unless the configuration makes it fail |
+| `1` | an error found, or any report with `--fail-on warning` (`lint.fail-on = "warning"`), among the Ratchet regressions when a baseline is used. Also when `--update-baseline` refuses a grown entry, a baseline entry matched nothing with [`report-unused-suppressions`](https://heki.koxudaxi.dev/configuration/#unused-suppressions), or `--diff` would change files. A file outside test code that does not parse or decode is such an error: an `invalid-syntax` report of its own, as in Ruff, which a baseline records and `extend-exclude` leaves out |
 | `2` | configuration error, unknown rule, or a file that cannot be read. With files given (`heki check src/app.py`, `--touched`), only one of those files fails the run, and the others are named in a note |
 
 
@@ -1000,7 +1000,7 @@ The recorded set can only shrink:
 | A finding was fixed | a note that the entry can shrink. With [`report-unused-suppressions`](https://heki.koxudaxi.dev/configuration/#unused-suppressions), an entry that matches nothing is an error (exit code 1). With [`baseline-exact`](https://heki.koxudaxi.dev/adoption/#exact-baselines), every entry that can shrink is | records the smaller entry |
 | An entry grew, a recorded heuristic report is exact now, or a new finding appeared | reports it, with a note on the allowed and found counts (exit code 1 for an error, and for a warning with [`fail-on = "warning"`](https://heki.koxudaxi.dev/configuration/#rule-selection-toolhekilint)) | reports it the same way and leaves the file as it is (exit code 1), unless `--accept-moves` or `--record-contract` records it as the paragraphs below show |
 | A recorded exact report is heuristic now | a note that the entry can shrink. An error with [`baseline-exact`](https://heki.koxudaxi.dev/adoption/#exact-baselines) | records it as heuristic |
-| A file does not parse or decode | reports it (`invalid-syntax`, exit code 1 unless an entry holds it) and the other files' findings | records its report in a new baseline. In an existing one, a report no entry holds is a new finding, reported the same way, and the baseline is left as it is (exit code 1). With an entry that holds the report, keeps the file's other entries and the groups of its module, which a run that reads the file decides again |
+| A file does not parse or decode | reports it (`invalid-syntax`, exit code 1 unless an entry holds it or the file is test code) and the other files' findings | records its report in a new baseline. In an existing one, a report no entry holds is a new finding, reported the same way, and the baseline is left as it is (exit code 1). With an entry that holds the report, keeps the file's other entries and the groups of its module, which a run that reads the file decides again |
 | A file cannot be read | reports the error and the other files' findings (exit code 2). A run over given files fails only on an error in one of them | writes nothing, so the entries of that file are not lost (exit code 2) |
 
 A change that only moves recorded sites, such as a renamed function or a module moved to another
@@ -1445,9 +1445,13 @@ that touch them only: a stale entry elsewhere is left to a run over the whole pr
 ## Continuous integration
 
 A run fails (exit code 1) on an exact report of an `error` rule: a bug that can be critical, such
-as a call that blocks the event loop (`EFF101`). Warnings (slower code, or a bug that is rarely
+as a call that blocks the event loop (`EFF101`). It also fails on a file that does not parse or
+decode (`invalid-syntax`). Warnings (slower code, or a bug that is rarely
 harmful) and heuristic reports, which can be wrong about the code, are reported without failing
-it by default, unless `lint.severity` or a failing configuration makes them an `error`.
+it by default, unless `lint.severity` or a failing configuration makes them an `error`. In test
+code, the reports of the default rules and `invalid-syntax` are warnings too. To fail on them, name
+them in [`lint.fail`](https://heki.koxudaxi.dev/configuration/#rule-selection-toolhekilint)
+(`fail = ["EFF109", "invalid-syntax"]`).
 A contract table makes the reports of its contract fail the run unless it sets `fail = false`, and
 `fail-on = "warning"` in `[tool.heki.lint]` (or `--fail-on warning`) makes every one of them fail it. A
 code base with errors today records them in a [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) first, so
@@ -1490,7 +1494,8 @@ annotation titled `heki`.
 
 The level of an annotation is its report's severity, as in the JSON, SARIF, and text formats.
 An `error` fails the run, so an `error` annotation reads as a failure. Warnings do not fail the
-step, and a heuristic report is a `warning` unless `lint.severity` sets its rule's severity or the
+step. A heuristic report, and in test code a report of a default rule or of a file that does not
+parse, is a `warning` unless `lint.severity` sets its severity or the
 configuration makes it fail (`lint.fail`, or a contract with `fail = true`), which makes it an
 `error`. `fail-on = "warning"` in `[tool.heki.lint]` (or `--fail-on warning`) makes warnings
 fail the step, as in pre-commit, and a heuristic report stays a warning that fails the run. The reports of a contract with
@@ -2057,8 +2062,8 @@ Code actions edit the version of the document their diagnostics were computed on
   start when the module that fails is not open, and the folder shows no diagnostics until an edit
   makes the checks pass again.
 
-One difference is deliberate. When more than ten `async def` boundaries reach the same blocking
-call, `heki check` reports them once, with a count. The server groups them per file, so the file
+One difference is deliberate. When more than ten `async def` boundaries of one certainty and
+severity reach the same blocking call, `heki check` reports them once, with a count. The server groups them per file, so the file
 you edit always shows its own boundary.
 
 ## When the server re-analyzes
@@ -2286,8 +2291,9 @@ Each diagnostic has:
 A text run ends with one line per reported rule: `heki rule <CODE>` and the rule's page.
 
 The run exits with 1 when it shows an `error`, or with `fail-on = "warning"` any report. An exact
-report of a bug that can be critical is an `error` by default. A heuristic report is a `warning` unless
-`lint.severity` names its rule, and a report of a contract with `fail = true` or of a rule
+report of a bug that can be critical is an `error` by default. A heuristic report, and in test
+code a report of a default rule or of a file that does not parse (`invalid-syntax`), is a `warning` unless
+`lint.severity` names it, and a report of a contract with `fail = true` or of a rule
 `lint.fail` lists is an `error`.
 
 When the run cannot check (exit code 2: a configuration, path, or file error), the error says
@@ -3344,7 +3350,7 @@ Store.export})` makes that class. So does such a class binding `Sub.export`, whe
 calls `Store.export(self)`, or binding a second name a class body gives the method (`export_data =
 export`). The [rule page](https://heki.koxudaxi.dev/rules/cached-result-mutation/) lists what counts.
 
-An exact `MUT114` report is an error, so it fails the run. A heuristic one fails it only under `fail-on = "warning"`, a contract with `fail = true`, or `MUT114` in the lint settings' `fail` list. A producer that is not cached, such as a function that returns a module-level dict it never fills itself, is covered by a `readonly-returns` contract, which also takes precedence over a cache or a memo where `MUT202` runs on the file. A change of what such a producer returns is then a `MUT202` report with the tier, the severity, and the failing of the run the `MUT114` report has where `MUT114` runs, also under `fail = false`. A comment that suppresses `MUT202` but not `MUT114` on the line leaves the `MUT114` report as with no contract. Where `MUT202` does not run on the file, and for a change below the result that a contract without `deep = true` leaves out, `MUT114` reports the change. A function that returns such a producer's value on some paths and a cached value on others hands out both, and a change of it is reported under each rule. A copy chosen by a test of a condition and changed under a test of the same condition (`data = settings(lang).copy() if preview else settings(lang)`, then `if preview: data["title"] = ...`) is not reported under either rule, for a condition not set again between the tests that is a `bool`, a number, a string, or a tuple, or a union of them, whose truth no change can turn, or a value of no class heki knows that the function only tests. A condition a loop sets before the choice keeps one value for the round. Tier: unchanged. A function returning a tuple hands out at each position what it holds there, and an item of a slice with constant bounds (`pair()[1:][0]`) is the element at a position the slice holds for the tuple's length. A call whose constant arguments decide the tests of the function's parameters that a return is behind (`bundle(key, return_down=True)` past `if return_down: return up, dict(down)`) gets nothing from the returns they rule out, also through a function that hands its own parameter on. A default argument, or one heki cannot evaluate, keeps every return.
+An exact `MUT114` report is an error, so it fails the run (in test code it is a warning). A heuristic one fails it only under `fail-on = "warning"`, a contract with `fail = true`, or `MUT114` in the lint settings' `fail` list. A producer that is not cached, such as a function that returns a module-level dict it never fills itself, is covered by a `readonly-returns` contract, which also takes precedence over a cache or a memo where `MUT202` runs on the file. A change of what such a producer returns is then a `MUT202` report with the tier, the severity, and the failing of the run the `MUT114` report has where `MUT114` runs, also under `fail = false`. A comment that suppresses `MUT202` but not `MUT114` on the line leaves the `MUT114` report as with no contract. Where `MUT202` does not run on the file, and for a change below the result that a contract without `deep = true` leaves out, `MUT114` reports the change. A function that returns such a producer's value on some paths and a cached value on others hands out both, and a change of it is reported under each rule. A copy chosen by a test of a condition and changed under a test of the same condition (`data = settings(lang).copy() if preview else settings(lang)`, then `if preview: data["title"] = ...`) is not reported under either rule, for a condition not set again between the tests that is a `bool`, a number, a string, or a tuple, or a union of them, whose truth no change can turn, or a value of no class heki knows that the function only tests. A condition a loop sets before the choice keeps one value for the round. Tier: unchanged. A function returning a tuple hands out at each position what it holds there, and an item of a slice with constant bounds (`pair()[1:][0]`) is the element at a position the slice holds for the tuple's length. A call whose constant arguments decide the tests of the function's parameters that a return is behind (`bundle(key, return_down=True)` past `if return_down: return up, dict(down)`) gets nothing from the returns they rule out, also through a function that hands its own parameter on. A default argument, or one heki cannot evaluate, keeps every return.
 
 ### A shared return value changed
 
@@ -9058,8 +9064,8 @@ with the same lines:
   of a bug here, with the `heki check --extend-select` command that shows them (with a baseline,
   the regressions among its reports). When no such rule adds an exact report: the exact report
   of a bug that `heki check` shows now (with a baseline, a regression) naming the fewest other
-  places (the hops of its call chain, a definition), with the `heki check` command that shows
-  it.
+  places (the hops of its call chain, a definition), an `error` before a `warning`, with the
+  `heki check` command that shows it.
 - **Read-only parameters to mark**: the exact groups of "Read-only parameters", with
   `heki recommend --focus types --diff | git apply`, the command that adds their annotations:
   an annotation is an edit of the program, so it is never in the block, and this line is the way
@@ -9956,9 +9962,11 @@ the installed release changed, and the changelog on GitHub lists every release.
   A pattern of `exclude` matches the path or any of its components (`app.py` also leaves out
   `pkg/app.py`); a leading `./` anchors it to the project root (`./app.py` leaves out the root file only), and a
   leading `/` is an absolute path (`/app.py` leaves out nothing), as in Ruff.
-- Files that cannot be parsed or decoded are reported as `invalid-syntax`. In text output (`full`
-  and `concise`), when more than five files fail to parse or decode, heki collapses them into a
-  single summary line on stderr so real findings stay visible; pass `--show-parse-errors` to list
+- Files that cannot be parsed or decoded are reported as `invalid-syntax`, an `error`, and in
+  test code a `warning`, which does not fail the run (`severity` and `fail` in
+  [`[tool.heki.lint]`](https://heki.koxudaxi.dev/configuration/#rule-selection-toolhekilint) take the name `invalid-syntax`). In text output (`full`
+  and `concise`), when more than five files of one severity fail to parse or decode, heki collapses
+  them into a single summary line on stderr so real findings stay visible; pass `--show-parse-errors` to list
   every parse error individually, or exclude intentionally broken fixture directories with
   `extend-exclude`. Machine formats (`json`, `sarif`, `github`) always include every
   `invalid-syntax` report.
@@ -10044,12 +10052,12 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 | `extend-select` | `[]` | Rules to add. |
 | `ignore` | `[]` | Rules to disable. |
 | `per-file-ignores` | `{}` | Glob → rules disabled in matching files (project-relative POSIX paths). As in Ruff, `*` also matches `/`: `scripts/*.py` covers `scripts/tools/worker.py` too, and a glob starting with `!` matches every file the rest of it does not: `"!src/**" = ["EFF"]` turns `EFF` off everywhere but below `src/`. |
-| `severity` | `"warning"` for the rules that report slower code (`EFF102`, `EFF103`, `EFF105`, `DATA101`, and the `OPT` rules) and for `MUT110`, which reports a bug that is rarely harmful; `"error"` for the others, which report bugs that can be critical (`EFF101`: a blocked event loop holds up every other task) | Rule → `"error"` or `"warning"`, the severity of every report of the rule, exact or heuristic, in every output. Without it, a heuristic report is a `warning` whatever the rule's default, unless `lint.fail` or a contract with `fail = true` makes it fail, which makes it an `error` even when this key says `"warning"`. An `error` makes `heki check` fail, so `"error"` on a rule makes its heuristic reports fail the run too. `fail-on = "warning"` makes warnings fail it. |
+| `severity` | `"warning"` for the rules that report slower code (`EFF102`, `EFF103`, `EFF105`, `DATA101`, and the `OPT` rules) and for `MUT110`, which reports a bug that is rarely harmful; `"error"` for the others, which report bugs that can be critical (`EFF101`: a blocked event loop holds up every other task). In test code, found as `relax-async-in-tests` finds it, `"warning"` for every default rule and for `invalid-syntax`, the report of a file that does not parse or decode. The opt-in rules and the contract rules keep their severity there, except that a report of a contract with `fail = false` that takes the place of a default rule's report is as severe as that report | Rule → `"error"` or `"warning"`, the severity of every report of the rule, exact or heuristic, in every output, in test code too. `invalid-syntax` is accepted as a name. Without it, a heuristic report is a `warning` whatever the rule's default, unless `lint.fail` or a contract with `fail = true` makes it fail, which makes it an `error` even when this key says `"warning"`. An `error` makes `heki check` fail, so `"error"` on a rule makes its heuristic reports fail the run too. `fail-on = "warning"` makes warnings fail it. |
 | `relax-async-in-tests` | `true` | Skip `EFF101`, `EFF105`, and `EFF106` in test code as pytest finds it: the functions of `test_*.py` and `*_test.py` files, `conftest.py` files, files under `test/` or `tests/`, `tests.py` files (Django's test runner), and the files the `python_files` setting of the project's pytest settings names, below its `testpaths`. |
 | `relax-slowdown-in-tests` | `true` | Skip the rules that report slower code (`EFF102`, `EFF103`, `EFF105`, `DATA101`, and the `OPT` rules) in test code, found as `relax-async-in-tests` finds it. A rule that reports a bug is not affected. `false` reports slower code in tests too. |
 | `heuristic` | `false` | Whether the rules that run without their code or name being selected also show their heuristic reports (an `EFF101` report of a blocking call that only some paths make). It runs no other rule. `--heuristic` and `--no-heuristic` override it. |
-| `fail-on` | `"error"` | The least severity whose reports make `heki check` (and `--watch`) exit with code 1: `"error"`, or `"warning"` to fail on warnings too. A heuristic report is a warning unless `lint.severity` sets its rule's severity, or the configuration makes it fail (`lint.fail`, or a contract with `fail = true`), in which case it is an `error`. It can be wrong about the code, so otherwise it does not fail the run at `"error"`. Warnings are reported either way, and the language server shows them. `--fail-on` overrides it. A report of a contract with [`fail = true`](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract) fails the run at either value. |
-| `fail` | `[]` | Rules whose reports fail `heki check` (and `--watch`) with exit code 1 whatever their tier, named as `select` names them (`["IMP101", "EFF"]`). A rule that is not selected reports nothing, so nothing fails on it. Like [`fail = true`](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract) on a contract, it makes the severity of those reports `error` (a heuristic one shows `[error, heuristic]`) and leaves `fail-on` and the tiers as they are, and a report a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) records or an inline [suppression](https://heki.koxudaxi.dev/configuration/#inline-suppressions) hides does not fail the run. An unknown rule is a configuration error. |
+| `fail-on` | `"error"` | The least severity whose reports make `heki check` (and `--watch`) exit with code 1: `"error"`, or `"warning"` to fail on warnings too. A report of a default rule in test code and a heuristic report are warnings unless `lint.severity` sets the rule's severity, or the configuration makes them fail (`lint.fail`, or a contract with `fail = true`), in which case they are an `error`. A heuristic report can be wrong about the code, so otherwise it does not fail the run at `"error"`. Warnings are reported either way, and the language server shows them. `--fail-on` overrides it. A report of a contract with [`fail = true`](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract) fails the run at either value. |
+| `fail` | `[]` | Rules whose reports fail `heki check` (and `--watch`) with exit code 1 whatever their tier, named as `select` names them (`["IMP101", "EFF"]`), in test code too. `invalid-syntax` is accepted as a name and makes every file that does not parse or decode fail the run; `ALL` names the rules only. A rule that is not selected reports nothing, so nothing fails on it. Like [`fail = true`](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract) on a contract, it makes the severity of those reports `error` (a heuristic one shows `[error, heuristic]`) and leaves `fail-on` and the tiers as they are, and a report a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) records or an inline [suppression](https://heki.koxudaxi.dev/configuration/#inline-suppressions) hides does not fail the run. An unknown rule is a configuration error. |
 | `unfixable` | `[]` | Rules whose fixes `heki check --fix`, `--diff`, and `--unsafe-fixes` do not apply, named as `ignore` names them (a prefix covers every rule it matches). Their reports are still shown, and the language server still offers their fixes as code actions. Selecting a [size-dependent](https://heki.koxudaxi.dev/fixes/#profitability) rule (`OPT110`) and listing it here shows its reports and leaves the code as it is. An unknown rule is a configuration error. |
 | `report-unused-suppressions` | `false` | Report the codes of suppression comments that suppressed no report, and the baseline entries that matched none. See [Unused suppressions](https://heki.koxudaxi.dev/configuration/#unused-suppressions). |
 | `require-suppression-codes` | `false` | Report the `# heki: ignore` comments that name no rule. See [Suppressions that name no rule](https://heki.koxudaxi.dev/configuration/#suppressions-that-name-no-rule). |
@@ -10791,9 +10799,9 @@ Source: https://heki.koxudaxi.dev/cli-reference/
 
 # CLI Reference
 
-Exit codes: `0` no diagnostic that fails the run (warnings are reported without failing it, and a heuristic report is a warning unless the configuration makes it fail), `1` an `error` diagnostic, or any diagnostic with `--fail-on warning` (`lint.fail-on`), among the Ratchet regressions when a baseline is used (or a refused `--update-baseline`, or pending `--diff` changes), `2` configuration / I/O errors.
+Exit codes: `0` no diagnostic that fails the run (warnings are reported without failing it, and a heuristic report, and in test code a report of a default rule or of a file that does not parse, is a warning unless the configuration makes it fail), `1` an `error` diagnostic, or any diagnostic with `--fail-on warning` (`lint.fail-on`), among the Ratchet regressions when a baseline is used (or a refused `--update-baseline`, or pending `--diff` changes), `2` configuration / I/O errors.
 
-A file that cannot be read or does not parse does not stop the run: `heki check` checks and reports the other files. A file that does not parse or decode is a report of its own, `invalid-syntax` (an exact `error`). A file that cannot be read is an error of the run, which exits with `2`, also when it reports diagnostics. A run over given files (file PATHS, or `--touched`) reports and fails on only the errors of those files, as it does with diagnostics, and names the other files it could not analyze in a note. A file that does not parse cannot run either, so nothing it would do is assumed; a name in its module resolves to nothing, while a module below it that parses (`pkg.users` below a `pkg/__init__.py` that does not) is still known. GitHub output writes a file that cannot be read as an `error` annotation, and SARIF output lists it as an `error` notification of a run that did not execute successfully (`invocations[0].toolExecutionNotifications`, `executionSuccessful: false`). `heki recommend`, `heki inspect`, `heki dump-open-premises`, `heki snapshot`, `heki assumptions`, and `heki dump-recommend-facts` name a file that does not parse by its report on stderr and go on as without it. `heki snapshot --write` writes nothing while such a file would leave its records out.
+A file that cannot be read or does not parse does not stop the run: `heki check` checks and reports the other files. A file that does not parse or decode is a report of its own, `invalid-syntax` (exact, an `error`, and in test code a `warning`). A file that cannot be read is an error of the run, which exits with `2`, also when it reports diagnostics. A run over given files (file PATHS, or `--touched`) reports and fails on only the errors of those files, as it does with diagnostics, and names the other files it could not analyze in a note. A file that does not parse cannot run either, so nothing it would do is assumed; a name in its module resolves to nothing, while a module below it that parses (`pkg.users` below a `pkg/__init__.py` that does not) is still known. GitHub output writes a file that cannot be read as an `error` annotation, and SARIF output lists it as an `error` notification of a run that did not execute successfully (`invocations[0].toolExecutionNotifications`, `executionSuccessful: false`). `heki recommend`, `heki inspect`, `heki dump-open-premises`, `heki snapshot`, `heki assumptions`, and `heki dump-recommend-facts` name a file that does not parse by its report on stderr and go on as without it. `heki snapshot --write` writes nothing while such a file would leave its records out.
 
 The configuration and baseline entries a setting judges (`unmatched-contract-entries`, `unused-allowances`, `report-unused-suppressions`, `baseline-exact`, `baseline-reasons`) are written to stderr in every format, as annotations at the entry in GitHub output, and as notifications in SARIF output (`invocations[0].toolConfigurationNotifications`, with the setting as `descriptor.id`). An `error` among them fails the run (exit code `1`), which then did not execute successfully. An `import-boundaries` contract whose walks stop at their budget before every importer is judged ([`reach`](https://heki.koxudaxi.dev/contracts/imports/#import-boundaries)) is a warning of the run, written to stderr in every format, as an annotation at the contract in GitHub output, and as a `warning` notification in SARIF output (`invocations[0].toolExecutionNotifications`). JSON output holds the diagnostics only.
 
@@ -10838,7 +10846,7 @@ Documentation:
 
 Exit codes:
   0  no diagnostic fails the run
-  1  a diagnostic at the `fail-on` severity (an `error` by default, and a heuristic report is a `warning` unless `lint.severity` sets its rule's severity or the configuration makes it fail with `lint.fail` or a contract with `fail = true`, in which case it is an `error`), a report of a contract with `fail = true`, a refused `--update-baseline`, or pending `--diff` changes
+  1  a diagnostic at the `fail-on` severity (an `error` by default, and a heuristic report, or in test code any report of a default rule or of a file that does not parse, is a `warning` unless `lint.severity` sets its severity or the configuration makes it fail with `lint.fail` or a contract with `fail = true`, in which case it is an `error`), a report of a contract with `fail = true`, a refused `--update-baseline`, or pending `--diff` changes
   2  a configuration, path, or read error; the error says what to do and links the documentation
 
 Examples:
@@ -10933,7 +10941,7 @@ Options:
           Find no environment (`library-types.discover-python = false`)
 
       --fail-on <FAIL_ON>
-          Exit with code 1 on reports of this severity or higher: `error` (the default), or `warning` to fail on warnings too (`lint.fail-on`). A heuristic report is a warning unless `lint.severity` sets its rule's severity or the configuration makes it fail (`lint.fail`, or a contract with `fail = true`), which makes it an error. A report of a contract with `fail = true` fails the run at either
+          Exit with code 1 on reports of this severity or higher: `error` (the default), or `warning` to fail on warnings too (`lint.fail-on`). A heuristic report, and in test code any report of a default rule or of a file that does not parse, is a warning unless `lint.severity` sets its severity or the configuration makes it fail (`lint.fail`, or a contract with `fail = true`), which makes it an error. A report of a contract with `fail = true` fails the run at either
           
           [possible values: error, warning]
 
@@ -11025,7 +11033,7 @@ Documentation:
 
 Exit codes:
   0  no diagnostic fails the run
-  1  a diagnostic at the `fail-on` severity (an `error` by default, and a heuristic report is a `warning` unless `lint.severity` sets its rule's severity or the configuration makes it fail with `lint.fail` or a contract with `fail = true`, in which case it is an `error`), a report of a contract with `fail = true`, a refused `--update-baseline`, or pending `--diff` changes
+  1  a diagnostic at the `fail-on` severity (an `error` by default, and a heuristic report, or in test code any report of a default rule or of a file that does not parse, is a `warning` unless `lint.severity` sets its severity or the configuration makes it fail with `lint.fail` or a contract with `fail = true`, in which case it is an `error`), a report of a contract with `fail = true`, a refused `--update-baseline`, or pending `--diff` changes
   2  a configuration, path, or read error; the error says what to do and links the documentation
 
 Examples:
@@ -12408,7 +12416,8 @@ and every violation of a declared contract, the heuristic ones included.
   output that leaves heuristic reports out ends with a note saying how many. Once heki is set up,
   what a run shows is the maintainers' choice, and [`heki recommend`](https://heki.koxudaxi.dev/recommend/) counts the
   reports withheld.
-- Only an exact report fails a run by default: a heuristic report is a `warning`, whatever its
+- Only an exact report fails a run by default, and in test code no report of a default rule does:
+  it is a `warning` there, exact or heuristic. A heuristic report is a `warning`, whatever its
   rule's default severity, and fails the run only with
   [`fail-on`](https://heki.koxudaxi.dev/configuration/#rule-selection-toolhekilint) `= "warning"`, or when the
   configuration asks for it. A report of a contract table with `fail = true`, or of a rule that
@@ -13361,8 +13370,8 @@ Two more cases stay quiet by design:
   path, every path known. A `put` on a queue heki cannot follow to where it is built is not
   reported.
 
-A file that does not parse or decode is reported (`invalid-syntax`, an exact error of no rule, as
-in Ruff), a file that cannot be read is an error of the run (exit code 2), and every other file is
+A file that does not parse or decode is reported (`invalid-syntax`, an exact report of no rule, as
+in Ruff: an `error`, and a `warning` in test code), a file that cannot be read is an error of the run (exit code 2), and every other file is
 checked as usual. A file that does not parse cannot run either, so heki assumes nothing it would
 do: it calls nothing, defines no subclass, and patches no `builtins`. Its module still owns its
 name: `import requests` reaches a project's own `requests.py`, and while that file does not

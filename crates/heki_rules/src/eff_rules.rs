@@ -357,13 +357,13 @@ fn blocking_finding(effect: ExecEffectKind, chain: &[&CallHop], sinks: &[&CallHo
 pub const ROOT_CAUSE_GROUP_THRESHOLD: usize = 10;
 
 /// Root-Cause Grouping of output: when more than [`ROOT_CAUSE_GROUP_THRESHOLD`] of `diags`
-/// share a rule, a certainty, and a [`Diagnostic::fold_key`], only the first (by path and
-/// position) stays, with the count of the others in its message. Run on the reports that are
-/// shown, after suppressions and baselines: each report is a site of its own for both. The
-/// exact and the heuristic reports of a rule state different claims, so they never share a
-/// group.
+/// share a rule, a certainty, a severity, and a [`Diagnostic::fold_key`], only the first (by
+/// path and position) stays, with the count of the others in its message. Run on the reports
+/// that are shown, after suppressions and baselines: each report is a site of its own for both.
+/// The exact and the heuristic reports of a rule state different claims, so they never share a
+/// group, and a warning (a report in test code) never stands for errors, which fail the run.
 pub fn fold_root_causes(diags: &mut Vec<Diagnostic>) {
-    let mut groups: BTreeMap<(&str, &str, &FoldKey), Vec<usize>> = BTreeMap::new();
+    let mut groups: BTreeMap<(&str, [&str; 2], &FoldKey), Vec<usize>> = BTreeMap::new();
     for (i, d) in diags.iter().enumerate() {
         if let Some(group) = fold_group(d) {
             groups.entry(group).or_default().push(i);
@@ -405,11 +405,11 @@ pub fn fold_root_causes(diags: &mut Vec<Diagnostic>) {
         .collect();
 }
 
-/// The group output may fold `d` into ([`fold_root_causes`]): its rule, its certainty, and its
-/// [`Diagnostic::fold_key`].
-fn fold_group(d: &Diagnostic) -> Option<(&str, &'static str, &FoldKey)> {
+/// The group output may fold `d` into ([`fold_root_causes`]): its rule, its certainty and its
+/// severity, and its [`Diagnostic::fold_key`].
+fn fold_group(d: &Diagnostic) -> Option<(&str, [&'static str; 2], &FoldKey)> {
     let key = d.fold_key.as_ref()?;
-    Some((&d.rule_code, d.certainty.word(), key))
+    Some((&d.rule_code, [d.certainty.word(), d.severity.word()], key))
 }
 
 /// Reports counted as output shows them once [`fold_root_causes`] folds them: a group of more
@@ -419,7 +419,7 @@ fn fold_group(d: &Diagnostic) -> Option<(&str, &'static str, &FoldKey)> {
 pub struct FoldedCount {
     /// The reports of no group, by rule code.
     single: BTreeMap<String, usize>,
-    groups: BTreeMap<(String, &'static str, FoldKey), usize>,
+    groups: BTreeMap<(String, [&'static str; 2], FoldKey), usize>,
 }
 
 impl FoldedCount {
@@ -427,8 +427,8 @@ impl FoldedCount {
         let mut count = Self::default();
         for d in reports {
             match fold_group(d) {
-                Some((rule, certainty, key)) => {
-                    let group = (rule.to_owned(), certainty, key.clone());
+                Some((rule, tier, key)) => {
+                    let group = (rule.to_owned(), tier, key.clone());
                     *count.groups.entry(group).or_default() += 1;
                 }
                 None => *count.single.entry(d.rule_code.clone()).or_default() += 1,

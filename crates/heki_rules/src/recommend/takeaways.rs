@@ -60,7 +60,8 @@ fn more_rules(report: &RecommendReport, styles: &Stylesheet) -> Option<String> {
 }
 
 /// The rule the block enables with the most exact reports here, with the command showing them;
-/// without one, the exact report of a bug shown now that names the fewest other places.
+/// without one, the exact report of a bug shown now that names the fewest other places, an error
+/// before a warning.
 fn safety_win(report: &RecommendReport, styles: &Stylesheet) -> Option<String> {
     if let Some(rule) = best_rule(report) {
         let regressions = match &rule.baseline {
@@ -80,10 +81,15 @@ fn safety_win(report: &RecommendReport, styles: &Stylesheet) -> Option<String> {
     let function = (Some(shown.function.as_str()).filter(|f| !f.is_empty()))
         .map(|f| format!(" in {f}"))
         .unwrap_or_default();
+    let here = if shown.before_warnings {
+        "here of severity error"
+    } else {
+        "here"
+    };
     let which = match shown.among {
-        1 => format!("the only one here, through {} place(s)", shown.places),
+        1 => format!("the only one {here}, through {} place(s)", shown.places),
         n => format!(
-            "of the {n} here the one through the fewest places ({})",
+            "of the {n} {here} the one through the fewest places ({})",
             shown.places
         ),
     };

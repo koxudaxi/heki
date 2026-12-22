@@ -5208,7 +5208,7 @@
         },
         "fail": {
           "default": [],
-          "description": "Rules (codes, names, or prefixes, as `select` takes them) whose reports fail the run\nwhatever their tier, as `fail = true` does for the reports of a contract: their severity\nis `error`.",
+          "description": "Rules (codes, names, or prefixes, as `select` takes them) and `invalid-syntax`, whose\nreports fail the run whatever their tier and in test code too, as `fail = true` does for\nthe reports of a contract: their severity is `error`.",
           "items": {
             "type": "string"
           },
@@ -5216,7 +5216,7 @@
         },
         "fail-on": {
           "default": "error",
-          "description": "The least severity whose reports make `heki check` fail (exit code 1). Defaults to\n`error`: warnings, which a heuristic report is unless the configuration makes it fail,\nare reported without failing the run.",
+          "description": "The least severity whose reports make `heki check` fail (exit code 1). Defaults to\n`error`: warnings, which a heuristic report and a default rule's report in test code are\nunless the configuration makes them fail, are reported without failing the run.",
           "enum": [
             "error",
             "warning"

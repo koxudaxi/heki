@@ -6,7 +6,7 @@ use heki_ast::parse_module;
 use heki_effect::resolver::ModuleLayout;
 use heki_effect::{ModuleInput, analyze_project, analyze_project_with, module_name_for_path};
 use heki_env::{
-    EffectBoundaryRule, PythonVersion, ReadOnlyReturnRule, RuntimeProfile, WriteOwnerRule,
+    EffectBoundaryRule, PythonVersion, ReadOnlyReturnRule, RuntimeProfile, Severity, WriteOwnerRule,
 };
 use heki_ir::{ModuleIr, build_module_ir};
 use heki_semantic::{SemanticModel, analyze_module};

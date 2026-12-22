@@ -1708,10 +1708,10 @@ impl Workspace {
     }
 
     /// The report of the file of `error`, which does not parse or decode, as `heki check` shows
-    /// it against the Ratchet baseline ([`FileError::diagnostic`]); none for a file that cannot
+    /// it against the Ratchet baseline ([`ProjectEnv::file_report`]); none for a file that cannot
     /// be read.
     pub fn file_report(&self, error: &FileError) -> Vec<Diagnostic> {
-        let mut diags: Vec<Diagnostic> = error.diagnostic().into_iter().collect();
+        let mut diags = Vec::from_iter(self.env.file_report(error));
         if let Some(baseline) = self.file_baseline() {
             let rel = rel_posix(&error.path, &self.env.root);
             baseline.keep_file_regressions(&mut diags, &|_| rel.clone());

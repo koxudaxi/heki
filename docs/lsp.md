@@ -134,8 +134,8 @@ Code actions edit the version of the document their diagnostics were computed on
   start when the module that fails is not open, and the folder shows no diagnostics until an edit
   makes the checks pass again.
 
-One difference is deliberate. When more than ten `async def` boundaries reach the same blocking
-call, `heki check` reports them once, with a count. The server groups them per file, so the file
+One difference is deliberate. When more than ten `async def` boundaries of one certainty and
+severity reach the same blocking call, `heki check` reports them once, with a count. The server groups them per file, so the file
 you edit always shows its own boundary.
 
 ## When the server re-analyzes

@@ -321,7 +321,7 @@ The recorded set can only shrink:
 | A finding was fixed | a note that the entry can shrink. With [`report-unused-suppressions`](configuration.md#unused-suppressions), an entry that matches nothing is an error (exit code 1). With [`baseline-exact`](#exact-baselines), every entry that can shrink is | records the smaller entry |
 | An entry grew, a recorded heuristic report is exact now, or a new finding appeared | reports it, with a note on the allowed and found counts (exit code 1 for an error, and for a warning with [`fail-on = "warning"`](configuration.md#rule-selection-toolhekilint)) | reports it the same way and leaves the file as it is (exit code 1), unless `--accept-moves` or `--record-contract` records it as the paragraphs below show |
 | A recorded exact report is heuristic now | a note that the entry can shrink. An error with [`baseline-exact`](#exact-baselines) | records it as heuristic |
-| A file does not parse or decode | reports it (`invalid-syntax`, exit code 1 unless an entry holds it) and the other files' findings | records its report in a new baseline. In an existing one, a report no entry holds is a new finding, reported the same way, and the baseline is left as it is (exit code 1). With an entry that holds the report, keeps the file's other entries and the groups of its module, which a run that reads the file decides again |
+| A file does not parse or decode | reports it (`invalid-syntax`, exit code 1 unless an entry holds it or the file is test code) and the other files' findings | records its report in a new baseline. In an existing one, a report no entry holds is a new finding, reported the same way, and the baseline is left as it is (exit code 1). With an entry that holds the report, keeps the file's other entries and the groups of its module, which a run that reads the file decides again |
 | A file cannot be read | reports the error and the other files' findings (exit code 2). A run over given files fails only on an error in one of them | writes nothing, so the entries of that file are not lost (exit code 2) |
 
 A change that only moves recorded sites, such as a renamed function or a module moved to another
@@ -766,9 +766,13 @@ that touch them only: a stale entry elsewhere is left to a run over the whole pr
 ## Continuous integration
 
 A run fails (exit code 1) on an exact report of an `error` rule: a bug that can be critical, such
-as a call that blocks the event loop (`EFF101`). Warnings (slower code, or a bug that is rarely
+as a call that blocks the event loop (`EFF101`). It also fails on a file that does not parse or
+decode (`invalid-syntax`). Warnings (slower code, or a bug that is rarely
 harmful) and heuristic reports, which can be wrong about the code, are reported without failing
-it by default, unless `lint.severity` or a failing configuration makes them an `error`.
+it by default, unless `lint.severity` or a failing configuration makes them an `error`. In test
+code, the reports of the default rules and `invalid-syntax` are warnings too. To fail on them, name
+them in [`lint.fail`](configuration.md#rule-selection-toolhekilint)
+(`fail = ["EFF109", "invalid-syntax"]`).
 A contract table makes the reports of its contract fail the run unless it sets `fail = false`, and
 `fail-on = "warning"` in `[tool.heki.lint]` (or `--fail-on warning`) makes every one of them fail it. A
 code base with errors today records them in a [Ratchet baseline](#ratchet-baselines) first, so
@@ -811,7 +815,8 @@ annotation titled `heki`.
 
 The level of an annotation is its report's severity, as in the JSON, SARIF, and text formats.
 An `error` fails the run, so an `error` annotation reads as a failure. Warnings do not fail the
-step, and a heuristic report is a `warning` unless `lint.severity` sets its rule's severity or the
+step. A heuristic report, and in test code a report of a default rule or of a file that does not
+parse, is a `warning` unless `lint.severity` sets its severity or the
 configuration makes it fail (`lint.fail`, or a contract with `fail = true`), which makes it an
 `error`. `fail-on = "warning"` in `[tool.heki.lint]` (or `--fail-on warning`) makes warnings
 fail the step, as in pre-commit, and a heuristic report stays a warning that fails the run. The reports of a contract with

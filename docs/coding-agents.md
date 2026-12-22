@@ -104,8 +104,9 @@ Each diagnostic has:
 A text run ends with one line per reported rule: `heki rule <CODE>` and the rule's page.
 
 The run exits with 1 when it shows an `error`, or with `fail-on = "warning"` any report. An exact
-report of a bug that can be critical is an `error` by default. A heuristic report is a `warning` unless
-`lint.severity` names its rule, and a report of a contract with `fail = true` or of a rule
+report of a bug that can be critical is an `error` by default. A heuristic report, and in test
+code a report of a default rule or of a file that does not parse (`invalid-syntax`), is a `warning` unless
+`lint.severity` names it, and a report of a contract with `fail = true` or of a rule
 `lint.fail` lists is an `error`.
 
 When the run cannot check (exit code 2: a configuration, path, or file error), the error says

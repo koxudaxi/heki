@@ -335,7 +335,7 @@ pub struct ReportsNow {
     /// `fail-on = "warning"`.
     pub failing: usize,
     /// Of the exact reports of a bug `heki check` judges now, the one naming the fewest other
-    /// places, which the text names.
+    /// places, an error before a warning, which the text names.
     #[serde(skip)]
     pub easiest_exact: Option<ExactReport>,
 }
@@ -350,19 +350,30 @@ pub struct ExactReport {
     pub function: String,
     /// The report's own place and the others it names: the hops of a call chain, a definition.
     pub places: usize,
-    /// The exact reports of a bug `heki check` judges now, this one among them.
+    /// The exact reports of a bug `heki check` judges now, this one among them: the errors alone
+    /// when [`Self::before_warnings`].
     pub among: usize,
+    /// The report is an error, and others of these reports are warnings (those in test code).
+    pub before_warnings: bool,
 }
 
 impl ExactReport {
-    /// Of the exact reports of a bug in `judged`, the one naming the fewest other places, the
-    /// first `heki check` prints on a tie.
+    /// Of the exact reports of a bug in `judged`, or of the errors among them when there are any,
+    /// the one naming the fewest other places, the first `heki check` prints on a tie.
     fn easiest(judged: &[Diagnostic], shown: &dyn Fn(&Path) -> String) -> Option<Self> {
         let bug = |d: &&Diagnostic| {
             d.certainty == Certainty::Exact
                 && crate::find_rule(&d.rule_code).is_some_and(|r| r.consequence == Consequence::Bug)
         };
-        let bugs: Vec<&Diagnostic> = judged.iter().filter(bug).collect();
+        let mut bugs: Vec<&Diagnostic> = judged.iter().filter(bug).collect();
+        let errors = bugs
+            .iter()
+            .filter(|d| d.severity == Severity::Error)
+            .count();
+        let before_warnings = (1..bugs.len()).contains(&errors);
+        if before_warnings {
+            bugs.retain(|d| d.severity == Severity::Error);
+        }
         let d = (bugs.iter())
             .min_by_key(|d| (d.related.len(), &d.path, d.line, d.column, &d.rule_code))?;
         Some(Self {
@@ -372,6 +383,7 @@ impl ExactReport {
             function: d.qualname.clone(),
             places: 1 + d.related.len(),
             among: bugs.len(),
+            before_warnings,
         })
     }
 }

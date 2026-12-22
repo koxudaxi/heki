@@ -184,13 +184,13 @@ pub struct LintConfig {
     #[schemars(extend("default" = false))]
     pub heuristic: Option<bool>,
     /// The least severity whose reports make `heki check` fail (exit code 1). Defaults to
-    /// `error`: warnings, which a heuristic report is unless the configuration makes it fail,
-    /// are reported without failing the run.
+    /// `error`: warnings, which a heuristic report and a default rule's report in test code are
+    /// unless the configuration makes them fail, are reported without failing the run.
     #[schemars(extend("default" = Severity::Error))]
     pub fail_on: Option<Severity>,
-    /// Rules (codes, names, or prefixes, as `select` takes them) whose reports fail the run
-    /// whatever their tier, as `fail = true` does for the reports of a contract: their severity
-    /// is `error`.
+    /// Rules (codes, names, or prefixes, as `select` takes them) and `invalid-syntax`, whose
+    /// reports fail the run whatever their tier and in test code too, as `fail = true` does for
+    /// the reports of a contract: their severity is `error`.
     pub fail: Vec<String>,
     /// Rules (codes, names, or prefixes, as `select` takes them) whose fixes `--fix`, `--diff`,
     /// and `--unsafe-fixes` do not apply. Their reports are still shown, and the language server

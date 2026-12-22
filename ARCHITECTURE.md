@@ -143,7 +143,7 @@ LSP diagnostics and code actions `heki_lsp::convert`. `heki check --watch`
 | `heki_effect::library_types` | the declarations of library modules from typeshed, and those of the project's Python environment, read per namespace on the first lookup (`store`) |
 | `heki_effect::edited` | a file analyzed again with annotation edits, for `heki recommend` |
 | `heki_effect` fact modules | one per rule family, for example `cache_flow` (`MUT101`), `ownership` (`MUT112`), `readonly` (`MUT202`), `locks` (`EFF109`), `order_flow` (`EFF112`) |
-| `heki_rules` (`lib`, `selection`) | the rule registry and rule selection with Ruff's precedence |
+| `heki_rules` (`lib`, `selection`, `severity`) | the rule registry, rule selection with Ruff's precedence, and the severity of a report |
 | `heki_rules::project` | project discovery, parsing, and indexing |
 | `heki_rules::contracts` | the declared contracts, built from the configuration |
 | `heki_rules` rule modules | `mut_rules`, `eff_rules`, `data_rules`, `opt_rules`, `imp_rules` |

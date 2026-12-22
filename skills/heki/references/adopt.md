@@ -8,7 +8,9 @@ user what each one found, and stop where a step says to ask.
 1. Read `pyproject.toml`: the Python version, the development dependencies, and an existing
    `[tool.heki]` table or `heki.toml`.
 2. Run `heki check` from the project root and read the reports and the closing note. An error
-   fails the run, and warnings do not. Heuristic reports are warnings by default, unless the configuration sets their severity or makes them fail.
+   fails the run, and warnings do not. Heuristic reports, and in test code the reports of the
+   default rules and of files that do not parse, are warnings by default, unless the configuration
+   sets their severity or makes them fail.
 
 ## 2. Set heki up with `heki init`
 

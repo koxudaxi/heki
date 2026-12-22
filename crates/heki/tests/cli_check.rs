@@ -2342,9 +2342,9 @@ fn runs_over_given_files_fail_only_on_their_own_file_errors() {
     let p = Project::new("fixture_errors");
     p.write("src/p/__init__.py", "")
         .write("src/p/a.py", "def f():\n    return 1\n")
-        .write("tests/data/bad1.py", "def f(:\n")
-        .write("tests/data/bad2.py", "x = = 1\n");
-    let note = "note: 2 file(s) the run does not report on could not be analyzed: `tests/data/bad1.py`, `tests/data/bad2.py`; reports that need their code are missing: name a file to see its error, or exclude it with `extend-exclude`";
+        .write("data/bad1.py", "def f(:\n")
+        .write("data/bad2.py", "x = = 1\n");
+    let note = "note: 2 file(s) the run does not report on could not be analyzed: `data/bad1.py`, `data/bad2.py`; reports that need their code are missing: name a file to see its error, or exclude it with `extend-exclude`";
     for args in [&["src/p/a.py"][..], &["--touched", "src/p/a.py"]] {
         let (code, stdout, stderr) = p.heki(args);
         assert_eq!((code, stdout.as_str()), (0, ""), "{args:?}: {stderr}");
@@ -2360,15 +2360,15 @@ fn runs_over_given_files_fail_only_on_their_own_file_errors() {
     assert!(stderr.contains(note), "{stderr}");
     assert!(!stderr.contains("error:"), "{stderr}");
     // A given file that does not parse is reported, and fails the run; the other one is a note.
-    let (code, stdout, stderr) = p.heki(&["src/p/a.py", "tests/data/bad1.py"]);
+    let (code, stdout, stderr) = p.heki(&["src/p/a.py", "data/bad1.py"]);
     assert_eq!(code, 1, "{stderr}");
     assert!(
-        stdout.contains("tests/data/bad1.py:1:7: invalid-syntax [error] syntax error"),
+        stdout.contains("data/bad1.py:1:7: invalid-syntax [error] syntax error"),
         "{stdout}"
     );
     assert!(
         stderr.contains(
-            "note: 1 file(s) the run does not report on could not be analyzed: `tests/data/bad2.py`"
+            "note: 1 file(s) the run does not report on could not be analyzed: `data/bad2.py`"
         ),
         "{stderr}"
     );
@@ -2377,7 +2377,7 @@ fn runs_over_given_files_fail_only_on_their_own_file_errors() {
         "{stderr}"
     );
     // Directories: every file below them is asked for.
-    for dirs in [&["."][..], &["src", "tests"]] {
+    for dirs in [&["."][..], &["src", "data"]] {
         let (code, stdout, stderr) = p.heki(dirs);
         assert_eq!(code, 1, "{dirs:?}: {stderr}");
         assert!(!stderr.contains(": no reports"), "{dirs:?}: {stderr}");
@@ -2399,35 +2399,35 @@ fn runs_over_given_files_fail_only_on_their_own_file_errors() {
         "{stderr}"
     );
     // The note names the first three of the files it counts.
-    p.write("tests/data/bad3.py", "y = = 2\n")
-        .write("tests/data/bad4.py", "z = = 3\n");
+    p.write("data/bad3.py", "y = = 2\n")
+        .write("data/bad4.py", "z = = 3\n");
     let (code, _, stderr) = p.heki(&["src/p/a.py"]);
     assert_eq!(code, 0, "{stderr}");
     assert!(
         stderr.contains(
-            "note: 4 file(s) the run does not report on could not be analyzed: `tests/data/bad1.py`, `tests/data/bad2.py`, `tests/data/bad3.py`, ...; reports"
+            "note: 4 file(s) the run does not report on could not be analyzed: `data/bad1.py`, `data/bad2.py`, `data/bad3.py`, ...; reports"
         ),
         "{stderr}"
     );
 }
 
 /// A file that does not parse or decode is a report of its own in every format (`invalid-syntax`,
-/// an exact error of no rule, as Ruff and ty name it): the other files are checked, and the run
+/// an exact report of no rule, as Ruff and ty name it): the other files are checked, and the run
 /// fails with 1, as for any exact error.
 #[test]
 fn files_that_do_not_parse_or_decode_are_reports_in_every_format() {
     let p = Project::new("fixture_errors_reports");
     p.write("src/p/__init__.py", "")
         .write("src/p/a.py", "def f():\n    return 1\n")
-        .write("tests/data/bad1.py", "def f(:\n");
-    std::fs::write(p.dir.join("tests/data/bad2.py"), b"x = '\xff'\n").unwrap();
+        .write("data/bad1.py", "def f(:\n");
+    std::fs::write(p.dir.join("data/bad2.py"), b"x = '\xff'\n").unwrap();
     for format in ["full", "concise", "json", "github", "sarif"] {
         let (code, stdout, stderr) = p.heki(&["--output-format", format]);
         assert_eq!(code, 1, "{format}: {stderr}");
         assert!(!stderr.contains("error:"), "{format}: {stderr}");
         assert!(stdout.contains("invalid-syntax"), "{format}: {stdout}");
-        assert!(stdout.contains("tests/data/bad2.py"), "{format}: {stdout}");
-        assert!(stdout.contains("tests/data/bad1.py"), "{format}: {stdout}");
+        assert!(stdout.contains("data/bad2.py"), "{format}: {stdout}");
+        assert!(stdout.contains("data/bad1.py"), "{format}: {stdout}");
         assert!(
             stdout.contains("not text in its encoding"),
             "{format}: {stdout}"
@@ -2458,10 +2458,9 @@ fn files_that_do_not_parse_or_decode_are_reports_in_every_format() {
         let (code, diff, stderr) = p.heki(args);
         assert_eq!((code, diff.as_str()), (0, ""), "{args:?}: {stderr}");
         assert!(
-            stderr.contains("\ntests/data/bad1.py:1:7: invalid-syntax [error] syntax error")
-                && stderr.contains(
-                    "\ntests/data/bad2.py:1:1: invalid-syntax [error] the file is not text"
-                ),
+            stderr.contains("\ndata/bad1.py:1:7: invalid-syntax [error] syntax error")
+                && stderr
+                    .contains("\ndata/bad2.py:1:1: invalid-syntax [error] the file is not text"),
             "{args:?}: {stderr}"
         );
         assert!(
@@ -2472,11 +2471,11 @@ fn files_that_do_not_parse_or_decode_are_reports_in_every_format() {
     // A per-file ignore of every rule leaves them: no rule reports them.
     p.write(
         "heki.toml",
-        "[lint.per-file-ignores]\n\"tests/**\" = [\"ALL\"]\n",
+        "[lint.per-file-ignores]\n\"data/**\" = [\"ALL\"]\n",
     );
     assert_eq!(p.heki(&[]).0, 1);
     // Excluded, they are not checked.
-    p.write("heki.toml", "extend-exclude = [\"tests/data\"]\n");
+    p.write("heki.toml", "extend-exclude = [\"data\"]\n");
     let (code, _, stderr) = p.heki(&[]);
     assert_eq!(code, 0, "{stderr}");
     assert!(

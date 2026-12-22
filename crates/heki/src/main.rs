@@ -308,8 +308,9 @@ struct CheckArgs {
     #[command(flatten)]
     analysis: AnalysisArgs,
     /// Exit with code 1 on reports of this severity or higher: `error` (the default), or
-    /// `warning` to fail on warnings too (`lint.fail-on`). A heuristic report is a warning unless
-    /// `lint.severity` sets its rule's severity or the configuration makes it fail (`lint.fail`,
+    /// `warning` to fail on warnings too (`lint.fail-on`). A heuristic report, and in test code any
+    /// report of a default rule or of a file that does not parse, is a warning unless
+    /// `lint.severity` sets its severity or the configuration makes it fail (`lint.fail`,
     /// or a contract with `fail = true`), which makes it an error. A report of a contract with
     /// `fail = true` fails the run at either.
     #[arg(long, value_enum)]
@@ -889,7 +890,8 @@ struct RuleRecord {
     heuristic_note: Option<String>,
     /// Why the rule is experimental; none for a stable rule.
     experimental: Option<&'static ExperimentalFeature>,
-    /// The severity the rule's reports have unless the configuration overrides it.
+    /// The severity the rule's exact reports have unless the configuration overrides it. In test
+    /// code the reports of a default rule are warnings.
     default_severity: heki_env::Severity,
     /// The premises of the rule's exact claim (`heki_rules::premises`), empty for a rule
     /// without one.

@@ -120,7 +120,8 @@ and every violation of a declared contract, the heuristic ones included.
   output that leaves heuristic reports out ends with a note saying how many. Once heki is set up,
   what a run shows is the maintainers' choice, and [`heki recommend`](recommend.md) counts the
   reports withheld.
-- Only an exact report fails a run by default: a heuristic report is a `warning`, whatever its
+- Only an exact report fails a run by default, and in test code no report of a default rule does:
+  it is a `warning` there, exact or heuristic. A heuristic report is a `warning`, whatever its
   rule's default severity, and fails the run only with
   [`fail-on`](configuration.md#rule-selection-toolhekilint) `= "warning"`, or when the
   configuration asks for it. A report of a contract table with `fail = true`, or of a rule that
