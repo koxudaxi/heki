@@ -509,7 +509,7 @@ fn along_mro<'t, L: StubLayers + ?Sized, T>(
 ) -> Option<StubMember<'t, T>> {
     let class = layers.canonical(layers.instance_class(class));
     let declared = |owner: &str| {
-        let key = format!("{owner}.{name}");
+        let key = [owner, ".", name].concat();
         let (rows, origin) = layers.layer(&key);
         let bound = rows.has(Tag::Call, &key)
             || rows.has(Tag::Read, &key)

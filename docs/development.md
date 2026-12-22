@@ -450,6 +450,14 @@ follows these rules:
   `isinstance` tests and `match` statements multiply the inputs.
 - A fixpoint joins its facts and never replaces them, so each pass can only grow them, and it
   also has a pass limit. Past the limit the facts are unknown, and no rule reports from them.
+- A pass over a loop runs again only the transfers that read a fact changed since they ran. The
+  type inference notes what each transfer reads (`infer::reads`), and a transfer that reads
+  anything the notes do not cover runs in every pass.
+- A function's types are inferred only by the analyses that read them, and an analysis that needs
+  few functions tells them apart by their instructions or their call sites first. A site names
+  what the call runs where the tests around it narrow its receiver. The types alone may resolve
+  the call to another function, so such an analysis also takes the functions
+  `CheckContext::calls_beyond_sites` answers for.
 - Facts are kept per SSA value, not per variable per block. State that grows with a function has
   a budget proportional to the function's source bytes, as the IR and proof-state budgets in
   [scope](scope.md) do. Past the budget the function gets no finding, never a guess.

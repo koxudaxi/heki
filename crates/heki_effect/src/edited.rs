@@ -334,8 +334,10 @@ impl Changes {
         map: &OffsetMap,
     ) {
         for t in [&mut now, &mut then] {
-            // What the edit writes, and final facts propagation recomputes.
+            // What the edit writes, which functions a rule infers again to report the same, and
+            // final facts propagation recomputes.
             t.annotation_facts.clear();
+            t.calls_beyond_sites.clear();
             t.fresh_returns.resolved.clear();
         }
         self.tables(

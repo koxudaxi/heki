@@ -41,6 +41,15 @@ impl<T> Default for VarMap<T> {
     }
 }
 
+impl<T: Eq> PartialEq for VarMap<T> {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Some(a), Some(b)) => equal(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        }
+    }
+}
+
 impl<T> VarMap<T> {
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_none()

@@ -948,6 +948,10 @@ pub fn opt_in_facts(selection: &RuleSelection) -> OptInFacts {
         unawaited_handoffs: ["EFF115", "EFF116", "EFF117"]
             .iter()
             .any(|code| selection.is_enabled(code)),
+        // The rules that infer only the functions their values may reach.
+        calls_beyond_sites: ["EFF116", "MUT114", "MUT202"]
+            .iter()
+            .any(|code| selection.is_enabled(code)),
         guarded: selection.is_enabled("EFF117"),
         guards_writes: false,
         checkpoints: selection.is_enabled("EFF118"),

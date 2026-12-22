@@ -35,15 +35,17 @@ use crate::resolver::stores::{CLASS_FIRST_METHODS, Read};
 use crate::resolver::{
     self, BoundArg, CalledThrough, Callee, CopyMade, FieldHeld, InstReach, LocalNames, LookupOn,
     PatternGet, ProjectDecls, ReachedMethod, SubscriptRead, TypeCtx, TypePredicate, Val,
+    class_read, module_receiver_read,
 };
 use crate::stub_types::{self, Index, Overloads};
 use crate::types::{
     Added, Args, Change, Container, Elem, Excluded, Getter, Held, HeldKeywords, Obj, Opening,
     Operands, Ty,
 };
+use exact::{ExactInstances, established_values, exact_instances};
 use heki_ast::Span;
 use heki_ir::walk::{
-    And, Answer, Budget, Def, Facts, FnShape, Join, Sparse, Use, Visit, fixpoint, reach,
+    Answer, Budget, Def, Facts, FnShape, Join, Sparse, Use, Visit, fixpoint, reach,
 };
 use heki_ir::{
     BinOpKind, BlockId, BuiltinKind, CompareOpKind, ConstLiteral, DictEntry, FunctionId,
@@ -51,12 +53,15 @@ use heki_ir::{
     Terminator, UnaryOpKind, VarId,
 };
 use heki_kb::{ArgFact, ResultOf};
+use reads::Reads;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use var_map::VarMap;
 
+mod exact;
+mod reads;
 mod var_map;
 
 /// The arguments a call passes, as written (for the catalog's argument cases).
@@ -254,203 +259,6 @@ fn predicate_classes(
     Some(out)
 }
 
-use crate::resolver::{class_read, module_receiver_read};
-
-/// The variables of `f` holding an instance of exactly their class: the result of calling a
-/// project class by the name it is defined under (read as a global, imported, or as a member of
-/// its module), which makes one of that class and of no subclass when the class constructs
-/// exactly ([`ProjectDecls::constructs_exactly`]), and the copies of that result typed with the
-/// same class. The name read must hold the class whenever it is read
-/// ([`ProjectDecls::canonical_value`]): not when a module on the way binds it again (`global
-/// Base; Base = Sub` in a function, a module-level store, a star import that may bind it). A
-/// class object that may be a subclass (`cls(...)`, an attribute holding a class) constructs no
-/// exact instance, nor does a function returning one; a value that leaves the function (a
-/// store, a return, an item of a container) is typed again where it is read. A value bound on
-/// several paths holds an instance of exactly a class each path binding one constructs so
-/// ([`joined_exact_classes`]).
-fn exact_instances(
-    f: &IrFunction,
-    shape: &FnShape<'_>,
-    facts: &[Fact],
-    cx: &TypeCtx<'_>,
-) -> ExactInstances {
-    let project = cx.project;
-    let fact = |v: VarId| &facts[v.0 as usize];
-    let instance_class = |v: VarId| match fact(v) {
-        Fact::Known(Ty::Inst(o)) => Some(o.class.as_str()),
-        _ => None,
-    };
-    let named = |v: VarId| match fact(v) {
-        Fact::Known(Ty::Ref(name)) => Some(name.as_str()),
-        _ => None,
-    };
-    let module_named = |v: VarId| named(v).filter(|m| project.module(m).is_some());
-    let mut made: FxHashMap<VarId, &str> = FxHashMap::default();
-    // The instances of a class outside the project its name constructs: no project class's.
-    let mut foreign: FxHashSet<VarId> = FxHashSet::default();
-    for inst in f.blocks.iter().flat_map(|b| &b.insts) {
-        let (dst, class) = match &inst.kind {
-            InstKind::Call {
-                dst,
-                callee_var: Some(c),
-                is_awaited: false,
-                ..
-            } => {
-                let Fact::Known(Ty::Ref(fqn)) = fact(*c) else {
-                    continue;
-                };
-                let class = project.canonical(fqn);
-                if instance_class(*dst) == Some(class.as_str()) && !project.is_project_class(&class)
-                {
-                    foreign.insert(*dst);
-                }
-                let (Some((read, bare)), Some(class)) =
-                    (class_read(cx, shape, *c, named), instance_class(*dst))
-                else {
-                    continue;
-                };
-                if project.canonical(fqn) != class
-                    || !project.names_class_exactly(&read, bare, class, cx.asker())
-                {
-                    continue;
-                }
-                (*dst, class)
-            }
-            InstKind::MethodCall {
-                dst,
-                recv,
-                method,
-                is_awaited: false,
-                ..
-            } => {
-                if let (Fact::Known(Ty::Ref(module)), Some(class)) =
-                    (fact(*recv), instance_class(*dst))
-                    && !project.is_project_class(class)
-                    && project.canonical(&format!("{module}.{method}")) == class
-                {
-                    foreign.insert(*dst);
-                }
-                let (Some(_), Some((base, bare)), Some(class)) = (
-                    module_named(*recv),
-                    module_receiver_read(cx, shape, *recv),
-                    instance_class(*dst),
-                ) else {
-                    continue;
-                };
-                if !project.names_class_exactly(
-                    &format!("{base}.{method}"),
-                    bare,
-                    class,
-                    cx.asker(),
-                ) {
-                    continue;
-                }
-                (*dst, class)
-            }
-            _ => continue,
-        };
-        made.insert(dst, class);
-    }
-    if made.is_empty() {
-        return ExactInstances::default();
-    }
-    let joined = joined_exact_classes(f, shape, facts, (&made, &foreign), project);
-    let mut out = ExactInstances::default();
-    for v in (0u32..).take(facts.len()).map(VarId) {
-        let root = shape.copy_root(v);
-        match fact(v) {
-            Fact::Known(Ty::Inst(o)) => {
-                let class = o.class.as_str();
-                let exact = match joined.get(&root) {
-                    Some(classes) => classes[..] == [class],
-                    None => made.get(&root) == Some(&class),
-                };
-                if exact {
-                    out.vars.insert(v);
-                }
-            }
-            Fact::Known(Ty::Union(_)) => {
-                if let Some(classes) = joined.get(&root).filter(|c| !c.is_empty()) {
-                    let classes = classes.iter().map(|c| (*c).to_owned()).collect();
-                    out.members.insert(v, classes);
-                }
-            }
-            _ => {}
-        }
-    }
-    out
-}
-
-/// The variables holding an instance of exactly their class ([`exact_instances`]), and those
-/// holding an instance of one of several classes, some exactly.
-#[derive(Default)]
-struct ExactInstances {
-    vars: FxHashSet<VarId>,
-    /// The classes of the union a variable holds that it holds an instance of exactly
-    /// ([`Inferred::exact_members`]).
-    members: FxHashMap<VarId, Box<[String]>>,
-}
-
-/// For each phi of `f`, the classes it holds an instance of exactly: those an input binds
-/// exactly (`made`, through copies) where no input may bind an instance of the class otherwise,
-/// one of it or of a base of it (an input of the class or a base as declared, narrowed or
-/// joined, or of unknown class). An instance of a class outside the project its name constructs
-/// (`foreign`) is no project class's. A value bound on several paths holds what each path
-/// binds, so a member of the union it holds keeps the exact class its own construction gives.
-/// The phis are read once, in reverse postorder, so a phi joining an earlier one takes its
-/// classes. One joining a phi a loop carries back, read later, takes its declared classes.
-fn joined_exact_classes<'f>(
-    f: &IrFunction,
-    shape: &FnShape<'_>,
-    facts: &'f [Fact],
-    (made, foreign): (&FxHashMap<VarId, &'f str>, &FxHashSet<VarId>),
-    project: &ProjectDecls,
-) -> FxHashMap<VarId, Vec<&'f str>> {
-    // The classes of the instances a value may be; `None` for a value of unknown class.
-    let classes_of = |v: VarId| -> Option<&'f [Obj]> {
-        match &facts[v.0 as usize] {
-            Fact::Known(Ty::Inst(o)) => Some(std::slice::from_ref(o)),
-            Fact::Known(Ty::Union(os)) => Some(os),
-            other => (!matches!(other, Fact::Unknown)).then_some(&[][..]),
-        }
-    };
-    let mut joined: FxHashMap<VarId, Vec<&'f str>> = FxHashMap::default();
-    for b in shape.rpo() {
-        for phi in &f.block(*b).phis {
-            // Each input's classes, each with whether the input is an instance of exactly it.
-            let inputs: Vec<Option<Vec<(&str, bool)>>> = (phi.incoming.iter())
-                .map(|(_, x)| {
-                    let root = shape.copy_root(*x);
-                    let exact = (joined.get(&root).map(Vec::as_slice))
-                        .or_else(|| made.get(&root).map(std::slice::from_ref))
-                        .unwrap_or_default();
-                    let made_here = foreign.contains(&root) || made.contains_key(&root);
-                    let classes = classes_of(*x)?.iter().map(|o| o.class.as_str());
-                    let held = classes.filter(|c| !made_here || exact.contains(c));
-                    Some(held.map(|c| (c, exact.contains(&c))).collect())
-                })
-                .collect();
-            let exact: Vec<&'f str> = (classes_of(phi.dst).unwrap_or_default().iter())
-                .map(|o| o.class.as_str())
-                .filter(|class| {
-                    let line = project.lineage(class);
-                    // `object` and `Any` are bases of every class.
-                    let base =
-                        |c: &str| resolver::of_any_class(c) || line.mro.iter().any(|m| m == c);
-                    let otherwise = |(c, exact): &(&str, bool)| !exact && base(c);
-                    let constructed = |(c, exact): &(&str, bool)| *exact && c == class;
-                    inputs
-                        .iter()
-                        .all(|i| i.as_ref().is_some_and(|i| !i.iter().any(otherwise)))
-                        && inputs.iter().flatten().flatten().any(constructed)
-                })
-                .collect();
-            joined.insert(phi.dst, exact);
-        }
-    }
-    joined
-}
-
 /// Whether the annotated type `t` declares instances, or class objects (`type[C]`), of classes
 /// that only they and their subclasses pass to `isinstance` ([`ProjectDecls::instance_test_open`]):
 /// a parameter so annotated holds one of them (R2).
@@ -464,107 +272,6 @@ fn declares_closed_classes(cx: &TypeCtx<'_>, t: &Ty) -> bool {
                 && (t.members().iter()).all(|o| closed(&o.class))
         }
     }
-}
-
-/// The owner of the walk of [`established_values`].
-const ESTABLISHED_OWNER: &str = "heki_effect::infer::established_values";
-
-/// The variables of `f` whose class the code at hand states, never what the inference takes to
-/// have flowed into a value: the parameters of `stated` ([`Engine::stated_params`]), a module,
-/// class or function a name reads and a name read from one, an instance the function constructs
-/// by calling its class by name (`exact`, also an `operator` getter), `super()`, and a copy or a
-/// phi of such values alone. What decides the class of any other value (an item of a container,
-/// an attribute, what another call returns, a closure cell, a global holding an instance) is
-/// code that hands values on, which heki may not follow in full. The greatest such set: a loop
-/// passing a value around keeps it. Past the budget only the values decided at once are. Sorted.
-fn established_values(
-    shape: &FnShape<'_>,
-    facts: &[Fact],
-    exact: &FxHashSet<VarId>,
-    stated: &[VarId],
-) -> Box<[VarId]> {
-    let f = shape.f;
-    let named = |v: VarId| matches!(facts[v.0 as usize], Fact::Known(Ty::Ref(_) | Ty::Class(_)));
-    let made = |v: VarId| match &facts[v.0 as usize] {
-        Fact::Known(t @ Ty::Inst(_)) => exact.contains(&v) && !t.is_open(),
-        Fact::Known(Ty::Super(_) | Ty::Getter(_)) => true,
-        _ => false,
-    };
-    // A value is decided at once, or by the values it follows (a link).
-    let mut at_once: Vec<bool> = vec![false; facts.len()];
-    let mut link_of: FxHashMap<VarId, usize> = FxHashMap::default();
-    let mut links: Vec<(VarId, Vec<VarId>)> = Vec::new();
-    for v in (0u32..).take(facts.len()).map(VarId) {
-        let kind = match shape.def(v) {
-            Def::Param => {
-                at_once[v.0 as usize] = stated.contains(&v);
-                continue;
-            }
-            Def::Phi(bb, k) => {
-                let incoming = f.block(bb).phis[k as usize].incoming.iter();
-                link_of.insert(v, links.len());
-                links.push((v, incoming.map(|(_, x)| *x).filter(|x| *x != v).collect()));
-                continue;
-            }
-            _ => shape.inst(v).map(|i| &i.kind),
-        };
-        let inputs = match kind {
-            Some(InstKind::Copy { src, .. }) => vec![*src],
-            Some(InstKind::AttrLoad { obj, .. }) if named(v) && named(*obj) => vec![*obj],
-            Some(
-                InstKind::LoadGlobal { .. } | InstKind::LoadName { .. } | InstKind::Import { .. },
-            ) => {
-                at_once[v.0 as usize] = named(v);
-                continue;
-            }
-            Some(InstKind::Call { .. } | InstKind::MethodCall { .. }) => {
-                at_once[v.0 as usize] = made(v);
-                continue;
-            }
-            _ => continue,
-        };
-        link_of.insert(v, links.len());
-        links.push((v, inputs));
-    }
-    let readers = |i: usize, out: &mut Vec<usize>| {
-        for u in shape.readers(links[i].0) {
-            let dst = match *u {
-                Use::Inst(b, k) => f.block(b).insts[k as usize].kind.dst(),
-                Use::Phi(b, k) => Some(f.block(b).phis[k as usize].dst),
-                Use::Terminator(_) => None,
-            };
-            out.extend(dst.and_then(|d| link_of.get(&d).copied()));
-        }
-    };
-    // A link is visited once, then once per fact an input takes (its first and its loss).
-    let most_inputs = links
-        .iter()
-        .map(|(_, inputs)| inputs.len())
-        .max()
-        .unwrap_or(0);
-    let spec = Sparse {
-        nodes: links.len(),
-        readers: &readers,
-        max_visits: u32::try_from(1 + 2 * most_inputs).unwrap_or(u32::MAX),
-    };
-    // A must-question: a link not visited yet holds until it is.
-    let transfer = |i: usize, known: &Facts<And>| {
-        let holds = |v: &VarId| match link_of.get(v) {
-            Some(j) => known.get(*j).is_none_or(|a| a.0 == 1),
-            None => at_once[v.0 as usize],
-        };
-        Some(And(u64::from(links[i].1.iter().all(holds))))
-    };
-    let budget = Budget::of_function(ESTABLISHED_OWNER, f);
-    let found = fixpoint(&budget, spec, transfer).map(Facts::into_vec);
-    let held = found.open_means(Vec::new());
-    let by_link =
-        |v: VarId| (link_of.get(&v)).is_some_and(|i| matches!(held.get(*i), Some(Some(And(1)))));
-    (0u32..)
-        .take(facts.len())
-        .map(VarId)
-        .filter(|v| at_once[v.0 as usize] || by_link(*v))
-        .collect()
 }
 
 /// The types of one function's variables.
@@ -599,8 +306,8 @@ pub(crate) struct Inferred {
     decided: Vec<VarMap<()>>,
     /// The variables holding an instance of exactly their class ([`exact_instances`]).
     exact: FxHashSet<VarId>,
-    /// The variables whose class the code states ([`established_values`]). Sorted.
-    established: Box<[VarId]>,
+    /// The parameters whose class the code states ([`Engine::stated_params`]).
+    stated: Box<[VarId]>,
     /// The variables holding an instance of one of several classes ([`Ty::Union`]), each with
     /// the classes among them it holds an instance of exactly: those every path binding one
     /// constructs so ([`joined_exact_classes`]).
@@ -690,8 +397,9 @@ impl Inferred {
             || (self.open_values.contains(&var) && !decided)
     }
 
-    /// The values consumers see of the variables `isinstance` checks narrow, by block.
-    pub(crate) fn narrowed_vals(&self) -> NarrowedVals {
+    /// The values consumers see of the variables `isinstance` checks narrow, by block, in the
+    /// function of `shape`, the one these types are of.
+    pub(crate) fn narrowed_vals(&self, shape: &FnShape<'_>) -> NarrowedVals {
         let mut by_value = VarMap::filter_map_each(&self.narrowed, |_, (t, _)| match t {
             Some(t) => Some(Some(t.val()?)),
             None => Some(None),
@@ -722,7 +430,7 @@ impl Inferred {
             opened,
             open_values: self.open_values.clone(),
             decided: self.decided.clone(),
-            established: self.established.clone(),
+            established: established_values(shape, &self.facts, &self.exact, &self.stated),
             scope_of,
             scopes,
             copies_narrowed: FxHashMap::default(),
@@ -813,7 +521,7 @@ pub struct NarrowedVals {
     open_values: FxHashSet<VarId>,
     /// [`Inferred::decided`].
     decided: Vec<VarMap<()>>,
-    /// [`Inferred::established`].
+    /// The variables whose class the code states ([`established_values`]). Sorted.
     established: Box<[VarId]>,
     /// [`Self::scope`] of each block.
     scope_of: Vec<usize>,
@@ -852,7 +560,7 @@ impl NarrowedVals {
     /// class ([`Certainty::Decided`]) where the tested value's class before the test is unknown
     /// or established: the narrowing joins the test with that class, which may rest on inference.
     /// Any other value has a class only where the code establishes it
-    /// ([`Inferred::established`]), and none where a true `isinstance` test, or a class pattern,
+    /// ([`Self::established`]), and none where a true `isinstance` test, or a class pattern,
     /// of a class another class may pass narrows it on a path reaching block `bb` ([`Narrowed`]),
     /// or where it is one such a value flows into ([`Inferred::open_values`]). The value left is
     /// one candidate only, as it is before the test.
@@ -2572,6 +2280,8 @@ struct Engine<'e, 'a> {
     /// pass to `isinstance` (R2).
     stated_params: Vec<VarId>,
     changed: bool,
+    /// What the transfers read, in a function with loops.
+    reads: Reads,
     /// A pass added items to a display.
     added_changed: bool,
     /// A pass handed a child scope one of the function's cells before every binding of it was
@@ -2807,6 +2517,10 @@ impl<'e, 'a> Engine<'e, 'a> {
             guessed_params: Vec::new(),
             stated_params: Vec::new(),
             changed: false,
+            reads: match f.loops.is_empty() {
+                true => Reads::default(),
+                false => Reads::of_loops(f.var_names.len()),
+            },
             added_changed: false,
             cells_deferred: Cell::new(false),
             only_receives: RefCell::default(),
@@ -3212,8 +2926,12 @@ impl<'e, 'a> Engine<'e, 'a> {
             self.lambda_bodies.get_mut().clear();
             for &bb in shape.rpo() {
                 let block = self.f.block(bb);
-                self.enter(bb);
+                let narrowed_alike = self.enter(bb);
                 for phi in &block.phis {
+                    if narrowed_alike && self.reads.stand(phi.dst) {
+                        continue;
+                    }
+                    self.reads.start(phi.dst);
                     // A phi joins the inputs that have a value: one that never gets a value (an
                     // unassigned local, `None`) adds none, and a loop's back edge adds its value
                     // on the next pass.
@@ -3227,11 +2945,18 @@ impl<'e, 'a> Engine<'e, 'a> {
                 for inst in &block.insts {
                     self.add_contents(inst);
                     if let Some(dst) = inst.kind.dst() {
+                        if narrowed_alike && self.reads.stand(dst) {
+                            continue;
+                        }
+                        self.reads.start(dst);
                         let fact = match self.step(inst).map(|t| self.unlocked_from(inst, t)) {
                             Ok(Some(t)) => Fact::Known(t),
                             Ok(None) => Fact::Unknown,
                             Err(Pending) => Fact::Unset,
                         };
+                        if self.sentinel_calls.contains_key(&dst) {
+                            self.reads.read_unnoted();
+                        }
                         self.update(dst, fact);
                         // A call a sentinel test tests the result of, typed again without each
                         // sentinel, under the checks guarding its block.
@@ -3355,15 +3080,16 @@ impl<'e, 'a> Engine<'e, 'a> {
             vars: exact,
             members: exact_members,
         } = exact_instances(self.f, shape, &facts, self.cx);
-        let established = established_values(shape, &facts, &exact, &self.stated_params);
-        let guessed = (0u32..)
-            .zip(&facts)
-            .map(|(i, _)| VarId(i))
+        // Only a registration context or a lambda scope guesses.
+        let guessing = if self.guessed_params.is_empty() {
+            0
+        } else {
+            facts.len()
+        };
+        let guessed = ((0u32..).take(guessing).map(VarId))
             .filter(|v| {
                 let root = shape.copy_root(*v);
-                !self.guessed_params.is_empty()
-                    && self.guessed_params.contains(&root)
-                    && facts[v.0 as usize] == facts[root.0 as usize]
+                self.guessed_params.contains(&root) && facts[v.0 as usize] == facts[root.0 as usize]
             })
             .collect();
         let mut inferred = Inferred {
@@ -3379,7 +3105,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             open_children: FxHashSet::default(),
             decided,
             exact,
-            established,
+            stated: self.stated_params.into(),
             exact_members,
             guessed,
         };
@@ -3425,6 +3151,7 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// joins [`Self::child_stored`].
     fn produced(&self, out: ChildOut) -> Elem {
         if !out.stored.is_empty() {
+            self.reads.read_unnoted();
             let mut known = self.child_stored.borrow_mut();
             for (name, fact) in out.stored.iter() {
                 let slot = known.entry(name.clone()).or_insert(Fact::Unset);
@@ -3459,6 +3186,7 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// The fact of the cell `name` the function binds, from the values bound to it so far: a
     /// binding not computed yet adds none, and asks for another pass.
     fn own_cell(&self, name: &str) -> Fact {
+        self.reads.read_unnoted();
         let bound = &self.own_cells[name].bound;
         if bound.unset > 0 {
             self.cells_deferred.set(true);
@@ -3534,6 +3262,7 @@ impl<'e, 'a> Engine<'e, 'a> {
 
     /// [`Self::need`] without the `isinstance` checks guarding the current block.
     fn unnarrowed(&self, var: VarId) -> Result<Option<&Ty>, Pending> {
+        self.reads.read(var);
         let inferred = match &self.facts[var.0 as usize] {
             Fact::Known(t) => Ok(Some(t)),
             Fact::Unknown => Ok(None),
@@ -3561,12 +3290,13 @@ impl<'e, 'a> Engine<'e, 'a> {
 
     /// Start block `bb`: the narrowed types at its entry are those every reached predecessor
     /// hands it (a predecessor's own, and what its branch condition implies on this edge).
-    fn enter(&mut self, bb: BlockId) {
+    /// Whether they are those of the pass before.
+    fn enter(&mut self, bb: BlockId) -> bool {
         // The predecessors' narrowed types come from their entries, not the last block's.
         self.cur.clear();
         self.implied_memo.get_mut().clear();
         let Some(n) = &self.narrowing else {
-            return;
+            return true;
         };
         let mut entry: Option<Narrowed> = None;
         for &p in self.shape.preds(bb) {
@@ -3579,10 +3309,15 @@ impl<'e, 'a> Engine<'e, 'a> {
             });
         }
         let entry = entry.unwrap_or_default();
-        self.cur.clone_from(&entry);
+        // An entry like the one before stays that one: the blocks after it then share its nodes
+        // with the entries they are compared with.
+        let before = n.entry[bb.0 as usize].as_ref().filter(|b| **b == entry);
+        let alike = before.is_some();
+        self.cur = before.cloned().unwrap_or(entry);
         if let Some(n) = &mut self.narrowing {
-            n.entry[bb.0 as usize] = Some(entry);
+            n.entry[bb.0 as usize] = Some(self.cur.clone());
         }
+        alike
     }
 
     /// The narrowed types predecessor `p` hands `bb`: its own, and what its branch condition
@@ -4092,12 +3827,17 @@ impl<'e, 'a> Engine<'e, 'a> {
     fn update(&mut self, var: VarId, fact: Fact) {
         let slot = &mut self.facts[var.0 as usize];
         if *slot == fact {
+            self.reads.gave(var);
             return;
         }
         let joined = slot.join(&fact, self.cx);
+        if joined == fact {
+            self.reads.gave(var);
+        }
         if joined != *slot {
             *slot = joined;
             self.changed = true;
+            self.reads.changed(var);
             self.rebind(var);
         }
     }
@@ -4254,6 +3994,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             // A child scope storing in the cell of a local the function never assigns binds it
             // (an assignment expression in a comprehension, PEP 572).
             InstKind::LoadName { name, .. } => {
+                self.reads.read_unnoted();
                 let stored = self.child_stored.borrow();
                 return stored.get(name).map_or(Err(Pending), Fact::as_step);
             }
@@ -4261,6 +4002,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                 if let Some(stored) = self.store_read.get(dst) {
                     return Ok(self.need(*stored)?.cloned());
                 }
+                self.reads.read_unnoted();
                 let outside = self.cells.get(name).cloned().unwrap_or(Fact::Unknown);
                 return outside
                     .join(&self.own_stores.joined(name), self.cx)
@@ -4444,7 +4186,13 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// The type of the new object `dst` of builtin `kind`: a display or a comprehension of
     /// `elems` and of what the function adds to it, a constant, or the `str` of an f-string.
     fn display(&self, dst: VarId, kind: BuiltinKind, elems: &[VarId]) -> Ty {
-        let class = format!("builtins.{}", kind.name());
+        if matches!(
+            kind,
+            BuiltinKind::List | BuiltinKind::Set | BuiltinKind::Dict
+        ) {
+            self.reads.read_unnoted();
+        }
+        let class = resolver::member_fqn("builtins", kind.name());
         // A starred element (`*xs`, lowered to a copy of `xs`) adds its items.
         let starred = elems.iter().any(|v| self.f.is_unpacked(*v));
         let item = || {
@@ -4477,6 +4225,7 @@ impl<'e, 'a> Engine<'e, 'a> {
     }
 
     fn dict_display(&self, dst: VarId, entries: &[DictEntry]) -> Ty {
+        self.reads.read_unnoted();
         let (mut keys, mut values) = self
             .added
             .get(&dst)
@@ -4892,6 +4641,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             && is_plain_lambda(self.cx.ir().function(*id))
         {
             // Typed by [`Self::typed_call`] when the pass first calls it.
+            self.reads.read_unnoted();
             return match self.lambda_bodies.borrow().get(&root) {
                 Some(body) => item_ty(body.clone()),
                 None => {
@@ -5320,7 +5070,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             {
                 Some((class, false)) => Ty::inst(class),
                 Some((class, true)) => Ty::inst(class).opened(),
-                None => cx.named(&format!("{fqn}.{attr}")),
+                None => cx.named(&resolver::member_fqn(fqn, attr)),
             },
         )
     }
@@ -5479,7 +5229,8 @@ impl<'e, 'a> Engine<'e, 'a> {
         let project = &self.cx.project;
         match recv?.through_open() {
             Ty::Ref(fqn) if !project.is_project_class(fqn) => {
-                Some((self.cx).outside_object(project.canonical(&format!("{fqn}.{name}"))))
+                let member = resolver::member_fqn(fqn, name);
+                Some((self.cx).outside_object(project.canonical(&member)))
             }
             _ => None,
         }

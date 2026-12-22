@@ -18165,6 +18165,34 @@ fn the_parameters_many_lambdas_are_passed_to_are_found_in_one_pass() {
     });
 }
 
+/// One function making `lambdas` lambdas that each call a plain function with the name of a cached
+/// function of another module.
+fn many_lambdas_calling_a_namesake(lambdas: usize) -> String {
+    let mut text = String::from(
+        "def rows() -> list[int]:\n    return [1]\n\n\ndef many() -> list[object]:\n    calls = []\n",
+    );
+    for _ in 0..lambdas {
+        text.push_str("    calls.append(lambda: rows())\n");
+    }
+    text.push_str("    return calls\n");
+    text
+}
+
+/// The lambdas of a function share its call sites: whether one calls a function returning a
+/// protected value (`MUT114`) is decided once for all of them, not once per lambda.
+#[test]
+fn the_calls_many_lambdas_of_one_function_share_are_read_once() {
+    check_linear(800, |lambdas| {
+        let p = Project::new(&format!("bounds_lambda_calls_{lambdas}"));
+        p.write(
+            "cached.py",
+            "from functools import cache\n\n\n@cache\ndef rows() -> list[int]:\n    return [1]\n",
+        );
+        p.write("m.py", &many_lambdas_calling_a_namesake(lambdas));
+        p
+    });
+}
+
 /// A module body passing `rows` functions to a field, a third each through an identity-typed
 /// wrapper, through `functools.partial`, and through a lambda calling the function.
 fn many_functions_passed_to_a_field(rows: usize) -> String {
@@ -19171,7 +19199,7 @@ fn a_long_chain_of_data_value_calls_is_resolved_in_linear_steps() {
 /// walk of the construction site follows each copy once. Beside it, sites whose object reaches
 /// a branch, a phi, a call and another object, and stores through `self` in other methods,
 /// through a receiver of the class, under names heki cannot read, and through an untyped
-/// receiver (`stores::record_construction_facts`).
+/// receiver (`stores::construction::record`).
 fn construction_sites(n: usize) -> Project {
     let mut lines = vec![
         "class Box:".to_owned(),

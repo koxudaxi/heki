@@ -14,6 +14,18 @@ use heki_ir::walk::{self, Budget, FnShape, Visit};
 use heki_ir::{FunctionId, InstKind, IrFunction, VarId};
 use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::{FxHashMap, FxHashSet};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+/// What the calls of one module pass to one parameter of a callable, besides lambdas
+/// ([`crate::OptInTables::passed_functions`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PassedFunctions {
+    /// The functions calling a passed value runs.
+    pub functions: BTreeSet<FuncKey>,
+    /// How many arguments hold values heki cannot tie to a function.
+    pub untied: u32,
+}
 
 /// A lambda of a module and the parameters it is passed to ([`passed_arguments`]).
 #[derive(Debug, Clone)]

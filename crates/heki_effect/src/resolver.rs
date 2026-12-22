@@ -801,7 +801,7 @@ pub fn module_prefix(name: &str, mut is_module: impl FnMut(&str) -> bool) -> Opt
 
 /// `holder.name`. Each step of a chase of a name builds one, so it is joined rather than
 /// formatted.
-fn member_fqn(holder: &str, name: &str) -> String {
+pub(crate) fn member_fqn(holder: &str, name: &str) -> String {
     [holder, ".", name].concat()
 }
 
@@ -2241,7 +2241,7 @@ impl StateKeys {
 /// What a module's code does with the instances of classes outside their `__init__`: the
 /// objects it makes without running `__init__` and the attributes it stores, read by one pass
 /// over its functions through the one recognition of attribute stores
-/// (`stores::record_construction_facts`). `MUT121` reads them with the restore facts.
+/// (`stores::construction::record`). `MUT121` reads them with the restore facts.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConstructionFacts {
     /// The calls `cls.__new__(cls)`, `C.__new__(C)` and `object.__new__(C)` outside a
@@ -3282,7 +3282,7 @@ pub struct ModuleDecls {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub completed: bool,
     /// Where the module's code makes instances without their `__init__` and stores their
-    /// attributes ([`ConstructionFacts`], `stores::record_construction_facts`).
+    /// attributes ([`ConstructionFacts`], `stores::construction::record`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub construction: Option<Box<ConstructionFacts>>,
     /// The names a star import of the module binds when the module fixes them: its `__all__`,
@@ -4084,7 +4084,7 @@ impl ModuleDecls {
             None => (text, None),
         };
         let join = |base: &str| match rest {
-            Some(r) => NameBinding::Object(format!("{base}.{r}")),
+            Some(r) => NameBinding::Object(member_fqn(base, r)),
             None => NameBinding::Object(base.to_owned()),
         };
         if let Some(local) = locals.binding(first) {
@@ -4104,13 +4104,13 @@ impl ModuleDecls {
             return join(t);
         }
         if self.classes.contains_key(first) || self.functions.contains_key(first) {
-            return NameBinding::Object(format!("{}.{text}", self.module_name));
+            return NameBinding::Object(member_fqn(&self.module_name, text));
         }
         if self.unknown_globals.contains(first) {
             return NameBinding::Unknown;
         }
         if rest.is_none() && is_builtin_type(first) {
-            return NameBinding::Object(format!("builtins.{first}"));
+            return NameBinding::Object(member_fqn("builtins", first));
         }
         NameBinding::Unbound
     }
@@ -6217,6 +6217,8 @@ enum NewInstance {
     NotInitialized,
     /// [`ProjectDecls::construction_unknown`].
     Unknown,
+    /// [`ProjectDecls::constructs_exactly`].
+    Exact,
 }
 
 /// Why an attribute (or `TypedDict` key) of a project class is read-only (`MUT108`, `MUT120`).
@@ -9993,7 +9995,7 @@ impl ProjectDecls {
         types: &LibraryTypes<'_>,
     ) -> Option<crate::types::Obj> {
         let named = member.is_some_and(|member| {
-            let name = format!("{fqn}.{member}");
+            let name = member_fqn(fqn, member);
             !self.under_unread(&name) && types.ecosystem().names_symbol(&name)
         });
         if self.in_project_module(fqn) || named {
@@ -12978,7 +12980,7 @@ impl ProjectDecls {
     /// The method `name` defined directly in project class `class`.
     fn own_method(&self, class: &str, name: &str) -> Option<FuncKey> {
         let (m, rest) = self.split_module(class)?;
-        let member = format!("{rest}.{name}");
+        let member = member_fqn(rest, name);
         let qualname = match m.definition_path(&member) {
             Cow::Owned(written) => written,
             Cow::Borrowed(_) => member,
@@ -14021,7 +14023,7 @@ impl ProjectDecls {
                     && (external_defines(kb, c, name)
                         || self.container_stub_member(mro, c, name, kb))
                 {
-                    return Inherited::External(format!("{c}.{name}"));
+                    return Inherited::External(member_fqn(c, name));
                 }
                 // A base heki knows nothing of may define it, before any later base that does.
                 // `collections.namedtuple` adds only special names and the catalogued members.
@@ -14836,7 +14838,7 @@ impl ProjectDecls {
     ) -> Callee {
         let class = self.canonical(class);
         if !self.is_project_class(&class) {
-            return self.outside(format!("{class}.{method}"));
+            return self.outside(member_fqn(&class, method));
         }
         // `super()` runs a definition after the class, never a subclass's override: on an
         // instance of a subclass, the one the subclass's MRO puts after the class.
@@ -15041,20 +15043,6 @@ impl ProjectDecls {
         let class = self.canonical(class);
         let on = (&*class, LookupOn::Instance);
         self.runs_a_target(on, &class, method, callee, kb, asker)
-    }
-
-    /// Whether calling the project class `class` by name makes an instance of exactly that class
-    /// (`Inferred::exact`): no project class along its MRO binds `__new__`, in its body or after
-    /// it, and no metaclass is custom ([`Self::construction_is_open`]; either may return an
-    /// instance of another class, a subclass picked by the arguments), and the project binds the
-    /// name to no other object ([`Self::call_rebound`]). For a call in the code `asker` names.
-    pub(crate) fn constructs_exactly(&self, class: &str, asker: Asker) -> bool {
-        let class = self.canonical(class);
-        self.is_project_class(&class)
-            && !self.kept_mro(&class, Chase::Reexports).switched
-            && !self.call_rebound(&class, asker)
-            && !self.construction_is_open(&class, asker)
-            && !self.has_unproven_class_decorator(&class, asker)
     }
 
     /// Whether reading `attr` on every instance of the project class `class` or of a project
@@ -21784,7 +21772,7 @@ pub(crate) fn is_summarized_function(f: &IrFunction) -> bool {
 }
 
 /// A `@typing.overload` signature.
-pub(crate) fn is_overload(f: &IrFunction) -> bool {
+pub fn is_overload(f: &IrFunction) -> bool {
     f.has_decorator(&["overload"], heki_ast::Branches::Every)
 }
 
@@ -25846,7 +25834,7 @@ impl<'a> TypeCtx<'a> {
     /// [`Self::infer`], with the values the checks give variables in the blocks they guard.
     pub fn infer_narrowed(&self, f: &IrFunction) -> (FxHashMap<VarId, Val>, crate::NarrowedVals) {
         let inferred = self.infer_types(f);
-        (inferred.vals(), inferred.narrowed_vals())
+        (inferred.vals(), inferred.narrowed_vals(&FnShape::new(f)))
     }
 
     /// [`Self::infer`], with the values `isinstance` checks give variables in the blocks they
@@ -25855,18 +25843,18 @@ impl<'a> TypeCtx<'a> {
     #[allow(clippy::type_complexity)]
     pub(crate) fn infer_flow(
         &self,
-        f: &IrFunction,
+        shape: &FnShape<'_>,
     ) -> (
         FxHashMap<VarId, Val>,
         crate::infer::NarrowedVals,
         FxHashMap<VarId, Vec<String>>,
         std::rc::Rc<crate::infer::Inferred>,
     ) {
-        let inferred = self.infer_types(f);
+        let inferred = self.infer_types(shape.f);
         (
             inferred.vals(),
-            inferred.narrowed_vals(),
-            inferred.isinstance_args(f, self.project),
+            inferred.narrowed_vals(shape),
+            inferred.isinstance_args(shape.f, self.project),
             inferred,
         )
     }

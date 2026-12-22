@@ -61,7 +61,7 @@ struct Rows<T> {
     items: Vec<T>,
 }
 
-impl<T> Rows<T> {
+impl<T: Copy> Rows<T> {
     fn row(&self, i: usize) -> &[T] {
         match (self.starts.get(i), self.starts.get(i + 1)) {
             (Some(&a), Some(&b)) => &self.items[a as usize..b as usize],
@@ -69,19 +69,24 @@ impl<T> Rows<T> {
         }
     }
 
-    /// The rows of `(row, item)` pairs, which `pairs` lists by row and then in their order.
-    fn from_sorted(rows: usize, pairs: Vec<(u32, T)>) -> Self {
+    /// The rows of `(row, item)` pairs, the items of each row in the order of `pairs`.
+    fn from_pairs(rows: usize, pairs: &[(u32, T)]) -> Self {
         let mut starts = vec![0u32; rows + 1];
-        for (row, _) in &pairs {
+        for (row, _) in pairs {
             starts[*row as usize + 1] += 1;
         }
         for i in 0..rows {
             starts[i + 1] += starts[i];
         }
-        Self {
-            starts,
-            items: pairs.into_iter().map(|(_, item)| item).collect(),
+        // Each item goes to the next place of its row.
+        let mut next = starts.clone();
+        let mut items: Vec<T> = pairs.iter().map(|(_, item)| *item).collect();
+        for (row, item) in pairs {
+            let place = &mut next[*row as usize];
+            items[*place as usize] = *item;
+            *place += 1;
         }
+        Self { starts, items }
     }
 }
 
@@ -248,9 +253,7 @@ impl<'a> FnShape<'a> {
                         pairs.push((x.0, Use::Terminator(bb.id)));
                     }
                 }
-                // A stable sort keeps each value's readers in block order.
-                pairs.sort_by_key(|(v, _)| *v);
-                Rows::from_sorted(self.f.var_names.len(), pairs)
+                Rows::from_pairs(self.f.var_names.len(), &pairs)
             })
             .row(v.0 as usize)
     }
@@ -346,7 +349,7 @@ impl<'a> FnShape<'a> {
                 }
                 pairs.sort();
                 pairs.dedup();
-                Rows::from_sorted(self.f.blocks.len(), pairs)
+                Rows::from_pairs(self.f.blocks.len(), &pairs)
             })
             .row(b.0 as usize)
     }

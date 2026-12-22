@@ -32,7 +32,7 @@ use heki_env::modes::{
     self, ATTRIBUTION, FRESH_OBJECTS, OWN_RECEIVER, REFERENCES, TARGETS_CALL_EACH_OTHER,
     UNRESOLVED, UNRESOLVED_OWNERS,
 };
-use heki_env::{AttributeEntry, CallOwnerTarget, ClassEntry, FunctionEntry, HekiConfig};
+use heki_env::{AttributeEntry, CallOwnerTarget, ClassEntry, FunctionEntry};
 use heki_ir::walk::{
     self, Answer, Budget, Def, FnShape, Join, Sparse, Use, Visit, fixpoint, reach,
 };
@@ -5463,92 +5463,8 @@ mod unresolved;
 
 // ==================================================================================== MUT202
 
-/// `readonly-returns` producers from the configuration.
-#[derive(Debug)]
-pub(crate) struct ReadOnlyProducers {
-    /// Each producer pattern with its contract's place and `deep`.
-    rules: Vec<(DottedPattern, u32, bool)>,
-}
-
-impl ReadOnlyProducers {
-    pub fn new(config: &HekiConfig) -> Result<Self, RuleConfigError> {
-        let mut rules = Vec::new();
-        for (place, r) in config.readonly_returns.iter().enumerate() {
-            let place = u32::try_from(place).unwrap_or(u32::MAX);
-            for p in &r.producers {
-                let pattern = DottedPattern::new(p, "readonly-returns.producers")?;
-                rules.push((pattern, place, r.deep));
-            }
-        }
-        Ok(Self { rules })
-    }
-
-    /// What the result of a project function (`fqn` and its `qualname`), an attribute of a
-    /// class ([`ContractClass::member`]), or an external symbol (the symbol twice) shares under
-    /// each contract whose producers name it, when one does.
-    pub(crate) fn protecting(&self, fqn: &str, qualname: &str) -> Option<ContractSharing> {
-        let naming = (self.rules.iter())
-            .filter(|(p, ..)| p.matches_def(fqn, qualname))
-            .map(|&(_, place, deep)| (place, deep));
-        Some(ContractSharing::produced(naming)).filter(|c| !c.is_empty())
-    }
-
-    /// Whether a producer names the function, attribute, or symbol, as for [`Self::protecting`].
-    pub(crate) fn names(&self, fqn: &str, qualname: &str) -> bool {
-        (self.rules.iter()).any(|(p, ..)| p.matches_def(fqn, qualname))
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.rules.is_empty()
-    }
-}
-
-/// What `MUT202` reads besides the function it checks: the declared producers, and the names of
-/// the functions whose call yields a protected value as a property getter could (one returning
-/// a protected value, an `@lru_cache` function, or a declared property). Reading a property is a
-/// call of its getter; only these names are resolved. The names come from the summaries, so a
-/// check reads no other module's declarations for them.
-pub(crate) struct ReadOnlyReturns {
-    producers: ReadOnlyProducers,
-    getters: FxHashSet<String>,
-}
-
-impl ReadOnlyReturns {
-    pub fn new(cx: &CheckContext<'_>) -> Result<Self, RuleConfigError> {
-        let producers = ReadOnlyProducers::new(cx.config)?;
-        let property = |k: &FuncKey, s: &EffectSummary| {
-            cx.decls.module(&k.module).is_some_and(|m| {
-                s.decorators.iter().any(|d| {
-                    m.decorator_is(
-                        d,
-                        &["property", "cached_property"],
-                        heki_ast::Branches::Every,
-                    )
-                })
-            })
-        };
-        let getters = cx
-            .index
-            .files
-            .values()
-            .flat_map(|f| &f.functions)
-            .filter(|(k, s)| {
-                s.returns_protected.is_some()
-                    || s.result_cache.is_some()
-                    || s.returned_items.is_some()
-                    || producers.names(&k.fqn(), &k.qualname) && property(k, s)
-            })
-            .map(|(k, _)| {
-                k.qualname
-                    .rsplit('.')
-                    .next()
-                    .unwrap_or(&k.qualname)
-                    .to_owned()
-            })
-            .collect();
-        Ok(Self { producers, getters })
-    }
-}
+mod producers;
+pub(crate) use producers::{ReadOnlyProducers, ReadOnlyReturns};
 
 /// One read-only producer a value may come from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -5928,15 +5844,24 @@ pub(crate) fn mut202(
     let classes = below_copies::ClassAnswers::default();
     // The copies `__init__` stores on `self`, which the other methods read (`MUT115`).
     let mut init_copies = below_copies::InitCopies::default();
-    if cx.enabled("MUT115", unit) {
+    let below_copies = cx.enabled("MUT115", unit);
+    if below_copies {
         let none = below_copies::InitCopies::default();
         for f in (unit.input.ir.functions.iter()).filter(|f| f.name == "__init__") {
             Mut202Fn::new(cx, unit, &tcx, returns, &sites, &classes, &none, f)
                 .init_copies(&mut init_copies);
         }
     }
+    let mut called = FxHashMap::default();
     for f in &unit.input.ir.functions {
         if f.is_class_body {
+            continue;
+        }
+        // `MUT115` reads the copies of any value.
+        if !(below_copies
+            || returns.may_reach(cx.index, f, &sites, &mut called)
+            || cx.calls_beyond_sites(unit, f))
+        {
             continue;
         }
         Mut202Fn::new(cx, unit, &tcx, returns, &sites, &classes, &init_copies, f).run(out);
