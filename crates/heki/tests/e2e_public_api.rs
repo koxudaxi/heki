@@ -1096,15 +1096,12 @@ fn a_store_on_an_unknown_object_leaves_the_names_of_a_module_kept_in_a_table() {
     let p = package("public_api_kept_module");
     p.write("pkg/__init__.py", "def fetch(url):\n    return url\n");
     write_snapshot(&p);
-    p.write(
-        "pkg/__init__.py",
-        "def fetch(url, more):\n    return url\n",
-    )
-    .write("pkg/_kept.py", "import pkg\n\nMODULES = {\"pkg\": pkg}\n")
-    .write(
-        "pkg/_fill.py",
-        "def fill(options, value):\n    options.fetch = value\n    return options\n",
-    );
+    p.write("pkg/__init__.py", "def fetch(url, more):\n    return url\n")
+        .write("pkg/_kept.py", "import pkg\n\nMODULES = {\"pkg\": pkg}\n")
+        .write(
+            "pkg/_fill.py",
+            "def fill(options, value):\n    options.fetch = value\n    return options\n",
+        );
     assert_eq!(targets(&p), ["pkg.fetch|added:more"]);
     p.write(
         "pkg/_kept.py",
