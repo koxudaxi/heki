@@ -96,7 +96,7 @@ pub(super) fn llm_requests() -> Vec<(Vec<String>, EcosystemEntry)> {
 }
 
 /// Event-loop SDK rows (`langchain_core`, `litellm`, `huggingface_hub`, `apscheduler`,
-/// `telegram`, `langgraph`) plus `urllib.request.OpenerDirector.open`.
+/// `telegram`, `langgraph`, `watchfiles`, `model2vec`) plus `urllib.request.OpenerDirector.open`.
 pub(super) fn event_loop_sdks() -> Vec<(Vec<String>, EcosystemEntry)> {
     let local_files_only = vec![ArgCase {
         param: Some("local_files_only".into()),
@@ -186,6 +186,7 @@ pub(super) fn event_loop_sdks() -> Vec<(Vec<String>, EcosystemEntry)> {
                 "langgraph.graph.state.CompiledStateGraph.get_state",
                 "langgraph.pregel.Pregel.update_state",
                 "langgraph.graph.state.CompiledStateGraph.update_state",
+                "model2vec.StaticModel.from_pretrained",
             ]),
             conditional(&[BlockingNet]),
         ),
@@ -243,8 +244,16 @@ pub(super) fn event_loop_sdks() -> Vec<(Vec<String>, EcosystemEntry)> {
             with_cases(run_as_future, entry(&[BlockingNet])),
         ),
         (
-            s(&["apscheduler.schedulers.blocking.BlockingScheduler.start"]),
+            s(&[
+                "apscheduler.schedulers.blocking.BlockingScheduler.start",
+                "watchfiles.watch().__iter__",
+                "watchfiles.run_process",
+            ]),
             entry(&[BlockingSync]),
+        ),
+        (
+            s(&["watchfiles.watch"]),
+            returning("watchfiles.watch()", entry(&[])),
         ),
         (
             s(&[
@@ -308,6 +317,8 @@ pub(super) fn event_loop_sdks() -> Vec<(Vec<String>, EcosystemEntry)> {
                 "langgraph.graph.state.CompiledStateGraph.aget_state",
                 "langgraph.pregel.Pregel.aupdate_state",
                 "langgraph.graph.state.CompiledStateGraph.aupdate_state",
+                "watchfiles.awatch",
+                "watchfiles.arun_process",
             ]),
             async_safe(entry(&[])),
         ),

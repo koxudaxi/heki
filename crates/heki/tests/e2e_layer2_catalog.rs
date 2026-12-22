@@ -6792,6 +6792,100 @@ fn lazy_iterators_do_their_io_when_iterated() {
     );
 }
 
+const FILE_WATCHES: &str = r#"import asyncio
+
+from watchfiles import arun_process, awatch, run_process, watch
+
+
+async def tp_changes(path):
+    for changes in watch(path):
+        print(changes)
+
+
+async def tp_reloader(path):
+    run_process(path, target="python app.py")
+
+
+async def tn_async_changes(path):
+    async for changes in awatch(path):
+        print(changes)
+
+
+async def tn_async_reloader(path):
+    await arun_process(path, target="python app.py")
+
+
+async def tn_on_a_thread(path):
+    changes = watch(path)
+    await asyncio.to_thread(list, changes)
+    await asyncio.to_thread(run_process, path, target="python app.py")
+"#;
+
+/// `watch` is a generator that waits for file changes on the thread iterating it, and
+/// `run_process` iterates it; `awatch` and `arun_process` wait on a worker thread.
+#[test]
+fn file_watches_wait_on_the_calling_thread() {
+    assert_eq!(
+        check(
+            "catalog_file_watches",
+            "app/reload.py",
+            FILE_WATCHES,
+            "EFF101"
+        ),
+        vec![
+            d(
+                7,
+                "EFF101 [heuristic]",
+                "tp_changes",
+                "watchfiles.watch().__iter__"
+            ),
+            d(
+                12,
+                "EFF101 [heuristic]",
+                "tp_reloader",
+                "watchfiles.run_process"
+            ),
+        ]
+    );
+}
+
+const STATIC_MODELS: &str = r#"import asyncio
+
+from model2vec import StaticModel
+
+
+async def tp_load(name):
+    return StaticModel.from_pretrained(name)
+
+
+async def tn_on_a_thread(name):
+    return await asyncio.to_thread(StaticModel.from_pretrained, name)
+
+
+async def tn_encode(model: StaticModel, texts):
+    return model.encode(texts)
+"#;
+
+/// Loading a model by name downloads it from the Hugging Face Hub unless a folder has the name;
+/// encoding with the model waits for nothing.
+#[test]
+fn loading_a_static_model_may_download_it() {
+    assert_eq!(
+        check(
+            "catalog_static_models",
+            "app/embed.py",
+            STATIC_MODELS,
+            "EFF101"
+        ),
+        vec![d(
+            7,
+            "EFF101 [heuristic]",
+            "tp_load",
+            "model2vec.StaticModel.from_pretrained"
+        )]
+    );
+}
+
 /// `(path, line, rule, qualname, target)` of every diagnostic of `heki check` on a project of
 /// `files` (`pyproject.toml` included).
 fn check_files(
