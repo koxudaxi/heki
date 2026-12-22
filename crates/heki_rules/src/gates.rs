@@ -7,7 +7,7 @@
 use crate::contracts::contract_table_of_rule;
 use crate::{CheckContext, find_rule};
 use heki_diagnostics::{
-    BaselineKey, Certainty, ContractLocation, Diagnostic, EntryContract, Reached,
+    BaselineKey, Certainty, ContractLocation, Diagnostic, EntryContract, Reached, ReportContract,
 };
 use heki_effect::code_kind::is_test_module;
 use heki_env::{BaselineMode, DefinedAt, HekiConfig, Severity};
@@ -72,16 +72,21 @@ pub fn names_contract(config: &HekiConfig, name: &str) -> bool {
     })
 }
 
-/// The contracts of `config` a report is of, as a baseline entry names them: by `name`
-/// ([`Diagnostic::contracts`]).
+/// The contracts of `config` the report `d` is of ([`Diagnostic::contracts`]).
+pub fn contracts_of(config: &HekiConfig, d: &Diagnostic) -> Vec<ReportContract> {
+    let Some(kind) = contract_table_of_rule(&d.rule_code) else {
+        return Vec::new();
+    };
+    let name = |&c: &u32| name_of(config, kind, c as usize).unwrap_or_default();
+    let names = d.contracts.iter().map(name).map(str::to_owned);
+    names.map(|name| ReportContract { kind, name }).collect()
+}
+
+/// [`contracts_of`] a report as a baseline entry names them: by `name`.
 pub fn entry_contracts(config: &HekiConfig) -> impl Fn(&Diagnostic) -> Vec<EntryContract> + '_ {
     move |d| {
-        let kind = contract_table_of_rule(&d.rule_code);
-        (kind.into_iter())
-            .flat_map(|kind| d.contracts.iter().map(move |&c| (kind, c as usize)))
-            .map(|(kind, c)| {
-                EntryContract::Name(name_of(config, kind, c).unwrap_or_default().to_owned())
-            })
+        (contracts_of(config, d).into_iter())
+            .map(|c| EntryContract::Name(c.name))
             .collect()
     }
 }

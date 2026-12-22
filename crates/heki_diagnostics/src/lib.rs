@@ -3,12 +3,16 @@
 
 mod fix;
 mod heuristic_reason;
+mod json;
 mod moves;
+mod sources;
 pub mod stored;
 mod style;
 mod suppression;
 
 pub use fix::{PythonFixPass, apply_fixes, fix_python_source, unified_diff};
+pub use json::{ReportContract, WrittenDiagnostic, json_text, render_json};
+pub use sources::{FileLines, file_line};
 pub use style::{Cell, HelpPalette, Stylesheet};
 pub use suppression::{
     Directive, DirectiveForm, InlineIgnores, Reach, Suppression, SuppressionForm,
@@ -19,6 +23,7 @@ use heki_ast::text::{KeyText, Sources, Text};
 use heki_ast::{Place, Span};
 use heki_env::Severity;
 use serde::{Deserialize, Serialize};
+use sources::{end_of, line_of};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -412,7 +417,9 @@ pub struct Diagnostic {
     /// What keeps the rewrite of an `OPT` report from being safe; none otherwise.
     #[schemars(with = "Option<String>")]
     pub blocker: Option<Text>,
-    /// The other places the report is about: the hops of a call chain, a definition.
+    /// The other places the report is about: the hops of a call chain, a definition. Each JSON
+    /// format writes them itself: `heki check` with their ends ([`render_json`]).
+    #[serde(skip_serializing)]
     pub related: Vec<RelatedLocation>,
     /// Where the configuration defines the contracts a contract report is of: each contract,
     /// then the entry of it the report names as its target. Written to JSON only when not
@@ -707,7 +714,6 @@ pub fn sort_diagnostics(diags: &mut [Diagnostic]) {
 pub enum OutputFormat {
     Full,
     Concise,
-    Json,
     /// GitHub Actions workflow commands.
     Github,
     Sarif,
@@ -805,31 +811,23 @@ impl RunNotice {
     }
 }
 
-/// Render diagnostics, and in GitHub and SARIF output the `notices` of the run. `source_line(path, line)` returns
-/// the 1-based source line for `full`. Only the text formats (`full` and `concise`) take
+/// Render diagnostics, and in GitHub and SARIF output the `notices` of the run. `sources` reads
+/// the files by the paths of the reports. Only the text formats (`full` and `concise`) take
 /// `styles`; the others are read by programs and never hold escape codes.
 pub fn render(
     diags: &[Diagnostic],
     notices: &[RunNotice],
     format: OutputFormat,
     styles: &Stylesheet,
-    source_line: &dyn Fn(&Path, u32) -> Option<String>,
+    sources: &dyn Sources,
 ) -> String {
     match format {
-        OutputFormat::Full => render_full(diags, styles, source_line),
+        OutputFormat::Full => render_full(diags, styles, sources),
         OutputFormat::Concise => render_concise(diags, styles),
-        OutputFormat::Json => {
-            // Diagnostics hold strings, numbers, and paths (written lossily by `report_path`).
-            let mut s = serde_json::to_string_pretty(diags).expect("diagnostics serialize");
-            s.push('\n');
-            s
-        }
         OutputFormat::Github => render_github(diags, notices),
         OutputFormat::Sarif => {
-            let mut s = serde_json::to_string_pretty(&sarif(diags, notices, source_line))
-                .expect("a `serde_json::Value` always serializes");
-            s.push('\n');
-            s
+            let log = serde_json::to_string_pretty(&sarif(diags, notices, sources));
+            log.expect("a `serde_json::Value` always serializes") + "\n"
         }
     }
 }
@@ -846,11 +844,7 @@ fn severity_label(d: &Diagnostic, styles: &Stylesheet) -> String {
     )
 }
 
-fn render_full(
-    diags: &[Diagnostic],
-    styles: &Stylesheet,
-    source_line: &dyn Fn(&Path, u32) -> Option<String>,
-) -> String {
+fn render_full(diags: &[Diagnostic], styles: &Stylesheet, sources: &dyn Sources) -> String {
     let mut out = String::new();
     let equals = paint(styles.gutter, '=');
     for d in diags {
@@ -867,7 +861,7 @@ fn render_full(
             severity_label(d, styles),
             d.message.as_str()
         );
-        if let Some(text) = source_line(&d.path, d.line) {
+        if let Some(text) = line_of(sources, &d.path, d.line) {
             write_excerpt(&mut out, styles, severity, &text, d.line, d.column);
         }
         heuristic_reason::write_line(&mut out, d, styles);
@@ -966,37 +960,6 @@ pub fn render_problem(
         );
     }
     out
-}
-
-/// Line `line` (1-based) of the file at `path`, read from the disk.
-pub fn file_line(path: &Path, line: u32) -> Option<String> {
-    let text = heki_ast::read_source(path).ok()?;
-    heki_ast::LineIndex::from_source(&text)
-        .line_text(&text, line)
-        .map(str::to_owned)
-}
-
-/// Source files read from the disk once per path, with their line index: one render prints many
-/// excerpts of the same file.
-#[derive(Default)]
-pub struct FileLines {
-    files: std::cell::RefCell<BTreeMap<PathBuf, Option<(String, heki_ast::LineIndex)>>>,
-}
-
-impl FileLines {
-    /// Line `line` (1-based) of the file at `path`; the file is read on the first request.
-    pub fn line(&self, path: &Path, line: u32) -> Option<String> {
-        let mut files = self.files.borrow_mut();
-        let (text, index) = files
-            .entry(path.to_path_buf())
-            .or_insert_with(|| {
-                let text = heki_ast::read_source(path).ok()?;
-                let index = heki_ast::LineIndex::from_source(&text);
-                Some((text, index))
-            })
-            .as_ref()?;
-        index.line_text(text, line).map(str::to_owned)
-    }
 }
 
 /// The text of `line` before 1-based byte column `column` (cut back to a character boundary).
@@ -1112,18 +1075,18 @@ fn render_github(diags: &[Diagnostic], notices: &[RunNotice]) -> String {
 
 /// SARIF 2.1.0 log with one run (`runs[0].tool.driver.name = "heki"`). Columns are in UTF-16
 /// code units (SARIF's default `columnKind`), converted from the byte columns of diagnostics
-/// with `source_line(path, line)`. A result's help goes into its property bag
-/// (`properties.help`): `reportingDescriptor.help` is one text per rule, while help may name
-/// the reported object, and a result has no help property of its own. Certainty goes into the
-/// property bags as GitHub code scanning reads them: a rule descriptor's `precision` is that of
-/// the rule's least certain report, and a heuristic descriptor and a heuristic result get the
-/// tag `heuristic`. The run's one invocation lists the notices (3.20.21, 3.20.22), each with the
-/// setting that judged it as its `descriptor`, and did not execute successfully when one of them
-/// is an `error` (3.20.14).
+/// from `sources`. The region of a report or a related location ends where its span does. A
+/// result's help goes into its property bag (`properties.help`): `reportingDescriptor.help` is
+/// one text per rule, while help may name the reported object, and a result has no help property
+/// of its own. Certainty goes into the property bags as GitHub code scanning reads them: a rule
+/// descriptor's `precision` is that of the rule's least certain report, and a heuristic
+/// descriptor and a heuristic result get the tag `heuristic`. The run's one invocation lists the
+/// notices (3.20.21, 3.20.22), each with the setting that judged it as its `descriptor`, and did
+/// not execute successfully when one of them is an `error` (3.20.14).
 pub fn sarif(
     diags: &[Diagnostic],
     notices: &[RunNotice],
-    source_line: &dyn Fn(&Path, u32) -> Option<String>,
+    sources: &dyn Sources,
 ) -> serde_json::Value {
     use serde_json::json;
     let mut rules: BTreeMap<&str, (&str, Certainty)> = BTreeMap::new();
@@ -1133,14 +1096,22 @@ pub fn sarif(
             .and_modify(|(_, c)| *c = c.at_most(d.certainty))
             .or_insert((&d.rule_slug, d.certainty));
     }
-    let location = |path: &Path, line: u32, column: u32| {
-        let column = source_line(path, line).map_or(column, |text| {
+    let utf16_column = |path: &Path, (line, column): (u32, u32)| {
+        line_of(sources, path, line).map_or(column, |text| {
             u32::try_from(before_column(&text, column).encode_utf16().count() + 1).unwrap_or(column)
-        });
+        })
+    };
+    let location = |path: &Path, start: (u32, u32), span: Option<Span>| {
+        let mut region = json!({ "startLine": start.0, "startColumn": utf16_column(path, start) });
+        if let Some(span) = span {
+            let end = end_of(sources, path, span, start);
+            region["endLine"] = json!(end.0);
+            region["endColumn"] = json!(utf16_column(path, end));
+        }
         json!({
             "physicalLocation": {
                 "artifactLocation": artifact_location(path),
-                "region": { "startLine": line, "startColumn": column }
+                "region": region
             }
         })
     };
@@ -1148,15 +1119,15 @@ pub fn sarif(
         .iter()
         .map(|d| {
             let places = (d.related.iter())
-                .map(|r| (&r.path, r.line, r.column, r.message.as_str()))
+                .map(|r| (&r.path, (r.line, r.column), Some(r.span), r.message.as_str()))
                 .chain(
                     (d.contract_locations.iter())
-                        .map(|c| (&c.path, c.line, c.column, c.message.as_str())),
+                        .map(|c| (&c.path, (c.line, c.column), None, c.message.as_str())),
                 );
             let related: Vec<serde_json::Value> = places
                 .enumerate()
-                .map(|(i, (path, line, column, message))| {
-                    let mut loc = location(path, line, column);
+                .map(|(i, (path, start, span, message))| {
+                    let mut loc = location(path, start, span);
                     loc["id"] = json!(i);
                     loc["message"] = json!({ "text": message });
                     loc
@@ -1166,7 +1137,7 @@ pub fn sarif(
                 "ruleId": d.rule_code,
                 "level": d.severity.word(),
                 "message": { "text": d.message },
-                "locations": [location(&d.path, d.line, d.column)],
+                "locations": [location(&d.path, (d.line, d.column), Some(d.span))],
                 "relatedLocations": related,
                 "partialFingerprints": {
                     "hekiBaselineKey/v1": format!("{}|{}|{}|{}", path_text(&d.path), d.qualname, d.rule_code, d.target.as_str())
@@ -1188,7 +1159,7 @@ pub fn sarif(
         });
         let located = n.path.iter().map(|path| {
             let place = match n.position {
-                Some((line, column)) => location(path, line, column),
+                Some(start) => location(path, start, None),
                 None => json!({
                     "physicalLocation": { "artifactLocation": artifact_location(path) }
                 }),
@@ -3395,6 +3366,7 @@ fn counted_by(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use heki_ast::LineIndex;
 
     const GITHUB: OutputFormat = OutputFormat::Github;
 
@@ -3405,6 +3377,16 @@ mod tests {
             rule_code: "MUT201".into(),
             target: target.into(),
         }
+    }
+
+    fn json(diags: &[Diagnostic]) -> String {
+        render_json(diags, &FileLines::default(), &|_| Vec::new(), false)
+    }
+
+    /// `text` as the file of [`diag`]'s report.
+    fn sources<'t>(text: &'t str, lines: &'t LineIndex) -> heki_ast::text::OneFile<'t> {
+        let path = Path::new("src/a.py");
+        heki_ast::text::OneFile { path, text, lines }
     }
 
     fn diag(line: u32, code: &str, message: &str) -> Diagnostic {
@@ -3653,22 +3635,10 @@ mod tests {
     #[test]
     fn diagnostics_write_sites_to_json_only_above_one() {
         let mut d = diag(1, "MUT201", "m");
-        let one = render(
-            std::slice::from_ref(&d),
-            &[],
-            OutputFormat::Json,
-            &Stylesheet::plain(),
-            &|_, _| None,
-        );
+        let one = json(std::slice::from_ref(&d));
         assert!(!one.contains("\"sites\""), "{one}");
         d.sites = 3;
-        let three = render(
-            std::slice::from_ref(&d),
-            &[],
-            OutputFormat::Json,
-            &Stylesheet::plain(),
-            &|_, _| None,
-        );
+        let three = json(std::slice::from_ref(&d));
         assert!(three.contains("\"sites\": 3"), "{three}");
         let back: Vec<Diagnostic> = serde_json::from_str(&one).unwrap();
         assert_eq!(back[0].sites, 1);
@@ -3811,13 +3781,7 @@ mod tests {
         let mut d = diag(1, "MUT201", "m");
         d.path = PathBuf::from(std::ffi::OsStr::from_bytes(b"src/\xff.py"));
         d.related[0].path = d.path.clone();
-        let out = render(
-            &[d],
-            &[],
-            OutputFormat::Json,
-            &Stylesheet::plain(),
-            &|_, _| None,
-        );
+        let out = json(&[d]);
         let json: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert_eq!(json[0]["path"], "src/\u{FFFD}.py");
         assert_eq!(json[0]["related"][0]["path"], "src/\u{FFFD}.py");
@@ -3831,7 +3795,9 @@ mod tests {
         let mut d = diag(4, "EFF101", "m");
         d.column = u32::try_from(text.find("time").unwrap()).unwrap() + 1;
         d.related.clear();
-        let line = |_: &Path, n: u32| (n == 4).then(|| text.to_owned());
+        let source = format!("\n\n\n{text}");
+        let lines = LineIndex::from_source(&source);
+        let line = sources(&source, &lines);
         let full = render(
             std::slice::from_ref(&d),
             &[],
@@ -3870,6 +3836,39 @@ mod tests {
     }
 
     #[test]
+    fn a_report_whose_start_moved_in_the_text_or_whose_file_is_gone_ends_where_it_starts() {
+        let analyzed = "import time\n\nasync def go():\n    time.sleep(1)\n";
+        let mut d = diag(4, "EFF101", "m");
+        d.span = Span { start: 33, end: 46 };
+        // Where the report ends in JSON, and its SARIF region, when a run that analyzed
+        // `analyzed` reads `text` to print it.
+        let places = |text: &str| {
+            let lines = LineIndex::from_source(text);
+            let (of, diags) = (sources(text, &lines), std::slice::from_ref(&d));
+            let written = render_json(diags, &of, &|_| Vec::new(), true);
+            let written: serde_json::Value = serde_json::from_str(&written).unwrap();
+            let end = |of: &serde_json::Value| {
+                ["end_line", "end_column"].map(|key| of[key].as_u64().unwrap())
+            };
+            // `src/b.py` cannot be read.
+            assert_eq!(end(&written[0]["related"][0]), [3, 1]);
+            let sarif = &sarif(diags, &[], &of)["runs"][0]["results"][0]["locations"][0];
+            let region = &sarif["physicalLocation"]["region"];
+            let keys = ["startLine", "startColumn", "endLine", "endColumn"];
+            (
+                end(&written[0]),
+                keys.map(|key| region[key].as_u64().unwrap()),
+            )
+        };
+        assert_eq!(places(analyzed), ([4, 18], [4, 5, 4, 18]));
+        // A save put lines above the code: the offsets of the span lie in other lines. SARIF
+        // counts a column no further than the line as it reads now.
+        let moved = format!("{}{analyzed}", "\n".repeat(40));
+        assert_eq!(places(&moved), ([4, 5], [4, 1, 4, 1]));
+        assert_eq!(places("x = 1\n"), ([4, 5], [4, 5, 4, 5]));
+    }
+
+    #[test]
     fn github_body_lists_related_locations_on_one_command_line() {
         let mut d = diag(2, "EFF101", "calls `f`");
         d.related = vec![
@@ -3888,7 +3887,7 @@ mod tests {
                 message: "then `g`".into(),
             },
         ];
-        let none = |_: &Path, _: u32| None;
+        let none = FileLines::default();
         let out = render(&[d], &[], GITHUB, &Stylesheet::plain(), &none);
         assert_eq!(
             out,
@@ -3905,7 +3904,7 @@ mod tests {
         let mut d = diag(2, "EFF101", "a: b, c");
         d.related.clear();
         d.path = PathBuf::from("src/x,y:z.py");
-        let none = |_: &Path, _: u32| None;
+        let none = FileLines::default();
         assert_eq!(
             render(&[d], &[], GITHUB, &Stylesheet::plain(), &none),
             "::error file=src/x%2Cy%3Az.py,line=2,col=5,title=heki EFF101::a: b, c\n"
@@ -3916,7 +3915,9 @@ mod tests {
     fn formats_render_every_style() {
         let mut diags = vec![diag(2, "MUT201", "write, outside: owners\nsecond")];
         diags[0].help = Some("use the store".into());
-        let line = |_: &Path, n: u32| (n == 2).then(|| "    model.fields.append(x)".to_owned());
+        let source = "\n    model.fields.append(x)";
+        let lines = LineIndex::from_source(source);
+        let line = sources(source, &lines);
         let full = render(&diags, &[], OutputFormat::Full, &Stylesheet::plain(), &line);
         assert!(full.starts_with("src/a.py:2:5: MUT201 (write-owner-violation) [error] write"));
         assert!(full.contains("2 |     model.fields.append(x)"));
@@ -3939,14 +3940,7 @@ mod tests {
             render(&diags, &[], GITHUB, &Stylesheet::plain(), &line),
             "::error file=src/a.py,line=2,col=5,title=heki MUT201::write, outside: owners%0Asecond%0Arelated: src/b.py:3:1: calls helper\n"
         );
-        let json: Vec<Diagnostic> = serde_json::from_str(&render(
-            &diags,
-            &[],
-            OutputFormat::Json,
-            &Stylesheet::plain(),
-            &line,
-        ))
-        .unwrap();
+        let json: Vec<Diagnostic> = serde_json::from_str(&json(&diags)).unwrap();
         assert_eq!(json, diags);
         let s: serde_json::Value = serde_json::from_str(&render(
             &diags,
@@ -3983,7 +3977,7 @@ mod tests {
         let mut exact = diag(3, "MUT201", "m");
         exact.related.clear();
         let mut diags = [heuristic, exact];
-        let none = |_: &Path, _: u32| None;
+        let none = FileLines::default();
         assert_eq!(
             render(&diags, &[], OutputFormat::Full, &Stylesheet::plain(), &none),
             "src/a.py:2:5: EFF102 (loop-unpooled-client) [warning, heuristic] m\n\n\
@@ -4012,14 +4006,7 @@ mod tests {
                 "::error file=src/a.py,line=2,col=5,title=heki EFF102 (heuristic)::m\n"
             )
         );
-        let json: serde_json::Value = serde_json::from_str(&render(
-            &diags,
-            &[],
-            OutputFormat::Json,
-            &Stylesheet::plain(),
-            &none,
-        ))
-        .unwrap();
+        let json: serde_json::Value = serde_json::from_str(&json(&diags)).unwrap();
         assert_eq!(
             [&json[0]["certainty"], &json[1]["certainty"]],
             ["heuristic", "exact"]
@@ -4100,17 +4087,10 @@ mod tests {
             &[],
             OutputFormat::Full,
             &Stylesheet::plain(),
-            &|_, _| None,
+            &FileLines::default(),
         );
         assert!(!full.contains("= help:"), "{full}");
-        let json: serde_json::Value = serde_json::from_str(&render(
-            &diags,
-            &[],
-            OutputFormat::Json,
-            &Stylesheet::plain(),
-            &|_, _| None,
-        ))
-        .unwrap();
+        let json: serde_json::Value = serde_json::from_str(&json(&diags)).unwrap();
         assert_eq!(
             json[0].get("help"),
             Some(&serde_json::Value::Null),
@@ -4121,7 +4101,7 @@ mod tests {
             &[],
             OutputFormat::Sarif,
             &Stylesheet::plain(),
-            &|_, _| None,
+            &FileLines::default(),
         ))
         .unwrap();
         assert!(
@@ -4132,8 +4112,8 @@ mod tests {
 
     #[test]
     fn a_relocated_report_moves_its_places_in_the_file_only() {
+        use heki_ast::text;
         use heki_ast::text::{OneFile, Piece};
-        use heki_ast::{LineIndex, text};
         let (a, b) = (Path::new("src/a.py"), Path::new("src/b.py"));
         let at = |path: &Path, start: u32| {
             Place::new(

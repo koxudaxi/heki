@@ -523,6 +523,66 @@ fn watch_reports_what_check_reports() {
     assert_eq!(json(&watch.stdout), json(check.as_bytes()));
 }
 
+/// `--output-format json` writes the result of each check on a line of its own, an empty one too.
+#[test]
+fn watch_writes_one_line_of_json_per_check() {
+    let p = Project::new("watch_json_lines");
+    let source = |body: &str| format!("import time\n\n\nasync def go():\n    {body}\n");
+    p.write("app.py", &source("time.sleep(1)"));
+    let mut child = common::heki_command()
+        .args(["check", "--watch", "--output-format", "json"])
+        .current_dir(&p.dir)
+        .env("HEKI_WATCH_MAX_RUNS", "2")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            tx.send(line).unwrap();
+        }
+    });
+    // Where each report of the next line starts and ends.
+    let next = || -> Vec<[u64; 4]> {
+        let line = wait_for(&rx, "").concat();
+        let diags: Vec<serde_json::Value> = serde_json::from_str(&line).unwrap();
+        (diags.iter())
+            .map(|d| ["line", "column", "end_line", "end_column"].map(|k| d[k].as_u64().unwrap()))
+            .collect()
+    };
+    assert_eq!(next(), [[5, 5, 5, 18]]);
+    p.write("app.py", &source("time.sleep(\n        1)"));
+    assert_eq!(next(), [[5, 5, 6, 11]]);
+    p.write("app.py", &source("pass"));
+    assert_eq!(next(), Vec::<[u64; 4]>::new());
+    assert!(common::wait_or_hang(&mut child, "the watch").success());
+    assert_eq!(rx.recv().ok(), None);
+}
+
+/// An error that keeps the watch from starting is one line too, with the object `heki check`
+/// writes for it.
+#[test]
+fn a_watch_that_cannot_start_writes_its_error_on_one_line_of_json() {
+    let p = Project::new("watch_json_error");
+    p.write("app.py", "x = 1\n")
+        .write("heki.toml", "[lint\nselect = []\n");
+    let args = ["check", "--output-format", "json"];
+    let run = |more: &[&str]| {
+        let mut heki = common::heki_command();
+        common::output(heki.args(args).args(more).current_dir(&p.dir))
+    };
+    let (code, watched, _) = run(&["--watch"]);
+    assert_eq!((code, watched.lines().count()), (2, 1), "{watched}");
+    let (code, check, _) = run(&[]);
+    assert_eq!(code, 2, "{check}");
+    assert!(check.starts_with("{\n  \"error\": {\n"), "{check}");
+    let parsed = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+    assert_eq!(parsed(&watched)["error"]["path"], "heki.toml");
+    assert_eq!(parsed(&watched), parsed(&check));
+}
+
 /// `--watch` writes the GitHub annotations `heki check` writes, each at the final severity of its
 /// report: a heuristic report of an `error` rule is a warning, at any `fail-on`, unless
 /// `lint.fail` names its rule.

@@ -45,6 +45,43 @@ print `services/payments/api.py`, not `api.py`. A SARIF location is a relative `
 `uriBaseId` set to `%SRCROOT%`. A file outside the root keeps its absolute `uri`. Every other
 format prints paths relative to the working directory.
 
+## Reading heki from a program
+
+An editor panel or a bot that shows heki's reports after a change runs this from the project root:
+
+```console
+$ heki check --touched app/users.py app/api.py --output-format json
+```
+
+heki analyzes the whole project and prints the reports that touch the named files, also one in
+another file whose call chain passes through them. The cache makes the next run shorter.
+
+- stdout is one array, empty when there is nothing to report. When the run cannot start (a
+  configuration or path error), stdout has an object with the key `error` in place of the array,
+  and the exit code is 2. A named file that cannot be read gives exit code 2 too: the error is on
+  stderr, and the array has the reports of the other named files.
+- `path`, `line` and `column` are where the reported code starts, and `end_line` and `end_column`
+  the position after its last byte, or the start again when a save during the check moved the code.
+  Each entry of `related` has the same fields. Lines and columns count from 1, and columns count
+  UTF-8 bytes. SARIF output and the [language server](lsp.md) count columns in UTF-16 code units,
+  the default of both.
+- `severity` says what stops a run: a report that is an `error` makes the exit code 1. A report of a
+  contract is an `error` also when its `certainty` is `heuristic`, so do not route reports by
+  `certainty` alone. `fail = false` on a contract makes its reports warnings
+  ([Failing on a contract](contracts/index.md#failing-on-a-contract)).
+- `contracts` names each contract the report is of, by its `kind` (`write-owners`,
+  `effect-boundaries`, ...) and its `name`. A report of no contract has no such field.
+- `fix` holds the edits of a rewrite, and is `null` for a rule or a report that has none. Its
+  `span`s are byte offsets into the analyzed file, so run the check again after any edit before you
+  apply another fix.
+- A file saved in the middle of an edit gives an `invalid-syntax` report until it parses again.
+
+For a program that stays open, `heki check --watch --output-format json` checks again after each
+change and prints the whole array each time, on one line (JSON Lines): read one result per line.
+When it cannot start, the line is the object with `error`, and the exit code is 2. While a later
+change leaves the configuration invalid, the line is `[]` and the error is on stderr. An editor
+uses the language server, `heki server`.
+
 ## Where a contract report points
 
 A report of a contract rule gives, in `contract_locations` of the JSON diagnostics, where the

@@ -232,7 +232,7 @@ $ heki check --watch
 
 - It re-checks the changed files and the files affected by them, with the same incremental
   engine, and prints the full list of diagnostics after every change, compared with the Ratchet
-  baseline as `heki check` compares them.
+  baseline as `heki check` compares them. With `--output-format json`, each list is one line.
 - It prints the warning about a contract that sets `unresolved` to `"report"` or `"unique"` while the rule it reports through is not selected when it loads and again on each reload, where `heki check` prints it once per run.
 - It only reports: `--fix`, `--diff`, and `--update-baseline` are ignored, with a warning.
 - It reloads everything when the configuration (`pyproject.toml`, `heki.toml`, `.heki.toml`, or

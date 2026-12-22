@@ -11,7 +11,7 @@ use crate::check::{
 };
 use crate::{CheckArgs, OutputFormat};
 use anyhow::Result;
-use heki_diagnostics::{Diagnostic, Stylesheet, render};
+use heki_diagnostics::{Diagnostic, FileLines, Stylesheet, render};
 use heki_env::{HekiConfig, Severity};
 use heki_rules::project::{CommandPaths, Facts, ProjectEnv};
 use heki_rules::{
@@ -329,7 +329,7 @@ impl Diagnostics {
                 &[],
                 heki_diagnostics::OutputFormat::Concise,
                 &Stylesheet::plain(),
-                &|_: &Path, _| None,
+                &FileLines::default(),
             );
             bytes += concise.len();
             if bytes > MAX_DIAGNOSTIC_BYTES {

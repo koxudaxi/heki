@@ -13,7 +13,7 @@ pub use text::render_text;
 use crate::eff_rules::effect_name;
 use crate::{ContractRoles, DottedPattern, ModuleUnit, RunTexts, has_glob_syntax};
 use heki_ast::Span;
-use heki_diagnostics::Diagnostic;
+use heki_diagnostics::{Diagnostic, RelatedLocation};
 use heki_effect::{
     AttrKeyPath, Blind, BlindCall, CallHop, CallSite, CallerSite, CallsByCaller, CellChange,
     EffectSummary, FixtureCaller, FixtureCallers, FuncKey, GuardTest, Need, ParamChange,
@@ -1142,6 +1142,8 @@ pub struct FixtureUse {
 pub struct Report {
     #[serde(flatten)]
     pub diagnostic: Diagnostic,
+    /// The other places the report is about: the hops of a call chain, a definition.
+    pub related: Vec<RelatedLocation>,
     /// `allowed` / `regression` with a baseline, `None` without.
     #[schemars(extend("enum" = ["allowed", "regression", null]))]
     pub baseline: Option<&'static str>,
@@ -2679,13 +2681,8 @@ fn reports(
     // The diagnostics of the function's file and of its callers' files, in their order.
     let callers_files = found.functions.iter().map(|(p, _)| p.as_path());
     let files = std::iter::once(path).chain(callers_files.filter(|_| query.callers));
-    let mut at: Vec<usize> = files
-        .filter_map(|p| b.reports_by_file.get(p))
-        .flatten()
-        .copied()
-        .collect();
-    at.sort_unstable();
-    at.dedup();
+    let reports = files.filter_map(|p| b.reports_by_file.get(p));
+    let at: BTreeSet<usize> = reports.flatten().copied().collect();
     let mut out = Vec::new();
     for (d, baseline) in at.into_iter().map(|i| &b.inputs.reports[i]) {
         let place = if d.path == path && d.qualname == key.qualname {
@@ -2702,11 +2699,13 @@ fn reports(
         };
         let mut diagnostic = d.clone();
         diagnostic.path = PathBuf::from(b.rel(&d.path));
-        for r in &mut diagnostic.related {
+        let mut related = std::mem::take(&mut diagnostic.related);
+        for r in &mut related {
             r.path = PathBuf::from(b.rel(&r.path));
         }
         out.push(Report {
             diagnostic,
+            related,
             baseline: *baseline,
             place,
         });

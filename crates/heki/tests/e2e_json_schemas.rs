@@ -256,6 +256,7 @@ fn the_diagnostics_array_meets_its_schema() {
     for name in [
         "Diagnostic",
         "RelatedLocation",
+        "ReportContract",
         "TextEdit",
         "AllowedExample",
         "UnresolvedCall",

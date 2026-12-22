@@ -16,9 +16,9 @@ use anyhow::{Result, bail};
 use heki_ast::LineIndex;
 use heki_diagnostics::{
     BaselineKey, BaselineUpgrade, BaselineVersion, Cell, CountUnit, Diagnostic, EntryContract,
-    Groups, KeyCounts, NoticeKind, RatchetBaseline, RatchetComparison, Regression, Release,
-    RunNotice, StaleEntry, Stylesheet, Tally, TextEdit, UpgradeCause, baseline_contracts,
-    baseline_counts, fix_python_source, github_escape, path_bytes, path_text, render, unified_diff,
+    FileLines, Groups, KeyCounts, NoticeKind, RatchetBaseline, RatchetComparison, Regression,
+    Release, RunNotice, StaleEntry, Stylesheet, Tally, TextEdit, UpgradeCause, baseline_contracts,
+    baseline_counts, fix_python_source, github_escape, path_bytes, path_text, unified_diff,
 };
 use heki_effect::ProjectIndex;
 use heki_env::problem::INVALID_SYNTAX;
@@ -2276,26 +2276,11 @@ fn report(
     // The text formats print the paths `--diff` prints; the CI formats print checkout paths.
     let base = output_base(args.output_format);
     show_paths(&mut diags, &base);
-    let by_shown = std::cell::LazyCell::new(|| {
-        project
-            .files
-            .iter()
-            .map(|f| {
-                (
-                    shown_path_from(&f.path, &base),
-                    (&f.source, std::cell::OnceCell::new()),
-                )
-            })
-            .collect::<FxHashMap<_, _>>()
-    });
-    // Syntax errors have no analyzed source; the renderer can still show their physical line.
-    let source_line = |p: &Path, line: u32| match by_shown.get(p) {
-        Some((source, lines)) => lines
-            .get_or_init(|| LineIndex::from_source(source))
-            .line_text(source, line)
-            .map(str::to_owned),
-        None => heki_diagnostics::file_line(p, line),
-    };
+    // Only a report reads a text, and not in these formats.
+    let reads = !matches!(fmt, OutputFormat::Concise | OutputFormat::Github);
+    let files = (project.files.iter()).filter(|_| reads && !diags.is_empty());
+    let texts = files.map(|f| (shown_path_from(&f.path, &base), f.source.as_str()));
+    let sources = FileLines::new(base.clone(), texts.collect());
     let failed = notices.fail();
     let mut notices = notices.found;
     notices.extend(shown_failures(errors.iter().copied(), &base));
@@ -2303,13 +2288,10 @@ fn report(
         args.output_format,
         OutputFormat::Full | OutputFormat::Concise
     );
-    let format = format_of(args.output_format);
-    let (rendered, collapsed_syntax) =
+    let (shown, collapsed_syntax) =
         output::collapse_syntax_errors(&diags, text, args.show_parse_errors, fail_on);
-    print!(
-        "{}",
-        render(&rendered, &notices, format, styles, &source_line)
-    );
+    let cfg = &project.env.cfg;
+    output::print_reports(args, &shown, &notices, styles, &sources, cfg);
     let passed = diags.is_empty()
         && errors.is_empty()
         && !failed
@@ -2318,7 +2300,7 @@ fn report(
     let notes = stderr_styles(args.color);
     if text {
         // The full format ends every report with a blank line, the concise one does not.
-        if !rendered.is_empty() && matches!(args.output_format, OutputFormat::Concise) {
+        if !shown.is_empty() && matches!(args.output_format, OutputFormat::Concise) {
             eprintln!();
         }
         summary(
@@ -2341,7 +2323,7 @@ fn report(
     }
     // Every format: a JSON array has no place for it.
     not_shown_note(not_shown, fmt);
-    let (cfg, git_ref) = (&project.env.cfg, args.since.as_deref());
+    let git_ref = args.since.as_deref();
     let shows_next_steps = heki_rules::shows_next_steps(cfg, baseline_path.is_some());
     let withheld = if let Some((since, all)) = &since {
         since.note(fmt);
@@ -2756,17 +2738,6 @@ pub(crate) fn finish(format: OutputFormat, errors: &[Problem], code: ExitCode) -
     } else {
         ExitCode::from(2)
     })
-}
-
-/// `f` as `heki_diagnostics` renders it.
-pub(crate) fn format_of(f: OutputFormat) -> heki_diagnostics::OutputFormat {
-    match f {
-        OutputFormat::Full => heki_diagnostics::OutputFormat::Full,
-        OutputFormat::Concise => heki_diagnostics::OutputFormat::Concise,
-        OutputFormat::Json => heki_diagnostics::OutputFormat::Json,
-        OutputFormat::Github => heki_diagnostics::OutputFormat::Github,
-        OutputFormat::Sarif => heki_diagnostics::OutputFormat::Sarif,
-    }
 }
 
 /// One place an attribute hook is bound after a class body ([`heki_rules::attr_hook_notes`]), as

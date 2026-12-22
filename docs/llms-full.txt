@@ -2211,7 +2211,7 @@ $ heki check --watch
 
 - It re-checks the changed files and the files affected by them, with the same incremental
   engine, and prints the full list of diagnostics after every change, compared with the Ratchet
-  baseline as `heki check` compares them.
+  baseline as `heki check` compares them. With `--output-format json`, each list is one line.
 - It prints the warning about a contract that sets `unresolved` to `"report"` or `"unique"` while the rule it reports through is not selected when it loads and again on each reload, where `heki check` prints it once per run.
 - It only reports: `--fix`, `--diff`, and `--update-baseline` are ignored, with a warning.
 - It reloads everything when the configuration (`pyproject.toml`, `heki.toml`, `.heki.toml`, or
@@ -2323,18 +2323,20 @@ lines of the call chain and the `help` line ([Read a diagnostic](https://heki.ko
 In GitHub Actions the default format is `github`, without the help: pass `--output-format full`.
 
 Use `--output-format json` when the agent needs a field the text leaves out (`sites`,
-`unresolved_sites`, `evidence`, `blocker`, a `fix`'s byte spans) or a program reads the output.
+`unresolved_sites`, `evidence`, `blocker`, a `fix`'s byte spans) or a program reads the output
+([Reading heki from a program](https://heki.koxudaxi.dev/output-formats/#reading-heki-from-a-program)).
 Each diagnostic has:
 
 | Field | Content |
 | ----- | ------- |
-| `path`, `line`, `column`, `span` | location (byte span in the file) |
+| `path`, `line`, `column`, `end_line`, `end_column`, `span` | location: where the code starts, the position after its last byte, and its byte span in the file |
 | `rule_code`, `rule_slug`, `severity`, `message` | the finding: `message` is one sentence saying what happens |
 | `certainty` | `exact`, or `heuristic` when a premise of the report's claim can be open, so that it can be wrong about the code ([Rule Precision](https://heki.koxudaxi.dev/precision/)) |
 | `consequence` | what the rule says happens in the code: `bug`, `minor-bug`, or `slowdown`, slower code that computes the right result. It decides the rule's default severity. `null` for a report of no rule (`invalid-syntax`, a report on a suppression comment) |
 | `help` | what to do about it (`null` when the rule has no advice for the report) |
 | `qualname`, `target` | the function and the object involved |
 | `related` | every hop of the call chain behind the finding |
+| `contracts` | for a contract report, the `kind` and `name` of each contract it is of |
 | `evidence` | what was established (for `OPT` rules: the proof obligations) |
 | `blocker` | the obligation that blocks an automatic fix, if any |
 | `fix` | byte-span edits for proven-safe rewrites |
@@ -11954,6 +11956,43 @@ the top of the Git working tree, else the working directory. Run from `services/
 print `services/payments/api.py`, not `api.py`. A SARIF location is a relative `uri` with
 `uriBaseId` set to `%SRCROOT%`. A file outside the root keeps its absolute `uri`. Every other
 format prints paths relative to the working directory.
+
+## Reading heki from a program
+
+An editor panel or a bot that shows heki's reports after a change runs this from the project root:
+
+```console
+$ heki check --touched app/users.py app/api.py --output-format json
+```
+
+heki analyzes the whole project and prints the reports that touch the named files, also one in
+another file whose call chain passes through them. The cache makes the next run shorter.
+
+- stdout is one array, empty when there is nothing to report. When the run cannot start (a
+  configuration or path error), stdout has an object with the key `error` in place of the array,
+  and the exit code is 2. A named file that cannot be read gives exit code 2 too: the error is on
+  stderr, and the array has the reports of the other named files.
+- `path`, `line` and `column` are where the reported code starts, and `end_line` and `end_column`
+  the position after its last byte, or the start again when a save during the check moved the code.
+  Each entry of `related` has the same fields. Lines and columns count from 1, and columns count
+  UTF-8 bytes. SARIF output and the [language server](https://heki.koxudaxi.dev/lsp/) count columns in UTF-16 code units,
+  the default of both.
+- `severity` says what stops a run: a report that is an `error` makes the exit code 1. A report of a
+  contract is an `error` also when its `certainty` is `heuristic`, so do not route reports by
+  `certainty` alone. `fail = false` on a contract makes its reports warnings
+  ([Failing on a contract](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract)).
+- `contracts` names each contract the report is of, by its `kind` (`write-owners`,
+  `effect-boundaries`, ...) and its `name`. A report of no contract has no such field.
+- `fix` holds the edits of a rewrite, and is `null` for a rule or a report that has none. Its
+  `span`s are byte offsets into the analyzed file, so run the check again after any edit before you
+  apply another fix.
+- A file saved in the middle of an edit gives an `invalid-syntax` report until it parses again.
+
+For a program that stays open, `heki check --watch --output-format json` checks again after each
+change and prints the whole array each time, on one line (JSON Lines): read one result per line.
+When it cannot start, the line is the object with `error`, and the exit code is 2. While a later
+change leaves the configuration invalid, the line is `[]` and the error is on stderr. An editor
+uses the language server, `heki server`.
 
 ## Where a contract report points
 
