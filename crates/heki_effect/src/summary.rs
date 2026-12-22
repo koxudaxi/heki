@@ -87,6 +87,7 @@ mod keywords;
 mod patch_undos;
 mod reads;
 mod references;
+mod result_caches;
 mod sentinels;
 pub(crate) mod statements;
 
@@ -1078,6 +1079,10 @@ fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKe
     // A must-fact: a cached container only when both definitions return one of the same kind.
     if into.cached_result != other.cached_result {
         into.cached_result = None;
+    }
+    // Callers fill what the function returns only when both definitions keep a registry.
+    if into.result_cache == Some(ResultCache::Registry) {
+        into.result_cache.clone_from(&other.result_cache);
     }
     // A call runs either definition: it reports what both report.
     into.error_report = into.error_report.min(other.error_report);
@@ -2705,43 +2710,12 @@ impl<'a> Extractor<'a> {
         ex.all_exits = returned.all_exits;
         ex.returned_flows = returned.flows;
         ex.returned_tuples = returned.tuples;
-        ex.find_hand_memo();
+        ex.find_result_cache();
         ex.summary.typed_param_classes = (0..64u8)
             .zip(&f.params)
             .filter_map(|(i, p)| Some((i, ex.typed_project_classes(p.var)?)))
             .collect();
         ex
-    }
-
-    /// The memo a function fills and reads its results back from ([`cache_flow::hand_memo`]),
-    /// as [`EffectSummary::result_cache`], and its exact [`EffectSummary::cached_result`]. A
-    /// decorator that may not run the body or may hand out another object leaves the body
-    /// telling nothing of what a call returns.
-    fn find_hand_memo(&mut self) {
-        let f = self.f;
-        if self.summary.result_cache.is_some()
-            || self.summary.decorator_may_replace
-            || self.summary.is_generator
-            || f.kind != FunctionKind::Sync
-            || f.is_module_body
-        {
-            return;
-        }
-        let receiver = f.owner_class_qualname.is_some()
-            && !f.has_decorator(&["staticmethod"], heki_ast::Branches::Any);
-        let class_of = |v: VarId| match self.types.get(&v) {
-            Some(Val::Inst(class, _)) => Some(class.as_str()),
-            _ => None,
-        };
-        let found =
-            cache_flow::hand_memo(self.shape, &self.live, receiver, &self.returned, class_of);
-        let Some(found) = found else {
-            return;
-        };
-        if found.exact {
-            self.summary.cached_result = readonly::memo_cached_result(f, self.cx.module);
-        }
-        self.summary.result_cache = Some(ResultCache::Memo(Box::new(found.memo)));
     }
 
     /// [`walks::LocalCall::unread`] of `call`. A parameter left to its literal default is bound to
@@ -7902,7 +7876,7 @@ impl<'a> Extractor<'a> {
         if f.kind != FunctionKind::Sync || f.is_module_body {
             return;
         }
-        if matches!(self.summary.result_cache, Some(ResultCache::Decorator)) {
+        if let Some(ResultCache::Decorator | ResultCache::Registry) = self.summary.result_cache {
             self.summary.return_origins = Some(Box::new(ReturnOrigins {
                 returned: LocalOrigins {
                     known: Origins {

@@ -7,6 +7,7 @@
 //! decided from these facts and the summaries alone, also for a method of a file that is not
 //! checked (the language server checks one file).
 
+use crate::fresh::computes;
 use crate::guarded::{self, AfterStarts};
 use crate::readonly::{ContainerKind, ReturnStep, Shared};
 use crate::resolver::{ProjectDecls, namespace_load, plain_call, stores};
@@ -410,10 +411,6 @@ pub(crate) fn hand_memo<'t>(
     }
     let budget = Budget::of_function("cache_flow::hand_memo", f);
     let derived = derived_from(shape, &budget, &key_params)?;
-    // A result computed from the arguments (`Schema(raw)`, `{"name": key}`), not an argument as
-    // it is nor a new object built from none of them (`[]`, `State()`).
-    let computed =
-        |v: VarId| derived.contains(&v) && !matches!(shape.def(shape.copy_root(v)), Def::Param);
     let writes = memo_writes(shape, &objects, &alias);
     let fills: Vec<MemoFill<'_>> = writes
         .iter()
@@ -422,7 +419,7 @@ pub(crate) fn hand_memo<'t>(
             else {
                 return None;
             };
-            (derived.contains(&key) && computed(value)).then_some(MemoFill {
+            (derived.contains(&key) && computes(shape, &derived, value)).then_some(MemoFill {
                 container: w.container?,
                 held: w.held,
                 key,
@@ -858,7 +855,7 @@ fn every_return_kept<K: Fn(VarId) -> bool, D: Fn(VarId) -> bool>(
 /// The values derived from `params`: they themselves, and every value an instruction or a phi
 /// computes from one (`id(raw)`, `(a, b)`, `name.lower()`), each reached once. Past `budget`,
 /// none.
-fn derived_from(
+pub(crate) fn derived_from(
     shape: &FnShape<'_>,
     budget: &Budget,
     params: &FxHashSet<VarId>,

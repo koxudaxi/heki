@@ -19,7 +19,7 @@ use crate::{Callee, EffectSummary, FuncKey, Val};
 use heki_ir::walk::{Budget, Def, FnShape, Use, Visit, reach};
 use heki_ir::{BlockId, BuiltinKind, FunctionKind, InstKind, Terminator, VarId};
 use heki_kb::EffectiveEcosystemKb;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
 /// What every value a function returns is ([`FreshReturns`]): a builtin container of one kind
@@ -212,6 +212,32 @@ pub fn source<'k, 't>(
     }
 }
 
+/// Whether the new object `kind` makes starts empty: an empty display, or a container class
+/// `callee` names called without arguments (`defaultdict(list)` with its factory only).
+pub fn starts_empty(kind: &InstKind, callee: &str) -> bool {
+    match kind {
+        InstKind::AllocBuiltin { elems, .. } => elems.is_empty(),
+        InstKind::DictLiteral { entries, .. } => entries.is_empty(),
+        InstKind::Call { args, kwargs, .. } | InstKind::MethodCall { args, kwargs, .. } => {
+            kwargs.is_empty()
+                && match callee.rsplit('.').next().unwrap_or(callee) {
+                    "list" | "dict" | "set" | "OrderedDict" | "Counter" | "deque" => {
+                        args.is_empty()
+                    }
+                    "defaultdict" => args.len() <= 1,
+                    _ => false,
+                }
+        }
+        _ => false,
+    }
+}
+
+/// Whether `v` is a result computed from the arguments (`Schema(raw)`, `{"name": key}`), not an
+/// argument as it is nor a new object built from none of them (`[]`, `State()`).
+pub(crate) fn computes(shape: &FnShape<'_>, derived: &FxHashSet<VarId>, v: VarId) -> bool {
+    derived.contains(&v) && !matches!(shape.def(shape.copy_root(v)), Def::Param)
+}
+
 fn is_init(k: &FuncKey) -> bool {
     k.qualname.rsplit('.').next() == Some("__init__")
 }
@@ -237,14 +263,7 @@ pub(crate) fn fresh_return<'k>(
     {
         return None;
     }
-    let mut returned = Vec::new();
-    for b in f.blocks.iter().filter(|b| live.block(b.id)) {
-        match b.terminator {
-            Terminator::Return(Some(v)) => returned.push(v),
-            Terminator::Return(None) => return None,
-            _ => {}
-        }
-    }
+    let returned = live.returned(f)?;
     let budget = Budget::of_function("MUT119 fresh return", f);
     let mut fact = FreshReturn {
         kind: None,

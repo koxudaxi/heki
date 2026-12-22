@@ -1114,6 +1114,8 @@ pub enum ResultCache {
     /// A decorator named `lru_cache` or `cache` (`ModuleDecls::decorator_is`): the body does not
     /// run on a call that finds its arguments kept, so the whole result is the kept object.
     Decorator,
+    /// A `functools` cache of new empty containers, which its callers fill.
+    Registry,
     /// A container the function fills and reads back itself ([`crate::cache_flow::hand_memo`]).
     Memo(Box<crate::cache_flow::HandMemo>),
 }
@@ -1122,7 +1124,7 @@ impl ResultCache {
     /// What a call's result shares with the object the cache keeps.
     pub fn shared(&self) -> Shared {
         match self {
-            Self::Decorator => Shared::produced(true),
+            Self::Decorator | Self::Registry => Shared::produced(true),
             Self::Memo(memo) => memo.shared,
         }
     }
@@ -1139,7 +1141,7 @@ impl ResultCache {
 /// display, a comprehension, `list(...)` / `dict(...)` / `set(...)` / `sorted(...)`,
 /// `str.split`).
 ///
-/// Or kept by a memo the function fills itself ([`Keeper::Memo`], [`memo_cached_result`]).
+/// Or kept by a memo the function fills itself ([`Keeper::Memo`], `summary::result_caches`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CachedResult {
     pub keeper: Keeper,
@@ -1171,25 +1173,6 @@ impl Keeper {
     }
 }
 
-/// The [`CachedResult`] of a function whose every return hands out the object a memo it fills
-/// keeps, from one container named as a cache or memo under one key
-/// ([`crate::cache_flow::MemoFound::exact`]): decorated only as a cache may be, and its return
-/// annotation names a container kind (R2). The value a call finding its key kept returns was
-/// built by an earlier call or put there by other code, so construction establishes no kind.
-pub(crate) fn memo_cached_result(f: &IrFunction, module: &ModuleDecls) -> Option<CachedResult> {
-    let beside_cache = |d: &String| crate::decorators::is(d, module, |k| k.beside_cache);
-    if !f.decorators.iter().all(beside_cache) {
-        return None;
-    }
-    let resolve = |text: &str| module.resolve_dotted(text, false);
-    let kind = annotated_kind(f.return_annotation.as_deref()?, &resolve)?;
-    Some(CachedResult {
-        keeper: Keeper::Memo,
-        kind,
-        built: false,
-    })
-}
-
 /// The function's [`CachedResult`], when it is one. `module` describes the function's module,
 /// and `type_of` is the class of a value's inferred type.
 pub(crate) fn cached_result<'t>(
@@ -1211,14 +1194,7 @@ pub(crate) fn cached_result<'t>(
     if f.params.len() <= usize::from(receiver) {
         return None;
     }
-    let mut returned = Vec::new();
-    for b in f.blocks.iter().filter(|b| live.block(b.id)) {
-        match b.terminator {
-            Terminator::Return(Some(v)) => returned.push(v),
-            Terminator::Return(None) => return None,
-            _ => {}
-        }
-    }
+    let returned = live.returned(f)?;
     if returned.is_empty() {
         return None;
     }
@@ -1226,7 +1202,7 @@ pub(crate) fn cached_result<'t>(
     let annotated = || {
         f.return_annotation
             .as_deref()
-            .and_then(|a| annotated_kind(a, &resolve))
+            .and_then(|a| annotated_kind(a, module))
     };
     let kind = built.or_else(annotated)?;
     Some(CachedResult {
@@ -1238,7 +1214,7 @@ pub(crate) fn cached_result<'t>(
 
 /// The container kind a return annotation names as a whole (`dict[str, Any]`, `typing.List`),
 /// not inside a union or `Optional`.
-fn annotated_kind(text: &str, resolve: &impl Fn(&str) -> Option<String>) -> Option<ContainerKind> {
+pub(crate) fn annotated_kind(text: &str, module: &ModuleDecls) -> Option<ContainerKind> {
     let text = text.trim().trim_matches(|c| c == '"' || c == '\'');
     // The head names the whole annotation only when no `|` joins it to another at the top
     // level (`list[int] | dict[str, int]`).
@@ -1251,7 +1227,7 @@ fn annotated_kind(text: &str, resolve: &impl Fn(&str) -> Option<String>) -> Opti
         return None;
     }
     let head = text.split_once('[').map_or(text, |(h, _)| h).trim();
-    match resolve(head)?.as_str() {
+    match module.resolve_dotted(head, false)?.as_str() {
         "builtins.list" | "typing.List" | "typing_extensions.List" => Some(ContainerKind::List),
         "builtins.dict" | "typing.Dict" | "typing_extensions.Dict" => Some(ContainerKind::Dict),
         "builtins.set" | "typing.Set" | "typing_extensions.Set" => Some(ContainerKind::Set),
@@ -1605,7 +1581,8 @@ impl ProtectedReturn {
 /// `readonly-returns` contract names (`declared` gives the contracts) returns the contract's
 /// value too (`MUT202`), whatever keeps its results. Each rule keeps its origin: where both
 /// report a change, the report decides which one makes it, by the rules that run on the file
-/// (`heki_rules::mut_rules`). Any other function returns what its summary says.
+/// (`heki_rules::mut_rules`). Any other function returns what its summary says, and so does a
+/// [`ResultCache::Registry`] no contract names.
 pub fn call_result<'s>(
     callee: Option<&'s crate::EffectSummary>,
     fqn: &str,
@@ -1626,7 +1603,7 @@ pub fn call_result<'s>(
         value.cached = cached.and_then(|c| c.cached);
         return (Some(value), None);
     }
-    match cached {
+    match cached.filter(|_| callee.is_none_or(|s| s.result_cache != Some(ResultCache::Registry))) {
         Some(kept) => (Some(kept), None),
         None => (
             returned.cloned(),

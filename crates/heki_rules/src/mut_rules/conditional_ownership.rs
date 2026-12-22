@@ -2108,28 +2108,11 @@ fn identity_condition(
     answer
 }
 
-/// Whether the new object `kind` makes starts empty: an empty display, or a container
-/// constructor called without arguments (`defaultdict(list)` with its factory only).
+/// [`heki_effect::fresh::starts_empty`], by the name a call spells.
 fn starts_empty(kind: &InstKind) -> bool {
-    match kind {
-        InstKind::AllocBuiltin { elems, .. } => elems.is_empty(),
-        InstKind::DictLiteral { entries, .. } => entries.is_empty(),
-        InstKind::Call {
-            callee,
-            args,
-            kwargs,
-            ..
-        } => {
-            let name = callee.rsplit('.').next().unwrap_or(callee);
-            kwargs.is_empty()
-                && match name {
-                    "list" | "dict" | "set" | "OrderedDict" | "Counter" | "deque" => {
-                        args.is_empty()
-                    }
-                    "defaultdict" => args.len() <= 1,
-                    _ => false,
-                }
-        }
-        _ => false,
-    }
+    let callee = match kind {
+        InstKind::Call { callee, .. } => callee,
+        _ => "",
+    };
+    heki_effect::fresh::starts_empty(kind, callee)
 }

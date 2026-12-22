@@ -613,6 +613,19 @@ impl Live {
     pub fn edge(&self, from: heki_ir::BlockId, to: heki_ir::BlockId) -> bool {
         self.block(from) && !self.dead.contains(&(from, to))
     }
+
+    /// The values `f` returns, or `None` when a run may end without returning one.
+    pub(crate) fn returned(&self, f: &IrFunction) -> Option<Vec<VarId>> {
+        let mut returned = Vec::new();
+        for b in f.blocks.iter().filter(|b| self.block(b.id)) {
+            match b.terminator {
+                heki_ir::Terminator::Return(Some(v)) => returned.push(v),
+                heki_ir::Terminator::Return(None) => return None,
+                _ => {}
+            }
+        }
+        Some(returned)
+    }
 }
 
 /// The edges of `f` a branch on a constant never takes, by `(from, to)` block.

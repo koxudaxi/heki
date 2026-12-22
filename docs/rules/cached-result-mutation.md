@@ -37,6 +37,30 @@ return what it returns. Nor does a container of the same shape without such a na
 (`self._sessions`, `_BY_NAME`): a get-or-create registry, a pool, or a holder of shared handles is
 written the same way, and its callers are meant to change the objects it hands out.
 
+A `functools` cache can be a registry too: a function that returns a new empty container on every
+path, made from none of its arguments, and only returns it. Its callers fill the container, and
+heki reports none of their changes. An empty container is an empty display (`[]`,
+`{}`), a call without arguments of `list`, `dict`, `set`, `collections.deque`,
+`collections.OrderedDict` or `collections.Counter`, or a `collections.defaultdict` given at most
+its factory:
+
+```python
+@cache
+def handlers(event: str) -> list[Callable]:
+    return []
+
+
+handlers("saved").append(notify)  # not reported
+```
+
+A container the function computes (`name.split(",")`), fills (`rows.append(name)` before `return
+rows`) or writes with items (`return [1, 2]`) is a cached result, and so are an instance of a class
+(`return Settings()`) and a container the function returns on some paths and `None` on others:
+changes of them are reported. In a memo written by hand, any new object made
+from none of the arguments is a registry entry, also `[1, 2]` and `State()`. A function that a
+`readonly-returns` contract names is no registry, as the contract says that its callers do not
+change what it returns.
+
 A removal under a condition (`if len(cache) > 100: cache.clear()`) is an eviction, as
 `lru_cache`'s with a `maxsize` is: the memo keeps what it does not evict. A container made only
 when there is none (`if self._cache is None: self._cache = {}`) drops nothing.

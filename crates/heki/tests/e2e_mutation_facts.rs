@@ -1846,7 +1846,7 @@ def node(name) -> Node:
 
 @lru_cache(maxsize=None)
 def table(name) -> dict:
-    return {}
+    return {name: 1}
 
 
 def kept(name, raw):

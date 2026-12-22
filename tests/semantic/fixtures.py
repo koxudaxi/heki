@@ -1054,6 +1054,28 @@ def worker_shared_row_tp(pool: ThreadPoolExecutor) -> None:
     pool.submit(itemgetter("key"), _shared_row())
 
 
+@lru_cache
+def _handlers(event: str) -> list[str]:
+    return []
+
+
+@lru_cache
+def _default_handlers(event: str) -> list[str]:
+    handlers = []
+    handlers.append(event)
+    return handlers
+
+
+def cached_registry_tn(event: str) -> None:
+    # MUST NOT report MUT114: callers fill the new empty list the cache keeps
+    _handlers(event).append("notify")
+
+
+def cached_filled_list_tp(event: str) -> None:
+    # EXPECT: MUT114 (the function fills the list the cache keeps)
+    _default_handlers(event).append("notify")
+
+
 def worker_fresh_row_tn(pool: ThreadPoolExecutor) -> None:
     # MUST NOT report MUT114: the thread records the key on a new row
     pool.submit(itemgetter("key"), _CountingRow())
