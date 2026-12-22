@@ -4682,14 +4682,14 @@ impl<'i> CallInst<'i> {
 
 /// The arguments of a call of the project function `decl` by the callee's parameter positions:
 /// a bound method's receiver at 0 (not for a class method's class or a static method),
-/// positional and keyword arguments by the parameter they bind
+/// positional (given with the slot of the first) and keyword arguments by the parameter they bind
 /// ([`heki_effect::FunctionDecl::positional_param`],
 /// [`heki_effect::FunctionDecl::keyword_param`]).
 pub(crate) fn bind_arguments(
     decl: &heki_effect::FunctionDecl,
     binds_recv: bool,
     recv: Option<VarId>,
-    args: &[VarId],
+    (first, args): (usize, &[VarId]),
     kwargs: &[(Option<String>, VarId)],
 ) -> Vec<(usize, VarId)> {
     let offset = usize::from(binds_recv && !decl.is_staticmethod);
@@ -4700,8 +4700,8 @@ pub(crate) fn bind_arguments(
     {
         bound.push((0, r));
     }
-    let positions = args.iter().enumerate();
-    bound.extend(positions.filter_map(|(i, v)| Some((decl.positional_param(i + offset)?, *v))));
+    let positions = (first + offset..).zip(args);
+    bound.extend(positions.filter_map(|(i, v)| Some((decl.positional_param(i)?, *v))));
     for (name, v) in kwargs {
         if let Some(pos) = name.as_ref().and_then(|n| decl.keyword_param(n)) {
             bound.push((pos, *v));
@@ -5559,13 +5559,18 @@ impl CallParts<'_> {
     }
 
     /// `(callee, its summary, parameter position, argument)` for each argument the call binds
-    /// to a project callee the index summarizes ([`bind_arguments`]).
+    /// to a project callee the index summarizes ([`bind_arguments`]), where the slots of its
+    /// arguments ([`TypeCtx::own_slots`]) tell the parameter. Those a `functools.partial` of an
+    /// offloading API holds (`partial(asyncio.to_thread, f)`) are not followed.
     pub(crate) fn bound_arguments<'s, 'c>(
         &'s self,
         cx: &'s CheckContext<'c>,
+        (first, unplaced): (usize, usize),
     ) -> impl Iterator<Item = (&'s FuncKey, &'c EffectSummary, usize, VarId)> + 's {
-        let binds_recv = self.site.is_some_and(|s| s.binds_recv);
-        let callees = self.site.into_iter().flat_map(|s| s.project_callees());
+        let site = (self.site).filter(|s| first == 0 || s.handed_callable.is_none());
+        let binds_recv = site.is_some_and(|s| s.binds_recv);
+        let placed = &self.args[..self.args.len().saturating_sub(unplaced)];
+        let callees = site.into_iter().flat_map(|s| s.project_callees());
         callees.flat_map(move |bc| {
             let key = &bc.callee;
             let summary = cx.index.summary(key);
@@ -5574,7 +5579,7 @@ impl CallParts<'_> {
                 &decl,
                 binds_recv,
                 self.recv.map(|(v, _)| v),
-                self.args,
+                (first, placed),
                 self.kwargs,
             );
             summary.into_iter().flat_map(move |s| {
@@ -7084,10 +7089,9 @@ impl<'a> Mut202Fn<'a> {
                 if memo_fills.contains(&at) {
                     continue;
                 }
-                if let Some(change) = self.violation(bb.id, inst)
-                    && reported.insert(inst.span)
-                {
-                    self.report(out, inst, &change);
+                let changes = self.changes(bb.id, inst);
+                if !changes.is_empty() && reported.insert(inst.span) {
+                    (changes.iter()).for_each(|change| self.report(out, inst, change));
                 }
             }
         }
@@ -7222,9 +7226,10 @@ impl<'a> Mut202Fn<'a> {
         }
     }
 
-    /// The change `inst` makes to a shared value, itself or through a project function it
-    /// hands the value to.
-    fn violation(&self, at: BlockId, inst: &'a Inst) -> Option<SharedChange> {
+    /// The changes `inst` makes to shared values, itself or through the project functions it
+    /// hands them to: one for each argument, so an object handed over twice has two, whose
+    /// reports of one producer `gates::fold_reports` makes one.
+    fn changes(&self, at: BlockId, inst: &'a Inst) -> Vec<SharedChange> {
         let changed = match &inst.kind {
             InstKind::AttrStore { obj, .. }
             | InstKind::AttrDelete { obj, .. }
@@ -7239,14 +7244,15 @@ impl<'a> Mut202Fn<'a> {
         };
         if let Some((v, r)) = changed.and_then(|v| Some((v, self.guarded(v, at)?))) {
             let object = |s: Shared| s.object;
-            return Some(SharedChange {
-                origin: r.broken_by(object)?,
+            let change = r.broken_by(object).map(|origin| SharedChange {
+                origin,
                 changed: v,
                 chain: Vec::new(),
                 contracts: (r.declared.iter())
                     .flat_map(|d| d.contracts.places(object))
                     .collect(),
             });
+            return change.into_iter().collect();
         }
         // Passing a read-only value to a project function that mutates that parameter, also
         // through an offloading API that calls it on a worker thread. A worker in another
@@ -7255,19 +7261,13 @@ impl<'a> Mut202Fn<'a> {
         site_calls(&def, self.sites, inst, false)
             .chain(site_calls(&def, self.sites, inst, true))
             .filter(|call| !call.site.is_some_and(CallSite::passes_copies))
-            .find_map(|call| self.call_violation(at, inst, &call))
+            .flat_map(|call| self.call_changes(at, inst, &call))
+            .collect()
     }
 
-    fn call_violation(
-        &self,
-        at: BlockId,
-        inst: &Inst,
-        call: &CallParts<'a>,
-    ) -> Option<SharedChange> {
-        for (key, _, pos, var) in call.bound_arguments(self.cx) {
-            let Some(r) = self.origin_at(var, at) else {
-                continue;
-            };
+    fn call_changes(&self, at: BlockId, inst: &Inst, call: &CallParts<'a>) -> Vec<SharedChange> {
+        let change = |(key, _, pos, var): (&FuncKey, _, usize, VarId)| {
+            let r = self.origin_at(var, at)?;
             // Summaries track parameters 0..64 (`mutated_param_paths` keys are `u8`).
             // A shallow copy shares only the objects below its top level: rebinding its
             // attributes changes the copy alone; a producer that is not deep shares only the
@@ -7291,24 +7291,24 @@ impl<'a> Mut202Fn<'a> {
                     })
                 })
             };
-            if mutates(r.shared()) {
-                let hop = CallHop {
-                    caller: self.key.clone(),
-                    callee: key.fqn(),
-                    span: inst.span,
-                    path: self.unit.input.path.clone(),
-                };
-                return Some(SharedChange {
-                    origin: r.broken_by(mutates)?,
-                    changed: var,
-                    chain: vec![hop],
-                    contracts: (r.declared.iter())
-                        .flat_map(|d| d.contracts.places(mutates))
-                        .collect(),
-                });
-            }
-        }
-        None
+            let origin = r.broken_by(mutates)?;
+            let hop = CallHop {
+                caller: self.key.clone(),
+                callee: key.fqn(),
+                span: inst.span,
+                path: self.unit.input.path.clone(),
+            };
+            Some(SharedChange {
+                origin,
+                changed: var,
+                chain: vec![hop],
+                contracts: (r.declared.iter())
+                    .flat_map(|d| d.contracts.places(mutates))
+                    .collect(),
+            })
+        };
+        let slots = (self.tcx).own_slots(&inst.kind, &|v| self.ix.shape.inst(v), &self.types);
+        (call.bound_arguments(self.cx, slots).filter_map(change)).collect()
     }
 }
 

@@ -109,7 +109,7 @@ pub(crate) fn data101(
                     .collect();
                 let chain = shortest(&effects, ExecEffectKind::QuadraticRealloc)?;
                 let reallocates = chain.len() == 1
-                    || reallocates_argument(cx, fn_sites, shape, &defs, inst, lc.phi_var);
+                    || reallocates_argument(cx, (&tcx, types()), fn_sites, shape, inst, lc.phi_var);
                 reallocates.then(|| (inst, chain.to_vec(), *v, at, positions[&call_var]))
             });
             let Some((inst, chain, update, at, position)) = hit else {
@@ -406,16 +406,17 @@ fn carries_only(
 /// copies, or in a display): a callee's `reallocates_params`.
 fn reallocates_argument<'i>(
     cx: &CheckContext<'_>,
+    (tcx, types): (&TypeCtx<'_>, &FxHashMap<VarId, Val>),
     sites: FnSites<'_, 'i>,
-    shape: &FnShape<'_>,
-    defs: &FxHashMap<VarId, &'i Inst>,
+    shape: &FnShape<'i>,
     inst: &'i Inst,
     previous: VarId,
 ) -> bool {
-    let def = |v| defs.get(&v).copied();
+    let def = |v| shape.inst(v);
+    let slots = tcx.own_slots(&inst.kind, &def, types);
     let call = site_call(&def, sites, inst, false).or_else(|| site_call(&def, sites, inst, true));
     call.iter()
-        .flat_map(|c| c.bound_arguments(cx))
+        .flat_map(|c| c.bound_arguments(cx, slots))
         .any(|(_, summary, pos, v)| {
             pos < 64
                 && summary.reallocates_params & (1u64 << pos) != 0

@@ -722,17 +722,12 @@ impl<'a, 'u> FnCheck<'a, 'u> {
                 && s.runner == heki_effect::Runner::Caller
                 && !s.project_callees().is_empty()
         })?;
+        let keys = (site.project_callees().iter()).map(|bc| bc.callee.clone());
         Some(CallParts {
             recv: Some((*obj, attr.as_str())),
             args: &[],
             kwargs: &[],
-            callee: Callee::Project(
-                site.project_callees()
-                    .iter()
-                    .map(|bc| bc.callee.clone())
-                    .collect(),
-                site.binds_recv,
-            ),
+            callee: Callee::Project(keys.collect(), site.binds_recv),
             site: Some(site),
         })
     }
@@ -817,7 +812,8 @@ impl<'a, 'u> FnCheck<'a, 'u> {
         // parameter of this function passed as itself by its annotation.
         let annotated = |i: u8| self.annotated_mro(i);
         let mut at_call: FxHashMap<&FuncKey, ownership::Origins> = FxHashMap::default();
-        let bound: Vec<_> = call.bound_arguments(self.u.cx).collect();
+        let slots = (self.u.tcx).own_slots(&inst.kind, &|v| self.shape.inst(v), &self.types);
+        let bound: Vec<_> = call.bound_arguments(self.u.cx, slots).collect();
         for bc in site.project_callees() {
             let summary = self.u.cx.index.summary(&bc.callee);
             // A way needing `isinstance(p, C)` of a parameter bound to a caught exception that an
@@ -860,9 +856,10 @@ impl<'a, 'u> FnCheck<'a, 'u> {
         }
         // A part of an argument the caller did not build is borrowed state: the object of
         // `type(self)`, `super()` or a library result, a parameter left to its default or to
-        // `**kwargs` (no argument binds it).
-        let mut unbound: FxHashMap<&FuncKey, u64> =
-            at_call.iter().map(|(k, r)| (*k, r.elements)).collect();
+        // `**kwargs` (no argument binds it). A call that does not show what its arguments bind,
+        // past `*` or through a `functools.partial` object, does not tell that either.
+        let shown = at_call.iter().filter(|_| slots == (0, 0));
+        let mut unbound: FxHashMap<&FuncKey, u64> = shown.map(|(k, r)| (*k, r.elements)).collect();
         for (key, _, pos, var) in bound.into_iter().filter(|b| b.2 < 64) {
             let bit = 1u64 << pos;
             let returned = at_call[key];
@@ -1277,7 +1274,8 @@ impl<'a, 'u> FnCheck<'a, 'u> {
         };
         let site = call.site.expect("`site_call` names the call site");
         let mut out = Vec::new();
-        for (key, callee, pos, var) in call.bound_arguments(self.u.cx) {
+        let slots = (self.u.tcx).own_slots(&inst.kind, &|v| self.shape.inst(v), &self.types);
+        for (key, callee, pos, var) in call.bound_arguments(self.u.cx, slots) {
             let bc = (site.project_callees().iter()).find(|bc| std::ptr::eq(&bc.callee, key));
             let changes = (facts_run_at(self.u.cx.index, site, callee).zip(bc))
                 .is_some_and(|(facts, bc)| changes_itself(facts, callee, site, bc, pos));

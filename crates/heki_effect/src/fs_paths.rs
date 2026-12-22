@@ -926,7 +926,7 @@ type CallOperands<'k> = (
     Option<u8>,
 );
 
-fn call_operands(kind: &InstKind) -> Option<CallOperands<'_>> {
+pub(crate) fn call_operands(kind: &InstKind) -> Option<CallOperands<'_>> {
     match kind {
         InstKind::Call {
             args,

@@ -327,6 +327,32 @@ impl TypeCtx<'_> {
         })
     }
 
+    /// Where the positional arguments the call `kind` writes go: the slot the first one takes,
+    /// past the arguments a `functools.partial` object it calls holds, and how many at the end
+    /// take a slot heki cannot tell, those from the first one `*` unpacks on, or all of them
+    /// where the object unpacks one. `types` are the values of the calling function.
+    pub fn own_slots<'i>(
+        &self,
+        kind: &InstKind,
+        def: &dyn Fn(VarId) -> Option<&'i Inst>,
+        types: &FxHashMap<VarId, Val>,
+    ) -> (usize, usize) {
+        let Some((_, args, _, star_from)) = crate::fs_paths::call_operands(kind) else {
+            return (0, 0);
+        };
+        let callee = match kind {
+            InstKind::Call { callee_var, .. } => *callee_var,
+            _ => None,
+        };
+        let val = |v| types.get(&v).map(Cow::Borrowed);
+        let held = callee.and_then(|v| self.partial_object(&val, def, v));
+        let all = args.len();
+        let starred = star_from.map_or(0, |s| all.saturating_sub(s.into()));
+        held.map_or((0, starred), |p| {
+            (p.args.len(), if p.open { all } else { starred })
+        })
+    }
+
     /// The parts of a `functools.partial(f, ...)` call `kind` ([`crate::partial::parts`]): `f`,
     /// the positional arguments after it up to the first one `*` unpacks, the keywords, and
     /// whether one is unpacked; `val` gives the values the call's operands hold.

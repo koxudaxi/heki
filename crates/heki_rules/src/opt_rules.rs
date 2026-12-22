@@ -16,12 +16,12 @@
 use crate::eff_rules::DataOrigins;
 use crate::mut_rules::{CallInst, site_call};
 use crate::premises::{self, OpenCause, Told};
-use crate::{CheckContext, ModuleUnit, SitesBySpan};
+use crate::{CheckContext, FnSites, ModuleUnit};
 use heki_ast::text::{KeyText, Text};
 use heki_ast::{Place, Span, key_text, text};
 use heki_diagnostics::{Certainty, Diagnostic, OpenRecord, TextEdit};
 use heki_effect::consumption::is_unpacking;
-use heki_effect::{Asker, Items, ProjectDecls, TypeCtx, Val, container_mutator};
+use heki_effect::{Asker, Items, ProjectDecls, TypeCtx, Val, container_mutator, func_qualname};
 use heki_ir::walk::{self, Answer, Budget, Closure, Def, FnShape, Use};
 use heki_ir::{
     BlockId, BuiltinKind, CompareOpKind, ConstLiteral, FnIndex, FunctionId, Inst, InstKind,
@@ -750,6 +750,7 @@ pub(crate) fn opt112(
             continue;
         }
         let types = tcx.infer(f);
+        let of_f = || (sites.get_or_init(|| cx.sites_by_span(unit))).of(func_qualname(f));
         let sizes = Sizes::new(cx, &tcx, &types, shape, unit, &constants).stored_attr_trips();
         let defs = Defs::new(&sizes.ix.shape);
         for (bb, span, recv, method) in calls {
@@ -788,8 +789,7 @@ pub(crate) fn opt112(
             // the end of the loop only when it reads the list nowhere else, and an index or a
             // count built before the loop stays right only while the loop does not change it.
             let use_of = ListUse::new(&defs, &hot, recv);
-            let changed = use_of.changed()
-                || use_of.handed_to_mutator(cx, sites.get_or_init(|| cx.sites_by_span(unit)), f);
+            let changed = use_of.changed() || use_of.handed_to_mutator(cx, (&tcx, &types), of_f());
             let advice: Text = match method {
                 "index" if changed => {
                     "the loop changes the list, so keep a `dict` (value → index) up to date with each change".into()
@@ -894,20 +894,19 @@ impl<'d, 'a> ListUse<'d, 'a> {
     }
 
     /// Whether the loops hand the list to a project function that changes that parameter in
-    /// place (its summary's `mutates_params`), itself or through further calls: the callees
-    /// the call site of `f` records ([`site_call`]).
+    /// place (its summary's `mutates_params`), itself or through further calls ([`site_call`]).
     fn handed_to_mutator(
         &self,
         cx: &CheckContext<'_>,
-        sites: &SitesBySpan<'a>,
-        f: &IrFunction,
+        (tcx, types): (&TypeCtx<'_>, &FxHashMap<VarId, Val>),
+        sites: FnSites<'_, 'a>,
     ) -> bool {
-        let sites = sites.of(heki_effect::func_qualname(f));
         let def = |v| self.defs.insts.get(&v).map(|(_, i)| *i);
         self.insts().any(|i| {
+            let slots = tcx.own_slots(&i.kind, &def, types);
             let call = site_call(&def, sites, i, false);
             call.iter()
-                .flat_map(|c| c.bound_arguments(cx))
+                .flat_map(|c| c.bound_arguments(cx, slots))
                 .any(|(_, summary, pos, v)| {
                     pos < 64 && summary.mutates_params & (1u64 << pos) != 0 && self.is_list(v)
                 })
