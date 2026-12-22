@@ -26443,3 +26443,48 @@ fn derived_from_hook_copy_chain_scales_linearly() {
         "expected linear scaling for derived_from_hook: small={small}, large={large}"
     );
 }
+
+/// Repeated `from pkg import sub` checks against a package with many non-shadowing star imports
+/// reuse star-shadow reachability so `package_star_may_shadow` scales linearly rather than
+/// quadratically.
+#[test]
+fn star_shadow_check_scales_linearly() {
+    let shape = |n: usize| {
+        let p = Project::new(&format!("bounds_star_shadow_{n}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-sub\"\n\
+             importers = [\"user\"]\nforbid-imports = [\"pkg.sub\"]\n",
+        );
+        let mut init = String::new();
+        for i in 0..n {
+            p.write(&format!("pkg/h{i}.py"), &format!("V{i} = {i}\n"));
+            init.push_str(&format!("from .h{i} import *\n"));
+        }
+        p.write("pkg/__init__.py", &init);
+        p.write("pkg/sub.py", "X = 1\n");
+        let mut user = String::new();
+        for _ in 0..n {
+            user.push_str("from pkg import sub\n");
+        }
+        p.write("user.py", &user);
+        p
+    };
+    let steps_of = |n: usize| -> u64 {
+        let p = shape(n);
+        let (_, steps) = check_counted_with(&p, &[]);
+        steps
+            .get(&(
+                "heki_effect::resolver::public::package_star_may_shadow".to_owned(),
+                None,
+            ))
+            .map_or(0, |s| s.taken)
+    };
+    let small = steps_of(60);
+    let large = steps_of(120);
+    assert!(small > 0, "expected star-shadow walk steps to be recorded");
+    assert!(
+        large * 10 <= small * 25,
+        "expected linear scaling for package_star_may_shadow: small={small}, large={large}"
+    );
+}

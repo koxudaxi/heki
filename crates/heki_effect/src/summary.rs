@@ -1893,8 +1893,8 @@ struct Extractor<'a> {
     /// The budget of the walks after the function's re-delivery checkpoints (`EFF118`, its own:
     /// they never spend the budget of the walks other rules read).
     redelivery_budget: OnceCell<Budget>,
-    /// Cached hook-derivation closure and shared walk budget per function.
-    hook_walks: OnceCell<(Budget, heki_ir::walk::Closure<VarId, heki_ir::walk::Or>)>,
+    /// Cached hook-provenance closures and star-shadow lookup cache per function.
+    hook_walks: imports::HookWalks,
     /// The blocks acquiring each lock (`locks::BlockTests::common`).
     lock_blocks: std::collections::BTreeMap<ObjRef, BTreeSet<BlockId>>,
     /// The points that may take a lock (a `with`, an `acquire()`) every normal return has
@@ -2575,7 +2575,7 @@ impl<'a> Extractor<'a> {
             effect_points: Vec::new(),
             exits_with_one: false,
             redelivery_budget: OnceCell::new(),
-            hook_walks: OnceCell::new(),
+            hook_walks: imports::HookWalks::default(),
             state_tests: OnceCell::new(),
             windows: OnceCell::new(),
             guards: LocalGuards::default(),

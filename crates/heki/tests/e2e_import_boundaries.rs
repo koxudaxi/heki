@@ -4158,9 +4158,15 @@ module-reads = "report"
 
 [[tool.heki.import-boundaries]]
 name = "transitive-star-shadow"
-importers = ["use_tstar", "use_bstar", "use_cstar", "use_bh_other"]
-entry-packages = ["tstar", "bstar", "cstar", "bh_other"]
+importers = ["use_tstar", "use_bstar", "use_cstar", "use_bh_other", "use_bh_late", "use_exec_attr"]
+entry-packages = ["tstar", "bstar", "cstar", "bh_other", "bh_late"]
+forbid-imports = ["unrelated.secret"]
 module-reads = "report"
+
+[[tool.heki.effect-boundaries]]
+name = "unpack-env"
+scopes = ["use_unpack"]
+forbid = ["reads-environment"]
 "#,
     );
     p4.write("unrelated/__init__.py", "")
@@ -4235,7 +4241,24 @@ module-reads = "report"
              if name == \"sub\":\n        return 42\n    raise AttributeError(name)\n",
         )
         .write("bh_other/real_sub.py", "X = 1\n")
-        .write("use_bh_other.py", "from bh_other import real_sub\n");
+        .write("use_bh_other.py", "from bh_other import real_sub\n")
+        .write(
+            "bh_late/__init__.py",
+            "def __getattr__(name: str) -> int:\n    \
+             if name == \"sub\":\n        return 42\n    raise AttributeError(name)\n\n\
+             from bh_late_src import *\n",
+        )
+        .write(
+            "bh_late_src.py",
+            "__all__ = [\"__getattr__\"]\n\n\ndef __getattr__(name: str) -> int:\n    return 99\n",
+        )
+        .write("bh_late/real_sub.py", "X = 1\n")
+        .write("use_bh_late.py", "from bh_late import real_sub\n")
+        .write(
+            "use_exec_attr.py",
+            "import importlib\nexec(\"\")\n\n\ndef run() -> object:\n    \
+             fn = importlib.import_module\n    return fn(\"unrelated.secret\")\n",
+        );
     for i in 0..9 {
         p4.write(&format!("c{i}.py"), &format!("from c{} import m\n", i + 1));
     }
@@ -4260,6 +4283,7 @@ module-reads = "report"
         "use_chain.py",
         "use_tstar.py",
         "use_bstar.py",
+        "use_bh_late.py",
     ] {
         assert!(
             diags4.iter().all(|d| !(d["path"] == path
@@ -4282,7 +4306,7 @@ module-reads = "report"
         r#"
 [[tool.heki.import-boundaries]]
 name = "root-star-shadow"
-importers = ["use_root_star"]
+importers = ["use_root_star", "use_abs_importlib"]
 forbid-imports = ["sin", "unrelated.secret"]
 "#,
     );
@@ -4296,14 +4320,103 @@ forbid-imports = ["sin", "unrelated.secret"]
              def run() -> object:\n    return sin.import_module(\"unrelated.secret\")\n\n\n\
              def local_run() -> object:\n    from . import sin as local_sin\n    \
              return local_sin.import_module(\"unrelated.secret\")\n",
+        )
+        .write(
+            "use_abs_importlib.py",
+            "import importlib\n\n\n\
+             def run() -> object:\n    return importlib.import_module(\"unrelated.secret\")\n",
         );
     let (_, out5, err5) = p5.heki(&["check", "--output-format", "json"]);
     assert!(!out5.is_empty(), "{err5}");
     let diags5: Vec<Value> = serde_json::from_str(&out5).unwrap();
     assert!(
-        diags5
-            .iter()
-            .all(|d| !(d["rule_code"] == "IMP201" && d["certainty"] == "exact")),
+        diags5.iter().all(|d| !(d["path"] == "use_root_star.py"
+            && d["rule_code"] == "IMP201"
+            && d["certainty"] == "exact")),
         "root-package star-import shadow must not emit exact IMP201: {diags5:#?}"
+    );
+    assert!(
+        diags5.iter().any(|d| d["path"] == "use_abs_importlib.py"
+            && d["rule_code"] == "IMP201"
+            && d["certainty"] == "exact"),
+        "absolute `import importlib` must stay exact IMP201 even beside root __init__: {diags5:#?}"
+    );
+
+    // 9. Shadowed package attributes in dynamic import arguments (`pkg.sub.NAME`, `getattr`,
+    // dotted alias, local `from`-import), dotted `import pkg.sub as loader` shadowed by
+    // `pkg.__init__`, shadowed `sys.modules` mapping (`pkg.sub.modules['target']`), and
+    // export-aware `__all__` star-import check.
+    let p6 = project(
+        "imp201_exactness_guards_v10",
+        r#"
+[[tool.heki.import-boundaries]]
+name = "shadowed-args-alias-and-sys"
+importers = ["use_arg_shadow", "use_dotted_alias", "use_sys_shadow"]
+forbid-imports = ["target"]
+module-reads = "report"
+
+[[tool.heki.import-boundaries]]
+name = "star-respects-all"
+importers = ["use_estar"]
+forbid-imports = ["estar.sub"]
+"#,
+    );
+    p6.write("target.py", "T = 1\n")
+        .write("pkg_arg/__init__.py", "class sub:\n    NAME = \"json\"\n")
+        .write("pkg_arg/sub.py", "NAME = \"target\"\n")
+        .write(
+            "use_arg_shadow.py",
+            "import importlib\nimport pkg_arg\n\n\n\
+             def by_attr() -> object:\n    return importlib.import_module(pkg_arg.sub.NAME)\n\n\n\
+             def by_getattr() -> object:\n    return importlib.import_module(getattr(pkg_arg, \"sub\").NAME)\n\n\n\
+             def by_dotted_alias() -> object:\n    import pkg_arg.sub as s\n    \
+             return importlib.import_module(s.NAME)\n\n\n\
+             def by_from_import() -> object:\n    from pkg_arg import sub\n    \
+             return importlib.import_module(sub.NAME)\n",
+        )
+        .write(
+            "pkg_alias/__init__.py",
+            "import pkg_alias.sub\n\n\nclass Fake:\n    \
+             def import_module(self, n: str) -> int:\n        return 42\n\n\nsub = Fake()\n",
+        )
+        .write("pkg_alias/sub.py", "from importlib import import_module\n")
+        .write(
+            "use_dotted_alias.py",
+            "import pkg_alias.sub as loader\n\n\n\
+             def run() -> object:\n    return loader.import_module(\"target\")\n",
+        )
+        .write(
+            "pkg_sys/__init__.py",
+            "class sub:\n    modules = {\"target\": 42}\n",
+        )
+        .write("pkg_sys/sub.py", "from sys import modules\n")
+        .write(
+            "use_sys_shadow.py",
+            "import pkg_sys\n\nV = pkg_sys.sub.modules[\"target\"]\n",
+        )
+        .write("estar/__init__.py", "from .other import *\n")
+        .write("estar/other.py", "__all__ = [\"A\"]\nA = 1\nsub = 0\n")
+        .write("estar/sub.py", "X = 1\n")
+        .write("use_estar.py", "from estar import sub\n");
+    let (_, out6, err6) = p6.heki(&["check", "--output-format", "json"]);
+    assert!(!out6.is_empty(), "{err6}");
+    let diags6: Vec<Value> = serde_json::from_str(&out6).unwrap();
+    for path in [
+        "use_arg_shadow.py",
+        "use_dotted_alias.py",
+        "use_sys_shadow.py",
+    ] {
+        assert!(
+            diags6.iter().all(|d| !(d["path"] == path
+                && d["rule_code"] == "IMP201"
+                && d["certainty"] == "exact")),
+            "shadowed case in {path} must not emit exact IMP201: {diags6:#?}"
+        );
+    }
+    assert!(
+        diags6.iter().any(|d| d["path"] == "use_estar.py"
+            && d["rule_code"] == "IMP201"
+            && d["certainty"] == "exact"),
+        "star import excluding `sub` from __all__ must stay exact IMP201: {diags6:#?}"
     );
 }

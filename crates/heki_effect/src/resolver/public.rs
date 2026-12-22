@@ -548,12 +548,17 @@ impl ProjectDecls {
     }
 
     /// Whether any star import of `package` (directly or transitively through project modules'
-    /// star imports) may bind `name`, including any external star import.
+    /// star imports) may export `name`, respecting `__all__` and private-name rules, and treating
+    /// any external or unread star source conservatively as shadowing.
     pub fn package_star_may_shadow(&self, package: &str, name: &str) -> bool {
         let Some(root) = self.module(package).filter(|m| m.star_imports.is_some()) else {
             return false;
         };
         let budget = Budget::unmetered("heki_effect::resolver::public::package_star_may_shadow");
+        let may_export = |sm: &ModuleDecls| match sm.exports.as_deref() {
+            Some(exports) => exports.iter().any(|n| n == name),
+            None => sm.binds("__all__") || !name.starts_with('_'),
+        };
         let walked = reach(
             &budget,
             [root.module_name.as_str()],
@@ -563,7 +568,9 @@ impl ProjectDecls {
                     .and_then(|m| m.star_imports.as_deref())
                 {
                     for src in stars {
-                        if let Some(sm) = self.module(src) {
+                        if let Some(sm) = self.module(src)
+                            && may_export(sm)
+                        {
                             out.push(sm.module_name.as_str());
                         }
                     }
@@ -574,9 +581,10 @@ impl ProjectDecls {
                     .module(mod_name)
                     .and_then(|m| m.star_imports.as_deref())
                     .is_some_and(|stars| {
-                        stars
-                            .iter()
-                            .any(|src| self.module(src).is_none_or(|sm| sm.binds(name)))
+                        stars.iter().any(|src| {
+                            self.module(src)
+                                .is_none_or(|sm| sm.unread || (may_export(sm) && sm.binds(name)))
+                        })
                     });
                 if shadows {
                     Visit::Stop(())

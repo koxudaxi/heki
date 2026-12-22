@@ -1286,6 +1286,7 @@ impl<'i> ImportGraph<'i> {
         decls: &ProjectDecls,
         resolves: impl Fn(&str) -> bool,
     ) -> Self {
+        let mut star_shadow: FxHashMap<(String, String), bool> = FxHashMap::default();
         Self::assemble(
             files,
             Vec::new(),
@@ -1294,7 +1295,8 @@ impl<'i> ImportGraph<'i> {
                 resolves(&graph.modules[m]).then(|| {
                     (facts.sites.iter().enumerate())
                         .map(|(j, site)| {
-                            let (target, hook_open) = graph.target_with_hook(site, decls);
+                            let (target, hook_open) =
+                                graph.target_with_hook(site, decls, &mut star_shadow);
                             if let Some(kind) = hook_open {
                                 graph.hook_open.insert((m as u32, j), kind);
                             }
@@ -1419,10 +1421,23 @@ impl<'i> ImportGraph<'i> {
     }
 
     /// What `site` loads, together with how a package `__getattr__` hook leaves the target open.
+    fn star_may_shadow(
+        cache: &mut FxHashMap<(String, String), bool>,
+        decls: &ProjectDecls,
+        package: &str,
+        name: &str,
+    ) -> bool {
+        let key = (package.to_owned(), name.to_owned());
+        *cache
+            .entry(key)
+            .or_insert_with(|| decls.package_star_may_shadow(package, name))
+    }
+
     fn target_with_hook(
         &mut self,
         site: &ImportSite,
         decls: &ProjectDecls,
+        star_shadow: &mut FxHashMap<(String, String), bool>,
     ) -> (Target, Option<HookOpen>) {
         let Answer::Known(named) = &site.modules else {
             return (Target::Open, None);
@@ -1438,7 +1453,7 @@ impl<'i> ImportGraph<'i> {
                     let open = if decls.plain_hook_serves(init, name) {
                         Some(HookOpen::BeforeHook)
                     } else if decls.package_hook_may_serve(init, name)
-                        || decls.package_star_may_shadow(init, name)
+                        || Self::star_may_shadow(star_shadow, decls, init, name)
                     {
                         Some(HookOpen::Ambiguous {
                             package: None,
@@ -1466,7 +1481,9 @@ impl<'i> ImportGraph<'i> {
             .collect();
         match (&site.form, targets.len()) {
             (_, 0) => (Target::Missing(String::new()), None),
-            (ImportForm::From(name), 1) => self.imported_from(targets.remove(0), name, decls),
+            (ImportForm::From(name), 1) => {
+                self.imported_from(targets.remove(0), name, decls, star_shadow)
+            }
             (_, 1) => (targets.remove(0), None),
             _ => (Target::AnyOf(targets), None),
         }
@@ -1478,6 +1495,7 @@ impl<'i> ImportGraph<'i> {
         package: Target,
         name: &str,
         decls: &ProjectDecls,
+        star_shadow: &mut FxHashMap<(String, String), bool>,
     ) -> (Target, Option<HookOpen>) {
         match package {
             Target::Module(ModuleRef::Project(p)) => {
@@ -1504,7 +1522,7 @@ impl<'i> ImportGraph<'i> {
                         let open = if decls.plain_hook_serves(&package_name, name) {
                             Some(HookOpen::BeforeHook)
                         } else if decls.package_hook_may_serve(&package_name, name)
-                            || decls.package_star_may_shadow(&package_name, name)
+                            || Self::star_may_shadow(star_shadow, decls, &package_name, name)
                         {
                             Some(HookOpen::Ambiguous {
                                 package: Some(p),
