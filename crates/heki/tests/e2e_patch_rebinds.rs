@@ -2413,174 +2413,29 @@ fn runtime_class_swaps_stay_outside_r1_and_keep_methods_exact() {
     }
 }
 
-/// `pkg/waits.py`: `retry_delay` waits on the event loop of each `async def` calling it, and
-/// `load` reads a file there.
-const WAITS: &str = "import time\n\n\ndef retry_delay():\n    time.sleep(1)\n\n\ndef load():\n    with open(\"app.toml\") as f:\n        return f.read()\n";
-
-/// The imports of `pkg/checks.py`, a module outside the test paths, on lines 1-6: the
-/// functions after them start on line 10.
-const CHECKS_HEAD: &str = "import time\nimport unittest\nfrom unittest import mock\nfrom unittest.mock import patch\n\nfrom pkg.waits import load, retry_delay\n\n\n\n";
-
-/// A call made while a patch the function applies is in force (a decorator of the function, or
-/// of its class for a `test` method, a `with` statement entering it, a patch call before the
-/// call) may run a double of any name it rests on: here the `time.sleep` `retry_delay` makes,
-/// the `open` of `load`, or another name. So it establishes no wait, nor does a sync function's
-/// call for the `async def` calling it. A function applying no patch keeps its exact report, and
-/// so do a method a class decorator does not patch and a call before a patch or after the `with`
-/// statement of one.
+/// A patch in force at a call changes the claim of a call through the name it replaces, and of
+/// no other: `retry_delay` waits whatever `notify` holds.
 #[test]
-fn a_function_applying_a_patch_establishes_no_wait_through_its_calls() {
-    let heuristic = |line| vec![("pkg/checks.py", line, "EFF101", "heuristic")];
-    let exact = |line| vec![("pkg/checks.py", line, "EFF101", "exact")];
-    let cases: &[(&str, &str, Vec<Expected>)] = &[
-        (
-            "dotted",
-            "@patch(\"time.sleep\")\nasync def test_it(sleep):\n    retry_delay()\n",
-            heuristic(12),
-        ),
-        (
-            "object",
-            "@patch.object(time, \"sleep\")\nasync def test_it(sleep):\n    retry_delay()\n",
-            heuristic(12),
-        ),
-        (
-            "import_spelling",
-            "@mock.patch(\"pkg.waits.time.sleep\")\nasync def test_it(sleep):\n    retry_delay()\n",
-            heuristic(12),
-        ),
-        (
-            "multiple",
-            "@patch.multiple(\"time\", sleep=mock.DEFAULT)\nasync def test_it(sleep):\n    retry_delay()\n",
-            heuristic(12),
-        ),
-        (
-            "another_name",
-            "@patch(\"pkg.waits.notify\", create=True)\nasync def test_it(notify):\n    retry_delay()\n",
-            heuristic(12),
-        ),
-        (
-            "with",
-            "async def test_it():\n    with patch(\"time.sleep\"):\n        retry_delay()\n",
-            heuristic(12),
-        ),
-        (
-            "class_decorator",
-            "@patch(\"time.sleep\")\nclass TestIt(unittest.IsolatedAsyncioTestCase):\n    async def test_it(self, sleep):\n        retry_delay()\n",
-            heuristic(13),
-        ),
-        (
-            "class_decorator_other_method",
-            "@patch(\"time.sleep\")\nclass TestIt(unittest.IsolatedAsyncioTestCase):\n    async def helper(self):\n        retry_delay()\n",
-            exact(13),
-        ),
-        (
-            "sync_caller",
-            "def quiet():\n    with patch(\"time.sleep\"):\n        retry_delay()\n\n\nasync def test_it():\n    quiet()\n",
-            heuristic(16),
-        ),
-        (
-            "sync_waiter",
-            "def nap():\n    with patch(\"pkg.waits.notify\", create=True):\n        time.sleep(1)\n\n\nasync def test_it():\n    nap()\n",
-            heuristic(16),
-        ),
-        (
-            "file",
-            "@patch(\"builtins.open\", mock.mock_open(read_data=\"x\"))\nasync def test_it(m):\n    load()\n",
-            vec![("pkg/checks.py", 12, "EFF105", "heuristic")],
-        ),
-        (
-            "after_with",
-            "async def test_it():\n    with patch(\"time.sleep\"):\n        pass\n    retry_delay()\n",
-            exact(13),
-        ),
-        (
-            "before_with",
-            "def warm_up():\n    retry_delay()\n    with patch(\"builtins.input\", return_value=\"y\"):\n        return input(\"Continue?\")\n\n\nasync def test_it():\n    warm_up()\n",
-            exact(17),
-        ),
-        (
-            "started",
-            "async def test_it():\n    fast = patch(\"time.sleep\")\n    fast.start()\n    retry_delay()\n",
-            heuristic(13),
-        ),
-        (
-            "stopped",
-            "async def test_it():\n    fast = patch(\"time.sleep\")\n    fast.start()\n    fast.stop()\n    retry_delay()\n",
-            exact(14),
-        ),
-        (
-            "entered_twice",
-            "async def test_it():\n    fast = patch(\"time.sleep\")\n    with fast:\n        pass\n    with fast:\n        retry_delay()\n",
-            heuristic(15),
-        ),
-        (
-            "items",
-            "async def test_it():\n    with patch.dict(\"os.environ\", {\"MODE\": \"offline\"}):\n        retry_delay()\n",
-            exact(12),
-        ),
-        (
-            "no_patch",
-            "async def test_it():\n    retry_delay()\n",
-            exact(11),
-        ),
-    ];
-    for (name, checks, expected) in cases {
-        let p = applying_project(name, checks);
-        let got = found_with(&p, &["--extend-select", "EFF105"]);
-        assert_eq!(got, expected_reports(expected), "{name}");
-    }
-    // The premise the patch leaves open, told once also where the patch binds the called name
-    // again, which leaves the call's targets incomplete by itself.
-    let rebinding = "from pkg import waits\n\n\n@patch(\"pkg.waits.retry_delay\")\nasync def test_it(delay):\n    waits.retry_delay()\n";
-    for (name, checks) in [("premise", cases[0].1), ("premise_rebinding", rebinding)] {
-        let p = applying_project(name, checks);
-        let (code, out, err) = p.heki(&["dump-open-premises", "--select", "EFF101", "."]);
-        assert_eq!(code, 0, "{out}{err}");
-        let out: Value = serde_json::from_str(&out).unwrap();
-        let open = &out["reports"][0]["open_premises"];
-        assert_eq!(out["reports"].as_array().unwrap().len(), 1, "{name}: {out}");
-        assert_eq!(open.as_array().unwrap().len(), 1, "{name}: {out}");
-        assert_eq!(open[0]["premise"], "Every implementation", "{name}");
-        assert_eq!(open[0]["cause"], "incomplete-targets", "{name}");
-    }
-    // A call of pytest's `monkeypatch` or pytest-mock's `mocker` fixture, typed by its
-    // annotation.
-    let fixtures: &[(&str, &str)] = &[
-        (
-            "monkeypatch",
-            "async def test_it(monkeypatch: pytest.MonkeyPatch):\n    monkeypatch.setattr(time, \"sleep\", print)\n    retry_delay()\n",
-        ),
-        (
-            "mocker",
-            "async def test_it(mocker: pytest_mock.MockerFixture):\n    mocker.patch(\"time.sleep\")\n    retry_delay()\n",
-        ),
-    ];
-    for (name, checks) in fixtures {
-        let checks = format!("import pytest\nimport pytest_mock\n\n\n{checks}");
-        let p = applying_project(name, &checks);
-        let expected = [("pkg/checks.py", 16, "EFF101", "heuristic")];
-        assert_eq!(found(&p), expected_reports(&expected), "{name}");
-    }
-}
-
-/// A project whose `pkg/checks.py` holds `checks` after [`CHECKS_HEAD`], beside `pkg/waits.py`.
-fn applying_project(name: &str, checks: &str) -> Project {
-    let p = Project::new(&format!("applies_{name}"));
+fn a_patch_in_force_opens_only_the_name_it_replaces() {
+    let p = project_with(
+        "patch_in_force",
+        "",
+        "",
+        "async def other():\n    with patch(\"pkg.service.relay\"):\n        adapter.fetch()\n",
+    );
+    let line = HEAD.lines().count() as u64 + 3;
+    let row = |certainty| ("pkg/patching.py", line, certainty);
+    let of_module = |p: &Project| {
+        let mut rows = found(p);
+        rows.retain(|r| r.0 == "pkg/patching.py");
+        rows
+    };
+    assert_eq!(of_module(&p), eff101(&[row("exact")]));
     p.write(
-        "pyproject.toml",
-        "[project]\nname = \"applies\"\nversion = \"0\"\ndependencies = [\"pytest\", \"pytest-mock\"]\n",
-    )
-    .write("pkg/__init__.py", "")
-    .write("pkg/waits.py", WAITS)
-    .write("pkg/checks.py", &format!("{CHECKS_HEAD}{checks}"));
-    p
-}
-
-/// `(file, line, code, certainty)` of an expected report.
-type Expected = (&'static str, u64, &'static str, &'static str);
-
-fn expected_reports(reports: &[Expected]) -> Vec<(String, u64, String, String)> {
-    (reports.iter())
-        .map(|(f, l, c, t)| ((*f).to_owned(), *l, (*c).to_owned(), (*t).to_owned()))
-        .collect()
+        "pkg/patching.py",
+        &format!(
+            "{HEAD}async def same():\n    with patch(\"pkg.adapter.fetch\"):\n        adapter.fetch()\n"
+        ),
+    );
+    assert_eq!(of_module(&p), eff101(&[row("heuristic")]));
 }

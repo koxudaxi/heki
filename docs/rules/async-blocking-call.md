@@ -266,15 +266,6 @@ Each step of the chain is established, not assumed:
   of a local bound once to a bound method (`run = conn.execute`, or `getattr(conn, "execute")`
   without a default) or to a `functools.partial` object runs what calling the method or the
   function runs.
-- no patch the function making the call applies is in force at the call: a patcher decorating
-  the function (`@mock.patch("time.sleep")`, `@patch.object(time, "sleep")`,
-  `@patch.multiple(...)`, also one decorating its class when its name starts with `test`), a
-  `with` statement entering one (`with mock.patch(...)`), or a patch call before the call
-  (`monkeypatch.setattr(...)`, `mocker.patch(...)`, `patcher.start()`, up to the patcher's
-  `stop()`). While the patch lasts, any name the call rests on may be bound to a double, the
-  waiting call or a helper leading to it included, whatever name the patch names. So such a
-  call is not established, also where a synchronous function makes it for the `async def`
-  calling that function. A patch of items (`patch.dict(os.environ, ...)`) binds no name.
 - the waiting call is in the ecosystem catalog, waits on every call (a database call that may be
   answered by a session's identity map, a cache, an open connection, or that sends only pending
   changes does not), and no argument that may come from the caller can make it return at once
@@ -433,8 +424,8 @@ reached more than eight method calls from the parameter, and a `commit()`, which
 with pending changes.
 
 These rebind a name without heki seeing it, so a call through the name still counts as running
-its definition: a name outside the project that `mock.patch` or `mock.patch.object` patches
-outside tests, where a function other than the one applying the patch calls it, a store
+its definition: a name outside the project that a patch call binds
+(`mock.patch("time.sleep")`), a store
 through `sys.modules` (`sys.modules[__name__] = shim`, `setattr(sys.modules[__name__], "f", g)`),
 a `setattr` on a class object under a name heki cannot read, a store on a class object reached
 through what a call or a local name gives (`get_api().Holder.run = fake`), and runtime mutations

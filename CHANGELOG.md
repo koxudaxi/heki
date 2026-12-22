@@ -53,6 +53,7 @@ version, run `heki baseline upgrade` once
 - The cache format version is 19, so the first run after the upgrade analyzes again (#2492, #2499, #2500, #2501, #2505, #2525, #2533).
 - `IMP107` (experimental) no longer leaves out a removed name or a changed signature because code stores under a name built at run time (`setattr(target, name, value)`) on an object that may be the class or the module. Such stores are outside the model of R1 ([What a report states](docs/precision.md#what-a-report-states)). A store that names the attribute (`pkg.fetch = f`) still leaves it out. Where code adds public names that way, write the snapshot again after such a move (#2564).
 - `EFF101`, `EFF103` and `EFF105` no longer keep a report heuristic because code replaces a method or a part of a library client after its construction (`client.send = cached`), which is outside the model of R1. A transport or an adapter given to the constructor or to `mount` counts as before (#2565).
+- `EFF101`, `EFF102`, `EFF103` and `EFF105` no longer keep a report heuristic because a mock patch of another name is in force at the call (`with patch("pkg.notify"):` around `fetch()`). A patch of the name that is called counts as before. The reports are in test code almost always, where they are warnings (#2566).
 
 ### Fixed
 

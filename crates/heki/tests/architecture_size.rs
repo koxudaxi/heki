@@ -19,7 +19,7 @@ const MAX_SOURCE_LINES: usize = 2_000;
 /// in immediately with no reusable headroom.
 const STRUCT_FIELD_LIMITS: &[(&str, &str, usize)] = &[
     ("crates/heki_effect/src/lib.rs", "EffectSummary", 100),
-    ("crates/heki_effect/src/lib.rs", "CallSite", 52),
+    ("crates/heki_effect/src/lib.rs", "CallSite", 51),
     ("crates/heki_effect/src/resolver.rs", "ProjectDecls", 68),
     ("crates/heki_effect/src/resolver.rs", "ModuleDecls", 65),
     ("crates/heki_effect/src/resolver.rs", "ClassDecl", 65),

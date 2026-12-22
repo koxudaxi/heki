@@ -282,38 +282,6 @@ pub(crate) fn decorator_writes<A: Copy>(
     out
 }
 
-/// Whether a patcher of the catalog replaces its target while `f` runs from a decorator: one of
-/// `f`'s own (`@mock.patch("time.sleep")`), or one of its class's when `f` is a method whose name
-/// starts with `test`, which a patcher decorating a class decorates (`patch.TEST_PREFIX`).
-pub(crate) fn decorated_by_patcher(
-    ir: &heki_ir::ModuleIr,
-    module: &ModuleDecls,
-    kb: &EffectiveEcosystemKb,
-    f: &heki_ir::IrFunction,
-) -> bool {
-    let patcher = |text: &String| {
-        (module.decorator_symbol(text))
-            .and_then(|s| kb.patch(&s))
-            .is_some_and(|patch| patch.patcher && replaces_attributes(patch))
-    };
-    // A method is defined in its class's body.
-    let class = || {
-        let body = ir.function(f.enclosing.filter(|_| f.name.starts_with("test"))?);
-        body.is_class_body.then_some(body)
-    };
-    f.decorators.iter().any(patcher) || class().is_some_and(|c| c.decorators.iter().any(patcher))
-}
-
-/// Whether `patch` binds attributes, which may be what a call runs, rather than items of a
-/// container (`patch.dict(os.environ, ...)`): the items of a project table a call goes through
-/// are the rebinding facts' (`ModuleDecls::rebound_globals`).
-pub(crate) fn replaces_attributes(patch: &Patch) -> bool {
-    matches!(
-        patch.writes,
-        PatchWrites::Attribute | PatchWrites::Attributes
-    )
-}
-
 /// Whether the argument text `text` spells the namespace of an object (`vars(pkg.api)`,
 /// `pkg.api.__dict__`).
 fn namespace_text(text: &str) -> bool {
