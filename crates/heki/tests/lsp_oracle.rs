@@ -9847,6 +9847,55 @@ fn steps_listed_functions() -> Vec<Step> {
     ]
 }
 
+/// A write under a computed name through a class object is one of a contract's targets while the
+/// class, which another file defines, is of the target's family.
+fn steps_class_object_names() -> Vec<Step> {
+    let config = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT205\", \"EFF201\"]\n\n[[tool.heki.write-owners]]\nname = \"co-mode\"\ntargets = [\"pkg.co_model.CoModel.mode\"]\nallowed-writers = [\"pkg.co_model\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"co-use\"\nscopes = [\"pkg.co_use\"]\nforbid-writes = [\"pkg.co_model.CoModel.mode\"]\nunresolved = \"report\"\n";
+    let apart = "class CoLoud:\n    pass\n";
+    let derived = "from pkg.co_model import CoModel\n\n\nclass CoLoud(CoModel):\n    pass\n";
+    let reported: &[(&str, &str)] = &[("pkg/co_put.py", "MUT205"), ("pkg/co_use.py", "EFF201")];
+    vec![
+        Step::new(
+            "a computed name on the class object of a class outside the target's family",
+            vec![
+                Action::Configure(config.to_owned()),
+                Action::Create("pkg/co_model.py", "class CoModel:\n    mode = \"a\"\n".to_owned()),
+                Action::Create("pkg/co_loud.py", apart.to_owned()),
+                Action::Create(
+                    "pkg/co_put.py",
+                    "from pkg.co_loud import CoLoud\n\n\ndef put(kind: type[CoLoud], name: str) -> None:\n    setattr(kind, name, \"x\")\n".to_owned(),
+                ),
+                Action::Create(
+                    "pkg/co_use.py",
+                    "from pkg.co_loud import CoLoud\nfrom pkg.co_put import put\n\n\ndef use(name: str) -> None:\n    put(CoLoud, name)\n".to_owned(),
+                ),
+            ],
+        )
+        .absent(reported),
+        Step::new(
+            "the class derives from the target's",
+            vec![save("pkg/co_loud.py", derived)],
+        )
+        .present(reported),
+        Step::new(
+            "the class derives from it no longer",
+            vec![save("pkg/co_loud.py", apart)],
+        )
+        .absent(reported),
+        Step::new(
+            "the files and the contracts are removed",
+            vec![
+                Action::Delete("pkg/co_use.py"),
+                Action::Delete("pkg/co_put.py"),
+                Action::Delete("pkg/co_loud.py"),
+                Action::Delete("pkg/co_model.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        )
+        .absent(reported),
+    ]
+}
+
 /// A `read-owners` target naming a module's name judges an import of the name at the module
 /// defining it, which the re-exports of another file lead to: the import reads
 /// `pkg.ns_api.LIMIT` while the module it imports from re-exports it, and stops when that
@@ -21084,6 +21133,7 @@ sessions!(editing, Session::start, {
     unstarted_workers: steps_unstarted_workers,
     module_members: steps_module_members,
     listed_functions: steps_listed_functions,
+    class_object_names: steps_class_object_names,
     namespace_targets: steps_namespace_targets,
     class_statement_owners: steps_class_statement_owners,
     patch_targets: steps_patch_targets,

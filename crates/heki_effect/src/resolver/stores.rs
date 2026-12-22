@@ -5981,12 +5981,6 @@ impl<'c, 'f> Classifier<'c, 'f> {
             .map_or(StoreTie::Any, |(fqn, k)| StoreTie::Param(fqn, k))
     }
 
-    /// Whether `name` is one of a function `obj` has already.
-    fn names_function(&self, name: &AttrName<'_>, obj: VarId) -> bool {
-        let root = |v| self.s.shape.copy_root(v);
-        matches!(name, AttrName::FunctionOf(of) if root(*of) == root(obj))
-    }
-
     /// Files a store under `name` through `obj` that its declarations do not name the class of
     /// ([`StoresElsewhere::tied_stores`]), but the names [`Self::untyped_value`] files: a special
     /// method through a receiver that may be a class object, and any name on a library class or

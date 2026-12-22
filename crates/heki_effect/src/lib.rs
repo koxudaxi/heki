@@ -1304,9 +1304,9 @@ pub enum Unresolved {
     /// An attribute an instance of this project class (fqn) has already, or the class
     /// declares, written under a name heki cannot read: removed (`del obj.__dict__[name]`),
     /// copied from the namespace of an instance of the class or a subclass
-    /// (`for key, value in src.__dict__.items(): obj.__dict__[key] = value`), or one of the
-    /// fields the class or a subclass declares (`for name in type(src).model_fields`). It adds
-    /// no attribute.
+    /// (`for key, value in src.__dict__.items(): obj.__dict__[key] = value`), one of the
+    /// fields the class or a subclass declares (`for name in type(src).model_fields`), or one
+    /// written on the class object (`setattr(Parser, name, v)`). It adds no instance attribute.
     Existing(String),
     /// An item stored or deleted with the subscript syntax (`box[k] = v`, `del box[k]`,
     /// `box[k] += v`) on an object of unknown class, which may be an instance of any project

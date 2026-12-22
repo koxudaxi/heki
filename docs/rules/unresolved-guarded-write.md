@@ -41,6 +41,11 @@ write:
   another base, a `Final` field of a dataclass read on an instance (or on a class object with
   `slots=True` along the way), and one stored on its class, a subclass, or an instance outside
   the class body (`Model.KEY = "x"`).
+- an attribute name computed at run time written with `setattr` or `delattr` on a target class
+  itself: `setattr(Model, name, v)`, `setattr(cls, name, v)` in a class method, on a parameter
+  annotated `type[Model]`, or on `type(model)`. As `Model.fields = v` writes the target
+  `Model.fields` whether or not the class body binds `fields`, the name may be any target on the
+  class.
 - an attribute name computed at run time written on an object of unknown class (an unannotated
   `target` in `setattr(target, name, v)` or `target.__dict__[key] = v`), which may be any target
   naming an attribute. Writing an attribute stores no item, so neither computed name is a write

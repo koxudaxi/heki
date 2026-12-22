@@ -334,14 +334,16 @@ With `unresolved = "report"`, `MUT205` reports:
 - an attribute named like a target, written on an object of unknown class (for a glob target, a
   name its classes have, [below](#globs-on-objects-of-unknown-class)).
 - a computed attribute name (`setattr(obj, name, v)`, `obj.__dict__[name] = v`,
-  `obj.__dict__.update(other)`, `vars(obj) |= other`, `obj.__dict__.clear()`) written on a
-  target class, or on an object of unknown class, where it may be any target naming an
-  attribute of some class (writing an attribute stores no item, so no `Class[*]` target, and a
-  target whose classes match no class is no object's). A name built with constant text at its
-  start or end (`f"visit_{op}"`) is one only of the targets whose name may start and end that
-  way, and a name taken from `inspect.getmembers(obj, inspect.isfunction)` (or `ismethod`,
-  `isbuiltin`) and written back on `obj` only of the targets that may hold a function; an
-  annotation on the attribute (`self.results: list[str] = []`) is what removes the report.
+  `obj.__dict__.update(other)`, `vars(obj) |= other`, `obj.__dict__.clear()`) written on an
+  instance of a target class, on the class itself with `setattr` or `delattr`
+  (`setattr(Order, name, v)`), or on an object of unknown class, where it may be any target
+  naming an attribute of some class (writing an attribute stores no item, so no `Class[*]`
+  target, and a target whose classes match no class is no object's). A name built with constant
+  text at its start or end (`f"visit_{op}"`) is one only of the targets whose name may start and
+  end that way, and a name taken from `inspect.getmembers(obj, inspect.isfunction)` (or
+  `ismethod`, `isbuiltin`) and written back on `obj` only of the targets that may hold a
+  function; an annotation on the attribute (`self.results: list[str] = []`) is what removes the
+  report.
   `update` with keywords or a constant mapping, and `|=` with a constant mapping, write the names
   they give instead (`MUT201`).
 - a name computed at run time written in a project module's namespace (`vars(api).clear()`,

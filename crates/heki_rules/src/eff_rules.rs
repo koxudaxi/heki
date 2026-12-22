@@ -4206,9 +4206,9 @@ impl<T: Copy, I: Iterator<Item = T>> Iterator for StartFacts<'_, T, I> {
 enum Unjudged {
     /// A call heki cannot resolve, a function it does not model, or a body only a stub declares.
     Calls,
-    /// A write heki cannot tie to an attribute the boundary names: on an instance of a project
-    /// class (fqn) under a name computed at run time, or on an object of unknown class (`None`)
-    /// of an attribute by name (`None`: a name computed at run time).
+    /// A write heki cannot tie to an attribute the boundary names: on a project class (fqn) or
+    /// an instance of it under a name computed at run time, or on an object of unknown class
+    /// (`None`) of an attribute by name (`None`: a name computed at run time).
     Writes(Option<String>, Option<String>),
     /// A write of a name computed at run time in the namespace of a project module (fqn).
     ModuleWrites(String),
@@ -6821,7 +6821,7 @@ impl<'a> Reach<'a> {
                     };
                     let object = class.as_deref().map_or_else(
                         || "an object of unknown class".to_owned(),
-                        |class| format!("an instance of `{class}`"),
+                        |class| format!("`{class}`"),
                     );
                     let message = format!(
                         "`{}` writes {name} on {object} ({}{}), so {cannot}",

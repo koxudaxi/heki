@@ -5482,6 +5482,10 @@ class Parser:
     @classmethod
     def add_hook(cls, name: str, hook: object) -> None:
         cls.hooks[name] = hook
+
+    @classmethod
+    def put(cls, name: str) -> None:
+        setattr(cls, name, 1)
 "#;
 
 const CLASS_OBJECT_USE: &str = r#"from typing import Any, Optional, Type, TypeVar
@@ -5546,6 +5550,10 @@ def unknown(obj: Any, name: str) -> None:
 
 def by_name() -> None:
     Parser.mode = "f"
+
+
+def class_by_name(name: str) -> None:
+    setattr(Parser, name, 1)
 "#;
 
 /// `[[write-owners]]` over the instance attribute `Parser.results` and the class attributes
@@ -5568,7 +5576,8 @@ fn class_object_project(name: &str, targets: &str, keys: &str) -> Project {
 /// A store through a class object that is a project class or a subclass (`cls` of a class
 /// method, a parameter typed `type[Parser]`, `type(p)`, `p.__class__`) writes the class
 /// attribute, as a store through the class by name does, also by changing the container it
-/// holds. A name computed at run time on a class object heki cannot name (`type[T]`,
+/// holds, and a name computed at run time there is judged as on an instance of the class. One on a
+/// class object heki cannot name (`type[T]`,
 /// `type[Any]`, `type`, `Type[T]`, with `None` beside it, also `delattr`) or patched on a class
 /// by name may be any target, as on an object of unknown class, and the message names the class
 /// object.
@@ -5587,6 +5596,7 @@ fn writes_through_a_class_object_are_writes_of_the_class_attribute() {
         vec![
             d(m, 16, "MUT201", "Parser.set_mode", mode),
             d(m, 20, "MUT201", "Parser.add_hook", hooks),
+            d(m, 24, "MUT205", "Parser.put", "Parser"),
             d(u, 10, "MUT201", "typed_class", mode),
             d(u, 14, "MUT201", "of_instance", mode),
             d(u, 18, "MUT201", "dunder_class", mode),
@@ -5600,9 +5610,16 @@ fn writes_through_a_class_object_are_writes_of_the_class_attribute() {
             d(u, 54, "MUT205", "instance", "Parser"),
             d(u, 58, "MUT205", "unknown", "*"),
             d(u, 62, "MUT201", "by_name", mode),
+            d(u, 66, "MUT205", "class_by_name", "Parser"),
         ]
     );
     let every = "heki cannot tell whether it writes `pkg.parser.Parser.results`, `pkg.parser.Parser.mode`, or 1 more";
+    assert_eq!(
+        message_at(&diags, u, 66),
+        format!(
+            "`class_by_name` writes an attribute named at run time (with `setattr`) on `Parser` outside the write owners of `parser`: {every}"
+        )
+    );
     assert_eq!(
         message_at(&diags, u, 27),
         format!(
