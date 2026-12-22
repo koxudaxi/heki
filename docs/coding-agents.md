@@ -84,18 +84,20 @@ lines of the call chain and the `help` line ([Read a diagnostic](getting-started
 In GitHub Actions the default format is `github`, without the help: pass `--output-format full`.
 
 Use `--output-format json` when the agent needs a field the text leaves out (`sites`,
-`unresolved_sites`, `evidence`, `blocker`, a `fix`'s byte spans) or a program reads the output.
+`unresolved_sites`, `evidence`, `blocker`, a `fix`'s byte spans) or a program reads the output
+([Reading heki from a program](output-formats.md#reading-heki-from-a-program)).
 Each diagnostic has:
 
 | Field | Content |
 | ----- | ------- |
-| `path`, `line`, `column`, `span` | location (byte span in the file) |
+| `path`, `line`, `column`, `end_line`, `end_column`, `span` | location: where the code starts, the position after its last byte, and its byte span in the file |
 | `rule_code`, `rule_slug`, `severity`, `message` | the finding: `message` is one sentence saying what happens |
 | `certainty` | `exact`, or `heuristic` when a premise of the report's claim can be open, so that it can be wrong about the code ([Rule Precision](precision.md)) |
 | `consequence` | what the rule says happens in the code: `bug`, `minor-bug`, or `slowdown`, slower code that computes the right result. It decides the rule's default severity. `null` for a report of no rule (`invalid-syntax`, a report on a suppression comment) |
 | `help` | what to do about it (`null` when the rule has no advice for the report) |
 | `qualname`, `target` | the function and the object involved |
 | `related` | every hop of the call chain behind the finding |
+| `contracts` | for a contract report, the `kind` and `name` of each contract it is of |
 | `evidence` | what was established (for `OPT` rules: the proof obligations) |
 | `blocker` | the obligation that blocks an automatic fix, if any |
 | `fix` | byte-span edits for proven-safe rewrites |

@@ -6,7 +6,9 @@
 
 use crate::check::shown_path;
 use crate::{BaselineArgs, BaselineCommand, Commands, OutputFormat, ReportFormat};
-use heki_diagnostics::{Stylesheet, file_line, github_escape, path_text, render, render_problem};
+use heki_diagnostics::{
+    FileLines, Stylesheet, file_line, github_escape, json_text, path_text, render, render_problem,
+};
 use heki_env::{ConfigError, Explain, Problem};
 use heki_rules::project::{FileError, ProjectError, ProjectOptions};
 use std::path::{Path, PathBuf};
@@ -24,6 +26,8 @@ pub(crate) struct ErrorOutput {
 /// is about found in the configuration file it reads.
 pub(crate) struct Failures {
     format: OutputFormat,
+    /// `heki check --watch`, whose JSON is one line each time.
+    watch: bool,
     /// The paths and `--config` of a command that reads the project's configuration.
     project: Option<(Vec<PathBuf>, Option<PathBuf>)>,
 }
@@ -84,7 +88,12 @@ impl Failures {
             Commands::Rule(a) => (report(a.output_format), None),
             _ => (OutputFormat::Full, None),
         };
-        Self { format, project }
+        let watch = matches!(command, Commands::Check(a) if a.watch);
+        Self {
+            format,
+            watch,
+            project,
+        }
     }
 
     /// Print why the command failed (it then exits with 2).
@@ -99,13 +108,8 @@ impl Failures {
         });
         let problem = explain(err).locate(config_file.as_deref());
         if matches!(self.format, OutputFormat::Json) {
-            let error = ErrorOutput {
-                error: shown(&problem),
-            };
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&error).expect("a problem serializes")
-            );
+            let error = shown(&problem);
+            print!("{}", json_text(&ErrorOutput { error }, self.watch));
         }
         print(self.format, &problem);
     }
@@ -186,7 +190,8 @@ pub(crate) fn of_unanalyzed<'a>(errors: impl IntoIterator<Item = &'a FileError>)
         }
     }
     let format = heki_diagnostics::OutputFormat::Full;
-    let text = render(&reports, &[], format, &Stylesheet::plain(), &file_line);
+    let (styles, sources) = (Stylesheet::plain(), FileLines::default());
+    let text = render(&reports, &[], format, &styles, &sources);
     crate::progress::hidden(|| eprint!("{text}"));
     of_files(failed)
 }

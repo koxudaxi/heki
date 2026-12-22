@@ -1,17 +1,44 @@
 //! Text report summaries, rule-page footers, and 1-line `invalid-syntax` collapsing for
 //! `heki check`.
 
-use crate::OutputFormat;
 use crate::check::{log_line, shown_path};
 use crate::color::print_part;
-use heki_diagnostics::{Cell, Certainty, Diagnostic, Stylesheet, path_text};
-use heki_env::Severity;
+use crate::{CheckArgs, OutputFormat};
+use heki_ast::text::Sources;
+use heki_diagnostics::{
+    Cell, Certainty, Diagnostic, RunNotice, Stylesheet, path_text, render, render_json,
+};
 use heki_env::problem::INVALID_SYNTAX;
+use heki_env::{HekiConfig, Severity};
 use heki_rules::project::FileError;
 use heki_rules::recommend;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::Path;
+
+/// Print `diags` and `notices` in the output format of `args`, `diags` with the contracts of
+/// `cfg`. A `--watch` prints one result after another: each as one line of JSON.
+pub(crate) fn print_reports(
+    args: &CheckArgs,
+    diags: &[Diagnostic],
+    notices: &[RunNotice],
+    styles: &Stylesheet,
+    sources: &dyn Sources,
+    cfg: &HekiConfig,
+) {
+    use heki_diagnostics::OutputFormat as Format;
+    let format = match args.output_format {
+        OutputFormat::Json => {
+            let contracts = |d: &Diagnostic| heki_rules::contracts_of(cfg, d);
+            return print!("{}", render_json(diags, sources, &contracts, args.watch));
+        }
+        OutputFormat::Full => Format::Full,
+        OutputFormat::Concise => Format::Concise,
+        OutputFormat::Github => Format::Github,
+        OutputFormat::Sarif => Format::Sarif,
+    };
+    print!("{}", render(diags, notices, format, styles, sources));
+}
 
 /// Show individual `invalid-syntax` diagnostics in text output up to this many files of one
 /// severity; above this threshold, collapse them into a single summary line unless

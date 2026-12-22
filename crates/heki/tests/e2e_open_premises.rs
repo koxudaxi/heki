@@ -1586,6 +1586,8 @@ fn heki_check_writes_no_open_premise() {
             "certainty",
             "column",
             "consequence",
+            "end_column",
+            "end_line",
             "evidence",
             "fix",
             "help",

@@ -89,6 +89,7 @@
     },
     "Diagnostic": {
       "additionalProperties": false,
+      "description": "A report of `heki check`.",
       "properties": {
         "allowed_examples": {
           "description": "The public project functions that do what a contract report shows from a place its\ncontract allows, at most three, by fully qualified name: its help names them. Empty for the other\nreports and when there is none; written to JSON only when not empty.",
@@ -131,6 +132,25 @@
             "$ref": "#/$defs/ContractLocation"
           },
           "type": "array"
+        },
+        "contracts": {
+          "description": "The contracts a contract report is of, which `contract_locations` points at. Written to\nJSON only when not empty.",
+          "items": {
+            "$ref": "#/$defs/ReportContract"
+          },
+          "type": "array"
+        },
+        "end_column": {
+          "description": "The 1-based byte column after the last byte of `span`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "end_line": {
+          "description": "The 1-based line where `span` ends.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
         },
         "evidence": {
           "description": "What shows the claim holds, when the rule keeps it.",
@@ -231,8 +251,10 @@
         "help",
         "evidence",
         "blocker",
-        "related",
-        "fix"
+        "fix",
+        "end_line",
+        "end_column",
+        "related"
       ],
       "type": "object"
     },
@@ -245,10 +267,22 @@
     },
     "RelatedLocation": {
       "additionalProperties": false,
-      "description": "Related jump location (e.g., each hop in an `EFF101` or `MUT201` call chain for LSP).",
+      "description": "A place a report is about: a hop of its call chain, a definition.",
       "properties": {
         "column": {
           "description": "The 1-based byte column.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "end_column": {
+          "description": "The 1-based byte column after the last byte of `span`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "end_line": {
+          "description": "The 1-based line where `span` ends.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
@@ -277,7 +311,28 @@
         "line",
         "column",
         "span",
-        "message"
+        "message",
+        "end_line",
+        "end_column"
+      ],
+      "type": "object"
+    },
+    "ReportContract": {
+      "additionalProperties": false,
+      "description": "A contract a report is of.",
+      "properties": {
+        "kind": {
+          "description": "The kind of the contract: the key of its tables in the configuration (`write-owners`).",
+          "type": "string"
+        },
+        "name": {
+          "description": "The `name` of the contract, or the one heki derives for a contract without it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "name"
       ],
       "type": "object"
     },

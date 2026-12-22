@@ -534,7 +534,7 @@ fn recorded_lines(baseline: &NewBaseline, verbs: &Verbs, styles: &Stylesheet) ->
         &[],
         heki_diagnostics::OutputFormat::Concise,
         styles,
-        &|_, _| None,
+        &heki_diagnostics::FileLines::default(),
     );
     lines.extend(listed.lines().map(str::to_owned));
     let more = baseline.reports - baseline.listed.len();

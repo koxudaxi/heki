@@ -10,8 +10,8 @@
 use crate::check::{BaselineRun, Notices, Unparsed};
 use crate::{CheckArgs, OutputFormat};
 use anyhow::Result;
-use heki_diagnostics::{Diagnostic, Stylesheet, render, sort_diagnostics};
-use heki_env::{LintConfig, Problem};
+use heki_diagnostics::{Diagnostic, FileLines, Stylesheet, sort_diagnostics};
+use heki_env::{HekiConfig, Problem};
 use heki_lsp::{EditOutcome, Source, Workspace};
 use heki_rules::RunTexts;
 use heki_rules::project::{
@@ -244,20 +244,11 @@ impl Watcher<'_> {
         let failed = notices.fail();
         let mut failures = notices.found;
         failures.extend(crate::check::shown_failures(report.errors.values(), &base));
-        let no_config = LintConfig::default();
-        let lint = ws.map_or(&no_config, |ws| &ws.env.cfg.lint);
-        let fail_on = crate::check::fail_on(self.args, lint);
-        let lines = heki_diagnostics::FileLines::default();
-        print!(
-            "{}",
-            render(
-                &all,
-                &failures,
-                crate::check::format_of(self.args.output_format),
-                self.styles,
-                &|path: &std::path::Path, line| lines.line(&base.join(path), line)
-            )
-        );
+        let no_config = HekiConfig::default();
+        let cfg = ws.map_or(&no_config, |ws| &ws.env.cfg);
+        let fail_on = crate::check::fail_on(self.args, &cfg.lint);
+        let sources = FileLines::new(base, BTreeMap::new());
+        crate::output::print_reports(self.args, &all, &failures, self.styles, &sources, cfg);
         let errors = crate::failure::of_files(report.errors.values());
         for e in report.failure.iter().chain(&errors) {
             crate::failure::print(self.args.output_format, e);

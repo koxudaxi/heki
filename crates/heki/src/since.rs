@@ -13,10 +13,11 @@ use anyhow::Result;
 use base::{Base, judge_all_but_comments};
 use heki_ast::raw_ast::{ExceptHandler, Stmt};
 use heki_ast::{LineIndex, Ranged, Span};
-use heki_diagnostics::{Diagnostic, RatchetBaseline, TextEdit, UnresolvedSite};
+use heki_diagnostics::{Diagnostic, FileLines, RatchetBaseline, TextEdit, UnresolvedSite};
 use heki_env::problem::INVALID_SYNTAX;
 use heki_env::{
-    Docs, InlineSuppressionTable, InlineSuppressionWord, InlineSuppressions, LintConfig, Problem,
+    Docs, HekiConfig, InlineSuppressionTable, InlineSuppressionWord, InlineSuppressions,
+    LintConfig, Problem,
 };
 use heki_rules::project::{
     FileError, Project, ProjectSources, canonical, is_suppression_report, regressed,
@@ -239,7 +240,6 @@ pub(crate) fn finish_empty(
     args: &CheckArgs,
     styles: &heki_diagnostics::Stylesheet,
 ) -> Result<std::process::ExitCode> {
-    let format = crate::check::format_of(args.output_format);
     match args.output_format {
         OutputFormat::Full | OutputFormat::Concise => {
             let notes = crate::color::stderr_styles(args.color);
@@ -249,10 +249,8 @@ pub(crate) fn finish_empty(
             );
         }
         OutputFormat::Json | OutputFormat::Github | OutputFormat::Sarif => {
-            print!(
-                "{}",
-                heki_diagnostics::render(&[], &[], format, styles, &|_, _| None)
-            );
+            let (sources, cfg) = (FileLines::default(), HekiConfig::default());
+            crate::output::print_reports(args, &[], &[], styles, &sources, &cfg);
         }
     }
     Ok(std::process::ExitCode::SUCCESS)

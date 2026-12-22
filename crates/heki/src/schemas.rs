@@ -7,7 +7,7 @@
 
 use crate::inspect::{Entry, InspectError};
 use crate::{AssumptionRecord, JsonSchemaTarget, RemovedRecord, RuleRecord};
-use heki_diagnostics::{BaselineVersion, Diagnostic};
+use heki_diagnostics::{BaselineVersion, WrittenDiagnostic};
 use heki_env::published_schema;
 use heki_rules::contract_view::ContractsReport;
 use heki_rules::import_view::ImportsReport;
@@ -50,7 +50,7 @@ pub(crate) fn json_schema(target: JsonSchemaTarget) -> String {
     let schema: Value = match target {
         T::GeneratePrompt => return include_str!("generate_prompt.schema.json").to_owned(),
         T::Check1 => {
-            published_schema::<Vec<Diagnostic>>("check-1", "heki check --output-format json")
+            published_schema::<Vec<WrittenDiagnostic>>("check-1", "heki check --output-format json")
         }
         T::ReportSuppressed1 => crate::suppressed::schema(),
         T::SummarySnapshot2 => published_schema::<SummarySnapshot>(
