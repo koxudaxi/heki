@@ -343,11 +343,13 @@ Two more cases stay quiet by design:
   reach the request under `if cache:`.
 - A client or query created only while an attribute is unset counts once per object, not once
   per loop iteration, and so does a `functools.cached_property` getter. One a `functools` cache
-  that never evicts (`cache`, `lru_cache(maxsize=None)`) or a dict keyed by the call's arguments
-  keeps counts once per key while the entry stays, unless the function or the loop clears that
-  cache or empties that dict. A bounded `lru_cache` may evict the entry and is not followed. One created only while
-  a module global or a local variable the loop carries is unset (or a first-iteration flag
-  holds), or right before the loop ends (`break`, `return`, `raise`), counts once per loop.
+  that never evicts (`cache`, `lru_cache(maxsize=None)`, and `lru_cache` of any size above 0 on a
+  function without parameters, which has one key) or a dict keyed by the call's arguments keeps
+  counts once per key while the entry stays, unless the function or the loop clears that cache or
+  empties that dict. A bounded `lru_cache` on a function with parameters may evict the entry and is
+  not followed. One created only while a module global or a local variable the loop carries is unset
+  (or a first-iteration flag holds), or right before the loop ends (`break`, `return`, `raise`),
+  counts once per loop.
 - A blocking wait on a `concurrent.futures.Future` known to be done (`if f.done():`, after
   `await asyncio.wrap_future(f)`) returns at once, and so does `Popen.wait()` on a child known to
   have exited (`if p.poll() is not None:`, `if p.returncode is not None:`).

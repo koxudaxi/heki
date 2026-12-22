@@ -486,13 +486,14 @@ fn cached_properties_run_once_per_instance() {
 /// default, and with the arguments `*args` and `**kwargs` collect. A call in a loop with a
 /// constant, a value made before the loop, or each item the loop steps through makes one client
 /// per key, which the cache keeps, also through a wrapper that clears nothing. Reported: a bounded
-/// cache (`@lru_cache`, `lru_cache()` and `maxsize=32` keep 128 or 32 and may evict), a size an
-/// unpacked argument may set, `maxsize=0`, a decorator beside the cache that may replace the
-/// function, a second cache stacked on the first, a key the loop constructs in each iteration, a
-/// cache the loop clears, also through
-/// another name for the function, and a wrapper that clears the cache before each call. Clearing
-/// another function's cache keeps it. A keyword a `functools.partial` object holds and
-/// `**kwargs` collects is not known to be the same object on every call: reported.
+/// cache of a function with parameters (`@lru_cache`, `lru_cache()` and `maxsize=32` keep 128 or
+/// 32 and may evict; [`ONE_KEY`] has the functions without parameters), a size an unpacked
+/// argument may set, `maxsize=0`, a decorator beside the cache that may replace the function, a
+/// second cache stacked on the first, a key the loop constructs in each iteration, a cache the
+/// loop clears, also through another name for the function, and a wrapper that clears the cache
+/// before each call. Clearing another function's cache keeps it. A keyword a `functools.partial`
+/// object holds and `**kwargs` collects is not known to be the same object on every call:
+/// reported.
 const CACHE_DECORATED: &str = r#"import functools
 from functools import cache, lru_cache
 
@@ -654,6 +655,143 @@ fn cached_functions_run_once_per_key() {
         &[("pkg/__init__.py", ""), ("pkg/cached.py", CACHE_DECORATED)],
         &[],
         &["EFF102"],
+    );
+}
+
+/// A function without parameters has one key, which a `functools.lru_cache` that keeps anything
+/// never evicts: `@lru_cache`, `@lru_cache()` and `maxsize=1` run it once in a loop, as
+/// `functools.cache` does, also through a wrapper. Reported: `maxsize=0`, a size heki cannot read
+/// (an unpacked argument, a name), a function with a parameter (one with a default, a method's
+/// `self`, `*args`, `**kwargs`), a cache the loop clears, and a function that never returns.
+const ONE_KEY: &str = r#"from functools import cache, lru_cache
+from sqlite3 import connect
+
+import requests
+
+DB = connect("app.db")
+OPTIONS = {"maxsize": 0}
+SIZE = 0
+
+
+@lru_cache
+def bare():
+    return requests.Session()
+
+
+@lru_cache()
+def empty_parens():
+    return requests.Session()
+
+
+@lru_cache(maxsize=1)
+def one():
+    return requests.Session()
+
+
+@lru_cache(maxsize=1)
+def settings():
+    return DB.execute("SELECT * FROM settings").fetchone()
+
+
+@cache
+def unbounded():
+    return requests.Session()
+
+
+@lru_cache(maxsize=0)
+def keeps_nothing():
+    return requests.Session()
+
+
+@lru_cache(maxsize=0)
+def read_again():
+    return DB.execute("SELECT * FROM settings").fetchone()
+
+
+@lru_cache(**OPTIONS)
+def unpacked():
+    return requests.Session()
+
+
+@lru_cache(maxsize=SIZE)
+def named_size():
+    return requests.Session()
+
+
+@lru_cache(maxsize=1)
+def defaulted(region="eu"):
+    return requests.Session()
+
+
+@lru_cache(maxsize=1)
+def positional(*args):
+    return requests.Session()
+
+
+@lru_cache(maxsize=1)
+def keywords(**kwargs):
+    return requests.Session()
+
+
+@lru_cache(maxsize=1)
+def failing():
+    requests.Session()
+    raise OSError
+
+
+class Api:
+    @lru_cache(maxsize=1)
+    def client(self):
+        return requests.Session()
+
+
+def wrapped():
+    return one()
+
+
+def kept(urls):
+    for url in urls:
+        bare().get(url)
+        empty_parens().get(url)
+        one().get(url)
+        wrapped().get(url)
+        unbounded().get(url)
+        settings()
+
+
+def made_again(api: Api, urls):
+    for url in urls:
+        keeps_nothing().get(url)  # EFF102
+        read_again()  # EFF103 [heuristic]
+        unpacked().get(url)  # EFF102
+        named_size().get(url)  # EFF102
+        defaulted().get(url)  # EFF102
+        positional().get(url)  # EFF102
+        keywords().get(url)  # EFF102
+        api.client().get(url)  # EFF102
+    for url in urls:
+        try:
+            failing()  # EFF102
+        except OSError:
+            pass
+
+
+def cleared(urls):
+    for url in urls:
+        one().get(url)  # EFF102
+        one.cache_clear()
+    for url in urls:
+        unbounded().get(url)  # EFF102
+        unbounded.cache_clear()
+"#;
+
+#[test]
+fn a_bounded_cache_keeps_the_one_key_of_a_function_without_parameters() {
+    check_marks(
+        "guards_cache_one_key",
+        &[("pkg/__init__.py", ""), ("pkg/one_key.py", ONE_KEY)],
+        &[],
+        &["EFF102", "EFF103"],
     );
 }
 

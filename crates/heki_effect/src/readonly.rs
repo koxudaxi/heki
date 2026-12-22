@@ -1253,14 +1253,14 @@ fn keeps(size: Argument) -> bool {
     matches!(size, Argument::Absent | Argument::None | Argument::Int(1..))
 }
 
-/// Whether the `functools` cache of a function of `module` ([`cache_decorator`]) never evicts
-/// what it keeps: `functools.cache`, or `functools.lru_cache` with `maxsize=None` and at most
-/// a literal `typed`. A bounded cache (`@lru_cache` keeps 128) may evict an entry before its key
-/// comes again.
-pub(crate) fn unbounded_cache(decorators: &[String], module: &ModuleDecls) -> bool {
-    functools_cache(decorators, module).is_some_and(|branches| {
+/// Whether the `functools` cache of `f` ([`cache_decorator`]) never evicts what it keeps: `cache`,
+/// or `lru_cache` with `maxsize=None` or, without parameters and so with one key, any size that
+/// [`keeps`], and at most a literal `typed`. Another bounded one may evict an entry.
+pub(crate) fn unbounded_cache(f: &IrFunction, module: &ModuleDecls) -> bool {
+    functools_cache(&f.decorators, module).is_some_and(|branches| {
         (branches.iter()).all(|&(keeper, [size, typed])| {
-            (keeper == Keeper::Cache || size == Argument::None)
+            let one_key = f.params.is_empty() && keeps(size);
+            (keeper == Keeper::Cache || size == Argument::None || one_key)
                 && matches!(typed, Argument::Absent | Argument::Bool(_))
         })
     })

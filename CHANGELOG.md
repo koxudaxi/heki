@@ -53,6 +53,7 @@ version, run `heki baseline upgrade` once
 
 ### Fixed
 
+- `EFF102` and `EFF103` no longer report a loop that calls a function without parameters under a bounded `functools.lru_cache` (`@lru_cache`, `@lru_cache()` or `@lru_cache(maxsize=1)` on `def client(): return httpx.Client()`). Such a function has one key, which the cache never evicts, so it runs once, as it does under `functools.cache`. The report stays for `maxsize=0`, for a size heki cannot read, for a function with a parameter, and where the loop clears the cache (#2551, #1247).
 - The `effect-boundaries` candidate `heki recommend` and `heki init` write for a package that holds tests no longer names a package whose `__init__.py` holds no code, or a folder without one, which `heki check` refused as a configuration error (#2535, #2507).
 - On a save, on the close of a file with unsaved changes and on a change of watched files, the language server applies the edits of open files that still wait for their debounce delay. A caller saved while the edit of its callee waits no longer keeps a stale `EFF101` until it is saved again (#2491, #2309).
 - `heki recommend` (experimental) and `heki init` no longer stop with exit code 2 when a contract they would propose has an entry the project reads two ways, as a module and as a name its package binds. They leave such a candidate out (#2494, #2226).
