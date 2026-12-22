@@ -6367,7 +6367,7 @@ F	_socket.socket.sendto	m	builtins.int
 F	_socket.socket.share	m	builtins.bytes
 F	_socket.socketpair	f	builtins.tuple[_socket.socket, _socket.socket]
 F	_sqlite3.complete_statement	f	builtins.bool
-F	_sqlite3.connect	f	p1-7:sqlite3.Connection	p6-8:?	p1-5:?
+F	_sqlite3.connect	f	p1-7:sqlite3.Connection	p6-8:?	k:?
 F	_ssl.Certificate.get_info	m	_ssl._CertInfo
 F	_ssl.Certificate.public_bytes	m	p0-0:builtins.str	p0-1:builtins.str	p1-1:builtins.bytes	p1-1:builtins.bytes|builtins.str
 F	_ssl.RAND_bytes	f	builtins.bytes
@@ -6596,12 +6596,12 @@ F	annotationlib.ForwardRef.__eq__	m	builtins.bool
 F	annotationlib.ForwardRef.__hash__	m	builtins.int
 F	annotationlib.ForwardRef.__or__	m	types.UnionType
 F	annotationlib.ForwardRef.__ror__	m	types.UnionType
-F	annotationlib.ForwardRef.evaluate	m	p0-0:builtins.str	p0-0:?
+F	annotationlib.ForwardRef.evaluate	m	k:builtins.str	k:?	p0-0:?
 F	annotationlib.annotations_to_string	f	builtins.dict[builtins.str, builtins.str]
 F	annotationlib.call_annotate_function	f	p2-2:builtins.dict[builtins.str, builtins.str]	p2-2:builtins.dict[builtins.str, ?]
 F	annotationlib.call_evaluate_function	f	p2-2:builtins.str	p2-2:?
 F	annotationlib.get_annotate_from_class_namespace	f	collections.abc.Callable[..., builtins.dict[builtins.str, ?]]
-F	annotationlib.get_annotations	f	p1-1:builtins.dict[builtins.str, builtins.str]	p1-1:builtins.dict[builtins.str, ?]
+F	annotationlib.get_annotations	f	k:builtins.dict[builtins.str, builtins.str]	k:builtins.dict[builtins.str, ?]	p1-1:builtins.dict[builtins.str, ?]
 F	annotationlib.type_repr	f	builtins.str
 F	argparse.Action.format_usage	m	builtins.str
 F	argparse.ArgumentParser._get_formatter	m	argparse.HelpFormatter
@@ -6618,10 +6618,10 @@ F	argparse.ArgumentParser.add_subparsers	m	argparse._SubParsersAction[?]
 F	argparse.ArgumentParser.convert_arg_line_to_args	m	builtins.list[builtins.str]
 F	argparse.ArgumentParser.format_help	m	builtins.str
 F	argparse.ArgumentParser.format_usage	m	builtins.str
-F	argparse.ArgumentParser.parse_args	m	p0-2:argparse.Namespace	p2-2:?	p0-0:?
-F	argparse.ArgumentParser.parse_intermixed_args	m	p0-2:argparse.Namespace	p2-2:?	p0-0:?
-F	argparse.ArgumentParser.parse_known_args	m	p0-2:builtins.tuple[argparse.Namespace, builtins.list[builtins.str]]	p2-2:builtins.tuple[?, builtins.list[builtins.str]]	p0-0:builtins.tuple[?, builtins.list[builtins.str]]
-F	argparse.ArgumentParser.parse_known_intermixed_args	m	p0-2:builtins.tuple[argparse.Namespace, builtins.list[builtins.str]]	p2-2:builtins.tuple[?, builtins.list[builtins.str]]	p0-0:builtins.tuple[?, builtins.list[builtins.str]]
+F	argparse.ArgumentParser.parse_args	m	p0-2:argparse.Namespace	p2-2:?	k:?
+F	argparse.ArgumentParser.parse_intermixed_args	m	p0-2:argparse.Namespace	p2-2:?	k:?
+F	argparse.ArgumentParser.parse_known_args	m	p0-2:builtins.tuple[argparse.Namespace, builtins.list[builtins.str]]	p2-2:builtins.tuple[?, builtins.list[builtins.str]]	k:builtins.tuple[?, builtins.list[builtins.str]]
+F	argparse.ArgumentParser.parse_known_intermixed_args	m	p0-2:builtins.tuple[argparse.Namespace, builtins.list[builtins.str]]	p2-2:builtins.tuple[?, builtins.list[builtins.str]]	k:builtins.tuple[?, builtins.list[builtins.str]]
 F	argparse.FileType.__call__	m	typing.IO[?]
 F	argparse.HelpFormatter._expand_help	m	builtins.str
 F	argparse.HelpFormatter._fill_text	m	builtins.str
@@ -6764,7 +6764,7 @@ F	ast.iter_child_nodes	f	typing.Iterator[ast.AST]
 F	ast.iter_fields	f	typing.Iterator[builtins.tuple[builtins.str, ?]]
 F	ast.keyword.__replace__	m	Self
 F	ast.match_case.__replace__	m	Self
-F	ast.parse	f	p1-3:?	p1-3:ast.Module	p3-3:ast.Expression	p3-3:ast.FunctionType	p3-3:ast.Interactive	p1-1:ast.Expression	p1-1:ast.FunctionType	p1-1:ast.Interactive	p1-3:ast.mod
+F	ast.parse	f	p1-3:?	p1-3:ast.Module	p3-3:ast.Expression	p3-3:ast.FunctionType	p3-3:ast.Interactive	k:ast.Expression	k:ast.FunctionType	k:ast.Interactive	p1-3:ast.mod
 F	ast.pattern.__replace__	m	Self
 F	ast.stmt.__replace__	m	Self
 F	ast.type_param.__replace__	m	Self
@@ -6973,7 +6973,7 @@ F	asyncio.tasks.create_task	f	asyncio.Task[?]
 F	asyncio.tasks.current_task	f	asyncio.Task[?]
 F	asyncio.tasks.eager_task_factory	f	asyncio.Task[?]
 F	asyncio.tasks.ensure_future	f	p1-1:?	p1-1:asyncio.Task[?]
-F	asyncio.tasks.gather	f	p1-1:asyncio.Future[builtins.tuple[?]]	p2-2:asyncio.Future[builtins.tuple[?, ?]]	p3-3:asyncio.Future[builtins.tuple[?, ?, ?]]	p4-4:asyncio.Future[builtins.tuple[?, ?, ?, ?]]	p5-5:asyncio.Future[builtins.tuple[?, ?, ?, ?, ?]]	p6-6:asyncio.Future[builtins.tuple[?, ?, ?, ?, ?, ?]]	p0-:asyncio.Future[builtins.list[?]]
+F	asyncio.tasks.gather	f	p1-1:asyncio.Future[builtins.tuple[?]]	p2-2:asyncio.Future[builtins.tuple[?, ?]]	p3-3:asyncio.Future[builtins.tuple[?, ?, ?]]	p4-4:asyncio.Future[builtins.tuple[?, ?, ?, ?]]	p5-5:asyncio.Future[builtins.tuple[?, ?, ?, ?, ?]]	p6-6:asyncio.Future[builtins.tuple[?, ?, ?, ?, ?, ?]]	p0-:asyncio.Future[builtins.list[?]]	k:asyncio.Future[builtins.tuple[?]]	k:asyncio.Future[builtins.tuple[?, ?]]	k:asyncio.Future[builtins.tuple[?, ?, ?]]	k:asyncio.Future[builtins.tuple[?, ?, ?, ?]]	k:asyncio.Future[builtins.tuple[?, ?, ?, ?, ?]]	k:asyncio.Future[builtins.tuple[?, ?, ?, ?, ?, ?]]	k:asyncio.Future[builtins.list[?]]
 F	asyncio.tasks.run_coroutine_threadsafe	f	concurrent.futures.Future[?]
 F	asyncio.tasks.shield	f	asyncio.Future[?]
 F	asyncio.tasks.wait	f	p1-1:builtins.tuple[builtins.set[?], builtins.set[?]]	p1-1:builtins.tuple[builtins.set[asyncio.Task[?]], builtins.set[asyncio.Task[?]]]
@@ -8167,7 +8167,7 @@ F	concurrent.interpreters.create	f	concurrent.interpreters.Interpreter
 F	concurrent.interpreters.get_current	f	concurrent.interpreters.Interpreter
 F	concurrent.interpreters.get_main	f	concurrent.interpreters.Interpreter
 F	concurrent.interpreters.list_all	f	builtins.list[concurrent.interpreters.Interpreter]
-F	configparser.ConfigParser.get	m	p2-2:builtins.str	p2-2:?
+F	configparser.ConfigParser.get	m	p2-2:builtins.str	k:?
 F	configparser.ConverterMapping.__getitem__	m	i:collections.abc.Callable[..., ?]
 F	configparser.ConverterMapping.__iter__	m	typing.Iterator[builtins.str]
 F	configparser.ConverterMapping.__len__	m	builtins.int
@@ -8182,10 +8182,10 @@ F	configparser.RawConfigParser.__getitem__	m	i:configparser.SectionProxy
 F	configparser.RawConfigParser.__iter__	m	typing.Iterator[builtins.str]
 F	configparser.RawConfigParser.__len__	m	builtins.int
 F	configparser.RawConfigParser.defaults	m	typing.Mapping[builtins.str, builtins.str]
-F	configparser.RawConfigParser.get	m	p2-2:builtins.str	p2-2:?
-F	configparser.RawConfigParser.getboolean	m	p2-2:builtins.bool	p2-2:?
-F	configparser.RawConfigParser.getfloat	m	p2-2:builtins.float	p2-2:?
-F	configparser.RawConfigParser.getint	m	p2-2:builtins.int	p2-2:?
+F	configparser.RawConfigParser.get	m	p2-2:builtins.str	k:?
+F	configparser.RawConfigParser.getboolean	m	p2-2:builtins.bool	k:?
+F	configparser.RawConfigParser.getfloat	m	p2-2:builtins.float	k:?
+F	configparser.RawConfigParser.getint	m	p2-2:builtins.int	k:?
 F	configparser.RawConfigParser.has_option	m	builtins.bool
 F	configparser.RawConfigParser.has_section	m	builtins.bool
 F	configparser.RawConfigParser.items	m	p0-0:typing.ItemsView[builtins.str, configparser.SectionProxy]	p1-3:builtins.list[builtins.tuple[builtins.str, builtins.str]]
@@ -8327,8 +8327,8 @@ F	curses.window.is_wintouched	m	builtins.bool
 F	curses.window.subpad	m	curses.window
 F	curses.window.subwin	m	curses.window
 F	dataclasses._DefaultFactory.__call__	m	~0
-F	dataclasses.asdict	f	p1-1:builtins.dict[builtins.str, ?]	p1-1:?
-F	dataclasses.astuple	f	p1-1:builtins.tuple[?, ...]	p1-1:?
+F	dataclasses.asdict	f	p1-1:builtins.dict[builtins.str, ?]	k:?
+F	dataclasses.astuple	f	p1-1:builtins.tuple[?, ...]	k:?
 F	dataclasses.dataclass	f	p1-1:?	p0-1:collections.abc.Callable[..., ?]
 F	dataclasses.fields	f	builtins.tuple[dataclasses.Field[?], ...]
 F	dataclasses.is_dataclass	f	builtins.bool
@@ -8941,7 +8941,7 @@ F	email.message.Message.get_default_type	m	builtins.str
 F	email.message.Message.get_filename	m	p0-1:builtins.str	p1-1:?
 F	email.message.Message.get_param	m	p1-4:builtins.str|builtins.tuple[builtins.str, builtins.str, builtins.str]	p2-4:?
 F	email.message.Message.get_params	m	p0-3:builtins.list[builtins.tuple[builtins.str, builtins.str]]	p1-3:?
-F	email.message.Message.get_payload	m	p1-2:builtins.str|email.message.Message	p0-2:builtins.list[builtins.str|email.message.Message]|builtins.str|email.message.Message	p0-1:builtins.bytes|email.message.Message	p2-2:builtins.bytes|email.message.Message
+F	email.message.Message.get_payload	m	p1-2:builtins.str|email.message.Message	p0-2:builtins.list[builtins.str|email.message.Message]|builtins.str|email.message.Message	k:builtins.bytes|email.message.Message	p2-2:builtins.bytes|email.message.Message
 F	email.message.Message.get_unixfrom	m	builtins.str
 F	email.message.Message.is_multipart	m	builtins.bool
 F	email.message.Message.items	m	builtins.list[builtins.tuple[builtins.str, ~0]]
@@ -8951,10 +8951,10 @@ F	email.message.Message.values	m	builtins.list[~0]
 F	email.message.Message.walk	m	typing.Generator[Self]
 F	email.message._SupportsDecodeToPayload.decode	m	builtins.list[builtins.str|email.message.Message]|builtins.str|email.message.Message
 F	email.message._SupportsEncodeToPayload.encode	m	builtins.list[builtins.str|email.message.Message]|builtins.str|email.message.Message|email.message._SupportsDecodeToPayload
-F	email.message_from_binary_file	f	p1-1:email.message.Message[builtins.str, builtins.str]	p2-2:?	p1-2:?
-F	email.message_from_bytes	f	p1-1:email.message.Message[builtins.str, builtins.str]	p2-2:?	p1-2:?
-F	email.message_from_file	f	p1-1:email.message.Message[builtins.str, builtins.str]	p2-2:?	p1-2:?
-F	email.message_from_string	f	p1-1:email.message.Message[builtins.str, builtins.str]	p2-2:?	p1-2:?
+F	email.message_from_binary_file	f	p1-1:email.message.Message[builtins.str, builtins.str]	p2-2:?	k:?
+F	email.message_from_bytes	f	p1-1:email.message.Message[builtins.str, builtins.str]	p2-2:?	k:?
+F	email.message_from_file	f	p1-1:email.message.Message[builtins.str, builtins.str]	p2-2:?	k:?
+F	email.message_from_string	f	p1-1:email.message.Message[builtins.str, builtins.str]	p2-2:?	k:?
 F	email.parser.BytesHeaderParser.parse	m	~0
 F	email.parser.BytesHeaderParser.parsebytes	m	~0
 F	email.parser.BytesParser.parse	m	~0
@@ -9628,7 +9628,7 @@ F	fileinput.filename	f	builtins.str
 F	fileinput.fileno	f	builtins.int
 F	fileinput.hook_compressed	f	typing.IO[?]
 F	fileinput.hook_encoded	f	collections.abc.Callable[..., typing.IO[?]]
-F	fileinput.input	f	p0-3:fileinput.FileInput[builtins.str]	p0-3:fileinput.FileInput[builtins.bytes]	p0-3:fileinput.FileInput[?]
+F	fileinput.input	f	p0-3:fileinput.FileInput[builtins.str]	k:fileinput.FileInput[builtins.bytes]	k:fileinput.FileInput[?]
 F	fileinput.isfirstline	f	builtins.bool
 F	fileinput.isstdin	f	builtins.bool
 F	fileinput.lineno	f	builtins.int
@@ -9795,7 +9795,7 @@ F	gettext.dgettext	f	builtins.str
 F	gettext.dngettext	f	builtins.str
 F	gettext.dnpgettext	f	builtins.str
 F	gettext.dpgettext	f	builtins.str
-F	gettext.find	f	p1-4:builtins.str	p1-3:builtins.list[builtins.str]	p4-4:builtins.list[builtins.str]	p1-4:?
+F	gettext.find	f	p1-4:builtins.str	k:builtins.list[builtins.str]	p4-4:builtins.list[builtins.str]	p1-4:?
 F	gettext.gettext	f	builtins.str
 F	gettext.ldgettext	f	builtins.str
 F	gettext.ldngettext	f	builtins.str
@@ -9805,7 +9805,7 @@ F	gettext.ngettext	f	builtins.str
 F	gettext.npgettext	f	builtins.str
 F	gettext.pgettext	f	builtins.str
 F	gettext.textdomain	f	builtins.str
-F	gettext.translation	f	p1-5:gettext.GNUTranslations	p1-3:?	p4-5:?	p1-5:gettext.NullTranslations	p1-6:gettext.GNUTranslations	p4-6:?	p1-6:gettext.NullTranslations
+F	gettext.translation	f	p1-5:gettext.GNUTranslations	k:?	p4-5:?	p1-5:gettext.NullTranslations	p1-6:gettext.GNUTranslations	p4-6:?	p1-6:gettext.NullTranslations
 F	glob.glob	f	builtins.list[?]
 F	glob.glob0	f	builtins.list[?]
 F	glob.glob1	f	builtins.list[?]
@@ -10743,7 +10743,7 @@ F	math.modf	f	builtins.tuple[builtins.float, builtins.float]
 F	math.nextafter	f	builtins.float
 F	math.perm	f	builtins.int
 F	math.pow	f	builtins.float
-F	math.prod	f	p1-1:builtins.int	p1-1:?
+F	math.prod	f	p1-1:builtins.int	p1-1:?	k:?
 F	math.radians	f	builtins.float
 F	math.remainder	f	builtins.float
 F	math.signbit	f	builtins.bool
@@ -10830,7 +10830,7 @@ F	multiprocessing.connection._ConnectionBase.recv	m	~1
 F	multiprocessing.connection._ConnectionBase.recv_bytes	m	builtins.bytes
 F	multiprocessing.connection._ConnectionBase.recv_bytes_into	m	builtins.int
 F	multiprocessing.connection.wait	f	builtins.list[builtins.int|multiprocessing.connection._ConnectionBase[?, ?]|socket.socket]
-F	multiprocessing.context.BaseContext.Array	m	p2-2:multiprocessing.sharedctypes.SynchronizedArray[?]	p2-2:multiprocessing.sharedctypes.SynchronizedString	p2-2:?
+F	multiprocessing.context.BaseContext.Array	m	k:multiprocessing.sharedctypes.SynchronizedArray[?]	p2-2:multiprocessing.sharedctypes.SynchronizedString	p2-2:multiprocessing.sharedctypes.SynchronizedArray[?]	p2-2:?
 F	multiprocessing.context.BaseContext.Barrier	m	multiprocessing.synchronize.Barrier
 F	multiprocessing.context.BaseContext.BoundedSemaphore	m	multiprocessing.synchronize.BoundedSemaphore
 F	multiprocessing.context.BaseContext.Condition	m	multiprocessing.synchronize.Condition
@@ -10845,7 +10845,7 @@ F	multiprocessing.context.BaseContext.RLock	m	multiprocessing.synchronize.RLock
 F	multiprocessing.context.BaseContext.RawArray	m	p2-2:ctypes.Array[?]	p2-2:?
 F	multiprocessing.context.BaseContext.Semaphore	m	multiprocessing.synchronize.Semaphore
 F	multiprocessing.context.BaseContext.SimpleQueue	m	multiprocessing.queues.SimpleQueue[?]
-F	multiprocessing.context.BaseContext.Value	m	p1-:multiprocessing.sharedctypes.Synchronized[?]	p1-:?
+F	multiprocessing.context.BaseContext.Value	m	p1-:multiprocessing.sharedctypes.Synchronized[?]	k:multiprocessing.sharedctypes.Synchronized[?]	p1-:?
 F	multiprocessing.context.BaseContext.active_children	c	builtins.list[multiprocessing.process.BaseProcess]
 F	multiprocessing.context.BaseContext.cpu_count	m	builtins.int
 F	multiprocessing.context.BaseContext.current_process	c	multiprocessing.process.BaseProcess
@@ -11021,7 +11021,7 @@ F	multiprocessing.shared_memory.ShareableList.__len__	m	builtins.int
 F	multiprocessing.shared_memory.ShareableList.__reduce__	m	builtins.tuple[Self, builtins.tuple[~0, ...]]
 F	multiprocessing.shared_memory.ShareableList.count	m	builtins.int
 F	multiprocessing.shared_memory.ShareableList.index	m	builtins.int
-F	multiprocessing.sharedctypes.Array	f	p2-2:?	p2-2:multiprocessing.sharedctypes.SynchronizedString	p2-2:multiprocessing.sharedctypes.SynchronizedArray[?]
+F	multiprocessing.sharedctypes.Array	f	k:?	p2-2:multiprocessing.sharedctypes.SynchronizedString	p2-2:multiprocessing.sharedctypes.SynchronizedArray[?]	p2-2:?
 F	multiprocessing.sharedctypes.RawArray	f	p2-2:ctypes.Array[?]	p2-2:?
 F	multiprocessing.sharedctypes.SynchronizedArray.__getitem__	m	s:builtins.list[~0]	i:~0
 F	multiprocessing.sharedctypes.SynchronizedArray.__getslice__	m	builtins.list[~0]
@@ -11032,7 +11032,7 @@ F	multiprocessing.sharedctypes.SynchronizedBase.get_lock	m	multiprocessing.synch
 F	multiprocessing.sharedctypes.SynchronizedBase.get_obj	m	~0
 F	multiprocessing.sharedctypes.SynchronizedString.__getitem__	m	s:builtins.bytes	i:builtins.bytes
 F	multiprocessing.sharedctypes.SynchronizedString.__getslice__	m	builtins.bytes
-F	multiprocessing.sharedctypes.Value	f	p1-:?	p1-:multiprocessing.sharedctypes.SynchronizedBase[?]
+F	multiprocessing.sharedctypes.Value	f	k:?	p1-:multiprocessing.sharedctypes.SynchronizedBase[?]	p1-:?
 F	multiprocessing.sharedctypes._AcquireFunc.__call__	m	builtins.bool
 F	multiprocessing.sharedctypes.synchronized	f	p1-3:multiprocessing.sharedctypes.Synchronized[?]	p1-3:multiprocessing.sharedctypes.SynchronizedString	p1-3:multiprocessing.sharedctypes.SynchronizedArray[?]	p1-3:multiprocessing.sharedctypes.SynchronizedBase[?]
 F	multiprocessing.spawn._main	f	builtins.int
@@ -12160,11 +12160,11 @@ F	subprocess.Popen.wait	m	builtins.int
 F	subprocess.STARTUPINFO.copy	m	subprocess.STARTUPINFO
 F	subprocess.call	f	builtins.int
 F	subprocess.check_call	f	builtins.int
-F	subprocess.check_output	f	p1-16:builtins.str	p1-10:builtins.str	p1-16:builtins.bytes	p1-16:?
+F	subprocess.check_output	f	k:builtins.str	p1-16:builtins.bytes	p1-16:?
 F	subprocess.getoutput	f	builtins.str
 F	subprocess.getstatusoutput	f	builtins.tuple[builtins.int, builtins.str]
 F	subprocess.list2cmdline	f	builtins.str
-F	subprocess.run	f	p1-17:subprocess.CompletedProcess[builtins.str]	p1-11:subprocess.CompletedProcess[builtins.str]	p1-17:subprocess.CompletedProcess[builtins.bytes]	p1-17:subprocess.CompletedProcess[?]
+F	subprocess.run	f	k:subprocess.CompletedProcess[builtins.str]	p1-17:subprocess.CompletedProcess[builtins.bytes]	p1-17:subprocess.CompletedProcess[?]
 F	sunau.Au_read.__enter__	m	Self
 F	sunau.Au_read.getcompname	m	builtins.str
 F	sunau.Au_read.getcomptype	m	builtins.str
@@ -12360,7 +12360,7 @@ F	tempfile.SpooledTemporaryFile.truncate	m	builtins.int
 F	tempfile.SpooledTemporaryFile.writable	m	builtins.bool
 F	tempfile.SpooledTemporaryFile.write	m	builtins.int
 F	tempfile.TemporaryDirectory.__enter__	m	~0
-F	tempfile.TemporaryFile	f	p1-7:io.TextIOWrapper	p2-7:io.FileIO	p0-0:io.FileIO	p1-7:io.BufferedWriter	p1-7:io.BufferedReader	p0-7:io.BufferedRandom	p0-7:typing.IO[?]
+F	tempfile.TemporaryFile	f	p1-7:io.TextIOWrapper	p2-7:io.FileIO	k:io.FileIO	p1-7:io.BufferedWriter	p1-7:io.BufferedReader	p0-7:io.BufferedRandom	p0-7:typing.IO[?]
 F	tempfile._TemporaryFileWrapper.__enter__	m	Self
 F	tempfile._TemporaryFileWrapper.__iter__	m	typing.Iterator[~0]
 F	tempfile._TemporaryFileWrapper.__next__	m	~0
@@ -12635,7 +12635,7 @@ F	tkinter.Tcl	f	tkinter.Tk
 F	tkinter.Text.bbox	m	builtins.tuple[builtins.int, builtins.int, builtins.int, builtins.int]
 F	tkinter.Text.compare	m	builtins.bool
 F	tkinter.Text.configure	m	p0-1:builtins.dict[builtins.str, builtins.tuple[builtins.str, builtins.str, builtins.str, ?, ?]]	p1-1:builtins.tuple[builtins.str, builtins.str, builtins.str, ?, ?]
-F	tkinter.Text.count	m	p2-2:builtins.int	p3-3:builtins.int	p4-4:builtins.int	p4-4:builtins.tuple[builtins.int, builtins.int]	p5-:builtins.tuple[builtins.int, ...]	p2-2:builtins.tuple[builtins.int]	p3-3:builtins.tuple[builtins.int]
+F	tkinter.Text.count	m	k:builtins.int	k:builtins.tuple[builtins.int, builtins.int]	k:builtins.tuple[builtins.int, ...]	p2-2:builtins.tuple[builtins.int]	p3-3:builtins.tuple[builtins.int]	p4-4:builtins.int	p4-4:builtins.tuple[builtins.int, builtins.int]	p5-:builtins.tuple[builtins.int, ...]
 F	tkinter.Text.debug	m	builtins.bool
 F	tkinter.Text.dlineinfo	m	builtins.tuple[builtins.int, builtins.int, builtins.int, builtins.int, builtins.int]
 F	tkinter.Text.dump	m	builtins.list[builtins.tuple[builtins.str, builtins.str, builtins.str]]
@@ -12683,7 +12683,7 @@ F	tkinter.Variable.trace_variable	m	builtins.str
 F	tkinter.Variable.trace_vinfo	m	builtins.list[?]
 F	tkinter.Widget.bind	m	builtins.str
 F	tkinter.Wm.wm_aspect	m	builtins.tuple[builtins.int, builtins.int, builtins.int, builtins.int]
-F	tkinter.Wm.wm_attributes	m	p0-0:builtins.tuple[?, ...]	p0-0:tkinter._WmAttributes	p1-1:builtins.float	p1-1:builtins.bool	p1-1:builtins.str	p1-1:?	p2-2:builtins.str	p2-:builtins.str
+F	tkinter.Wm.wm_attributes	m	p0-0:builtins.tuple[?, ...]	k:tkinter._WmAttributes	p1-1:builtins.float	p1-1:builtins.bool	p1-1:builtins.str	p1-1:?	p2-2:builtins.str	p2-:builtins.str
 F	tkinter.Wm.wm_client	m	builtins.str
 F	tkinter.Wm.wm_colormapwindows	m	builtins.list[tkinter.Misc]
 F	tkinter.Wm.wm_command	m	builtins.str
@@ -13280,8 +13280,8 @@ F	typing_extensions._TypedDict.items	m	_collections_abc.dict_items[builtins.str,
 F	typing_extensions._TypedDict.keys	m	_collections_abc.dict_keys[builtins.str, ?]
 F	typing_extensions._TypedDict.values	m	_collections_abc.dict_values[builtins.str, ?]
 F	typing_extensions.dataclass_transform	f	_typeshed.IdentityFunction
-F	typing_extensions.evaluate_forward_ref	f	p1-1:builtins.str	p1-1:?
-F	typing_extensions.get_annotations	f	p1-1:builtins.dict[builtins.str, builtins.str]	p1-1:builtins.dict[builtins.str, ?]
+F	typing_extensions.evaluate_forward_ref	f	k:builtins.str	k:?	p1-1:?
+F	typing_extensions.get_annotations	f	k:builtins.dict[builtins.str, builtins.str]	k:builtins.dict[builtins.str, ?]	p1-1:builtins.dict[builtins.str, ?]
 F	typing_extensions.get_args	f	builtins.tuple[?, ...]
 F	typing_extensions.get_origin	f	p1-1:type[types.UnionType]	p1-1:builtins.type	p1-1:typing_extensions.ParamSpec	p1-1:?
 F	typing_extensions.get_original_bases	f	builtins.tuple[?, ...]
@@ -13388,9 +13388,9 @@ F	unittest.mock._patch.decoration_helper	m	contextlib._GeneratorContextManager[b
 F	unittest.mock._patch.get_original	m	builtins.tuple[?, builtins.bool]
 F	unittest.mock._patch.start	m	~0
 F	unittest.mock._patch_pass_arg.__call__	m	p1-1:?	p1-1:collections.abc.Callable[..., ?]
-F	unittest.mock._patcher.__call__	m	p2-7:unittest.mock._patch[?]	p1-1:unittest.mock._patch_pass_arg[?]	p1-1:unittest.mock._patch_pass_arg[unittest.mock.AsyncMock|unittest.mock.MagicMock]
-F	unittest.mock._patcher.multiple	c	p1-5:unittest.mock._patch_pass_arg[?]	p6-6:unittest.mock._patch_pass_arg[?]	p1-6:unittest.mock._patch[?]
-F	unittest.mock._patcher.object	c	p3-8:unittest.mock._patch[?]	p2-2:unittest.mock._patch_pass_arg[?]	p2-2:unittest.mock._patch_pass_arg[unittest.mock.AsyncMock|unittest.mock.MagicMock]
+F	unittest.mock._patcher.__call__	m	p2-7:unittest.mock._patch[?]	k:unittest.mock._patch_pass_arg[?]	p1-1:unittest.mock._patch_pass_arg[unittest.mock.AsyncMock|unittest.mock.MagicMock]
+F	unittest.mock._patcher.multiple	c	k:unittest.mock._patch_pass_arg[?]	p6-6:unittest.mock._patch_pass_arg[?]	p1-6:unittest.mock._patch[?]
+F	unittest.mock._patcher.object	c	p3-8:unittest.mock._patch[?]	k:unittest.mock._patch_pass_arg[?]	p2-2:unittest.mock._patch_pass_arg[unittest.mock.AsyncMock|unittest.mock.MagicMock]
 F	unittest.result.TestResult.wasSuccessful	m	builtins.bool
 F	unittest.runner.TextTestResult.getDescription	m	builtins.str
 F	unittest.runner.TextTestRunner._makeResult	m	unittest.runner.TextTestResult
@@ -13437,10 +13437,10 @@ F	urllib.parse.unquote	f	builtins.str
 F	urllib.parse.unquote_plus	f	builtins.str
 F	urllib.parse.unquote_to_bytes	f	builtins.bytes
 F	urllib.parse.unwrap	f	builtins.str
-F	urllib.parse.urldefrag	f	p1-1:urllib.parse.DefragResult	p1-1:urllib.parse.DefragResultBytes	p1-1:urllib.parse.DefragResult[builtins.str]	p1-1:urllib.parse.DefragResultBytes[builtins.bytes]
+F	urllib.parse.urldefrag	f	p1-1:urllib.parse.DefragResult	p1-1:urllib.parse.DefragResultBytes	k:urllib.parse.DefragResult[builtins.str]	p1-1:urllib.parse.DefragResult[builtins.str]	k:urllib.parse.DefragResultBytes[builtins.bytes]	p1-1:urllib.parse.DefragResultBytes[builtins.bytes]
 F	urllib.parse.urlencode	f	builtins.str
-F	urllib.parse.urlparse	f	p1-3:urllib.parse.ParseResult	p1-3:urllib.parse.ParseResultBytes	p1-3:urllib.parse.ParseResult[builtins.str]	p1-3:urllib.parse.ParseResultBytes[builtins.bytes]
-F	urllib.parse.urlsplit	f	p1-3:urllib.parse.SplitResult	p1-3:urllib.parse.SplitResultBytes	p1-3:urllib.parse.SplitResult[builtins.str]	p1-3:urllib.parse.SplitResultBytes[builtins.bytes]
+F	urllib.parse.urlparse	f	p1-3:urllib.parse.ParseResult	p1-3:urllib.parse.ParseResultBytes	k:urllib.parse.ParseResult[builtins.str]	p1-3:urllib.parse.ParseResult[builtins.str]	k:urllib.parse.ParseResultBytes[builtins.bytes]	p1-3:urllib.parse.ParseResultBytes[builtins.bytes]
+F	urllib.parse.urlsplit	f	p1-3:urllib.parse.SplitResult	p1-3:urllib.parse.SplitResultBytes	k:urllib.parse.SplitResult[builtins.str]	p1-3:urllib.parse.SplitResult[builtins.str]	k:urllib.parse.SplitResultBytes[builtins.bytes]	p1-3:urllib.parse.SplitResultBytes[builtins.bytes]
 F	urllib.parse.urlunparse	f	p1-1:builtins.bytes	p1-1:?
 F	urllib.parse.urlunsplit	f	p1-1:builtins.bytes	p1-1:?
 F	urllib.request.AbstractBasicAuthHandler.http_request	m	urllib.request.Request
@@ -13819,7 +13819,7 @@ F	xml.dom.minidom.Node.getInterface	m	Self
 F	xml.dom.minidom.Node.hasChildNodes	m	builtins.bool
 F	xml.dom.minidom.Node.isSameNode	m	builtins.bool
 F	xml.dom.minidom.Node.isSupported	m	builtins.bool
-F	xml.dom.minidom.Node.toprettyxml	m	p0-4:builtins.str	p3-4:builtins.bytes	p0-2:builtins.bytes
+F	xml.dom.minidom.Node.toprettyxml	m	p0-4:builtins.str	p3-4:builtins.bytes	k:builtins.bytes
 F	xml.dom.minidom.Node.toxml	m	p1-2:builtins.bytes	p0-2:builtins.str
 F	xml.dom.minidom.ReadOnlySequentialNamedNodeMap.__getitem__	m	i:~0
 F	xml.dom.minidom.ReadOnlySequentialNamedNodeMap.__len__	m	builtins.int

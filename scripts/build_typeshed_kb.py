@@ -22,8 +22,8 @@ Rows, one per line, tab separated:
   `c` (a class or static method). A result of `__getitem__` may start with `i:` (the subscript is
   no slice) or `s:` (a slice); where the overloads of another call give different results, each
   starts with `p<least>-<most>:`, the number of arguments a call passing them all by position
-  passes to that overload (`<most>` empty: any number). The results that hold for a call are
-  joined.
+  passes to that overload (`<most>` empty: any number), or with `k:` when the overload requires a
+  keyword argument, so that no such call runs it. The results that hold for a call are joined.
 - `R <fqn> <type>`: what reading an attribute or a property gives.
 - `V <fqn> <type>`: what a module variable holds, by its annotation (`sys.stdout`,
   `os.environ`); a read of the variable is followed once, to the members of that type.
@@ -827,8 +827,11 @@ def positional_parameters(defs: list[FuncDef]) -> list[str] | None:
 
 def positions_condition(d: FuncDef) -> str:
     """`p<least>-<most>:`, the number of arguments a call passing them all by position passes to
-    the definition `d` (the receiver left out); `<most>` is empty when `d` takes `*args`."""
+    the definition `d` (the receiver left out); `<most>` is empty when `d` takes `*args`. `k:`
+    when `d` requires a keyword-only argument, which no such call passes."""
     args = d.node.args
+    if None in args.kw_defaults:
+        return "k:"
     params = args.posonlyargs + args.args
     if d.kind == "m" or "classmethod" in decorator_names(d.node):
         params = params[1:]
