@@ -22,12 +22,36 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
-/// Per-function memoized hook-provenance closures and star-shadow lookup cache.
-#[derive(Default)]
+type StarShadowMap = FxHashMap<(String, String), bool>;
+
+/// Shared per-module star-shadow lookup cache and graph budget.
+#[derive(Clone)]
+pub(super) struct StarShadowCache(Rc<RefCell<(Budget, StarShadowMap)>>);
+
+impl StarShadowCache {
+    pub(super) fn new(decls: &resolver::ProjectDecls) -> Self {
+        Self(Rc::new(RefCell::new((
+            decls.star_shadow_budget(),
+            FxHashMap::default(),
+        ))))
+    }
+}
+
+/// Per-function memoized hook-provenance closures and shared star-shadow lookup cache.
 pub(super) struct HookWalks {
     derived: OnceCell<(Budget, Closure<VarId, Or>)>,
     arg: OnceCell<(Budget, Closure<VarId, Or>)>,
-    star_shadow: RefCell<FxHashMap<(String, String), bool>>,
+    pub(super) star_shadow: StarShadowCache,
+}
+
+impl HookWalks {
+    pub(super) fn new(decls: &resolver::ProjectDecls) -> Self {
+        Self {
+            derived: OnceCell::new(),
+            arg: OnceCell::new(),
+            star_shadow: StarShadowCache::new(decls),
+        }
+    }
 }
 
 /// An argument by position and keyword ([`resolver::passed_var`]).
@@ -753,10 +777,19 @@ impl Extractor<'_> {
             return;
         }
         let passed = call.passed();
-        let arg_open = |slot| passed.var(slot).is_some_and(|v| self.arg_from_hook(v));
-        let open_arg = arg_open(slot(&loads.name))
-            || loads.package.as_ref().is_some_and(|p| arg_open(slot(p)));
-        let (modules, spelling) = if open_arg {
+        let name_var = passed.var(slot(&loads.name));
+        let name_open = name_var.is_some_and(|v| self.arg_from_hook(v));
+        let pkg_open = loads
+            .package
+            .as_ref()
+            .and_then(|p| passed.var(slot(p)))
+            .is_some_and(|v| {
+                name_var
+                    .and_then(|nv| self.package_texts(nv))
+                    .is_some_and(|ts| ts.iter().any(|t| t.text().starts_with('.')))
+                    && self.arg_from_hook(v)
+            });
+        let (modules, spelling) = if name_open || pkg_open {
             (Answer::Open, Spelling::Absolute)
         } else {
             match self.imported_texts(
@@ -1094,6 +1127,15 @@ impl Extractor<'_> {
             }
             if let Some(raw) = m.imports.get(cur_attr) {
                 if let Some((parent, leaf)) = raw.rsplit_once('.') {
+                    if project.module(raw).is_some()
+                        && parent.match_indices('.').any(|(dot, _)| {
+                            let rest = &parent[dot + 1..];
+                            let seg = rest.split('.').next().unwrap_or(rest);
+                            self.submodule_shadowed_on(&parent[..dot], seg)
+                        })
+                    {
+                        return true;
+                    }
                     if (parent, leaf) != (cur_mod, cur_attr) {
                         stack.push((parent, leaf));
                     }
@@ -1126,11 +1168,28 @@ impl Extractor<'_> {
         false
     }
 
+    fn submodule_shadowed_on(&self, pkg: &str, attr: &str) -> bool {
+        let project = self.cx.project;
+        let sub_fqn = format!("{pkg}.{attr}");
+        project.module(&sub_fqn).is_some()
+            && (self.star_may_shadow(pkg, attr)
+                || project.module(pkg).is_some_and(|m| {
+                    m.deleted_names.contains(attr)
+                        || (m.binds(attr)
+                            && m.fixed_import(attr).map(String::as_str) != Some(sub_fqn.as_str()))
+                }))
+    }
+
     fn star_may_shadow(&self, package: &str, name: &str) -> bool {
-        let mut cache = self.hook_walks.star_shadow.borrow_mut();
+        let mut guard = self.hook_walks.star_shadow.0.borrow_mut();
+        let (budget, cache) = &mut *guard;
         *cache
             .entry((package.to_owned(), name.to_owned()))
-            .or_insert_with(|| self.cx.project.package_star_may_shadow(package, name))
+            .or_insert_with(|| {
+                self.cx
+                    .project
+                    .package_star_may_shadow(budget, package, name)
+            })
     }
 
     /// Whether `import a.b as c` (binding a dotted module path) walks through a package attribute
@@ -1220,9 +1279,8 @@ impl Extractor<'_> {
                 InstKind::Call {
                     callee_var, args, ..
                 } if self.callee_symbol(*callee_var) == Some("builtins.getattr") => {
-                    if let Some(&obj) = args.first() {
-                        out.push(obj);
-                    }
+                    out.extend(callee_var.iter().copied());
+                    out.extend(args.first().copied());
                 }
                 _ => {}
             }
@@ -1286,26 +1344,12 @@ impl Extractor<'_> {
         }
     }
 
-    /// SSA predecessors for a dynamic import's string argument expression.
+    /// SSA predecessors for a dynamic import's string argument expression: every operand of the
+    /// defining instruction (copies, attributes, containers, iterators, calls, and string
+    /// operations) or every incoming phi value.
     fn arg_hook_predecessors(&self, v: VarId, out: &mut Vec<VarId>) {
         match self.shape.def(v) {
-            Def::Inst(b, idx) => match &self.f.block(b).insts[idx as usize].kind {
-                InstKind::Copy { src, .. }
-                | InstKind::AttrLoad { obj: src, .. }
-                | InstKind::Format { value: src, .. }
-                | InstKind::SubscriptLoad { obj: src, .. } => out.push(*src),
-                InstKind::BinOp { lhs, rhs, .. } => {
-                    out.push(*lhs);
-                    out.push(*rhs);
-                }
-                InstKind::BuildString { parts, .. } => out.extend_from_slice(parts),
-                InstKind::Call {
-                    callee_var, args, ..
-                } if self.callee_symbol(*callee_var) == Some("builtins.getattr") => {
-                    out.extend(args.first().copied());
-                }
-                _ => {}
-            },
+            Def::Inst(b, idx) => out.extend(self.f.block(b).insts[idx as usize].kind.operands()),
             Def::Phi(b, idx) => {
                 for &(_, arg) in &self.f.block(b).phis[idx as usize].incoming {
                     out.push(arg);

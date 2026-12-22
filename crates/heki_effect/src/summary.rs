@@ -282,6 +282,7 @@ fn extract_module(
         ..FileSummary::default()
     };
     let named_capacities = RefCell::new(capacity::NamedCapacityCollector::default());
+    let star_shadow = imports::StarShadowCache::new(decls);
     if opt_in.raises {
         let guards = (input.semantic.guards.iter())
             .filter(|g| g.kind == heki_semantic::GuardKind::MainGuard)
@@ -431,6 +432,7 @@ fn extract_module(
             &cell_aliases,
         )
         .with_named_capacities(&named_capacities)
+        .with_star_shadow(star_shadow.clone())
         .with_passed_values(passed_values(f.id))
         .with_forwarding(passed_lambdas.contains(&f.id))
         .run();
@@ -471,6 +473,7 @@ fn extract_module(
                 &cell_aliases,
             )
             .with_named_capacities(&named_capacities)
+            .with_star_shadow(star_shadow.clone())
             .with_passed_values(passed_values(body_id))
             .run();
             record_passed(body_id, facts.passed_functions);
@@ -2452,6 +2455,11 @@ impl<'a> Extractor<'a> {
         self
     }
 
+    fn with_star_shadow(mut self, cache: imports::StarShadowCache) -> Self {
+        self.hook_walks.star_shadow = cache;
+        self
+    }
+
     fn new(
         shape: &'a FnShape<'a>,
         key: &'a FuncKey,
@@ -2575,7 +2583,7 @@ impl<'a> Extractor<'a> {
             effect_points: Vec::new(),
             exits_with_one: false,
             redelivery_budget: OnceCell::new(),
-            hook_walks: imports::HookWalks::default(),
+            hook_walks: imports::HookWalks::new(cx.project),
             state_tests: OnceCell::new(),
             windows: OnceCell::new(),
             guards: LocalGuards::default(),

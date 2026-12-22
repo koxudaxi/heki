@@ -547,20 +547,28 @@ impl ProjectDecls {
         !proven_rejects
     }
 
+    /// Shared graph budget for [`Self::package_star_may_shadow`] across a check or file pass.
+    pub fn star_shadow_budget(&self) -> Budget {
+        Budget::of_graph(
+            "heki_effect::resolver::public::package_star_may_shadow",
+            self.modules.len(),
+        )
+    }
+
     /// Whether any star import of `package` (directly or transitively through project modules'
-    /// star imports) may export `name`, respecting `__all__` and private-name rules, and treating
-    /// any external or unread star source conservatively as shadowing.
-    pub fn package_star_may_shadow(&self, package: &str, name: &str) -> bool {
+    /// star imports) may export `name`, respecting `__all__` and private-name rules, including
+    /// implicitly bound child submodules (`from .sub import X` installing `sm.sub`), and treating
+    /// any external/unread star source or budget exhaustion conservatively as shadowing.
+    pub fn package_star_may_shadow(&self, budget: &Budget, package: &str, name: &str) -> bool {
         let Some(root) = self.module(package).filter(|m| m.star_imports.is_some()) else {
             return false;
         };
-        let budget = Budget::unmetered("heki_effect::resolver::public::package_star_may_shadow");
         let may_export = |sm: &ModuleDecls| match sm.exports.as_deref() {
             Some(exports) => exports.iter().any(|n| n == name),
             None => sm.binds("__all__") || !name.starts_with('_'),
         };
         let walked = reach(
-            &budget,
+            budget,
             [root.module_name.as_str()],
             |mod_name, out| {
                 if let Some(stars) = self
@@ -582,8 +590,15 @@ impl ProjectDecls {
                     .and_then(|m| m.star_imports.as_deref())
                     .is_some_and(|stars| {
                         stars.iter().any(|src| {
-                            self.module(src)
-                                .is_none_or(|sm| sm.unread || (may_export(sm) && sm.binds(name)))
+                            self.module(src).is_none_or(|sm| {
+                                sm.unread
+                                    || (may_export(sm)
+                                        && (sm.binds(name)
+                                            || self.holds_module(&format!(
+                                                "{}.{name}",
+                                                sm.module_name
+                                            ))))
+                            })
                         })
                     });
                 if shadows {
@@ -593,7 +608,7 @@ impl ProjectDecls {
                 }
             },
         );
-        matches!(walked, Answer::Known(Some(())))
+        !matches!(walked, Answer::Known(None))
     }
 
     /// Whether another module or a late star import may rebind the import `name` of `m`.

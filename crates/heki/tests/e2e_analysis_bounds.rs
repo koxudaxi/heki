@@ -26444,9 +26444,9 @@ fn derived_from_hook_copy_chain_scales_linearly() {
     );
 }
 
-/// Repeated `from pkg import sub` checks against a package with many non-shadowing star imports
-/// reuse star-shadow reachability so `package_star_may_shadow` scales linearly rather than
-/// quadratically.
+/// Repeated `from pkg import sub` checks and multi-function `pkg.sub` reads against a package
+/// with many non-shadowing star imports reuse star-shadow reachability so
+/// `package_star_may_shadow` scales linearly rather than quadratically.
 #[test]
 fn star_shadow_check_scales_linearly() {
     let shape = |n: usize| {
@@ -26454,7 +26454,7 @@ fn star_shadow_check_scales_linearly() {
         p.write(
             "pyproject.toml",
             "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"no-sub\"\n\
-             importers = [\"user\"]\nforbid-imports = [\"pkg.sub\"]\n",
+             importers = [\"user\"]\nforbid-imports = [\"pkg.sub\"]\nmodule-reads = \"report\"\n",
         );
         let mut init = String::new();
         for i in 0..n {
@@ -26463,9 +26463,14 @@ fn star_shadow_check_scales_linearly() {
         }
         p.write("pkg/__init__.py", &init);
         p.write("pkg/sub.py", "X = 1\n");
-        let mut user = String::new();
+        let mut user = String::from("import pkg\n");
         for _ in 0..n {
             user.push_str("from pkg import sub\n");
+        }
+        for i in 0..n {
+            user.push_str(&format!(
+                "\ndef read_{i}() -> object:\n    return pkg.sub\n"
+            ));
         }
         p.write("user.py", &user);
         p

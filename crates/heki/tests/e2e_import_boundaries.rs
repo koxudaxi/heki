@@ -4419,4 +4419,98 @@ forbid-imports = ["estar.sub"]
             && d["certainty"] == "exact"),
         "star import excluding `sub` from __all__ must stay exact IMP201: {diags6:#?}"
     );
+
+    // 10. Implicitly bound child submodules in star exports (`helpers` imports `.sub`, `pkg`
+    // does `from helpers import *`), iterated shadowed import names (`for n in [pkg.sub.NAME]`),
+    // intermediate shadowed attributes in global `import a.b.c as loader`, shadowed `getattr`
+    // callee (`a.sub.getattr`), and absolute vs relative `package` argument provenance.
+    let p7 = project(
+        "imp201_exactness_guards_v11",
+        r#"
+[[tool.heki.import-boundaries]]
+name = "implicit-star-and-deep-provenance"
+importers = [
+    "use_implicit_star",
+    "use_iter_arg",
+    "use_deep_alias",
+    "use_ga_callee",
+    "use_abs_pkg_arg",
+    "use_rel_pkg_arg",
+]
+forbid-imports = ["star_pkg.sub", "target"]
+module-reads = "report"
+"#,
+    );
+    p7.write("target.py", "T = 1\n")
+        .write("star_helpers/__init__.py", "from .sub import X\n")
+        .write("star_helpers/sub.py", "X = 1\n")
+        .write("star_pkg/__init__.py", "from star_helpers import *\n")
+        .write("star_pkg/sub.py", "Y = 2\n")
+        .write("use_implicit_star.py", "from star_pkg import sub\n")
+        .write("pkg_arg/__init__.py", "class sub:\n    NAME = \"json\"\n")
+        .write("pkg_arg/sub.py", "NAME = \"target\"\n")
+        .write(
+            "use_iter_arg.py",
+            "import importlib\nimport pkg_arg\n\n\n\
+             def run() -> None:\n    for name in [pkg_arg.sub.NAME]:\n        \
+             importlib.import_module(name)\n",
+        )
+        .write(
+            "deep_a/__init__.py",
+            "import deep_a.b.c\n\n\n\
+             class FakeC:\n    def import_module(self, n: str) -> int:\n        return 42\n\n\n\
+             class FakeB:\n    c = FakeC()\n\n\nb = FakeB()\n",
+        )
+        .write("deep_a/b/__init__.py", "")
+        .write("deep_a/b/c.py", "from importlib import import_module\n")
+        .write(
+            "use_deep_alias.py",
+            "import deep_a.b.c as loader\n\n\n\
+             def run() -> object:\n    return loader.import_module(\"target\")\n",
+        )
+        .write(
+            "ga_pkg/__init__.py",
+            "class sub:\n    @staticmethod\n    def getattr(obj: object, name: str) -> object:\n        \
+             return print\n",
+        )
+        .write("ga_pkg/sub.py", "from builtins import getattr\n")
+        .write(
+            "use_ga_callee.py",
+            "import importlib\nimport ga_pkg\n\n\n\
+             def run() -> object:\n    fn = ga_pkg.sub.getattr\n    \
+             imp = fn(importlib, \"import_module\")\n    return imp(\"target\")\n",
+        )
+        .write(
+            "use_abs_pkg_arg.py",
+            "import importlib\nimport pkg_arg\n\n\n\
+             def run() -> object:\n    return importlib.import_module(\"target\", pkg_arg.sub.NAME)\n",
+        )
+        .write(
+            "use_rel_pkg_arg.py",
+            "import importlib\nimport pkg_arg\n\n\n\
+             def run() -> object:\n    return importlib.import_module(\".target\", pkg_arg.sub.NAME)\n",
+        );
+    let (_, out7, err7) = p7.heki(&["check", "--output-format", "json"]);
+    assert!(!out7.is_empty(), "{err7}");
+    let diags7: Vec<Value> = serde_json::from_str(&out7).unwrap();
+    for path in [
+        "use_implicit_star.py",
+        "use_iter_arg.py",
+        "use_deep_alias.py",
+        "use_ga_callee.py",
+        "use_rel_pkg_arg.py",
+    ] {
+        assert!(
+            diags7.iter().all(|d| !(d["path"] == path
+                && d["rule_code"] == "IMP201"
+                && d["certainty"] == "exact")),
+            "shadowed/open case in {path} must not emit exact IMP201: {diags7:#?}"
+        );
+    }
+    assert!(
+        diags7.iter().any(|d| d["path"] == "use_abs_pkg_arg.py"
+            && d["rule_code"] == "IMP201"
+            && d["certainty"] == "exact"),
+        "absolute dynamic import ignores package arg provenance and stays exact IMP201: {diags7:#?}"
+    );
 }

@@ -1286,7 +1286,7 @@ impl<'i> ImportGraph<'i> {
         decls: &ProjectDecls,
         resolves: impl Fn(&str) -> bool,
     ) -> Self {
-        let mut star_shadow: FxHashMap<(String, String), bool> = FxHashMap::default();
+        let mut star_shadow = (decls.star_shadow_budget(), FxHashMap::default());
         Self::assemble(
             files,
             Vec::new(),
@@ -1422,22 +1422,23 @@ impl<'i> ImportGraph<'i> {
 
     /// What `site` loads, together with how a package `__getattr__` hook leaves the target open.
     fn star_may_shadow(
-        cache: &mut FxHashMap<(String, String), bool>,
+        cache: &mut (heki_ir::walk::Budget, FxHashMap<(String, String), bool>),
         decls: &ProjectDecls,
         package: &str,
         name: &str,
     ) -> bool {
+        let (budget, seen) = cache;
         let key = (package.to_owned(), name.to_owned());
-        *cache
+        *seen
             .entry(key)
-            .or_insert_with(|| decls.package_star_may_shadow(package, name))
+            .or_insert_with(|| decls.package_star_may_shadow(budget, package, name))
     }
 
     fn target_with_hook(
         &mut self,
         site: &ImportSite,
         decls: &ProjectDecls,
-        star_shadow: &mut FxHashMap<(String, String), bool>,
+        star_shadow: &mut (heki_ir::walk::Budget, FxHashMap<(String, String), bool>),
     ) -> (Target, Option<HookOpen>) {
         let Answer::Known(named) = &site.modules else {
             return (Target::Open, None);
@@ -1495,7 +1496,7 @@ impl<'i> ImportGraph<'i> {
         package: Target,
         name: &str,
         decls: &ProjectDecls,
-        star_shadow: &mut FxHashMap<(String, String), bool>,
+        star_shadow: &mut (heki_ir::walk::Budget, FxHashMap<(String, String), bool>),
     ) -> (Target, Option<HookOpen>) {
         match package {
             Target::Module(ModuleRef::Project(p)) => {
