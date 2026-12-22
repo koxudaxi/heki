@@ -42,10 +42,12 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeSet;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::{Mutex, MutexGuard};
 use tower_lsp::jsonrpc::{Request, Result as RpcResult};
 use tower_lsp::lsp_types::{
     CodeActionOptions, CodeActionOrCommand, CodeActionParams, CodeActionProviderCapability,
@@ -57,7 +59,7 @@ use tower_lsp::lsp_types::{
     TextDocumentSyncSaveOptions, Unregistration, Url, WorkspaceFolder,
     WorkspaceFoldersServerCapabilities, WorkspaceServerCapabilities,
 };
-use tower_lsp::{Client, LanguageServer, LspService, Server};
+use tower_lsp::{Client, ClientSocket, LanguageServer, LspService, Server};
 
 /// Delay between the last `didChange` and the re-analysis of the document.
 pub const DEBOUNCE: Duration = Duration::from_millis(250);
@@ -93,10 +95,10 @@ struct Activity {
     published: AtomicU64,
     /// Analyses run one at a time, in the order of the messages that asked for them (see
     /// `Backend::blocking`).
-    turn: Arc<tokio::sync::Mutex<()>>,
+    turn: Arc<Mutex<()>>,
     /// Publications go out one batch at a time, in the order the analyses that made them ran
     /// (see `Backend::blocking`).
-    gate: tokio::sync::Mutex<()>,
+    gate: Mutex<()>,
 }
 
 /// One unit of accepted work; dropping it (after its publications, or on a panic) ends it.
@@ -166,12 +168,6 @@ fn folder_paths(folders: Vec<WorkspaceFolder>) -> Vec<PathBuf> {
 
 fn path_of(uri: &Url) -> Option<PathBuf> {
     uri.to_file_path().ok().map(|p| file_path(&p))
-}
-
-fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
-    state
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// A workspace folder: a project of its own, with the configuration `heki check` finds for it
@@ -1389,13 +1385,14 @@ fn clear(
 
 pub struct Backend {
     client: Client,
+    /// A fair lock too: what the messages change on arrival, they change in message order.
     state: Arc<Mutex<State>>,
     activity: Arc<Activity>,
     /// The client sent `shutdown`: the process exits with 0 (else 1) when the session ends.
     shut_down: Arc<AtomicBool>,
     /// Held while the client's registration of the baseline is replaced, so that two changes of
     /// the baseline never interleave their unregister and register requests.
-    loaded_registration: Arc<tokio::sync::Mutex<()>>,
+    loaded_registration: Arc<Mutex<()>>,
 }
 
 impl Backend {
@@ -1419,7 +1416,7 @@ impl Backend {
     async fn send(
         work: &Work,
         client: &Client,
-        gate: tokio::sync::MutexGuard<'_, ()>,
+        gate: MutexGuard<'_, ()>,
         pubs: Vec<Publish>,
         errors: Vec<Log>,
     ) {
@@ -1449,7 +1446,7 @@ impl Backend {
             // What to register is decided once the turn comes, from the newest load, so a task
             // that ran late finds the work done.
             let _turn = one_at_a_time.lock().await;
-            let change = lock(&state).loaded_watch_change();
+            let change = state.lock().await.loaded_watch_change();
             if let Some((withdraw, register)) = change {
                 if withdraw {
                     let _ = client
@@ -1466,44 +1463,57 @@ impl Backend {
         });
     }
 
-    /// Run the analysis `f` on the state on the analysis threads ([`analyze`]), once the
-    /// analyses asked for before it have run. A panic in `f` yields `T::default()` (nothing to
-    /// publish). Returns its result and the gate its publications go out through
-    /// ([`Self::send`]).
+    /// Apply what a message changes on arrival (`arrive`), then run the analysis `arrive`
+    /// returns on the analysis threads ([`analyze`]), once the analyses asked for before it have
+    /// run. A panic in the analysis yields `T::default()` (nothing to publish). Returns its
+    /// result and the gate its publications go out through ([`Self::send`]).
     ///
     /// Each analysis leaves the index the next one reads, and the files it affects wait for a
     /// save, so the order of the analyses decides what is published: a document opened after a
-    /// module it imports has to be analyzed after that module entered the index. The pool's
-    /// threads take the state lock in no particular order; the turn is a fair lock that a handler
-    /// queues for before its first other `await`, and handlers are first polled in message order
-    /// (a debounced edit queues when its delay ends). The turn is held until `f` has returned
-    /// and the handler has queued for the gate, also a fair lock, so batches go out in the order
-    /// the analyses ran, whatever the time each takes to send.
-    async fn blocking<'w, T: Default + Send + 'static>(
+    /// module it imports has to be analyzed after that module entered the index. The turn is a
+    /// fair lock that a handler queues for before it waits for anything else, and handlers are
+    /// first polled in message order ([`serve`]); a debounced edit queues when its delay ends.
+    /// `arrive` needs the state, which a running analysis holds: a handler that queued only
+    /// after that wait would run after every edit whose delay ended meanwhile. The turn is held
+    /// until the analysis has returned and the handler has queued for the gate, also a fair
+    /// lock, so batches go out in the order the analyses ran, whatever the time each takes to
+    /// send.
+    async fn blocking<'w, T: Default + Send + 'static, F>(
         work: &'w Work,
         state: &Arc<Mutex<State>>,
-        f: impl FnOnce(&mut State) -> T + Send + 'static,
-    ) -> (T, tokio::sync::MutexGuard<'w, ()>) {
-        let turn = Arc::clone(&work.0.turn).lock_owned().await;
-        let state = Arc::clone(state);
-        let out = analyze(move || f(&mut lock(&state)))
-            .await
-            .unwrap_or_default();
+        arrive: impl FnOnce(&mut State) -> F + Send,
+    ) -> (T, MutexGuard<'w, ()>)
+    where
+        F: FnOnce(&mut State) -> T + Send + 'static,
+    {
+        let (turn, f) = tokio::join!(
+            biased;
+            Arc::clone(&work.0.turn).lock_owned(),
+            async { arrive(&mut *state.lock().await) },
+        );
+        let mut st = Arc::clone(state).lock_owned().await;
+        let out = analyze(move || f(&mut st)).await.unwrap_or_default();
         let gate = work.0.gate.lock().await;
         drop(turn);
         (out, gate)
     }
 
-    /// [`Self::blocking`] for an analysis `f` that publishes, with what the checks that fail on
+    /// [`Self::blocking`] for an analysis that publishes, with what the checks that fail on
     /// a rule option change in it ([`State::show_failures`]).
-    async fn publishing<'w>(
+    async fn publishing<'w, F>(
         work: &'w Work,
         state: &Arc<Mutex<State>>,
-        f: impl FnOnce(&mut State) -> (Vec<Publish>, Vec<Log>) + Send + 'static,
-    ) -> ((Vec<Publish>, Vec<Log>), tokio::sync::MutexGuard<'w, ()>) {
-        Self::blocking(work, state, move |st| {
-            let out = f(st);
-            st.show_failures(out)
+        arrive: impl FnOnce(&mut State) -> F + Send,
+    ) -> ((Vec<Publish>, Vec<Log>), MutexGuard<'w, ()>)
+    where
+        F: FnOnce(&mut State) -> (Vec<Publish>, Vec<Log>) + Send + 'static,
+    {
+        Self::blocking(work, state, |st| {
+            let f = arrive(st);
+            move |st: &mut State| {
+                let out = f(st);
+                st.show_failures(out)
+            }
         })
         .await
     }
@@ -1515,7 +1525,7 @@ impl Backend {
         // `in_flight` first: work that has ended has counted its publications already.
         let in_flight = self.activity.in_flight.load(Ordering::SeqCst);
         let published = self.activity.published.load(Ordering::SeqCst);
-        let st = lock(&self.state);
+        let st = self.state.lock().await;
         let mut v = if st.folders.iter().all(|f| f.workspace.is_some()) {
             let mut v = serde_json::to_value(st.engine_stats()).unwrap_or_default();
             v["ready"] = serde_json::Value::Bool(true);
@@ -1565,7 +1575,7 @@ impl LanguageServer for Backend {
             .and_then(|w| w.workspace_edit)
             .and_then(|e| e.document_changes)
             .unwrap_or(false);
-        let mut st = lock(&self.state);
+        let mut st = self.state.lock().await;
         st.python = python;
         st.config = config;
         st.folders = folders;
@@ -1608,26 +1618,25 @@ impl LanguageServer for Backend {
 
     async fn initialized(&self, _: InitializedParams) {
         let work = Work::start(&self.activity);
-        let (watch_files, debouncing) = {
-            let st = lock(&self.state);
-            (st.watch_files, st.snapshot_debouncing())
-        };
-        if watch_files {
-            // Files created, changed, or deleted outside the editor (`git checkout`, code
-            // generators) reach the index through these events. A client that refuses the
-            // registration sends none; its documents are still analyzed.
-            let client = self.client.clone();
-            tokio::spawn(async move {
-                let _ = client
-                    .register_capability(vec![watched_files_registration()])
-                    .await;
-            });
-        }
         let started = Instant::now();
-        let ((pubs, errors, indexed), gate) = Self::blocking(&work, &self.state, move |st| {
-            let (pubs, errors, indexed) = st.load_all(debouncing);
-            let (pubs, errors) = st.show_failures((pubs, errors));
-            (pubs, errors, indexed)
+        let ((pubs, errors, indexed), gate) = Self::blocking(&work, &self.state, |st| {
+            if st.watch_files {
+                // Files created, changed, or deleted outside the editor (`git checkout`, code
+                // generators) reach the index through these events. A client that refuses the
+                // registration sends none; its documents are still analyzed.
+                let client = self.client.clone();
+                tokio::spawn(async move {
+                    let _ = client
+                        .register_capability(vec![watched_files_registration()])
+                        .await;
+                });
+            }
+            let debouncing = st.snapshot_debouncing();
+            move |st: &mut State| {
+                let (pubs, errors, indexed) = st.load_all(debouncing);
+                let (pubs, errors) = st.show_failures((pubs, errors));
+                (pubs, errors, indexed)
+            }
         })
         .await;
         if let Some(n) = indexed {
@@ -1663,23 +1672,22 @@ impl LanguageServer for Backend {
             text: Arc::new(params.text_document.text),
             version: params.text_document.version,
         };
-        {
-            let mut st = lock(&self.state);
+        let ((pubs, errors), gate) = Self::publishing(&work, &self.state, |st| {
             st.clear_debounce(&path);
             st.docs.insert(path.clone(), doc.clone());
-        }
-        let ((pubs, errors), gate) = Self::publishing(&work, &self.state, move |st| {
-            let text = Arc::clone(&doc.text);
-            st.analyzed_docs.insert(path.clone(), doc);
-            let p = st.reanalyze_with(
-                &path,
-                &text,
-                &[],
-                ReanalyzeKind::Deferred {
-                    record_recheck: true,
-                },
-            );
-            (p.into_iter().collect(), Vec::new())
+            move |st: &mut State| {
+                let text = Arc::clone(&doc.text);
+                st.analyzed_docs.insert(path.clone(), doc);
+                let p = st.reanalyze_with(
+                    &path,
+                    &text,
+                    &[],
+                    ReanalyzeKind::Deferred {
+                        record_recheck: true,
+                    },
+                );
+                (p.into_iter().collect(), Vec::new())
+            }
         })
         .await;
         Self::send(&work, &self.client, gate, pubs, errors).await;
@@ -1691,7 +1699,7 @@ impl LanguageServer for Backend {
             return;
         };
         let generation = {
-            let mut st = lock(&self.state);
+            let mut st = self.state.lock().await;
             let Some(doc) = st.docs.get_mut(&path) else {
                 return;
             };
@@ -1712,8 +1720,8 @@ impl LanguageServer for Backend {
         let client = self.client.clone();
         tokio::spawn(async move {
             tokio::time::sleep(DEBOUNCE).await;
-            let ((pubs, errors), gate) = Self::publishing(&work, &state, move |st| {
-                (st.debounce_tick(&path, generation), Vec::new())
+            let ((pubs, errors), gate) = Self::publishing(&work, &state, |_| {
+                move |st: &mut State| (st.debounce_tick(&path, generation), Vec::new())
             })
             .await;
             Self::send(&work, &client, gate, pubs, errors).await;
@@ -1725,8 +1733,7 @@ impl LanguageServer for Backend {
         let Some(path) = path_of(&params.text_document.uri) else {
             return;
         };
-        let (saved_doc, debouncing) = {
-            let mut st = lock(&self.state);
+        let ((pubs, errors), gate) = Self::publishing(&work, &self.state, |st| {
             // The editor wrote the file.
             st.deleted.remove(&path);
             if let (Some(text), Some(doc)) = (params.text, st.docs.get_mut(&path))
@@ -1734,10 +1741,8 @@ impl LanguageServer for Backend {
             {
                 doc.text = Arc::new(text);
             }
-            (st.docs.get(&path).cloned(), st.snapshot_debouncing())
-        };
-        let ((pubs, errors), gate) = Self::publishing(&work, &self.state, move |st| {
-            st.saved(&path, saved_doc, debouncing)
+            let (saved_doc, debouncing) = (st.docs.get(&path).cloned(), st.snapshot_debouncing());
+            move |st: &mut State| st.saved(&path, saved_doc, debouncing)
         })
         .await;
         Self::send(&work, &self.client, gate, pubs, errors).await;
@@ -1746,9 +1751,9 @@ impl LanguageServer for Backend {
 
     async fn did_change_watched_files(&self, params: DidChangeWatchedFilesParams) {
         let work = Work::start(&self.activity);
-        let debouncing = lock(&self.state).snapshot_debouncing();
-        let ((pubs, errors), gate) = Self::publishing(&work, &self.state, move |st| {
-            st.files_changed(params.changes, debouncing)
+        let ((pubs, errors), gate) = Self::publishing(&work, &self.state, |st| {
+            let debouncing = st.snapshot_debouncing();
+            move |st: &mut State| st.files_changed(params.changes, debouncing)
         })
         .await;
         Self::send(&work, &self.client, gate, pubs, errors).await;
@@ -1759,9 +1764,9 @@ impl LanguageServer for Backend {
         let work = Work::start(&self.activity);
         let added = folder_paths(params.event.added);
         let removed = folder_paths(params.event.removed);
-        let debouncing = lock(&self.state).snapshot_debouncing();
-        let ((pubs, errors), gate) = Self::publishing(&work, &self.state, move |st| {
-            st.folders_changed(added, &removed, debouncing)
+        let ((pubs, errors), gate) = Self::publishing(&work, &self.state, |st| {
+            let debouncing = st.snapshot_debouncing();
+            move |st: &mut State| st.folders_changed(added, &removed, debouncing)
         })
         .await;
         Self::send(&work, &self.client, gate, pubs, errors).await;
@@ -1773,15 +1778,11 @@ impl LanguageServer for Backend {
         let Some(path) = path_of(&params.text_document.uri) else {
             return;
         };
-        let (closed_doc, debouncing) = {
-            let mut st = lock(&self.state);
-            st.clear_debounce(&path);
-            let closed_doc = st.docs.remove(&path);
-            (closed_doc, st.snapshot_debouncing())
-        };
         let uri = params.text_document.uri;
-        let ((pubs, errors), gate) = Self::publishing(&work, &self.state, move |st| {
-            st.closed(&path, uri, closed_doc, debouncing)
+        let ((pubs, errors), gate) = Self::publishing(&work, &self.state, |st| {
+            st.clear_debounce(&path);
+            let (closed_doc, debouncing) = (st.docs.remove(&path), st.snapshot_debouncing());
+            move |st: &mut State| st.closed(&path, uri, closed_doc, debouncing)
         })
         .await;
         Self::send(&work, &self.client, gate, pubs, errors).await;
@@ -1797,7 +1798,7 @@ impl LanguageServer for Backend {
             return Ok(Some(Vec::new()));
         }
         let (text, uri, version, hits, lint) = {
-            let st = lock(&self.state);
+            let st = self.state.lock().await;
             let (Some(doc), Some(published)) = (st.docs.get(&path), st.diags.get(&path)) else {
                 return Ok(None);
             };
@@ -1916,10 +1917,24 @@ fn protocol_runtime() -> std::io::Result<tokio::runtime::Runtime> {
     runtime
 }
 
-/// How much of the client's input the server reads ahead of the protocol loop. A handler that
-/// needs the state waits while an analysis holds it, and the loop waits with it; stdin is read
-/// apart from the loop so that its end is seen at once. Past this much unread input the client
-/// waits, as on a full pipe, and the end is seen once the loop reads again.
+/// The protocol loop. It starts the handler of each message as soon as it has read it, however
+/// many still wait for their analysis: a message takes its place in line when its handler starts
+/// ([`Backend::blocking`]), and one kept back would take it too late.
+async fn serve(
+    input: impl AsyncRead + Unpin,
+    output: impl AsyncWrite,
+    service: EndAtExit<LspService<Backend>>,
+    socket: ClientSocket,
+) {
+    Server::new(input, output, socket)
+        .concurrency_level(usize::MAX)
+        .serve(service)
+        .await;
+}
+
+/// How much of the client's input the server reads ahead of the protocol loop; past it the
+/// client waits, as on a full pipe. Stdin is read apart from the loop so that its end is seen at
+/// once, whatever the loop does.
 const INPUT_READ_AHEAD: usize = 8 << 20;
 
 /// Serve LSP over stdin / stdout with `selectors` over the configuration of the workspace, until
@@ -1941,10 +1956,9 @@ pub fn run_stdio(selectors: Selectors) -> std::io::Result<bool> {
         };
         let (received, mut input) = tokio::io::simplex(INPUT_READ_AHEAD);
         let mut stdin = tokio::io::stdin();
-        // The loop runs on a worker thread, which a handler may hold; this thread only passes
-        // the input on and watches for the end of the session.
-        let serving =
-            tokio::spawn(Server::new(received, tokio::io::stdout(), socket).serve(service));
+        // The loop runs on a worker thread; this thread only passes the input on and watches for
+        // the end of the session.
+        let serving = tokio::spawn(serve(received, tokio::io::stdout(), service, socket));
         tokio::select! {
             _ = serving => {}
             _ = tokio::io::copy(&mut stdin, &mut input) => {}
@@ -1958,39 +1972,4 @@ pub fn run_stdio(selectors: Selectors) -> std::io::Result<bool> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{Doc, State};
-    use std::path::PathBuf;
-    use std::sync::Arc;
-    use tower_lsp::lsp_types::Url;
-
-    #[test]
-    fn snapshot_debouncing_captures_only_debouncing_docs_and_shares_text() {
-        let mut state = State::default();
-        let idle = PathBuf::from("/p/idle.py");
-        let active = PathBuf::from("/p/active.py");
-        state.docs.insert(
-            idle,
-            Doc {
-                uri: Url::parse("file:///p/idle.py").expect("valid file url"),
-                text: Arc::new("idle\n".to_owned()),
-                version: 1,
-            },
-        );
-        state.docs.insert(
-            active.clone(),
-            Doc {
-                uri: Url::parse("file:///p/active.py").expect("valid file url"),
-                text: Arc::new("active\n".to_owned()),
-                version: 2,
-            },
-        );
-        state.debouncing.insert(active.clone());
-        state.generation.insert(active.clone(), 1);
-        let snap = state.snapshot_debouncing();
-        assert_eq!(snap.len(), 1);
-        assert_eq!(snap[0].path, active);
-        assert_eq!(snap[0].generation, 1);
-        assert!(Arc::ptr_eq(&state.docs[&active].text, &snap[0].doc.text));
-    }
-}
+mod tests;

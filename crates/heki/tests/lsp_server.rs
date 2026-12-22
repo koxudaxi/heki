@@ -1677,7 +1677,7 @@ fn the_server_runs_the_heuristic_rules_as_the_command_line_and_the_configuration
 
 /// Work in flight does not keep a server whose client went away. The index load waits on a
 /// FIFO named `.hekiignore` that the test opens for writing and never writes, and a document
-/// opened meanwhile waits for the state the load holds, and the protocol loop with it.
+/// opened meanwhile waits for the state the load holds.
 #[cfg(unix)]
 #[test]
 fn lsp_server_ends_with_its_input_while_an_analysis_runs() {

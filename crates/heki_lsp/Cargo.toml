@@ -23,3 +23,6 @@ thiserror.workspace = true
 tokio.workspace = true
 tower-lsp.workspace = true
 tower-service.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
