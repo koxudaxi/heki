@@ -5,7 +5,7 @@
 mod common;
 
 use common::Project;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 fn diagnostics(p: &Project, args: &[&str]) -> Vec<Value> {
     let mut all = vec!["--output-format", "json"];
@@ -103,7 +103,7 @@ class Formatter:
 
     @lru_cache
     def per_instance(self) -> list:
-        return []
+        return [1]
 
     def format(self, value: str):
         translate = self.parts
@@ -240,6 +240,263 @@ fn mut114_states_its_claim_only_where_every_premise_holds() {
     );
 }
 
+const REGISTRIES: &str = r#"import builtins
+import collections
+from collections import defaultdict, deque
+from functools import cache, lru_cache
+
+
+@cache
+def handlers(event) -> list:
+    return []
+
+
+@lru_cache(maxsize=None)
+def commands() -> dict[str, object]:
+    return {}
+
+
+@cache
+def names(kind):
+    found = set()
+    return found
+
+
+@cache
+def groups(kind) -> dict:
+    return collections.defaultdict(list)
+
+
+@cache
+def recent(kind):
+    return deque()
+
+
+@cache
+def queues(kind, ordered):
+    if ordered:
+        return []
+    rows = list()
+    return rows
+
+
+@cache
+def ordered(kind) -> dict:
+    return collections.OrderedDict()
+
+
+@cache
+def latest(kind, plain) -> list:
+    if plain:
+        return builtins.list()
+    return collections.deque()
+
+
+def register(k, v):
+    handlers(k).append(v)
+    commands()[k] = v
+    names(k).add(v)
+    groups(k)["a"] = [v]
+    recent(k).append(v)
+    queues(k, v).append(v)
+    through(k).append(v)
+    ordered(k)["a"] = v
+    latest(k, v).append(v)
+
+
+def through(k):
+    return handlers(k)
+"#;
+
+const CACHED_ANSWERS: &str = r#"from collections import defaultdict
+from functools import cache
+
+
+class Seat:
+    def __init__(self):
+        self.name = "free"
+
+
+def load():
+    return []
+
+
+@cache
+def parts(name: str) -> list:
+    return name.split(",")
+
+
+@cache
+def ports(kind) -> list:
+    return [1, 2]
+
+
+@cache
+def filled(name) -> list:
+    rows = []
+    rows.append(name)
+    return rows
+
+
+@cache
+def filled_by_alias(name) -> list:
+    rows = []
+    more = rows
+    more.append(name)
+    return rows
+
+
+@cache
+def on_one_path(name) -> list:
+    if name:
+        return [name]
+    return []
+
+
+@cache
+def grouped(kind, factory) -> dict:
+    return defaultdict(factory)
+
+
+@cache
+def loaded(kind) -> list:
+    return load()
+
+
+@cache
+def filled_by_a_closure(name) -> list:
+    def add(item):
+        rows.append(item)
+
+    rows = []
+    add(name)
+    return rows
+
+
+@cache
+def seat(name) -> Seat:
+    return Seat()
+
+
+@cache
+def bare(name):
+    if name:
+        return []
+    return
+
+
+@cache
+def falls_through(name):
+    if name:
+        return []
+
+
+@cache
+def fixed(name):
+    return [] if name else ()
+
+
+def change(k, v):
+    parts(k).append(v)
+    ports(k).append(v)
+    filled(k).append(v)
+    filled_by_alias(k).append(v)
+    on_one_path(k).append(v)
+    grouped(k, v)["a"] = v
+    loaded(k).append(v)
+    filled_by_a_closure(k).append(v)
+    seat(k).name = v
+    if (rows := bare(k)) is not None:
+        rows.append(v)
+    if (rows := falls_through(k)) is not None:
+        rows.append(v)
+    if isinstance(rows := fixed(k), list):
+        rows.append(v)
+"#;
+
+/// A `functools` cache of new empty containers made from none of the arguments has no use but
+/// that its callers fill them, through a function handing one on too: no report, exact or
+/// heuristic.
+#[test]
+fn mut114_leaves_a_cached_registry_to_its_callers() {
+    let p = Project::new("mut114_registries");
+    p.write("registries.py", REGISTRIES);
+    let diags = diagnostics(&p, &["--select", "MUT114"]);
+    assert_eq!(claims(&diags), vec![], "{diags:#?}");
+}
+
+/// A cached result stays one: computed from the arguments, a display that holds items, an empty
+/// container the body fills (also by a second name, or in a nested function), returns on one path
+/// only (beside a filled list, `None`, or a tuple), or gets from a function, one a parameter takes
+/// part in, and an instance of a class.
+#[test]
+fn mut114_reports_a_change_of_a_cached_answer() {
+    let p = Project::new("mut114_cached_answers");
+    p.write("answers.py", CACHED_ANSWERS);
+    let diags = diagnostics(&p, &["--select", "MUT114"]);
+    assert_eq!(
+        claims(&diags),
+        vec![
+            (90, true),
+            (91, true),
+            (92, true),
+            (93, true),
+            (94, true),
+            (95, true),
+            (96, true),
+            (97, true),
+            (98, false),
+            (100, false),
+            (102, false),
+            (104, false),
+        ],
+        "{diags:#?}"
+    );
+}
+
+/// Under an `if`, a registry beside a definition that computes its result is a cached result.
+#[test]
+fn mut114_reads_two_definitions_as_a_registry_only_when_both_are() {
+    for (name, other, expected) in [
+        ("mut114_registry_both", "[]", vec![]),
+        ("mut114_registry_one", "[k]", vec![(17, false)]),
+    ] {
+        let p = Project::new(name);
+        p.write(
+            "m.py",
+            &format!(
+                "from functools import cache\n\nFLAG = True\n\nif FLAG:\n\n    @cache\n    def rows(k) -> list:\n        return []\n\nelse:\n\n    @cache\n    def rows(k) -> list:\n        return {other}\n\nrows(1).append(2)\n"
+            ),
+        );
+        let diags = diagnostics(&p, &["--select", "MUT114"]);
+        assert_eq!(claims(&diags), expected, "{name}: {diags:#?}");
+    }
+}
+
+/// A `readonly-returns` contract says that no caller fills what the function returns, so a
+/// registry it names keeps its exact report.
+#[test]
+fn a_declared_registry_reports_under_its_contract() {
+    let p = Project::new("mut114_declared_registry");
+    p.write(
+        "m.py",
+        "from functools import cache\n\n\n@cache\ndef rows(k) -> list:\n    return []\n\n\ndef add(k):\n    rows(k).append(1)\n",
+    )
+    .write(
+        "pyproject.toml",
+        "[[tool.heki.readonly-returns]]\nname = \"rows\"\nproducers = [\"m.rows\"]\n",
+    );
+    let diags = diagnostics(&p, &["--select", "MUT114,MUT202"]);
+    let found: Vec<_> = (diags.iter())
+        .map(|d| (&d["line"], &d["rule_code"], &d["certainty"]))
+        .collect();
+    assert_eq!(
+        found,
+        vec![(&json!(10), &json!("MUT202"), &json!("exact"))],
+        "{diags:#?}"
+    );
+}
+
 const KINDS: &str = r#"from functools import lru_cache
 from typing import List
 
@@ -290,7 +547,7 @@ def made_list(a):
 
 @lru_cache
 def config(a) -> dict[str, int]:
-    return {}
+    return {a: 1}
 
 
 @lru_cache
@@ -323,7 +580,7 @@ def raises(a):
 
 @lru_cache
 def maybe_dict(a) -> dict | None:
-    return {}
+    return {a: 1}
 
 
 @lru_cache
@@ -363,7 +620,7 @@ class Registry:
     @staticmethod
     @lru_cache
     def entries(kind) -> dict:
-        return {}
+        return {kind: 1}
 
 
 def use(g, c):
@@ -3669,7 +3926,7 @@ class Source:
 class Provider(Source):
     @lru_cache(maxsize=None)
     def items(self, key: str) -> list[str]:
-        return []
+        return [key]
 
 
 class Fast(Provider):
@@ -4014,7 +4271,7 @@ from itertools import chain
 class Cached:
     @cache
     def items(self, key: str) -> list[str]:
-        return []
+        return [key]
 
 
 class Live:
@@ -4348,7 +4605,7 @@ from functools import cache
 class Cached:
     @cache
     def items(self, key: str) -> list[str]:
-        return []
+        return [key]
 
 
 class Fast(Cached):
@@ -4751,7 +5008,7 @@ class Store:
 
     @cache
     def rows(self, key: str) -> list[str]:
-        return []
+        return [key]
 
 
 class Live:
@@ -5014,7 +5271,7 @@ from functools import cache
 class Store:
     @cache
     def rows(self, key: str) -> list:
-        return []
+        return [key]
 
 
 class Live:
@@ -5089,7 +5346,7 @@ class Store:
 
     @cache
     def rows(self, key):
-        return []
+        return [key]
 
 class Live:
     def rows(self, key):
@@ -5188,7 +5445,7 @@ class Store:
 
     @cache
     def rows(self, key):
-        return []
+        return [key]
 
 class Live:
     def rows(self, key):
@@ -5317,7 +5574,7 @@ from functools import cache
 class Store:
     @cache
     def rows(self, key: str) -> list[str]:
-        return []
+        return [key]
 
 class Live:
     def rows(self, key):
@@ -5421,7 +5678,7 @@ from functools import cache
 class Store:
     @cache
     def rows(self, key: str) -> list[str]:
-        return []
+        return [key]
 
 class Live:
     def rows(self, key):
@@ -5470,7 +5727,7 @@ from functools import cache
 class Store:
     @cache
     def items(self, key):
-        return []
+        return [key]
 
 
 class Catalog(ABC):
@@ -5512,7 +5769,7 @@ from functools import cache
 class Store:
     @cache
     def items(self, key):
-        return []
+        return [key]
 
 
 class Catalog(ABC):
@@ -5556,7 +5813,7 @@ const PLAIN_LISTS: &str = r#"from functools import cache
 class Store:
     @cache
     def rows(self, key: str) -> list:
-        return []
+        return [key]
 
 
 class Live:
@@ -5757,7 +6014,7 @@ from functools import cache
 class Store:
     @cache
     def rows(self, key: str) -> list[str]:
-        return []
+        return [key]
 
 class Live:
     def rows(self, key):

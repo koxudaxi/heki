@@ -81,7 +81,7 @@ class Keeper:
 class Catalog:
     @functools.cache
     def entries(self):
-        return []
+        return [1]
 
 
 class Drain:

@@ -785,7 +785,7 @@ from operator import attrgetter, itemgetter
 
 @cache
 def shared() -> list:
-    return []
+    return [1]
 
 class Child:
     @property

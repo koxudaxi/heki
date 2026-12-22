@@ -6771,7 +6771,7 @@ const CALLABLE: &str = r#"import functools
 
 @functools.cache
 def shared():
-    return []
+    return [1]
 
 
 class Provider:

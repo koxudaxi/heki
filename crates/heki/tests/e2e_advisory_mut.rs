@@ -450,7 +450,7 @@ class Factory:
 
 @lru_cache
 def load() -> list:
-    return []
+    return [1]
 
 
 @lru_cache
@@ -534,12 +534,12 @@ from settings_lib import get_settings
 
 @lru_cache
 def load_rows():
-    return []
+    return [1]
 
 
 @lru_cache
 def load_table():
-    return {}
+    return {"a": 1}
 
 
 def typed_alias():

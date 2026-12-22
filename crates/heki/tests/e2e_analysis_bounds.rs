@@ -14086,6 +14086,40 @@ fn a_memo_read_after_many_branches_is_decided_in_one_walk() {
     assert_eq!(exact, 1, "{found:#?}");
 }
 
+/// A `functools` cache that returns a new list on each of `branches` paths is a registry, found
+/// so in one pass over the values it returns and their uses.
+#[test]
+fn a_registry_returning_on_many_paths_is_decided_in_one_walk() {
+    let found = check_linear(2048, |branches| {
+        let mut lines: Vec<String> = ["from functools import cache", "", "", "@cache"]
+            .map(str::to_owned)
+            .to_vec();
+        lines.push("def rows(key) -> list:".to_owned());
+        lines.push("    found = []".to_owned());
+        for i in 0..branches {
+            lines.push(format!("    if key == {i}:"));
+            lines.push("        found = []".to_owned());
+        }
+        lines.extend(
+            [
+                "    return found",
+                "",
+                "",
+                "def use(k):",
+                "    rows(k).append(1)",
+            ]
+            .map(str::to_owned),
+        );
+        let p = Project::new(&format!("bounds_registry_branches_{branches}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    assert!(
+        found.iter().all(|d| d["rule_code"] != "MUT114"),
+        "{found:#?}"
+    );
+}
+
 /// A memo method that, before its read, tests and drops the key under `branches` conditions,
 /// and between its store and its return changes the stored value under as many
 /// (`cache_flow::hand_memo`): the path from the store to a later call's read, with what each

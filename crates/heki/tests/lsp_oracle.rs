@@ -706,9 +706,9 @@ const HANDOFF: &str = "from pkg.drain import drain\nfrom pkg.fills import _fill\
 // (or an `@lru_cache` result), and stops again. `MUT208`: a helper in another module stops
 // announcing a change its caller makes, and a caller in another module stops announcing after
 // calling a public writer.
-const CATALOG: &str = "from functools import lru_cache\n\n\nclass Catalog:\n    def entry(self, key) -> dict:\n        return {}\n\n    def fresh(self, key) -> dict:\n        return {}\n\n\n@lru_cache\ndef defaults() -> dict:\n    return {}\n";
+const CATALOG: &str = "from functools import lru_cache\n\n\nclass Catalog:\n    def entry(self, key) -> dict:\n        return {}\n\n    def fresh(self, key) -> dict:\n        return {}\n\n\n@lru_cache\ndef defaults() -> dict:\n    return {\"a\": 1}\n";
 // A `readonly-returns` producer cached by a decorator: the contract's report, not `MUT114`'s.
-const CATALOG_ENTRY_CACHED: &str = "from functools import lru_cache\n\n\nclass Catalog:\n    @lru_cache\n    def entry(self, key) -> dict:\n        return {}\n\n    def fresh(self, key) -> dict:\n        return {}\n\n\n@lru_cache\ndef defaults() -> dict:\n    return {}\n";
+const CATALOG_ENTRY_CACHED: &str = "from functools import lru_cache\n\n\nclass Catalog:\n    @lru_cache\n    def entry(self, key) -> dict:\n        return {key: 1}\n\n    def fresh(self, key) -> dict:\n        return {}\n\n\n@lru_cache\ndef defaults() -> dict:\n    return {\"a\": 1}\n";
 const LOOKUP: &str = "from pkg.catalog import Catalog, defaults\n\n\ndef find(c: Catalog, key) -> dict:\n    return c.fresh(key)\n";
 const LOOKUP_SHARED: &str = "from pkg.catalog import Catalog, defaults\n\n\ndef find(c: Catalog, key) -> dict:\n    return c.entry(key)\n";
 const LOOKUP_CACHED: &str = "from pkg.catalog import Catalog, defaults\n\n\ndef find(c: Catalog, key) -> dict:\n    return defaults()\n";
@@ -732,6 +732,9 @@ const GLYPH_USER: &str = "from pkg.glyphs import shared_glyphs\n\n\ndef measure(
 // (`EffectSummary::cached_result`) decides which claim the caller's report states.
 const FIELDS: &str = "from functools import lru_cache\n\n\n@lru_cache\ndef fields(name):\n    return [name, \"id\"]\n";
 const FIELDS_MAYBE: &str = "from functools import lru_cache\n\n\n@lru_cache\ndef fields(name):\n    if not name:\n        return None\n    return [name, \"id\"]\n";
+// It becomes a registry, which its callers fill (`ResultCache::Registry`).
+const FIELDS_REGISTRY: &str =
+    "from functools import lru_cache\n\n\n@lru_cache\ndef fields(name):\n    return []\n";
 const FIELDS_USER: &str = "from pkg.fields import fields\n\n\ndef extended(name):\n    result = fields(name)\n    result.append(\"extra\")\n    return result\n";
 // `MUT114` by tuple position: a wrapper in another module returns a cached value on one exit and a
 // tuple on another, the value at the tuple's second position copied or shared.
@@ -7126,7 +7129,7 @@ from pkg.getter_field import FIELD
 
 @cache
 def shared() -> list:
-    return []
+    return [1]
 
 class Row:
     @property
@@ -13340,6 +13343,11 @@ fn steps_mut114_mut202_mut208() -> Vec<Step> {
             vec![save("pkg/fields.py", FIELDS_MAYBE)],
         )
         .present(&[("pkg/fields_user.py", "MUT114")]),
+        Step::new(
+            "the cached function becomes a registry of new lists, which its callers fill",
+            vec![save("pkg/fields.py", FIELDS_REGISTRY)],
+        )
+        .absent(&[("pkg/fields_user.py", "MUT114")]),
         Step::new(
             "the cached function returns a list on every path again",
             vec![save("pkg/fields.py", FIELDS)],

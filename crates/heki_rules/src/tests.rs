@@ -250,8 +250,8 @@ fn semantic_fixtures_all_tp_detected_and_no_tn() {
     });
     let diags = check_with_contracts(&[("tests/semantic/fixtures.py", FIXTURES)], &config, &[]);
     let (tp, tn) = expectations(FIXTURES);
-    assert_eq!(tp.len(), 92, "{tp:?}");
-    assert_eq!(tn.len(), 87, "{tn:?}");
+    assert_eq!(tp.len(), 93, "{tp:?}");
+    assert_eq!(tn.len(), 88, "{tn:?}");
     let in_range = |e: &Expect, d: &Diagnostic| e.code == d.rule_code && e.lines.contains(&d.line);
     for e in &tp {
         assert_eq!(
@@ -1142,8 +1142,8 @@ fn mut101_skips_methods_a_stale_index_does_not_summarize() {
 
 #[test]
 fn mut114_skips_callees_a_stale_index_does_not_summarize() {
-    let edited = "from functools import lru_cache\n\n@lru_cache\ndef load():\n    return []\n\ndef mutate(items):\n    items.append(1)\n\ndef use():\n    mutate(load())\n";
-    let old = "from functools import lru_cache\n\n@lru_cache\ndef load():\n    return []\n";
+    let edited = "from functools import lru_cache\n\n@lru_cache\ndef load():\n    return [1]\n\ndef mutate(items):\n    items.append(1)\n\ndef use():\n    mutate(load())\n";
+    let old = "from functools import lru_cache\n\n@lru_cache\ndef load():\n    return [1]\n";
     let diags = check_against(
         &[build("app.py", edited)],
         &[build("app.py", old)],
