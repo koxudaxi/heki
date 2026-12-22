@@ -155,7 +155,7 @@ pub(crate) mod tables {
 }
 
 use decorated::DecoratorScopes;
-pub use decorated::{CallArguments, DecoratorUse, HandsCallOn};
+pub use decorated::{CallArguments, DecoratorObjects, DecoratorUse, HandsCallOn};
 pub use fields::{
     BoundObjects, Changeable, FieldDefault, FieldValues, Generated, InitField, InitFields,
 };
@@ -2450,7 +2450,7 @@ pub struct FunctionDecl {
     pub offloaded_by: Option<String>,
     /// The objects the module binds the heads of each definition's decorators to (`sync_to_async`
     /// of `@sync_to_async(thread_sensitive=False)`), but those of the table keeping the call
-    /// (`decorators::Decorator::keeps_call`), when every definition has one: what
+    /// (`decorators::Decorator::keeps_call`), when some definition has one: what
     /// [`Self::offloading`] reads, so pass 1 tells another module's completion too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decorator_objects: Option<Box<[DecoratorObjects]>>,
@@ -2574,9 +2574,6 @@ fn changed_params(f: &IrFunction) -> (u64, u64) {
     }
     (mask, stores::thaws_params(f, &shape))
 }
-
-/// The objects one definition's decorators are bound to ([`FunctionDecl::decorator_objects`]).
-pub type DecoratorObjects = Box<[Box<str>]>;
 
 fn is_zero(mask: &u64) -> bool {
     *mask == 0
@@ -17134,22 +17131,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             getter_types.entry(&f.qualname).or_insert(t);
         }
     }
-    // `FunctionDecl::decorator_objects`: every definition of the name must have one.
-    let mut decorator_objects: FxHashMap<&str, Option<Vec<DecoratorObjects>>> =
-        FxHashMap::default();
-    for f in input
-        .ir
-        .functions
-        .iter()
-        .filter(|f| is_summarized_function(f))
-    {
-        let objects = replacing_decorator_objects(f, &decls);
-        let slot = (decorator_objects.entry(&f.qualname)).or_insert_with(|| Some(Vec::new()));
-        match slot {
-            Some(definitions) if !objects.is_empty() => definitions.push(objects),
-            _ => *slot = None,
-        }
-    }
+    let decorator_objects = decorated::decorator_objects(input.ir, &decls);
     // `FunctionDecl::call_arguments` and `hands_call_on`, joined over the definitions.
     let mut call_arguments: FxHashMap<&str, CallArguments> = FxHashMap::default();
     let mut hands_call_on: FxHashMap<&str, Option<HandsCallOn>> = FxHashMap::default();
@@ -17249,8 +17231,8 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             mutable_params,
             transform: transforms[f.qualname.as_str()].clone(),
             offloaded_by: None,
-            decorator_objects: (decorator_objects[f.qualname.as_str()].clone())
-                .map(Vec::into_boxed_slice),
+            decorator_objects: (decorator_objects.get(f.qualname.as_str()))
+                .map(|definitions| definitions.as_slice().into()),
             call_arguments: (call_arguments.get(f.qualname.as_str()).cloned()).unwrap_or_default(),
             hands_call_on: hands_call_on.get(f.qualname.as_str()).copied().flatten(),
             is_abstract: crate::is_abstract_method(&f.decorators),
@@ -21453,14 +21435,9 @@ fn definitions_run_as_written<'i>(ir: &'i ModuleIr, decls: &ModuleDecls) -> FxHa
     // name's property, and one definition is a builtin `property`.
     let mut seen: FxHashMap<&str, (bool, bool, bool)> = FxHashMap::default();
     for f in (ir.functions.iter()).filter(|f| is_summarized_function(f) && !is_overload(f)) {
-        let accessor = |d: &String| {
-            (decorator_parts(d).0.strip_prefix(f.name.as_str()))
-                .and_then(|rest| rest.strip_prefix('.'))
-                .is_some_and(|a| matches!(a, "setter" | "deleter" | "getter"))
-        };
         let (kept, accessors, property) = seen.entry(&f.qualname).or_insert((true, false, false));
         for d in &f.decorators {
-            if accessor(d) {
+            if decorated::is_own_accessor(f, d) {
                 *accessors = true;
             } else if decorators::is(d, decls, |k| k.name == "property") {
                 *property = true;
@@ -21474,16 +21451,6 @@ fn definitions_run_as_written<'i>(ir: &'i ModuleIr, decls: &ModuleDecls) -> FxHa
     (seen.into_iter())
         .filter(|(_, (kept, accessors, property))| *kept && (!accessors || *property))
         .map(|(qualname, _)| qualname)
-        .collect()
-}
-
-/// The objects the module `decls` binds the heads of `f`'s decorators to through its runtime
-/// imports (`FunctionDecl::decorator_objects`), but the table's decorators that keep the call.
-fn replacing_decorator_objects(f: &IrFunction, decls: &ModuleDecls) -> DecoratorObjects {
-    (f.decorators.iter())
-        .filter(|d| !decorators::is(d, decls, |k| k.keeps_call))
-        .filter_map(|d| decls.resolve_dotted(decorator_parts(d).0, false))
-        .map(Box::from)
         .collect()
 }
 

@@ -3,9 +3,13 @@
 //! arguments (`fn(Session(), *args, **kwargs)`). Pass 1 records the decorators of each function
 //! that decide it ([`CallArguments`]) and, of each project function, whether it hands the
 //! arguments on as a decorator ([`HandsCallOn`]). [`ProjectDecls::binds_call_arguments`] reads
-//! the two through the project, wherever the decorator is defined.
+//! the two through the project, wherever the decorator is defined. It records the decorators of
+//! each definition of a name too ([`decorator_objects`]).
 
-use super::{FunctionDecl, ModuleDecls, ProjectDecls, Symbol, bound_name, is_called_as_defined};
+use super::{
+    FunctionDecl, ModuleDecls, ProjectDecls, Symbol, bound_name, decorator_parts,
+    is_called_as_defined, is_overload, is_summarized_function,
+};
 use crate::decorators;
 use crate::types::Ty;
 use heki_ir::walk::{FnShape, Use};
@@ -26,6 +30,49 @@ const DICT_CHANGES: &[&str] = &[
     "__setitem__",
     "__delitem__",
 ];
+
+/// The objects one definition's decorators are bound to ([`FunctionDecl::decorator_objects`]).
+pub type DecoratorObjects = Box<[Box<str>]>;
+
+/// [`FunctionDecl::decorator_objects`] of the names some definition of which has one. The
+/// `typing.overload` signatures before a function and the accessors after a property's getter
+/// are one definition with it, which has the decorators of all of them, or none when one of them
+/// has none.
+pub(super) fn decorator_objects<'i>(
+    ir: &'i ModuleIr,
+    decls: &ModuleDecls,
+) -> FxHashMap<&'i str, Vec<DecoratorObjects>> {
+    let mut out: FxHashMap<&str, Vec<DecoratorObjects>> = FxHashMap::default();
+    let mut signed: FxHashSet<&str> = FxHashSet::default();
+    for f in ir.functions.iter().filter(|f| is_summarized_function(f)) {
+        let objects: DecoratorObjects = (f.decorators.iter())
+            .filter(|d| !decorators::is(d, decls, |k| k.keeps_call))
+            .filter_map(|d| decls.resolve_dotted(decorator_parts(d).0, false))
+            .map(Box::from)
+            .collect();
+        let definitions = out.entry(&f.qualname).or_default();
+        let continues = signed.remove(f.qualname.as_str())
+            || f.decorators.iter().any(|d| is_own_accessor(f, d));
+        match definitions.last_mut().filter(|_| continues) {
+            Some(all) if all.is_empty() || objects.is_empty() => *all = Box::default(),
+            Some(all) => *all = [&**all, &*objects].concat().into(),
+            None => definitions.push(objects),
+        }
+        if is_overload(f) {
+            signed.insert(&f.qualname);
+        }
+    }
+    out.retain(|_, definitions| definitions.iter().any(|d| !d.is_empty()));
+    out
+}
+
+/// Whether `decorator`, on `f`, names an accessor of the property of its own name (`@x.setter`
+/// on `def x`).
+pub(super) fn is_own_accessor(f: &IrFunction, decorator: &str) -> bool {
+    (decorator_parts(decorator).0.strip_prefix(f.name.as_str()))
+        .and_then(|rest| rest.strip_prefix('.'))
+        .is_some_and(|a| matches!(a, "setter" | "deleter" | "getter"))
+}
 
 /// Which arguments a call of a function hands its definition, through the decorators of every
 /// definition ([`FunctionDecl::call_arguments`]).

@@ -216,6 +216,16 @@ allowed-writers = [
   function, `staticmethod`, `classmethod`, `abc.abstractmethod`, `typing.override`,
   `typing.final`, and `functools.wraps` select nothing, as they return it unchanged. In
   `allowed-callers`, the table takes in the calls the decorators of its functions make.
+  A name can have several definitions, one in each branch of an `if` or a `try`, and heki judges
+  them together. `forbidden-*`, `scopes`, and `targets` select the name when one definition carries
+  a listed decorator. `allowed-*`, `allow-calls`, `invalidators`, and the `exclude` of
+  `effect-boundaries` select it when every definition carries one, so a definition without it has
+  the writes of all of them reported. A table inside the `exclude` of a table is read the opposite
+  way to the table it is in. `ends-at` and the tables in its `exclude` select the name when one
+  definition carries a listed decorator and none is undecorated, as heki does not follow the walk
+  into what `ends-at` selects. The targets of `call-owners` may call each other, and a target with
+  a definition that carries none may not. `typing.overload` signatures and the accessors of a
+  property belong to the definition they come with.
 - `methods`: a glob of the member name, so `bump` selects every method called `bump`.
 - `exclude`: function patterns or tables whose functions the table leaves out.
 

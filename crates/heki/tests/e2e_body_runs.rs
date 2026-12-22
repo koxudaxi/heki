@@ -858,6 +858,7 @@ def in_thread(fn):
 "#;
 
 const VIEWS: &str = r#"import functools
+from typing import overload
 
 import requests
 from asgiref.sync import sync_to_async
@@ -936,6 +937,19 @@ else:
 
 async def view_either():
     return await fetch_either()
+
+
+@overload
+def fetch_signed(name: str) -> str: ...
+@overload
+def fetch_signed(name: int) -> str: ...
+@sync_to_async
+def fetch_signed(name) -> str:
+    return requests.get(f"https://api.example.com/{name}", timeout=5).text
+
+
+async def view_signed():
+    return await fetch_signed("signed")
 "#;
 
 #[test]
@@ -949,12 +963,13 @@ fn offloading_decorators_and_plain_ones() {
     // The decorator factory form, `asyncify`, `database_sync_to_async` on a method, and a
     // project decorator declared in `[[tool.heki.ecosystem]]` offload; a plain
     // `functools.wraps` decorator is followed, and so is a function only one of whose
-    // definitions is offloaded.
+    // definitions is offloaded. The `typing.overload` signatures of an offloaded function are
+    // no definitions that run on the event loop.
     assert_eq!(
         found(&diags),
         vec![
-            d("app/views.py", 63, 12, "EFF101 [heuristic]", "view_logged"),
-            d("app/views.py", 79, 18, "EFF101 [heuristic]", "view_either"),
+            d("app/views.py", 64, 12, "EFF101 [heuristic]", "view_logged"),
+            d("app/views.py", 80, 18, "EFF101 [heuristic]", "view_either"),
         ],
         "{diags:#?}"
     );
