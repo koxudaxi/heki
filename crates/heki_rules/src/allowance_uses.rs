@@ -950,14 +950,26 @@ unused-allowances = "warning"
             name: "error-unused".to_owned(),
             importers: Some(vec!["app.core.*".to_owned()]),
             forbid_imports: vec!["app.web.*".to_owned()],
-            allow_imports: vec!["app.web.unused".to_owned()],
+            exclude: vec![heki_env::ImportExclusion::Importers(
+                "app.core.unused".to_owned(),
+            )],
+            unused_allowances: Some(UnusedAllowances::Error),
+            ..heki_env::ImportBoundaryRule::default()
+        });
+        cfg.import_boundaries.push(heki_env::ImportBoundaryRule {
+            name: "error-used".to_owned(),
+            importers: Some(vec!["app.core.*".to_owned()]),
+            forbid_imports: vec!["app.web.*".to_owned()],
+            allow_imports: vec!["app.web.used".to_owned()],
             unused_allowances: Some(UnusedAllowances::Error),
             ..heki_env::ImportBoundaryRule::default()
         });
         let selection = RuleSelection::resolve(&cfg.lint, &Selectors::default()).unwrap();
         let uses = AllowanceUses::of(&cfg, &selection).unwrap();
+        uses.key("import-boundaries", 2, "allow-imports").set(0);
         let failed = uses.unused_error_contracts(&cfg);
         assert!(failed.contains(&("import-boundaries", 1)));
         assert!(!failed.contains(&("import-boundaries", 0)));
+        assert!(!failed.contains(&("import-boundaries", 2)));
     }
 }

@@ -1871,17 +1871,8 @@ impl<'r, 'g> Run<'r, '_, 'g> {
             }),
             _ => None,
         };
-        let chain_hook_before = |hops: &[(Hop, ModuleRef)]| {
-            let cut_pkg = |h: Hop, to| {
-                let from = graph.name(ModuleRef::Project(h.from));
-                contracts
-                    .cuts(c, from, to, Imported::of(graph, to), None)
-                    .is_some()
-            };
-            hops.iter()
-                .any(|&(h, to)| graph.hook_before(h.from, h.site) && (!h.parent || cut_pkg(h, to)))
-                .then_some(&crate::premises::AMBIGUOUS_PACKAGE_OR_SUBMODULE)
-        };
+        let chain_hook_before =
+            |hops: &[(Hop, ModuleRef)]| contracts.chain_hook_before(c, graph, hops);
         let importer = self.importer(m);
         for &module in &reached[1..] {
             // A group naming an import judges only the importer's own: the first step.
@@ -1914,7 +1905,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 continue;
             };
             let own = r == m;
-            let reached_before_hook = !own && chain_hook_before(&hops_to(module)).is_some();
+            let mut reached_before_hook: Option<bool> = None;
             for (j, site, target) in self.counted(c, r) {
                 // A module a step imports is judged where the walk reaches it, unless the
                 // contract forbids names: only the site says which name it takes.
@@ -1925,8 +1916,12 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                     continue;
                 }
                 let mut verdict = self.verdict(c, r, site, &target, own, true);
-                if (reached_before_hook || self.graph.hook_before(r, j))
-                    && let Verdict::Breaks(_, open @ None) = &mut verdict
+                if let Verdict::Breaks(_, open @ None) = &mut verdict
+                    && (self.graph.hook_before(r, j)
+                        || (!own
+                            && *reached_before_hook.get_or_insert_with(|| {
+                                chain_hook_before(&hops_to(module)).is_some()
+                            })))
                 {
                     *open = Some(&crate::premises::AMBIGUOUS_PACKAGE_OR_SUBMODULE);
                 }

@@ -3718,10 +3718,14 @@ fn imp201_exactness_open_premises_hooks_derived_values_and_rebound_imports() {
     let p = project(
         "imp201_exactness_guards_v5",
         r#"
+[tool.heki.lint.per-file-ignores]
+"use_suppressed.py" = ["IMP201"]
+
 [[tool.heki.import-boundaries]]
 name = "plain-reject"
 importers = ["use_reject", "use_suppressed"]
 forbid-imports = ["prej.real_sub"]
+module-reads = "report"
 
 [[tool.heki.import-boundaries]]
 name = "before-hook-own-reach"
@@ -3752,10 +3756,10 @@ forbid-imports = ["unrelated.secret"]
     )
     .write("prej/other.py", "O = 1\n")
     .write("prej/real_sub.py", "R = 2\n")
-    .write("use_reject.py", "from prej import real_sub\n")
+    .write("use_reject.py", "import prej\nfrom prej import real_sub\nVAL = prej.real_sub\n")
     .write(
         "use_suppressed.py",
-        "from prej import real_sub  # heki: ignore[IMP201]\n",
+        "import prej\nfrom prej import real_sub\nVAL = prej.real_sub\n",
     )
     // 2. Before-hook `reach = "import-time"` where the importer's own site triggers a name ban.
     .write("bh2_early.py", "E = 1\n")
@@ -3776,9 +3780,11 @@ forbid-imports = ["unrelated.secret"]
     .write("hpack/sub.py", "from unrelated import secret\n")
     .write(
         "use_derived.py",
-        "import hpack\n\n\ndef via_getattr() -> object:\n    return getattr(hpack, \"sub\").secret\n\n\n\
+        "import hpack\nimport importlib\n\n\ndef via_getattr() -> object:\n    return getattr(hpack, \"sub\").secret\n\n\n\
          def via_dict(flag: bool) -> object:\n    d = {\"k\": hpack.sub}\n    u = {**d}\n    \
-         m = u[\"k\"] if flag else hpack.sub\n    return m.secret\n",
+         m = u[\"k\"] if flag else hpack.sub\n    return m.secret\n\n\n\
+         def via_param_and_unpacked(name: str, loader: object = importlib, *args: object) -> object:\n    \
+         loader.import_module(\"unrelated.secret\")\n    return __import__(name, *args)\n",
     )
     // 4. Cross-module alias rebind and project star-import rebind of `importlib`.
     .write(
@@ -3867,8 +3873,9 @@ reach = "import-time"
 
 [[tool.heki.import-boundaries]]
 name = "explicit-load-exact"
-importers = ["use_explicit_sub", "use_root_importlib"]
-forbid-imports = ["unrelated.secret"]
+importers = ["use_explicit_sub", "use_root_importlib", "use_root_rel"]
+forbid-imports = ["unrelated.secret", "unrelated"]
+module-reads = "report"
 "#,
     );
     // Root `__init__.py` hook serving `importlib` must NOT suppress `from importlib import ...`.
@@ -3918,6 +3925,10 @@ forbid-imports = ["unrelated.secret"]
     .write(
         "use_root_importlib.py",
         "from importlib import import_module\n\n\ndef run() -> object:\n    return import_module(\"unrelated.secret\")\n",
+    )
+    .write(
+        "use_root_rel.py",
+        "from . import unrelated\nVAL = unrelated\n",
     );
 
     let (_, out, err) = p.heki(&["check", "--output-format", "json"]);
@@ -3946,4 +3957,95 @@ forbid-imports = ["unrelated.secret"]
             "explicit load in {path} must stay exact IMP201: {diags:#?}"
         );
     }
+
+    // 6. Bare global `importlib` inside a package defining `__getattr__`, package binding
+    // shadowing a sibling submodule, dotted module alias through a hook, named allowance on a
+    // before-hook reach path, and cyclic alias hop cap.
+    let p2 = project(
+        "imp201_exactness_guards_v7",
+        r#"
+[[tool.heki.import-boundaries]]
+name = "lazy-pkg-own-import"
+importers = ["lazypkg"]
+forbid-imports = ["unrelated.secret"]
+
+[[tool.heki.import-boundaries]]
+name = "shadowed-sub-and-dotted-alias"
+importers = ["use_shadow", "use_dotted", "use_cyc"]
+forbid-imports = ["unrelated.secret"]
+
+[[tool.heki.import-boundaries]]
+name = "before-hook-named-allow"
+importers = ["use_bh_allow"]
+allow-imports = ["bh4.s*"]
+forbid-imports = ["json"]
+reach = "all"
+"#,
+    );
+    p2.write("unrelated/__init__.py", "")
+        .write("unrelated/secret.py", "S = 1\n")
+        .write(
+            "lazypkg/__init__.py",
+            "import importlib\n\n\ndef __getattr__(name: str) -> object:\n    \
+             return importlib.import_module(\"unrelated.secret\")\n",
+        )
+        .write(
+            "shad/__init__.py",
+            "class Other:\n    def import_module(self, n: str) -> int:\n        return 42\n\n\nsub = Other()\n",
+        )
+        .write("shad/sub.py", "from importlib import import_module\n")
+        .write(
+            "use_shadow.py",
+            "from shad import sub\n\n\ndef run() -> object:\n    return sub.import_module(\"unrelated.secret\")\n",
+        )
+        .write(
+            "dhooks/__init__.py",
+            "class Dummy:\n    def import_module(self, n: str) -> int:\n        return 42\n\n\n\
+             def __getattr__(name: str) -> Dummy:\n    return Dummy()\n",
+        )
+        .write("dhooks/sub.py", "from importlib import import_module\n")
+        .write(
+            "use_dotted.py",
+            "import dhooks\nloader = dhooks.sub.import_module\n\n\n\
+             def run() -> object:\n    return loader(\"unrelated.secret\")\n",
+        )
+        .write("cyc_a.py", "from cyc_b import load\n")
+        .write("cyc_b.py", "from cyc_a import load\n")
+        .write(
+            "use_cyc.py",
+            "from cyc_a import load\n\n\ndef run() -> object:\n    return load(\"unrelated.secret\")\n",
+        )
+        .write("bh4_helper.py", "import json\n")
+        .write(
+            "bh4/__init__.py",
+            "import bh4_helper\n\n\ndef __getattr__(name: str) -> int:\n    \
+             if name == \"sub\":\n        return 42\n    raise AttributeError(name)\n",
+        )
+        .write("bh4/sub.py", "X = 1\n")
+        .write("use_bh_allow.py", "from bh4 import sub\n");
+
+    let (_, out2, err2) = p2.heki(&["check", "--output-format", "json"]);
+    assert!(!out2.is_empty(), "{err2}");
+    let diags2: Vec<Value> = serde_json::from_str(&out2).unwrap();
+    assert!(
+        diags2.iter().any(|d| d["path"] == "lazypkg/__init__.py"
+            && d["rule_code"] == "IMP201"
+            && d["certainty"] == "exact"),
+        "bare global importlib inside __getattr__ package must emit exact IMP201: {diags2:#?}"
+    );
+    for path in ["use_shadow.py", "use_dotted.py", "use_cyc.py"] {
+        assert!(
+            diags2
+                .iter()
+                .all(|d| !(d["path"] == path && d["rule_code"] == "IMP201")),
+            "shadowed/hooked loader in {path} must not emit IMP201: {diags2:#?}"
+        );
+    }
+    assert!(
+        diags2
+            .iter()
+            .filter(|d| d["path"] == "use_bh_allow.py" && d["rule_code"] == "IMP201")
+            .all(|d| d["certainty"] == "heuristic"),
+        "named allowance on before-hook reach path must stay heuristic: {diags2:#?}"
+    );
 }

@@ -4252,7 +4252,7 @@ fn recommend_layers_and_walls_cover_unresolved_imports_unmatched_pairs_cycles_an
             "[project]\nname = \"t\"\n\n[tool.heki.lint]\nunmatched-contract-entries = \"warning\"\n\n\
              [[tool.heki.import-boundaries]]\nname = \"stale\"\nimporters = [\"app.other.*\"]\n\
              forbid-imports = [\"app.web.*\"]\n\
-             exclude = [{ importer = \"app.other.missing\", imported = \"app.web.missing\" }]\n",
+             exclude = [\"app.other.missing\", { importer = \"app.other.missing\", imported = \"app.web.missing\" }]\n",
         )
         .write("app/__init__.py", "")
         .write("app/core/__init__.py", "")
@@ -4261,6 +4261,8 @@ fn recommend_layers_and_walls_cover_unresolved_imports_unmatched_pairs_cycles_an
         .write("app/other/o.py", "Y = 2\n")
         .write("app/web/__init__.py", "")
         .write("app/web/v.py", "from app.core.a import X\n");
+    let (code_warn, _, err_warn) = p_warn.heki(&["check"]);
+    assert_eq!(code_warn, 0, "{err_warn}");
     let r_warn = recommend_json(&p_warn, &["--all"]);
     assert!(
         contracts_of(&r_warn, "import-boundaries")

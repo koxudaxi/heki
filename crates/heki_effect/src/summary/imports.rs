@@ -1000,30 +1000,49 @@ impl Extractor<'_> {
     }
 
     /// Whether looking up `attr` on project module `module` may be intercepted by a package
-    /// `__getattr__` hook directly or through re-exported `from`-imports / module-level aliases
-    /// (bounded to 8 alias hops so cycles terminate in constant time).
-    fn attr_from_hook(&self, module: &str, attr: &str) -> bool {
+    /// `__getattr__` hook or a package attribute shadowing a sibling submodule, directly (when
+    /// `check_first` is true; false for bare global reads inside `module` itself) or through
+    /// re-exported `from`-imports and module-level aliases (conservatively returning `true` if
+    /// alias resolution exceeds 8 hops).
+    fn attr_from_hook(&self, module: &str, attr: &str, check_first: bool) -> bool {
         const MAX_HOPS: usize = 8;
         let project = self.cx.project;
         let mut stack: Vec<(&str, &str)> = vec![(module, attr)];
         let mut hops = 0usize;
         while let Some((cur_mod, cur_attr)) = stack.pop() {
-            if project.package_hook_may_serve(cur_mod, cur_attr) {
-                return true;
+            if check_first || hops > 0 {
+                if project.package_hook_may_serve(cur_mod, cur_attr) {
+                    return true;
+                }
+                let sub_fqn = format!("{cur_mod}.{cur_attr}");
+                if project.module(&sub_fqn).is_some()
+                    && project.module(cur_mod).is_some_and(|m| {
+                        m.binds(cur_attr)
+                            && m.fixed_import(cur_attr).map(String::as_str)
+                                != Some(sub_fqn.as_str())
+                    })
+                {
+                    return true;
+                }
             }
             if hops >= MAX_HOPS {
-                continue;
+                return true;
             }
             hops += 1;
             let Some(m) = project.module(cur_mod) else {
                 continue;
             };
-            let next_paths = m
-                .imports
+            if let Some(raw) = m.imports.get(cur_attr)
+                && let Some((parent, leaf)) = raw.rsplit_once('.')
+                && (parent, leaf) != (cur_mod, cur_attr)
+            {
+                stack.push((parent, leaf));
+            }
+            let aliases = m
+                .aliases
                 .get(cur_attr)
                 .map(String::as_str)
                 .into_iter()
-                .chain(m.aliases.get(cur_attr).map(String::as_str))
                 .chain(
                     m.alias_paths
                         .get(cur_attr)
@@ -1031,9 +1050,11 @@ impl Extractor<'_> {
                         .flatten()
                         .map(String::as_str),
                 );
-            for raw in next_paths {
-                if let Some((parent, leaf)) = raw.rsplit_once('.') {
-                    stack.push((parent, leaf));
+            for raw in aliases {
+                for (dot, _) in raw.match_indices('.') {
+                    let rest = &raw[dot + 1..];
+                    let leaf = rest.split('.').next().unwrap_or(rest);
+                    stack.push((&raw[..dot], leaf));
                 }
             }
         }
@@ -1041,15 +1062,15 @@ impl Extractor<'_> {
     }
 
     /// Whether the defining instruction of `v` directly performs a lookup that a package
-    /// `__getattr__` hook may intercept (attribute access, `getattr` with constant/module-const
-    /// name, `from`-import, or global load of a hooked import/alias).
+    /// `__getattr__` hook or shadowed submodule binding may intercept (attribute access, `getattr`
+    /// with constant/module-const name, `from`-import, or global load of a hooked import/alias).
     fn inst_from_hook(&self, v: VarId) -> bool {
         let Some(inst) = self.defs.get(&v) else {
             return false;
         };
         match &inst.kind {
             InstKind::AttrLoad { obj, attr, .. } => {
-                matches!(self.val(*obj).map(Val::closed), Some(Val::Ref(pkg)) if self.attr_from_hook(pkg, attr))
+                matches!(self.val(*obj).map(Val::closed), Some(Val::Ref(pkg)) if self.attr_from_hook(pkg, attr, true))
             }
             InstKind::Call {
                 callee_var, args, ..
@@ -1058,7 +1079,7 @@ impl Extractor<'_> {
                 .and_then(|o| self.val(*o).map(Val::closed))
                 .zip(args.get(1).and_then(|a| self.resolved_str(*a)))
                 .is_some_and(
-                    |(obj, attr)| matches!(obj, Val::Ref(pkg) if self.attr_from_hook(pkg, &attr)),
+                    |(obj, attr)| matches!(obj, Val::Ref(pkg) if self.attr_from_hook(pkg, &attr, true)),
                 ),
             InstKind::Import {
                 module: Some(_),
@@ -1066,20 +1087,17 @@ impl Extractor<'_> {
                 relative,
                 ..
             } => {
-                let target = self.cx.import_target(inst.span);
-                let from_pkg = match target {
-                    Some(full) => full
-                        .strip_suffix(name.as_str())
+                let from_pkg = self.cx.import_target(inst.span).and_then(|full| {
+                    full.strip_suffix(name.as_str())
                         .and_then(|prefix| prefix.strip_suffix('.'))
                         .or_else(|| {
                             (*relative && full == name).then_some(heki_semantic::RootPackage::FILE)
-                        }),
-                    None => None,
-                };
-                from_pkg.is_some_and(|pkg| self.attr_from_hook(pkg, name))
+                        })
+                });
+                from_pkg.is_some_and(|pkg| self.attr_from_hook(pkg, name, true))
             }
             InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. } => {
-                self.attr_from_hook(&self.cx.module.module_name, name)
+                self.attr_from_hook(&self.cx.module.module_name, name, false)
             }
             _ => false,
         }

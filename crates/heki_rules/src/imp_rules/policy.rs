@@ -2,9 +2,9 @@
 //! `heki recommend` to check existing coverage and verify inherited defaults do not neutralize
 //! a proposed layer boundary.
 
-use super::{ImportContracts, ImportPattern, Imported, Importer};
+use super::{Hop, ImportContracts, ImportPattern, Imported, Importer};
 use heki_effect::ProjectDecls;
-use heki_effect::imports::{ModuleRef, Timing};
+use heki_effect::imports::{ImportGraph, ModuleRef, Timing};
 use heki_env::ImportBoundaryRule;
 use heki_ir::walk::Answer;
 
@@ -241,6 +241,25 @@ impl<'c> ImportPolicy<'c> {
 }
 
 impl ImportContracts<'_> {
+    /// Whether any hop along `hops` passes through a `BeforeHook` site on its submodule branch
+    /// or on a parent package branch that contract `c` allows/excludes.
+    pub(super) fn chain_hook_before(
+        &self,
+        c: usize,
+        graph: &ImportGraph<'_>,
+        hops: &[(Hop, ModuleRef)],
+    ) -> Option<&'static crate::premises::OpenCause> {
+        let cut_pkg = |h: Hop, to| {
+            let from = graph.name(ModuleRef::Project(h.from));
+            let site = graph.sites(h.from).expect("a hop is at a site")[h.site].0;
+            self.cuts(c, from, to, Imported::of(graph, to).at(site), None)
+                .is_some()
+        };
+        hops.iter()
+            .any(|&(h, to)| graph.hook_before(h.from, h.site) && (!h.parent || cut_pkg(h, to)))
+            .then_some(&crate::premises::AMBIGUOUS_PACKAGE_OR_SUBMODULE)
+    }
+
     /// Whether an `exclude` pair in contract `c` cuts an ambiguous `PackageOrSubmodule` hop on
     /// its submodule resolution, marking matched exclusion entries as used.
     pub(super) fn cuts_submodule(

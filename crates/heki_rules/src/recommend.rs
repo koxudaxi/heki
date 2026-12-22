@@ -815,16 +815,9 @@ fn analyze_reading_unused(
     ) {
         let cfg_ref = &indexed.project.env.cfg;
         for u in unmatched {
-            let fails = match unmatched_mode {
-                Some(heki_env::UnmatchedEntries::Error) => true,
-                None => {
-                    u.fails_by_default()
-                        && matches!(u.kind.as_str(), "import-boundaries" | "effect-boundaries")
-                }
-                Some(heki_env::UnmatchedEntries::Warning | heki_env::UnmatchedEntries::Ignore) => {
-                    false
-                }
-            };
+            let fails = unmatched_mode == Some(heki_env::UnmatchedEntries::Error)
+                || (u.fails_by_default()
+                    && matches!(u.kind.as_str(), "import-boundaries" | "effect-boundaries"));
             if !fails {
                 continue;
             }

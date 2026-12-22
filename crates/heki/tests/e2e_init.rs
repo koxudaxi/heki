@@ -3407,7 +3407,22 @@ fn init_coarse_ready_selection_matches_announced_count_when_medium_import_bounda
         )
         .write(
             "app/core/legacy.py",
-            "from app.web.a import helper\n\n\ndef old() -> int:\n    return helper()\n",
+            "import sqlite3\nfrom app.web.a import helper\n\n\n\
+             def old(c: sqlite3.Connection) -> int:\n    c.execute(\"SELECT 1\")\n    return helper()\n",
+        )
+        .write("app/db/__init__.py", "")
+        .write(
+            "app/db/repo.py",
+            "import sqlite3\n\n\n\
+             def q1(c: sqlite3.Connection) -> None: c.execute(\"SELECT 1\")\n\
+             def q2(c: sqlite3.Connection) -> None: c.execute(\"SELECT 1\")\n\
+             def q3(c: sqlite3.Connection) -> None: c.execute(\"SELECT 1\")\n\
+             def q4(c: sqlite3.Connection) -> None: c.execute(\"SELECT 1\")\n\
+             def q5(c: sqlite3.Connection) -> None: c.execute(\"SELECT 1\")\n\
+             def q6(c: sqlite3.Connection) -> None: c.execute(\"SELECT 1\")\n\
+             def q7(c: sqlite3.Connection) -> None: c.execute(\"SELECT 1\")\n\
+             def q8(c: sqlite3.Connection) -> None: c.execute(\"SELECT 1\")\n\
+             def q9(c: sqlite3.Connection) -> None: c.execute(\"SELECT 1\")\n",
         )
         .write("app/web/__init__.py", "")
         .write(
@@ -3427,7 +3442,8 @@ fn init_coarse_ready_selection_matches_announced_count_when_medium_import_bounda
     assert_eq!(code, 0, "{stderr}");
     let none_cfg = p_none.read("heki.toml");
     assert!(
-        none_cfg.contains("# [[import-boundaries]]"),
-        "expected commented medium import boundary:\n{none_cfg}"
+        none_cfg.contains("# [[effect-boundaries]]")
+            && none_cfg.contains("# [[import-boundaries]]"),
+        "expected commented medium effect and import boundaries:\n{none_cfg}"
     );
 }
