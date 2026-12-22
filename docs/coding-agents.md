@@ -24,11 +24,11 @@ root.
 
 A diagnostic sits where the problem shows, which is often not the file that was edited. Adding
 `requests.get` to a helper in `app/users.py` makes `EFF101` report at `app/api.py`, in the
-`async def` that reaches it through two helpers. A change can also add a report in a file it left
-alone without a call chain through it (a re-export, an annotation another module relied on, or
-`@lru_cache` added to `base_headers` in the [example](index.md#example), whose `MUT114` report
-sits in `app/api.py` with no related location in `app/config.py`). So the check before finishing
-runs on the whole project.
+`async def` that reaches it through two helpers (the [example](index.md#example)). A change can
+also add a report in a file it left alone without a call chain through it (a re-export, an
+annotation another module relied on, or `@lru_cache` added to a function whose result a caller in
+another file changes in place: the `MUT114` report sits at the caller, with no related location in
+the function's file). So the check before finishing runs on the whole project.
 
 To see only the diagnostics a change reaches, for example in a repository with many findings no
 baseline records, or for one part of a change, pass the changed files to `--touched`, or name them
