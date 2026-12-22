@@ -5,7 +5,7 @@
 //! they cannot: an attribute or method named like a target, accessed on an object of unknown
 //! class (a parameter no caller types, a loop variable, an untyped call result, `Any`, a
 //! protocol whose implementations heki cannot list), and an attribute name computed at run time
-//! written on an instance of a target class or on an object of unknown class. Each is one
+//! written on a target class, an instance of one, or an object of unknown class. Each is one
 //! finding at the access, so a baseline
 //! ratchets them down as annotations and refactorings make the accesses visible to the typed
 //! rules.

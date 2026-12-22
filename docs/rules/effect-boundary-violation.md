@@ -211,7 +211,7 @@ unannotated `job`), a function it does not model (`eval`, a body too large) or w
 stub declares, and a write of an attribute `forbid-writes` names on an object of
 unknown class or under a name computed at run time (`thing.required = True` of an unannotated
 `thing`, `setattr(thing, name, v)`. The report names the class when the object is an instance of
-a project class), a name computed at run time written in the namespace of a project module
+a project class or its class object), a name computed at run time written in the namespace of a project module
 whose names they name (`vars(api).clear()`, `setattr(api, name, v)` for `pkg.api.LIMIT`), an item stored or deleted with the subscript syntax on an
 object of unknown class where they name the items of a class (`box["k"] = v` for `Imports[*]`,
 target `unresolved-writes:[*]`), and a read of an attribute `forbid-reads` names on an object of

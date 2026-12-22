@@ -247,7 +247,7 @@ fn a_module_type_subclass_is_written_as_the_class() {
             eff(
                 18,
                 &format!(
-                    "`f31` writes an attribute named at run time on an instance of `pkg.m.LazyModule` (with `setattr`), {CANNOT}"
+                    "`f31` writes an attribute named at run time on `pkg.m.LazyModule` (with `setattr`), {CANNOT}"
                 )
             ),
         ]

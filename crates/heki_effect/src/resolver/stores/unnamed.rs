@@ -13,7 +13,7 @@ use super::super::{
     Asker, KeyKind, ModuleDecls, ProjectDecls, TypeCtx, binding, names_in_one, tables,
 };
 use super::{
-    AttrName, AttrOp, CLASS_FIRST_METHODS, HandedClasses, Handovers, ParamStores, Ty,
+    AttrName, AttrOp, CLASS_FIRST_METHODS, Classifier, HandedClasses, Handovers, ParamStores, Ty,
     any_module_key, handed_to, outside_project, raw_attr_op, sees, untyped_key,
 };
 
@@ -762,6 +762,17 @@ impl NamedCall<'_> {
             || crate::summary::names_only_symbol(symbol)
             || crate::ownership::handed_back(symbol, self.args, self.star_from)
                 .is_some_and(|back| back != value)
+    }
+}
+
+impl Classifier<'_, '_> {
+    /// Whether `name` is one of a function `obj` has already: listed of the same object, or of
+    /// the same class read again by name.
+    pub(super) fn names_function(&self, name: &AttrName<'_>, obj: VarId) -> bool {
+        let (root, ty) = (|v| self.s.shape.copy_root(v), |v| self.types.ty(v));
+        let class = matches!(ty(obj), Some(Ty::Ref(c)) if self.cx.project.is_project_class(c));
+        matches!(name, AttrName::FunctionOf(of)
+            if root(*of) == root(obj) || class && ty(*of) == ty(obj))
     }
 }
 

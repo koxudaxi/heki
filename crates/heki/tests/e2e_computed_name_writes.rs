@@ -186,8 +186,8 @@ fn diagnostics(p: &Project) -> Vec<Value> {
 }
 
 /// `(function, kind)` of every report: `write:<attr>` for a write of `Node.<attr>`,
-/// `unknown:Node` for a computed name on an instance of `Node`, `unknown:<attr>` for a write
-/// of `<attr>` on an object of unknown class, and `unknown:*` for a computed name on one.
+/// `unknown:Node` for a computed name on `Node` or an instance of it, `unknown:<attr>` for a
+/// write of `<attr>` on an object of unknown class, and `unknown:*` for a computed name on one.
 fn reported(diags: &[Value]) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = diags
         .iter()
@@ -196,7 +196,7 @@ fn reported(diags: &[Value]) -> Vec<(String, String)> {
             let function = message.split('`').nth(1).unwrap_or_default().to_owned();
             let kind = if let Some(rest) = message.split("writes `Node.").nth(1) {
                 format!("write:{}", rest.split('`').next().unwrap())
-            } else if message.contains("named at run time on an instance of `pkg.model.Node`") {
+            } else if message.contains("named at run time on `pkg.model.Node`") {
                 "unknown:Node".to_owned()
             } else if message.contains("named at run time on an object of unknown class") {
                 "unknown:*".to_owned()
@@ -244,6 +244,286 @@ fn computed_names_take_the_constants_the_calls_pass_and_the_class_of_self() {
         .write("pkg/m.py", USE);
     let diags = diagnostics(&p);
     assert_eq!(reported(&diags), expected(USE), "{diags:#?}");
+}
+
+const CLASS_OBJECT_USE: &str = r#"from pkg.model import Node
+
+
+class Plain:
+    pass
+
+
+def put(kind: type[Node], key: str, value: object) -> None:
+    setattr(kind, key, value)
+
+
+def f01_run_time_name(key: str) -> None:
+    setattr(Node, key, 1)  # unknown:Node
+
+
+def f02_constants_handed_to_the_write() -> None:
+    put(Node, "flag", 1)  # write:flag
+    put(Node, "_other", 1)
+
+
+def f03_name_of_the_scope_function(key: str) -> None:
+    put(Node, key, 1)  # unknown:Node
+
+
+def f04_name_no_target_fits(kind: str) -> None:
+    setattr(Node, f"visit_{kind}", 1)
+
+
+def f05_one_of_two_classes(plain: bool, key: str) -> None:
+    kind = dict if plain else Node
+    setattr(kind, key, 1)
+
+
+def put_on_type(node: Node, key: str, value: object) -> None:
+    setattr(type(node), key, value)
+
+
+def f06_constants_handed_on_with_an_instance(node: Node) -> None:
+    put_on_type(node, "flag", 1)  # write:flag
+    put_on_type(node, "_other", 1)
+
+
+def f07_another_constant_handed_on_with_an_instance(node: Node) -> None:
+    put_on_type(node, "_other", 1)
+
+
+def put_on_type_of_either(value: Node | Plain, key: str) -> None:
+    setattr(type(value), key, 1)
+
+
+def f08_names_handed_on_with_either(node: Node, plain: Plain) -> None:
+    put_on_type_of_either(node, "_other")
+    put_on_type_of_either(plain, "flag")
+
+
+def f09_namespace_that_takes_no_store(key: str) -> None:
+    vars(Node)[key] = 1
+    del Node.__dict__[key]
+"#;
+
+/// A name computed at run time on the class object of `Node` may be any target on `Node`, and a
+/// constant the calls pass for the name is that attribute alone. An object that may be the class
+/// object of one of several classes gives no report, and a class's namespace takes no store.
+#[test]
+fn a_boundary_judges_run_time_names_on_a_class_object() {
+    let p = Project::new("computed_name_writes_class_object");
+    p.write("pyproject.toml", CONFIG)
+        .write("pkg/__init__.py", "")
+        .write("pkg/model.py", MODEL)
+        .write("pkg/m.py", CLASS_OBJECT_USE);
+    let diags = diagnostics(&p);
+    assert_eq!(reported(&diags), expected(CLASS_OBJECT_USE), "{diags:#?}");
+}
+
+/// Writes on class objects, each under the constant name ATTR (`<object>_constant`) and under a
+/// name computed at run time (`<object>_computed`).
+const CLASS_OBJECT_PAIRS: &str = r#"class Base:
+    mode = 0
+    level = 0
+    limit: int
+
+
+class Parser(Base):
+    mode = 1
+    limit: int
+
+    def __init__(self) -> None:
+        self.level = 1
+
+    @classmethod
+    def method_constant(cls) -> None:
+        cls.ATTR = 1
+
+    @classmethod
+    def method_computed(cls, key: str) -> None:
+        setattr(cls, key, 1)
+
+
+class Sub(Parser):
+    pass
+
+
+def named_constant() -> None:
+    Parser.ATTR = 1
+
+
+def named_computed(key: str) -> None:
+    setattr(Parser, key, 1)
+
+
+def annotated_constant(kind: type[Parser]) -> None:
+    kind.ATTR = 1
+
+
+def annotated_computed(kind: type[Parser], key: str) -> None:
+    setattr(kind, key, 1)
+
+
+def type_of_constant(parser: Parser) -> None:
+    del type(parser).ATTR
+
+
+def type_of_computed(parser: Parser, key: str) -> None:
+    delattr(type(parser), key)
+
+
+def subclass_constant() -> None:
+    Sub.ATTR = 1
+
+
+def subclass_computed(key: str) -> None:
+    setattr(Sub, key, 1)
+
+
+def either_constant(flag: bool) -> None:
+    kind = Sub if flag else Base
+    kind.ATTR = 1
+
+
+def either_computed(flag: bool, key: str) -> None:
+    setattr(Sub if flag else Base, key, 1)
+
+
+def type_of_either_constant(value: Parser | Base) -> None:
+    type(value).ATTR = 1
+
+
+def type_of_either_computed(value: Parser | Base, key: str) -> None:
+    setattr(type(value), key, 1)
+
+
+def base_constant() -> None:
+    Base.ATTR = 1
+
+
+def base_computed(key: str) -> None:
+    setattr(Base, key, 1)
+"#;
+
+/// A name computed at run time on a class object is judged as the target's own name written
+/// there, whether the class body binds the target (`mode`), only `__init__` sets it (`level`) or
+/// an annotation alone declares it (`limit`). The class above the target's is none of its
+/// classes, and one of several classes is reported under neither name.
+#[test]
+fn a_run_time_name_on_a_class_object_is_judged_as_the_name_of_the_target() {
+    for attr in ["mode", "level", "limit"] {
+        let p = Project::new(&format!("computed_name_writes_class_pairs_{attr}"));
+        let config = format!(
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT201\", \"MUT205\", \"EFF201\"]\n\n[[tool.heki.write-owners]]\nname = \"parser\"\ntargets = [\"m.Parser.{attr}\"]\nallowed-writers = [\"m.Parser.__init__\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"m\"]\nforbid-writes = [\"m.Parser.{attr}\"]\nunresolved = \"report\"\n"
+        );
+        p.write("pyproject.toml", &config)
+            .write("m.py", &CLASS_OBJECT_PAIRS.replace("ATTR", attr));
+        let diags = diagnostics(&p);
+        let reported = |rule: &str, suffix: &str| -> Vec<&str> {
+            let mut objects: Vec<_> = (diags.iter())
+                .filter(|d| d["rule_code"] == rule)
+                .filter_map(|d| d["qualname"].as_str().unwrap().strip_suffix(suffix))
+                .collect();
+            objects.sort_unstable();
+            objects
+        };
+        for (rule, suffix) in [
+            ("MUT201", "_constant"),
+            ("EFF201", "_constant"),
+            ("MUT205", "_computed"),
+            ("EFF201", "_computed"),
+        ] {
+            assert_eq!(
+                reported(rule, suffix),
+                ["Parser.method", "annotated", "named", "subclass", "type_of"],
+                "{attr} {rule} {suffix}: {diags:#?}"
+            );
+        }
+    }
+}
+
+/// The writes of [`CLASS_OBJECT_PAIRS`]'s kinds as code makes them, with the default mode of an
+/// owner contract.
+const CONFIGURED_PARSER: &str = r#"class Parser:
+    mode = "strict"
+
+    @classmethod
+    def configure(cls, name, value):
+        setattr(cls, name, value)  # reported
+
+
+def allowed():
+    pass
+
+
+def by_class(name, value):
+    setattr(Parser, name, value)  # reported
+
+
+def by_type(cls: type[Parser], name, value):
+    setattr(cls, name, value)  # reported
+
+
+def direct(value):
+    Parser.mode = value  # reported
+"#;
+
+/// Without type annotations on the names and values, every write of the class attribute is
+/// reported, by its name and under a computed one.
+#[test]
+fn functions_configuring_a_class_are_reported() {
+    let p = Project::new("computed_name_writes_configured");
+    p.write("heki.toml", "[[write-owners]]\nname = \"mode\"\ntargets = [\"pkg.parser.Parser.mode\"]\nallowed-writers = [\"pkg.parser.allowed\"]\nunresolved = \"unique\"\n")
+        .write("pkg/__init__.py", "")
+        .write("pkg/parser.py", CONFIGURED_PARSER);
+    let diags = diagnostics(&p);
+    let found: Vec<_> = (diags.iter())
+        .map(|d| {
+            (
+                d["line"].as_u64().unwrap(),
+                d["rule_code"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (6, "MUT205"),
+            (14, "MUT205"),
+            (18, "MUT205"),
+            (22, "MUT201")
+        ],
+        "{diags:#?}"
+    );
+}
+
+/// A helper writing a computed name on an instance and on its class makes one report of two
+/// sites, so a baseline recording the write on the instance does not take the one on the class.
+#[test]
+fn a_baseline_counts_run_time_names_on_an_instance_and_on_its_class() {
+    let p = Project::new("computed_name_writes_class_baseline");
+    let helper = "from pkg.model import Node\n\n\ndef put(node: Node, key: str) -> None:\n    setattr(node, key, 1)\n";
+    let baseline = ["--baseline", "heki-baseline.toml"];
+    p.write("pyproject.toml", CONFIG)
+        .write("pkg/__init__.py", "")
+        .write("pkg/model.py", MODEL)
+        .write("pkg/put.py", helper)
+        .write(
+            "pkg/m.py",
+            "from pkg.model import Node\nfrom pkg.put import put\n\n\ndef f(node: Node, key: str) -> None:\n    put(node, key)\n",
+        );
+    assert_eq!(
+        p.check(&[baseline[0], baseline[1], "--update-baseline"]).0,
+        0
+    );
+    assert_eq!(p.check(&baseline).0, 0);
+    p.write(
+        "pkg/put.py",
+        &format!("{helper}    setattr(Node, key, 1)\n"),
+    );
+    let (code, stdout, stderr) = p.check(&baseline);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(stderr.contains("allows 1 site(s), found 2"), "{stderr}");
 }
 
 /// Without `unresolved = "report"`, a name the calls pass on an object of unknown class is
@@ -1033,6 +1313,11 @@ def past_the_class(obj: object) -> None:
 def by_dict(parser: Parser) -> None:
     for name, method in inspect.getmembers(parser, inspect.ismethod):
         parser.__dict__[name] = method  # listed
+
+
+def of_the_class_by_name() -> None:
+    for name, method in inspect.getmembers(Parser, inspect.isfunction):
+        setattr(Parser, name, method)  # listed
 
 
 def patched(cls: type[T]) -> None:
