@@ -255,7 +255,7 @@ fn blind_spot(report: &RecommendReport) -> Option<String> {
 /// The source roots the block adds, and the `src` key that adds them.
 fn source_root(report: &RecommendReport) -> Option<String> {
     let src = (report.config_toml.lines()).find(|l| l.starts_with("src = "))?;
-    let roots: Vec<&blind_spots::SourceRoot> = (report.blind_spots.source_roots.iter())
+    let roots: Vec<&super::source_roots::SourceRoot> = (report.blind_spots.source_roots.iter())
         .filter(|r| r.in_block)
         .collect();
     let imports: usize = roots.iter().map(|r| r.imports).sum();

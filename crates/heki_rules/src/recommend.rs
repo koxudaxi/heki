@@ -18,6 +18,7 @@ pub mod contracts;
 pub mod premises;
 pub mod rules;
 mod scopes;
+pub mod source_roots;
 mod takeaways;
 pub mod types;
 
@@ -129,7 +130,7 @@ pub struct Request<'a> {
 pub struct Surroundings {
     /// The Python files below the root the paths leave out, and those files as read (none when
     /// the census was cut short: the advice reads no file then).
-    left_out: (LeftOut, Vec<blind_spots::LeftOutFile>),
+    left_out: (LeftOut, Vec<source_roots::LeftOutFile>),
     /// Whether a summary snapshot is saved at the project root.
     snapshot_saved: bool,
     /// The type checker the project configures.
@@ -511,13 +512,9 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     }
     let project = any_slots::trial(project, selection, &mut discovered.unresolved, slot_edits)?;
     let left_out_files = (!left_out.truncated).then_some(&left_out_files[..]);
-    let mut roots = blind_spots::source_roots(
-        &project,
-        decls.decls(),
-        left_out_files,
-        baseline.as_ref(),
-        shown,
-    );
+    let searched = source_roots::Searched::of(&project);
+    let missed = source_roots::Missed::of(searched, left_out_files);
+    let mut roots = missed.tried(decls.decls(), baseline.as_ref(), shown);
     if !roots.candidates.is_empty() {
         runs.push(Run {
             label: RunLabel::SourceRoots,
@@ -839,106 +836,6 @@ fn under_source_roots(
     Ok((project, generated, decls, reaching_renamed))
 }
 
-/// Declarations of `project` (plus `left_out` files, if any) under `layout`, reusing already
-/// parsed project files whose module identity is unchanged.
-fn declarations_with_layout(
-    project: &Project,
-    left_out: &[blind_spots::LeftOutFile],
-    layout: &heki_effect::ModuleLayout,
-) -> ProjectDeclarations {
-    let env = &project.env;
-    let reparsed_project: Vec<ParsedFile> = crate::par::each(
-        project
-            .files
-            .iter()
-            .filter(|f| {
-                let (name, is_pkg) = crate::project::module_of(&f.rel, &f.path, layout);
-                name != f.module_name
-                    || is_pkg != f.is_package
-                    || layout.root_package.is_some() != f.root_package.is_some()
-            })
-            .collect::<Vec<_>>(),
-        |f| {
-            crate::project::ProjectFile::new(
-                &f.path,
-                f.rel.clone(),
-                f.source.clone(),
-                layout,
-                &env.cfg.test_files,
-            )
-            .parse(env.runtime)
-        },
-    )
-    .into_iter()
-    .filter_map(Result::ok)
-    .collect();
-    let reparsed_left_out: Vec<ParsedFile> = crate::par::each(
-        left_out
-            .iter()
-            .filter_map(|file| file.read.as_ref())
-            .collect::<Vec<_>>(),
-        |facts| {
-            crate::project::ProjectFile::new(
-                &facts.path,
-                facts.rel.clone(),
-                facts.source.clone(),
-                layout,
-                &env.cfg.test_files,
-            )
-            .parse(env.runtime)
-        },
-    )
-    .into_iter()
-    .filter_map(Result::ok)
-    .collect();
-    let changed_paths: FxHashSet<&Path> =
-        reparsed_project.iter().map(|f| f.path.as_path()).collect();
-    let mut inputs: Vec<heki_effect::ModuleInput<'_>> = project
-        .files
-        .iter()
-        .filter(|f| !changed_paths.contains(f.path.as_path()))
-        .map(ParsedFile::input)
-        .collect();
-    inputs.extend(reparsed_project.iter().map(ParsedFile::input));
-    inputs.extend(reparsed_left_out.iter().map(ParsedFile::input));
-    let unread: Vec<_> = (project.errors.iter())
-        .map(|e| crate::project::unread_module(&e.path, &env.root, layout))
-        .collect();
-    heki_effect::project_declarations(&inputs, &unread, &env.kb)
-        .with_data_directories(project.data_directories.clone())
-}
-
-fn contract_change_text(
-    configured: &[crate::contracts::ConfiguredName<'_>],
-    rows: &[(&str, &str, &[&str])],
-    decls: &heki_effect::ProjectDecls,
-    trial: Option<(
-        &Project,
-        &[blind_spots::LeftOutFile],
-        &heki_effect::ModuleLayout,
-    )>,
-) -> Option<String> {
-    let read = |p: &crate::DottedPattern, fqn: &str, q: &str| {
-        (p.matches_def(fqn, q), p.names_within(fqn, q))
-    };
-    let (decls_now, decls_then) = match trial {
-        Some((project, left_out, layout)) => (
-            (!left_out.is_empty())
-                .then(|| declarations_with_layout(project, left_out, &project.env.layout)),
-            Some(declarations_with_layout(project, left_out, layout)),
-        ),
-        None => (None, None),
-    };
-    let now = decls_now.as_ref().map_or(decls, |d| &**d.decls());
-    let then = decls_then.as_ref().map(|d| &**d.decls());
-    crate::contracts::first_name_change(configured, rows, (now, then), false, read)
-        .map(|change| change.describe())
-}
-
-fn file_definitions(f: &ParsedFile) -> impl Iterator<Item = &str> {
-    f.ir.functions.iter().map(|g| g.qualname.as_str())
-}
-
 /// What the block adds: the rules section 2 enables, the contracts section 3 keeps, each marked
 /// when `needs_src` says it needs the source roots the block sets, and the contract rules those
 /// need that the current selection does not run.
@@ -1117,7 +1014,7 @@ fn printed(diags: impl IntoIterator<Item = Diagnostic>) -> Vec<Diagnostic> {
 fn left_out<T, C>(
     project: &Project<T, C>,
     shown: &dyn Fn(&Path) -> String,
-) -> Result<(LeftOut, Vec<blind_spots::LeftOutFile>), ProjectError> {
+) -> Result<(LeftOut, Vec<source_roots::LeftOutFile>), ProjectError> {
     let (found, complete) = paths_leave_out(project, MAX_LISTED, MAX_CENSUS_ENTRIES)?;
     let left_out = LeftOut {
         python_files: found.len(),
@@ -1126,7 +1023,7 @@ fn left_out<T, C>(
     };
     let files = if complete {
         (found.into_iter())
-            .map(|path| blind_spots::LeftOutFile::read(project, path))
+            .map(|path| source_roots::LeftOutFile::read(project, path))
             .collect()
     } else {
         Vec::new()

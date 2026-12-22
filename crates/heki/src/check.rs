@@ -8,7 +8,7 @@ use crate::cache::{BaselineInput, Cache, Captured, Command, Findings, Key};
 use crate::color::{print_part, stderr_styles, stdout_styles};
 use crate::failure;
 pub(crate) use crate::output::rule_pages;
-use crate::output::{self, not_failing_hint, not_shown_note, summary};
+use crate::output::{self, closing_lines, not_failing_hint, not_shown_note, summary};
 use crate::progress::{Spinner, counted};
 use crate::since::{ResolvedSince, SinceDiff};
 use crate::{AnalysisArgs, CheckArgs, OutputFormat, SnapshotArgs};
@@ -30,6 +30,7 @@ use heki_rules::project::{
     Project, ProjectEnv, ProjectOptions, ProjectSources, RulesRun, RunScope, canonical,
     canonical_allowing_missing, imports_left_out, loaded_left_out, paths_leave_out, rel_posix,
 };
+use heki_rules::recommend::source_roots::{Searched, missed_line};
 use heki_rules::{
     ProjectLayout, RuleSelection, SNAPSHOT_FILE, SNAPSHOT_RULES, Selectors, SummarySnapshot,
     find_rule, fixes_unconditionally, fold_root_causes, recommend,
@@ -338,7 +339,14 @@ fn analyze(
         (cache, key)
     });
     let snapshot_used = snapshot.is_some();
-    if let Some(pack) = cache
+    // A run that leaves files out reads the by-name imports of the import facts: the modules
+    // they load may be among the files left out ([`note_imports_left_out`]).
+    let facts = if whole_project {
+        Facts::Check
+    } else {
+        Facts::Imports
+    };
+    let kept = if let Some(pack) = cache
         .as_ref()
         .and_then(|(cache, key)| cache.read::<Findings>(key))
         && (!(args.fix || args.diff)
@@ -349,33 +357,12 @@ fn analyze(
                 .any(|d| applicable(d, args, &selection)))
     {
         crate::cache::restore::trace(|| "hit".to_owned());
-        let found = pack.restore(&mut sources);
-        let touched = Touched::of_run(args, paths, &sources)?;
-        let since = since_diff.map(|s| s.resolve(&sources));
-        return Ok(Analyzed {
-            project: sources.without_catalogs(),
-            analysis: None,
-            found,
-            hidden: Vec::new(),
-            selection,
-            snapshot: snapshot_used,
-            touched,
-            since,
-            whole_project,
-        });
-    }
-    // A run that leaves files out reads the by-name imports of the import facts: the modules
-    // they load may be among the files left out ([`note_imports_left_out`]).
-    let facts = if whole_project {
-        Facts::Check
-    } else {
-        Facts::Imports
-    };
-    // A run of the same settings that kept its analysis: what changed since is analyzed again
-    // from it. `--fix` and `--diff` passes analyze the project.
-    if let Some((cache, key)) = &cache {
-        let cause = if args.fix || args.diff {
-            "fixes are asked for".to_owned()
+        Some(pack.restore(&mut sources))
+    } else if let Some((cache, key)) = &cache {
+        // A run of the same settings that kept its analysis: what changed since is analyzed again
+        // from it. `--fix` and `--diff` passes analyze the project.
+        let warm = if args.fix || args.diff {
+            Err("fixes are asked for".to_owned())
         } else {
             let run = crate::cache::restore::WarmRun {
                 cache,
@@ -384,31 +371,30 @@ fn analyze(
                 snapshot: snapshot.as_ref(),
                 facts,
                 judges_unmatched,
+                whole_project,
+                baseline: baseline.recorded.as_ref(),
                 format: args.output_format,
             };
-            let warming = heki_ir::walk::phase("warm");
-            let warm = crate::cache::restore::warm(&run, &mut sources);
-            drop(warming);
-            match warm {
-                Ok(found) => {
-                    let touched = Touched::of_run(args, paths, &sources)?;
-                    let since = since_diff.map(|s| s.resolve(&sources));
-                    return Ok(Analyzed {
-                        project: sources.without_catalogs(),
-                        analysis: None,
-                        found,
-                        hidden: Vec::new(),
-                        selection,
-                        snapshot: snapshot_used,
-                        touched,
-                        since,
-                        whole_project,
-                    });
-                }
-                Err(cause) => cause,
-            }
+            let _warming = heki_ir::walk::phase("warm");
+            crate::cache::restore::warm(&run, &mut sources)
         };
-        crate::cache::restore::trace(|| format!("cold ({cause})"));
+        warm.inspect_err(|cause| crate::cache::restore::trace(|| format!("cold ({cause})")))
+            .ok()
+    } else {
+        None
+    };
+    if let Some(found) = kept {
+        return Ok(Analyzed {
+            touched: Touched::of_run(args, paths, &sources)?,
+            since: since_diff.map(|s| s.resolve(&sources)),
+            project: sources.without_catalogs(),
+            analysis: None,
+            found,
+            hidden: Vec::new(),
+            selection,
+            snapshot: snapshot_used,
+            whole_project,
+        });
     }
     let spinner = Spinner::start(format!(
         "Analyzing {}",
@@ -432,13 +418,21 @@ fn analyze(
     // hold the analysis alone, and what the checks found goes into the state after them.
     let keeps = cache.as_ref().filter(|_| writes);
     let mut entries = None;
+    let mut missed_roots = None;
     let judged = rayon::in_place_scope(|scope| {
+        if whole_project {
+            scope.spawn(|_| {
+                let (project, decls) = (Searched::of(&indexed.project), &indexed.decls);
+                missed_roots = missed_line(project, decls, baseline.recorded.as_ref(), &shown_text);
+            });
+        }
         if let Some((cache, key)) = keeps {
             scope.spawn(|_| entries = cache.write_entries(&indexed, key));
         }
         find(args, &indexed, judges_unmatched)
     });
-    let (found, hidden) = judged?;
+    let (mut found, hidden) = judged?;
+    found.missed_roots = missed_roots;
     drop(rules);
     drop(spinner);
     if let Some((cache, key)) = keeps {
@@ -511,6 +505,7 @@ fn find(
         unused_allowances,
         unmatched_entries,
         unjudged_importers,
+        missed_roots: None,
         functions: (indexed.project.files.iter())
             .map(|f| f.analysis.ir.functions.len())
             .sum(),
@@ -2397,16 +2392,11 @@ fn report(
             baseline_path.is_some(),
         );
         // A file given as a path selects what is shown, as `--touched` does.
-        let next = (passed && heki_rules::shows_next_steps(cfg, baseline_path.is_some()))
-            .then(|| heki_rules::RECOMMEND_HINT.to_owned());
-        let lines = [not_failing, heuristic, next].into_iter().flatten();
-        // A run that shows nothing prints at most three lines: no blank line sets the notes
-        // apart from reports.
-        if passed {
-            lines.for_each(|line| eprintln!("{line}"));
-        } else {
-            print_part(lines);
-        }
+        let next = analyzed.found.missed_roots.clone().or_else(|| {
+            (passed && heki_rules::shows_next_steps(cfg, baseline_path.is_some()))
+                .then(|| heki_rules::RECOMMEND_HINT.to_owned())
+        });
+        closing_lines([not_failing, heuristic, next], passed);
     }
     if matches!(args.output_format, OutputFormat::Full) {
         rule_pages(&rendered, &notes);

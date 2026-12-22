@@ -253,7 +253,7 @@ pub fn render(additions: &Additions, current: &HekiConfig, layout: ConfigLayout)
 }
 
 /// An array of strings as TOML writes it inline.
-fn array(values: &[String]) -> toml::Value {
+pub(super) fn array(values: &[String]) -> toml::Value {
     toml::Value::try_from(values).expect("strings are TOML values")
 }
 
