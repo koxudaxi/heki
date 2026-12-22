@@ -19,6 +19,7 @@
 //!   whose fixes `--fix` and `--diff` leave out: their reports are still shown.
 
 use crate::inline_policy::InlinePolicy;
+use crate::severity::names_invalid_syntax;
 use crate::{Activation, CORE_RULES, Certainty, RuleMeta, find_rule, removed_rule};
 use heki_diagnostics::Diagnostic;
 use heki_env::glob::FileSelector;
@@ -378,7 +379,8 @@ fn unnamed_opt_in(rules: &'static [RuleMeta], lint: &LintConfig, cli: &Selectors
 
 impl RuleSelection {
     /// Resolve the effective rule set from `[tool.heki.lint]` and the command line. Every
-    /// selector, and every rule `lint.severity` names, must name a rule.
+    /// selector, and every name in `lint.severity`, must name a rule; `lint.severity` and
+    /// `lint.fail` also take `invalid-syntax`.
     pub fn resolve(lint: &LintConfig, cli: &Selectors) -> Result<Self, SelectionError> {
         Self::resolve_in(CORE_RULES, lint, cli)
     }
@@ -417,13 +419,17 @@ impl RuleSelection {
                 codes(rules, (rules_of, "lint.per-file-ignores"), Takes::Any)?,
             ));
         }
-        if let Some(key) = lint.severity.keys().find(|k| named(rules, k).is_none()) {
+        let unknown = |k: &&String| named(rules, k).is_none() && !names_invalid_syntax(k);
+        if let Some(key) = lint.severity.keys().find(unknown) {
             return Err(SelectionError::UnknownRule {
                 selector: key.clone(),
                 origin: "lint.severity",
             });
         }
-        let fail = codes(rules, (&lint.fail, "lint.fail"), Takes::Any)?;
+        // `invalid-syntax` is no rule: its severity reads the list itself.
+        let mut fail = lint.fail.clone();
+        fail.retain(|name| !names_invalid_syntax(name));
+        let fail = codes(rules, (&fail, "lint.fail"), Takes::Any)?;
         let unfixable = codes(rules, (&lint.unfixable, "lint.unfixable"), Takes::Any)?;
         Ok(Self {
             inline: InlinePolicy::compile(lint)?,

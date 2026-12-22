@@ -368,7 +368,8 @@ def cli_page(heki: Path) -> str:
         "# CLI Reference",
         "",
         "Exit codes: `0` no diagnostic that fails the run (warnings are reported without failing "
-        "it, and a heuristic report is a warning unless the configuration makes it fail), `1` an "
+        "it, and a heuristic report, and in test code a report of a default rule or of a file "
+        "that does not parse, is a warning unless the configuration makes it fail), `1` an "
         "`error` diagnostic, or any diagnostic with "
         "`--fail-on warning` (`lint.fail-on`), among the Ratchet regressions when a baseline is "
         "used (or a refused `--update-baseline`, or pending `--diff` changes), `2` configuration "
@@ -376,7 +377,7 @@ def cli_page(heki: Path) -> str:
         "",
         "A file that cannot be read or does not parse does not stop the run: `heki check` checks "
         "and reports the other files. A file that does not parse or decode is a report of its "
-        "own, `invalid-syntax` (an exact `error`). A file that cannot be read is an error of the "
+        "own, `invalid-syntax` (exact, an `error`, and in test code a `warning`). A file that cannot be read is an error of the "
         "run, which exits with `2`, also when it reports diagnostics. A run over given files "
         "(file PATHS, or `--touched`) reports and fails on only the errors of those files, as it "
         "does with diagnostics, and names the other files it could not analyze in a note. A file "

@@ -120,8 +120,8 @@ with the same lines:
   of a bug here, with the `heki check --extend-select` command that shows them (with a baseline,
   the regressions among its reports). When no such rule adds an exact report: the exact report
   of a bug that `heki check` shows now (with a baseline, a regression) naming the fewest other
-  places (the hops of its call chain, a definition), with the `heki check` command that shows
-  it.
+  places (the hops of its call chain, a definition), an `error` before a `warning`, with the
+  `heki check` command that shows it.
 - **Read-only parameters to mark**: the exact groups of "Read-only parameters", with
   `heki recommend --focus types --diff | git apply`, the command that adds their annotations:
   an annotation is an edit of the program, so it is never in the block, and this line is the way

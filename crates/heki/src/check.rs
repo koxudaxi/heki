@@ -2373,7 +2373,7 @@ fn report(
             &checked_note(analyzed),
             &notes,
         );
-        if let Some(collapsed) = &collapsed_syntax {
+        for collapsed in &collapsed_syntax {
             eprintln!("{}", notes.dim(output::collapsed_syntax_note(collapsed)));
         }
     }
@@ -2415,7 +2415,7 @@ fn report(
 
 /// Add to `diags`, in report order, the reports of the files of `errors` that do not parse or
 /// decode ([`FileError::diagnostic`]): a baseline then records them, and they fail the run as
-/// the errors they are.
+/// their severity says.
 pub(crate) fn add_file_reports(diags: &mut Vec<Diagnostic>, errors: &[FileError]) {
     for report in errors.iter().filter_map(FileError::diagnostic) {
         let at = diags.partition_point(|d| d.sort_key() <= report.sort_key());

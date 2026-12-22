@@ -5,11 +5,11 @@
 //! contracts ([`Diagnostic::contract_locations`]).
 
 use crate::contracts::contract_table_of_rule;
-use crate::find_rule;
-use crate::selection::RuleSelection;
+use crate::{CheckContext, find_rule};
 use heki_diagnostics::{
     BaselineKey, Certainty, ContractLocation, Diagnostic, EntryContract, Reached,
 };
+use heki_effect::code_kind::is_test_module;
 use heki_env::{BaselineMode, DefinedAt, HekiConfig, Severity};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -233,11 +233,8 @@ fn count_reached_once(reports: &mut [Diagnostic]) {
 /// ([`crate::RuleMeta::report_severity`]). Run once the reports of a project and their tiers are
 /// final: a report standing for several contracts fails the run, or stays out of a baseline,
 /// when one of them says so, and points at each.
-pub(crate) fn add_contract_facts(
-    config: &HekiConfig,
-    selection: &RuleSelection,
-    diags: &mut [Diagnostic],
-) {
+pub(crate) fn add_contract_facts(cx: &CheckContext<'_>, diags: &mut [Diagnostic]) {
+    let (config, selection) = (cx.config, cx.selection);
     let kinds = HekiConfig::CONTRACT_KEYS;
     // The stance of each contract of each kind, by place in the kind's array; none for a kind
     // whose contracts all keep the defaults.
@@ -247,23 +244,25 @@ pub(crate) fn add_contract_facts(
                 .filter(|s| s.iter().any(|s| s.fails || s.never_baselined))
         })
         .collect();
-    let facts = |d: &mut Diagnostic| {
+    let facts = |d: &mut Diagnostic, in_test_code: bool| {
         d.fails_run_by_config = selection.fails_run(&d.rule_code);
         if let Some(kind) = contract_table_of_rule(&d.rule_code) {
             add_contract_stances(config, kind, &stances, d);
         }
         // A report no rule makes (a suppression comment) keeps the severity it was made with.
         if let Some(rule) = find_rule(&d.rule_code) {
-            d.severity = rule.report_severity(config, d.certainty, d.fails_run_by_config);
+            let fails = d.fails_run_by_config;
+            d.severity = rule.report_severity(config, d.certainty, fails, in_test_code);
         }
     };
     for d in diags {
-        facts(d);
+        let in_test_code = is_test_module(&cx.rel_path(&d.path), &config.test_files);
+        facts(d, in_test_code);
         // A contract report taking default rules' reports in their place claims what they do,
         // fails the run where one of them does, and is as severe as the most severe of them and
         // itself ([`Diagnostic::takes_report_of`]).
         for taken in &mut d.takes_report_of {
-            facts(taken);
+            facts(taken, in_test_code);
             d.fails_run_by_config |= taken.fails_run_by_config;
             if taken.severity == Severity::Error {
                 d.severity = Severity::Error;

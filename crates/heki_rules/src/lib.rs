@@ -35,6 +35,7 @@ pub mod recommend;
 mod run_texts;
 pub mod selection;
 mod selector;
+mod severity;
 pub mod snapshot;
 mod unit;
 pub mod unmatched;
@@ -85,7 +86,7 @@ use heki_effect::{
 };
 use heki_env::flags;
 use heki_env::glob::AnyGlob;
-use heki_env::{Docs, Explain, HekiConfig, Problem, RuntimeProfile, Setting, Severity};
+use heki_env::{Docs, Explain, HekiConfig, Problem, RuntimeProfile, Setting};
 use heki_ir::walk::ReadLog;
 use heki_ir::{IrFunction, ModuleConstants};
 use heki_kb::{EffectiveEcosystemKb, EffectiveSoundnessKb};
@@ -210,41 +211,6 @@ impl RuleMeta {
     /// The rule's published page.
     pub fn page_url(&self) -> String {
         heki_env::problem::rule_page(self.slug)
-    }
-
-    /// The severity of the rule's diagnostics unless `lint.severity` names the rule: `error` for
-    /// a bug that can be critical, `warning` for a bug that is rarely harmful and for slower code.
-    pub const fn default_severity(&self) -> Severity {
-        match self.consequence {
-            Consequence::Bug => Severity::Error,
-            Consequence::MinorBug | Consequence::Slowdown => Severity::Warning,
-        }
-    }
-
-    /// The severity `lint.severity` gives the rule, by code or name, when it names the rule.
-    pub fn configured_severity(&self, config: &HekiConfig) -> Option<Severity> {
-        (config.lint.severity.iter())
-            .find(|(k, _)| k.eq_ignore_ascii_case(self.code) || k.eq_ignore_ascii_case(self.slug))
-            .map(|(_, v)| *v)
-    }
-
-    /// The final severity of a report of the rule, once its tier and the facts of its contracts
-    /// are known: `error` when it fails the run by the configuration, else the severity
-    /// `lint.severity` gives the rule, else [`Self::default_severity`], a `warning` for a
-    /// heuristic report. Severity is then what fails a run: an `error` fails it by default.
-    pub fn report_severity(
-        &self,
-        config: &HekiConfig,
-        certainty: Certainty,
-        fails_run_by_config: bool,
-    ) -> Severity {
-        if fails_run_by_config {
-            return Severity::Error;
-        }
-        self.configured_severity(config).unwrap_or(match certainty {
-            Certainty::Exact => self.default_severity(),
-            Certainty::Heuristic => Severity::Warning,
-        })
     }
 }
 
@@ -2467,7 +2433,7 @@ pub fn check_project(
     if let Some(tests) = cx.relax_slowdown_tests() {
         out.retain(|d| !slowdown_in_test_code(&cx, d, tests));
     }
-    gates::add_contract_facts(config, selection, &mut out);
+    gates::add_contract_facts(&cx, &mut out);
     out.iter_mut().for_each(Diagnostic::fill_heuristic_reason);
     Ok(out)
 }
@@ -3351,6 +3317,7 @@ mod tests;
 #[cfg(test)]
 mod registry_tests {
     use super::*;
+    use heki_env::Severity;
 
     #[test]
     fn dotted_patterns_match_suffixes_and_globs() {

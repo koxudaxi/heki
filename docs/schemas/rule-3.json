@@ -489,7 +489,7 @@
         },
         "default_severity": {
           "$ref": "#/$defs/Severity",
-          "description": "The severity the rule's reports have unless the configuration overrides it."
+          "description": "The severity the rule's exact reports have unless the configuration overrides it. In test\ncode the reports of a default rule are warnings."
         },
         "doc": {
           "description": "Ruff-style documentation (`crates/heki_rules/rule-docs/<CODE>.md`): printed by\n`heki rule <CODE>` and published as the rule's page.",

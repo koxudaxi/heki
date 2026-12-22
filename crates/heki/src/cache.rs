@@ -193,11 +193,9 @@ mod stored_syntax_errors {
         Ok(stored
             .into_iter()
             .map(|s| FileError {
-                path: name(s.path).into(),
                 position: s.position,
                 span: s.span,
-                message: s.message,
-                kind: FileErrorKind::Syntax,
+                ..FileError::new(name(s.path).into(), FileErrorKind::Syntax, s.message)
             })
             .collect())
     }

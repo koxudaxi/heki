@@ -38,6 +38,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use thiserror::Error;
 
+mod file_reports;
+
 /// Directories skipped during discovery unless `exclude` replaces this list (Ruff-style).
 pub const DEFAULT_EXCLUDE: &[&str] = &[
     ".bzr",
@@ -1477,6 +1479,8 @@ pub struct FileError {
     pub span: Option<Span>,
     pub message: String,
     pub kind: FileErrorKind,
+    /// The severity of its report ([`Self::diagnostic`]) in the project that found it.
+    pub severity: Severity,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1508,103 +1512,25 @@ impl FileError {
         } else {
             FileErrorKind::Unreadable
         };
-        Self {
-            path: display_path(path),
-            position: None,
-            span: None,
-            message: cause.to_string(),
-            kind,
-        }
+        Self::new(display_path(path), kind, cause.to_string())
     }
 
     /// The first of the syntax errors `errs` of `source`, the text of the file at `path`.
     pub fn syntax(path: &Path, source: &str, errs: &[heki_ast::ParseError]) -> Self {
         let first = &errs[0];
+        let message = format!("syntax error: {} ({} error(s))", first.message, errs.len());
         Self {
-            path: display_path(path),
             position: Some(LineIndex::from_source(source).line_col(first.span.start)),
             span: Some(first.span),
-            message: format!("syntax error: {} ({} error(s))", first.message, errs.len()),
-            kind: FileErrorKind::Syntax,
+            ..Self::new(display_path(path), FileErrorKind::Syntax, message)
         }
     }
 
     /// The file at `path` changed on disk while `--fix` was fixing it.
     pub fn changed_while_fixing(path: &Path) -> Self {
-        Self {
-            path: path.to_path_buf(),
-            position: None,
-            span: None,
-            message: "changed on disk while heki was fixing it; its fixes were not written"
-                .to_owned(),
-            kind: FileErrorKind::ChangedWhileFixing,
-        }
-    }
-
-    /// The report of a file that does not parse or decode: an exact error of no rule
-    /// ([`heki_env::problem::INVALID_SYNTAX`]), at the first syntax error, or at the start of a
-    /// file that is not text in its encoding, as Python sees both. A Ratchet baseline records it
-    /// by the file, so data kept broken on purpose can be recorded and a module that breaks
-    /// later is a new report. `None` for a file that cannot be read or changed while fixing:
-    /// the run failed there.
-    pub fn diagnostic(&self) -> Option<Diagnostic> {
-        let help = match self.kind {
-            FileErrorKind::Syntax => {
-                "fix the syntax error, or exclude the file with `extend-exclude`"
-            }
-            // Saved as UTF-8, a file still decodes as its encoding declaration says.
-            FileErrorKind::Undecodable => {
-                "save the file as UTF-8 text and change or remove an encoding declaration (`# -*- coding: ... -*-`) that names another encoding, or exclude the file with `extend-exclude`"
-            }
-            FileErrorKind::Unreadable | FileErrorKind::ChangedWhileFixing => return None,
-        };
-        let message = match self.kind {
-            FileErrorKind::Undecodable => {
-                format!("the file is not text in its encoding: {}", self.message)
-            }
-            _ => self.message.clone(),
-        };
-        let (line, column) = self.position.unwrap_or((1, 1));
-        let name = heki_env::problem::INVALID_SYNTAX;
-        Some(Diagnostic {
-            path: self.path.clone(),
-            line,
-            column,
-            span: self.span.unwrap_or(Span { start: 0, end: 0 }),
-            qualname: String::new(),
-            rule_code: name.to_owned(),
-            rule_slug: name.to_owned(),
-            target: Default::default(),
-            severity: Severity::Error,
-            certainty: Certainty::Exact,
-            consequence: None,
-            message: message.into(),
-            help: Some(help.into()),
-            evidence: None,
-            blocker: None,
-            related: Vec::new(),
-            contract_locations: Vec::new(),
-            fix: None,
-            sites: 1,
-            unresolved_sites: Vec::new(),
-            fold_key: None,
-            open_records: Vec::new(),
-            heuristic_reason: None,
-            contracts: Vec::new(),
-            contract_entries: Vec::new(),
-            allowed_examples: Vec::new(),
-            group: false,
-            key_target: None,
-            key_module: None,
-            reached: Vec::new(),
-            key_qualname: None,
-            folded: Vec::new(),
-            fails_run_by_config: false,
-            baseline_never: false,
-            finding: None,
-            claim_sinks: Vec::new(),
-            takes_report_of: Vec::new(),
-        })
+        let message = "changed on disk while heki was fixing it; its fixes were not written";
+        let kind = FileErrorKind::ChangedWhileFixing;
+        Self::new(path.to_path_buf(), kind, message.to_owned())
     }
 
     /// `path:line:col: message` (`path: message` without a position), with the path written as
@@ -1727,7 +1653,7 @@ impl ProjectSources {
                 Ok(file) => files.push(file),
                 Err(e) => {
                     unread.push(unread_module(&e.path, &env.root, &env.layout));
-                    errors.push(e);
+                    errors.push(env.graded(e));
                 }
             }
         }
@@ -1839,7 +1765,9 @@ impl<T, C> Project<T, C> {
     fn add_errors(&mut self, errors: Vec<FileError>) {
         let order = std::mem::take(&mut self.error_order);
         if !errors.is_empty() {
-            self.errors.extend(errors);
+            let env = &self.env;
+            self.errors
+                .extend(errors.into_iter().map(|e| env.graded(e)));
             if !order.is_empty() {
                 self.errors
                     .sort_by_key(|e| order.get(&e.path).copied().unwrap_or(usize::MAX));
