@@ -97,7 +97,7 @@ pub(crate) const CHECK: LongHelp = LongHelp {
         ),
         (
             "heki check --since origin/main",
-            "check only code added or modified since `origin/main` and block new comments there that suppress heki rules",
+            "check only code added or modified since `origin/main` and block new inline suppressions on diff lines",
         ),
         (
             "heki check --diff",

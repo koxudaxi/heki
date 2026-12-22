@@ -1594,15 +1594,22 @@ pub type ProjectSources<C = CatalogInputs> = Project<(), C>;
 impl ProjectSources {
     /// Discover and decode the inputs once, before deciding whether they need analysis.
     pub fn read(opts: &ProjectOptions<'_>) -> Result<Self, ProjectError> {
-        let env = ProjectEnv::read(opts)?;
+        let (env, disk) = (ProjectEnv::read(opts)?, ProjectTree::default());
+        Self::discover(env, opts.paths, opts.overrides, opts.tree.unwrap_or(&disk))
+    }
+
+    fn discover(
+        env: ProjectEnv<CatalogInputs>,
+        paths: &[PathBuf],
+        overrides: Option<&FxHashMap<PathBuf, String>>,
+        tree: &ProjectTree,
+    ) -> Result<Self, ProjectError> {
         let exclude = exclude_set(&env.cfg)?;
-        let paths = opts.paths.to_vec();
-        let disk = ProjectTree::default();
-        let tree = opts.tree.unwrap_or(&disk);
+        let paths = paths.to_vec();
         let mut found = discovered_files(&paths, &env.root, &exclude, tree)?;
         // An open document that is not on the disk yet belongs to the project as it will once
         // saved (`discovers`); its text is in `overrides`.
-        if let Some(overrides) = opts.overrides {
+        if let Some(overrides) = overrides {
             let unsaved = overrides.keys().filter(|p| {
                 !p.exists() && paths.iter().any(|d| discovers(d, &env.root, &exclude, p))
             });
@@ -1615,7 +1622,7 @@ impl ProjectSources {
         }
         let results: Vec<Result<ProjectFile<()>, FileError>> = par::each(found, |f| {
             let path = f.path;
-            let source = match opts.overrides.and_then(|o| o.get(&display_path(&path))) {
+            let source = match overrides.and_then(|o| o.get(&display_path(&path))) {
                 Some(text) => Ok(text.clone()),
                 None => tree.read(&f.place),
             };
@@ -1684,15 +1691,7 @@ impl ProjectSources {
     /// parses, without parsing a file.
     pub fn env_with_catalogs(&self) -> Result<ProjectEnv, ProjectError> {
         let env = &self.env;
-        Ok(ProjectEnv {
-            root: env.root.clone(),
-            config_file: env.config_file.clone(),
-            cfg: env.cfg.clone(),
-            runtime: env.runtime,
-            layout: env.layout.clone(),
-            python: env.python.clone(),
-            catalogs: env.catalogs()?,
-        })
+        Ok(env.with(env.layout.clone(), env.catalogs()?))
     }
 
     /// Parse the captured text, including when a file on disk has since changed.

@@ -1,9 +1,9 @@
 //! `heki check --since <ref>`: diff-only PR gate backed by full-project analysis.
 //!
 //! Collects changed/added `.py`/`.pyi` files and 1-based added/modified line ranges from git,
-//! reads an unset `lint.inline-suppressions` as `"report"`, and filters reported diagnostics to
-//! added/modified lines, touched function spans, or call-chain hops introduced by the diff, less
-//! those the base of the diff had already ([`base`]).
+//! denies the suppression comments of every tool there ([`apply_inline_policy`]), and filters
+//! reported diagnostics to added/modified lines, touched function spans, or call-chain hops
+//! introduced by the diff, less those the base of the diff had already ([`base`]).
 
 mod base;
 
@@ -15,11 +15,13 @@ use heki_ast::raw_ast::{ExceptHandler, Stmt};
 use heki_ast::{LineIndex, Ranged, Span};
 use heki_diagnostics::{Diagnostic, RatchetBaseline, TextEdit, UnresolvedSite};
 use heki_env::problem::INVALID_SYNTAX;
-use heki_env::{Docs, InlineSuppressionWord, InlineSuppressions, LintConfig, Problem};
-use heki_rules::project::{
-    FileError, Project, ProjectSources, RulesRun, canonical, is_suppression_report, regressed,
+use heki_env::{
+    Docs, InlineSuppressionTable, InlineSuppressionWord, InlineSuppressions, LintConfig, Problem,
 };
-use heki_rules::{FoldedCount, recommend};
+use heki_rules::project::{
+    FileError, Project, ProjectSources, canonical, is_suppression_report, regressed,
+};
+use heki_rules::{FoldedCount, RuleSelection, SummarySnapshot, recommend};
 use rustc_hash::FxHashMap;
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell};
@@ -62,6 +64,13 @@ impl LineSet {
         }
     }
 }
+
+/// The project of a run, its rules and its summary snapshot: the base is checked by the same.
+pub(crate) type SinceRun<'a> = (
+    &'a ProjectSources<()>,
+    &'a RuleSelection,
+    Option<&'a SummarySnapshot>,
+);
 
 /// Added/modified lines and deletion boundaries recorded for one file in a git diff.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,10 +159,15 @@ pub(crate) struct SinceDiff {
 }
 
 impl SinceDiff {
-    /// The diff of the files as they are now, against the same base.
-    pub(crate) fn again(&self, analyzed_paths: &[PathBuf]) -> Result<Self> {
+    /// The diff of the files as they are now, against the same base, of the project at `root`.
+    /// A fix may change which files git takes for renamed, and the reports of the base are kept
+    /// under the names of the files then: they are kept while the renames are the same.
+    pub(crate) fn again(&self, analyzed_paths: &[PathBuf], root: &Path) -> Result<Self> {
         let now = collect(&self.git_ref, analyzed_paths)?;
-        let base = Rc::clone(&self.base);
+        let base = Rc::clone(match self.base.renamed.get() {
+            Some(renamed) if now.base.renamed_files(root)? != *renamed => &now.base,
+            _ => &self.base,
+        });
         Ok(Self { base, ..now })
     }
 
@@ -331,21 +345,14 @@ impl ResolvedSince {
 
     /// Keep the reports of `diags`, the ones of `all` that a baseline leaves in their order,
     /// that belong to the changes and that the base did not have. `all` is every report of the
-    /// run `run` of `project`: what a baseline or a line outside the changes holds back takes its
-    /// part of what the base had. The base is analyzed only when a report is left to compare.
-    pub(crate) fn keep(
-        &self,
-        diags: &mut Vec<Diagnostic>,
-        all: &[Diagnostic],
-        args: &CheckArgs,
-        project: &ProjectSources<()>,
-        run: &RulesRun<'_>,
-    ) {
+    /// run: what a baseline or a line outside the changes holds back takes its part of what the
+    /// base had. The base is analyzed only when a report is left to compare.
+    pub(crate) fn keep(&self, diags: &mut Vec<Diagnostic>, all: &[Diagnostic], run: SinceRun<'_>) {
         diags.retain(|d| self.matches(d));
         if diags.iter().any(|d| !is_suppression_report(&d.rule_code))
-            && let Some([old, _]) = self.base.reports(args, project, run)
+            && let Some([old, _]) = self.base.reports(run)
         {
-            let there = leave_out(diags, all, old, project);
+            let there = leave_out(diags, all, old, run.0);
             self.left_out.set(FoldedCount::of(there.iter()).shown());
         }
     }
@@ -355,16 +362,15 @@ impl ResolvedSince {
     pub(crate) fn keep_errors(
         &self,
         errors: &mut Vec<&FileError>,
-        args: &CheckArgs,
-        project: &ProjectSources<()>,
-        run: &RulesRun<'_>,
+        format: OutputFormat,
+        run: SinceRun<'_>,
     ) {
         let all: Vec<Diagnostic> = errors.iter().filter_map(|e| e.diagnostic()).collect();
         let (mut new, of_rules) = (all.clone(), self.left_out.take());
-        self.keep(&mut new, &all, args, project, run);
+        self.keep(&mut new, &all, run);
         self.left_out.set(of_rules + self.left_out.get());
         errors.retain(|e| !e.kind.is_report() || new.iter().any(|d| d.path == e.path));
-        self.note(args.output_format);
+        self.note(format);
     }
 
     /// Say how many reports of the changes were left out as the base had them, or why none was.
@@ -384,16 +390,20 @@ impl ResolvedSince {
     }
 
     /// How many of `withheld`, which the run of `all` withholds, belong to the changes, counted as
-    /// output prints them: without those the base had, if it was analyzed for other reports.
+    /// output prints them: without those the base had, if it was analyzed for other reports. Empty
+    /// when the run does not print the count (`told`).
     pub(crate) fn withheld(
         &self,
         withheld: &[Diagnostic],
         all: &[Diagnostic],
         project: &ProjectSources<()>,
+        told: bool,
     ) -> FoldedCount {
         let mut new = withheld.to_vec();
-        new.retain(|d| self.matches(d));
-        if let Some(Ok([_, old])) = self.base.reports.get() {
+        new.retain(|d| told && self.matches(d));
+        if !new.is_empty()
+            && let Some(Ok([_, old])) = self.base.reports.get()
+        {
             leave_out(&mut new, &[all, withheld].concat(), old, project);
         }
         FoldedCount::of(new.iter())
@@ -451,11 +461,14 @@ fn leave_out(
     there
 }
 
-/// Read an unset `lint.inline-suppressions` as `"report"` under `--since`: an added comment that
-/// suppresses heki rules is reported. What the configuration sets is kept.
+/// Read `lint.inline-suppressions` under `--since` as the table that denies the comments of every
+/// tool, unless the configuration sets it to `"allow"` or to a table of its own: an agent silences
+/// another tool as readily as heki.
 pub(crate) fn apply_inline_policy(lint: &mut LintConfig) {
-    lint.inline_suppressions
-        .get_or_insert(InlineSuppressions::Word(InlineSuppressionWord::Report));
+    use InlineSuppressions::{Table, Word};
+    if let None | Some(Word(InlineSuppressionWord::Report)) = lint.inline_suppressions {
+        lint.inline_suppressions = Some(Table(InlineSuppressionTable::default()));
+    }
 }
 
 /// Collect changed and untracked Python files relative to `git_ref` from the git repository
@@ -532,6 +545,7 @@ pub(crate) fn collect(git_ref: &str, analyzed_paths: &[PathBuf]) -> Result<Since
         repo_root,
         oid: base_oid,
         reports: OnceCell::new(),
+        renamed: OnceCell::new(),
     });
     Ok(SinceDiff {
         git_ref: git_ref.to_owned(),
@@ -969,6 +983,7 @@ class Foo:
                 repo_root: PathBuf::new(),
                 oid: String::new(),
                 reports: OnceCell::new(),
+                renamed: OnceCell::new(),
             }),
             left_out: Cell::default(),
         };

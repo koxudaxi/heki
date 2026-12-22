@@ -41,7 +41,7 @@ const PLACES: [&str; 8] = [
     "src/lib/d.py",
     "out.py",
     "flat.py",
-    "t/x.py",
+    "tests/x.py",
 ];
 
 /// Where files move to and new ones appear.
@@ -53,7 +53,7 @@ const NEW_PLACES: [&str; 9] = [
     "src/late.py",
     "other.py",
     "lib/d.py",
-    "t/t/x.py",
+    "tests/t/x.py",
     "zz.py",
 ];
 
@@ -62,7 +62,7 @@ const MARKERS: [&str; 5] = [
     "pkg/sub/__init__.py",
     "src/__init__.py",
     "src/lib/__init__.py",
-    "t/__init__.py",
+    "tests/__init__.py",
 ];
 
 /// A pseudo-random sequence (xorshift), the same for a seed everywhere.
@@ -411,7 +411,8 @@ fn modules_of(dir: &Path) -> BTreeMap<String, String> {
 }
 
 /// The entries of the baseline `text` under the names their files have now: `renamed` pairs the
-/// paths, `base` and `now` give the modules of the two trees.
+/// paths, `base` and `now` give the modules of the two trees. A file that leaves the tests keeps
+/// no entry.
 fn renamed_entries(
     text: &str,
     renamed: &BTreeMap<String, String>,
@@ -436,6 +437,12 @@ fn renamed_entries(
         }
     };
     let mut file: toml::Table = text.parse().unwrap();
+    let in_tests = |path: &str| path.starts_with("tests/");
+    file["entries"].as_array_mut().unwrap().retain(|entry| {
+        let path = entry["path"].as_str().unwrap();
+        let now = renamed.get(path).filter(|_| in_tests(path));
+        now.is_none_or(|now| in_tests(now))
+    });
     for entry in file["entries"].as_array_mut().unwrap() {
         let of = |key: &str| entry[key].as_str().unwrap().to_owned();
         let (code, path, target) = (of("rule_code"), of("path"), of("target"));

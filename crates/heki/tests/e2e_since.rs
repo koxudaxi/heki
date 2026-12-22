@@ -153,66 +153,74 @@ fn since_preserves_cross_file_soundness_for_changed_callees() {
 }
 
 #[test]
-fn since_reports_added_comments_that_suppress_heki_and_leaves_those_of_other_tools() {
+fn since_blocks_new_inline_suppressions_on_diff_lines_while_legacy_stay_clean() {
     let r = Repo::new("inline_suppressions");
     r.init_git()
         .write(
             "app/legacy.py",
-            "x = 1  # type: ignore\ny = 2  # heki: ignore\n",
+            "x = 1  # type: ignore\ny = 2  # noqa: F401\n",
         )
         .write(
             "app/work.py",
-            "def f(a):\n    old = a  # heki: ignore\n    return old\n",
+            "def f(a):\n    old = a  # type: ignore\n    return old\n",
         )
         .commit_all("initial");
 
-    // Comments of a type checker and of Ruff, added next to a comment that was there before.
+    // Adding a harmless line in `f` must not flag the legacy `# type: ignore` on line 2.
     r.write(
         "app/work.py",
-        "def f(a):\n    old = a  # heki: ignore\n    typed = a  # type: ignore[arg-type]\n    width = a  # noqa: E501\n    return old\n",
+        "def f(a):\n    old = a  # type: ignore\n    extra = 1\n    return old + extra\n",
     );
     let (code, stdout, stderr) = r.check(&["--since", "HEAD", "--output-format", "concise"]);
     assert_eq!(code, 0, "{stdout}{stderr}");
     assert!(stdout.is_empty(), "{stdout}");
 
-    // With comments that suppress heki rules added too, the configuration decides which of the
-    // added ones are reported. Without the setting it is the ones `"report"` counts.
+    // Adding `# type: ignore`, `# noqa: F401`, and `# heki: ignore[EFF101]` on diff lines fails.
     r.write(
         "app/work.py",
-        "import time\n\ndef f(a):\n    old = a  # heki: ignore\n    typed = a  # type: ignore[arg-type]\n    width = a  # noqa: E501\n    return old\n\nasync def g():\n    time.sleep(1)  # noqa\n    time.sleep(2)  # heki: ignore[EFF101]\n    time.sleep(3)  # noqa: EFF101\n",
+        "import time\n\ndef f(a):\n    old = a  # type: ignore\n    added_type = a  # type: ignore\n    added_noqa = 1  # noqa: F401\n    return old\n\nasync def g():\n    time.sleep(1)  # heki: ignore[EFF101]\n",
     );
-    for (config, reported) in [
-        ("", &[10, 11, 12][..]),
-        ("[lint]\ninline-suppressions = \"report\"\n", &[10, 11, 12]),
-        ("[lint]\ninline-suppressions = \"allow\"\n", &[]),
-        (
-            "[lint]\ninline-suppressions = { deny = \"all\" }\n",
-            &[5, 6, 10, 11, 12],
-        ),
-        (
-            "[lint]\ninline-suppressions = { deny = [\"type-checkers\"] }\n",
-            &[5],
-        ),
+    let (code, stdout, stderr) = r.check(&["--since", "HEAD", "--output-format", "concise"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("app/work.py:5:21: inline-suppression"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("app/work.py:6:21: inline-suppression"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("app/work.py:10:20: inline-suppression"),
+        "{stdout}"
+    );
+    // Legacy suppressions in both `legacy.py` and untouched line 4 of `work.py` are not reported.
+    assert!(!stdout.contains("app/legacy.py"), "{stdout}");
+    assert!(!stdout.contains("app/work.py:4:"), "{stdout}");
+
+    // `"allow"` and a table decide which added comments are denied, and `"report"` does not.
+    r.write(
+        "app/work.py",
+        "def f(a):\n    old = a  # type: ignore\n    typed = a  # type: ignore[arg-type]\n    width = a  # noqa: E501\n    mine = a  # heki: ignore[EFF101]\n    return old\n",
+    );
+    for (setting, denied) in [
+        (None, &[3, 4, 5][..]),
+        (Some("\"report\""), &[3, 4, 5]),
+        (Some("\"allow\""), &[]),
+        (Some("{ deny = [\"heki\"] }"), &[5]),
+        (Some("{ deny = [\"type-checkers\"] }"), &[3]),
     ] {
-        r.write("heki.toml", config);
+        let config = setting.map(|to| format!("[lint]\ninline-suppressions = {to}\n"));
+        r.write("heki.toml", &config.unwrap_or_default());
         let (code, stdout, stderr) = r.check(&["--since", "HEAD", "--output-format", "concise"]);
-        assert_eq!(
-            code,
-            i32::from(!reported.is_empty()),
-            "{config}{stdout}{stderr}"
-        );
-        let places: Vec<String> = stdout
-            .lines()
-            .map(|l| l.split(" [error]").next().unwrap().to_owned())
-            .collect();
-        let expected: Vec<String> = reported
-            .iter()
+        assert_eq!(code, i32::from(!denied.is_empty()), "{stdout}{stderr}");
+        let lines: Vec<u32> = (stdout.lines())
             .map(|line| {
-                let col = if *line == 5 || *line == 6 { 16 } else { 20 };
-                format!("app/work.py:{line}:{col}: inline-suppression")
+                assert!(line.contains(": inline-suppression [error]"), "{line}");
+                line.split(':').nth(1).unwrap().parse().unwrap()
             })
             .collect();
-        assert_eq!(places, expected, "{config}{stdout}");
+        assert_eq!(lines, denied, "{setting:?}: {stdout}");
     }
 }
 
@@ -222,7 +230,7 @@ fn since_checks_untracked_files_and_supports_fix_and_diff_and_baseline() {
     r.init_git()
         .write(
             "app/legacy.py",
-            "x = 1  # heki: ignore\n\ndef slow_old(items):\n    out = []\n    for i in items:\n        out = out + [i]\n    return out\n",
+            "x = 1  # type: ignore\n\ndef slow_old(items):\n    out = []\n    for i in items:\n        out = out + [i]\n    return out\n",
         )
         .commit_all("initial");
 
@@ -239,10 +247,10 @@ fn since_checks_untracked_files_and_supports_fix_and_diff_and_baseline() {
     r.write("heki.toml", "baseline = \"heki-baseline.toml\"\n")
         .commit_all("add baseline");
 
-    // Untracked file with both a fixable OPT101 and a new `# heki: ignore`.
+    // Untracked file with both a fixable OPT101 and a new `# type: ignore`.
     r.write(
         "app/new_file.py",
-        "def slow_new(items):\n    out = []\n    for i in items:\n        out = out + [i]\n    return out\n\nz = 1  # heki: ignore\n",
+        "def slow_new(items):\n    out = []\n    for i in items:\n        out = out + [i]\n    return out\n\nz = 1  # type: ignore\n",
     );
     let (code, stdout, stderr) = r.check(&[
         "--extend-select",
@@ -548,7 +556,7 @@ fn since_handles_spaces_deletions_interhunk_binary_and_multiline_fix_remap() {
         )
         .write(
             "app/interhunk.py",
-            "a = 1\nlegacy = 2  # heki: ignore\nc = 3\n",
+            "a = 1\nlegacy = 2  # type: ignore\nc = 3\n",
         )
         .write("app/remap.py", "def f(items):\n    return items\n\nx = 1\n")
         .write("app/triple_plus.py", "a = 1\nb = 2\nc = 3\nd = 4\n")
@@ -559,7 +567,7 @@ fn since_handles_spaces_deletions_interhunk_binary_and_multiline_fix_remap() {
     assert_eq!(code, 2, "{stderr}");
 
     // 1. Tracked file with spaces in its path is detected.
-    r.write("has spaces/mod.py", "x = 1  # heki: ignore\n");
+    r.write("has spaces/mod.py", "x = 1  # type: ignore\n");
     // 2. Deletion-only change removing early `return` exposes EFF101.
     r.write(
         "app/delete_only.py",
@@ -569,12 +577,12 @@ fn since_handles_spaces_deletions_interhunk_binary_and_multiline_fix_remap() {
     r.git(&["config", "diff.interHunkContext", "3"]);
     r.write(
         "app/interhunk.py",
-        "a = 10\nlegacy = 2  # heki: ignore\nc = 30\n",
+        "a = 10\nlegacy = 2  # type: ignore\nc = 30\n",
     );
     // 4. Added `++ value` line (`+++ value` in diff) must not drop subsequent hunks.
     r.write(
         "app/triple_plus.py",
-        "a = 1\nb = ++ 2\nc = 3\nd = 4  # heki: ignore\n",
+        "a = 1\nb = ++ 2\nc = 3\nd = 4  # type: ignore\n",
     );
     // 5. Staged NUL-byte Python file (classified binary by git) is still reported as invalid-syntax.
     std::fs::write(r.dir.join("app/zero_byte.py"), b"x = 1\0\n").unwrap();
@@ -598,7 +606,7 @@ fn since_handles_spaces_deletions_interhunk_binary_and_multiline_fix_remap() {
     assert!(stdout.contains("app/zero_byte.py:1:"), "{stdout}");
 
     // 6. Multiline OPT101 fix (the rule is opt-in: the run names it) shifting line numbers still
-    // reports a newly added `# heki: ignore` and never rewrites an untouched following function
+    // reports a newly added `# type: ignore` and never rewrites an untouched following function
     // that shifts onto the old edited line.
     let r2 = Repo::new("multiline_fix_remap");
     r2.init_git()
@@ -610,7 +618,7 @@ fn since_handles_spaces_deletions_interhunk_binary_and_multiline_fix_remap() {
     // Write a multiline list concat in `f` and add a suppression below it.
     r2.write(
         "app/m.py",
-        "def f(items):\n    out = []\n    for i in items:\n        out = out + [\n            i + 1\n        ]\n    z = 1  # heki: ignore\n    return out\n\ndef untouched(items):\n    xs = []\n    for j in items:\n        xs = xs + [j]\n    return xs\n",
+        "def f(items):\n    out = []\n    for i in items:\n        out = out + [\n            i + 1\n        ]\n    z = 1  # type: ignore\n    return out\n\ndef untouched(items):\n    xs = []\n    for j in items:\n        xs = xs + [j]\n    return xs\n",
     );
     let (code, stdout, stderr) = r2.check(&[
         "--since",
@@ -634,7 +642,7 @@ fn since_handles_spaces_deletions_interhunk_binary_and_multiline_fix_remap() {
         .write("app/a.py", "x = 1\n")
         .commit_all("initial");
     r3.git(&["config", "diff.external", "true"]);
-    r3.write("app/a.py", "x = 1  # heki: ignore\n");
+    r3.write("app/a.py", "x = 1  # noqa: F401\n");
     let (code, stdout, stderr) = r3.check(&["--since", "HEAD", "--output-format", "concise"]);
     assert_eq!(code, 1, "{stdout}{stderr}");
     assert!(stdout.contains("inline-suppression"), "{stdout}");
@@ -1766,4 +1774,210 @@ fn since_says_which_source_roots_the_project_misses_now() {
     r.only_old(1);
     let (_, _, stderr) = r.since_head(&[]);
     assert!(!stderr.contains("source root"), "{stderr}");
+}
+
+#[test]
+fn since_takes_the_reports_of_a_file_that_leaves_the_test_code_as_new() {
+    let r = Repo::new("out_of_test_code");
+    let lost = |extra: &str| {
+        format!(
+            "def ordered(values: list[int]) -> list[int]:\n{extra}    list(values).sort()\n    return values\n"
+        )
+    };
+    let broken = "def broken(:\n    pass\n";
+    r.init_git()
+        .write("tests/lost.py", &lost(""))
+        .write("tests/broken.py", broken)
+        .write("tests/stays.py", &lost(""))
+        .write("app/enters.py", &lost(""))
+        .commit_all("initial");
+    std::fs::create_dir_all(r.dir.join("tests/unit")).unwrap();
+    r.git(&["mv", "tests/stays.py", "tests/unit/stays.py"]);
+    r.git(&["mv", "app/enters.py", "tests/enters.py"]);
+    r.write("tests/unit/stays.py", &lost(LOG_LINE))
+        .write("tests/enters.py", &lost(LOG_LINE))
+        .only_old(2);
+
+    std::fs::create_dir_all(r.dir.join("app")).unwrap();
+    r.git(&["mv", "tests/lost.py", "app/lost.py"]);
+    r.git(&["mv", "tests/broken.py", "app/broken.py"]);
+    r.write("app/lost.py", &lost(LOG_LINE))
+        .write("app/broken.py", &format!("{broken}# moved\n"));
+    let (code, stdout, stderr) = r.since_head(&[]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("app/lost.py:3:5: MUT119 [error]"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("app/broken.py:1:12: invalid-syntax [error]"),
+        "{stdout}"
+    );
+    assert_eq!(stdout.lines().count(), 2, "{stdout}");
+    assert!(stderr.contains(&there_at_head(2)), "{stderr}");
+
+    // Nor has another file at the old path the reports of the one that left.
+    r.write("app/broken.py", "x = 1\n    # broken no more\n")
+        .write("tests/lost.py", &lost(LOG_LINE));
+    let (code, stdout, stderr) = r.since_head(&["--fail-on", "warning"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("tests/lost.py:3:5: MUT119 [warning]"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn since_looks_for_the_renamed_files_again_after_a_fix() {
+    let r = Repo::new("fix_ends_rename");
+    let grows = |name: &str| {
+        let item = "item_of_the_list_with_a_long_name_that_makes_up_most_of_the_file";
+        format!(
+            "\n\ndef {name}(items):\n    out = []\n    for {item} in items:\n        out = out + [{item}, {item}, {item}, {item}]\n    return out\n"
+        )
+    };
+    r.init_git()
+        .write(
+            "old.py",
+            &(handler("") + &grows("first") + &grows("second")),
+        )
+        .commit_all("initial");
+    r.git(&["mv", "old.py", "new.py"]);
+    let edited = handler(LOG_LINE) + &grows("third") + &grows("fourth");
+    r.write("new.py", &edited);
+    let args = [
+        "--since",
+        "HEAD",
+        "--extend-select",
+        "OPT101",
+        "--output-format",
+        "concise",
+    ];
+    // Git takes the file for renamed, so the waiting call is an old one.
+    let (_, stdout, stderr) = r.check(&args);
+    assert!(!stdout.contains("EFF101"), "{stdout}");
+    assert!(stderr.contains(&there_at_head(1)), "{stderr}");
+    // The fixed file is another one to git, whose reports are new to the run after the fix too.
+    let (code, stdout, stderr) = r.check(&[&args[..], &["--fix"]].concat());
+    assert!(stderr.contains("Fixed 2 issue(s)"), "{stderr}");
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(stdout.contains("new.py:6:5: EFF101"), "{stdout}");
+    let (after, shown, _) = r.check(&args);
+    assert_eq!((after, shown), (code, stdout));
+}
+
+/// A configuration that can be read only once.
+#[cfg(unix)]
+#[test]
+fn since_reads_the_configuration_once() {
+    use std::io::Write as _;
+    let r = Repo::new("piped_configuration");
+    let config = "[[call-owners]]\nname = \"saves\"\ntargets = [\"app.Store.save\"]\nallowed-callers = [\"app.owner\"]\n";
+    r.init_git()
+        .write("app.py", &saves("    s.save()\n"))
+        .commit_all("initial");
+    r.write("app.py", &saves(&format!("{LOG_LINE}    s.save()\n")));
+    let mut heki = common::heki_command()
+        .args(["check", "--since", "HEAD", "--config", "/dev/stdin"])
+        .args(["--output-format", "concise"])
+        .current_dir(&r.dir)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("run heki");
+    let mut stdin = heki.stdin.take().unwrap();
+    stdin.write_all(config.as_bytes()).unwrap();
+    drop(stdin);
+    let out = heki.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains(&there_at_head(1)), "{stderr}");
+}
+
+#[test]
+fn since_shows_every_report_when_git_cannot_read_a_build_script_of_the_base() {
+    let r = Repo::new("missing_build_script");
+    r.init_git()
+        .write("pyproject.toml", "[project]\nname = \"pkg\"\n")
+        .write(
+            "heki.toml",
+            "extend-exclude = [\"setup.py\"]\n\n[lint]\nextend-select = [\"IMP107\"]\n",
+        )
+        .write("pkg/__init__.py", "")
+        .write("pkg/old.py", "def read():\n    return 1\n")
+        .write("setup.py", "from setuptools import setup\n\nsetup()\n");
+    let snapshot = common::heki_command()
+        .args(["snapshot", "--write"])
+        .current_dir(&r.dir)
+        .output()
+        .expect("run heki");
+    assert!(snapshot.status.success());
+    std::fs::remove_file(r.dir.join("pkg/old.py")).unwrap();
+    r.commit_all("initial");
+    let blob = r.git(&["rev-parse", "HEAD:setup.py"]);
+    std::fs::remove_file(r.dir.join("setup.py")).unwrap();
+    r.write("pkg/__init__.py", "x = 1\n").only_old(1);
+    let (dir, name) = blob.trim().split_at(2);
+    std::fs::remove_file(r.dir.join(".git/objects").join(dir).join(name)).unwrap();
+    let (code, stdout, stderr) = r.since_head(&[]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(stdout.contains("pkg/__init__.py:1:1: IMP107"), "{stdout}");
+    assert!(
+        stderr.contains(
+            "(git cannot read its `setup.py`), so a report may have been there already\n"
+        ),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn since_reads_the_other_files_of_the_base_from_git() {
+    let r = Repo::new("manifest_of_the_base");
+    r.init_git()
+        .write("pyproject.toml", "[project]\nname = \"pkg\"\n")
+        .write("heki.toml", "[lint]\nextend-select = [\"IMP107\"]\n")
+        .write("app.py", &handler(""))
+        .write("pkg/__init__.py", "")
+        .write("pkg/part/__init__.py", "")
+        .write("pkg/part/old.py", "def read():\n    return 1\n")
+        .write("pkg/part/pyproject.toml", "[project]\nname = \"part\"\n");
+    let snapshot = common::heki_command()
+        .args(["snapshot", "--write"])
+        .current_dir(&r.dir)
+        .output()
+        .expect("run heki");
+    assert!(snapshot.status.success());
+    std::fs::remove_file(r.dir.join("pkg/part/old.py")).unwrap();
+    r.commit_all("initial");
+    // The base is told with the manifest the change deletes, which builds nothing.
+    let manifest = r.dir.join("pkg/part/pyproject.toml");
+    std::fs::remove_file(&manifest).unwrap();
+    r.write("app.py", &handler(LOG_LINE))
+        .write("pkg/part/__init__.py", "x = 1\n")
+        .only_old(2);
+    // One that builds extension modules may have made the module, until the change drops that.
+    r.git(&["checkout", "pkg", "app.py"]);
+    r.write(
+        "pkg/part/pyproject.toml",
+        "[build-system]\nrequires = [\"cython\"]\n",
+    )
+    .commit_all("builds");
+    r.write("pkg/part/pyproject.toml", "[project]\nname = \"part\"\n")
+        .write("pkg/part/__init__.py", "x = 2\n")
+        .only_new(&["pkg/part/__init__.py:1:1: IMP107"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn since_reads_the_text_a_link_led_to() {
+    let r = Repo::new("link_to_text");
+    r.init_git()
+        .write("helper.txt", "def helper():\n    return 1\n")
+        .write("app.py", &calls_helper("waits", ""));
+    std::os::unix::fs::symlink("helper.txt", r.dir.join("waits.py")).unwrap();
+    r.commit_all("initial");
+    r.write("helper.txt", WAITS)
+        .write("app.py", &calls_helper("waits", LOG_LINE))
+        .only_new(&["app.py:6:5: EFF101"]);
 }

@@ -783,8 +783,8 @@ the run now.
 
     ```yaml
     # On pull requests, runs `heki check --since <base-sha>` automatically,
-    # preserving cross-file analysis and blocking newly added comments that suppress
-    # heki rules (`# heki: ignore`, a bare `# noqa`) with no baseline needed.
+    # preserving cross-file analysis and blocking newly added inline suppressions
+    # (`# heki: ignore`, `# noqa`, `# type: ignore`, ...) with no baseline needed.
     # The tag is the heki release the action runs (`with: version:` sets another).
     - uses: koxudaxi/heki@v0.35.0
     ```
@@ -856,7 +856,9 @@ the change has a finding to compare, and such a run takes up to twice as long. T
 matched as a [Ratchet baseline](#ratchet-baselines) matches its entries: by rule, path, function,
 target, the number of sites, and exact against heuristic. So a second blocking call of the same
 kind in a function is new and shows both, a finding that turns from heuristic to exact is new, and
-renaming a function brings its findings back. A file that Git shows as renamed keeps its findings.
+renaming a function brings its findings back. A file that Git shows as renamed keeps its findings,
+unless it moves out of the [test code](configuration.md#rule-selection-toolhekilint): what was a
+warning there may be an error in its new place, so its findings are new.
 A contract that names the new name of a renamed module finds nothing in the old one, so its
 findings are new. With a baseline configured, a finding fails the run only when neither the
 baseline nor `<ref>` has it. heki reports every finding of the change, and the note says why, when
@@ -864,13 +866,12 @@ it cannot tell what the base was: Git cannot read a file the analysis needs (a p
 without its remote), a submodule with analyzed files changed or is gone, or a symbolic link to a
 Python file changed.
 
-`--since` also reports the comments on added and modified lines that suppress heki rules, as
-[`inline-suppressions = "report"`](configuration.md#denying-inline-suppressions) does:
-`# heki: ignore`, a bare `# noqa`, and a `# noqa` that names a heki rule. A comment that was
-there before is not reported. A `# type: ignore` or a `# noqa: E501` belongs to another tool and
-passes. To report new comments of other tools too, set
-`lint.inline-suppressions = { deny = "all" }`, or a table that names the tools. With
-`lint.inline-suppressions = "allow"`, no comment is reported.
+`--since` also denies the suppression comments of every tool on added and modified lines, as
+[`lint.inline-suppressions = { deny = "all" }`](configuration.md#denying-inline-suppressions) does,
+so a new `# type: ignore`, `# noqa: E501`, or `# heki: ignore` in a pull request fails the run. A
+comment on a line the change leaves alone is not reported. A project that wants only heki's own
+comments checked sets `lint.inline-suppressions = { deny = ["heki"] }`, and with
+`lint.inline-suppressions = "allow"` no comment is reported.
 
 On a project with no heki configuration, run without a baseline, the line
 `Not shown: N heuristic report(s)` counts the heuristic reports of the change. With `--since` it is
