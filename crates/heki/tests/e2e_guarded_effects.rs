@@ -12,6 +12,8 @@
 //!   `raise` right after them, they run once per run of the loop.
 //! - Futures known to be done (`EFF101`): `f.result()` under `if f.done():` or after
 //!   `await asyncio.wrap_future(f)` returns at once.
+//! - Child processes known to have exited (`EFF101`): `p.wait()` under
+//!   `if p.poll() is not None:` or `if p.returncode is not None:` returns at once.
 //! - Arguments that decide a guard (`EFF102`, `EFF101`): `load(name, cache=False)` does not
 //!   reach the `if cache:` branch of the callee; neither does an omitted parameter whose literal
 //!   default is falsy, nor a call of a `functools.partial` object holding `cache=False`, nor a
@@ -3621,6 +3623,16 @@ async def call_instance(f: Future, w: Waiter):
     return f.result()  # EFF101 [heuristic]
 
 
+class Worker:
+    def __init__(self, f: Future, task: asyncio.Task):
+        self._future = f
+        self._task = task
+
+    async def after_task(self):
+        await self._task
+        return self._future.result()  # EFF101 [heuristic]
+
+
 async def unpacked(fs: list[Future]):
     await asyncio.wrap_future(*fs)
     return fs[0].result()  # EFF101 [heuristic]
@@ -3642,6 +3654,190 @@ fn futures_known_to_be_done_do_not_block() {
         &[],
         &["EFF101"],
     );
+}
+
+/// `Popen.wait()` returns the stored exit code at once where `poll()` or `returncode` has given
+/// one: compared with `None` either way round, in the other branch, after an early exit or a
+/// polling loop, through a name, negated, in an `and`, or tested as true (so not `0`), with or
+/// without a timeout, on an attribute the method does not assign, and in a helper.
+const EXITED: &str = r#"import asyncio
+import subprocess
+
+
+async def polled(path: str):
+    p = subprocess.Popen([path])
+    if p.poll() is not None:
+        p.wait()
+
+
+async def stored_code(p: subprocess.Popen):
+    if None is not p.returncode:
+        p.wait(timeout=5)
+
+
+async def other_branch(p: subprocess.Popen):
+    if p.poll() is None:
+        p.kill()
+    else:
+        p.wait()
+
+
+async def early_return(p: subprocess.Popen):
+    if p.returncode is None:
+        return
+    p.wait()
+
+
+async def early_continue(ps: list[subprocess.Popen]):
+    for p in ps:
+        if p.poll() is None:
+            continue
+        p.wait()
+
+
+async def poll_until(p: subprocess.Popen):
+    while p.poll() is None:
+        await asyncio.sleep(0.1)
+    p.wait()
+
+
+async def named(p: subprocess.Popen):
+    code = p.poll()
+    if code is not None:
+        print(code)
+        p.wait()
+
+
+async def named_in_test(p: subprocess.Popen):
+    while (code := p.poll()) is None:
+        await asyncio.sleep(0.1)
+    p.wait()
+    return code
+
+
+async def negated(p: subprocess.Popen):
+    if not p.poll() is None:
+        p.wait()
+
+
+async def failed(p: subprocess.Popen):
+    if p.returncode:
+        p.wait()
+
+
+async def and_test(p: subprocess.Popen | None):
+    if p is not None and p.poll() is not None:
+        p.wait()
+
+
+class Server:
+    def __init__(self, path: str):
+        self._process = subprocess.Popen([path])
+
+    async def collect(self):
+        if self._process.poll() is not None:
+            self._process.wait()
+
+
+def helper(p: subprocess.Popen):
+    if p.poll() is not None:
+        p.wait()
+
+
+async def through_helper(p: subprocess.Popen):
+    helper(p)
+"#;
+
+/// `Popen.wait()` still waits: while the child runs, where the exit code may be `0` or `None`,
+/// where a path without an exit code reaches it, on another process or one bound after the
+/// test, and where a method of a subclass named `done` is what was true. `communicate()` also
+/// reads the pipes, which a process the child started may hold open.
+const RUNNING: &str = r#"import asyncio
+import subprocess
+
+
+async def running(p: subprocess.Popen):
+    if p.poll() is None:
+        p.wait()  # EFF101
+
+
+async def zero_or_running(p: subprocess.Popen):
+    if not p.poll():
+        p.wait()  # EFF101
+
+
+async def one_branch(p: subprocess.Popen):
+    if p.poll() is None:
+        p.terminate()
+    p.wait()  # EFF101
+
+
+async def or_test(p: subprocess.Popen, stop: bool):
+    if stop or p.returncode is not None:
+        p.wait()  # EFF101
+
+
+async def polled_a_while(p: subprocess.Popen):
+    for _ in range(10):
+        if p.poll() is not None:
+            break
+        await asyncio.sleep(0.1)
+    p.wait()  # EFF101
+
+
+async def other_process(p: subprocess.Popen, q: subprocess.Popen):
+    if p.poll() is not None:
+        q.wait()  # EFF101
+
+
+async def restarted(path: str):
+    p = subprocess.Popen([path])
+    if p.poll() is not None:
+        p = subprocess.Popen([path])
+        p.wait()  # EFF101
+
+
+async def restarted_in_a_loop(path: str):
+    p = subprocess.Popen([path])
+    while True:
+        if p.poll() is not None:
+            p = subprocess.Popen([path])
+        p.wait()  # EFF101
+
+
+class Server:
+    def __init__(self, path: str):
+        self._process = subprocess.Popen([path])
+
+    async def restart(self, path: str):
+        if self._process.poll() is not None:
+            self._process = subprocess.Popen([path])
+            self._process.wait()  # EFF101
+
+
+class Job(subprocess.Popen):
+    def done(self) -> bool:
+        return True
+
+
+async def other_test(job: Job):
+    if job.done():
+        job.wait()  # EFF101
+
+
+async def pipes(p: subprocess.Popen):
+    if p.poll() is not None:
+        p.communicate()  # EFF101
+"#;
+
+#[test]
+fn processes_known_to_have_exited_do_not_block() {
+    let files = [
+        ("pkg/__init__.py", ""),
+        ("pkg/exited.py", EXITED),
+        ("pkg/running.py", RUNNING),
+    ];
+    check_marks("guards_processes", &files, &[], &["EFF101"]);
 }
 
 // ======================================================================= constant arguments

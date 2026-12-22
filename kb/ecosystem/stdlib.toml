@@ -63,6 +63,9 @@ effects = ["blocking_subprocess"]
 cases = [
     { arg = 0, param = "timeout", equals = 0, effects = [] },
 ]
+# Once `poll()` or `returncode` has given an exit code, the child has exited and been collected, and
+# the call returns the stored code, with or without a timeout. `communicate()` reads the pipes first.
+waits_until_done = "process"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -2532,7 +2535,7 @@ effects = ["blocking_sync"]
 cases = [
     { arg = 0, param = "timeout", equals = 0, effects = [] },
 ]
-waits_until_done = true
+waits_until_done = "future"
 returns_held = {}
 opaque_to_layer3 = true
 
@@ -2542,7 +2545,7 @@ effects = ["blocking_sync"]
 cases = [
     { arg = 0, param = "timeout", equals = 0, effects = [] },
 ]
-waits_until_done = true
+waits_until_done = "future"
 opaque_to_layer3 = true
 
 [[entries]]
