@@ -7,6 +7,7 @@
 //! discovery run), never from the recommender: a report of a rule that records none is counted
 //! as "not recorded", not given a cause.
 
+use super::rules::below_precision_bar;
 use super::{MAX_EXAMPLES, MAX_LISTED, printed};
 use crate::premises::{self, Closer};
 use heki_diagnostics::{Certainty, Diagnostic, OpenRecord, RelatedLocation, Stylesheet};
@@ -21,7 +22,8 @@ use std::path::Path;
 #[schemars(deny_unknown_fields)]
 pub struct OpenPremises {
     /// The heuristic reports of exact claims, as `heki check` prints them with every rule
-    /// selected: the heuristic reports of the exact rules.
+    /// selected: the heuristic reports of the exact rules the output suggests. A rule right
+    /// about the code in under 70% of its measured reports is left out.
     pub reports: usize,
     /// Those reports by the code they are reported under, the most first.
     pub by_rule: Vec<RuleReports>,
@@ -175,12 +177,13 @@ fn described(key: CauseKey) -> (&'static str, Closer, usize) {
 }
 
 /// The section, from `reports`, the discovery run's reports (with their open records), and with
-/// paths written by `shown`.
+/// paths written by `shown`. It counts only the claims of the rules the output suggests.
 pub(super) fn open_premises(
     reports: &[Diagnostic],
     shown: &dyn Fn(&Path) -> String,
 ) -> OpenPremises {
-    let heuristic = printed(reports.iter().filter(|d| claim_of(d).is_some()).cloned());
+    let suggested = |d: &&Diagnostic| claim_of(d).is_some_and(|rule| !below_precision_bar(rule));
+    let heuristic = printed(reports.iter().filter(suggested).cloned());
     aggregate(&heuristic, shown)
 }
 
