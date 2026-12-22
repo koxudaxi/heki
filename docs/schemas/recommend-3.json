@@ -1230,7 +1230,7 @@
           "type": "array"
         },
         "reports": {
-          "description": "The heuristic reports of exact claims, as `heki check` prints them with every rule\nselected: the heuristic reports of the exact rules.",
+          "description": "The heuristic reports of exact claims, as `heki check` prints them with every rule\nselected: the heuristic reports of the exact rules the output suggests. A rule right\nabout the code in under 70% of its measured reports is left out.",
           "format": "uint",
           "minimum": 0,
           "type": "integer"

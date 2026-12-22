@@ -30,7 +30,7 @@ version, run `heki baseline upgrade` once
 
 ### Changed
 
-- `heki recommend` no longer suggests a rule whose published measurement is right about the code in under 70% of its reports (`EFF112`, `EFF114`, `EFF117`, `MUT111`, `MUT112`): the rule has no row under "Rules to turn on", the `--extend-select` command and the takeaways do not name it or count its reports, and `--all` names it on a line of its own. The JSON output keeps the rule's entry, with the reason (#2510).
+- `heki recommend` no longer suggests a rule whose published measurement is right about the code in under 70% of its reports (`EFF112`, `EFF114`, `EFF117`, `MUT111`, `MUT112`): the rule has no row under "Rules to turn on", the `--extend-select` command and the takeaways do not name it or count its reports, and `--all` names it on a line of its own. The JSON output keeps the rule's entry, with the reason. "Why some reports are heuristic" and `open_premises` of the JSON output leave out the reports of such a rule too (#2510, #2513).
 - In the `full` and `concise` output, more than five files that cannot be parsed or decoded give one line on stderr, with their number and the first three of them, in place of an `invalid-syntax` report each. `--show-parse-errors` lists each one, the JSON, SARIF and GitHub outputs keep every report, and the exit code stays the same (#2502).
 - `heki check` with paths or `--touched` counts, in the warning that the walks of an `import-boundaries` contract reached their budget, only the importers among the checked files, and gives no warning when none of them is left unjudged. A run over the whole project, or with a baseline, keeps the count of the whole project. The GitHub output carries the same text (#2499, #1970).
 - The language server logs that warning after an edit that makes a contract reach its budget, and again when its text changes, where it logged it only when a folder loaded (#2499, #1970).
@@ -55,6 +55,7 @@ version, run `heki baseline upgrade` once
 - An effect boundary follows a function without a return annotation that returns an attribute of a module-level object (`return _DB.conn`, where `__init__` binds `self.conn = sqlite3.connect(url)`), so `EFF201` reports the database call through it (#2505, #2221).
 - A `call-owners` target that names a `classmethod` or `staticmethod` a class inherits (`m.Child.build`) matches the calls of it for `MUT204`, where it named nothing and failed the run (#2505, #2246).
 - `reads-environment-variables` covers `os.path.expandvars`, `os.path.expanduser`, `pathlib.Path.home`, `Path.expanduser` and `shutil.which`, so an effect boundary forbidding it reports them under `EFF201` (#2505, #1972).
+- `EFF101` no longer reports `Popen.wait()` on a child process known to have exited: under `if p.poll() is not None:` or `if p.returncode is not None:`, after `if p.poll() is None: return` or a `while p.poll() is None:` loop, and through a name (`code = p.poll()`). The call returns the stored exit code at once. A `wait()` that a path without such a test reaches, and `communicate()`, are still reported (#2503).
 
 ### Documentation
 

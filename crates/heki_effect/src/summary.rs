@@ -16091,12 +16091,11 @@ impl<'a> Extractor<'a> {
         let ddl = self.runs_ddl(&symbol, args.first().copied());
         // A connection option does not wait on the database (`PRAGMA busy_timeout = 5000`).
         let setting = ddl && self.runs_connection_setting(&symbol, args.first().copied());
-        // A wait on a future known to be done returns at once.
-        let finished = entry.waits_until_done
-            && passed.recv.is_some_and(|r| {
-                self.guards
-                    .finished_at(&self.guard_inputs(), bb, self.pos.1, r)
-            });
+        // A wait on a future or a child process known to be done returns at once.
+        let finished = (entry.waits_until_done.zip(passed.recv)).is_some_and(|(on, r)| {
+            self.guards
+                .finished_at(&self.guard_inputs(), (bb, self.pos.1), on, r)
+        });
         let started = starts.map_or(&[][..], heki_kb::Starts::effects);
         let mut effects: std::collections::BTreeSet<ExecEffectKind> = entry
             .effects_in(case)

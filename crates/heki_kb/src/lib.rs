@@ -28,11 +28,13 @@ mod ecosystem_mirror;
 pub mod environment_rows;
 pub mod sqlite;
 pub mod stubs;
+mod waits;
 pub use environment_rows::{EnvironmentReads, EnvironmentRows, Seen};
 pub use stubs::{
     OwnedStubTable, StubCall, StubKind, StubLayers, StubMember, StubRows, StubSource, StubTable,
     TypeOrigin,
 };
+pub use waits::{WaitKind, WaitedOn};
 
 /// Embedded Layer 1 files (`kb/soundness/*.toml`): `(path relative to the repository, contents)`.
 const SOUNDNESS_KB_FILES: &[(&str, &str)] = &[(
@@ -474,18 +476,6 @@ impl OneAtATime {
     }
 }
 
-/// What a blocking call waits for ([`ExecEffectKind::wait_kind`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum WaitKind {
-    /// Input or output the call performs: the network, a database, a child process, a sleep,
-    /// the file system. The call waits whatever other threads do.
-    Io,
-    /// Another thread's progress (`blocking_sync`: a lock, an event, a condition, a barrier, a
-    /// thread, a queue, a future). The call returns at once when that thread has already done
-    /// its part, which is state at run time.
-    Thread,
-}
-
 /// When a call does its effects ([`EcosystemEntry::emits`]): for a database call, when it sends a
 /// statement or otherwise waits on the database; for a file system call, whether it can do its
 /// work without the file system; for any call, whether the library's configuration can make it
@@ -816,10 +806,10 @@ pub struct EcosystemEntry {
     /// (SQLAlchemy's `AsyncSession.run_sync(fn)`): the database I/O through the facade is
     /// awaited for it, its other blocking calls block.
     pub sync_facade_arg: Option<u8>,
-    /// The call waits until its receiver, a future, is done: on one known to be done (under
-    /// `if f.done():`, or after `await asyncio.wrap_future(f)`), it returns at once and does
-    /// not block (`concurrent.futures.Future.result`).
-    pub waits_until_done: bool,
+    /// The call waits until its receiver, a future or a child process, is done: on one known to
+    /// be done (under `if f.done():`, or `if p.poll() is not None:`), it returns at once and does
+    /// not block (`concurrent.futures.Future.result`, `subprocess.Popen.wait`).
+    pub waits_until_done: Option<WaitedOn>,
     /// Awaiting the object the call returns completes only once the future passed at this
     /// position is done (`asyncio.wrap_future(f)`).
     pub done_when_awaited: Option<u8>,
@@ -6230,10 +6220,13 @@ mod tests {
             ),
             (
                 s(&["subprocess.Popen.wait"]),
-                with_cases(
-                    vec![ends_wait(0, Some("timeout"), zero)],
-                    entry(&[BlockingSubprocess]),
-                ),
+                EcosystemEntry {
+                    waits_until_done: Some(WaitedOn::Process),
+                    ..with_cases(
+                        vec![ends_wait(0, Some("timeout"), zero)],
+                        entry(&[BlockingSubprocess]),
+                    )
+                },
             ),
             (
                 s(&["contextlib.suppress"]),
@@ -8061,7 +8054,7 @@ mod tests {
                     "concurrent.futures.Future.exception",
                 ]),
                 EcosystemEntry {
-                    waits_until_done: true,
+                    waits_until_done: Some(WaitedOn::Future),
                     ..waits(vec![zero(0, "timeout")])
                 },
             ),

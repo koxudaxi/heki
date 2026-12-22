@@ -9013,8 +9013,8 @@ every exact group, and `--focus types --diff` prints them as a patch
   whatever `lint.unmatched-contract-entries` says, and the section is left out when there is
   none.
 - **Why some reports are heuristic**: the heuristic reports of exact claims (the heuristic reports
-  of exact rules), counted by the premise of the claim each leaves open and why ([Rule
-  Precision](https://heki.koxudaxi.dev/precision/)), or by the condition of the exact tier that is no premise
+  of the exact rules `heki recommend` suggests), counted by the premise of the claim each leaves
+  open and why ([Rule Precision](https://heki.koxudaxi.dev/precision/)), or by the condition of the exact tier that is no premise
   ("Trip count open": the claim holds, and the change pays off only over a loop the data
   sizes). Each row says what the cause states, how many reports leave it open, how many leave
   nothing else open, and what closes it: an annotation, which must be true; a change of the
@@ -13356,7 +13356,8 @@ Two more cases stay quiet by design:
   a module global or a local variable the loop carries is unset (or a first-iteration flag
   holds), or right before the loop ends (`break`, `return`, `raise`), counts once per loop.
 - A blocking wait on a `concurrent.futures.Future` known to be done (`if f.done():`, after
-  `await asyncio.wrap_future(f)`) returns at once.
+  `await asyncio.wrap_future(f)`) returns at once, and so does `Popen.wait()` on a child known to
+  have exited (`if p.poll() is not None:`, `if p.returncode is not None:`).
 - `queue.Queue.put` waits only on a queue known to be bounded: a positive `maxsize` on some
   path, every path known. A `put` on a queue heki cannot follow to where it is built is not
   reported.
@@ -13706,7 +13707,12 @@ A generator's body runs where it is iterated:
   deleted from or rebound, the attribute set to `None` or deleted) keeps the call reported,
   also when heki cannot tell the dropped container or object apart from the kept one.
 - A future is known to be done only through `f.done()` and `await asyncio.wrap_future(f)`, not
-  through an event or another future its done callback sets.
+  through an event or another future its done callback sets. A child process is known to have
+  exited only through `p.poll()` and `p.returncode`, not through a name a loop binds to a new
+  `p.poll()` in each iteration (`while code is None:`). Neither is known to be done after a
+  `while True:` loop left by `break` under such a test. A test of an attribute (`self._process`)
+  counts until the function itself assigns the attribute: an assignment in a method it calls is
+  not seen.
 - A queue is known to be bounded through local variables, the attributes its class family's own
   bodies and methods store, module globals, and parameters whose project callers decide (a
   helper's at each call, an `async def`'s by the join of every caller). Not followed: stores into

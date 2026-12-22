@@ -39,9 +39,8 @@
 //!   or an object heki cannot tell apart from the one kept counts as that one.
 //! - **Loop exits**: a call every way on from which leaves the loop (`break`, `return`,
 //!   `raise`) runs at most once per run of it.
-//! - **Finished futures**: waiting on a future known to be done returns at once
-//!   ([`LocalGuards::finished_at`]): under `if f.done():`, or once `await asyncio.wrap_future(f)`
-//!   has returned; the catalog says which calls wait and which awaits finish a future.
+//! - **Finished futures and processes**: waiting on a future known to be done, or on a child
+//!   process known to have exited, returns at once ([`finished`]).
 //!
 //! The local facts are computed here (`LocalGuards`), and one transfer ([`through_call`]) maps
 //! a callee's guards across a call site for both the fixpoint and the rules. Anything not
@@ -65,6 +64,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
+
+mod finished;
+use finished::{DoneKey, finished_by};
 
 // --------------------------------------------------------------------------- the summary facts
 
@@ -2149,10 +2151,10 @@ pub(crate) struct LocalGuards {
 struct LocalFacts {
     tests: Vec<(GuardSubject, GuardTest)>,
     entry: Vec<Vec<(u32, bool)>>,
-    /// The atom of each future a done fact is about.
-    futures: FxHashMap<FutureKey, u32>,
+    /// The atom of each future or process a done fact is about.
+    futures: FxHashMap<DoneKey, u32>,
     /// Where each future is first seen finish in a block: the position of the first `await`.
-    awaited: FxHashMap<(FutureKey, BlockId), usize>,
+    awaited: FxHashMap<(DoneKey, BlockId), usize>,
     /// The facts at the entry of each block, for the futures (empty without any).
     finished: Vec<FactSet>,
 }
@@ -2243,30 +2245,6 @@ impl LocalGuards {
                 }
             })
             .collect()
-    }
-
-    /// Whether the future `recv` is known done before instruction `index` of block `bb`: on
-    /// every path there, `f.done()` was true or `await asyncio.wrap_future(f)` returned.
-    pub(crate) fn finished_at(
-        &self,
-        cx: &GuardInputs<'_, '_>,
-        bb: BlockId,
-        index: usize,
-        recv: VarId,
-    ) -> bool {
-        let key = future_key(cx, recv);
-        let facts = self.facts.get_or_init(|| Facts::run(cx, self.classes(cx)));
-        let earlier_here = facts
-            .awaited
-            .get(&(key.clone(), bb))
-            .is_some_and(|&first| first < index);
-        earlier_here
-            || facts.futures.get(&key).is_some_and(|&atom| {
-                facts
-                    .finished
-                    .get(bb.0 as usize)
-                    .is_some_and(|set| set & fact(atom, true) != 0)
-            })
     }
 
     /// The lazy initialization `bb` runs in (`EffectGuards::once_per`), with where it runs on
@@ -4136,59 +4114,6 @@ fn constructed_class(cx: &GuardInputs<'_, '_>, v: VarId, kind: &InstKind) -> Opt
     None
 }
 
-// ------------------------------------------------------------------------ finished futures
-
-/// What a done fact is about: a value (through copies), or an attribute of one that the
-/// function never assigns (`self._future`, read again for every use).
-type FutureKey = (VarId, Option<String>);
-
-fn future_key(cx: &GuardInputs<'_, '_>, v: VarId) -> FutureKey {
-    let v = cx.shape.copy_root(v);
-    match cx.def(v) {
-        Some(InstKind::AttrLoad { obj, attr, .. }) if !cx.stored_attrs.contains(&attr.as_str()) => {
-            (cx.shape.copy_root(*obj), Some(attr.clone()))
-        }
-        _ => (v, None),
-    }
-}
-
-/// The future an `await` sees finish: awaiting the result of a catalog call that completes
-/// only once the future it is handed is done (`EcosystemEntry::done_when_awaited`,
-/// `await asyncio.wrap_future(f)`), through copies.
-fn finished_by(cx: &GuardInputs<'_, '_>, kind: &InstKind) -> Option<FutureKey> {
-    let InstKind::Await { value, .. } = kind else {
-        return None;
-    };
-    // `wrap_future(f)`, or `asyncio.wrap_future(f)` on the module.
-    let (symbol, args, star_from) = match cx.def(cx.shape.copy_root(*value))? {
-        InstKind::Call {
-            callee_var: Some(callee),
-            args,
-            star_from,
-            ..
-        } => match cx.types.get(callee)? {
-            Val::Ref(symbol) => (symbol.clone(), args, star_from),
-            _ => return None,
-        },
-        InstKind::MethodCall {
-            recv,
-            method,
-            args,
-            star_from,
-            ..
-        } => match cx.types.get(recv)? {
-            Val::Ref(module) => (format!("{module}.{method}"), args, star_from),
-            _ => return None,
-        },
-        _ => return None,
-    };
-    let k = cx.project.catalog(cx.kb, &symbol)?.done_when_awaited?;
-    if star_from.is_some_and(|s| s <= k) {
-        return None;
-    }
-    Some(future_key(cx, *args.get(usize::from(k))?))
-}
-
 // ------------------------------------------------------------------ the input facts dataflow
 
 fn is_none(cx: &GuardInputs<'_, '_>, v: &VarId) -> bool {
@@ -4276,15 +4201,17 @@ struct Facts<'c, 'f, 'a> {
     /// The values whose truthiness tells which edge into an `and` / `or` merge was taken, with
     /// their atoms (after the tests).
     merged: FxHashMap<VarId, u32>,
-    /// The futures known done ([`finished_by`], `f.done()`), with their atoms: they follow the
-    /// merges' and only ever hold, as a future not done yet may finish at any time.
-    futures: FxHashMap<FutureKey, u32>,
+    /// The futures and processes known done ([`finished_by`], [`Self::done_test`]), with their
+    /// atoms: they follow the merges' and only ever hold, as one not done yet may finish at any
+    /// time.
+    futures: FxHashMap<DoneKey, u32>,
     /// The atom of the first future.
     first_future: u32,
     /// Where each future is first seen finish in a block: the position of the first `await`.
-    awaited: FxHashMap<(FutureKey, BlockId), usize>,
-    /// The `f.done()` values, with the atom of `f`.
-    done_of: FxHashMap<VarId, u32>,
+    awaited: FxHashMap<(DoneKey, BlockId), usize>,
+    /// The [`Self::done_test`] values, with the atom of what they are about and the truthiness
+    /// that shows it done.
+    done_of: FxHashMap<VarId, (u32, bool)>,
     /// By block: the futures its `await`s see finish, which hold on its normal edges out.
     finishing: Vec<FactSet>,
     /// What holds on the edges out of each block, by target, once the block is done; `None`:
@@ -4402,9 +4329,9 @@ impl<'c, 'f, 'a> Facts<'c, 'f, 'a> {
         }
         self.first_future =
             first.saturating_add(u32::try_from(self.merged.len()).unwrap_or(u32::MAX));
-        for (v, future) in done_tests {
+        for (v, (future, shows)) in done_tests {
             let a = self.future_atom(future);
-            self.done_of.insert(v, a);
+            self.done_of.insert(v, (a, shows));
         }
         for (i, bb) in cx.f.blocks.iter().enumerate() {
             for (at, inst) in bb.insts.iter().enumerate() {
@@ -4427,14 +4354,14 @@ impl<'c, 'f, 'a> Facts<'c, 'f, 'a> {
         &mut self,
         equalities: Vec<(VarId, (GuardSubject, GuardTest, bool))>,
         merged: &[VarId],
-        done_tests: &[(VarId, FutureKey)],
+        done_tests: &[(VarId, (DoneKey, bool))],
     ) {
         if equalities.is_empty() {
             return;
         }
         let cx = self.cx;
         let merges: FxHashSet<VarId> = merged.iter().copied().collect();
-        let futures: FxHashSet<FutureKey> = (done_tests.iter().map(|(_, f)| f.clone()))
+        let futures: FxHashSet<DoneKey> = (done_tests.iter().map(|(_, (f, _))| f.clone()))
             .chain(
                 cx.f.blocks
                     .iter()
@@ -4494,27 +4421,11 @@ impl<'c, 'f, 'a> Facts<'c, 'f, 'a> {
     }
 
     /// The atom of `future`, interned.
-    fn future_atom(&mut self, future: FutureKey) -> u32 {
+    fn future_atom(&mut self, future: DoneKey) -> u32 {
         let next = self
             .first_future
             .saturating_add(u32::try_from(self.futures.len()).unwrap_or(u32::MAX));
         *self.futures.entry(future).or_insert(next)
-    }
-
-    /// The future `v` asks about: `f.done()`.
-    fn done_test(&self, v: VarId) -> Option<FutureKey> {
-        match self.cx.def(v)? {
-            InstKind::MethodCall {
-                recv,
-                method,
-                args,
-                kwargs,
-                ..
-            } if method == "done" && args.is_empty() && kwargs.is_empty() => {
-                Some(future_key(self.cx, *recv))
-            }
-            _ => None,
-        }
     }
 
     /// The atom of the input test `(subject, test)`.
@@ -4657,7 +4568,9 @@ impl<'c, 'f, 'a> Facts<'c, 'f, 'a> {
         if let Some(&(t, polarity)) = self.test_of.get(&v) {
             out |= fact(t, holds == polarity);
         }
-        if holds && let Some(&a) = self.done_of.get(&v) {
+        if let Some(&(a, shows)) = self.done_of.get(&v)
+            && holds == shows
+        {
             out |= fact(a, true);
         }
         if let Some(at) = walk.stack.iter().position(|w| *w == v) {
