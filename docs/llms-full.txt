@@ -9011,8 +9011,8 @@ every exact group, and `--focus types --diff` prints them as a patch
   whatever `lint.unmatched-contract-entries` says, and the section is left out when there is
   none.
 - **Why some reports are heuristic**: the heuristic reports of exact claims (the heuristic reports
-  of exact rules), counted by the premise of the claim each leaves open and why ([Rule
-  Precision](https://heki.koxudaxi.dev/precision/)), or by the condition of the exact tier that is no premise
+  of the exact rules `heki recommend` suggests), counted by the premise of the claim each leaves
+  open and why ([Rule Precision](https://heki.koxudaxi.dev/precision/)), or by the condition of the exact tier that is no premise
   ("Trip count open": the claim holds, and the change pays off only over a loop the data
   sizes). Each row says what the cause states, how many reports leave it open, how many leave
   nothing else open, and what closes it: an annotation, which must be true; a change of the

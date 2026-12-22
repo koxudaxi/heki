@@ -1710,6 +1710,79 @@ fn a_report_of_a_rule_not_suggested_alone_gives_no_command() {
     assert_eq!(rule(&report, "MUT112")["reports"], 1);
 }
 
+/// A `cached_property` that reads an attribute a method assigns: a heuristic `MUT111` report, a
+/// rule right about the code in under 70% of its measured reports.
+const STALE_CACHE: &str = "from functools import cached_property\n\n\nclass Basket:\n    \
+def __init__(self, price: int, taxed: bool) -> None:\n        self.price = price\n        \
+self.taxed = taxed\n\n    @cached_property\n    def total(self) -> int | None:\n        \
+return self.price + 1 if self.taxed else None\n\n    def reprice(self, price: int) -> None:\n\
+\x20       self.price = price  # heki: ignore[MUT101]\n\n    def show(self) -> int | None:\n\
+\x20       return self.total\n";
+
+#[test]
+fn the_heuristic_reports_of_a_rule_not_suggested_are_not_counted_as_open_premises() {
+    let p = Project::new("recommend_under_the_bar_premises");
+    p.write("app/__init__.py", "")
+        .write("app/stale.py", STALE_CACHE);
+    let mut111: Vec<(u64, String)> = checked(&p, &["--select", "MUT111", "--heuristic"])
+        .iter()
+        .map(|d| {
+            let certainty = d["certainty"].as_str().unwrap().to_owned();
+            (d["line"].as_u64().unwrap(), certainty)
+        })
+        .collect();
+    assert_eq!(mut111, [(17, "heuristic".to_owned())]);
+    let section = |p: &Project| {
+        let (_, out, _) = p.heki(&["recommend"]);
+        let start = out.find("\nWhy some reports are heuristic\n").unwrap();
+        let rest = &out[start + 1..];
+        rest[..rest.find("\n\n").unwrap_or(rest.len())].to_owned()
+    };
+    // Alone, the report is counted nowhere: the section has none, and the rule's own entry
+    // keeps it.
+    assert_eq!(
+        section(&p),
+        "Why some reports are heuristic\n  No heuristic reports of exact claims here."
+    );
+    let (_, report, _) = recommend_json(&p, &[]);
+    assert_eq!(report["open_premises"]["reports"], json!(0), "{report:#}");
+    assert_eq!(report["open_premises"]["not_recorded"], json!([]));
+    let mut111 = rule(&report, "MUT111");
+    assert_eq!(
+        (&mut111["reports"], &mut111["heuristic"], &mut111["reason"]),
+        (
+            &json!(1),
+            &json!(1),
+            &json!("right about the code in under 70% of its measured reports")
+        )
+    );
+    // Beside a heuristic report of a rule it suggests, only that one is counted.
+    let (path, waits) = HEURISTIC_CLAIMS[0];
+    p.write(path, waits);
+    let text = section(&p);
+    assert!(
+        text.contains("\n  1 heuristic report(s) of exact claims: EFF101 1\n"),
+        "{text}"
+    );
+    assert!(!text.contains("MUT111"), "{text}");
+    let (_, report, _) = recommend_json(&p, &[]);
+    let premises = &report["open_premises"];
+    assert_eq!(
+        (
+            &premises["reports"],
+            &premises["by_rule"],
+            &premises["not_recorded"]
+        ),
+        (
+            &json!(1),
+            &json!([{"rule": "EFF101", "reports": 1}]),
+            &json!([])
+        ),
+        "{premises:#}"
+    );
+    assert_eq!(rule(&report, "MUT111")["reports"], json!(1));
+}
+
 #[test]
 fn paths_are_written_as_heki_check_writes_them() {
     let p = shop("recommend_below_root");

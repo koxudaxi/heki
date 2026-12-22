@@ -46,8 +46,9 @@ pub const MIN_REAL_HARM_PERCENT: u32 = 10;
 pub const MIN_RIGHT_PERCENT: u32 = 70;
 
 /// Whether the published measurement of the rule `code` is below [`MIN_RIGHT_PERCENT`]: the
-/// section then counts none of its reports and names it in no command.
-fn below_precision_bar(code: &str) -> bool {
+/// section then counts none of its reports and names it in no command, and neither does "Why
+/// some reports are heuristic".
+pub(super) fn below_precision_bar(code: &str) -> bool {
     precision::measurement(code).is_some_and(|m| m.right_below(MIN_RIGHT_PERCENT))
 }
 
