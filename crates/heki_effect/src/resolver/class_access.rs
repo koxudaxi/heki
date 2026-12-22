@@ -14,8 +14,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{
     Asker, AttrRead, BodyBindings, Chase, ClassDecl, ContainerFamily, EVERY_STORE, FnShape,
-    FromImport, KeptAnswers, KeyKind, MethodOwner, ModuleDecls, ModuleInput, PLAIN_BASES,
-    ProjectDecls, StarBinding, TypeCtx, runtime_builtin, unread_base,
+    FromImport, KeptAnswers, KeyKind, MethodOwner, ModuleDecls, ModuleInput, NewInstance,
+    PLAIN_BASES, ProjectDecls, StarBinding, TypeCtx, runtime_builtin, unread_base,
 };
 
 /// How a class or module receiver reference was read at a construction site, separating bare
@@ -38,7 +38,7 @@ pub(crate) fn module_receiver_read(
 ) -> Option<(String, ClassRead)> {
     let mut attrs: Vec<&str> = Vec::new();
     let mut cur = recv;
-    for _ in 0..8 {
+    loop {
         let inst = shape.inst(shape.copy_root(cur))?;
         match &inst.kind {
             InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. } => {
@@ -57,14 +57,13 @@ pub(crate) fn module_receiver_read(
                 }
                 return Some((fqn, ClassRead::ImportedAttr));
             }
-            InstKind::AttrLoad { obj, attr, .. } => {
+            InstKind::AttrLoad { obj, attr, .. } if attrs.len() < 7 => {
                 attrs.push(attr.as_str());
                 cur = *obj;
             }
             _ => return None,
         }
     }
-    None
 }
 
 /// The name the class object `callee` is read under, plus how it was read (bare global/local in
@@ -461,6 +460,26 @@ impl ProjectDecls {
         self.exact_value(read, form, asker).as_deref() == Some(made)
             && self.holds_class_alone(made, asker)
             && self.constructs_exactly(made, asker)
+    }
+
+    /// Whether calling the project class `class` by name makes an instance of exactly that class
+    /// (`Inferred::exact`): no project class along its MRO binds `__new__`, in its body or after
+    /// it, and no metaclass is custom ([`Self::construction_is_open`]; either may return an
+    /// instance of another class, a subclass picked by the arguments), and the project binds the
+    /// name to no other object ([`Self::call_rebound`]). For a call in the code `asker` names.
+    pub(crate) fn constructs_exactly(&self, class: &str, asker: Asker) -> bool {
+        let class = self.canonical(class);
+        self.kept(
+            &self.new_instances,
+            (NewInstance::Exact, class.clone(), asker),
+            || {
+                self.is_project_class(&class)
+                    && !self.kept_mro(&class, Chase::Reexports).switched
+                    && !self.call_rebound(&class, asker)
+                    && !self.construction_is_open(&class, asker)
+                    && !self.has_unproven_class_decorator(&class, asker)
+            },
+        )
     }
 
     /// Resolve an unchased module-level constructor reference `read` from a nested `__init__`

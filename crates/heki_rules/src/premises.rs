@@ -163,7 +163,7 @@ pub const EVERY_IMPLEMENTATION: Premise = Premise {
     decided_in: &[
         "heki_effect::summary::Extractor::targets_complete",
         "heki_effect::resolver::TypeCtx::inst_targets_complete",
-        "heki_effect::infer::established_values",
+        "heki_effect::infer::exact::established_values",
         "heki_effect::resolver::ProjectDecls::lookup_rebound",
         "heki_effect::resolver::ProjectDecls::replaces_delegate",
         "heki_effect::resolver::ProjectDecls::effect_methods_replaced",
@@ -898,7 +898,7 @@ pub const SKIPS_INIT: Premise = Premise {
     states: "pickle or copy rebuilds the instance from a state whose keys (the first `__getstate__` of the MRO: the namespace, the namespace without literal keys, or literal keys) and whose `__setstate__` (none stores the attribute by name, defaults it, calls `__init__`, or stores a whole state that may hold it) leave the attribute out, or a `cls.__new__(cls)` site in the class's module makes the object and stores other attributes only before it returns it",
     decided_in: &[
         "heki_effect::ProjectDecls::unset_attributes",
-        "heki_effect::resolver::stores::record_construction_facts",
+        "heki_effect::resolver::stores::construction::record",
     ],
 };
 

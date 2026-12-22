@@ -7,6 +7,8 @@
 //! `object.__setattr__`, which the stores of its class show; a field of any other such class
 //! holds it while no code of the project stores it ([`ProjectDecls::field_holds_given`]).
 
+mod names_read;
+
 use super::binding::{self, Arguments, Bound};
 use super::sentinels::{init_left_on, module_read, named_value};
 use super::stores::{AttrName, AttrOp, advisory_attr_op};
@@ -24,6 +26,7 @@ use heki_ir::{
     ConstLiteral, GlobalStores, InstKind, IrFunction, LastBindings, ModuleConstants, VarId,
 };
 use heki_kb::LiteralValue;
+use names_read::{GETATTR, MayRecord, NamesRead};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -915,8 +918,8 @@ impl FieldValues {
 /// It also records what the module's calls pass for the parameters whose calls the join reads,
 /// and the functions it may call unseen ([`FieldValues::passed`]).
 ///
-/// Only a function that may make such a call ([`may_make_instances`]), such a store
-/// ([`StoreScope::of`]), or such a call ([`may_pass_params`]) is inferred.
+/// Only a function that may make such a call or pass such a parameter ([`NamesRead::of`]), or
+/// make such a store ([`StoreScope::of`]), is inferred.
 pub(super) fn field_values(
     input: &ModuleInput<'_>,
     cx: &TypeCtx<'_>,
@@ -927,11 +930,15 @@ pub(super) fn field_values(
     let held_names = held_names_stored_elsewhere(cx, decls, &mut tracked);
     star_reached_outside(cx.project, decls, &mut out);
     decorated_reached_outside(cx, decls, &mut out);
+    let names = NamesRead::new(cx, input.ir);
     for f in &input.ir.functions {
-        let makes = may_make_instances(f, cx, &mut tracked);
+        let shape = FnShape::new(f);
+        let MayRecord {
+            makes,
+            passes,
+            hands_on,
+        } = names.of(&shape, &mut tracked);
         let stores = StoreScope::of(f, cx, &held_names, &mut tracked);
-        let passes = may_pass_params(f, input.ir, cx);
-        let hands_on = may_hand_on_classes(f, input.ir, cx);
         if !makes && stores.is_none() && !passes && !hands_on {
             continue;
         }
@@ -942,7 +949,7 @@ pub(super) fn field_values(
             types: &types,
             ir: input.ir,
             f,
-            shape: FnShape::new(f),
+            shape,
             fqn: (cx.project).canonical(&format!("{module}.{}", super::func_qualname(f))),
         };
         if let Some(scope) = &stores {
@@ -1142,122 +1149,6 @@ impl<'f> StoreScope<'f> {
     }
 }
 
-/// Whether `f` may make an instance [`field_values`] records: it calls a name the module binds to
-/// a class with tracked fields ([`tracked_fields`]) or to a copy the catalog lists
-/// (`dataclasses.replace`), a name the module does not bind (a parameter such as `cls`, a local
-/// alias, a local import), or a `_replace` method.
-fn may_make_instances(
-    f: &IrFunction,
-    cx: &TypeCtx<'_>,
-    tracked: &mut FxHashMap<String, Tracked>,
-) -> bool {
-    let defs: FxHashMap<VarId, &InstKind> = (f.blocks.iter().flat_map(|b| &b.insts))
-        .filter_map(|i| Some((i.kind.dst()?, &i.kind)))
-        .collect();
-    f.blocks
-        .iter()
-        .flat_map(|b| &b.insts)
-        .any(|inst| match &inst.kind {
-            InstKind::Call { callee, .. } => match cx.module.resolve_dotted(callee, false) {
-                None => true,
-                Some(fqn) => {
-                    let fqn = cx.project.canonical(&fqn);
-                    !tracked_fields(cx.project, &fqn, tracked).is_empty()
-                        || cx.catalog(&fqn).is_some_and(|e| e.copy_sanitizer.is_some())
-                }
-            },
-            // `C.__init__(obj, ...)` binds what a construction of `C` binds.
-            InstKind::MethodCall { recv, method, .. } => {
-                matches!(method.as_str(), "_replace" | "__init__")
-                    || may_name_instances(&defs, *recv, method, cx, tracked)
-            }
-            _ => false,
-        })
-}
-
-/// Whether `f` may call, name or bind to a global a project function whose calls the join reads
-/// ([`ProjectDecls::bound_params`]), or `getattr`: a name read by its last name
-/// ([`ProjectDecls::may_bind_params`]) or by the objects it resolves to at module scope (an
-/// import under another name, a re-export, a module alias, `builtins.getattr`), and a call of
-/// a callee the module does not bind (a local alias, a parameter), which may be either.
-fn may_pass_params(f: &IrFunction, ir: &heki_ir::ModuleIr, cx: &TypeCtx<'_>) -> bool {
-    let project = cx.project;
-    let defs: FxHashMap<VarId, &InstKind> = (f.blocks.iter().flat_map(|b| &b.insts))
-        .filter_map(|i| Some((i.kind.dst()?, &i.kind)))
-        .collect();
-    let binds = |fqn: &str| {
-        (objects_named(project, fqn).iter())
-            .any(|fqn| fqn == GETATTR || project.bound_params(fqn).is_some())
-    };
-    let resolves = |text: &str| cx.module.resolve_dotted(text, false);
-    let names = |text: &str| {
-        let last = text.rsplit('.').next().unwrap_or(text);
-        project.may_bind_params(last) || resolves(text).is_some_and(|fqn| binds(&fqn))
-    };
-    (f.blocks.iter().flat_map(|b| &b.insts)).any(|inst| match &inst.kind {
-        InstKind::Call { callee, .. } => resolves(callee).is_none_or(|fqn| binds(&fqn)),
-        InstKind::MakeClosure {
-            func_id: Some(id), ..
-        } => project.may_bind_params(&super::mangling::member_name(&ir.function(*id).qualname)),
-        InstKind::MethodCall {
-            recv: obj,
-            method: name,
-            ..
-        }
-        | InstKind::AttrLoad {
-            obj, attr: name, ..
-        } => {
-            project.may_bind_params(name)
-                || dotted_text(&defs, *obj).is_some_and(|text| names(&format!("{text}.{name}")))
-        }
-        // An import binds a module global to the function without loading it.
-        InstKind::StoreGlobal { name, .. }
-        | InstKind::LoadGlobal { name, .. }
-        | InstKind::LoadName { name, .. }
-        | InstKind::LoadDeref { name, .. } => names(name),
-        _ => false,
-    })
-}
-
-/// Whether `f` may hold a private project class object [`Values::handed_on_classes`] reads: a
-/// load of a name or an attribute chain resolving to one at module scope, a cell, an import, a
-/// class statement of one, a class method or `__init_subclass__` (whose first parameter is a
-/// class object), or a call of `type`.
-fn may_hand_on_classes(f: &IrFunction, ir: &heki_ir::ModuleIr, cx: &TypeCtx<'_>) -> bool {
-    let project = cx.project;
-    let private = |text: &str| {
-        (cx.module.resolve_dotted(text, false)).is_some_and(|fqn| {
-            (objects_named(project, &fqn).iter()).any(|o| private_project_class(project, o))
-        })
-    };
-    let class_method = f.owner_class_qualname.is_some()
-        && (f.name == "__init_subclass__"
-            || f.has_decorator(&["classmethod"], heki_ast::Branches::Any));
-    let defs: FxHashMap<VarId, &InstKind> = (f.blocks.iter().flat_map(|b| &b.insts))
-        .filter_map(|i| Some((i.kind.dst()?, &i.kind)))
-        .collect();
-    class_method
-        || (f.blocks.iter().flat_map(|b| &b.insts)).any(|inst| match &inst.kind {
-            InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. } => private(name),
-            InstKind::LoadDeref { .. } | InstKind::Import { .. } => true,
-            InstKind::AttrLoad { obj, attr, .. } => {
-                dotted_text(&defs, *obj).is_some_and(|text| private(&format!("{text}.{attr}")))
-            }
-            InstKind::MakeClosure {
-                func_id: Some(id), ..
-            } => {
-                let made = ir.function(*id);
-                made.is_class_body
-                    && private_project_class(
-                        project,
-                        &format!("{}.{}", cx.module_name(), made.qualname),
-                    )
-            }
-            InstKind::Call { callee, .. } => callee == "type",
-            _ => false,
-        })
-}
-
 /// Record that code heki does not see may reach each private project class of the module
 /// `decls` a decorator receives ([`reached_outside`]): one other than a decorator of the table
 /// ([`crate::decorators`]: `dataclass`, `total_ordering`, ...) that does not hand it on, or a
@@ -1296,55 +1187,6 @@ fn objects_named(project: &ProjectDecls, fqn: &str) -> Vec<String> {
     match named.on_paths {
         Some(t) => named_objects(&t).to_vec(),
         None => vec![named.object],
-    }
-}
-
-/// The builtin whose call with a computed name may load any method (`getattr(obj, name)`).
-const GETATTR: &str = "builtins.getattr";
-
-/// Whether `recv.method(...)` may call a class with tracked fields or a copy the catalog lists:
-/// the dotted name it reads resolves to one, or a name the module does not bind; a receiver
-/// that no instruction of the function defines (a parameter) may be anything.
-fn may_name_instances(
-    defs: &FxHashMap<VarId, &InstKind>,
-    recv: VarId,
-    method: &str,
-    cx: &TypeCtx<'_>,
-    tracked: &mut FxHashMap<String, Tracked>,
-) -> bool {
-    let Some(text) = dotted_text(defs, recv) else {
-        return !defs.contains_key(&recv);
-    };
-    match cx.module.resolve_dotted(&format!("{text}.{method}"), false) {
-        None => true,
-        Some(fqn) => {
-            let fqn = cx.project.canonical(&fqn);
-            !tracked_fields(cx.project, &fqn, tracked).is_empty()
-                || cx.catalog(&fqn).is_some_and(|e| e.copy_sanitizer.is_some())
-        }
-    }
-}
-
-/// The dotted name a chain of attribute reads of a name spells (`pkg.model`).
-fn dotted_text(defs: &FxHashMap<VarId, &InstKind>, v: VarId) -> Option<String> {
-    let mut attrs: Vec<&str> = Vec::new();
-    let mut at = v;
-    // Each step reads the object an earlier definition made, so the chain ends.
-    loop {
-        match defs.get(&at)? {
-            InstKind::LoadGlobal { name, .. }
-            | InstKind::LoadName { name, .. }
-            | InstKind::LoadDeref { name, .. } => {
-                attrs.push(name);
-                attrs.reverse();
-                return Some(attrs.join("."));
-            }
-            InstKind::AttrLoad { obj, attr, .. } => {
-                attrs.push(attr);
-                at = *obj;
-            }
-            _ => return None,
-        }
     }
 }
 

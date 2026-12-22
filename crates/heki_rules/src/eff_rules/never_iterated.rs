@@ -24,7 +24,7 @@
 use crate::mut_rules::CallInst;
 use crate::{CheckContext, ModuleUnit};
 use heki_diagnostics::Diagnostic;
-use heki_effect::{Callee, FuncKey, TypeCtx, UnawaitedHandoff, Val};
+use heki_effect::{CallSite, Callee, FuncKey, TypeCtx, UnawaitedHandoff, Val, func_qualname};
 use heki_ir::walk::{FnShape, Use};
 use heki_ir::{Inst, InstKind, Terminator, UnaryOpKind, VarId};
 
@@ -59,10 +59,14 @@ struct UnusedCall<'f> {
 /// iterates.
 fn calls(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mut Vec<Diagnostic>) {
     let tcx = unit.type_ctx(cx);
+    let sites = cx.sites_by_span(unit);
     for f in &unit.input.ir.functions {
         let shape = FnShape::new(f);
         let unused = unused_calls(&shape);
-        if unused.is_empty() {
+        let name = func_qualname(f);
+        let every = cx.calls_beyond_sites(unit, f);
+        if !(unused.iter()).any(|call| every || names_generator(cx, sites.at(name, call.inst.span)))
+        {
             continue;
         }
         let types = tcx.infer(f);
@@ -111,6 +115,15 @@ fn calls(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mut Vec<Dia
             );
         }
     }
+}
+
+/// Whether one of `sites`, the sites of a call, names a generator function. The types of a
+/// function without such a call are not inferred again.
+fn names_generator(cx: &CheckContext<'_>, sites: &[&CallSite]) -> bool {
+    let is_generator = |func| (cx.decls.function_decl(func)).is_some_and(|d| d.is_generator);
+    (sites.iter())
+        .flat_map(|site| site.project_callees())
+        .any(|bound| is_generator(&bound.callee))
 }
 
 /// The calls of `shape`'s function whose value is unnamed and that nothing reads but truth

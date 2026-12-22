@@ -81,6 +81,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod calls;
 mod entries;
 mod imports;
 mod keywords;
@@ -422,6 +423,7 @@ fn extract_module(
             fresh_return,
             mut class_runs,
             references_open,
+            calls_beyond_sites,
         } = Extractor::new(
             &shape,
             &key,
@@ -556,6 +558,10 @@ fn extract_module(
         file.reference_sites.extend(references);
         if references_open {
             file.opt_in_tables_mut().references_open = true;
+        }
+        if calls_beyond_sites {
+            let functions = &mut file.opt_in_tables_mut().calls_beyond_sites;
+            functions.insert(key.qualname.clone());
         }
         if !external.is_empty() {
             file.external_accesses
@@ -1531,6 +1537,8 @@ struct Extracted {
     references: Vec<CallSite>,
     /// [`Extractor::references_open`].
     references_open: bool,
+    /// [`Extractor::calls_beyond_sites`].
+    calls_beyond_sites: bool,
     /// [`FileSummary::external_accesses`].
     external: Vec<ExternalAccess>,
     /// The [`CellAlias`] of the closure cells the function binds.
@@ -2084,6 +2092,8 @@ struct Extractor<'a> {
     /// The walks of [`Self::reference_sites`] passed their budget: the function hands on
     /// project functions heki does not list.
     references_open: bool,
+    /// The function is one of [`crate::OptInTables::calls_beyond_sites`], by its own body.
+    calls_beyond_sites: bool,
     /// The calls heki knows only by a declaration ([`Dispatch::declared_call`]).
     declared_calls: Vec<CallSite>,
     /// `(call, argument)`: a callable a library API runs (`Self::handed_callable`), and the one
@@ -2465,7 +2475,7 @@ impl<'a> Extractor<'a> {
         cell_aliases: &'a CellAliases,
     ) -> Self {
         let f = shape.f;
-        let (types, narrowed, isinstance_classes, inferred) = cx.infer_flow(f);
+        let (types, narrowed, isinstance_classes, inferred) = cx.infer_flow(shape);
         let mut defs = FxHashMap::default();
         let mut uses: FxHashMap<VarId, Vec<&InstKind>> = FxHashMap::default();
         let mut stored_attrs = Vec::new();
@@ -2653,6 +2663,9 @@ impl<'a> Extractor<'a> {
                 || opt_in.task_scopes
                 || contracts.is_some_and(|c| c.references()),
             references_open: false,
+            // The rules infer without the types a `lambda-parameters` table gives, which the
+            // functions nested in the lambda read too.
+            calls_beyond_sites: opt_in.calls_beyond_sites && !cx.lambda_params.is_empty(),
             declared_calls: Vec::new(),
             handed: FxHashSet::default(),
             raised: FxHashSet::default(),
@@ -4934,17 +4947,6 @@ impl<'a> Extractor<'a> {
         originals.all(|o| o == first).then(|| first.clone())
     }
 
-    /// What the call instruction `kind` calls (`Unresolved` for any other instruction).
-    fn callee_of(&self, kind: &InstKind) -> Callee {
-        match kind {
-            InstKind::Call { callee_var, .. } => {
-                self.cx.resolve_call(callee_var.and_then(|v| self.val(v)))
-            }
-            InstKind::MethodCall { recv, method, .. } => self.method_callee(*recv, method),
-            _ => Callee::Unresolved,
-        }
-    }
-
     /// The keywords calling `var`, a bound method (`m = obj.method`), passes besides those the
     /// call writes: those of a `functools.partial` class attribute ([`Call::held`]).
     fn held_keywords(&self, var: VarId) -> HeldKeywords {
@@ -4990,60 +4992,6 @@ impl<'a> Extractor<'a> {
         project.is_project_class(&class).then_some(class)
     }
 
-    /// What `recv.method(...)` calls ([`TypeCtx::resolve_method_of`]).
-    fn method_callee(&self, recv: VarId, method: &str) -> Callee {
-        self.cx
-            .resolve_method_of(self.val(recv), self.inferred.ty(recv), method)
-    }
-
-    /// `MUT202` derivations of a call's result from its receiver and from its first argument
-    /// (copies and element views; see [`readonly::call_derivation`]).
-    fn derivations(&self, kind: &InstKind) -> Vec<(VarId, Derivation)> {
-        let (recv, method, args, kwargs, callee) = match kind {
-            InstKind::Call {
-                callee_var,
-                args,
-                kwargs,
-                ..
-            } => (
-                None,
-                None,
-                args,
-                kwargs,
-                self.cx.resolve_call(callee_var.and_then(|v| self.val(v))),
-            ),
-            InstKind::MethodCall {
-                recv,
-                method,
-                args,
-                kwargs,
-                ..
-            } => (
-                Some(*recv),
-                Some(method.as_str()),
-                args,
-                kwargs,
-                self.method_callee(*recv, method),
-            ),
-            _ => return Vec::new(),
-        };
-        let deep =
-            readonly::deep_copy_requested(kwargs, |v| self.shape.bool_const(v) == Some(true));
-        let own_items = args.len() > 1 || !kwargs.is_empty();
-        let mut out = Vec::new();
-        if let Some(r) = recv
-            && let Some(d) = readonly::call_derivation(method, &callee, self.cx.kb, deep, own_items)
-        {
-            out.push((r, d));
-        }
-        if let Some((a, own_items)) = readonly::first_operand(&callee, args, kwargs)
-            && let Some(d) = readonly::call_derivation(None, &callee, self.cx.kb, deep, own_items)
-        {
-            out.push((a, d));
-        }
-        out
-    }
-
     /// [`Self::pos`] as the construction recorder counts positions.
     fn at(&self) -> Pos {
         let (bb, index) = self.pos;
@@ -5065,7 +5013,11 @@ impl<'a> Extractor<'a> {
         for bb in &f.blocks {
             for (index, inst) in bb.insts.iter().enumerate() {
                 self.pos = (bb.id, index);
+                let sites = self.sites.len();
                 self.visit(bb.id, index, &inst.kind, inst.span);
+                if self.opt_in.calls_beyond_sites {
+                    self.note_call_beyond_sites(&inst.kind, sites);
+                }
                 if imported_modules {
                     self.imported_by_statement(&inst.kind, inst.span);
                 }
@@ -5326,6 +5278,7 @@ impl<'a> Extractor<'a> {
             fresh_return,
             class_runs: self.class_runs,
             references_open: self.references_open,
+            calls_beyond_sites: self.calls_beyond_sites,
         }
     }
 

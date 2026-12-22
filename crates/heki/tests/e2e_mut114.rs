@@ -2611,6 +2611,10 @@ def fresh(rows: Fresh):
 
 def fresh_slice(rows: Fresh):
     rows[1:2].append(1)
+
+
+def direct_slice(rows: Rows):
+    rows[1:2].append(1)
 "#;
 
 /// A subscript of an object whose class defines `__getitem__` is a call of that method: the
@@ -2619,7 +2623,8 @@ def fresh_slice(rows: Fresh):
 /// returning the subscript, or on `self` inside the class, as a call of a method filling the same
 /// memo does. Each claim is heuristic, as the method's own call would be: the memos hand out a
 /// value of no annotated container kind, or an instance of a class, or through another function.
-/// A `__getitem__` building a new list hands out nothing shared, for a key or a slice.
+/// A slice is a key of the memo as well. A `__getitem__` building a new list hands out nothing
+/// shared, for a key or a slice.
 #[test]
 fn mut114_reads_a_subscript_through_the_getitem_it_runs() {
     let p = Project::new("mut114_subscript_getitem");
@@ -2669,6 +2674,12 @@ fn mut114_reads_a_subscript_through_the_getitem_it_runs() {
                 14,
                 "heuristic",
                 "`wrapped` mutates the shared object returned by cached function `memos.Rows.__getitem__` through `memos.Holder.row`"
+            ),
+            (
+                "uses.py",
+                26,
+                "heuristic",
+                "`direct_slice` mutates the shared object returned by cached function `memos.Rows.__getitem__`"
             ),
         ],
         "{diags:#?}"

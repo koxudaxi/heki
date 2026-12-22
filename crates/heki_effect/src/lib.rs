@@ -108,6 +108,7 @@ pub use iterations::{
     BetweenSteps, ContainerChange, ContainerIteration, IteratedContainer, IteratedResult,
     IterationFacts, ResultIteration,
 };
+pub use lambdas::PassedFunctions;
 pub use locks::{LockAcquire, LockFacts, ObjRef, SiteLock, StateTests};
 pub use one_at_a_time::ExclusiveUse;
 pub use ownership::{LocalOrigins, Origins, ResultOf, ReturnOrigins};
@@ -4558,6 +4559,12 @@ pub struct OptInTables {
     /// functions its reference sites do not list ([`OptInFacts::task_scopes`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub references_open: bool,
+    /// The functions, by qualname, with a call that the types of its operands alone resolve to a
+    /// project function none of the call's sites names, and every function of a module with
+    /// lambdas that a `lambda-parameters` table types ([`OptInFacts::calls_beyond_sites`]).
+    /// Read through [`FileSummary::calls_beyond_sites`].
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub calls_beyond_sites: BTreeSet<String>,
     /// The bodies of the module's outermost `if __name__ == "__main__":` clauses, in source
     /// order: the module body's code there runs only when the module runs as a script, an entry
     /// point of the program ([`OptInFacts::raises`]). Read through [`FileSummary::main_guards`].
@@ -4585,16 +4592,6 @@ pub struct ClassOwner {
     /// keywords, type parameters, and body.
     pub span: Span,
     pub class: FuncKey,
-}
-
-/// What the calls of one module pass to one parameter of a callable, besides lambdas
-/// ([`OptInTables::passed_functions`]).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PassedFunctions {
-    /// The functions calling a passed value runs.
-    pub functions: BTreeSet<FuncKey>,
-    /// How many arguments hold values heki cannot tie to a function.
-    pub untied: u32,
 }
 
 /// A project function handed to a library call that calls it as a plain function and never
@@ -5208,6 +5205,8 @@ pub struct OptInFacts {
     pub call_cycles: bool,
     /// [`OptInTables::unawaited_handoffs`] (`EFF115`, `EFF116`).
     pub unawaited_handoffs: bool,
+    /// [`OptInTables::calls_beyond_sites`] (`EFF116`, `MUT114`, `MUT202`).
+    pub calls_beyond_sites: bool,
     /// [`EffectSummary::guarded`] and [`CallSite::locks`] (`EFF117`).
     pub guarded: bool,
     /// Propagated lock sets on delegated write sites (`MUT201` with `guarded-by`).
@@ -5285,6 +5284,7 @@ impl OptInFacts {
         listed_paths: true,
         call_cycles: true,
         unawaited_handoffs: true,
+        calls_beyond_sites: true,
         guarded: true,
         guards_writes: false,
         checkpoints: true,

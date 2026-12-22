@@ -1179,6 +1179,59 @@ fn a_failed_sentinel_test_leaves_the_stored_job() {
     assert_eq!(found, expected);
 }
 
+/// A class called through a module makes an instance of exactly that class where the function
+/// imports the module itself, so `load()` runs the class's own method, which does not wait. A
+/// module an enclosing function binds is read from its closure cell: the instance may be of the
+/// subclass whose `load` waits.
+#[test]
+fn a_class_of_a_captured_module_may_make_a_subclass_instance() {
+    let p = Project::new("captured_module");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF101\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/models.py",
+        r#"import time
+
+
+class Reader:
+    def load(self) -> int:
+        return 1
+
+
+class SlowReader(Reader):
+    def load(self) -> int:
+        time.sleep(1)
+        return 2
+"#,
+    )
+    .write(
+        "pkg/use.py",
+        r#"async def direct() -> int:
+    import pkg.models as models
+
+    return models.Reader().load()
+
+
+def outer():
+    import pkg.models as models
+
+    async def inner() -> int:
+        return models.Reader().load()
+
+    return inner
+"#,
+    );
+    let found = reported(&p, &[], "pkg/use.py");
+    let expected = [(
+        "outer.<locals>.inner".to_owned(),
+        "EFF101 [heuristic]".to_owned(),
+    )];
+    assert_eq!(found, BTreeSet::from(expected));
+}
+
 const FINALLY_JOBS: &str = r#"from time import sleep
 
 MISSING = object()

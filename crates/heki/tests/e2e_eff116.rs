@@ -714,3 +714,112 @@ def unknown(loader) -> None:
         "{diags:#?}"
     );
 }
+
+/// The callee of a call is found by any way the code names it: under another name in an import or
+/// in a class body, and in a class body itself. It is the receiver's own method also where a test
+/// narrows the receiver to a class whose method of the name is a plain function, and where the
+/// call passes more than the function takes.
+#[test]
+fn a_call_that_names_the_generator_otherwise_is_reported() {
+    let p = Project::new("eff116_other_names");
+    p.write(
+        "pkg/rows.py",
+        r#"def scan():
+    yield 1
+"#,
+    );
+    p.write(
+        "pkg/calls.py",
+        r#"from pkg.rows import scan as read
+
+
+class Reader:
+    def rows(self):
+        yield 1
+
+    lines = rows
+
+
+class Printer:
+    def lines(self) -> None:
+        print("lines")
+
+
+def imported() -> None:
+    read()
+
+
+def member(reader: Reader) -> None:
+    reader.lines()
+
+
+def narrowed(reader: Reader) -> None:
+    if isinstance(reader, Printer):
+        reader.lines()
+
+
+class Body:
+    read()
+
+
+def passed_more(reader: Reader) -> None:
+    reader.lines("all")
+
+
+def plain(printer: Printer) -> None:
+    printer.lines()
+"#,
+    );
+    let diags = diagnostics(&p, &["--select", "EFF116"]);
+    let lines: Vec<u64> = eff116(&diags)
+        .iter()
+        .map(|d| d["line"].as_u64().unwrap())
+        .collect();
+    assert_eq!(lines, [17, 21, 26, 30, 34], "{diags:#?}");
+}
+
+/// A definition decorated with a name `overload` counts as a signature beside the plain definition
+/// of its name, whatever the name is bound to. What it calls is reported all the same, and so is
+/// a change it makes to a cached value.
+#[test]
+fn a_definition_taken_for_an_overload_is_reported() {
+    let p = Project::new("eff116_overload_name");
+    p.write(
+        "runs.py",
+        r#"import sys
+from functools import cache, singledispatch as overload
+
+
+def rows():
+    yield 1
+
+
+@cache
+def names() -> list[str]:
+    return ["a"]
+
+
+if sys.version_info >= (3, 14):
+
+    @overload
+    def run(value) -> None:
+        rows()
+        names().append("b")
+
+else:
+
+    def run(value) -> None:
+        print(value)
+"#,
+    );
+    let diags = diagnostics(&p, &["--select", "EFF116,MUT114"]);
+    let found: Vec<(u64, &str)> = (diags.iter())
+        .map(|d| {
+            (
+                d["line"].as_u64().unwrap(),
+                d["rule_code"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(found, [(18, "EFF116"), (19, "MUT114")], "{diags:#?}");
+}

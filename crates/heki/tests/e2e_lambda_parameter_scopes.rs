@@ -376,3 +376,52 @@ async def handler():
         .collect();
     assert_eq!(found, vec![("Store.save", 8)], "{stdout}");
 }
+
+/// A `lambda-parameters` table gives a lambda's parameter a class of many implementations, where the
+/// annotation names one: the rules read the annotation, so a call of a generator function
+/// (`EFF116`) and a change to a cached value (`MUT114`) are reported in the lambda and in a scope
+/// nested in it.
+#[test]
+fn a_wider_class_of_a_table_hides_no_report_of_the_annotated_one() {
+    let mut sources = String::from(
+        "from collections.abc import Callable\nfrom functools import cache\n\n\nclass Source:\n    def rows(self) -> list[int]:\n        return []\n\n    def names(self) -> list[str]:\n        return []\n",
+    );
+    for i in 0..9 {
+        sources.push_str(&format!(
+            "\n\nclass Table{i}(Source):\n    def rows(self) -> list[int]:\n        return [{i}]\n\n    def names(self) -> list[str]:\n        return [\"{i}\"]\n"
+        ));
+    }
+    sources.push_str(
+        "\n\nclass Stream(Source):\n    def rows(self):\n        yield 1\n\n    @cache\n    def names(self) -> list[str]:\n        return [\"stream\"]\n\n\ndef register(check: Callable[[Stream], object]) -> None:\n    print(check)\n",
+    );
+    let checks = "\
+from pkg.sources import register
+
+register(lambda source: not source.rows())
+register(lambda source: any(not source.rows() for _ in range(2)))
+register(lambda source: source.names().append(\"a\"))
+";
+    let p = project(
+        "lambda_parameter_scopes_wider_class",
+        &[("pkg/sources.py", &sources), ("pkg/checks.py", checks)],
+        "[project]\nname = \"t\"\n\n[[tool.heki.lambda-parameters]]\npassed-to = \"pkg.sources.register\"\nparameter = \"check\"\nclasses = [\"pkg.sources.Source\"]\n",
+    );
+    let args = ["check", "--select", "EFF116,MUT114", "--heuristic"];
+    let (_, stdout, stderr) = p.heki(&[&args[..], &["--output-format", "json", "."]].concat());
+    let found: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let found: Vec<(&Value, &Value, &Value)> = (found.iter())
+        .map(|d| (&d["line"], &d["rule_code"], &d["certainty"]))
+        .collect();
+    let expected = [
+        (3, "EFF116", "exact"),
+        (4, "EFF116", "exact"),
+        (5, "MUT114", "heuristic"),
+    ];
+    assert_eq!(found.len(), expected.len(), "{stdout}{stderr}");
+    for (found, (line, rule, certainty)) in found.iter().zip(expected) {
+        assert!(
+            *found.0 == line && *found.1 == rule && *found.2 == certainty,
+            "{stdout}{stderr}"
+        );
+    }
+}
