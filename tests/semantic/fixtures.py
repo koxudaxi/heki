@@ -1270,6 +1270,18 @@ async def handler_popen_spawn_tn() -> subprocess.Popen:
     return subprocess.Popen(["true"])
 
 
+async def handler_wait_after_exit_tn(process: subprocess.Popen) -> None:
+    if process.poll() is not None:
+        # MUST NOT report EFF101: the child has exited, and `wait()` returns the stored code
+        process.wait()
+
+
+async def handler_wait_while_running_tp(process: subprocess.Popen) -> None:
+    if process.poll() is None:
+        # EXPECT: EFF101 (the child still runs)
+        process.wait()
+
+
 class RetryJob:
     pass
 

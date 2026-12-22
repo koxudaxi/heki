@@ -332,7 +332,7 @@ pub(super) fn render(
         styles.heading("Why some reports are heuristic")
     );
     if section.reports == 0 {
-        out.push_str("  No heuristic reports of exact claims here.\n");
+        out.push_str("  No heuristic reports of the exact rules heki recommend suggests.\n");
         return;
     }
     let per_rule = |rules: &[RuleReports]| {
