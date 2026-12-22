@@ -7,8 +7,7 @@ use crate::premises::{self, ConditionCause};
 use heki_effect::resolver::{Callee, Val};
 use heki_effect::{CallHop, TypeCtx};
 use heki_ir::walk::{Answer, Budget};
-use heki_ir::{FunctionId, ItemOrigin, ItemOrigins, ItemSource, VarId};
-use rustc_hash::FxHashMap;
+use heki_ir::{FunctionId, ItemOrigin, ItemOrigins, ItemSource};
 
 /// The databases that run in the process: a statement costs no round trip.
 const IN_PROCESS: &[&str] = &["sqlite3.", "duckdb."];
@@ -30,12 +29,10 @@ pub(super) fn in_process(calls: &[&CallHop]) -> Option<&'static ConditionCause> 
 }
 
 /// Why the loop `li` of function `f` is left out whatever it sends, for what it steps through.
-/// `types` are those of `f`.
 pub(super) fn left_out(
     tcx: &TypeCtx<'_>,
     (origins, budget): (&ItemOrigins<'_>, &Budget),
     (f, li): (FunctionId, usize),
-    types: &FxHashMap<VarId, Val>,
 ) -> Option<&'static ConditionCause> {
     let ix = origins.index(f);
     let Some(items) = ix.loop_iterable(&ix.f.loops[li]) else {
@@ -44,13 +41,7 @@ pub(super) fn left_out(
     let Answer::Known(bounds) = origins.bounds_of(budget, f, items) else {
         return None;
     };
-    let causes = |o: &ItemOrigin| {
-        if o.function == f {
-            cause_of(tcx, origins, o, types)
-        } else {
-            cause_of(tcx, origins, o, &tcx.infer(tcx.ir().function(o.function)))
-        }
-    };
+    let causes = |o: &ItemOrigin| cause_of(tcx, origins, o);
     let causes: Option<Vec<&ConditionCause>> = bounds.iter().map(causes).collect();
     causes?.into_iter().next()
 }
@@ -60,21 +51,22 @@ fn cause_of(
     tcx: &TypeCtx<'_>,
     origins: &ItemOrigins<'_>,
     origin: &ItemOrigin,
-    types: &FxHashMap<VarId, Val>,
 ) -> Option<&'static ConditionCause> {
     let (block, index) = match origin.source {
         ItemSource::Fixed => return Some(&premises::ROUND_TRIPS_FIXED),
         ItemSource::Call { block, index } => (block, index),
         ItemSource::Param(_) | ItemSource::ParamPart(_) | ItemSource::Receiver => return None,
     };
-    let inst = &tcx.ir().function(origin.function).block(block).insts[index as usize];
+    let f = tcx.ir().function(origin.function);
+    let inst = &f.block(block).insts[index as usize];
+    let types = tcx.infer_at(f, inst);
     if let Some(Val::Ref(class)) = types.get(&inst.kind.dst()?) {
         let class = tcx.project.canonical(class);
         return (tcx.project.is_enumeration(&class)).then_some(&premises::ROUND_TRIPS_FIXED);
     }
     let batches = origins.is_batch_range(origin.function, inst)
         || CallInst::of(&inst.kind).is_some_and(|call| {
-            matches!(call.callee(tcx, types), Callee::External(s) if BATCHING_CALLS.contains(&s.as_str()))
+            matches!(call.callee(tcx, &types), Callee::External(s) if BATCHING_CALLS.contains(&s.as_str()))
         });
     batches.then_some(&premises::BATCHES)
 }

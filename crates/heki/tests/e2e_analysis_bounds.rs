@@ -14274,6 +14274,35 @@ fn statements_in_loops_over_unknown_items_share_the_types() {
     }
 }
 
+/// Thousands of generator expressions in one function, each over items the function passes it: the
+/// types of the function are read once for all of them. The least time of three runs is compared
+/// with that of the same expressions over a parameter, which reads no types there.
+#[test]
+fn generator_expressions_share_the_types_of_their_function() {
+    let n = 4_000;
+    let timed = |name: &str, items: &str| {
+        let mut source =
+            "from sqlalchemy.orm import Session\n\n\ndef run(db: Session, ids: list[str], load) -> None:\n"
+                .to_owned();
+        for i in 0..n {
+            source.push_str(&format!(
+                "    list(db.execute(\"SELECT {i}\", x) for x in {items})\n"
+            ));
+        }
+        let p = Project::new(name);
+        p.write("m.py", &source);
+        let ((_, stdout, stderr), took) =
+            common::timed(|| p.check(&["--select", "EFF103", "--output-format", "concise", "."]));
+        assert_eq!(stdout.lines().count(), n, "{stderr}");
+        ((), took)
+    };
+    let ((), over_ids) = common::least_time(|| timed("bounds_expressions_over_ids", "ids"));
+    let limit = over_ids * 3 / 2 + std::time::Duration::from_secs(1);
+    let ((), over_unknown) =
+        common::least_time_below(limit, || timed("bounds_expressions_over_unknown", "load()"));
+    assert!(over_unknown < limit, "{over_ids:?} {over_unknown:?}");
+}
+
 /// A module's return facts are decided in a bounded number of passes, each from the facts of
 /// the pass before: the rows a function returns through a chain of helpers longer than the bound
 /// are not followed, and the loop over them is a heuristic report.

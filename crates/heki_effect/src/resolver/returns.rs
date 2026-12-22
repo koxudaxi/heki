@@ -268,6 +268,13 @@ impl TypeCtx<'_> {
         )
     }
 
+    /// [`Self::infer`] of the values `inst` of `f` reads and makes alone.
+    pub fn infer_at(&self, f: &IrFunction, inst: &Inst) -> FxHashMap<VarId, Val> {
+        let types = self.infer_types(f);
+        let values = inst.kind.operands().into_iter().chain(inst.kind.dst());
+        (values.filter_map(|v| Some((v, types.seen_val(v)?)))).collect()
+    }
+
     /// The argument `passed` binds to the parameter whose items every one of the project
     /// functions `keys` returns (`passed_items`), when they agree on it and on how they read it;
     /// `binds_recv` when the call binds a receiver to each but a static method.

@@ -843,8 +843,7 @@ fn established_loop_calls(
                 // A loop that is not data-sized retries or polls.
                 Err(_) if q.data_loops & loop_bit(&f.loops[li]) == 0 => fixed,
                 Err(_) => {
-                    let decide =
-                        || round_trips::left_out(tcx, (origins, &budget), (f.id, li), &types);
+                    let decide = || round_trips::left_out(tcx, (origins, &budget), (f.id, li));
                     let items = *left_out.borrow_mut().entry(li).or_insert_with(decide);
                     match items.or_else(|| round_trips::in_process(ends)) {
                         Some(cause) => OpenStep::Condition(cause),
