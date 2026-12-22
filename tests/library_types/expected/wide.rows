@@ -35,7 +35,7 @@ F	w.bare_callable	f	collections.abc.Callable
 F	w.bare_guard	f	builtins.bool
 F	w.bare_list	f	builtins.list
 F	w.bare_tuple	f	builtins.tuple
-F	w.by_count	f	p1-1:builtins.int	p2-2:builtins.str	p0-:builtins.bytes
+F	w.by_count	f	p1-1:builtins.int	p2-2:builtins.str	p0-:builtins.bytes	p2-2:builtins.bytes	k:builtins.int
 F	w.callable_list	f	collections.abc.Callable[..., ?]
 F	w.guard	f	builtins.bool
 F	w.joined	f	builtins.int|builtins.str

@@ -33,10 +33,12 @@ pub(crate) enum Overloads {
 
 impl Overloads {
     /// Whether an overload whose result has the row's condition `condition` (`i`, `s`,
-    /// `p<least>-<most>`) may be the one called.
+    /// `p<least>-<most>`, or `k`, an overload requiring a keyword) may be the one called.
     fn hold(self, condition: &str) -> bool {
         match (condition, self) {
-            ("i", Self::Index(Index::Slice)) | ("s", Self::Index(Index::Item)) => false,
+            ("i", Self::Index(Index::Slice))
+            | ("s", Self::Index(Index::Item))
+            | ("k", Self::Positions(_)) => false,
             (_, Self::Positions(n)) => match condition
                 .strip_prefix('p')
                 .and_then(|range| range.split_once('-'))
@@ -384,6 +386,8 @@ mod tests {
             (Positions(9), "p2-", true),
             (Positions(1), "", true),
             (Positions(1), "i", true),
+            (Positions(0), "k", false),
+            (Every, "k", true),
         ] {
             assert_eq!(chosen.hold(condition), holds, "{chosen:?} {condition}");
         }

@@ -3171,6 +3171,80 @@ allowed-callers = ["pkg.model.*"]
     );
 }
 
+const PARSED_ARGS: &str = r#"from argparse import ArgumentParser
+
+
+class Settings:
+    verbose = False
+
+
+def parse(parser: ArgumentParser) -> object:
+    args = parser.parse_args()
+    args.verbose = True
+    return args.verbose
+
+
+def parse_known(parser: ArgumentParser) -> object:
+    args, _ = parser.parse_known_args()
+    return args.verbose
+
+
+def quiet(args) -> None:
+    args.verbose = False
+
+
+def parse_quiet(parser: ArgumentParser) -> None:
+    quiet(parser.parse_args())
+
+
+def parse_into(parser: ArgumentParser) -> None:
+    args = parser.parse_args(namespace=Settings())
+    args.verbose = True
+
+
+def parse_positional(parser: ArgumentParser) -> None:
+    args = parser.parse_args([], Settings())
+    args.verbose = True
+
+
+def loud(settings: Settings) -> None:
+    settings.verbose = True
+"#;
+
+/// `parser.parse_args()` and `parser.parse_known_args()` give an `argparse.Namespace`: the
+/// overload that returns the object of the `namespace` keyword cannot be the one a call without
+/// it runs. Kept: a call that passes an object by that keyword or by position, which returns it,
+/// and a write on an instance of the target's class.
+#[test]
+fn unique_ties_parsed_arguments_to_their_namespace() {
+    let p = Project::new("unique_parsed_arguments");
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "t"
+
+[[tool.heki.write-owners]]
+name = "settings"
+targets = ["m.Settings.verbose"]
+allowed-writers = ["m.Settings.*"]
+
+[[tool.heki.read-owners]]
+name = "settings"
+targets = ["m.Settings.verbose"]
+allowed-readers = ["m.Settings.*"]
+"#,
+    )
+    .write("m.py", PARSED_ARGS);
+    assert_eq!(
+        found(&diagnostics(&p, &[])),
+        vec![
+            d("m.py", 29, "MUT205", "parse_into", "verbose"),
+            d("m.py", 34, "MUT205", "parse_positional", "verbose"),
+            d("m.py", 38, "MUT201", "loud", "m.Settings.verbose"),
+        ]
+    );
+}
+
 const MAY_BE_TARGET_MODEL: &str = r#"from collections import OrderedDict
 from functools import cached_property
 from io import TextIOBase

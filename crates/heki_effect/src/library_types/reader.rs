@@ -1744,8 +1744,12 @@ fn positional_parameters(defs: &[FuncDef<'_>]) -> Option<Vec<String>> {
 }
 
 /// `p<least>-<most>:`, the number of arguments a call passing them all by position passes to
-/// the definition `d` (the receiver left out); `<most>` is empty when `d` takes `*args`.
+/// the definition `d` (the receiver left out); `<most>` is empty when `d` takes `*args`. `k:`
+/// when `d` requires a keyword-only argument, which no such call passes.
 fn positions_condition(d: &FuncDef<'_>) -> String {
+    if (d.node.parameters.kwonlyargs.iter()).any(|p| p.default.is_none()) {
+        return "k:".to_owned();
+    }
     let all = params_of(d);
     let defaults = all.iter().filter(|p| p.default.is_some()).count();
     let params = if binds_receiver(d) {
