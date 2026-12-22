@@ -1119,6 +1119,11 @@ impl Extractor<'_> {
             let Some(m) = project.module(cur_mod) else {
                 continue;
             };
+            if m.imports.contains_key(cur_attr)
+                && project.import_rebound_by_project(m, cur_attr, self.cx.asker())
+            {
+                return true;
+            }
             if let Some(stars) = m.star_imports.as_deref() {
                 for src in stars {
                     if src != cur_mod && project.star_import_may_bind(cur_mod, src, cur_attr) {
@@ -1223,6 +1228,16 @@ impl Extractor<'_> {
         let Some(inst) = self.defs.get(&v) else {
             return true;
         };
+        if self.f.is_module_body
+            && let Some(bound) = self.f.var_name(v)
+            && self.cx.module.imports.contains_key(bound)
+            && self
+                .cx
+                .project
+                .import_rebound_by_project(self.cx.module, bound, self.cx.asker())
+        {
+            return true;
+        }
         match &inst.kind {
             InstKind::Copy { .. } => false,
             InstKind::SubscriptLoad { obj, index, .. } => {
@@ -1319,6 +1334,12 @@ impl Extractor<'_> {
         let Some(inst) = self.defs.get(&v) else {
             return false;
         };
+        if self.f.is_module_body
+            && let Some(bound) = self.f.var_name(v)
+            && self.star_may_shadow(&self.cx.module.module_name, bound)
+        {
+            return true;
+        }
         match &inst.kind {
             InstKind::AttrLoad { obj, attr, .. } => matches!(
                 self.val(*obj).map(Val::closed),
@@ -1343,6 +1364,7 @@ impl Extractor<'_> {
             }
             InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. } => {
                 self.attr_from_hook(&self.cx.module.module_name, name, false)
+                    || self.star_may_shadow(&self.cx.module.module_name, name)
             }
             _ => false,
         }

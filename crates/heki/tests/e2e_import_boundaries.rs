@@ -4526,13 +4526,22 @@ module-reads = "report"
         r#"
 [[tool.heki.import-boundaries]]
 name = "transitive-late-star-and-lookup-keys"
-importers = ["use_late_bridge", "use_key_shadow", "use_tstar2"]
+importers = [
+    "use_late_bridge",
+    "use_key_shadow",
+    "use_tstar2",
+    "use_star_target",
+    "use_direct_dumps",
+    "use_from_dumps",
+]
 forbid-imports = ["target", "tstar2.sin"]
 module-reads = "report"
 "#,
     );
     p8.write("target.py", "T = 1\n")
+        .write("public.py", "P = 1\n")
         .write("bridge.py", "from json import *\n")
+        .write("bridge_target.py", "TARGET = \"public\"\n")
         .write(
             "lib_rebind.py",
             "from importlib import import_module as dumps\nfrom bridge import *\n",
@@ -4540,6 +4549,24 @@ module-reads = "report"
         .write(
             "use_late_bridge.py",
             "import lib_rebind\n\n\ndef run() -> object:\n    return lib_rebind.dumps(\"target\")\n",
+        )
+        .write(
+            "use_direct_dumps.py",
+            "from importlib import import_module as dumps\nfrom bridge import *\n\n\
+             TOP = dumps(\"target\")\n\n\n\
+             def run() -> object:\n    return dumps(\"target\")\n",
+        )
+        .write(
+            "use_from_dumps.py",
+            "from lib_rebind import dumps\n\n\
+             TOP = dumps(\"target\")\n\n\n\
+             def run() -> object:\n    return dumps(\"target\")\n",
+        )
+        .write(
+            "use_star_target.py",
+            "import importlib\n\nTARGET = \"target\"\nfrom bridge_target import *\n\n\
+             TOP = importlib.import_module(TARGET)\n\n\n\
+             def run() -> object:\n    return importlib.import_module(TARGET)\n",
         )
         .write("shad/__init__.py", "class sub:\n    KEY = \"json\"\n")
         .write("shad/sub.py", "KEY = \"target\"\n")
@@ -4563,6 +4590,6 @@ module-reads = "report"
         diags8
             .iter()
             .all(|d| !(d["rule_code"] == "IMP201" && d["certainty"] == "exact")),
-        "transitive late star rebind, shadowed lookup keys, and 2-hop star shadow must not emit exact IMP201: {diags8:#?}"
+        "transitive late star rebind, star-overwritten targets, shadowed lookup keys, and 2-hop star shadow must not emit exact IMP201: {diags8:#?}"
     );
 }
