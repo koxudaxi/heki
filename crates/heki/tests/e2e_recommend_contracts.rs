@@ -599,6 +599,44 @@ fn ownership_candidates_follow_the_census_and_the_trial() {
     }
 }
 
+/// The contract trial, the pattern trial, and the verification run share the functions'
+/// summaries. With `references = "all"`, a run that declares no `call-owners` contract reads
+/// other facts than one that does: the pattern trial and the verification run here, which make
+/// their own summaries, once each.
+#[test]
+fn each_run_on_the_contract_candidates_summarizes_the_project_at_most_once() {
+    let p = patterns("recommend_contract_summaries");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.call-owners-defaults]\nreferences = \"all\"\n",
+    )
+    .write("app/ledger.py", LEDGER)
+    .write(
+        "app/tables.py",
+        "from app.ledger import Index, Ledger\n\nRECORD = Ledger.record\n\
+         RECOUNT = Ledger._recount\nPUT = Index.put\n",
+    );
+    let mut cmd = common::heki_command();
+    cmd.args(["recommend", "--output-format", "json"])
+        .current_dir(&p.dir)
+        .env("HEKI_TIMING", "1");
+    let out = cmd.output().unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let kinds: Vec<&Value> = (report["contracts"].as_array().unwrap().iter())
+        .map(|c| &c["kind"])
+        .collect();
+    assert_eq!(kinds, ["write-owners", "write-owners"], "{stderr}");
+    for run in ["contract candidates", "class patterns", "the proposed keys"] {
+        let (_, after) = stderr.split_once(&format!("Checking {run}")).unwrap();
+        let summaries = (after.lines().skip(1))
+            .take_while(|l| l.starts_with("heki timing:     "))
+            .filter(|l| l.starts_with("heki timing:     summaries "))
+            .count();
+        assert_eq!(summaries, 1, "{run}: {stderr}");
+    }
+}
+
 #[test]
 fn a_class_pattern_is_kept_only_after_its_trial() {
     let p = patterns("recommend_contract_patterns");

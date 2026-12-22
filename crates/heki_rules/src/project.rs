@@ -2325,7 +2325,7 @@ impl Indexed {
 
     /// Every report of the selected rules in `units`, before inline suppressions and the
     /// heuristic reports the selection withholds.
-    fn reports(
+    pub(crate) fn reports(
         &self,
         units: &[ModuleUnit<'_>],
         open_premises: bool,

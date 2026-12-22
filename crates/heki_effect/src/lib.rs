@@ -46,6 +46,7 @@ pub mod guards;
 pub mod handlers;
 pub mod held;
 pub mod imports;
+mod index_files;
 mod infer;
 mod invalidation;
 mod invokes;
@@ -95,6 +96,7 @@ pub use capacity::{
 };
 pub use contracts::{ContractClass, Contracts, OverrideRoles};
 pub use environment::{AccessKind, ExternalAccess};
+pub use index_files::{IndexFiles, analyze_declared_project};
 pub use infer::{KeptTypes, NarrowedVals};
 pub use invalidation::{
     CoveredAfter, FlowWrite, FuncFlow, INITIALIZERS, Reach, SiteFlow, UnmetWrite, body_runs_at,
@@ -5159,89 +5161,6 @@ fn unread_summaries(
     (unread, known)
 }
 
-/// [`analyze_project_for`] against `declarations`, which [`project_declarations`] made of the
-/// same `modules` under the same catalog `kb`.
-pub fn analyze_declared_project(
-    modules: &[ModuleInput<'_>],
-    declarations: &ProjectDeclarations,
-    kb: &EffectiveEcosystemKb,
-    soundness: Option<&EffectiveSoundnessKb>,
-    contracts: Option<Arc<dyn Contracts>>,
-    typed_writes: TypedWrites,
-    opt_in: OptInFacts,
-) -> ProjectIndex {
-    let ProjectDeclarations {
-        decls,
-        own,
-        unread,
-        tracked,
-        ..
-    } = declarations;
-    assert!(
-        declarations.made_under(kb) && modules.len() == own.len(),
-        "declarations of other modules or under another catalog"
-    );
-    // A module's local summary depends on it and the declarations only (indexed collect: input
-    // order).
-    let summaries = heki_ir::walk::phase("summaries");
-    let mut files: Vec<FileSummary> = modules
-        .par_iter()
-        .zip(own)
-        .map(|(m, (own, reads))| {
-            let own = (Arc::clone(own), reads.clone());
-            let contracts = contracts.as_deref();
-            summary::summarize_module(m, decls, kb, soundness, own, *tracked, contracts, opt_in)
-        })
-        .collect();
-    files.extend(unread.iter().cloned());
-    drop(summaries);
-    ProjectIndex::build_for(files, contracts, typed_writes, opt_in)
-}
-
-/// A project index taken apart ([`ProjectIndex::into_files`]): its files' local summaries, with
-/// their final facts reset to the local ones, and what they were summarized with; no call graph
-/// and nothing propagation derived. A summary replaced here drops the one it replaces, and
-/// [`Self::build`] propagates once.
-pub struct IndexFiles {
-    pub files: Files,
-    contracts: Option<Arc<dyn Contracts>>,
-    typed_writes: TypedWrites,
-    opt_in: OptInFacts,
-}
-
-impl IndexFiles {
-    /// The local summary of `input`, a module of these files edited or as it is, against the
-    /// project declarations `decls`, with the facts these files are summarized with: what the
-    /// module's own functions do, before propagation ([`FileSummary::local_functions`]).
-    pub fn summarize(
-        &self,
-        input: &ModuleInput<'_>,
-        kb: &EffectiveEcosystemKb,
-        soundness: Option<&EffectiveSoundnessKb>,
-        decls: &DeclPasses,
-    ) -> FileSummary {
-        let own = resolver::own_module_decls(input, kb, decls, false);
-        summary::summarize_module(
-            input,
-            decls.completed(),
-            kb,
-            soundness,
-            own,
-            false,
-            self.contracts.as_deref(),
-            self.opt_in,
-        )
-    }
-
-    /// The index of these files, built as [`ProjectIndex::build_for`] builds one (one
-    /// propagation), in the order the project's files are summarized in.
-    pub fn build(self) -> ProjectIndex {
-        let mut files: Vec<FileSummary> = self.files.into_values().collect();
-        files.sort_by(|a, b| a.path.cmp(&b.path));
-        ProjectIndex::build_for(files, self.contracts, self.typed_writes, self.opt_in)
-    }
-}
-
 /// Whether propagation carries typed writes (`EffectSummary::typed_field_write_sites` and
 /// `typed_field_writes`) from callees to callers.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -5534,32 +5453,6 @@ impl ProjectIndex {
         }
         index.param_capacities = capacity::ParamCapacities::of(&index);
         index
-    }
-
-    /// The index's file summaries with their final facts reset to the local ones, the call
-    /// graph and what propagation derived dropped, to build the index again with some of them
-    /// replaced ([`IndexFiles`]).
-    pub fn into_files(self) -> IndexFiles {
-        let Self {
-            mut files,
-            contracts,
-            typed_writes,
-            opt_in,
-            reverse_call_graph,
-            func_files,
-            param_capacities,
-        } = self;
-        // What propagation derived goes before a rebuild derives it again: never two at once.
-        drop((reverse_call_graph, func_files, param_capacities));
-        for file in files.values_mut() {
-            file.reset_final_facts();
-        }
-        IndexFiles {
-            files,
-            contracts,
-            typed_writes,
-            opt_in,
-        }
     }
 
     /// Whether every implementation the call at `site` (in `path`) can run has run `e`

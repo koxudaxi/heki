@@ -20,6 +20,9 @@
 //! block judge the accesses on objects of unknown class together, so the verification run also
 //! judges each block as one table ([`Section::judge_verified`]).
 
+mod runs;
+pub(super) use runs::ContractRuns;
+
 use super::block::{ProposedContract, set_keys};
 use super::scopes::{
     self, body_reaches_no_blocking_call, body_reads_no_environment, is_module_body,
@@ -32,10 +35,10 @@ use crate::mut_rules::{
     ClassMembers, FunctionMatcher, MemberNames, UnresolvedMode, binds_receiver,
 };
 use crate::names_module_literally;
+use crate::project::Indexed;
 use crate::selection::RuleSelection;
 use heki_diagnostics::{Diagnostic, Stylesheet};
-use heki_effect::Asker;
-use heki_effect::{FuncKey, ProjectDecls, ProjectIndex, delegates_to_callers};
+use heki_effect::{Asker, FuncKey, ProjectDecls, ProjectIndex, delegates_to_callers};
 use heki_env::modes::{self, UNRESOLVED_OWNERS};
 use heki_env::{
     AttributeEntry, CallOwnerRule, CallOwnerTarget, EffectBoundaryRule, FunctionEntry, HekiConfig,
@@ -857,19 +860,17 @@ impl Generated {
         self.candidates.is_empty()
     }
 
-    /// Read the member names of the project's classes in `index`, the index of the contract
-    /// trial: which candidates name a name a class their target does not cover has too. The
-    /// trial declares the candidates, so its index has the facts of their contracts, the names
-    /// code computes at run time and writes on an object among them, which `heki check` reads
-    /// with them.
-    pub(super) fn read_members(&mut self, index: &ProjectIndex, kb: &EffectiveEcosystemKb) {
-        let decls = index.project_decls();
+    /// Read the member names of the project's classes in the contract trial `run`: which
+    /// candidates name a name a class their target does not cover has too. The trial declares
+    /// the candidates, so its index has the facts `heki check` reads with their contracts.
+    pub(super) fn read_members(&mut self, run: &Indexed) {
+        let (index, decls, kb) = (&run.index, &*run.decls, &run.project.env.kb);
         let members = ClassMembers::new(index);
-        let names = MemberNames::new(index, (&decls, kb), &members);
+        let names = MemberNames::new(index, (decls, kb), &members);
         let mut families: FxHashMap<String, Vec<String>> = FxHashMap::default();
         let mut family = |class: &str| -> Vec<String> {
             (families.entry(class.to_owned()))
-                .or_insert_with(|| family_of(&decls, class))
+                .or_insert_with(|| family_of(decls, class))
                 .clone()
         };
         for candidate in &mut self.candidates {
@@ -951,7 +952,7 @@ pub fn allowed_pattern(
 /// candidate either. An ownership candidate is judged by the accesses of its class's family (the
 /// class and its project subclasses), which its target covers.
 pub(super) fn generate(
-    index: &ProjectIndex,
+    (index, decls): (&ProjectIndex, &ProjectDecls),
     kb: &EffectiveEcosystemKb,
     cfg: &HekiConfig,
     declared: &Declared,
@@ -967,8 +968,7 @@ pub(super) fn generate(
         .into_iter()
         .filter(|k| proposes(*k) && k.strict_rule().is_some_and(|r| current.is_ignored(r)))
         .collect();
-    let decls = index.project_decls();
-    let census = Census::of(index, &decls, kb);
+    let census = Census::of(index, decls, kb);
     let class_modules: FxHashMap<&str, &[&str]> = (census.classes.iter())
         .map(|c| (c.class, c.modules.as_slice()))
         .collect();
@@ -1001,11 +1001,11 @@ pub(super) fn generate(
         }
         let family_classes = families
             .entry(class)
-            .or_insert_with(|| family_of(&decls, class));
+            .or_insert_with(|| family_of(decls, class));
         let family: Vec<&AttributeUse<'_>> = (family_classes.iter())
             .filter_map(|c| by_attribute.get(&(c.as_str(), attr)).copied())
             .collect();
-        let site = (&decls, module, qualname);
+        let site = (decls, module, qualname);
         if proposes(ContractKind::WriteOwners) && !declared.owns_writes(class, attr) {
             by_kind
                 .entry((ContractKind::WriteOwners, None))
@@ -1025,13 +1025,13 @@ pub(super) fn generate(
     if proposes(ContractKind::CallOwners) {
         let calls = Calls {
             index,
-            decls: &decls,
+            decls,
             class_modules: &class_modules,
             declared,
             tests,
             test_modules: &test_modules,
         };
-        let candidates = calls.candidates(&census.mutators(&decls));
+        let candidates = calls.candidates(&census.mutators(decls));
         by_kind.insert((ContractKind::CallOwners, None), candidates);
     }
     if proposes(ContractKind::EffectBoundaries) {
@@ -1066,7 +1066,7 @@ pub(super) fn generate(
         ..Generated::default()
     };
     let mut taken_of: FxHashMap<ContractKind, FxHashSet<String>> = FxHashMap::default();
-    let mut ambiguity = scopes::AmbiguityFilter::new(cfg, &decls);
+    let mut ambiguity = scopes::AmbiguityFilter::new(cfg, decls);
     for ((kind, wall), mut candidates) in by_kind {
         candidates.retain(|c| !c.entry.is_ambiguous(&mut ambiguity));
         candidates.sort_by(|a, b| (a.rank, &a.shown).cmp(&(b.rank, &b.shown)));
@@ -1094,7 +1094,7 @@ pub(super) fn generate(
                 *ancestors = decls.ancestors_of(class);
                 if !out.classes.contains_key(class.as_str()) {
                     let family = &families[class.as_str()];
-                    let facts = class_facts(&decls, class, family, &by_class);
+                    let facts = class_facts(decls, class, family, &by_class);
                     out.classes.insert(class.clone(), facts);
                 }
             }

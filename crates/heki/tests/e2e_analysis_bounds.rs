@@ -39,8 +39,9 @@
 //! re-exports and bases the declaration reader follows through library stubs, the classes many
 //! class decorators hand on to one helper, the namespaces of a Python environment library types
 //! read, the modules a function imports through many calls or down a long chain of helpers, the
-//! places a `walk-mirrors` home hands down a chain of helpers doubling them, and the files a run
-//! restoring a kept analysis analyzes again.
+//! places a `walk-mirrors` home hands down a chain of helpers doubling them, the files a run
+//! restoring a kept analysis analyzes again, the `str` enums whose special methods as many string
+//! additions may run, and the classes that may implement thousands of protocols.
 //!
 //! A shape's cost is counted, not timed: `heki check --walk-steps` writes the steps of each
 //! owner's walks (as `scripts/check_walk_shapes.py` reads them, and `heki baseline upgrade
@@ -5441,6 +5442,90 @@ fn class_constant_reads_on_a_class_with_many_subclasses_decide_it_once() {
         .collect();
     assert_eq!(reported.len(), 1, "{found:#?}");
     assert_eq!(reported[0]["qualname"], "write");
+}
+
+/// Thousands of `str` enums and as many functions adding two strings: whether a `str` may be of a
+/// project class is read of its direct subclasses, and whether one of them defines the special
+/// method the addition runs is found once, not once per addition. The rules read what an
+/// operation may run for the values objects keep.
+#[test]
+fn string_additions_beside_many_string_enums_walk_the_enums_once() {
+    let found = check_linear(3_000, |n| {
+        let mut lines = vec!["from enum import Enum".to_owned()];
+        for i in 0..n {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("class Kind{i}(str, Enum):"),
+                format!("    FIRST = \"k{i}\""),
+            ]);
+        }
+        for i in 0..n {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("def label{i}(count):"),
+                "    name = str(count)".to_owned(),
+                format!("    return name + \"{i}\""),
+            ]);
+        }
+        let p = Project::new(&format!("bounds_string_enums_{n}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"MUT101\", \"MUT111\"]\n",
+        )
+        .write("m.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    assert_eq!(found, Vec::<Value>::new());
+}
+
+/// Thousands of protocols beside thousands of classes, one of which implements one of them: a
+/// protocol is compared with the classes having its rarest member, not with every class. The
+/// call through the implemented protocol runs that class's method.
+#[test]
+fn many_protocols_beside_many_classes_are_compared_by_their_members() {
+    let found = check_linear(4_096, |n| {
+        let mut lines = vec![
+            "import time".to_owned(),
+            "from typing import Protocol".to_owned(),
+        ];
+        for i in 0..n {
+            lines.extend([
+                String::new(),
+                String::new(),
+                format!("class Reads{i}(Protocol):"),
+                format!("    def read{i}(self) -> int: ..."),
+                String::new(),
+                String::new(),
+                format!("class Store{i}:"),
+                format!("    def load{i}(self) -> int:"),
+                format!("        return {i}"),
+            ]);
+        }
+        lines.extend(
+            [
+                "",
+                "",
+                "class Slow:",
+                "    def read0(self) -> int:",
+                "        time.sleep(1)",
+                "        return 0",
+                "",
+                "",
+                "async def main(source: Reads0):",
+                "    source.read0()",
+            ]
+            .map(str::to_owned),
+        );
+        let p = Project::new(&format!("bounds_protocols_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    let found: Vec<(&Value, &Value)> = (found.iter())
+        .map(|d| (&d["rule_code"], &d["qualname"]))
+        .collect();
+    assert_eq!(found, [(&json!("EFF101"), &json!("main"))]);
 }
 
 /// `MUT119` selected (it reads the new containers functions return).

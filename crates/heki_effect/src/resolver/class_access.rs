@@ -13,8 +13,9 @@ use heki_ir::{BlockId, InstKind, Terminator, VarId};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{
-    Asker, AttrRead, BodyBindings, Chase, ClassDecl, EVERY_STORE, FnShape, FromImport, KeyKind,
-    ModuleDecls, ModuleInput, PLAIN_BASES, ProjectDecls, StarBinding, TypeCtx, unread_base,
+    Asker, AttrRead, BodyBindings, Chase, ClassDecl, ContainerFamily, EVERY_STORE, FnShape,
+    FromImport, KeptAnswers, KeyKind, MethodOwner, ModuleDecls, ModuleInput, PLAIN_BASES,
+    ProjectDecls, StarBinding, TypeCtx, runtime_builtin, unread_base,
 };
 
 /// How a class or module receiver reference was read at a construction site, separating bare
@@ -256,6 +257,16 @@ pub(super) struct KeptAttrRead {
     pub(super) flag: bool,
     pub(super) names: Arc<[String]>,
     pub(super) blocked: Arc<[Arc<[String]>]>,
+}
+
+/// The answers [`ProjectDecls`] keeps about the instances of a class, cleared with the indexes
+/// they read ([`ProjectDecls::forget_class_reads`]).
+#[derive(Debug, Default)]
+pub(super) struct KeptInstances {
+    /// Of [`ProjectDecls::outside_instances`], by class.
+    pub(super) outside: KeptAnswers<String, Option<Arc<[String]>>>,
+    /// Of [`ProjectDecls::special_method_owner`], by class and name.
+    pub(super) special_methods: KeptAnswers<(String, String), MethodOwner>,
 }
 
 impl ProjectDecls {
@@ -1000,6 +1011,62 @@ impl ProjectDecls {
                 ..KeptAttrRead::default()
             }
         })
+    }
+
+    /// Where the special method `name` that Python looks up on the class of an instance of
+    /// `class` comes from, over every class the instance may be under R2 ([`Self::value_classes`]),
+    /// the one that may run the most. A class of the project defines it when it binds the name
+    /// or has a metaclass heki does not know (which may add it); past them, a builtin type has
+    /// the interpreter's own, `object` or a plain base `object`'s (a `NamedTuple` a tuple's, a
+    /// `TypedDict` a dict's, [`runtime_builtin`]), and any other class outside the project may
+    /// define it, as heki does not read it. Every
+    /// base outside the project of a class the instance may be counts, wherever its MRO puts it.
+    /// An instance of a nominal container ABC that is no project implementer is taken to run what
+    /// the family's builtins run (a `Mapping` a `dict`'s), as R2 takes a `dict` that is a
+    /// `defaultdict`; whether the family is closed is the caller's question
+    /// ([`Self::established_abc`]). Every operation on a value asks, and an answer walks the
+    /// subclasses of the class: it is kept.
+    pub(crate) fn special_method_owner(&self, class: &str, name: &str) -> MethodOwner {
+        let class = self.canonical(class);
+        let key = (class.clone(), name.to_owned());
+        self.kept(&self.kept_instances.special_methods, key, || {
+            self.find_special_method_owner(&class, name)
+        })
+    }
+
+    /// [`Self::special_method_owner`] of the canonical `class`.
+    fn find_special_method_owner(&self, class: &str, name: &str) -> MethodOwner {
+        let outside = |c: &str| {
+            if matches!(c, "object" | "builtins.object")
+                || PLAIN_BASES.contains(&c) && runtime_builtin(c).is_none()
+            {
+                MethodOwner::Object
+            } else if c.starts_with("builtins.") || runtime_builtin(c).is_some() {
+                MethodOwner::Builtin
+            } else {
+                MethodOwner::Library(c.to_owned())
+            }
+        };
+        let mut owner = if self.is_project_class(class) {
+            MethodOwner::Object
+        } else if ContainerFamily::nominal_abc(class).is_some() {
+            MethodOwner::Builtin
+        } else {
+            outside(class)
+        };
+        for c in self.value_classes(class) {
+            self.read(|k| k.note(KeyKind::ClassFact, &c));
+            let Some(d) = self.class(&c) else { continue };
+            if d.custom_metaclass || d.members.contains(name) {
+                return MethodOwner::Project;
+            }
+            for base in d.bases.iter().map(|b| self.canonical(b)) {
+                if !self.is_project_class(&base) {
+                    owner = owner.max(outside(&base));
+                }
+            }
+        }
+        owner
     }
 
     /// [`Self::attr_read_finds_stored`] for an instance of `class`: when `exact` is true, the

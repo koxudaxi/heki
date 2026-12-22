@@ -374,7 +374,8 @@ machine with the same `RAYON_NUM_THREADS`.
 `HEKI_TIMING=1 heki check --no-cache ...` prints to stderr the wall and CPU time of each phase of
 the run: reading the files, parsing, the declarations, the local summaries, linking the index,
 propagation, the rules and the output. A phase whose CPU time stays close to its wall time runs on
-one thread. Phases a phase runs again are indented under it.
+one thread. Phases a phase runs again are indented under it. `heki recommend` and `heki init` print
+the same table: the discovery run, then each phase of the advice with the analysis it runs.
 
 ## Memory
 
@@ -711,8 +712,10 @@ each importing every other, a package importing two thousand submodules, two tho
 a lazy name bound on two branches, each after a branch, and five hundred lazy names each bound
 on two branches and read after five hundred branches (made to pass the budget the walks to the
 bindings share), for `heki baseline upgrade`, thousands of entries of an older baseline each
-taking the key of the one report of its function, and, for the declarations, forty layers of
-dependency groups each including both groups of the next layer.
+taking the key of the one report of its function, for the declarations, forty layers of
+dependency groups each including both groups of the next layer, thousands of `str` enums beside as
+many functions adding two strings, and thousands of protocols beside as many classes, one of which
+implements one of them.
 
 A change to the IR builder, a walk, a fixpoint, or a rule's state is also run over a large
 corpus of real projects before it is merged, every run under a memory cap and a timeout. No

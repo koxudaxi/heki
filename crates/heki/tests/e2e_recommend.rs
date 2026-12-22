@@ -129,6 +129,58 @@ fn assert_follows_the_schema(report: &Value) {
     assert!(errors.is_empty(), "{errors:#?}\n{report:#}");
 }
 
+/// `HEKI_TIMING` prints the time of each phase of `heki recommend` and `heki init` on stderr, the
+/// analysis a phase runs indented under it, and leaves the output as it is.
+#[test]
+fn heki_timing_prints_the_time_of_each_phase_of_the_advice() {
+    let p = Project::new("recommend_timing");
+    p.write("app/__init__.py", "")
+        .write("app/users.py", USERS)
+        .write("app/api.py", API)
+        .write("app/lists.py", LISTS);
+    for args in [
+        &["recommend"][..],
+        &["init", "--dry-run", "--yes", "--contracts", "high"],
+    ] {
+        let run = |timing: &str| {
+            let mut cmd = common::heki_command();
+            cmd.args(args)
+                .current_dir(&p.dir)
+                .env("HEKI_TIMING", timing);
+            let out = cmd.output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            (
+                String::from_utf8(out.stdout).unwrap(),
+                String::from_utf8(out.stderr).unwrap(),
+            )
+        };
+        let (stdout, stderr) = run("1");
+        let (plain, plain_stderr) = run("");
+        assert_eq!(stdout, plain);
+        let (timed, messages): (Vec<&str>, Vec<&str>) =
+            (stderr.lines()).partition(|l| l.starts_with("heki timing: "));
+        assert_eq!(messages, plain_stderr.lines().collect::<Vec<_>>());
+        let phases: Vec<&str> = (timed.iter())
+            .map(|l| l["heki timing: ".len()..].split(" wall ").next().unwrap())
+            .map(str::trim_end)
+            .collect();
+        assert_eq!(phases[0], args[0], "{stderr}");
+        let trial = phases
+            .iter()
+            .position(|p| *p == "  Checking contract candidates");
+        let trial = trial.expect("the contract trial");
+        assert_eq!(phases[trial + 1], "    summaries", "{stderr}");
+        assert_eq!(phases.last(), Some(&"  Writing the report"), "{stderr}");
+    }
+    // Without the advice, `heki init` runs `heki check` for the baseline.
+    let mut cmd = common::heki_command();
+    cmd.args(["init", "--dry-run", "--yes", "--no-recommend"])
+        .current_dir(&p.dir)
+        .env("HEKI_TIMING", "1");
+    let stderr = String::from_utf8(cmd.output().unwrap().stderr).unwrap();
+    assert!(stderr.contains("\nheki timing:   rules "), "{stderr}");
+}
+
 #[test]
 fn reports_now_are_what_heki_check_shows_and_withholds() {
     let p = shop("recommend_now");
