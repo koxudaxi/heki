@@ -1501,7 +1501,15 @@ impl<'i> ImportGraph<'i> {
                     FromImport::Submodule if held => {
                         let open = if decls.plain_hook_serves(&package_name, name) {
                             Some(HookOpen::BeforeHook)
-                        } else if decls.package_hook_may_serve(&package_name, name) {
+                        } else if decls.package_hook_may_serve(&package_name, name)
+                            || decls.module(&package_name).is_some_and(|m| {
+                                m.star_imports.as_deref().is_some_and(|stars| {
+                                    stars.iter().any(|src| {
+                                        decls.star_import_may_bind(&package_name, src, name)
+                                    })
+                                })
+                            })
+                        {
                             Some(HookOpen::Ambiguous {
                                 package: Some(p),
                                 submodule: full.clone(),

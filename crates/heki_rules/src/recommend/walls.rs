@@ -15,7 +15,9 @@ use crate::mut_rules::{FunctionMatcher, Overrides};
 use crate::names_module_literally;
 use crate::selection::RuleSelection;
 use heki_effect::{FuncKey, ProjectIndex};
-use heki_env::{EffectBoundaryRule, FunctionEntry, HekiConfig, ScopeEntry, with_defaults};
+use heki_env::{
+    EffectBoundaryRule, FunctionEntry, FunctionTable, HekiConfig, ScopeEntry, with_defaults,
+};
 use heki_kb::ExecEffectKind;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cmp::Reverse;
@@ -317,7 +319,7 @@ impl<'a> Walls<'a> {
         // Use a package wildcard only when no test/apart or unspellable module sits below `root`;
         // otherwise emit positive scopes per non-owner bucket so test modules neither trigger
         // unused-allowance failures nor leak into a wildcard when unspellable.
-        let (scopes, mut exclude): (Vec<String>, Vec<String>) = if unsafe_prefixes.contains(root) {
+        let (scopes, exclude): (Vec<String>, Vec<String>) = if unsafe_prefixes.contains(root) {
             let mut positive = Vec::new();
             for (&bucket, mods) in &buckets {
                 if owners.contains(bucket) {
@@ -357,17 +359,23 @@ impl<'a> Walls<'a> {
             (vec![format!("{root}.*")], excl)
         };
         let mut outliers: Vec<String> = Vec::new();
+        let mut rule_exclude: Vec<FunctionEntry> = Vec::new();
+        if !exclude.is_empty() {
+            rule_exclude.push(FunctionEntry::Table(Box::new(FunctionTable::of_modules(
+                &exclude,
+                &[],
+            ))));
+        }
         for f in &outlier_keys {
             let fqn = f.fqn();
-            exclude.push(fqn.clone());
+            rule_exclude.push(FunctionEntry::from(fqn.clone()));
             outliers.push(fqn);
         }
         let rule = EffectBoundaryRule {
-            scopes: scopes
-                .into_iter()
-                .map(|s| ScopeEntry::Code(FunctionEntry::from(s)))
-                .collect(),
-            exclude: exclude.into_iter().map(FunctionEntry::from).collect(),
+            scopes: vec![ScopeEntry::Code(FunctionEntry::Table(Box::new(
+                FunctionTable::of_modules(&scopes, &[]),
+            )))],
+            exclude: rule_exclude,
             forbid: vec![wall.forbid().to_owned()],
             ..EffectBoundaryRule::default()
         };

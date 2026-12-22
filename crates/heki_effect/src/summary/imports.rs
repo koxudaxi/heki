@@ -1032,6 +1032,21 @@ impl Extractor<'_> {
             let Some(m) = project.module(cur_mod) else {
                 continue;
             };
+            if (check_first || hops > 0)
+                && let Some(stars) = m.star_imports.as_deref()
+            {
+                let has_sub = project.module(&format!("{cur_mod}.{cur_attr}")).is_some();
+                for src in stars {
+                    if project.module(src).is_none() {
+                        if has_sub {
+                            return true;
+                        }
+                    } else if src != cur_mod && project.star_import_may_bind(cur_mod, src, cur_attr)
+                    {
+                        stack.push((src.as_str(), cur_attr));
+                    }
+                }
+            }
             if let Some(raw) = m.imports.get(cur_attr)
                 && let Some((parent, leaf)) = raw.rsplit_once('.')
                 && (parent, leaf) != (cur_mod, cur_attr)
@@ -1081,6 +1096,24 @@ impl Extractor<'_> {
                 .is_some_and(
                     |(obj, attr)| matches!(obj, Val::Ref(pkg) if self.attr_from_hook(pkg, &attr, true)),
                 ),
+            InstKind::Call { callee_var, .. } => {
+                // Return values of project functions may carry hook/shadowed-submodule
+                // uncertainty from their callee body; keep them open unless proven stdlib/external.
+                let sym = self.callee_symbol(*callee_var);
+                sym.is_none_or(|s| {
+                    s.rsplit_once('.')
+                        .is_some_and(|(m, _)| self.cx.project.module(m).is_some())
+                })
+            }
+            InstKind::MethodCall { recv, .. } => {
+                matches!(
+                    self.val(*recv).map(Val::closed),
+                    Some(Val::Ref(r) | Val::Inst(r, _) | Val::Class(r) | Val::Super(r))
+                        if self.cx.project.module(r).is_some()
+                            || r.rsplit_once('.')
+                                .is_some_and(|(m, _)| self.cx.project.module(m).is_some())
+                )
+            }
             InstKind::Import {
                 module: Some(_),
                 name,
@@ -1107,7 +1140,10 @@ impl Extractor<'_> {
     fn hook_predecessors(&self, v: VarId, out: &mut Vec<VarId>) {
         match self.shape.def(v) {
             Def::Inst(b, idx) => match &self.f.block(b).insts[idx as usize].kind {
-                InstKind::Copy { src, .. } | InstKind::AttrLoad { obj: src, .. } => {
+                InstKind::Copy { src, .. }
+                | InstKind::AttrLoad { obj: src, .. }
+                | InstKind::MakeIter { iterable: src, .. }
+                | InstKind::IterNext { iter: src, .. } => {
                     out.push(*src);
                 }
                 InstKind::SubscriptLoad { obj, .. } => {

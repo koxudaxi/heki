@@ -3430,9 +3430,10 @@ fn concentrated_effect_boundaries_propose_clean_and_outlier_walls() {
     assert_eq!(net["confidence"], json!("high"), "{net:#}");
     assert_eq!(net["ready"], json!(true), "{net:#}");
     let net_scopes = net["entry"]["scopes"].as_array().unwrap();
-    assert!(net_scopes.contains(&json!("app.domain.orders")), "{net:#}");
+    let net_mods = net_scopes[0]["modules"].as_array().unwrap();
+    assert!(net_mods.contains(&json!("app.domain.orders")), "{net:#}");
     assert!(
-        !net_scopes.contains(&json!("app.domain.test_orders")),
+        !net_mods.contains(&json!("app.domain.test_orders")),
         "{net:#}"
     );
     assert!(net["entry"].get("exclude").is_none(), "{net:#}");
@@ -4467,4 +4468,38 @@ fn recommend_layers_and_walls_cover_unresolved_imports_unmatched_pairs_cycles_an
             .all(|c| !c["entry"]["importers"].to_string().contains("bhapp.core")),
         "before-hook `from bhapp import core` must not count as definite layer evidence: {r_obs:#}"
     );
+
+    // 6. Generated concentrated wall uses module selectors (`{ modules = ["pkg.*"] }`) so an
+    // unrelated fixture named `pkg` in `tests/test_utils.py` calling `requests.get` passes cleanly.
+    let p_fix = Project::new("recommend_wall_module_selector_ignores_same_name_fixture");
+    p_fix
+        .write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write("pkg/__init__.py", "")
+        .write("pkg/core/__init__.py", "")
+        .write(
+            "pkg/core/m.py",
+            "def f1(): return 1\ndef f2(): return 2\ndef f3(): return 3\n",
+        )
+        .write("pkg/net/__init__.py", "")
+        .write(
+            "pkg/net/c.py",
+            "import requests\n\ndef fetch(): return requests.get(\"https://a\")\n",
+        )
+        .write("tests/__init__.py", "")
+        .write(
+            "tests/test_utils.py",
+            "import requests\n\n\nclass pkg:\n    def helper(self):\n        return requests.get(\"https://a\")\n",
+        );
+    let r_fix = recommend_json(&p_fix, &["--all"]);
+    let fix_block = r_fix["config_toml"].as_str().unwrap();
+    assert!(
+        fix_block.contains("modules = [\"pkg.*\"]"),
+        "expected module selector in generated wall:\n{fix_block}"
+    );
+    p_fix.write(
+        "pyproject.toml",
+        &format!("[project]\nname = \"t\"\n\n{fix_block}"),
+    );
+    let (code_fix, out_fix, err_fix) = p_fix.heki(&["check", "--output-format", "concise"]);
+    assert_eq!(code_fix, 0, "{out_fix}\n{err_fix}\n{fix_block}");
 }

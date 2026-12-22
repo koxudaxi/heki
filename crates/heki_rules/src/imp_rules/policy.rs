@@ -251,9 +251,19 @@ impl ImportContracts<'_> {
     ) -> Option<&'static crate::premises::OpenCause> {
         let cut_pkg = |h: Hop, to| {
             let from = graph.name(ModuleRef::Project(h.from));
-            let site = graph.sites(h.from).expect("a hop is at a site")[h.site].0;
-            self.cuts(c, from, to, Imported::of(graph, to).at(site), None)
-                .is_some()
+            let (site, raw) = &graph.sites(h.from).expect("a hop is at a site")[h.site];
+            let hook_pkg = raw
+                .certain()
+                .and_then(|t| graph.parents(t).last().copied())
+                .unwrap_or(to);
+            self.cuts(
+                c,
+                from,
+                hook_pkg,
+                Imported::of(graph, hook_pkg).at(site),
+                None,
+            )
+            .is_some()
         };
         hops.iter()
             .any(|&(h, to)| graph.hook_before(h.from, h.site) && (!h.parent || cut_pkg(h, to)))

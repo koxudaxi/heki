@@ -4048,4 +4048,88 @@ reach = "all"
             .all(|d| d["certainty"] == "heuristic"),
         "named allowance on before-hook reach path must stay heuristic: {diags2:#?}"
     );
+
+    // 7. External star-import shadow (`from math import *` + `pkg/sin.py`), hook uncertainty across
+    // function/method returns, star re-exports (`from bridge import *`), iterator flow (`for x in
+    // [dhooks.sub]`), and ancestor hop cut against owning hook package (`outer.pkg`).
+    let p3 = project(
+        "imp201_exactness_guards_v8",
+        r#"
+[[tool.heki.import-boundaries]]
+name = "star-shadow"
+importers = ["use_star_sin"]
+entry-packages = ["starpkg"]
+module-reads = "report"
+
+[[tool.heki.import-boundaries]]
+name = "fn-ret-and-star-reexport"
+importers = ["use_fn_ret", "use_facade", "use_iter"]
+forbid-imports = ["hret.sub", "unrelated.secret"]
+module-reads = "report"
+
+[[tool.heki.import-boundaries]]
+name = "outer-pkg-before-hook"
+importers = ["use_outer"]
+forbid-imports = ["outer_dep"]
+exclude = [{ importer = "use_outer", imported = "outer.pkg" }]
+reach = "import-time"
+"#,
+    );
+    p3.write("starpkg/__init__.py", "from math import *\n")
+        .write("starpkg/sin.py", "X = 1\n")
+        .write("use_star_sin.py", "from starpkg import sin\nVAL = sin\n")
+        .write("unrelated/__init__.py", "")
+        .write("unrelated/secret.py", "S = 1\n")
+        .write(
+            "hret/__init__.py",
+            "class Dummy:\n    def import_module(self, n: str) -> int:\n        return 42\n\n\n\
+             def __getattr__(name: str) -> Dummy:\n    return Dummy()\n",
+        )
+        .write("hret/sub.py", "from importlib import import_module\n")
+        .write(
+            "use_fn_ret.py",
+            "import hret\n\n\ndef get_sub() -> object:\n    return hret.sub\n\n\n\
+             class Box:\n    def get(self) -> object:\n        return hret.sub\n\n\n\
+             V1 = get_sub()\nV2 = Box().get()\n",
+        )
+        .write("sbridge.py", "from hret import sub\n")
+        .write("sfacade.py", "from sbridge import *\n")
+        .write("use_facade.py", "from sfacade import sub\nVAL = sub\n")
+        .write(
+            "use_iter.py",
+            "import hret\n\n\ndef run() -> object:\n    for loader in [hret.sub]:\n        \
+             return loader.import_module(\"unrelated.secret\")\n",
+        )
+        .write("outer_dep.py", "D = 1\n")
+        .write("outer_early.py", "E = 1\n")
+        .write("outer/__init__.py", "import outer_dep\n")
+        .write(
+            "outer/pkg/__init__.py",
+            "import outer_early\n\n\ndef __getattr__(name: str) -> int:\n    \
+             if name == \"sub\":\n        return 42\n    raise AttributeError(name)\n",
+        )
+        .write("outer/pkg/sub.py", "Z = 1\n")
+        .write("use_outer.py", "from outer.pkg import sub\n");
+
+    let (_, out3, err3) = p3.heki(&["check", "--output-format", "json"]);
+    assert!(!out3.is_empty(), "{err3}");
+    let diags3: Vec<Value> = serde_json::from_str(&out3).unwrap();
+    assert!(
+        diags3
+            .iter()
+            .all(|d| !(d["rule_code"] == "IMP201" && d["certainty"] == "exact")),
+        "none of these 5 cases may emit exact IMP201: {diags3:#?}"
+    );
+    assert!(
+        diags3
+            .iter()
+            .all(|d| !(d["path"] == "use_iter.py" && d["target"] == "unrelated.secret")),
+        "iterated hooked loader must not emit IMP201 for unrelated.secret: {diags3:#?}"
+    );
+    assert!(
+        diags3.iter().any(|d| d["path"] == "use_outer.py"
+            && d["rule_code"] == "IMP201"
+            && d["certainty"] == "heuristic"),
+        "ancestor hop cut against outer.pkg must stay heuristic: {diags3:#?}"
+    );
 }
