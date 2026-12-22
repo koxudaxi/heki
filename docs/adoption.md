@@ -124,7 +124,7 @@ from being changed in place:
 
 ```toml
 # heki.toml
-[[import-boundaries]]   # experimental
+[[import-boundaries]]
 name = "domain-is-a-leaf"
 importers = ["app.domain.*"]
 forbid-imports = ["app.web.*", "app.infra.*"]
@@ -168,7 +168,7 @@ name = "pure-domain"
 scopes = ["app.domain.*"]
 forbid = ["blocking"]
 
-[[import-boundaries]]   # experimental
+[[import-boundaries]]
 name = "domain-without-web"
 importers = ["app.domain.*"]
 forbid-imports = ["app.web.*"]

@@ -1209,7 +1209,11 @@ class ImportPrograms(unittest.TestCase):
 
         import premise_generator
 
-        ways = {"IMP102": premise_generator.IMP102_WAYS, "IMP104": premise_generator.IMP104_WAYS}[rule]
+        ways = {
+            "IMP102": premise_generator.IMP102_WAYS,
+            "IMP104": premise_generator.IMP104_WAYS,
+            "IMP201": premise_generator.IMP201_WAYS,
+        }[rule]
         built = {}
         for strip in [None, *ways]:
             for seed in range(300):
@@ -1222,15 +1226,15 @@ class ImportPrograms(unittest.TestCase):
     def test_every_way_builds_a_project_that_parses(self):
         import ast
 
-        for rule in ("IMP102", "IMP104"):
+        for rule in ("IMP102", "IMP104", "IMP201"):
             for (strip, way), program in self.programs(rule).items():
                 for path, text in program.files.items():
                     if path.endswith((".py", ".pyx")):
                         ast.parse(text, path)
                 run = program.run()
-                # The base program fails at an import of its own files. A stripped one completes,
-                # unless its premise is no property of the run.
-                if strip in (None, "Installed names", "Spelled names"):
+                # The base program fails at an import of its own files for IMP102/IMP104.
+                # IMP201 programs import cleanly at runtime; the contract is what forbids them.
+                if rule != "IMP201" and strip in (None, "Installed names", "Spelled names"):
                     self.assertTrue(run["fails_at"], (rule, way))
                 else:
                     self.assertIsNone(run["fails_at"], (rule, strip, way))
@@ -1240,10 +1244,12 @@ class ImportPrograms(unittest.TestCase):
 
         table = {"EFF101": ["Every return", "Every implementation", "Waits"], "IMP102": premise_generator.STRIPS["IMP102"]}
         self.assertEqual(premise_generator.check_table(table), ["EFF101", "IMP102"])
-        self.assertEqual(premise_generator.ON_REQUEST, {"IMP102", "IMP104"})
+        self.assertEqual(premise_generator.ON_REQUEST, {"IMP102", "IMP104", "IMP201"})
         project = premise_generator.generate(3, {"IMP104": premise_generator.STRIPS["IMP104"]})
         self.assertEqual((project.entries, project.imports["entry"]), ([], "app.report"))
         self.assertIn("IMP104", project.files["heki.toml"])
+        imp201_project = premise_generator.generate(1, {"IMP201": premise_generator.STRIPS["IMP201"]})
+        self.assertIn("[[import-boundaries]]", imp201_project.files["heki.toml"])
 
     def test_the_modules_an_imp102_message_names(self):
         import import_runs
@@ -1297,6 +1303,53 @@ class ImportPrograms(unittest.TestCase):
         ]:
             result = checkers.check(claim, [run, self.run_of("app")])
             self.assertEqual((result["checked"], [f["kind"] for f in result["refutations"]]), (1, [kind]))
+
+    def test_imp201_confirmed_when_importer_loads_forbidden_module(self):
+        import import_runs
+
+        spec = {"project_modules": ["app", "app.core", "app.core.models", "app.web", "app.web.views"]}
+        # `_claim` distinguishes a concrete submodule claim from an imported-name claim even when
+        # both messages use `imports <dotted>` (no `from`).
+        mod_claim = import_runs._claim(
+            "IMP201",
+            {
+                "path": "app/core/models.py",
+                "line": 1,
+                "target": "app.web.views",
+                "message": "`<module>` imports `app.web.views` while `app.core.models` loads",
+            },
+            spec,
+        )
+        self.assertFalse(mod_claim["is_name"])
+        loaded_run = {"entry": "app.core.models", "error": None, "loaded": ["app.core.models", "app.web", "app.web.views"]}
+        self.assertEqual(checkers.check(mod_claim, [loaded_run])["refutations"], [])
+        # A parent module alone must NOT confirm a concrete submodule claim.
+        parent_only = {"entry": "app.core.models", "error": None, "loaded": ["app.core.models", "app.web", "app.web.other"]}
+        self.assertEqual([f["kind"] for f in checkers.check(mod_claim, [parent_only])["refutations"]], ["module-not-loaded"])
+        # A `from app.web.views import VALUE` name claim is recognized by `_claim` and confirmed
+        # when `app.web.views` loads.
+        name_claim = import_runs._claim(
+            "IMP201",
+            {
+                "path": "app/core/models.py",
+                "line": 1,
+                "target": "app.web.views.VALUE",
+                "message": "`<module>` imports `app.web.views.VALUE` while `app.core.models` loads",
+            },
+            spec,
+        )
+        self.assertTrue(name_claim["is_name"])
+        self.assertEqual(checkers.check(name_claim, [loaded_run])["refutations"], [])
+
+    def test_the_claims_of_imp201_at_one_place_are_told_apart_by_their_tier(self):
+        import import_runs
+
+        at = {"path": "app/core.py", "line": 1, "column": 8}
+        reports = [{**at, "target": "a", "certainty": "exact"}, {**at, "target": "z", "certainty": "heuristic"}]
+        dumped = [{**at, "open_premises": []}, {**at, "open_premises": [{"premise": "Module loaded"}]}]
+        for order in (reports, reports[::-1]):
+            self.assertEqual([r["target"] for r in import_runs.claims_of("IMP201", dumped, order)], ["a"])
+        self.assertEqual(import_runs.claims_of("IMP104", dumped, reports[1:]), reports[1:])
 
     def test_every_report_of_an_import_rule_records_the_stripped_premise(self):
         import driver

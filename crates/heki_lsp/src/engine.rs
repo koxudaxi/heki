@@ -2015,7 +2015,7 @@ impl Workspace {
     ) -> Summarized {
         let summary_before = self.index.files.get(&parsed.path).cloned();
         let decls_kept = held.is_some() && summary_before.is_some();
-        let out = match held {
+        let mut out = match held {
             Some(file) => (self.index.update_file(file), DeclKeys::default(), false),
             None => self.index.reanalyze_module_cached(
                 &parsed.input(),
@@ -2024,13 +2024,13 @@ impl Workspace {
                 &mut self.decls,
             ),
         };
+        if summary_before.is_none() || out.0.imports_changed {
+            out.1.files_changed();
+        }
         // The new summary records what it read of the declarations.
         self.unknown_reads.remove(&parsed.path);
-        let places = self
-            .index
-            .files
-            .get(&parsed.path)
-            .map_or_else(no_places, |f| shown_places_digest(f, &parsed.source));
+        let summary = self.index.files.get(&parsed.path);
+        let places = summary.map_or_else(no_places, |f| shown_places_digest(f, &parsed.source));
         let example_digest = (self.example_owners.as_ref()).map_or(0, |owners| {
             example_digest(owners, &self.index, &parsed.path)
         });
@@ -2043,9 +2043,8 @@ impl Workspace {
                 text_digest: Some(text_digest(&parsed.source)),
             },
         );
-        let moved = before
-            .as_ref()
-            .is_none_or(|b| b.shown_places != self.files[&parsed.path].shown_places);
+        let shown = &self.files[&parsed.path].shown_places;
+        let moved = (before.as_ref()).is_none_or(|b| b.shown_places != *shown);
         let examples_moved = before.map_or(0, |b| b.example_digest) != example_digest;
         self.stats.indexed_files = self.index.files.len();
         let update = &out.0;
@@ -2814,10 +2813,11 @@ impl Workspace {
             Some(m) => self.index.update_file(FileSummary::unread(m)),
             None => self.index.remove_file(path),
         };
-        let change = match self.index.module_decls(&module_name) {
+        let mut change = match self.index.module_decls(&module_name) {
             Some(owner) => self.decls.replace(owner),
             None => self.decls.remove(&module_name),
         };
+        change.files_changed();
         let shared_changed = if in_round {
             self.unjudge_shared();
             Vec::new()

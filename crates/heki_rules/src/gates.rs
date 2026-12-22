@@ -174,7 +174,8 @@ fn same_of(a: &Diagnostic, b: &Diagnostic) -> bool {
 
 /// Let `kept` stand for the contracts of `other` too, which it replaces: the entry of a contract
 /// both stand for is the kept report's, and it reaches what either reaches, each member with the
-/// sites of the one that gives it more. A report of no contract adds nothing.
+/// sites of the one that gives it more. A report of no contract adds nothing. The report names
+/// each contract as broken, so it is exact only when it is for all of them.
 fn stand_for(kept: &mut Diagnostic, mut other: Diagnostic) {
     let mut reached: BTreeMap<String, u32> = (kept.reached.drain(..))
         .map(|r| (r.name, r.sites))
@@ -195,6 +196,10 @@ fn stand_for(kept: &mut Diagnostic, mut other: Diagnostic) {
             None if kept.target != target.as_str() => kept.folded.push((target, sites)),
             None => {}
         }
+    }
+    if !other.contracts.is_empty() && other.certainty != kept.certainty {
+        kept.certainty = Certainty::Heuristic;
+        kept.open_records.append(&mut other.open_records);
     }
     kept.contracts.append(&mut other.contracts);
     kept.contracts.sort_unstable();

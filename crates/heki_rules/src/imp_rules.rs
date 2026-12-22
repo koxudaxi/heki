@@ -11,6 +11,7 @@ mod dependencies;
 mod development;
 mod lazy_listing;
 mod shared_walk;
+mod tier;
 
 pub use circular::circular_failure_files;
 pub(crate) use circular::imp102;
@@ -25,6 +26,7 @@ pub(crate) use lazy_listing::imp105_imp106;
 use crate::allowance_uses::{AllowanceUses, EntryMarks, Judging};
 use crate::mut_rules::{contract_places, reports_unresolved};
 use crate::patterns::PartIndex;
+use crate::premises::MODULE_READ;
 use crate::{
     CheckContext, GLOB_CHARACTERS, NamePart, RuleConfigError, RuleSelection, SummarySnapshot,
     has_glob_syntax,
@@ -46,6 +48,7 @@ pub use shared_walk::UnjudgedImporters;
 pub(crate) use shared_walk::unjudged_importers;
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use tier::{leave_open, when_text};
 
 const SECTION: &str = "import-boundaries";
 
@@ -1239,7 +1242,7 @@ impl Holders {
 enum Related<'s> {
     Hop(Hop, ModuleRef),
     /// A site of a module, and what it may import.
-    Site(u32, &'s ImportSite, String),
+    Site(u32, (&'s ImportSite, &'s Target), String),
 }
 
 /// The reports of one check: the contracts, the graph, and the diagnostics they make.
@@ -1619,6 +1622,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 d.contracts = contract_places([c]);
                 d.contract_entries = entries;
                 d.reached = reached_modules([read.name.clone()]);
+                leave_open(self.cx, d, &[&MODULE_READ]);
             }
         }
     }
@@ -1967,7 +1971,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 let mut chain = chain_to(module);
                 match first_site(&chain) {
                     Some(first) => {
-                        chain.push(Related::Site(r, site, what));
+                        chain.push(Related::Site(r, (site, target), what));
                         self.emit(c, m, first, &chain[1..], verdict, None);
                     }
                     None => self.emit(c, m, (site, target), &[], verdict, None),
@@ -2128,15 +2132,18 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         let mut module_key = None;
         // The entry of the first module the report names that an entry breaks the contract by.
         let mut entry = None;
+        let mut open = Vec::new();
         let mut help = contract.note.map(str::to_owned);
         let (code, (target, reached), message) = match verdict {
             Verdict::Fine => return,
             Verdict::Breaks(mut broken) => {
+                open.extend(self.open_import((m, (site, target)), chain));
                 entry = broken.iter().find_map(|(_, breach)| breach.entry);
                 // `from m import n` imports the name `n` of `m`: the report names it.
                 if let ([(module, _)], None) = (&mut broken[..], first)
                     && let Some(taken) = taken_name(site, module)
                 {
+                    open.extend(self.allowed_submodule(c, m, target, module));
                     module_key = Some(module.clone());
                     *module = format!("{module}.{taken}");
                 }
@@ -2195,6 +2202,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
             help,
             &[],
         ) {
+            leave_open(cx, d, &open);
             d.related = related;
             d.contracts = contract_places([c]);
             d.contract_entries = entries;
@@ -2211,7 +2219,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 let (site, message) = hop_text(graph, hop.from, hop.site, to, hop.parent);
                 (hop.from, site, message)
             }
-            Related::Site(r, site, ref what) => {
+            Related::Site(r, (site, _), ref what) => {
                 let from = graph.name(ModuleRef::Project(r));
                 let message = format!("`{from}` imports {what}{}", when_text(site, None));
                 (r, site, message)
@@ -2243,32 +2251,6 @@ fn hop_text<'g>(
         None => format!("`{from}` imports `{to_name}`{when}"),
     };
     (site, message)
-}
-
-/// How the import at `site` is made, and when it runs: in the module body of `module` when it
-/// is named (`None`: of the module the related location is in). A site of the module body that
-/// may not run on every load (on a branch, in a class body) says so.
-fn when_text(site: &ImportSite, module: Option<&str>) -> String {
-    let by_name = if site.form == ImportForm::ByName {
-        " by name"
-    } else {
-        ""
-    };
-    let may = if site.unconditional {
-        ""
-    } else {
-        " in code that may run"
-    };
-    let when = match (site.timing, module) {
-        (Answer::Known(Timing::Body), Some(module)) => format!("{may} while `{module}` loads"),
-        (Answer::Known(Timing::Body), None) => format!("{may} while it loads"),
-        (Answer::Known(Timing::Lazy), _) => " at its first use".to_owned(),
-        (Answer::Known(Timing::Function), Some(_)) => " when it runs".to_owned(),
-        (Answer::Known(Timing::Function), None) => format!(" in `{}`", site.qualname),
-        (Answer::Known(Timing::TypeChecking), _) => " under `TYPE_CHECKING`".to_owned(),
-        (Answer::Open, _) => String::new(),
-    };
-    format!("{by_name}{when}")
 }
 
 /// How the import a help names can change so that it no longer runs while its module loads:

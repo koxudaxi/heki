@@ -1348,7 +1348,7 @@ def eff116(sc, strip):
 
 
 # ---------------------------------------------------------------------------------------------
-# IMP102 and IMP104: whole projects, run by an import in a fresh interpreter (`import_runs.py`)
+# IMP102, IMP104 and IMP201: whole projects, run by an import in a fresh interpreter (`import_runs.py`)
 # ---------------------------------------------------------------------------------------------
 class ImportProgram:
     """The files of a program of an import rule and the run that shows its claim. The run
@@ -1368,12 +1368,21 @@ class ImportProgram:
         self.builds = builds
 
     def run(self):
+        prefix = f"{self.source_root}/" if self.source_root else ""
+        modules = sorted(
+            {
+                path.removeprefix(prefix).removesuffix(".py").replace("/", ".").removesuffix(".__init__")
+                for path in self.files
+                if path.endswith(".py")
+            }
+        )
         return {
             "entry": self.entry,
             "roots": self.roots,
             "fails_at": self.fails_at,
             "source_root": self.source_root,
             "builds": self.builds,
+            "project_modules": modules,
         }
 
 
@@ -1690,7 +1699,87 @@ def imp104(rng, strip):
     return ImportProgram(files, "app.report", fails_at=fails_at, source_root=src, builds=builds)
 
 
-IMPORT_BUILDERS = {"IMP102": imp102, "IMP104": imp104}
+IMP201_WAYS = {
+    "Judged importer": ["outside-importers", "excluded-importer"],
+    "Module loaded": ["dynamic-name", "unpacked-level", "module-read", "name-of-the-package", "main-guard-step"],
+    "Breaks the contract": ["allowed-target", "excluded-pair", "type-checking"],
+}
+
+
+def imp201(rng, strip):
+    """A layered package `app` (`app.core` must not import `app.web`) where `app.core.models`
+    imports `app.web.views`, or with one premise of `IMP201` stripped."""
+    way = rng.choice(IMP201_WAYS[strip]) if strip else None
+    files = {
+        "app/__init__.py": "",
+        "app/core/__init__.py": "",
+        "app/web/__init__.py": "",
+        "app/web/views.py": "VALUE = 1\n",
+    }
+    importers = '["app.core.*"]'
+    forbid = '["app.web.*"]'
+    extra = []
+    if way == "outside-importers":
+        importers = '["app.other.*"]'
+    elif way == "excluded-importer":
+        extra.append('exclude = ["app.core.models"]')
+    elif way == "allowed-target":
+        extra.append('allow-imports = ["app.web.views"]')
+    elif way == "excluded-pair":
+        extra.append('exclude = [{ importer = "app.core.models", imported = "app.web.views" }]')
+    elif way == "module-read":
+        extra.append('module-reads = "report"')
+    elif way == "name-of-the-package":
+        files["app/web/__init__.py"] = "class views: ...\n"
+    elif way == "main-guard-step":
+        extra.append('reach = "import-time"')
+        files["app/tool.py"] = _module(block('if __name__ == "__main__":', ["import app.web.views"]))
+    elif way == "unpacked-level":
+        forbid = '["views"]'
+        files["views.py"] = "VALUE = 2\n"
+        files["app/core/views.py"] = "VALUE = 3\n"
+
+    if way == "dynamic-name":
+        models = _module(
+            ["import importlib", "import os"],
+            ['MOD = importlib.import_module(os.environ.get("APP_WEB", "json"))'],
+        )
+    elif way == "unpacked-level":
+        models = _module(['MOD = __import__("views", globals(), **{"level": 1})'])
+    elif way == "name-of-the-package":
+        models = _module(["from app.web import views"])
+    elif way == "main-guard-step":
+        models = _module(["import app.tool"])
+    elif way == "module-read":
+        models = _module(
+            ["from typing import TYPE_CHECKING", "import app as obj"],
+            block("class Other:", ["web = 42"]),
+            block("if not TYPE_CHECKING:", ["obj = Other()"]),
+            block("def read():", ["return obj.web"]),
+        )
+    elif way == "type-checking":
+        models = _module(
+            ["from typing import TYPE_CHECKING"],
+            block("if TYPE_CHECKING:", ["import app.web.views"]),
+        )
+    else:
+        statement = rng.choice(["import app.web.views", "from app.web import views"])
+        models = _module([statement])
+    files["app/core/models.py"] = models
+    contract = [
+        "",
+        "[[import-boundaries]]",
+        'name = "core layer"',
+        f"importers = {importers}",
+        f"forbid-imports = {forbid}",
+        *extra,
+        "",
+    ]
+    files["heki.toml"] = "\n".join(contract)
+    return ImportProgram(files, "app.core.models", roots=[""], fails_at=None)
+
+
+IMPORT_BUILDERS = {"IMP102": imp102, "IMP104": imp104, "IMP201": imp201}
 
 # The rules whose programs the oracle makes only when `--table-rules` names them: they run
 # each program in fresh interpreters, and `IMP104` builds a wheel with the project's backend.
@@ -1769,6 +1858,7 @@ STRIPS = {
     ],
     "IMP102": list(IMP102_WAYS),
     "IMP104": list(IMP104_WAYS),
+    "IMP201": list(IMP201_WAYS),
 }
 
 
@@ -1814,7 +1904,8 @@ def generate(seed, table):
     if code in IMPORT_BUILDERS:
         program = IMPORT_BUILDERS[code](rng, strip)
         files = dict(program.files)
-        files["heki.toml"] = HEKI_TOML.format(rules=f'"{code}"')
+        extra_toml = files.pop("heki.toml", "")
+        files["heki.toml"] = HEKI_TOML.format(rules=f'"{code}"') + extra_toml
         project = Project(seed, files, [], [f"table:{code}"])
         project.premise = {"rule": code, "stripped": strip, "premises": premises}
         project.imports = program.run()

@@ -816,7 +816,7 @@ def rare_failures_without_real_bugs(rules: list[dict]) -> list[str]:
     missing = []
     for r in rules:
         certification = r.get("certification")
-        if r["certainty"] != "exact" or not r["default_enabled"] or certification is None:
+        if r["certainty"] != "exact" or r["activation"] != "default" or certification is None:
             continue
         if r["consequence"] == "minor-bug" or r["code"] in CERTIFIED_BEFORE_RARE_FAILURES:
             continue

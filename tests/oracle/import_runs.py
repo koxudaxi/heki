@@ -1,7 +1,7 @@
-"""Checks a program of an import rule (`IMP102`, `IMP104`) from `premise_generator.py`.
+"""Checks a program of an import rule (`IMP102`, `IMP104`, `IMP201`) from `premise_generator.py`.
 
 The claims are the reports heki gives with no premise open (`heki dump-open-premises`): the
-reports of the exact tier, also while the rule's tier is capped at heuristic. Each is checked by
+reports of the exact tier, also while the rule's tier is capped at heuristic (`claims_of`). Each is checked by
 the import it is about, in a fresh interpreter (`python -I`):
 
 - `IMP102`: each module the report names is imported first, from the directories heki derives
@@ -13,6 +13,8 @@ the import it is about, in a fresh interpreter (`python -I`):
   without `uv`) and unpacked into a directory alone on `sys.path`. Importing the reported module
   from there has to raise `ModuleNotFoundError` for the development module at the reported
   import (`checkers.check_imp104`).
+- `IMP201`: importing the reported module has to load the module the contract forbids
+  (`checkers.check_imp201`).
 
 The program's own entry is run too: whether it fails as the program was built (`fails_at`) is
 counted per premise, so a stripped premise whose program still fails shows in the summary.
@@ -41,6 +43,7 @@ sys.path[:0] = paths
 outcome = {"error": None}
 try:
     importlib.import_module(module)
+    outcome["loaded"] = sorted(sys.modules)
 except BaseException as error:
     tb, where = error.__traceback__, None
     while tb is not None:
@@ -87,16 +90,11 @@ def check_project(root, tools, meta):
     rule = premise["rule"]
     try:
         dumped = [r for r in run_open_premises(tools, root, rule) if r["rule"] == rule]
-        checked = {(r["path"], r["line"], r["column"]): r for r in run_check(tools, root, rule)}
+        reports = run_check(tools, root, rule)
     except (driver.HekiError, subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
         out["errors"].append(["heki", str(exc)[:2000]])
         return out
-    claims = []
-    for report in dumped:
-        full = checked.get((report["path"], report["line"], report["column"]))
-        if report["open_premises"] or full is None:
-            continue
-        claims.append(full)
+    claims = claims_of(rule, dumped, reports)
     if claims:
         out["reports"][rule] = len(claims)
     driver._check_stripped_premise(premise, claims, out)
@@ -126,12 +124,31 @@ def check_project(root, tools, meta):
     return out
 
 
+def claims_of(rule, dumped, reports):
+    """The `reports` of `heki check` that the program's runs check: those `dumped` with no premise
+    open. `IMP201` gives one place a report per module the import leads to, which only the tier of
+    each report tells apart, and the rule is not capped: its claims are its exact reports."""
+    if rule == "IMP201":
+        return [r for r in reports if r["certainty"] == "exact"]
+    checked = {(r["path"], r["line"], r["column"]): r for r in reports}
+    established = [(r["path"], r["line"], r["column"]) for r in dumped if not r["open_premises"]]
+    return [checked[at] for at in established if at in checked]
+
+
 def _claim(rule, report, spec):
     """The claim of `report` and the modules its run imports."""
     claim = {"id": f"{report['path']}:{report['line']}", "rule": rule, "path": report["path"], "line": report["line"]}
     if rule == "IMP102":
         claim["entries"] = named_entries(report["message"])
         claim["modules"] = claim["entries"]
+        return claim
+    if rule == "IMP201":
+        module = report["path"].removesuffix(".py").replace("/", ".").removesuffix(".__init__")
+        target = report["target"]
+        project_modules = set(spec.get("project_modules") or ())
+        parent = target.rsplit(".", 1)[0] if "." in target else None
+        is_name = bool(parent and target not in project_modules and parent in project_modules)
+        claim.update(target=target, module=module, is_name=is_name, modules=[module])
         return claim
     installed = report["path"].removeprefix(spec["source_root"] + "/") if spec["source_root"] else report["path"]
     module = installed.removesuffix(".py").replace("/", ".").removesuffix(".__init__")

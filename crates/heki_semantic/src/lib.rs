@@ -10,6 +10,10 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
 pub mod mangling;
+mod top_level;
+
+pub use top_level::TopLevel;
+use top_level::unconditional_bindings;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ScopeId(pub u32);
@@ -198,6 +202,8 @@ pub struct SemanticModel {
     /// that a module without a guard keeps no second one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub guards: Vec<Guard>,
+    #[serde(skip)]
+    pub top_level: TopLevel,
 }
 
 /// The function scopes of a module by where the names of their parameters end, sorted
@@ -1797,6 +1803,7 @@ impl<'a> Analyzer<'a> {
             classes: self.classes,
             star_imports: self.star_imports,
             guards: sorted_guards(self.guards),
+            top_level: TopLevel::default(),
         }
     }
 }
@@ -2132,7 +2139,9 @@ pub fn analyze_module_as(
     analyzer.visit_suite(module.suite());
     analyzer.mark_overridden_imports(module.suite());
     analyzer.mark_lazy_modules(module.suite(), identity);
-    analyzer.resolve_all()
+    let mut model = analyzer.resolve_all();
+    model.top_level = TopLevel::of(module.suite());
+    model
 }
 
 /// A project root that is itself a package (it holds an `__init__.py`). heki names its modules
@@ -2368,40 +2377,6 @@ fn lazy_string(expr: &Expr, names: &LazyNames) -> Option<String> {
             Some(out)
         }
         _ => None,
-    }
-}
-
-/// The names a module-body statement always binds when it runs (not those of its nested
-/// suites, which may not run).
-fn unconditional_bindings<'s>(stmt: &'s Stmt, out: &mut Vec<&'s str>) {
-    fn targets<'s>(e: &'s Expr, out: &mut Vec<&'s str>) {
-        match e {
-            Expr::Name(n) => out.push(n.id.as_str()),
-            Expr::Tuple(t) => t.elts.iter().for_each(|e| targets(e, out)),
-            Expr::List(l) => l.elts.iter().for_each(|e| targets(e, out)),
-            Expr::Starred(st) => targets(&st.value, out),
-            _ => {}
-        }
-    }
-    match stmt {
-        Stmt::FunctionDef(f) => out.push(f.name.as_str()),
-        Stmt::ClassDef(c) => out.push(c.name.as_str()),
-        Stmt::Assign(a) => a.targets.iter().for_each(|t| targets(t, out)),
-        Stmt::AnnAssign(a) if a.value.is_some() => targets(&a.target, out),
-        Stmt::AugAssign(a) => targets(&a.target, out),
-        Stmt::TypeAlias(t) => targets(&t.name, out),
-        Stmt::Delete(d) => d.targets.iter().for_each(|t| targets(t, out)),
-        Stmt::Import(i) => out.extend(i.names.iter().map(|a| {
-            a.asname
-                .as_ref()
-                .map_or_else(|| a.name.split('.').next().unwrap_or(""), |n| n.as_str())
-        })),
-        Stmt::ImportFrom(i) => out.extend(
-            i.names
-                .iter()
-                .map(|a| a.asname.as_ref().unwrap_or(&a.name).as_str()),
-        ),
-        _ => {}
     }
 }
 

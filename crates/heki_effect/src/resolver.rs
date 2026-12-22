@@ -6556,7 +6556,7 @@ pub(crate) struct NamedObject {
 }
 
 /// `a`, `a.b`, and `a.b.c` of `a.b.c`.
-fn dotted_prefixes(name: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn dotted_prefixes(name: &str) -> impl Iterator<Item = &str> {
     name.match_indices('.')
         .map(|(dot, _)| &name[..dot])
         .chain(std::iter::once(name))

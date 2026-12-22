@@ -1757,7 +1757,7 @@ fn a_baseline_entry_of_an_import_holds_the_name() {
     for name in ["A", "B"] {
         assert!(
             recorded.contains(&format!(
-                "target = \"app.model.names.{name}\", heuristic = 1, contracts = [\"ref-not-model\"] }}"
+                "target = \"app.model.names.{name}\", contracts = [\"ref-not-model\"] }}"
             )),
             "{recorded}"
         );
@@ -1773,7 +1773,7 @@ fn a_baseline_entry_of_an_import_holds_the_name() {
     assert!(err.contains("IMP201 `app.model.names.C`"), "{err}");
 
     // The entry older baselines wrote covers the names of its module.
-    let legacy = "version = 3\n\n[[entries]]\npath = \"app/ref/use.py\"\nqualname = \"f\"\nrule_code = \"IMP201\"\ntarget = \"app.model.names\"\ncount = 2\nheuristic = 2\n";
+    let legacy = "version = 3\n\n[[entries]]\npath = \"app/ref/use.py\"\nqualname = \"f\"\nrule_code = \"IMP201\"\ntarget = \"app.model.names\"\ncount = 2\n";
     p.write("b.toml", legacy);
     let (code, err) = ratchet(&p, &[]);
     assert_eq!(code, 0, "{err}");
@@ -1821,7 +1821,7 @@ fn a_baseline_entry_of_an_import_keeps_its_group_when_written_per_name() {
     let group = "\n[[groups]]\nname = \"legacy\"\nreason = \"Predates the boundary.\"\n";
     let entry = |target: &str, count: u32| {
         format!(
-            "\n[[entries]]\npath = \"app/ref/use.py\"\nqualname = \"f\"\nrule_code = \"IMP201\"\ntarget = \"{target}\"\ncount = {count}\nheuristic = {count}\ngroup = \"legacy\"\n"
+            "\n[[entries]]\npath = \"app/ref/use.py\"\nqualname = \"f\"\nrule_code = \"IMP201\"\ntarget = \"{target}\"\ncount = {count}\ngroup = \"legacy\"\n"
         )
     };
     p.write(
@@ -3078,4 +3078,69 @@ fn import_walk_budget_warning_counts_only_reported_paths() {
                   before its walks reached their budget: the 1 left (`c.z`) get no report";
     let (_, _, err) = p.check(&["c/z/__init__.py"]);
     assert!(err.contains(&format!("warning: {z_left}")), "{err}");
+}
+
+#[test]
+fn imp201_is_stable_and_exact_while_imp202_stays_experimental_and_heuristic() {
+    let p = project(
+        "imp201_exact_metadata",
+        r#"
+[[tool.heki.import-boundaries]]
+name = "domain-leaf"
+importers = ["app.domain.*"]
+forbid-imports = ["app.web.*"]
+unresolved = "report"
+"#,
+    );
+    p.write("app/__init__.py", "")
+        .write("app/web/__init__.py", "")
+        .write(
+            "app/web/views.py",
+            "def render() -> str:\n    return \"ok\"\n",
+        )
+        .write("app/domain/__init__.py", "")
+        .write(
+            "app/domain/orders.py",
+            "import importlib\nfrom app.web.views import render\n\n\n\
+             def load(name: str) -> object:\n    return importlib.import_module(name)\n",
+        );
+
+    let (code, out, err) = p.heki(&["rule", "IMP201", "--output-format", "json"]);
+    assert_eq!(code, 0, "{err}");
+    let imp201: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(imp201["certainty"], json!("exact"), "{imp201:#}");
+    assert_eq!(imp201["experimental"], Value::Null, "{imp201:#}");
+    let premises: Vec<&str> = imp201["premises"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        premises,
+        ["Judged importer", "Module loaded", "Breaks the contract"]
+    );
+    assert_eq!(
+        imp201["certification"]["census"]["false_claims"],
+        json!(0),
+        "{imp201:#}"
+    );
+
+    let (code, out, err) = p.heki(&["rule", "IMP202", "--output-format", "json"]);
+    assert_eq!(code, 0, "{err}");
+    let imp202: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(imp202["certainty"], json!("heuristic"), "{imp202:#}");
+    assert!(!imp202["experimental"].is_null(), "{imp202:#}");
+
+    let diags = diagnostics(&p);
+    let d201 = diags
+        .iter()
+        .find(|d| d["rule_code"] == "IMP201")
+        .expect("expected IMP201");
+    let d202 = diags
+        .iter()
+        .find(|d| d["rule_code"] == "IMP202")
+        .expect("expected IMP202");
+    assert_eq!(d201["certainty"], json!("exact"), "{d201:#}");
+    assert_eq!(d202["certainty"], json!("heuristic"), "{d202:#}");
 }

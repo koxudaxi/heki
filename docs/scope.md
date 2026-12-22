@@ -10,9 +10,9 @@ and what it does when it cannot tell.
 2. Walls are contracts you write, or that [`heki recommend`](recommend.md) proposes, on who may
    write, read, call, reach an effect, and import what. Which modules may import which, and
    import cycles, are walls.
-   heki's import rules ship as experimental: the `import-boundaries` contracts, and opt-in rules for
-   import cycles, circular imports that fail, and imports of test code or of dependencies
-   declared only for development or in an extra.
+   The `import-boundaries` contracts are one of them. The opt-in rules for import cycles, circular
+   imports that fail, and imports of test code or of dependencies declared only for development or
+   in an extra ship as experimental.
 3. Patterns and style that one file decides belong to linters such as Ruff and isort, and type
    correctness to type checkers.
 4. An idea from another language's tools is taken when it fits the core or the walls and passes

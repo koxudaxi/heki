@@ -51,8 +51,9 @@ impl RuleMeta {
     /// The final severity of a report of the rule, once its tier and the facts of its contracts
     /// are known: `error` when it fails the run by the configuration, else the severity
     /// `lint.severity` gives the rule, else [`Self::default_severity`], a `warning` for a
-    /// heuristic report and for a report of a default rule in test code. Severity is then what
-    /// fails a run: an `error` fails it by default.
+    /// heuristic report, for a report of a contract, whose table says whether it fails the run,
+    /// and for a report of a default rule in test code. Severity is then what fails a run: an
+    /// `error` fails it by default.
     pub(crate) fn report_severity(
         &self,
         config: &HekiConfig,
@@ -63,7 +64,11 @@ impl RuleMeta {
         if fails_run_by_config {
             return Severity::Error;
         }
-        let relaxed = in_test_code && self.activation == Activation::Default;
+        let relaxed = match self.activation {
+            Activation::Default => in_test_code,
+            Activation::Contract => true,
+            Activation::OptIn => false,
+        };
         self.configured_severity(config).unwrap_or(match certainty {
             Certainty::Exact if !relaxed => self.default_severity(),
             _ => Severity::Warning,
