@@ -611,10 +611,10 @@ pyproject.toml: keys to add or change
 
   [[tool.heki.effect-boundaries]]
   name = "app without blocking network calls"
-  scopes = ["app.*"]
-  exclude = ["app.api", "app.users"]
   forbid = ["blocking-net"]
   message = "no function here reaches a blocking network call: move network calls into the excluded network modules, or ask a maintainer to change this contract"
+  scopes = [{ modules = ["app.*"] }]
+  exclude = [{ modules = ["app.api", "app.users"] }]
 ```
 
 <!-- End of the generated report. -->

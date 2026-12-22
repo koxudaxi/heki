@@ -1121,30 +1121,25 @@ impl Extractor<'_> {
             InstKind::SubscriptLoad { obj, .. } => {
                 !matches!(self.val(*obj).map(Val::closed), Some(Val::Ref(h)) if h == SYS_MODULES)
             }
-            InstKind::AttrLoad { obj, attr, .. } => {
-                !matches!(
-                    self.val(*obj).map(Val::closed),
-                    Some(Val::Ref(pkg)) if !self.attr_from_hook(pkg, attr, true)
-                )
-            }
+            InstKind::AttrLoad { obj, attr, .. } => !matches!(
+                self.val(*obj).map(Val::closed),
+                Some(Val::Ref(pkg)) if !self.attr_from_hook(pkg, attr, true)
+            ),
             InstKind::Call {
                 callee_var, args, ..
-            } if self.callee_symbol(*callee_var) == Some("builtins.getattr") => {
-                !matches!(
-                    (
-                        args.first().and_then(|o| self.val(*o).map(Val::closed)),
-                        args.get(1).and_then(|a| self.resolved_str(*a)),
-                    ),
-                    (Some(Val::Ref(pkg)), Some(attr)) if !self.attr_from_hook(pkg, &attr, true)
-                )
-            }
-            InstKind::Import { module: None, .. } => false,
+            } if self.callee_symbol(*callee_var) == Some("builtins.getattr") => !matches!(
+                (
+                    args.first().and_then(|o| self.val(*o).map(Val::closed)),
+                    args.get(1).and_then(|a| self.resolved_str(*a)),
+                ),
+                (Some(Val::Ref(pkg)), Some(attr)) if !self.attr_from_hook(pkg, &attr, true)
+            ),
             InstKind::Import {
-                module: Some(_),
-                name,
-                relative,
+                module: None,
+                relative: false,
                 ..
-            } => {
+            } => false,
+            InstKind::Import { name, relative, .. } => {
                 let from_pkg = self.cx.import_target(inst.span).and_then(|full| {
                     full.strip_suffix(name.as_str())
                         .and_then(|prefix| prefix.strip_suffix('.'))

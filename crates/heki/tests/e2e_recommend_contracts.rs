@@ -4556,7 +4556,14 @@ exclude = [{ importer = "lay.low.*", imported = "lay.high.*" }]
     assert!(
         eff_walls[0]["entry"]["exclude"]
             .as_array()
-            .is_some_and(|a| a.contains(&json!("eff.extra.*")) && a.contains(&json!("eff.net.*"))),
+            .is_some_and(|a| {
+                a.contains(&json!("eff.extra.*"))
+                    && a.iter().any(|e| {
+                        e["modules"]
+                            .as_array()
+                            .is_some_and(|m| m.contains(&json!("eff.net.*")))
+                    })
+            }),
         "concentrated wall must preserve effect-boundaries-defaults.exclude: {eff_walls:#?}"
     );
     let imp_walls: Vec<&Value> = contracts_of(&r_def, "import-boundaries")

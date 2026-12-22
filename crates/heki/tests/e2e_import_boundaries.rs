@@ -4262,9 +4262,9 @@ module-reads = "report"
         "use_bstar.py",
     ] {
         assert!(
-            diags4
-                .iter()
-                .all(|d| !(d["path"] == path && d["rule_code"] == "IMP201" && d["certainty"] == "exact")),
+            diags4.iter().all(|d| !(d["path"] == path
+                && d["rule_code"] == "IMP201"
+                && d["certainty"] == "exact")),
             "open/shadowed/container case in {path} must not emit exact IMP201: {diags4:#?}"
         );
     }
