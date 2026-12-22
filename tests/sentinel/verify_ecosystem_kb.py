@@ -13,7 +13,8 @@ interpreter there:
      themselves, followed from them; a row no instance reaches fails.
   2. Every `[[entries]]` row resolves, and each of its `aliases` is the row's own object. A
      method listed `async_safe` is a coroutine function, unless it is a builder (3); one with a
-     blocking effect is not, nor an async generator function.
+     blocking effect is not, nor an async generator function. A row for iterating the result of
+     a call (`watchfiles.watch().__iter__`) names a generator function.
   3. A method with `return_type = "Self"` returns an instance of the receiver's class, also on
      an instance of a subclass. A receiver the constructors cannot build comes from a chain of
      calls on a constructed root (`CHAINS`), and a subclass instance is that receiver re-classed.
@@ -80,7 +81,11 @@ BLOCKING = {
 }
 
 # `async_safe` rows that are plain calls made from async code and not awaited.
-SYNC_ASYNC_SAFE = {"anyio.create_task_group", "anyio.abc.TaskGroup.start_soon"}
+SYNC_ASYNC_SAFE = {
+    "anyio.create_task_group",
+    "anyio.abc.TaskGroup.start_soon",
+    "watchfiles.awatch",
+}
 
 # How the sentinel builds an instance of a client class without I/O: keyword arguments of its
 # constructor (credentials that are never sent, an endpoint that is never contacted).
@@ -264,6 +269,12 @@ for symbol, class_path in rows["held_classes"].items():
         failures.append(f"{symbol}: {held!r}, not {class_path}")
 
 for symbol, entry in rows["entries"].items():
+    # `watchfiles.watch().__iter__`: iterating what a generator function returns runs its body.
+    call, made, _ = symbol.partition("().")
+    if made:
+        if not inspect.isgeneratorfunction(resolve(call)):
+            failures.append(f"{symbol}: {call} is no generator function")
+        continue
     try:
         # A row for a value of a class made with arguments names the method of the class in `api`.
         obj = resolve(entry.get("api", symbol))

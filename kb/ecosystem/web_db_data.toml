@@ -30,6 +30,7 @@ opaque_packages = [
     "anthropic", "google", "polars", "torch", "psutil", "fsspec", "xinference_client", "supabase",
     "postgrest", "curl_cffi", "playwright", "loguru", "rich", "async_timeout", "pydantic_ai", "mcp", "trio_websocket",
     "orjson", "langchain_core", "litellm", "huggingface_hub", "apscheduler", "telegram", "langgraph",
+    "watchfiles", "model2vec",
 ]
 
 # --- Offloads blocking work (argument index of the offloaded callable) ---
@@ -11980,4 +11981,55 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "langgraph.graph.state.CompiledStateGraph.aupdate_state"
 async_safe = true
+opaque_to_layer3 = true
+
+# --- File watching: watchfiles ---
+# `watch` is a generator: it waits for changes on the calling thread while its result is iterated
+# (`main.py`: `RustNotify.watch`, which sleeps in steps until a change, a timeout or the stop
+# event). `run_process` iterates it (`run.py`). `awatch` (an async generator) and `arun_process`
+# wait through `anyio.to_thread.run_sync`.
+
+[[distributions]]
+name = "watchfiles"
+packages = ["watchfiles"]
+verified = ">=0.20,<2"
+
+[[entries]]
+symbol = "watchfiles.watch"
+return_type = "watchfiles.watch()"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "watchfiles.watch().__iter__"
+effects = ["blocking_sync"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "watchfiles.run_process"
+effects = ["blocking_sync"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "watchfiles.awatch"
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "watchfiles.arun_process"
+async_safe = true
+opaque_to_layer3 = true
+
+# --- Static embeddings: model2vec ---
+# `StaticModel.from_pretrained(path)` downloads the model with huggingface-hub unless a folder
+# has the name (`persistence/persistence.py`: `_resolve_folder`).
+
+[[distributions]]
+name = "model2vec"
+packages = ["model2vec"]
+verified = ">=0.5,<1"
+
+[[entries]]
+symbol = "model2vec.StaticModel.from_pretrained"
+effects = ["blocking_net"]
+emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
