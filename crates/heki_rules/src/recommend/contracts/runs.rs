@@ -8,6 +8,7 @@
 //! it with its own contracts and rules ([`IndexFiles::build_for`]).
 
 use super::{Entry, Generated};
+use crate::RuleConfigError;
 use crate::allowance_uses::AllowanceUses;
 use crate::project::{Facts, IndexFacts, Indexed, Project};
 use crate::recommend::{RecommendError, selection_of};
@@ -44,9 +45,10 @@ fn shape(contracts: Option<&dyn Contracts>) -> Shape {
 type Judged = (Project, Vec<Diagnostic>, Vec<Diagnostic>);
 
 impl<'d> ContractRuns<'d> {
-    /// The runs that judge `generated` on a project with the declarations `declarations`: the
-    /// contract trial with the configuration `trial`, a pattern trial of the class patterns that
-    /// may stand for the candidates, and a verification run of either, with the rules `codes`.
+    /// The runs that judge `generated`, and the import walls `trial` declares, on a project with
+    /// the declarations `declarations`: the contract trial with the configuration `trial`, a
+    /// pattern trial of the class patterns that may stand for the candidates, and a verification
+    /// run of either, with the rules `codes`.
     pub fn of(
         declarations: &'d ProjectDeclarations,
         generated: &Generated,
@@ -109,7 +111,7 @@ impl<'d> ContractRuns<'d> {
         mut project: Project,
         cfg: HekiConfig,
         codes: &[&str],
-        read: impl FnOnce(&Indexed),
+        read: impl FnOnce(&Indexed) -> Result<(), RuleConfigError>,
     ) -> Result<Judged, RecommendError> {
         let summaries = self.summaries(&mut project)?;
         let own = project.set_config(cfg)?;
@@ -137,7 +139,7 @@ impl<'d> ContractRuns<'d> {
         let rules = heki_ir::walk::phase("rules");
         let (kept, suppressed) = run.diagnose_with_suppressed()?;
         drop(rules);
-        read(&run);
+        read(&run)?;
         let Indexed {
             mut project, index, ..
         } = run;

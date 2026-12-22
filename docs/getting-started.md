@@ -57,8 +57,8 @@ $ heki check app/api.py
 ## Set up a repository: `heki init`
 
 `heki check` needs no configuration. In the second step, `heki init --contracts high` sets heki
-up in a repository. It writes `heki.toml` with the walls the code already keeps that are ready to
-turn on, and a [Ratchet baseline](adoption.md#ratchet-baselines) of what `heki check` reports
+up in a repository. It writes `heki.toml` with the import walls the package structure already keeps,
+and a [Ratchet baseline](adoption.md#ratchet-baselines) of what `heki check` reports
 now, so that only new reports fail. Run it in the project root after `heki check`:
 
 ```console
@@ -74,7 +74,7 @@ heki-baseline.toml records 1 report(s), which heki check no longer shows:
 handler.py:4:5: EFF101 [error] `handler` runs the waiting call `time.sleep` on the event loop
 `heki check --no-baseline` shows them.
 
-`--contracts high` enables no contract: heki recommend found no `effect-boundaries` contract the code keeps with high confidence.
+No wall is enabled: the imports of sample-service show no package that only the top of the project uses, and none that the rest builds on. Declare the walls you intend: https://heki.koxudaxi.dev/adoption/#a-layered-application
 heki recommend found 1 fine-grained ownership candidate(s): run `heki recommend` to inspect them.
 heki recommend found 1 exact type suggestion group(s): `heki recommend --focus types --diff | git apply` adds the annotations (heki init changes no Python file).
 Give heki.toml and heki-baseline.toml an owner in CODEOWNERS (.github/CODEOWNERS), so that a maintainer reviews every change to them.
@@ -82,12 +82,22 @@ Give heki.toml and heki-baseline.toml an owner in CODEOWNERS (.github/CODEOWNERS
 Next: `heki check`, and `heki recommend` for what else fits the project.
 ```
 
+The sample project is too small to show a wall. In a larger one, whose `app.main` is the only module
+that imports `app.api`, the file ends with:
+
+```toml
+[[import-boundaries]]
+name = "imports of app.api.*"
+importers = ["app.*"]
+exclude = ["app.api.*", "app.main"]
+forbid-imports = ["app.api.*"]
+message = "in `app`, only itself and `app.main` may import `app.api.*`, which builds on the rest of `app`: move what both sides need into a module below them, or ask a maintainer to change this contract"
+```
+
 Look over `heki.toml` before you commit it. Each enabled table is a wall the code keeps today.
 It reports nothing on the code as it is, and a change that breaks it fails `heki check`, with the
 table's `message` as the help. Each is a decision once you keep it, so delete a table you do not
-want, and move a kept one only in a reviewed change. The comment above the tables says what to do
-with a test that needs the state a contract keeps to its owners. The test reads it through their
-functions, or a person adds the test module to the contract's allowed list.
+want, and move a kept one only in a reviewed change.
 
 `heki init` asks up to five questions, analyzes the project as `heki check` and
 [`heki recommend`](#ask-what-fits-the-project) do (on a terminal, a spinner names what it analyzes
@@ -98,13 +108,15 @@ when that takes more than a second), and writes:
   `# heki: ignore[...]`, bare `# noqa`, and `# noqa` lists naming heki rules, with a commented
   example for replacing it with `{ deny = "all" }` to also audit other-tool-only lists such as
   `# noqa: E501` and `# type: ignore`).
-- With `--contracts high` (experimental), up to three coarse `effect-boundaries` contracts
-  `heki recommend` marks ready, enabled with their `message`. These are the coarse boundary
-  contracts the code keeps with high confidence. Fine-grained ownership candidates
+- With `--contracts high` (experimental), the [import walls](recommend.md#import-walls) of the
+  package structure that no import crosses, at most three, enabled with their `message`. A wall
+  crossed in up to three files is written commented out, below the imports crossing it and how to
+  remove them. Fine-grained ownership candidates
   (`write-owners`, `read-owners`, `call-owners`) are left out of `heki.toml` by default; the
-  summary points to `heki recommend` to inspect them, and `--contracts all` opts into enabling
-  every ready contract across all four kinds. When an enabled contract names a module by the name
-  the source roots `heki recommend` proposes give it, `src` is enabled with them. Otherwise `src`
+  summary points to `heki recommend` to inspect them, and `--contracts all` enables the ready ones
+  too. `effect-boundaries` candidates are never enabled: heki sees not every call they are about.
+  When an enabled contract needs the source roots `heki recommend` proposes, `src` is enabled with
+  them. Otherwise `src`
   stays commented out with the other keys. The baseline holds what `heki check` reports with the
   configuration written, including any pre-existing `# heki: ignore[...]` comments.
 - The other coarse keys `heki recommend` proposes (experimental), commented out, with up to three
@@ -126,19 +138,19 @@ when that takes more than a second), and writes:
   that a second run does not add it again. A `CLAUDE.md` with an `@AGENTS.md` line reads the
   section there.
 
-Without `--contracts`, the last question asks whether to enable those high-confidence coarse
-`effect-boundaries` contracts, and Enter keeps them commented out:
+Without `--contracts`, the last question asks whether to enable those import walls, and Enter keeps
+them commented out:
 
 ```text
-Enable the 1 contract(s) the code keeps with high confidence (1 effect-boundaries), so that heki check fails on a change that breaks one? [y/N]
+Enable the 1 contract(s) the code keeps with high confidence (1 import-boundaries), so that heki check fails on a change that breaks one? [y/N]
 ```
 
-It is asked only when `heki recommend` found such a contract. When one of them needs the `src`
+It is asked only when `heki recommend` found such a wall. When one of them needs the `src`
 it proposes, the question names it, as `src` is enabled with them. `--contracts high` answers it with yes,
-`--contracts all` enables every ready contract across all four kinds, and
+`--contracts all` enables the ready ownership contracts too, and
 `--contracts commented` answers it with no. After a no, the summary names `heki init --force --contracts high`,
-which writes the coarse contracts enabled. When there is none, `--contracts high` enables nothing, and the summary
-says so.
+which writes the walls enabled. When there is none, `--contracts high` enables nothing, and the summary
+says what heki looked for.
 
 `heki init` runs and imports no project code and changes no Python file: when `heki recommend` finds
 exact type suggestions, the summary names `heki recommend --focus types --diff`, which prints
@@ -211,8 +223,8 @@ Code heki cannot see into (no report either way)
 `total` only reads `prices`, so its annotation can say so. heki's catalog doesn't say what
 `stripe.Charge.create` does, so heki reports nothing through it. If the call waits on the
 network, `EFF101` would report it in `async def checkout`. Only `app.store` writes `Order.items`, so the report ends with the keys that make that a contract,
-which `heki init --contracts all` enables (the default coarse preset leaves fine-grained ownership
-contracts in `heki recommend`).
+which `heki init --contracts all` enables (`--contracts high` leaves ownership contracts in
+`heki recommend`).
 
 See [Configuration Advice](recommend.md) for the whole report. To adopt heki in a repository,
 start from the [starter recipes](adoption.md#starter-recipes).

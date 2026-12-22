@@ -907,7 +907,6 @@ impl FunctionSelector {
         key: &FuncKey,
         module: &str,
         refs: Option<&ResolvedRefs>,
-        skip_literals: bool,
     ) -> Vec<bool> {
         let pattern_key = (module != key.module).then(|| FuncKey {
             module: module.to_owned(),
@@ -915,7 +914,7 @@ impl FunctionSelector {
         });
         let mut judged: Vec<bool> = vec![false; self.nodes.len()];
         for (i, node) in self.nodes.iter().enumerate() {
-            if skip_literals && self.literal_nodes.contains(&i) {
+            if self.literal_nodes.contains(&i) {
                 continue;
             }
             let named = match &node.selects {
@@ -960,27 +959,8 @@ impl FunctionSelector {
         if self.other_excludes.is_empty() {
             return true;
         }
-        let judged = self.judge_nodes_as(project, key, module, refs, true);
+        let judged = self.judge_nodes_as(project, key, module, refs);
         !self.other_excludes.iter().any(|&e| judged[e])
-    }
-
-    /// Returns `(selected, exclude_matches)` for `key` (whose declarations are under
-    /// `key.module`) when its module is named `module`. When `key` is outside the table's positive
-    /// keys, returns `(false, Vec::new())` so irrelevant exclusions do not trigger false changes.
-    pub(crate) fn selection_state_as(
-        &self,
-        project: &ProjectDecls,
-        key: &FuncKey,
-        module: &str,
-        refs: Option<&ResolvedRefs>,
-    ) -> (bool, Vec<bool>) {
-        let root_refs = refs.map(|r| &r.root);
-        if !self.within(key, |k| self.keys.hold_as(project, k, module, root_refs)) {
-            return (false, Vec::new());
-        }
-        let judged = self.judge_nodes_as(project, key, module, refs, false);
-        let excluded: Vec<bool> = self.exclude.iter().map(|(_, e)| judged[*e]).collect();
-        (!self.excluded(&judged), excluded)
     }
 
     /// Whether an `exclude` entry of the table selects the function `judged` is of.
@@ -1081,10 +1061,6 @@ mod tests {
             Some(&refs)
         ));
         assert!(selector.is_selected_as(&decls, &key("old.ok", "f"), "pkg.ok", Some(&refs)));
-        let (sel, ex) =
-            selector.selection_state_as(&decls, &key("old.lit", "f"), "pkg.lit", Some(&refs));
-        assert!(sel);
-        assert_eq!(ex.len(), 3);
         let nested = FunctionSelector::new(&table, "scopes")
             .unwrap()
             .covering_nested();
@@ -1106,16 +1082,6 @@ mod tests {
             ],
             ..EffectBoundaryRule::default()
         });
-        assert!(!crate::contracts::boundary_reaches(
-            &cfg,
-            &decls,
-            &[key("pkg.a", "f")]
-        ));
-        assert!(!crate::contracts::boundary_reaches(
-            &cfg,
-            &decls,
-            &[key("pkg.exc", "f")]
-        ));
 
         let mut inv_table = FunctionTable::default();
         inv_table.modules = vec!["pkg".to_owned()];
@@ -1139,7 +1105,6 @@ mod tests {
                 &configured,
                 &same_rows,
                 (&decls, None),
-                false,
                 DottedPattern::names_as_imported,
             )
             .is_none()

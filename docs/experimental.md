@@ -46,7 +46,7 @@ What the prompt holds and how it says it can still change as it is tried with mo
 - **Target:** `heki init --contracts`
 - **Since:** 0.27.0
 
-The contracts it enables are those `heki recommend`, which is experimental, keeps with high confidence: which contracts it proposes and when it is sure of one can still change.
+The contracts it enables come from `heki recommend`, which is experimental: which import walls it draws from the package structure, which contracts it proposes and when it is sure of one can still change.
 
 ## `cli-option.inspect-project`
 

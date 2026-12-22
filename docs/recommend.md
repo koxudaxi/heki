@@ -68,6 +68,8 @@ every exact group, and `--focus types --diff` prints them as a patch
   sites heki cannot tie to a class that keep blocks at `unresolved = "ignore"`, each once with
   the candidates and blocks it holds back, and the candidates a trial rejected, with the report
   it made.
+- **Import walls**: the boundaries the packages and file roles of the project show, at most three
+  ([below](#import-walls)), or what heki looked for when there is none.
 - **Contract entries that match nothing**: the entries of the contracts configured now that name
   no definition, attribute, method, or `__dict__` key in the analyzed files, and the
   `lambda-parameters` tables that select no lambda, with the existing names like each, as
@@ -344,7 +346,10 @@ is one drawn from a module whose name, taken from its path, has a character a pa
 spell literally: a `:`, or glob syntax (`routes/[id].py`). Nor is a candidate proposed when any
 entry of its contract (including entries inherited from a `*-defaults` table) would be rejected
 as ambiguous because the project reads its dotted name both as a module and as a name bound by
-its package; it is left out before ranking rather than listed as rejected or untried.
+its package; it is left out before ranking rather than listed as rejected or untried. A boundary
+with an entry that names nothing `heki check` accepts, such as one inherited from a `*-defaults`
+table with `lint.unmatched-contract-entries = "error"`, is left out after the trial, and a note
+says which entry.
 
 What the configuration already declares is not proposed: an attribute a `write-owners` or
 `read-owners` target names, a method a `call-owners` target names, and a module an effect boundary
@@ -355,7 +360,7 @@ the pattern trial, and the verification run analyze the files with it too, so th
 each candidate as `heki check` names it once `src` is set. Each target is written with its whole
 module path (`app.models.Order.items`).
 
-The contract trial declares every candidate at once, the ownership contracts with
+The contract trial declares every candidate and every import wall at once, the ownership contracts with
 `unresolved = "unique"`, and runs their rules (`MUT201` and `MUT205`, `MUT203` and `MUT206`,
 `MUT204` and `MUT207`, `EFF201`) as `heki check` would: inline suppressions and
 `per-file-ignores` apply, and the reports inline suppressions drop are counted apart (a rule
@@ -399,6 +404,37 @@ value), unless the configuration ignores that rule (`MUT205`, `MUT206`, `MUT207`
 ignored, so the entry sets `unresolved = "ignore"` and the block does not select the rule. A candidate on a subclass is
 left out when the one on its base class is kept: a target covers the subclasses of its class.
 Every candidate carries the caveat that accesses inside code heki cannot follow are not seen.
+
+### Import walls
+
+An import wall is an [`import-boundaries`](contracts/imports.md) table drawn from the packages, the
+file names, and the imports between the project's modules. Test code, samples, vendored code, and
+top-level folders of scripts (`scripts/`, `tools/`, `benchmarks/`) are left out, and so are imports
+under `if TYPE_CHECKING:`. heki proposes at most one wall of each form, each with at most three
+patterns a key:
+
+| Form | What it says | What the code shows |
+|---|---|---|
+| `entry` | in `app`, only itself and `app.main` may import `app.api.*`. Modules outside `app` are not judged | only modules directly below the project's package, or in a package of at most three modules, import the package, and it makes at least 20 imports that reach half of the other packages, or at least 100. With four such packages or more, the project is a set of features beside each other, and none is proposed |
+| `role` | `app.*.repository` never imports `app.*.service` | the modules named `service` make at least 20 imports of those named `repository` and none goes back, with at least 10 modules on each side |
+| `foundation` | `app.core.*` imports only itself from `app`. What it imports from outside `app` is not judged | at least 20 modules, or a third of the others, import the package, and it imports at most two other places |
+
+The contract trial below declares the walls too. A wall it reports nothing for goes into the block,
+and `heki init --contracts high` enables it. A wall that imports in at most three files cross is
+nearly kept: it stays out of the block, and the section shows each crossing by file and line, how to
+remove them, and the table. An import that an inline suppression hides is a crossing too. Once
+nothing crosses the wall, `heki recommend` proposes its table in the block, with the `src` and the
+rule selection it needs. A wall crossed in more files, or with a module name the project reads two
+ways, is listed as rejected. A wall is a description of today: enable it when the team means it.
+
+A configuration that hides what crosses a wall, or changes what one judges, gets none, and a note
+says why: it ignores `IMP201`, in `ignore` or for a file of the project's own code in
+`per-file-ignores`, it has an `import-boundaries-defaults` table, or it declares
+`import-boundaries` contracts and does not run the rule. Selecting `IMP201` for a wall would enable
+those contracts too.
+
+The `exclude` of an entry wall names the modules that import the package now, and no test modules.
+When tests inside the package import it, add them (`"app.tests.*"`).
 
 ### Blocks and class patterns
 
@@ -565,6 +601,9 @@ Rules to turn on
 Rules the code already follows (contract candidates)
   None here.
 
+Import walls (from the package structure)
+  None: the imports of t show no package that only the top of the project uses, and none that the rest builds on. Declare the walls you intend: https://heki.koxudaxi.dev/adoption/#a-layered-application
+
 Why some reports are heuristic
   1 heuristic report(s) of exact claims: OPT110 1
   premise: cause                                 reports  only open  closed by
@@ -713,6 +752,7 @@ added field: read a value you do not know as unknown.
 | `rules` | each rule of "Rules to turn on": its metadata, the reports it would add, its published measurement, whether the block enables it, and why |
 | `contracts` | each block the configuration block declares, the first 3 of each kind (`--all`: every one): its kind, its targets (or the packages and modules of its scopes), the candidates it stands for, its entry, confidence, whether its table is ready to enable as it is (`ready`), the names its targets name that classes they do not cover have too (`shared_names`), evidence, what the trial reported for its candidates, the class patterns tried with what the pattern trial reported and whether the block names them, and caveats |
 | `contracts_not_shown` | per kind, the blocks past the first 3 and the candidates they stand for |
+| `import_walls` | the [import walls](#import-walls): the project, how many modules heki looked at, each wall with its form, what it keeps, its entry, its table as TOML, the modules it judges, its evidence (the imports going the way it allows, or for a foundation the modules using it), and the imports crossing it; how many the configuration declares already; and the rejected ones with the reason. `null` when the configuration gets none, as a note says |
 | `contract_blockers` | the sites of accesses heki cannot tie to a class that keep blocks at `unresolved = "ignore"`: how many, the first 5 (`--all`: 50) with the rule, path, line, function, the report as `heki check` writes it, and the candidates and blocks each holds back, and whether the list is cut |
 | `suggestions` | the standard types the code already keeps: per kind, the exact and heuristic groups; the type checker the project configures (`found`, `config`, or `null`); the groups, the exact ones by rank, the first 50 (`--focus types`: every exact one; `--all`: every one, the heuristic ones after them), each with its `id` (kind, module, qualified name, parameter; no line), `certainty`, `message`, `items` (path, line, column, the byte span of the annotation's head, qualified name, parameter, the annotation now and as proposed), byte-span `edits` with a path each (applied together; spans are offsets in the file's text as UTF-8, the file's own bytes unless a PEP 263 declaration names Latin-1), `premises` and whether each is established, the `open` ones with their cause and place, `related` places, `guards`, `leverage` (the calls binding it, and those passing an attribute), and `labels` (`public`, `list[str]`, `family`); `truncated`; `narrowed_out` (the exact and heuristic groups `--only-path` and `--only-private` left out); the groups the annotation trial withheld, by `reason` (`fact-would-change`, `report-would-change`, `trial-limit`), with what changed for the first 50; the parameters left out as test code, in generated files, or declared by a stub; per premise, the parameters it leaves out, the first 10 causes of those, and those it keeps heuristic; and where the project reads annotations at run time (`reader_sites`) |
 | `rejected_contracts` | the candidates a run reported for, each alone, with the run and its reports |

@@ -627,6 +627,32 @@
       ],
       "type": "object"
     },
+    "Crossing": {
+      "additionalProperties": false,
+      "description": "An import crossing a wall.",
+      "properties": {
+        "imported": {
+          "description": "The module or the name it imports.",
+          "type": "string"
+        },
+        "line": {
+          "description": "The line of the import.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "description": "The importing file, as `heki check` writes it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "line",
+        "imported"
+      ],
+      "type": "object"
+    },
     "Edit": {
       "additionalProperties": false,
       "properties": {
@@ -866,6 +892,100 @@
         "path",
         "line",
         "name"
+      ],
+      "type": "object"
+    },
+    "ImportWall": {
+      "additionalProperties": false,
+      "properties": {
+        "crossings": {
+          "description": "The imports crossing it now, those an inline suppression hides too. Without any, `config_toml` holds the table, and\n`heki init --contracts high` enables it.",
+          "items": {
+            "$ref": "#/$defs/Crossing"
+          },
+          "type": "array"
+        },
+        "entry": {
+          "additionalProperties": true,
+          "description": "The table, as the keys it sets.",
+          "type": "object"
+        },
+        "evidence": {
+          "description": "The imports going the way it allows; of a foundation, the modules using it.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "form": {
+          "$ref": "#/$defs/WallForm"
+        },
+        "keeps": {
+          "description": "The boundary, as the wall's `message` names it.",
+          "type": "string"
+        },
+        "modules": {
+          "description": "The modules whose imports it judges.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "toml": {
+          "description": "The table, as TOML for `config_file`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "form",
+        "keeps",
+        "entry",
+        "toml",
+        "modules",
+        "evidence",
+        "crossings"
+      ],
+      "type": "object"
+    },
+    "ImportWalls": {
+      "additionalProperties": false,
+      "description": "The import walls the packages and file roles of the project show.",
+      "properties": {
+        "declared": {
+          "description": "How many more the configuration declares already.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "modules": {
+          "description": "The modules looked at: no tests, samples, vendored code, or scripts beside the program.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "project": {
+          "description": "The name of the project, or of the package holding it.",
+          "type": "string"
+        },
+        "rejected": {
+          "description": "What each wall rejected keeps, and why it was.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "walls": {
+          "description": "At most one of each form.",
+          "items": {
+            "$ref": "#/$defs/ImportWall"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "project",
+        "modules",
+        "walls",
+        "declared",
+        "rejected"
       ],
       "type": "object"
     },
@@ -2518,6 +2638,26 @@
       ],
       "type": "object"
     },
+    "WallForm": {
+      "description": "What a wall separates.",
+      "oneOf": [
+        {
+          "const": "entry",
+          "description": "A package only the modules assembling the program import.",
+          "type": "string"
+        },
+        {
+          "const": "role",
+          "description": "A file role (`app.*.models`) that never imports the roles importing it.",
+          "type": "string"
+        },
+        {
+          "const": "foundation",
+          "description": "A package much of the project uses, which imports at most two other places.",
+          "type": "string"
+        }
+      ]
+    },
     "Withheld": {
       "additionalProperties": false,
       "properties": {
@@ -2626,6 +2766,17 @@
     "heki": {
       "description": "The version of heki that wrote the report.",
       "type": "string"
+    },
+    "import_walls": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ImportWalls"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The import walls the package structure shows; `null` when the configuration hides what\ncrosses one or changes what one judges, as a note says."
     },
     "kind": {
       "$ref": "#/$defs/ReportKind"

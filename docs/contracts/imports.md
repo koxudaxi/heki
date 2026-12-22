@@ -51,6 +51,10 @@ a module pattern of `exclude`, or the importer of an import pair is a configurat
 | `baseline` | `"allow"` | `"never"`: a [baseline](../adoption.md#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](governance.md#keeping-a-contract-out-of-the-baseline). |
 | `unused-allowances` | `"ignore"` | `"warning"` or `"error"`: `heki check` over the whole project reports each entry of `exclude` and `allow-imports` that allowed no import. See [Unused allowances](governance.md#unused-allowances). |
 
+`heki recommend` proposes such tables from the packages and file names of the project
+([Import walls](../recommend.md#import-walls)), and `heki init --contracts high` enables those no
+import crosses.
+
 ### What `import-boundaries` reports
 
 An import the contract does not allow is reported under `IMP201` in the function, class body, or

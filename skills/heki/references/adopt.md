@@ -15,8 +15,8 @@ user what each one found, and stop where a step says to ask.
 ## 2. Set heki up with `heki init`
 
 When the repository has no heki configuration yet, `heki init --contracts high` writes `heki.toml`
-with `[lint]` setting `inline-suppressions = "report"` and up to three high-confidence coarse
-`effect-boundaries` walls, plus a Ratchet baseline of today's findings, so that only new ones fail.
+with `[lint]` setting `inline-suppressions = "report"` and at most three import walls the package
+structure already keeps, plus a Ratchet baseline of today's findings, so that only new ones fail.
 Fine-grained ownership candidates (`write-owners`, `read-owners`, `call-owners`) stay in
 `heki recommend` (or `--contracts all`). It asks its questions on a terminal. In a shell
 without one, pass `--yes`, which takes the default answers, with the options that change them.
@@ -28,12 +28,12 @@ show the user what it would write, without writing anything:
 $ heki init --yes --contracts high --agents-md --skill claude-code --dry-run
 ```
 
-`--contracts high` enables up to three coarse `effect-boundaries` contracts the code keeps with
-high confidence, each with a `message`, and enables `src` with them when one of them names a
-module by the source roots `heki recommend` proposes. The other coarse keys stay commented out. Show
-the user the enabled tables and say that each is a decision once it is kept: a change that breaks
+`--contracts high` enables at most three import walls that no import crosses today, each with a
+`message`, and enables `src` with them when one needs the source roots `heki recommend` proposes.
+The other keys stay commented out, among them a wall a few imports cross, with those imports above
+it. Show the user the enabled tables and say that each is a decision once it is kept: a change that breaks
 one fails `heki check`, and moving it is a reviewed change. Wait for the user's answer. When the
-user wants no wall enabled, show the preview of the command that keeps the coarse contracts
+user wants no wall enabled, show the preview of the command that keeps the walls
 commented out, and `src` with them, and wait for the user's answer again:
 
 ```console

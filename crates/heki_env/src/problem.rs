@@ -79,6 +79,7 @@ docs_pages! {
     Ecosystem => "configuration/#ecosystem-knowledge-toolhekiecosystem",
     LambdaParameters => "contracts/effects/#types-of-the-lambdas-parameters",
     Rules => "rules/",
+    DeclareWalls => "adoption/#a-layered-application",
     Baselines => "adoption/#ratchet-baselines",
     BaselineReasons => "adoption/#reasons-for-entries",
     Snapshots => "adoption/#effect-snapshots-mut103",

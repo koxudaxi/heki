@@ -238,11 +238,18 @@ impl Renamed {
                 std::slice::from_ref(name),
                 &rows,
                 (decls_now, Some(decls_then)),
-                true,
                 DottedPattern::names_as_imported,
             )
             .is_some()
         })
+    }
+
+    /// Whether the name of a file, now or then, is one of `pattern`, which names modules.
+    pub(super) fn has_module_of(&self, pattern: &str) -> bool {
+        let part = crate::NamePart::new(pattern, pattern, "import-boundaries.importers");
+        let named = |name: &str| part.as_ref().is_ok_and(|part| part.is_match(name));
+        // A group (`<project>`) names every module of the project.
+        (self.files.iter()).any(|f| pattern.starts_with('<') || named(&f.now) || named(&f.then))
     }
 }
 
@@ -1035,7 +1042,7 @@ fn contract_change_text(
     };
     let now = decls_now.as_ref().map_or(decls, |d| &**d.decls());
     let then = decls_then.as_ref().map(|d| &**d.decls());
-    crate::contracts::first_name_change(configured, rows, (now, then), false, read)
+    crate::contracts::first_name_change(configured, rows, (now, then), read)
         .map(|change| change.describe())
 }
 

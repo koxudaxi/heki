@@ -21,7 +21,10 @@
 //! judges each block as one table ([`Section::judge_verified`]).
 
 mod runs;
+mod trial;
+
 pub(super) use runs::ContractRuns;
+pub(super) use trial::{trial_config, trial_rules};
 
 use super::block::{ProposedContract, set_keys};
 use super::scopes::{
@@ -1193,7 +1196,7 @@ fn by_function<'a, 'i: 'a>(accesses: impl Iterator<Item = Judged<'a, 'i>>) -> Ve
 
 /// `name`, or `full_name` when the configuration or another candidate has a contract of that
 /// name, numbered past that.
-fn unique_name(taken: &mut FxHashSet<String>, name: &str, full_name: &str) -> String {
+pub(super) fn unique_name(taken: &mut FxHashSet<String>, name: &str, full_name: &str) -> String {
     let mut chosen = [name, full_name]
         .into_iter()
         .find(|n| !taken.contains(*n))
@@ -1763,7 +1766,7 @@ impl<'a> Walls<'a> {
                     Wall::Environment => body_reads_no_environment,
                     Wall::Blocking => body_reaches_no_blocking_call,
                 };
-                let patterns = scopes::scope_patterns(scope, &members, holding, bodies);
+                let patterns = scopes::scope_patterns(self.index, scope, &members, holding, bodies);
                 let functions = defined_functions(&members);
                 Candidate {
                     entry: Entry::Boundary(EffectBoundaryRule {
@@ -1804,31 +1807,6 @@ impl<'a> Walls<'a> {
             })
             .collect()
     }
-}
-
-/// `cfg` with every candidate declared after its own contracts, the ownership contracts with
-/// `unresolved = "unique"`: the configuration of the contract trial.
-pub(super) fn trial_config(cfg: &HekiConfig, generated: &Generated) -> HekiConfig {
-    let mut trial = cfg.clone();
-    for candidate in &generated.candidates {
-        let mut entry = candidate.entry.clone();
-        entry.set_unresolved(true);
-        entry.declare_in(&mut trial);
-    }
-    trial
-}
-
-/// The rules the contract trial runs: those of the kinds it declares candidates of.
-pub(super) fn trial_rules(generated: &Generated) -> Vec<&'static str> {
-    let kinds: BTreeSet<ContractKind> = generated
-        .candidates
-        .iter()
-        .map(|c| c.entry.kind())
-        .collect();
-    kinds
-        .into_iter()
-        .flat_map(|k| std::iter::once(k.rule()).chain(k.strict_rule()))
-        .collect()
 }
 
 /// A candidate the contract trial kept, with the reports the trial made for it (and whether an

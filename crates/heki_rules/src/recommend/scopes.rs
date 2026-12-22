@@ -2,7 +2,8 @@
 
 use super::contracts::ContractKind;
 use crate::census::ModuleUse;
-use heki_effect::{FuncKey, ProjectDecls};
+use crate::unmatched::holds_no_code;
+use heki_effect::{FuncKey, ProjectDecls, ProjectIndex};
 use heki_env::with_defaults;
 use heki_env::{
     CallOwnerRule, EffectBoundaryRule, FunctionEntry, FunctionTable, HekiConfig, ReadOwnerRule,
@@ -29,22 +30,23 @@ pub(super) fn body_reaches_no_blocking_call(m: &&ModuleUse<'_>) -> bool {
 
 /// The `scopes` of a boundary around `members`, the modules at or below `scope`: `scope.*`, the
 /// package with every module below it and their bodies, also those added later, or, when test
-/// code lives below the package, the package and each member by its name, which names its own
-/// code and not its submodules. `bodies` says whether a member's body keeps the wall: a body that
-/// does what the wall forbids (reads the environment, or blocks as the module is imported) is
-/// left out by the `exclude` of a function table (`{ modules = ["pkg.*"], exclude =
-/// ["pkg.settings.<module>"] }`), which keeps the functions added to its module later inside.
+/// code lives below the package, each member by its name, which names its own code and not its
+/// submodules; a member without code (a package with an empty `__init__.py`) has none to name.
+/// `bodies` says whether a member's body keeps the wall: a body that does what the wall forbids
+/// (reads the environment, or blocks as the module is imported) is left out by the `exclude` of
+/// a function table (`{ modules = ["pkg.*"], exclude = ["pkg.settings.<module>"] }`), which
+/// keeps the functions added to its module later inside.
 pub(super) fn scope_patterns(
+    index: &ProjectIndex,
     scope: &str,
     members: &[&ModuleUse<'_>],
     holding_tests: bool,
     bodies: fn(&&ModuleUse<'_>) -> bool,
 ) -> Vec<FunctionEntry> {
     let modules: Vec<String> = if holding_tests {
-        let below = (members.iter().map(|m| m.module)).filter(|&module| module != scope);
-        std::iter::once(scope)
-            .chain(below)
-            .map(str::to_owned)
+        (members.iter())
+            .filter(|m| !holds_no_code(&index.files[m.path]))
+            .map(|m| m.module.to_owned())
             .collect()
     } else if members.iter().any(|m| m.module != scope) {
         vec![format!("{scope}.*")]

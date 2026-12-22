@@ -751,16 +751,15 @@ struct InitArgs {
     /// Do not run `heki recommend`, which takes longer than `heki check` on a large project.
     #[arg(long, overrides_with = "recommend")]
     no_recommend: bool,
-    /// Experimental: `high` writes up to 3 coarse `effect-boundaries` contracts `heki recommend`
-    /// finds the code keeps with high confidence enabled, with their `message`, so that `heki
-    /// check` fails on a change that breaks one, and leaves fine-grained ownership contracts out
-    /// (inspect them with `heki recommend`). `all` enables every ready contract across all four
-    /// contract kinds (`write-owners`, `read-owners`, `call-owners`, `effect-boundaries`) and
-    /// comments out the other keys. When an enabled contract names a module by the name the source
-    /// roots `heki recommend` proposes give it, `src` is enabled with them, and the baseline is of
+    /// Experimental: `high` writes the `import-boundaries` contracts the package structure shows
+    /// and no import crosses, at most 3, enabled with their `message`, so that `heki check` fails
+    /// on a change that breaks one, and leaves ownership contracts out (inspect them with `heki
+    /// recommend`). `all` enables the ownership contracts (`write-owners`, `read-owners`,
+    /// `call-owners`) the code keeps with high confidence too. When an enabled contract needs the
+    /// source roots `heki recommend` proposes, `src` is enabled with them, and the baseline is of
     /// what `heki check` reports with the configuration written. `commented` (the default answer)
-    /// comments out up to 3 coarse `effect-boundaries` candidates. Without it, `heki init` asks
-    /// when there are high-confidence coarse contracts.
+    /// comments them out. `effect-boundaries` candidates, up to 3, are always commented out.
+    /// Without it, `heki init` asks when there are contracts to enable.
     #[arg(
         long,
         value_enum,
