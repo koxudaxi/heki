@@ -1,0 +1,272 @@
+//! The line of a text run of `heki check` on the imports heki does not follow because the files
+//! they name are below directories that are no source root (docs/configuration.md, "Module names
+//! follow the source roots").
+
+mod common;
+
+use common::{Project, heki_command, output};
+
+const NEXT: &str = "Next: `heki recommend`";
+const BACKEND: &str = "10 import(s) name files below `backend`, which is no source root, so heki did not follow \
+     them: set `src = [\"backend\"]`\n";
+const RATES: &str = "import requests
+
+
+def fetch_rate(currency: str) -> float:
+    return requests.get(f\"https://rates.example/{currency}\", timeout=5).json()[\"rate\"]
+";
+const ROUTE: &str = "from shop.rates import fetch_rate
+
+
+async def quote(amount: float, currency: str) -> float:
+    return amount * fetch_rate(currency)
+";
+
+/// An application in `backend/` whose files import its package `shop` as a top-level one, with
+/// `routes` such imports.
+fn shop(name: &str, routes: usize) -> Project {
+    let p = Project::new(name);
+    p.write("backend/shop/__init__.py", "")
+        .write("backend/shop/rates.py", RATES);
+    for i in 0..routes {
+        p.write(&format!("backend/shop/route_{i}.py"), ROUTE);
+    }
+    p
+}
+
+/// The last lines of stderr after the summary, of a run that shows no report.
+fn notes(err: &str) -> &str {
+    err.split_once("no reports.\n").expect(err).1
+}
+
+#[test]
+fn a_run_names_the_src_key_that_makes_heki_follow_the_imports() {
+    let p = shop("missed_roots_backend", 10);
+    // Cold, then from the cache.
+    let (code, out, err) = p.heki(&["check"]);
+    assert_eq!((code, out.as_str(), notes(&err)), (0, "", BACKEND));
+    // The key the line gives: heki follows the imports, and the line is gone.
+    p.write("heki.toml", "src = [\"backend\"]\n");
+    let (code, out, err) = p.heki(&["check", "--output-format", "concise"]);
+    assert_eq!((code, out.matches("EFF101").count()), (1, 10), "{out}");
+    assert!(!err.contains("source root"), "{err}");
+}
+
+#[test]
+fn the_line_comes_with_reports_and_in_a_configured_project() {
+    let p = shop("missed_roots_reports", 10);
+    p.write("heki.toml", "").write(
+        "job.py",
+        "import time\n\n\nasync def job() -> None:\n    time.sleep(1)\n",
+    );
+    let (code, out, err) = p.heki(&["check"]);
+    assert_eq!((code, out.matches("EFF101").count()), (1, 1), "{out}");
+    assert!(err.contains(&format!("\n\n{BACKEND}")), "{err}");
+    assert!(!err.contains(NEXT), "{err}");
+    // Files to report on: heki analyzes the whole project all the same.
+    let (_, _, err) = p.heki(&["check", "--touched", "job.py"]);
+    assert!(err.contains(BACKEND), "{err}");
+    let (_, _, err) = p.heki(&["check", "job.py"]);
+    assert!(err.contains(BACKEND), "{err}");
+}
+
+#[test]
+fn runs_that_say_nothing_of_missed_source_roots() {
+    let p = shop("missed_roots_silent", 10);
+    let (_, out, err) = p.heki(&["check", "--output-format", "json"]);
+    assert_eq!((out.trim(), err.as_str()), ("[]", ""));
+    // A count of part of the project.
+    p.write("tool.py", "import os\n");
+    let (_, _, err) = p.heki(&["check", "backend"]);
+    assert!(!err.contains("source root"), "{err}");
+
+    let few = shop("missed_roots_few", 9);
+    let (_, _, err) = few.heki(&["check"]);
+    assert!(notes(&err).starts_with(NEXT), "{err}");
+
+    // Ten of 1,010 imports.
+    let rare = shop("missed_roots_rare", 10);
+    rare.write("util.py", "x = 1\n")
+        .write("many.py", &"from util import x\n".repeat(1_000));
+    let (_, _, err) = rare.heki(&["check"]);
+    assert!(notes(&err).starts_with(NEXT), "{err}");
+
+    let top = Project::new("missed_roots_top");
+    top.write("shop/__init__.py", "")
+        .write("shop/rates.py", "def fetch_rate() -> int:\n    return 1\n");
+    for i in 0..10 {
+        let route = "from shop.rates import fetch_rate\n";
+        top.write(&format!("shop/route_{i}.py"), route);
+    }
+    let (_, _, err) = top.heki(&["check"]);
+    assert!(notes(&err).starts_with(NEXT), "{err}");
+}
+
+/// Adds `count` services that each hold a `utils.py`, which `files` files beside it import as
+/// `utils`.
+fn add_services(p: &Project, count: usize, files: usize) {
+    for s in 0..count {
+        p.write(&format!("svc_{s}/utils.py"), "x = 1\n");
+        for i in 0..files {
+            p.write(&format!("svc_{s}/job_{s}_{i}.py"), "from utils import x\n");
+        }
+    }
+}
+
+#[test]
+fn a_directory_heki_recommend_refuses_is_named_with_its_reason() {
+    // Contracts name the module of the one directory.
+    let p = shop("missed_roots_refused", 10);
+    p.write(
+        "heki.toml",
+        "[[effect-boundaries]]\nname = \"rates\"\nscopes = [\"backend.shop.rates\"]\nforbid = [\"blocking-db\"]\n",
+    );
+    let (_, _, err) = p.heki(&["check"]);
+    let line = "10 import(s) name files below `backend`, which is no source root, so heki did not \
+                follow them. `heki recommend` keeps `backend` out of `src`: ";
+    let (_, reason) = notes(&err).split_once(line).expect(&err);
+    let (_, advice, _) = p.heki(&["recommend"]);
+    let reason = reason.trim_end();
+    assert!(!reason.contains('\n'), "{err}");
+    assert!(
+        advice.contains(&format!("stays out: {reason}\n")),
+        "{advice}"
+    );
+}
+
+#[test]
+fn directories_that_spell_the_same_name_get_no_key() {
+    let p = Project::new("missed_roots_services");
+    add_services(&p, 4, 3);
+    let (_, _, err) = p.heki(&["check"]);
+    assert_eq!(
+        notes(&err),
+        "12 import(s) name files below `svc_0`, `svc_1`, `svc_2`, ..., which are no source \
+         roots, so heki did not follow them. `heki recommend` keeps `svc_0` out of `src`: \
+         `utils.x` in svc_1/job_1_0.py would name `x` of svc_0/utils.py below source root \
+         `svc_0`, not the one of svc_1/job_1_0.py: heki cannot tell it is the file meant\n"
+    );
+    // Beside a directory that may enter `src`.
+    let p = shop("missed_roots_some_refused", 10);
+    add_services(&p, 2, 3);
+    let (_, _, err) = p.heki(&["check"]);
+    let more = "6 more name files below `svc_0`, `svc_1`, which `heki recommend` keeps out of \
+                `src`";
+    assert_eq!(notes(&err), format!("{}. {more}\n", BACKEND.trim_end()));
+}
+
+#[test]
+fn several_directories_are_one_line_with_the_largest_first() {
+    let p = shop("missed_roots_several", 10);
+    p.write("src/acme/__init__.py", "")
+        .write("tools/lib/a.py", "x = 1\n");
+    for i in 0..4 {
+        p.write(&format!("tools/run_{i}.py"), "from lib.a import x\n");
+    }
+    let (_, _, err) = p.heki(&["check"]);
+    // The source root heki detects stays in the key, as `src` turns the detection off.
+    assert_eq!(
+        notes(&err),
+        "14 import(s) name files below `backend`, `tools`, which are no source roots, so heki did \
+         not follow them: set `src = [\"src\", \"backend\", \"tools\"]`\n"
+    );
+}
+
+/// The trial tries the first eight directories by imports.
+#[test]
+fn a_directory_past_those_tried_stays_out_of_the_key() {
+    let p = Project::new("missed_roots_past_the_trials");
+    for i in 0..9 {
+        p.write(&format!("d{i}/mod_{i}.py"), "x = 1\n");
+        for name in ["run", "go"] {
+            let text = format!("from mod_{i} import x\n");
+            p.write(&format!("d{i}/{name}_{i}.py"), &text);
+        }
+    }
+    let (_, _, err) = p.heki(&["check"]);
+    assert_eq!(
+        notes(&err),
+        "16 import(s) name files below `d0`, `d1`, `d2`, ..., which are no source roots, so heki \
+         did not follow them: set `src = [\"d0\", \"d1\", \"d2\", \"d3\", \"d4\", \"d5\", \"d6\", \
+         \"d7\"]`. 2 more name files below `d8`, which `heki recommend` keeps out of `src`\n"
+    );
+}
+
+/// Each edit against the cache the runs before it left: [`Project::heki_incrementally`] compares
+/// the output with that of a run without a cache.
+#[test]
+fn a_warm_run_prints_the_line_a_cold_run_prints() {
+    let p = shop("missed_roots_warm", 10);
+    let cache = p.dir.join(".heki_cache");
+    let run = |way: &str, line: &str| {
+        let ((_, _, err), took) = p.heki_incrementally(&cache, &["check"]);
+        assert!(took.starts_with(way), "{took}");
+        assert!(err.contains(line), "{line}: {err}");
+    };
+    let count = |n: usize| format!("{n} import(s) name files below `backend`, which is");
+    run("cold", &count(10));
+    run("hit", &count(10));
+    // The imports stay as they were.
+    p.write("backend/shop/route_0.py", &format!("# a note\n{ROUTE}"));
+    run("warm", &count(10));
+    p.write(
+        "backend/shop/route_0.py",
+        &format!("import shop.rates\n{ROUTE}"),
+    );
+    run("warm", &count(11));
+    p.write("backend/shop/route_10.py", ROUTE);
+    run("warm", &count(12));
+    p.write("backend/shop/route_10.py", "def broken(:\n");
+    run("warm", &count(11));
+    // A file heki can read no longer.
+    std::fs::write(p.dir.join("backend/shop/route_9.py"), b"\xff\xfe\xff").unwrap();
+    run("warm", &count(10));
+    // The files that import, without those they name.
+    for gone in ["__init__.py", "rates.py", "route_9.py", "route_10.py"] {
+        std::fs::remove_file(p.dir.join("backend/shop").join(gone)).unwrap();
+    }
+    run("warm", NEXT);
+}
+
+/// A contract that names a definition by the directory's name: an edit of a file that imports
+/// nothing new may decide whether the directory enters `src`.
+#[test]
+fn a_warm_run_judges_the_names_of_contracts_again() {
+    let p = shop("missed_roots_warm_contract", 10);
+    p.write(
+        "heki.toml",
+        "[[write-owners]]\nname = \"rates\"\ntargets = [\"backend.shop.rates.Rate.value\"]\nallowed-writers = []\n",
+    );
+    let cache = p.dir.join(".heki_cache");
+    let class = format!(
+        "{RATES}\n\nclass Rate:\n    def __init__(self) -> None:\n        self.value = 1\n"
+    );
+    for (rates, way) in [(RATES, "cold"), (class.as_str(), "warm"), (RATES, "warm")] {
+        p.write("backend/shop/rates.py", rates);
+        let ((_, _, err), took) = p.heki_incrementally(&cache, &["check"]);
+        assert!(took.starts_with(way), "{took}");
+        assert!(
+            err.contains("10 import(s) name files below `backend`"),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+fn a_first_run_that_shows_nothing_prints_at_most_three_lines() {
+    let p = shop("missed_roots_three_lines", 10);
+    // A heuristic report, which the run counts and does not show.
+    p.write(
+        "delays.py",
+        "import time\n\n\nasync def handler(delay: float) -> None:\n    time.sleep(delay)\n",
+    );
+    let (code, out, err) = output(heki_command().arg("check").current_dir(&p.dir));
+    assert_eq!((code, out.as_str()), (0, ""));
+    let lines: Vec<&str> = err.lines().collect();
+    assert_eq!(lines.len(), 3, "{err}");
+    assert!(
+        lines[1].starts_with("Not shown: 1 heuristic report(s)"),
+        "{err}"
+    );
+    assert_eq!(format!("{}\n", lines[2]), BACKEND);
+}

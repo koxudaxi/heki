@@ -33,16 +33,18 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+mod glance;
 mod packed;
 pub(crate) mod restore;
 
+use glance::{Glance, imports_digest, structure_digest};
 use packed::{decode_frame as decode, encode_frame as encode};
 
 /// The version of the format of the files in the cache, and the name of the folder that holds
 /// them: raised whenever the header or a stored type changes. [`FORMATS`] lists every version
 /// with the layout of the types it stores, and a test fails until a changed layout comes with a
 /// new version.
-const FORMAT_VERSION: u32 = 17;
+const FORMAT_VERSION: u32 = 18;
 
 /// Every format version with the fingerprint of the serialized layout of the types it stores, one
 /// `<version> <fingerprint>` line each, the current one last.
@@ -98,6 +100,9 @@ pub(crate) struct Findings {
     pub unmatched_entries: Option<Vec<UnmatchedEntry>>,
     /// The `import-boundaries` contracts whose walks leave importers unjudged.
     pub unjudged_importers: Vec<UnjudgedImporters>,
+    /// The line on the imports heki does not follow for want of a source root
+    /// ([`heki_rules::recommend::source_roots::missed_line`]), in a run over the whole project.
+    pub missed_roots: Option<String>,
     /// The functions of the analyzed files, which a run that passes names.
     pub functions: usize,
 }
@@ -748,6 +753,9 @@ pub(crate) struct RunState<'a> {
     /// The `import-boundaries` contracts whose walks leave importers unjudged: as the unmatched
     /// entries, they read the index and the declarations only.
     unjudged: Cow<'a, [UnjudgedImporters]>,
+    /// [`Findings::missed_roots`]: it stands while no file comes or goes and none changes its
+    /// imports, and the trial behind it while no contract names definitions.
+    missed_roots: Option<String>,
     /// What the analysis read of the Python environment: a later run takes the state only
     /// while every path holds what it held.
     library: EnvironmentReads,
@@ -760,32 +768,6 @@ struct FileAt<'a> {
     glance: Glance,
     /// What the check of the file found: nothing for a file that does not parse.
     check: StoredCheck<'a>,
-}
-
-/// What a later run reads of a file before its entry, to tell whether the edits since reach
-/// more files than it may analyze again ([`restore::warm`]).
-#[derive(Clone, Default, Serialize, Deserialize)]
-struct Glance {
-    /// The digest of the text the entry was made of, as the entry's; `None` for a module heki
-    /// could not read.
-    digest: Option<String>,
-    /// The digest of pass 1 of the module's declarations ([`structure_digest`]): an edit that
-    /// leaves it changes no declaration other files read through the module by name alone.
-    structure: u64,
-    /// The files whose summaries read the module's declarations ([`KeyKind::Module`]).
-    readers: u32,
-}
-
-/// The digest of pass 1 of a module's declarations, the same for the same declarations
-/// wherever they are in the module's text; 0 when they cannot be encoded.
-fn structure_digest(decls: &ModuleDecls) -> u64 {
-    let bytes = packed::write_without_places(Vec::new(), decls).unwrap_or_default();
-    let hash = blake3::hash(&bytes);
-    u64::from_le_bytes(
-        hash.as_bytes()[..8]
-            .try_into()
-            .expect("a hash has 32 bytes"),
-    )
 }
 
 /// The files whose summaries read each module of `index` by name ([`Glance::readers`]), counted
@@ -914,6 +896,7 @@ fn entries_of<'a>(indexed: &'a Indexed, key: &Key) -> Option<Vec<KeptFile<'a>>> 
             let glance = Glance {
                 digest: entry.digest.clone(),
                 structure: digested[path.as_path()].1,
+                imports: file.map_or(0, |f| imports_digest(f)),
                 readers: readers
                     .get(summary.module_name.as_str())
                     .copied()
@@ -1044,6 +1027,7 @@ impl<'a> Captured<'a> {
             shared_marks: marked.shared,
             unmatched: found.unmatched_entries.as_deref().map(Cow::Borrowed),
             unjudged: Cow::Borrowed(&found.unjudged_importers),
+            missed_roots: found.missed_roots.clone(),
             library: library_reads(indexed.project.env.kb.environment.as_deref()),
         };
         Some(Self {
@@ -2404,6 +2388,7 @@ def run(points: list[Point], *args: int, **kwargs: str) -> dict[str, int]:
                 shared_marks: Vec::new(),
                 unmatched: None,
                 unjudged: Cow::Owned(Vec::new()),
+                missed_roots: None,
                 library: EnvironmentReads::default(),
             },
         };

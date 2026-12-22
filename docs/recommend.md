@@ -236,7 +236,8 @@ one before, never by a weight: the keys of each list are given with it below.
   importing file (`import utils` in `tool.py`, below `svc_a/` and `svc_b/`, would name
   `svc_a/utils.py`), the directory that file is below stays out and the others are tried again.
   heki cannot tell such a file is the one meant, and the block holds only what the trial
-  checked. The calls of names of those files are left out of the library names.
+  checked. `heki check` runs the same search without `src` and says in one line what it found
+  ([Module names follow the source roots](configuration.md#module-names-follow-the-source-roots)). The calls of names of those files are left out of the library names.
 - **Functions with an A1 hazard** (frame introspection, `exec`, a body too large to model):
   the Soundness lane proves nothing in them. `heki assumptions` lists them.
 

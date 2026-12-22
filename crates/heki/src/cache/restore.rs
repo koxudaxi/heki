@@ -5,15 +5,19 @@
 
 use super::{
     Cache, Captured, CapturedFile, FileAt, FileEntry, Findings, Glance, Kept, Key, Kind, Manifest,
-    Reads, RunState, SharedReports, StoredCheck, StoredDiags, StoredSummary, decode, library_reads,
-    read_entry, readers_of, structure_digest, unframe,
+    Reads, RunState, SharedReports, StoredCheck, StoredDiags, StoredSummary, decode,
+    imports_digest, library_reads, read_entry, readers_of, structure_digest, unframe,
 };
 use crate::OutputFormat;
-use heki_diagnostics::Diagnostic;
+use crate::check::shown_text;
+use heki_diagnostics::{Diagnostic, RatchetBaseline};
 use heki_effect::resolver::{DerivedPasses, ModuleDecls};
 use heki_lsp::engine::{RefreshLimit, Restored, RestoredCheck, RestoredFile, Source, Workspace};
 use heki_rules::allowance_uses::AllowanceUses;
-use heki_rules::project::{Facts, FileError, IndexFacts, ProjectEnv, ProjectSources, parse_source};
+use heki_rules::project::{
+    Facts, FileError, IndexFacts, ParsedFile, ProjectEnv, ProjectSources, parse_source,
+};
+use heki_rules::recommend::source_roots::{Searched, missed_line};
 use heki_rules::selection::RuleSelection;
 use heki_rules::{RunTexts, SummarySnapshot};
 use rayon::prelude::*;
@@ -103,6 +107,19 @@ fn unchanged(
     }
 }
 
+/// The file at `path` with `text`, parsed as the run of `env` parses it.
+fn parsed(path: &Path, text: &str, env: &ProjectEnv) -> Result<ParsedFile, FileError> {
+    let (layout, test_files) = (&env.layout, &env.cfg.test_files);
+    parse_source(
+        path,
+        &env.root,
+        text.to_owned(),
+        layout,
+        env.runtime,
+        test_files,
+    )
+}
+
 /// Whether the edits since a kept run of `files` would have a warm run analyze again more than
 /// `limit` files, as far as the files' glances tell before any entry is read: each changed, new,
 /// or gone file, and for each whose pass 1 changed or that is gone, the files whose summaries
@@ -137,17 +154,7 @@ fn foreseen_past(
             let Some(text) = texts.get(path) else {
                 return reached;
             };
-            let (root, layout) = (&env.root, &env.layout);
-            let test_files = &env.cfg.test_files;
-            let parsed = parse_source(
-                path,
-                root,
-                (*text).to_owned(),
-                layout,
-                env.runtime,
-                test_files,
-            );
-            let now = parsed.ok().map(|parsed| {
+            let now = parsed(path, text, env).ok().map(|parsed| {
                 let decls = heki_effect::resolver::module_structure(&parsed.input(), &env.kb);
                 structure_digest(&decls)
             });
@@ -183,6 +190,8 @@ pub(crate) struct WarmRun<'a> {
     pub snapshot: Option<&'a SummarySnapshot>,
     pub facts: Facts,
     pub judges_unmatched: bool,
+    pub whole_project: bool,
+    pub baseline: Option<&'a RatchetBaseline>,
     pub format: OutputFormat,
 }
 
@@ -255,6 +264,7 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
         shared_marks,
         unmatched,
         unjudged,
+        missed_roots,
         library,
     } = state;
 
@@ -271,6 +281,16 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
     }
     let new = (digests.keys().chain(&unread_now)).filter(|p| !stored_paths.contains(**p));
     queued.extend(new.map(|p| p.to_path_buf()));
+    // What the search for missed source roots reads of them now; a file gone has none.
+    let imports_now: FxHashMap<PathBuf, u64> = (queued.par_iter())
+        .filter_map(|path| {
+            let digest = match texts.get(path.as_path()) {
+                Some(text) => parsed(path, text, &env).map_or(0, |f| imports_digest(&f)),
+                None => unread_now.contains(path.as_path()).then_some(0)?,
+            };
+            Some((path.clone(), digest))
+        })
+        .collect();
     let queued_set: FxHashSet<&Path> = queued.iter().map(PathBuf::as_path).collect();
 
     let mut pass1: FxHashMap<String, Arc<ModuleDecls>> = FxHashMap::default();
@@ -346,6 +366,9 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
         })
         .collect();
 
+    let imports_stand = (queued.iter()).all(|path| {
+        before.get(path).map(|was| was.glance.imports) == imports_now.get(path).copied()
+    });
     let restoring = heki_ir::walk::phase("restore");
     let uses = AllowanceUses::of(&env.cfg, run.selection).map(AllowanceUses::attributed);
     let text_of = |path: &Path| texts.get(path).map(|t| (*t).to_owned());
@@ -436,16 +459,28 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
         if checks.contains_key(&f.path) {
             continue;
         }
-        let parsed = parse_source(
-            &f.path,
-            &env.root,
-            f.source.clone(),
-            &env.layout,
-            env.runtime,
-            &env.cfg.test_files,
-        );
+        let parsed = parsed(&f.path, &f.source, env);
         syntax_errors.push(parsed.err().ok_or("a file that parses has no check")?);
     }
+    let mut errors = sources.errors.clone();
+    errors.extend(syntax_errors.iter().cloned());
+    // The trial behind a line reads the definitions contracts name too.
+    let stands = imports_stand && (missed_roots.is_none() || !env.cfg.declares_contracts());
+    let missed_roots = if stands || !run.whole_project || env.cfg.src.is_some() {
+        missed_roots
+    } else {
+        let files: Vec<ParsedFile> = (sources.files.par_iter())
+            .filter_map(|f| parsed(&f.path, &f.source, env).ok())
+            .collect();
+        let searched = Searched {
+            env,
+            files: &files,
+            errors: &errors,
+            data_directories: &sources.data_directories,
+        };
+        let decls = ws.declarations();
+        missed_line(searched, decls, run.baseline, &shown_text)
+    };
 
     let unused_allowances = match ws.allowance_uses() {
         Some(uses) => {
@@ -494,15 +529,9 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
     let hook_notes = crate::check::attr_hook_notes_of(run.selection, || {
         crate::check::hook_places_in(ws.index(), &|path, place| {
             let text = texts.get(path)?;
-            let parsed = parse_source(
-                path,
-                &env.root,
-                (*text).to_owned(),
-                &env.layout,
-                env.runtime,
-                &env.cfg.test_files,
-            );
-            parsed.ok().map(|f| place(&f.source, &f.ir))
+            parsed(path, text, env)
+                .ok()
+                .map(|f| place(&f.source, &f.ir))
         })
     });
     let functions = checks.values().map(|c| c.functions).sum();
@@ -522,6 +551,7 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
         unused_allowances,
         unmatched_entries,
         unjudged_importers,
+        missed_roots,
         functions,
     };
     // A path of the Python environment that changed since the run started: the kept summaries
@@ -608,6 +638,8 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
                     digest: digests.get(path.as_path()).cloned(),
                     structure: (ws.structure(&summary.module_name)).map_or(0, structure_digest),
                     readers,
+                    imports: (imports_now.get(path).copied())
+                        .unwrap_or_else(|| was.map_or(0, |b| b.glance.imports)),
                 };
                 let unit = units.get(path);
                 let entry = Kept::New(Box::new(FileEntry {
@@ -660,12 +692,11 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
                 shared_marks,
                 unmatched: found.unmatched_entries.as_deref().map(Cow::Borrowed),
                 unjudged: Cow::Borrowed(&found.unjudged_importers),
+                missed_roots: found.missed_roots.clone(),
                 library: library.clone(),
             },
         }
     });
-    let mut errors = sources.errors.clone();
-    errors.extend(syntax_errors.iter().cloned());
     run.cache
         .write(run.key, &errors, library, (&found, captured), run.format);
     drop(writing);

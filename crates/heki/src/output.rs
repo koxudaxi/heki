@@ -175,6 +175,18 @@ pub(crate) fn not_shown_note(not_shown: usize, fmt: OutputFormat) {
     }
 }
 
+/// The notes a text run ends with; `passed` when it shows nothing.
+pub(crate) fn closing_lines(notes: [Option<String>; 3], passed: bool) {
+    let lines = notes.into_iter().flatten();
+    // A run that shows nothing prints at most three lines: no blank line sets the notes apart
+    // from reports.
+    if passed {
+        lines.for_each(|line| eprintln!("{line}"));
+    } else {
+        print_part(lines);
+    }
+}
+
 /// After the summary of the full text format: where each reported rule is explained, one aligned
 /// row per rule: its code, its name, the `heki rule` command, and its page.
 pub(crate) fn rule_pages(diags: &[Diagnostic], styles: &Stylesheet) {

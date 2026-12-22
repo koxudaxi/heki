@@ -448,7 +448,10 @@ each. It analyzes the project as `heki check` does and says which parameter type
 and contracts the code already keeps, which rules would report here, and what heki could not
 see, with the keys to add to `[tool.heki]`. It writes no file. A run of `heki check` that shows nothing
 starts with what it checked (the files, and the kinds of bugs its rules look for), and on a project without a heki configuration or a baseline it ends with a line that points to
-`heki recommend`. On the
+`heki recommend`. When many imports of the project name files below a directory that is no source root
+(`backend/shop/` imported as `shop`), that last line gives the `src` key to add instead: heki does not
+follow these imports without it
+([Module names follow the source roots](https://heki.koxudaxi.dev/configuration/#module-names-follow-the-source-roots)). On the
 [sample service](https://github.com/koxudaxi/heki/tree/main/tests/sample_service) in heki's
 tests:
 
@@ -9171,7 +9174,8 @@ one before, never by a weight: the keys of each list are given with it below.
   importing file (`import utils` in `tool.py`, below `svc_a/` and `svc_b/`, would name
   `svc_a/utils.py`), the directory that file is below stays out and the others are tried again.
   heki cannot tell such a file is the one meant, and the block holds only what the trial
-  checked. The calls of names of those files are left out of the library names.
+  checked. `heki check` runs the same search without `src` and says in one line what it found
+  ([Module names follow the source roots](https://heki.koxudaxi.dev/configuration/#module-names-follow-the-source-roots)). The calls of names of those files are left out of the library names.
 - **Functions with an A1 hazard** (frame introspection, `exec`, a body too large to model):
   the Soundness lane proves nothing in them. `heki assumptions` lists them.
 
@@ -9794,6 +9798,21 @@ are relative to the project root.
 - Other layouts need `src`: a subdirectory application whose directories are imported as
   top-level packages (`backend/config/env.py` imported as `config.env`) takes
   `src = ["backend"]`, and a `lib/` layout (`lib/matplotlib`) takes `src = ["lib"]`.
+- Without `src`, a text run of `heki check` says so on stderr when imports of the project name
+  files of such a directory, with the key to add:
+
+  ```text
+  4800 import(s) name files below `backend`, which is no source root, so heki did not follow them: set `src = ["backend"]`
+  ```
+
+  The line names several directories with the most imports first, and appears when at least 10
+  absolute imports, and at least 1% of the project's own imports, name such files. When
+  [`heki recommend`](https://heki.koxudaxi.dev/recommend/) keeps a directory out of `src`, for example because two
+  directories hold a file of the same name, the line gives its reason in place of the key. The line
+  changes no report and no exit code. Setting `src` turns it off (`src = ["."]` for the project root
+  alone), and the machine formats, `--watch`, the language server, and a run whose paths leave out
+  Python files of the project do not have it. `--touched`, `--since`, and a file given as a path analyze the
+  whole project, so their text output has it.
 
 #### A project root that is a package
 
