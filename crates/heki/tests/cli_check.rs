@@ -168,7 +168,7 @@ fn exit_codes_and_clean_runs() {
 
     // A warning is reported without failing the run.
     p.write("pkg/slow.py", SLOW);
-    let (code, stdout, stderr) = p.heki(&[]);
+    let (code, stdout, stderr) = p.heki(&["--extend-select", "OPT101"]);
     assert_eq!(code, 0, "{stderr}");
     assert!(
         stdout.starts_with("pkg/slow.py:4:9: OPT101 (list-quadratic-concat) [warning] "),
@@ -397,7 +397,8 @@ fn ratchet_baseline_update_and_compare() {
     assert_eq!(code, 0, "{stderr}");
     assert!(
         stderr.contains(
-            "slow code in loops: no reports besides the 1 recorded in heki-baseline.toml.\n"
+            "blocking calls and other side effects: no reports besides the 1 recorded in \
+             heki-baseline.toml.\n"
         ),
         "{stderr}"
     );
@@ -425,8 +426,8 @@ fn ratchet_baseline_update_and_compare() {
     assert!(stderr.contains("can shrink 1 -> 0"), "{stderr}");
     // The baseline holds nothing back.
     assert!(
-        stderr.contains("\nChecked 1 file(s) (2 function(s)) with 12 rule(s) for ")
-            && stderr.contains("slow code in loops: no reports.\n"),
+        stderr.contains("\nChecked 1 file(s) (2 function(s)) with 8 rule(s) for ")
+            && stderr.contains("blocking calls and other side effects: no reports.\n"),
         "{stderr}"
     );
 
@@ -546,8 +547,9 @@ fn slower_code_defaults_to_warning_and_a_blocked_event_loop_to_error() {
     let pair = |rule: &str, severity: &str| (rule.to_owned(), severity.to_owned());
     // The `OPT` rules report slower code, not wrong code: `warning`. A call that blocks the
     // event loop holds up every other task, as a deadlock does: an `error`, as a bug is.
+    let both = ["--extend-select", "OPT101,OPT113"];
     assert_eq!(
-        severities(&[]),
+        severities(&both),
         vec![
             pair("OPT101", "warning"),
             pair("OPT113", "warning"),
@@ -555,7 +557,7 @@ fn slower_code_defaults_to_warning_and_a_blocked_event_loop_to_error() {
         ]
     );
     // Warnings alone do not fail the check; the label and the SARIF level change.
-    let (code, stdout, _) = p.heki(&["--select", "OPT"]);
+    let (code, stdout, _) = p.heki(&["--select", "OPT101,OPT113"]);
     assert_eq!(code, 0, "{stdout}");
     assert!(
         stdout.starts_with("app.py:7:9: OPT101 (list-quadratic-concat) [warning] "),
@@ -570,7 +572,7 @@ fn slower_code_defaults_to_warning_and_a_blocked_event_loop_to_error() {
         "[lint.severity]\nOPT101 = \"error\"\nnested-loop-equijoin = \"error\"\nEFF101 = \"warning\"\n",
     );
     assert_eq!(
-        severities(&[]),
+        severities(&both),
         vec![
             pair("OPT101", "error"),
             pair("OPT113", "error"),
@@ -578,7 +580,7 @@ fn slower_code_defaults_to_warning_and_a_blocked_event_loop_to_error() {
         ]
     );
     // An error fails it.
-    assert_eq!(p.heki(&["--select", "OPT"]).0, 1);
+    assert_eq!(p.heki(&["--select", "OPT101,OPT113"]).0, 1);
     assert_eq!(p.heki(&["--select", "EFF101"]).0, 0);
 }
 
@@ -592,8 +594,10 @@ const FORMATS: [&str; 5] = ["full", "concise", "json", "github", "sarif"];
 fn warnings_do_not_fail_the_check_unless_fail_on_says_so() {
     let p = Project::new("fail_on");
     p.write("app.py", SLOW);
+    // `OPT101` is opt-in: every run names it.
+    let heki = |args: &[&str]| p.heki(&[&["--extend-select", "OPT101"][..], args].concat());
     // Only warnings: they are printed, and the run passes.
-    let (code, stdout, stderr) = p.heki(&[]);
+    let (code, stdout, stderr) = heki(&[]);
     assert_eq!(code, 0, "{stderr}");
     assert!(
         stdout.starts_with("app.py:4:9: OPT101 (list-quadratic-concat) [warning] "),
@@ -602,7 +606,7 @@ fn warnings_do_not_fail_the_check_unless_fail_on_says_so() {
     assert!(stderr.contains(": no errors, 1 warning(s)."), "{stderr}");
     // `lint.fail` makes the reports of a rule errors, which fail the run.
     p.write("heki.toml", "[lint]\nfail = [\"OPT101\"]\n");
-    let (code, stdout, stderr) = p.heki(&[]);
+    let (code, stdout, stderr) = heki(&[]);
     assert_eq!(code, 1, "{stderr}");
     assert!(
         stdout.starts_with("app.py:4:9: OPT101 (list-quadratic-concat) [error] "),
@@ -614,20 +618,20 @@ fn warnings_do_not_fail_the_check_unless_fail_on_says_so() {
     );
     std::fs::remove_file(p.dir.join("heki.toml")).unwrap();
     // `--fail-on warning` or `lint.fail-on = "warning"` makes them fail it.
-    assert_eq!(p.heki(&["--fail-on", "warning"]).0, 1);
+    assert_eq!(heki(&["--fail-on", "warning"]).0, 1);
     p.write("heki.toml", "[lint]\nfail-on = \"warning\"\n");
-    assert_eq!(p.heki(&[]).0, 1);
+    assert_eq!(heki(&[]).0, 1);
     // The command line overrides the configuration both ways.
-    assert_eq!(p.heki(&["--fail-on", "error"]).0, 0);
+    assert_eq!(heki(&["--fail-on", "error"]).0, 0);
     p.write("heki.toml", "[lint]\nfail-on = \"error\"\n");
-    assert_eq!(p.heki(&[]).0, 0);
-    assert_eq!(p.heki(&["--fail-on", "warning"]).0, 1);
+    assert_eq!(heki(&[]).0, 0);
+    assert_eq!(heki(&["--fail-on", "warning"]).0, 1);
     // Every output format exits alike.
     for format in FORMATS {
-        let (code, stdout, _) = p.heki(&["--output-format", format]);
+        let (code, stdout, _) = heki(&["--output-format", format]);
         assert_eq!(code, 0, "{format}: {stdout}");
         assert!(stdout.contains("OPT101"), "{format}: {stdout}");
-        let (code, _, _) = p.heki(&["--output-format", format, "--fail-on", "warning"]);
+        let (code, _, _) = heki(&["--output-format", format, "--fail-on", "warning"]);
         assert_eq!(code, 1, "{format}");
     }
     // A heuristic report is a warning, whatever its rule's default severity: a broken advisory
@@ -636,12 +640,12 @@ fn warnings_do_not_fail_the_check_unless_fail_on_says_so() {
         .write("heki.toml", WRITE_OWNERS);
     for format in FORMATS {
         for (fail_on, expected) in [("error", 0), ("warning", 1)] {
-            let (code, stdout, _) = p.heki(&["--output-format", format, "--fail-on", fail_on]);
+            let (code, stdout, _) = heki(&["--output-format", format, "--fail-on", fail_on]);
             assert_eq!(code, expected, "{format} {fail_on}: {stdout}");
             assert!(stdout.contains("MUT201"), "{format}: {stdout}");
         }
     }
-    let (code, stdout, _) = p.heki(&["--output-format", "full"]);
+    let (code, stdout, _) = heki(&["--output-format", "full"]);
     assert_eq!(code, 0, "{stdout}");
     assert!(
         stdout.contains(": MUT201 (write-owner-violation) [warning, heuristic] "),
@@ -655,17 +659,17 @@ fn warnings_do_not_fail_the_check_unless_fail_on_says_so() {
     );
     for format in FORMATS {
         for fail_on in ["error", "warning"] {
-            let (code, stdout, _) = p.heki(&["--output-format", format, "--fail-on", fail_on]);
+            let (code, stdout, _) = heki(&["--output-format", format, "--fail-on", fail_on]);
             assert_eq!(code, 1, "{format} {fail_on}: {stdout}");
         }
     }
-    let (_, stdout, stderr) = p.heki(&["--output-format", "full"]);
+    let (_, stdout, stderr) = heki(&["--output-format", "full"]);
     assert!(
         stdout.contains(": MUT201 (write-owner-violation) [error, heuristic] "),
         "{stdout}"
     );
     assert!(stderr.contains("(1 heuristic)."), "{stderr}");
-    let (_, stdout, _) = p.heki(&["--output-format", "json"]);
+    let (_, stdout, _) = heki(&["--output-format", "json"]);
     let diags: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     let mut01 = (diags.as_array().unwrap().iter())
         .find(|d| d["rule_code"] == "MUT201")
@@ -679,19 +683,19 @@ fn warnings_do_not_fail_the_check_unless_fail_on_says_so() {
     p.write("blocking.py", BLOCKING);
     for format in FORMATS {
         for fail_on in ["error", "warning"] {
-            let (code, stdout, _) = p.heki(&["--output-format", format, "--fail-on", fail_on]);
+            let (code, stdout, _) = heki(&["--output-format", format, "--fail-on", fail_on]);
             assert_eq!(code, 1, "{format} {fail_on}: {stdout}");
             assert!(stdout.contains("EFF101"), "{format}: {stdout}");
         }
     }
-    let (code, stdout, _) = p.heki(&["--output-format", "concise"]);
+    let (code, stdout, _) = heki(&["--output-format", "concise"]);
     assert_eq!(code, 1, "{stdout}");
     // Other values are errors, in the configuration and on the command line.
     p.write("heki.toml", "[lint]\nfail-on = \"info\"\n");
-    let (code, _, stderr) = p.heki(&[]);
+    let (code, _, stderr) = heki(&[]);
     assert_eq!(code, 2, "{stderr}");
     assert!(stderr.contains("fail-on"), "{stderr}");
-    assert_eq!(p.heki(&["--fail-on", "info"]).0, 2);
+    assert_eq!(heki(&["--fail-on", "info"]).0, 2);
 }
 
 #[test]
@@ -731,7 +735,10 @@ fn ratchet_regressions_fail_at_the_fail_on_severity() {
         .write("models.py", CONTRACT_BREACH)
         .write(
             "heki.toml",
-            &format!("baseline = \"heki-baseline.toml\"\n{WRITE_OWNERS}"),
+            &format!(
+                "baseline = \"heki-baseline.toml\"\n\n[lint]\nextend-select = [\"OPT101\"]\n\n\
+                 {WRITE_OWNERS}"
+            ),
         );
     let (code, _, stderr) = p.heki(&["--update-baseline"]);
     assert_eq!(code, 0, "{stderr}");
@@ -803,7 +810,7 @@ fn file_names_with_backslashes_and_uri_delimiters_are_reported_as_they_are() {
     let p = Project::new("odd_names");
     let quadratic = "import time\n\n\nasync def h():\n    time.sleep(1)\n\n\ndef f(items):\n    x = []\n    for i in items:\n        x = x + [i]\n    return x\n";
     p.write("a\\b.py", quadratic).write("c#d.py", quadratic);
-    let (_, concise, _) = p.heki(&["--output-format", "concise"]);
+    let (_, concise, _) = p.heki(&["--output-format", "concise", "--extend-select", "OPT101"]);
     let paths: Vec<&str> = concise
         .lines()
         .map(|l| l.split(':').next().unwrap())
@@ -814,7 +821,7 @@ fn file_names_with_backslashes_and_uri_delimiters_are_reported_as_they_are() {
         ["a\\b.py", "a\\b.py", "c#d.py", "c#d.py"],
         "{concise}"
     );
-    let (_, sarif, _) = p.heki(&["--output-format", "sarif"]);
+    let (_, sarif, _) = p.heki(&["--output-format", "sarif", "--extend-select", "OPT101"]);
     let v: serde_json::Value = serde_json::from_str(&sarif).unwrap();
     let uris: Vec<&str> = v["runs"][0]["results"]
         .as_array()
@@ -827,7 +834,7 @@ fn file_names_with_backslashes_and_uri_delimiters_are_reported_as_they_are() {
         })
         .collect();
     assert_eq!(uris, ["a%5Cb.py", "a%5Cb.py", "c%23d.py", "c%23d.py"]);
-    let (_, diff, _) = p.heki(&["--diff", "a\\b.py"]);
+    let (_, diff, _) = p.heki(&["--diff", "--extend-select", "OPT101", "a\\b.py"]);
     assert!(
         diff.starts_with("--- \"a/a\\\\b.py\"\n+++ \"b/a\\\\b.py\"\n"),
         "{diff}"
@@ -1391,12 +1398,15 @@ const QUADRATIC: &str =
     "def f(items):\n    x = []\n    for i in items:\n        x = x + [i]\n    return x\n";
 
 /// A project with an error (`EFF101`, raised by `lint.severity`), a warning with a fix
-/// (`OPT101`), and the plain `full` output of both.
+/// (`OPT101`, which the configuration selects), and the plain `full` output of both.
 fn colored_project(name: &str) -> (Project, String) {
     let p = Project::new(name);
     p.write("app.py", BLOCKING)
         .write("opt.py", QUADRATIC)
-        .write("heki.toml", "[lint.severity]\nEFF101 = \"error\"\n");
+        .write(
+            "heki.toml",
+            "[lint]\nextend-select = [\"OPT101\"]\n\n[lint.severity]\nEFF101 = \"error\"\n",
+        );
     let plain = stdout_of(p.command(&[]), &[]);
     assert!(plain.contains("(async-blocking-call) [error"), "{plain}");
     assert!(
@@ -1959,7 +1969,10 @@ fn unmatched_paths_error_stops_a_run_given_a_path_it_does_not_analyze() {
         .write("notes.txt", "notes\n")
         .write("extra.toml", "[tool.other]\nkey = 1\n")
         .write("app/concat.py", SLOW)
-        .write("heki.toml", "extend-exclude = [\"generated\"]\n");
+        .write(
+            "heki.toml",
+            "extend-exclude = [\"generated\"]\n\n[lint]\nextend-select = [\"OPT101\"]\n",
+        );
     let concise = |args: &[&str]| p.heki(&[&["--output-format", "concise"][..], args].concat());
     // A missing path, a directory, a file that is not Python, and an excluded file: the checked
     // files have exact errors, and by default the run names the paths in a warning and passes.
@@ -2008,7 +2021,8 @@ fn unmatched_paths_error_stops_a_run_given_a_path_it_does_not_analyze() {
 
     // The configuration says it too, and points at the key; the command line overrides it both
     // ways.
-    let config = "extend-exclude = [\"generated\"]\n\n[lint]\nunmatched-paths = \"error\"\n";
+    let config = "extend-exclude = [\"generated\"]\n\n[lint]\nunmatched-paths = \"error\"\n\
+                  extend-select = [\"OPT101\"]\n";
     p.write("heki.toml", config);
     let (code, stdout, stderr) = concise(&["--touched", "gone.py"]);
     assert_eq!((code, stdout.as_str()), (2, ""), "{stderr}");
@@ -2097,8 +2111,10 @@ fn a_github_annotation_has_the_final_severity_of_its_report() {
     p.write("app/__init__.py", "")
         .write("app/concat.py", SLOW)
         .write("app/maybe.py", MAYBE_BLOCKING);
+    // `OPT101` is opt-in: every run names it.
+    let heki = |args: &[&str]| p.heki(&[&["--extend-select", "OPT101"][..], args].concat());
     let github = |args: &[&str]| {
-        let (code, stdout, stderr) = p.heki(&[&["--output-format", "github"][..], args].concat());
+        let (code, stdout, stderr) = heki(&[&["--output-format", "github"][..], args].concat());
         (code, annotation_levels(&stdout), stderr)
     };
     let levels = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
@@ -2118,13 +2134,13 @@ fn a_github_annotation_has_the_final_severity_of_its_report() {
         ])
     );
     // The other formats show the same severity.
-    let (_, json, _) = p.heki(&["--output-format", "json"]);
+    let (_, json, _) = heki(&["--output-format", "json"]);
     let json: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(
         [&json[0]["severity"], &json[1]["severity"]],
         ["warning", "warning"]
     );
-    let (_, sarif, _) = p.heki(&["--output-format", "sarif"]);
+    let (_, sarif, _) = heki(&["--output-format", "sarif"]);
     let sarif: serde_json::Value = serde_json::from_str(&sarif).unwrap();
     let results = sarif["runs"][0]["results"].as_array().unwrap();
     assert_eq!(
@@ -2272,12 +2288,14 @@ fn naming_a_configuration_file_shows_every_report() {
         "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"quick\"\nscopes = [\"app.api.handler\"]\nforbid = [\"sleep\"]\n",
     );
     let every = ["app/api.py:5:5", "app/api.py:5:5", "app/concat.py:4:9"];
+    // `OPT101` is opt-in: every run names it.
+    let heki = |args: &[&str]| p.heki(&[&["--extend-select", "OPT101"][..], args].concat());
     for named in [
         &["--touched", "pyproject.toml"][..],
         &["--touched", "./pyproject.toml", "app/backend.py"],
         &["pyproject.toml"],
     ] {
-        let (code, stdout, stderr) = p.heki(&[named, &["--output-format", "concise"]].concat());
+        let (code, stdout, stderr) = heki(&[named, &["--output-format", "concise"]].concat());
         assert_eq!(
             (code, sites(&stdout)),
             (1, every.to_vec()),
@@ -2291,7 +2309,7 @@ fn naming_a_configuration_file_shows_every_report() {
         assert!(!stderr.contains("warning:"), "{named:?}: {stderr}");
     }
     // The fixes stay in the named Python files.
-    let (code, stdout, stderr) = p.heki(&["--diff", "--touched", "pyproject.toml"]);
+    let (code, stdout, stderr) = heki(&["--diff", "--touched", "pyproject.toml"]);
     assert_eq!((code, stdout.as_str()), (0, ""), "{stderr}");
     assert!(
         stderr.contains("Would fix 0 issue(s) in 0 file(s).\nnote: 1 fix(es) in files outside the touched ones not applied"),
@@ -2302,7 +2320,7 @@ fn naming_a_configuration_file_shows_every_report() {
     // passes every staged one.
     p.write("heki.toml", "[lint]\nfail-on = \"warning\"\n");
     for named in ["heki.toml", "pyproject.toml"] {
-        let (code, stdout, stderr) = p.heki(&["--output-format", "concise", "--touched", named]);
+        let (code, stdout, stderr) = heki(&["--output-format", "concise", "--touched", named]);
         assert_eq!(
             (code, sites(&stdout)),
             (1, vec!["app/api.py:5:5", "app/concat.py:4:9"]),
@@ -2310,7 +2328,7 @@ fn naming_a_configuration_file_shows_every_report() {
         );
     }
     p.write("ruff.toml", "");
-    let (code, stdout, stderr) = p.heki(&["--output-format", "concise", "--touched", "ruff.toml"]);
+    let (code, stdout, stderr) = heki(&["--output-format", "concise", "--touched", "ruff.toml"]);
     assert_eq!((code, stdout.as_str()), (0, ""), "{stderr}");
     assert!(!stderr.contains("`--touched` names"), "{stderr}");
 }
@@ -2377,7 +2395,7 @@ fn runs_over_given_files_fail_only_on_their_own_file_errors() {
     let (code, _, stderr) = p.heki(&["src"]);
     assert_eq!(code, 0, "{stderr}");
     assert!(
-        stderr.starts_with("Checked 2 file(s) (3 function(s)) with 12 rule(s) for "),
+        stderr.starts_with("Checked 2 file(s) (3 function(s)) with 8 rule(s) for "),
         "{stderr}"
     );
     // The note names the first three of the files it counts.
@@ -2462,7 +2480,7 @@ fn files_that_do_not_parse_or_decode_are_reports_in_every_format() {
     let (code, _, stderr) = p.heki(&[]);
     assert_eq!(code, 0, "{stderr}");
     assert!(
-        stderr.starts_with("Checked 2 file(s) (3 function(s)) with 12 rule(s) for "),
+        stderr.starts_with("Checked 2 file(s) (3 function(s)) with 8 rule(s) for "),
         "{stderr}"
     );
 }

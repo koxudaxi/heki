@@ -233,12 +233,15 @@ fn the_former_codes_of_the_heuristic_tiers_name_no_rule() {
 }
 
 /// A project nobody has set heki up in (no heki configuration): a heuristic `EFF101` report,
-/// which a run withholds, and an exact `OPT101` report, a warning.
+/// which a run withholds, and an exact `MUT110` report (a `Sequence` parameter handed to a
+/// helper that appends to a list), a warning.
 fn unconfigured_with_heuristic(name: &str) -> Project {
     let p = Project::new(name);
     p.write("app.py", POSSIBLY_BLOCKING).write(
-        "build.py",
-        "def build(items):\n    x = []\n    for i in items:\n        x = x + [i]\n    return x\n",
+        "fill.py",
+        "from collections.abc import Sequence\n\n\ndef add_one(values):\n    \
+         if isinstance(values, list):\n        values.append(1)\n\n\n\
+         def fill(values: Sequence[int]) -> None:\n    add_one(values)\n",
     );
     p
 }
@@ -253,11 +256,11 @@ fn a_text_run_says_how_many_heuristic_reports_it_left_off() {
     for (format, after) in [
         (
             "full",
-            "\nOPT101  list-quadratic-concat  heki rule OPT101  https://heki.koxudaxi.dev/rules/list-quadratic-concat/\n",
+            "\nMUT110  readonly-param-mutation  heki rule MUT110  https://heki.koxudaxi.dev/rules/readonly-param-mutation/\n",
         ),
         ("concise", ""),
     ] {
-        // The `OPT101` report is a warning, and the run passes.
+        // The `MUT110` report is a warning, and the run passes.
         let (code, stdout, stderr) = p.heki(&["check", "--output-format", format]);
         assert_eq!(code, 0, "{stdout}{stderr}");
         let tail = format!("{note}{after}");
@@ -280,7 +283,7 @@ fn a_text_run_says_how_many_heuristic_reports_it_left_off() {
     for args in [
         &["--heuristic"][..],
         &["--select", "EFF101"],
-        &["--select", "OPT101"],
+        &["--select", "MUT110"],
         &["--ignore", "EFF101"],
     ] {
         let (_, _, stderr) = p.heki(&[&["check"][..], args].concat());
@@ -557,9 +560,9 @@ fn the_size_dependent_rewrites_are_opt_in_and_fix_applies_them_once_selected() {
 
 #[test]
 fn a_clean_text_run_of_a_project_nobody_set_heki_up_in_points_to_recommend() {
-    let families = "for changes to objects other code holds, blocking calls and other side \
-                    effects, slow pandas and NumPy building, and slow code in loops";
-    let checked = format!("Checked 2 file(s) (3 function(s)) with 12 rule(s) {families}");
+    let families = "for changes to objects other code holds and blocking calls and other side \
+                    effects";
+    let checked = format!("Checked 2 file(s) (3 function(s)) with 8 rule(s) {families}");
     let hint = "Next: `heki recommend` lists the rules worth turning on here and the parameter \
                 types the code already keeps.\n";
     let p = Project::new("recommend_hint");
@@ -609,7 +612,7 @@ fn a_clean_text_run_of_a_project_nobody_set_heki_up_in_points_to_recommend() {
         "pyproject.toml",
         &format!("[project]\nname = \"t\"\n\n[tool.heki]\n{only_target}"),
     );
-    let checked_wait = format!("Checked 3 file(s) (5 function(s)) with 12 rule(s) {families}");
+    let checked_wait = format!("Checked 3 file(s) (5 function(s)) with 8 rule(s) {families}");
     assert_eq!(stderr(&[]), format!("{checked_wait}: no reports.\n"));
     p.write("pyproject.toml", "[project]\nname = \"t\"\n")
         .write("heki.toml", only_target);
@@ -624,7 +627,7 @@ fn a_clean_text_run_of_a_project_nobody_set_heki_up_in_points_to_recommend() {
     assert_eq!(
         stderr(&[]),
         format!(
-            "Checked 2 file(s) (3 function(s)) with 12 rule(s) and the declared contracts \
+            "Checked 2 file(s) (3 function(s)) with 8 rule(s) and the declared contracts \
              {families}: no reports.\n"
         )
     );
@@ -704,6 +707,109 @@ fn six_rules_run_only_when_named_and_the_removed_key_and_flags_are_refused() {
     }
 }
 
+/// One exact report of each of `OPT101`, `OPT102` and `OPT113` (slower code in loops) and
+/// `DATA101` (a DataFrame grown by concatenation), the examples of their rule pages.
+const SLOWER_CODE: [(&str, &str); 4] = [
+    (
+        "concat.py",
+        "def squares(n: int) -> list[int]:\n    out = []\n    for i in range(n):\n        \
+         out = out + [i * i]\n    return out\n",
+    ),
+    (
+        "merge.py",
+        "def squares(n: int) -> dict[int, int]:\n    d = {}\n    for i in range(n):\n        \
+         d = {**d, i: i * i}\n    return d\n",
+    ),
+    (
+        "joins.py",
+        "def attach(orders: list[dict[str, int]], customers: list[dict[str, int]]):\n    \
+         out = []\n    for order in orders:\n        for customer in customers:\n            \
+         if order[\"customer_id\"] == customer[\"id\"]:\n                \
+         out.append(customer)\n    return out\n",
+    ),
+    (
+        "frames.py",
+        "import pandas as pd\n\n\ndef load(chunks: list[pd.DataFrame]) -> pd.DataFrame:\n    \
+         df = pd.DataFrame()\n    for chunk in chunks:\n        df = pd.concat([df, chunk])\n    \
+         return df\n",
+    ),
+];
+
+#[test]
+fn the_default_set_is_eight_rules_and_the_slower_code_rules_run_only_when_named() {
+    let p = Project::new("default_set_eight");
+    for (path, text) in SLOWER_CODE {
+        p.write(path, text);
+    }
+    let reports = |args: &[&str]| -> Vec<(String, String)> {
+        let all = [&["check", "--output-format", "json"][..], args].concat();
+        let (code, stdout, stderr) = p.heki(&all);
+        assert!(code == 0 || code == 1, "{stdout}{stderr}");
+        let diags: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
+        (diags.iter())
+            .map(|d| {
+                let text = |key: &str| d[key].as_str().unwrap().to_owned();
+                (text("rule_code"), text("certainty"))
+            })
+            .collect()
+    };
+    // A run without a selection checks with the eight default rules and reports none of them.
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!((code, stdout.as_str()), (0, ""), "{stderr}");
+    assert_eq!(
+        stderr,
+        "Checked 4 file(s) (8 function(s)) with 8 rule(s) for changes to objects other code \
+         holds and blocking calls and other side effects: no reports.\n\
+         Next: `heki recommend` lists the rules worth turning on here and the parameter types \
+         the code already keeps.\n"
+    );
+    // Their prefixes and `ALL` do not select them either.
+    for args in [
+        &[][..],
+        &["--select", "OPT"],
+        &["--select", "DATA"],
+        &["--select", "ALL"],
+    ] {
+        assert_eq!(reports(args), [], "{args:?}");
+    }
+    // Their codes do, and each reports its exact claim.
+    let exact = |code: &str| (code.to_owned(), "exact".to_owned());
+    assert_eq!(
+        reports(&["--extend-select", "OPT101,OPT102,OPT113,DATA101"]),
+        [
+            exact("OPT101"),
+            exact("DATA101"),
+            exact("OPT113"),
+            exact("OPT102")
+        ]
+    );
+    // `--fix` without a selection leaves every file as it was.
+    let (code, _, stderr) = p.heki(&["check", "--fix"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stderr.starts_with("Fixed 0 issue(s) in 0 file(s).\n"),
+        "{stderr}"
+    );
+    for (path, text) in SLOWER_CODE {
+        assert_eq!(p.read(path), text, "{path}");
+    }
+    // Naming `OPT101` applies its rewrite, and only its.
+    let (code, _, stderr) = p.heki(&["check", "--extend-select", "OPT101", "--fix"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stderr.starts_with("Fixed 1 issue(s) in 1 file(s).\n"),
+        "{stderr}"
+    );
+    assert_eq!(
+        p.read("concat.py"),
+        "def squares(n: int) -> list[int]:\n    out = []\n    for i in range(n):\n        \
+         out.append(i * i)\n    return out\n"
+    );
+    for (path, text) in &SLOWER_CODE[1..] {
+        assert_eq!(p.read(path), *text, "{path}");
+    }
+}
+
 /// A blocking call on the event loop (`EFF101`, a bug) and two loops that compute the right
 /// result slowly (`OPT103` and `OPT110`, slowdowns).
 const BUG_AND_SLOWDOWNS: &str = "import time
@@ -774,9 +880,9 @@ fn the_text_output_counts_errors_and_warnings_in_the_report_order() {
     assert_eq!((code, out.as_str()), (0, improvements), "{err}");
     assert!(
         err.starts_with(
-            "\nChecked 1 file(s) (4 function(s)) with 13 rule(s) for changes to objects other code \
-             holds, blocking calls and other side effects, slow pandas and NumPy building, and \
-             slow code in loops: no errors, 2 warning(s) (1 heuristic).\n"
+            "\nChecked 1 file(s) (4 function(s)) with 9 rule(s) for changes to objects other code \
+             holds, blocking calls and other side effects, and slow code in loops: no errors, 2 \
+             warning(s) (1 heuristic).\n"
         ),
         "{err}"
     );

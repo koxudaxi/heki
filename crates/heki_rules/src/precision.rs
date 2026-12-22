@@ -211,7 +211,17 @@ impl Measurement {
 
     /// Whether the share of real harm, exactly, is below `percent`.
     pub fn real_harm_below(&self, percent: u32) -> bool {
-        let (numerator, denominator) = self.weighted_share(|s| s.harm);
+        self.share_below(|s| s.harm, percent)
+    }
+
+    /// Whether the share of the reports right about the code, exactly, is below `percent`.
+    pub fn right_below(&self, percent: u32) -> bool {
+        self.share_below(|s| s.right, percent)
+    }
+
+    /// Whether the share a count of each part stands for, exactly, is below `percent`.
+    fn share_below(&self, count: fn(&Stratum) -> u32, percent: u32) -> bool {
+        let (numerator, denominator) = self.weighted_share(count);
         100 * numerator < u128::from(percent) * denominator
     }
 
@@ -507,6 +517,9 @@ mod tests {
         assert!(!sampled([0, 3, 17, 8]).real_harm_below(10));
         assert!(!sampled([0, 2, 18, 0]).real_harm_below(10));
         assert!(sampled([1, 1, 37, 11]).real_harm_below(10));
+        // 7 of 10 right is exactly 70%, not below; 69 of 100 is.
+        assert!(!sampled([0, 0, 7, 3]).right_below(70));
+        assert!(sampled([0, 0, 69, 31]).right_below(70));
     }
 
     /// 50 sampled reports of 900 still given, 42 of them right and 20 of real harm, and 10

@@ -562,7 +562,7 @@ fn fixes_that_cannot_be_written_are_an_io_error() {
     std::fs::set_permissions(&path, read_only).unwrap();
     // The system's text for the error; none when running as root, who writes anyway.
     let denied = std::fs::OpenOptions::new().write(true).open(&path).err();
-    let (code, _, stderr) = p.check(&["--fix"]);
+    let (code, _, stderr) = p.check(&["--fix", "--extend-select", "OPT101"]);
     std::fs::set_permissions(&path, writable).unwrap();
     if let Some(denied) = denied {
         assert_eq!(code, 2, "{stderr}");
@@ -760,8 +760,9 @@ fn opt_rules_without_edits_and_per_rule_selection() {
         "{stdout}"
     );
     assert!(diags[0]["fix"].is_null());
-    // One `OPT` rule can be ignored while the others still run, also when it is selected.
-    let ignored = ["--extend-select", "OPT110", "--ignore", "OPT110"];
+    // One `OPT` rule can be ignored while the others selected still run, also when it is
+    // selected itself.
+    let ignored = ["--extend-select", "OPT101,OPT110", "--ignore", "OPT110"];
     let (_, stdout, _) = p.check(&[&ignored[..], &["--output-format", "json"]].concat());
     assert_eq!(hits(&stdout), vec![hit("a.py", 15, "OPT101")]);
 }

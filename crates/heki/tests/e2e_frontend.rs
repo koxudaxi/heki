@@ -2169,7 +2169,7 @@ fn rule_and_explain_commands() {
     }
     // Each rule's certainty, default severity, when it runs with no configuration, and fix.
     for (code, state) in [
-        ("OPT101", "exact warning default yes"),
+        ("OPT101", "exact warning opt-in yes"),
         ("EFF105", "exact warning opt-in no"),
         ("MUT114", "exact error default no"),
         ("MUT110", "exact warning default no"),
@@ -2248,7 +2248,13 @@ fn rule_and_explain_commands() {
             &one["activation"],
             &one["default_enabled"]
         ),
-        (&json!("exact"), &json!("default"), &json!(true))
+        (&json!("exact"), &json!("opt-in"), &json!(false))
+    );
+    let default: Value =
+        serde_json::from_str(&heki(&["rule", "EFF101", "--output-format", "json"]).1).unwrap();
+    assert_eq!(
+        (&default["activation"], &default["default_enabled"]),
+        (&json!("default"), &json!(true))
     );
     let contract: Value =
         serde_json::from_str(&heki(&["rule", "MUT201", "--output-format", "json"]).1).unwrap();
@@ -2484,9 +2490,16 @@ def flag_true():
     m[\"items\"].append(1)
 ",
         );
+    // `OPT101` is opt-in: the run names it, and the soundness lane walks the files for it.
     for version in ["py311", "py315"] {
-        let (code, stdout, stderr) =
-            p.check(&["--output-format", "json", "--target-version", version]);
+        let (code, stdout, stderr) = p.check(&[
+            "--output-format",
+            "json",
+            "--target-version",
+            version,
+            "--extend-select",
+            "OPT101",
+        ]);
         assert_eq!(code, 1, "{stderr}");
         let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
         let got: Vec<(&str, u64, &str, &str)> = diags

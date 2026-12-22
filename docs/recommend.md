@@ -55,7 +55,9 @@ every exact group, and `--focus types --diff` prints them as a patch
   that shows the reports they count (with the paths given; a rule the configuration ignores is
   left out of it, since `ignore` wins). The rules without reports here are on one line: how
   many, the exact ones by code, the experimental exact ones apart, and the number of heuristic
-  ones, which `--all` names. `--all`, a saved summary snapshot, or `--snapshot PATH` (when
+  ones, which `--all` names. A rule whose published measurement is right about the code in
+  under 70% of its reports is not suggested: it has no row, the command does not name it, its
+  reports are not counted, and only `--all` names it, on a line of its own. `--all`, a saved summary snapshot, or `--snapshot PATH` (when
   `IMP107` or `MUT103` is selected, e.g. `heki recommend --select IMP107 --snapshot base.json`)
   also shows how to run `IMP107` and `MUT103`.
 - **Rules the code already follows (contract candidates)**: the `write-owners`, `read-owners`,
@@ -252,6 +254,8 @@ other rules are listed with the reason they stay out:
   few of its exact reports, which fail a run once it is selected, were of real harm, and its
   published measurement covers only its heuristic reports;
 - experimental rules are listed apart, under "Optional", and never enabled;
+- a rule measured right about the code in under 70% of its reports is not listed: `--all` names
+  it, and the JSON output keeps its entry with that reason;
 - a rule the configuration ignores stays ignored;
 - `IMP107` (experimental, opt-in) and `MUT103` compare with a summary snapshot you save with
   `heki snapshot --write` (for `MUT103`, while the configuration enables `MUT103`), and run in
@@ -569,7 +573,7 @@ Rules to turn on
   MUT106        1      -  bug          87% (62-96%), n=15, 2026-12-04    27%        yes
   OPT110        1      0  slowdown     100% (93-100%), n=50, 2026-12-04  32%        no: slower code, not a bug
   see the 2 report(s): heki check app --extend-select MUT106,OPT110
-  No reports here: 39 rule(s); exact: EFF105, MUT101, OPT103, OPT111, OPT120, OPT121, OPT130; experimental and exact: MUT111; heki recommend --all names the 31 heuristic one(s)
+  No reports here: 38 rule(s); exact: DATA101, EFF105, MUT101, OPT101, OPT102, OPT103, OPT111, OPT113, OPT120, OPT121, OPT130; heki recommend --all names the 27 heuristic one(s)
 
 Rules the code already follows (contract candidates)
   effect-boundaries  app  medium

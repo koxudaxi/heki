@@ -97,6 +97,8 @@ fn watch_exits_with_the_last_reports_status() {
         .args([
             "check",
             "--heuristic",
+            "--extend-select",
+            "OPT101",
             "--watch",
             "--fix",
             "--output-format",
@@ -116,7 +118,13 @@ fn watch_exits_with_the_last_reports_status() {
     assert_eq!(diags[0]["severity"], "warning");
     let watch_status = |args: &[&str]| {
         common::heki_command()
-            .args(["check", "--heuristic", "--watch"])
+            .args([
+                "check",
+                "--heuristic",
+                "--extend-select",
+                "OPT101",
+                "--watch",
+            ])
             .args(args)
             .current_dir(&p.dir)
             .env("HEKI_WATCH_MAX_RUNS", "0")
@@ -954,11 +962,11 @@ fn watch_counts_withheld_reports_as_they_fold() {
             "app/b.py",
             &format!("from app.net import maybe_wait\n\n\nasync def k(flag: bool) -> None:\n{calls}"),
         )
-        // A heuristic `OPT101` report of no group (`x` escapes to `sink`): the counts of the
-        // files add up by rule.
+        // A heuristic `EFF102` report of no group (the loop makes a request only when `flag`
+        // is set): the counts of the files add up by rule.
         .write(
             "app/c.py",
-            "def build(items, sink):\n    x = []\n    for i in items:\n        x = x + [i]\n        sink(x)\n    return x\n",
+            "import requests\n\n\ndef fetch_all(urls, flag):\n    for u in urls:\n        if flag:\n            requests.get(u, timeout=5)\n",
         );
     let out = common::heki_command()
         .args(["check", "--watch", "--output-format", "concise"])

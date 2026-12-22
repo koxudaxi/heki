@@ -13,10 +13,16 @@ use std::process::Command;
 const UTIL: &str = "def helper():\n    return 1\n";
 const API: &str = "from pkg.util import helper\n\n\nasync def handler():\n    helper()\n\n\ndef build(items):\n    x = []\n    for i in items:\n        x = x + [i]\n    return x\n";
 
+/// A project configuration that selects `OPT101`, an opt-in rule whose reports carry the rewrite
+/// the code actions offer.
+const SELECTS_OPT101: &str =
+    "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"OPT101\"]\n";
+
 #[test]
 fn lsp_session_publishes_fixes_and_cuts_off_unchanged_summaries() {
     let p = Project::new("lsp");
-    p.write("pkg/__init__.py", "")
+    p.write("pyproject.toml", SELECTS_OPT101)
+        .write("pkg/__init__.py", "")
         .write("pkg/util.py", UTIL)
         .write("pkg/api.py", API);
     let api = uri(&p.dir.join("pkg/api.py"));
@@ -193,7 +199,7 @@ fn lsp_session_publishes_fixes_and_cuts_off_unchanged_summaries() {
 #[test]
 fn lsp_alias_and_files_outside_the_project() {
     let p = Project::new("lsp_alias");
-    p.write(
+    p.write("pyproject.toml", SELECTS_OPT101).write(
         "a.py",
         "def f(items):\n    x = []\n    for i in items:\n        x = x + [i]\n    return x\n",
     );
@@ -307,7 +313,10 @@ fn lsp_unsaved_and_outside_documents_and_stats_before_indexing() {
     let outside = Project::new("lsp_unsaved_outside");
     p.write("pkg/__init__.py", "")
         .write("pkg/util.py", UTIL)
-        .write("heki.toml", "[lint]\nextend-select = [\"MUT101\"]\n");
+        .write(
+            "heki.toml",
+            "[lint]\nextend-select = [\"MUT101\", \"OPT101\"]\n",
+        );
     outside.write("x.py", API);
     let mut lsp = Lsp::start(&p.dir, &["server", "--stdio"]);
     // No root in `initialize`: the working directory is the workspace.
@@ -811,7 +820,8 @@ fn lsp_code_actions_only_edit_the_analyzed_version() {
     let p = Project::new("lsp_stale_actions");
     let text =
         "def f(items):\n    x = []\n    for i in items:\n        x = x + [i]\n    return x\n";
-    p.write("a.py", text);
+    p.write("pyproject.toml", SELECTS_OPT101)
+        .write("a.py", text);
     let a = uri(&p.dir.join("a.py"));
     let mut lsp = ready_server(
         &p,
@@ -1617,14 +1627,15 @@ fn lsp_follows_imports_by_the_own_name_of_a_root_that_is_a_package() {
     lsp.stop(true);
 }
 
-/// A heuristic report: handing the list to `sink` blocks the proof of the rewrite.
-const API_BLOCKED: &str = "def build(items, sink):\n    x = []\n    for i in items:\n        x = x + [i]\n        sink(x)\n    return x\n";
+/// A heuristic report of the default rule `EFF101`: the wait may be zero.
+const API_MAYBE_BLOCKING: &str =
+    "import time\n\n\nasync def handler(delay):\n    time.sleep(delay)\n";
 
 #[test]
 fn the_server_runs_the_heuristic_rules_as_the_command_line_and_the_configuration_say() {
     let p = Project::new("lsp_heuristic");
     p.write("pkg/__init__.py", "")
-        .write("pkg/api.py", API_BLOCKED);
+        .write("pkg/api.py", API_MAYBE_BLOCKING);
     let api = uri(&p.dir.join("pkg/api.py"));
     let published = |args: &[&str]| {
         let mut lsp = Lsp::start(&p.dir, args);
@@ -1635,7 +1646,7 @@ fn the_server_runs_the_heuristic_rules_as_the_command_line_and_the_configuration
         lsp.notify("initialized", json!({}));
         lsp.notify(
             "textDocument/didOpen",
-            json!({"textDocument": {"uri": api, "languageId": "python", "version": 1, "text": API_BLOCKED}}),
+            json!({"textDocument": {"uri": api, "languageId": "python", "version": 1, "text": API_MAYBE_BLOCKING}}),
         );
         lsp.settle();
         let codes = codes(&lsp.latest.get(&api).cloned().unwrap_or_default());
@@ -1644,7 +1655,7 @@ fn the_server_runs_the_heuristic_rules_as_the_command_line_and_the_configuration
     };
     // `Lsp::start` passes `--heuristic`; `--no-heuristic` after it wins: the exact rule then
     // withholds its heuristic report.
-    assert_eq!(published(&["server"]), ["OPT101"]);
+    assert_eq!(published(&["server"]), ["EFF101"]);
     assert_eq!(
         published(&["server", "--no-heuristic"]),
         Vec::<String>::new()
@@ -1659,9 +1670,9 @@ fn the_server_runs_the_heuristic_rules_as_the_command_line_and_the_configuration
     );
     p.write(
         "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"OPT101\"]\n",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"EFF101\"]\n",
     );
-    assert_eq!(published(&["server", "--no-heuristic"]), ["OPT101"]);
+    assert_eq!(published(&["server", "--no-heuristic"]), ["EFF101"]);
 }
 
 /// Work in flight does not keep a server whose client went away. The index load waits on a
@@ -3320,7 +3331,8 @@ fn lsp_code_action_rejects_diagnostics_from_previous_document_instance() {
     let b_text = "y = 1\n";
 
     let p = Project::new("lsp_code_action_reopened_instance");
-    p.write("pkg/__init__.py", "")
+    p.write("pyproject.toml", SELECTS_OPT101)
+        .write("pkg/__init__.py", "")
         .write("pkg/unrelated.py", "z = 0\n")
         .write("pkg/a.py", a_v1)
         .write("pkg/b.py", b_text);
@@ -3671,7 +3683,8 @@ fn lsp_unchanged_queued_save_preserves_code_actions() {
     let a_text = "def f(xs):\n    x = []\n    for i in xs:\n        x = x + [i]\n    return x\n";
 
     let p = Project::new("lsp_unchanged_save_code_actions");
-    p.write("pkg/__init__.py", "")
+    p.write("pyproject.toml", SELECTS_OPT101)
+        .write("pkg/__init__.py", "")
         .write("pkg/unrelated.py", "z = 0\n")
         .write("pkg/a.py", a_text);
     let unrelated = uri(&p.dir.join("pkg/unrelated.py"));

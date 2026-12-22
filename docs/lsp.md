@@ -92,7 +92,7 @@ change of the file loads the folder again.
   (`codeDescription`).
 - `heki server --heuristic` (or `--no-heuristic`) overrides `lint.heuristic` of the
   configuration, as on the command line.
-- Quick fixes for the safe `OPT101` / `OPT102` rewrites, and a quick fix that is not preferred
+- Quick fixes for the safe rewrites of the `OPT` rules the configuration selects, and a quick fix that is not preferred
   for the unsafe `MUT118` fix (`heki check --fix --unsafe-fixes`).
 - `refactor.rewrite.heki` code actions for the proven-safe size-dependent rewrites. A fix whose
   result would not parse is never offered, as `heki check --fix` refuses it.

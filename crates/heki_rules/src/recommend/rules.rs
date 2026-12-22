@@ -1,7 +1,8 @@
 //! "Rules to turn on": every rule the current selection leaves off, and every exact
 //! rule whose heuristic reports it withholds, with the reports it would add on this project,
 //! the published measurement of how often its reports are right, and whether the block enables
-//! it ([`RULE_POLICY`]).
+//! it ([`RULE_POLICY`]). A rule measured right in fewer than [`MIN_RIGHT_PERCENT`] of its
+//! reports is not suggested: the section names it only with `--all`, without its reports.
 
 use super::{Analyzed, BaselineSplit, printed};
 use crate::experimental::experimental_rule;
@@ -39,6 +40,16 @@ const IGNORED: &str = "the configuration ignores it";
 /// The least share of real harm, in percent, a published measurement of a rule the block
 /// enables may show.
 pub const MIN_REAL_HARM_PERCENT: u32 = 10;
+
+/// The least share of reports right about the code, in percent, a published measurement of a
+/// rule the section suggests may show.
+pub const MIN_RIGHT_PERCENT: u32 = 70;
+
+/// Whether the published measurement of the rule `code` is below [`MIN_RIGHT_PERCENT`]: the
+/// section then counts none of its reports and names it in no command.
+fn below_precision_bar(code: &str) -> bool {
+    precision::measurement(code).is_some_and(|m| m.right_below(MIN_RIGHT_PERCENT))
+}
 
 /// Every rule, with how `heki recommend` treats it.
 pub const RULE_POLICY: &[(&str, RulePolicy)] = &[
@@ -351,6 +362,11 @@ fn decide(
     if current.is_ignored(rule.code) {
         return out(IGNORED);
     }
+    if below_precision_bar(rule.code) {
+        return out(&format!(
+            "right about the code in under {MIN_RIGHT_PERCENT}% of its measured reports"
+        ));
+    }
     if advice.experimental {
         return out("experimental");
     }
@@ -384,11 +400,12 @@ pub(super) struct ShownByCheck {
 }
 
 /// The command naming in `extend-select` every rule with reports here, in the order the section
-/// lists them, but those the configuration ignores; `None` when there is none. A rule's reports do
-/// not depend on the other rules selected, so its count holds among the others.
+/// lists them, but those the configuration ignores and those it does not suggest; `None` when
+/// there is none. A rule's reports do not depend on the other rules selected, so its count holds
+/// among the others.
 pub(super) fn shown_by_check(rules: &[RuleAdvice], analyzed: &Analyzed) -> Option<ShownByCheck> {
     let mut named: Vec<&RuleAdvice> = (rules.iter())
-        .filter(|r| r.reports > Some(0) && r.reason != IGNORED)
+        .filter(|r| r.reports > Some(0) && r.reason != IGNORED && !below_precision_bar(&r.code))
         .collect();
     named.sort_by_key(|r| r.experimental);
     if named.is_empty() {
@@ -487,7 +504,11 @@ pub(super) fn render(
         "  rule    reports  exact{regressions}  consequence  right about the code (published)  \
          real harm  block"
     );
-    let counted: Vec<&RuleAdvice> = rules.iter().filter(|r| r.reports > Some(0)).collect();
+    let (unsuggested, suggested): (Vec<&RuleAdvice>, Vec<&RuleAdvice>) =
+        rules.iter().partition(|r| below_precision_bar(&r.code));
+    let counted: Vec<&RuleAdvice> = (suggested.iter().copied())
+        .filter(|r| r.reports > Some(0))
+        .collect();
     let row = |out: &mut String, r: &RuleAdvice| {
         let (right, harm) = measured(r.measurement.as_ref());
         let exact = if r.certainty == Certainty::Heuristic.word() {
@@ -545,7 +566,20 @@ pub(super) fn render(
             styles.command(&shown.command)
         );
     }
-    quiet_rules(out, rules, text.all, styles);
+    quiet_rules(out, &suggested, text.all, styles);
+    if text.all && !unsuggested.is_empty() {
+        let mut codes: Vec<&str> = unsuggested.iter().map(|r| r.code.as_str()).collect();
+        codes.sort_unstable();
+        let codes: Vec<String> = (codes.iter())
+            .map(|code| styles.rule_code(code).to_string())
+            .collect();
+        let _ = writeln!(
+            out,
+            "  Not suggested, right about the code in under {MIN_RIGHT_PERCENT}% of their \
+             measured reports: {}",
+            codes.join(", ")
+        );
+    }
     if text.all || text.snapshot_saved {
         for r in rules.iter().filter(|r| r.reports.is_none()) {
             let _ = writeln!(
@@ -561,8 +595,10 @@ pub(super) fn render(
 /// The rules without reports here, on one line: the exact ones by code, the experimental ones
 /// apart, and the heuristic ones counted, or with `all` named. Every one is off: a rule that
 /// runs and withholds nothing is not listed.
-fn quiet_rules(out: &mut String, rules: &[RuleAdvice], all: bool, styles: &Stylesheet) {
-    let mut quiet: Vec<&RuleAdvice> = rules.iter().filter(|r| r.reports == Some(0)).collect();
+fn quiet_rules(out: &mut String, rules: &[&RuleAdvice], all: bool, styles: &Stylesheet) {
+    let mut quiet: Vec<&RuleAdvice> = (rules.iter().copied())
+        .filter(|r| r.reports == Some(0))
+        .collect();
     quiet.sort_unstable_by(|a, b| a.code.cmp(&b.code));
     let exact = |r: &&&RuleAdvice| r.certainty == Certainty::Exact.word();
     let codes = |rules: Vec<&&RuleAdvice>| -> String {
@@ -622,5 +658,56 @@ mod tests {
             }
         }
         assert_eq!(RULE_POLICY.len(), CORE_RULES.len());
+    }
+
+    /// The rules the section does not suggest are opt-in rules with a published measurement,
+    /// none of them a default rule: a default rule's reports are shown without being asked for.
+    #[test]
+    fn the_rules_below_the_precision_bar_are_opt_in() {
+        let below: Vec<&str> = (CORE_RULES.iter())
+            .filter(|r| r.activation != Activation::Contract && below_precision_bar(r.code))
+            .map(|r| {
+                assert_eq!(r.activation, Activation::OptIn, "{}", r.code);
+                r.code
+            })
+            .collect();
+        assert_eq!(below, ["MUT111", "MUT112", "EFF112", "EFF114", "EFF117"]);
+        assert!(!below_precision_bar("EFF101") && !below_precision_bar("MUT103"));
+    }
+
+    /// The line names an experimental exact rule apart from the stable ones. The rows are
+    /// written out here, as no rule the section counts is experimental and exact.
+    #[test]
+    fn the_quiet_line_names_experimental_exact_rules_apart() {
+        let row = |code: &str, certainty: Certainty, experimental: bool| RuleAdvice {
+            code: code.to_owned(),
+            slug: String::new(),
+            certainty: certainty.word(),
+            activation: Activation::OptIn,
+            experimental,
+            consequence: Consequence::Bug,
+            enabled_now: false,
+            reports: Some(0),
+            exact: 0,
+            heuristic: 0,
+            baseline: None,
+            measurement: None,
+            in_block: false,
+            reason: String::new(),
+            caveats: Vec::new(),
+        };
+        let rows = [
+            row("MUT101", Certainty::Exact, false),
+            row("MUT111", Certainty::Exact, true),
+            row("EFF106", Certainty::Heuristic, false),
+        ];
+        let rows: Vec<&RuleAdvice> = rows.iter().collect();
+        let mut out = String::new();
+        quiet_rules(&mut out, &rows, true, &Stylesheet::plain());
+        assert_eq!(
+            out,
+            "  No reports here: 3 rule(s); exact: MUT101; experimental and exact: MUT111; \
+             heuristic: EFF106\n"
+        );
     }
 }

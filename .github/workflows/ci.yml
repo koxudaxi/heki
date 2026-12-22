@@ -799,13 +799,13 @@ jobs:
           printf 'repos:\n  - repo: %s\n    rev: %s\n    hooks:\n      - id: heki\n' \
             "$HOOK_REPOSITORY" "$(git -C "$HOOK_REPOSITORY" rev-parse HEAD)" > .pre-commit-config.yaml
           printf '[project]\nname = "hook-check"\n' > pyproject.toml
-          printf 'def concat(items):\n    out = []\n    for x in items:\n        out = out + [x]\n    return out\n' > app/slow.py
+          printf 'def numbers():\n    yield 1\n\n\ndef run() -> None:\n    numbers()\n' > app/unused.py
           git init --quiet
           git add .
           # A warning does not fail the hook, and the hook sets `verbose: true`, so a passing run
           # still prints it.
           hook --all-files
-          grep -qF "app/slow.py:4:9: OPT101 (list-quadratic-concat) [warning]" ../output.txt
+          grep -qF "app/unused.py:6:5: EFF116 (generator-never-iterated) [warning]" ../output.txt
           # An exact error fails it.
           printf 'import time\n\n\nasync def handler() -> None:\n    time.sleep(1)\n' > app/handler.py
           git add .

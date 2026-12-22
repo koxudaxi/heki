@@ -203,6 +203,24 @@ def test_a_command_must_pin_the_workspace_version(monkeypatch) -> None:
     ]
 
 
+def test_an_action_example_must_use_the_release_tag(monkeypatch) -> None:
+    version = workspace_version()
+    used = {"docs/adoption.md": [f"v{version}", "v0"], "docs/coding-agents.md": []}
+    monkeypatch.setattr(set_release_versions, "action_refs", lambda root: used)
+    assert build_docs.stale_release_pins() == [
+        f"docs/adoption.md: koxudaxi/heki@v0, not koxudaxi/heki@v{version}",
+        "docs/coding-agents.md: no use of `koxudaxi/heki@`",
+    ]
+
+
+def test_a_use_of_the_action_in_a_page_the_release_does_not_rewrite_fails(monkeypatch) -> None:
+    monkeypatch.setattr(set_release_versions, "ACTION_REF_DOCS", ("docs/adoption.md",))
+    assert build_docs.stale_release_pins() == [
+        "docs/coding-agents.md: uses `koxudaxi/heki@`, whose ref a release does not rewrite (add "
+        "the page to ACTION_REF_DOCS in scripts/set_release_versions.py)"
+    ]
+
+
 def test_a_pin_in_a_page_the_release_does_not_rewrite_fails(monkeypatch) -> None:
     listed = tuple(n for n in set_release_versions.PACKAGE_PIN_DOCS if n != "docs/coding-agents.md")
     monkeypatch.setattr(set_release_versions, "PACKAGE_PIN_DOCS", listed)

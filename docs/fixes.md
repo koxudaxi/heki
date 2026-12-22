@@ -7,21 +7,22 @@ must prove.
 ## Fix commands
 
 ```console
-$ heki check --diff                              # preview (exit code 1 when something would change)
-$ heki check --fix                               # apply the safe fixes of the rules that run
-$ heki check --fix --extend-select OPT110        # also the proven-safe OPT110 rewrites
+$ heki check --extend-select OPT101,OPT102 --diff # preview (exit code 1 when something would change)
+$ heki check --extend-select OPT101,OPT102 --fix  # apply the safe fixes of the rules that run
+$ heki check --fix --extend-select OPT110        # the proven-safe OPT110 rewrites
 $ heki check --fix --unsafe-fixes                # also the unsafe fixes
 ```
 
 - A fix comes with a report: `--fix` applies only the fixes of the reports shown. A report whose
   rewrite heki proves safe has a safe fix, and it is [exact](precision.md#certifications) only
   when its other premises hold too: an `OPT120` report in a `while` loop is heuristic even when
-  its rewrite is proven safe, because the loop's trip count is open. `OPT101` and `OPT102`
-  run by default, so a run without configuration applies their fixes. Over another loop than one
-  the data sizes, an `OPT101` or `OPT102` rewrite is heuristic, and its fix applies with
-  `--heuristic` or when its rule is selected.
+  its rewrite is proven safe, because the loop's trip count is open.
+- Every `OPT` rule is opt-in: it runs, and `--fix` applies its fixes, when `select` or
+  `extend-select` names it. A run without a selection applies none of them. The rewrites of
+  `OPT101` and `OPT102` are faster for every input, so a project that wants them names the two
+  rules in `extend-select`.
 - The size-dependent rules (`OPT103`, `OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130`) are
-  opt-in: their rewrites are proven, but the loops they report were rarely large enough to matter
+  exact too, but the loops they report were rarely large enough to matter
   ([Rule precision](precision.md#certifications)).
 - `--fix` applies the safe fixes of every rule that runs. Selecting a size-dependent rule with a
   rewrite (`OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130`, but not `OPT103`, which has no
@@ -84,9 +85,9 @@ containers can differ in it.
 
 | Profitability | Rules | Certainty | Applied by |
 | ------------- | ----- | --------- | ---------- |
-| Unconditional (faster from the first iteration) | `OPT101`, `OPT102` | exact (the proven reports) | `heki check --fix` |
-| Size-dependent | `OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130` (opt-in) | exact (the proven reports over a loop the data sizes) | `heki check --fix` with the rule selected |
-| Size-dependent, no rewrite | `OPT103` (opt-in), `OPT112`, `OPT113` | `OPT103` exact (the proven reports over a loop the data sizes), `OPT113` exact (its exact tier; a join on `==` or on `in` against the inner item, where no project subclass of a container the join reads defines the method it calls), `OPT112` heuristic | none: suggestion only |
+| Unconditional (faster from the first iteration) | `OPT101`, `OPT102` | exact (the proven reports) | `heki check --fix` with the rule selected |
+| Size-dependent | `OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130` | exact (the proven reports over a loop the data sizes) | `heki check --fix` with the rule selected |
+| Size-dependent, no rewrite | `OPT103`, `OPT112`, `OPT113` | `OPT103` exact (the proven reports over a loop the data sizes), `OPT113` exact (its exact tier; a join on `==` or on `in` against the inner item, where no project subclass of a container the join reads defines the method it calls), `OPT112` heuristic | none: suggestion only |
 
 ### When the size is fixed
 

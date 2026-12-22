@@ -241,7 +241,7 @@ fn the_diagnostics_array_meets_its_schema() {
     );
     let mut all = Vec::new();
     for (p, args) in [
-        (&chain, vec!["--heuristic"]),
+        (&chain, vec!["--heuristic", "--extend-select", "OPT101"]),
         (&owners, vec!["--select", "MUT201"]),
         (&counted, vec!["--select", "MUT203"]),
         (&blind, vec!["--select", "EFF201"]),

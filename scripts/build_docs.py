@@ -229,8 +229,8 @@ def rules_index(rules: list[dict], policy: str) -> str:
         "certified and what each one measured. Each rule's page says what a report states.",
         "",
         "- The default rules are exact. They run by default, and for a prefix such as `EFF` or "
-        "`ALL`. A report of a default rule that did not establish every premise (an `OPT` "
-        "report whose rewrite is not proven) is shown with `lint.heuristic = true` "
+        "`ALL`. A report of a default rule that did not establish every premise (an `EFF101` "
+        "report of a blocking call that only some paths make) is shown with `lint.heuristic = true` "
         "(`--heuristic`) or when `select` / `extend-select` names the rule's code or name.",
         "- The opt-in rules marked 🔌 run only when `select` / `extend-select` names their exact "
         "code or name, and then show every report. A prefix or `ALL` never selects them.",
@@ -694,8 +694,9 @@ def hand_written_pages() -> list[Path]:
 
 def stale_release_pins() -> list[str]:
     """The pins of a heki release in the pages that are not the workspace version: the pre-commit
-    examples' `rev:` and the commands' `heki==`, which `set_release_versions.py` rewrites at a
-    release, and every `heki==` of a hand-written page it does not rewrite."""
+    examples' `rev:`, the commands' `heki==`, and the refs of the GitHub Action, which
+    `set_release_versions.py` rewrites at a release, and every `heki==` or use of the action of a
+    hand-written page it does not rewrite."""
     version = set_release_versions.manifest_versions(ROOT)[set_release_versions.WORKSPACE_VERSION]
     stale = []
     for name, revs in set_release_versions.precommit_revs(ROOT).items():
@@ -706,13 +707,26 @@ def stale_release_pins() -> list[str]:
         if not pins:
             stale.append(f"{name}: no `heki==` pin")
         stale += [f"{name}: heki=={pin}, not heki=={version}" for pin in pins if pin != version]
+    action = "koxudaxi/heki@"
+    for name, refs in set_release_versions.action_refs(ROOT).items():
+        if not refs:
+            stale.append(f"{name}: no use of `{action}`")
+        stale += [
+            f"{name}: {action}{ref}, not {action}v{version}" for ref in refs if ref != f"v{version}"
+        ]
     rewritten = {ROOT / name for name in set_release_versions.PACKAGE_PIN_DOCS}
+    action_pages = {ROOT / name for name in set_release_versions.ACTION_REF_DOCS}
     for page in hand_written_pages():
         text = page.read_text(encoding="utf-8")
         if page not in rewritten and set_release_versions.PACKAGE_PIN.search(text):
             stale.append(
                 f"{shown(page)}: pins `heki==`, which a release does not rewrite "
                 "(add the page to PACKAGE_PIN_DOCS in scripts/set_release_versions.py)"
+            )
+        if page not in action_pages and set_release_versions.ACTION_REF.search(text):
+            stale.append(
+                f"{shown(page)}: uses `{action}`, whose ref a release does not rewrite "
+                "(add the page to ACTION_REF_DOCS in scripts/set_release_versions.py)"
             )
     return stale
 
