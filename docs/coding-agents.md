@@ -305,7 +305,7 @@ each wall's name (`heki check --update-baseline --record-contract package-entrie
 # heki.toml
 baseline = "heki-baseline.toml"
 
-[[import-boundaries]]   # experimental
+[[import-boundaries]]
 name = "package-entries"
 entry-packages = ["app.billing", "app.shipping"]
 forbid-imports = ["<private>"]

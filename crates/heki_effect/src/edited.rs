@@ -504,6 +504,8 @@ impl ModuleImports {
             names_read: self.names_read.clone(),
             loads_dynamically: self.loads_dynamically,
             modules_placed: self.modules_placed.clone(),
+            switches_lazy_imports: self.switches_lazy_imports,
+            guarded_names: self.guarded_names.clone(),
         }
     }
 }

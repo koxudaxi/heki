@@ -2,17 +2,9 @@
 
 # import-boundary-violation (IMP201)
 
-Family: Imports (IMP) · Heuristic · Contract · Experimental · Severity `error` (a bug) · No automatic fix
+Family: Imports (IMP) · Exact · Contract · Severity `error` (a bug) · No automatic fix
 
 An import that an `import-boundaries` contract does not allow: a forbidden module, or one outside the allowed imports.
-
-!!! note "Heuristic"
-
-    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when its contract is declared. Of 9 sampled reports (round 6, 2026-12-17), 100% were right about the code. See [Rule Precision](../precision.md).
-
-!!! warning "Experimental"
-
-    It is new: its reports are heuristic until a review of its reports on real code bases certifies its claim. Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable and runs when its code or name is selected. See [Experimental Features](../experimental.md).
 
 ## What it does
 Checks the imports of the modules a `[[tool.heki.import-boundaries]]` contract judges against the
@@ -103,7 +95,31 @@ Its premises:
   the submodule taken as an import of the package. With `reach`, a chain of imports of the
   classes the contract counts leads to it, each step loading the next module or, first, its
   parent package. An import whose module heki cannot name gives no report (`IMP202` reports it
-  with `unresolved = "report"`).
+  with `unresolved = "report"`). The report is exact when all of this holds for the import and
+  for each step of the chain, and heuristic otherwise:
+    - The import is an `import` or `from` statement. A call (`importlib.import_module`,
+      `__import__`) and a value read with `module-reads` leave the premise open.
+    - One file of the project has the module's name, at the path the name spells, below the same
+      directory as the packages above it, and Python finds no other one first. Open for a module
+      outside the project, a name that two files have (a stub beside its module included), a
+      private name (`__impl`), which Python spells differently in a class, and any import of a
+      file whose code may change the import system: it stores in `sys.path` or `sys.modules` or
+      hands them to a call, calls `exec`, `eval`, or `importlib.util`, or sets an attribute whose
+      name heki does not know. It is open for a whole project when one file names
+      `sys.set_lazy_imports`.
+      A full name is open too when it is `__main__` or in the standard library, when a directory
+      above the importer has a file or directory of its first name (`tests/utils.py` for
+      `import utils` in `tests/test_a.py`), and in a project whose root is a package.
+    - For `from a import c` of a submodule, `a` has an `__init__.py` that binds no `c`, also not
+      under a guard or `TYPE_CHECKING`, and has no module `__getattr__` and no star import, no other
+      module stores `a.c`, and `c` does not start with two underscores, as the names Python itself sets
+      on a module do. For `from a import c` of a value of `a`, a statement at the top level of
+      `a/__init__.py` binds `c`, or a star import does, and the directory of `a` has no Python
+      file or directory `c`.
+    - The import stands at the top level of the module body or, for the importer's own import, of
+      a function body: in no `if` statement (`if TYPE_CHECKING:` is one), `try`, `match`, loop,
+      `with` statement, or class body, after no statement that may return from the function, and it
+      is not `lazy`.
 - **Breaks the contract**: the module matches `forbid-imports` and neither `allow-imports`
   nor `relative-imports`, or misses both when `forbid-imports` is not set, or it matches
   `relative-imports` and the importer's own import names it by its full name. For `<private>`:
@@ -112,9 +128,16 @@ Its premises:
   module. For `entry-packages`: an entry names a package above the module, the importer's
   module name places it outside that package, and the importer's file is no test module. No
   import pair of `exclude` accepts the import. A by-name import gives names heki knows whole, and
-  every one of them does. Established from the contract.
+  every one of them does. Established from the contract. With `reach`, a report of
+  `from a import c` names the submodule `a.c` also where the package `a` is what breaks the
+  contract: heuristic when the contract allows `a.c`.
 
-A report says where an import is written, never that a branch around it is taken.
+A report says where an import is written, never that a branch around it is taken. An exact one is
+about a run that reaches the import: code before it may raise or end the program first. It takes
+the project's modules to be found through its source roots as they are configured
+([R4](../precision.md#what-a-report-states)): it does not follow the directory of the script a
+program starts with, which Python searches first for every module it loads, or source roots inside
+one another.
 
 ## Why is this bad?
 An import is how one part of a program comes to depend on another. A leaf module that imports a

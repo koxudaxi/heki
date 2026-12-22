@@ -69,6 +69,17 @@ struct Kind {
     rule: &'static str,
 }
 
+impl Kind {
+    /// The tier of its report: an import of a project module is established, and no other kind of
+    /// contract has an exact tier.
+    fn tier(&self) -> &'static str {
+        match self.rule {
+            "IMP201" => "exact",
+            _ => "heuristic",
+        }
+    }
+}
+
 const KINDS: &[Kind] = &[
     Kind {
         key: "write-owners",
@@ -208,7 +219,7 @@ fn without_severities(format: &str, out: &str) -> (Vec<Value>, Value) {
 }
 
 /// `fail = true` makes each report of the contract an `error` and changes nothing else in the
-/// output. Without it a heuristic report of a contract is a `warning`.
+/// output. Without it a report of a contract, exact or heuristic, is a `warning`.
 #[test]
 fn fail_true_changes_only_the_severity_of_the_reports() {
     for kind in KINDS {
@@ -220,13 +231,13 @@ fn fail_true_changes_only_the_severity_of_the_reports() {
             assert!(!plain.is_empty(), "{} {format}", kind.key);
             if format == "concise" {
                 // The label is the report's final severity: only that differs.
-                assert!(
-                    plain.contains("[warning, heuristic]"),
-                    "{} {plain}",
-                    kind.key
-                );
+                let label = |severity: &str| match kind.tier() {
+                    "exact" => format!("[{severity}]"),
+                    tier => format!("[{severity}, {tier}]"),
+                };
+                assert!(plain.contains(&label("warning")), "{} {plain}", kind.key);
                 assert_eq!(
-                    plain.replace("[warning, heuristic]", "[error, heuristic]"),
+                    plain.replace(&label("warning"), &label("error")),
                     failing,
                     "{} {format}",
                     kind.key
@@ -251,13 +262,13 @@ fn fail_true_changes_only_the_severity_of_the_reports() {
         let with = project("fail_tier", kind, "fail = true\n");
         let (_, out, _) = check(&with, &["--output-format", "json"]);
         for d in reports(&out) {
-            assert_eq!(d["certainty"], "heuristic", "{} {d:#}", kind.key);
+            assert_eq!(d["certainty"], kind.tier(), "{} {d:#}", kind.key);
         }
     }
 }
 
-/// A GitHub annotation has the severity of its report: a heuristic report of a contract is a
-/// warning, and with `fail = true` an error. Nothing else in the line changes.
+/// A GitHub annotation has the severity of its report: a report of a contract is a warning, and
+/// with `fail = true` an error. Nothing else in the line changes.
 #[test]
 fn a_github_annotation_of_a_failing_contract_is_an_error() {
     let level_and_rest = |line: &str| -> (String, String) {

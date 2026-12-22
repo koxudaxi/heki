@@ -9,6 +9,7 @@
 mod circular;
 mod cuts;
 mod distributions;
+mod established;
 mod handlers;
 mod imported;
 mod loading;
@@ -16,6 +17,8 @@ mod loading;
 pub use circular::CircularFailure;
 pub use cuts::{ChainStep, path_cuts};
 pub use distributions::{DeclaredOnly, Distributions};
+pub use established::Unproved;
+use established::{Established, namespace_submodule};
 pub use handlers::ImportFailure;
 pub(crate) use handlers::ImportHandlers;
 pub use imported::{ImportedModule, ImportedModules, ImportedName, MAX_IMPORTED, STATEMENT};
@@ -186,6 +189,10 @@ pub struct ImportSite {
     /// The site runs on every path through its function's body to a normal return, outside
     /// loops; never established in a class body.
     pub unconditional: bool,
+    /// A statement at the top level of the module body or of the function body it is in
+    /// ([`heki_semantic::TopLevel`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub top_level: bool,
     /// A lazy import (PEP 810): it loads where a read of its name first runs, not where it is
     /// written.
     #[serde(default)]
@@ -308,6 +315,12 @@ pub struct ModuleImports {
     /// one, when other code gets the table, or when the code adds a finder.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub modules_placed: BTreeSet<Named>,
+    /// The file names `sys.set_lazy_imports`, which changes when the imports of every module run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub switches_lazy_imports: bool,
+    /// The names a package binds in no statement at the top level of its body.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub guarded_names: BTreeSet<String>,
 }
 
 /// The name of [`ModuleImports::names_read`] for any name of any module, private ones
@@ -338,6 +351,8 @@ impl ModuleImports {
             && self.names_read == other.names_read
             && self.loads_dynamically == other.loads_dynamically
             && self.modules_placed == other.modules_placed
+            && self.switches_lazy_imports == other.switches_lazy_imports
+            && self.guarded_names == other.guarded_names
     }
 
     /// Whether the module may have bound `name` before its site `k` runs: it binds the name
@@ -937,6 +952,8 @@ pub(crate) fn module_imports(
         names_read,
         loads_dynamically,
         modules_placed,
+        switches_lazy_imports: input.source.contains("set_lazy_imports"),
+        guarded_names: established::guarded_names(input),
     })
 }
 
@@ -1217,6 +1234,7 @@ fn statement_site(
         handled,
         raised_again,
         unconditional,
+        top_level: input.semantic.top_level.holds_import(span),
         lazy: is_lazy,
         lazy_allowed,
         read_while_loading: false,
@@ -1328,6 +1346,8 @@ pub struct ImportGraph<'i> {
     external_ids: FxHashMap<String, u32>,
     /// Per project module, the file defining it.
     paths: Vec<&'i Path>,
+    /// Which import statements load the one project file heki names for them.
+    established: Established<'i>,
     /// Per project module, its sites and what each loads; `None` for a module heki has no
     /// import facts of (a file it could not read).
     sites: Vec<Option<Vec<(&'i ImportSite, Target)>>>,
@@ -1345,15 +1365,6 @@ pub struct ImportGraph<'i> {
     /// Per project module, whether it defines its `__getattr__` before its body can load a module
     /// of the project ([`ModuleImports::hook_comes_first`]); made at the first question.
     hook_first: Vec<OnceCell<bool>>,
-}
-
-/// The submodule `from package import name` loads when `package` is a namespace package of the
-/// project, a directory without `__init__.py` holding the project module `package.name`
-/// (`from tests import helpers` beside `tests/helpers.py`): no code of the package binds `name`,
-/// so the import loads the submodule.
-fn namespace_submodule(package: &str, name: &str, decls: &ProjectDecls) -> Option<String> {
-    let submodule = format!("{package}.{name}");
-    (decls.module(package).is_none() && decls.holds_module(&submodule)).then_some(submodule)
 }
 
 impl<'i> ImportGraph<'i> {
@@ -1421,6 +1432,7 @@ impl<'i> ImportGraph<'i> {
             crate::module_precedence(&a.path).cmp(&crate::module_precedence(&b.path))
         });
         // The greatest of the files sharing a module name is its owner.
+        let established = Established::of(&files);
         let owners: FxHashMap<&str, &'i FileSummary> = files
             .into_iter()
             .map(|f| (f.module_name.as_str(), f))
@@ -1441,6 +1453,7 @@ impl<'i> ImportGraph<'i> {
                 .collect(),
             externals,
             paths: Vec::new(),
+            established,
             sites: Vec::new(),
             facts: Vec::new(),
             loads: Vec::new(),
@@ -1572,23 +1585,6 @@ impl<'i> ImportGraph<'i> {
             },
             other => other,
         }
-    }
-
-    /// Whether `from package import name` takes what the package's `__getattr__` returns and
-    /// loads no submodule: the hook returns a value for the name with no code that could load
-    /// it ([`ProjectDecls::plain_hook_serves`]), and is defined before the package's body can
-    /// load a module that imports the name while the package still loads
-    /// ([`ModuleImports::hook_comes_first`]). Otherwise the import loads the submodule when the
-    /// hook is missing or raises for the name, or loads it itself.
-    fn hook_gives(&self, package: &str, name: &str, decls: &ProjectDecls) -> bool {
-        decls.plain_hook_serves(package, name)
-            && (self.module_ids.get(package)).is_some_and(|&id| {
-                *self.hook_first[id as usize].get_or_init(|| {
-                    (self.imported[id as usize]).is_some_and(|facts| {
-                        facts.hook_comes_first(|site| Self::may_load_project(site, package, decls))
-                    })
-                })
-            })
     }
 
     /// Whether the site may load a module of the project other than `package`, which the hook

@@ -982,7 +982,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         code: "IMP201",
         slug: "import-boundary-violation",
         family: RuleFamily::Imp,
-        certainty: Certainty::Heuristic,
+        certainty: Certainty::Exact,
         activation: Activation::Contract,
         consequence: Consequence::Bug,
         size_dependent_fix: false,

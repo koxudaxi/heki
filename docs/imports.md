@@ -1,8 +1,8 @@
 # Imports and Module Boundaries
 
-heki finds import cycles, import-order crashes, and test or development code loaded by a package, enforces `import-boundaries` contracts, and shows what a module loads with `heki inspect --imports` (all experimental).
+heki finds import cycles, import-order crashes, and test or development code loaded by a package, enforces `import-boundaries` contracts, and shows what a module loads with `heki inspect --imports`.
 
-The import rules know when each import runs: while its module loads, when a function runs, or only under `TYPE_CHECKING`. The rules and the contract can change between releases, and none of them runs without configuration. [Rules](rules/index.md) has one page per rule, and [Imports](configuration.md#imports-toolhekiimports) has the settings that say which imports count.
+The import rules know when each import runs: while its module loads, when a function runs, or only under `TYPE_CHECKING`. The contract rule `IMP201` is stable. The other rules on this page and `heki inspect` are experimental and can change between releases. None of them runs without configuration. [Rules](rules/index.md) has one page per rule, and [Imports](configuration.md#imports-toolhekiimports) has the settings that say which imports count.
 
 ## 🔁 Cycles and import-order crashes
 
@@ -141,18 +141,18 @@ A `import-boundaries` contract that lists every allowed site itself can keep its
 
 ```console
 $ heki check
-app/domain/orders.py:2:31: IMP201 (import-boundary-violation) [error, heuristic] `total` imports `app.web.views.render` when it runs, a forbidden import of `domain-leaf`
+app/domain/orders.py:2:31: IMP201 (import-boundary-violation) [error] `total` imports `app.web.views.render` when it runs, a forbidden import of `domain-leaf`
   |
 2 |     from app.web.views import render
   |                               ^
   = help: the domain must not know the web layer
 
-Found 1 error(s) in 5 file(s) (1 heuristic).
+Found 1 error(s) in 5 file(s).
 ```
 
-The run exits with code 1. A table can also list `allow-imports` (with `<stdlib>` for the standard library) so that everything else is forbidden. With `unresolved = "report"` (`heki check` warns when `IMP202` does not run), an import whose module heki cannot name is reported as `IMP202`. A by-name import of an item of a module's table of module names (`importlib.import_module(_LOADERS[kind])`), or of a parameter annotated with a `Literal` of them, names those modules.
+The run exits with code 1. A report is exact when an `import` or `from` statement at the top level of a module or function body loads one file of the project. A report of a call that imports by name, of a module outside the project, of a submodule whose package may give the name another value, or of an import inside an `if`, `try`, loop, or `with` statement is labeled `heuristic`; it fails the run too ([the rule's page](rules/import-boundary-violation.md#what-a-report-states) has the conditions). A table can also list `allow-imports` (with `<stdlib>` for the standard library) so that everything else is forbidden. With `unresolved = "report"` (`heki check` warns when `IMP202` does not run), an import whose module heki cannot name is reported as `IMP202`. A by-name import of an item of a module's table of module names (`importlib.import_module(_LOADERS[kind])`), or of a parameter annotated with a `Literal` of them, names those modules.
 
-With `module-reads = "report"`, a contract also counts a module that the importer reaches by value without importing it: a submodule read through its package (`pkg._impl.helper()`, `register(pkg._impl)`), `getattr(pkg, "_impl")`, `sys.modules["pkg._impl"]`, or a call returning the module. Each is reported under `IMP201` as a read (`` `f` reads `pkg._impl` by value ``), with the module as its target, so an import and a read of it in one function share one baseline entry. A read keeps the timing an import in its place has: under `if TYPE_CHECKING:` it counts only with `type-checking = "report"`, and `reach = "import-time"` counts only the reads of the module body. Tier: heuristic, experimental, contract ([Modules reached by value](contracts/imports.md#modules-reached-by-value)).
+With `module-reads = "report"`, a contract also counts a module that the importer reaches by value without importing it: a submodule read through its package (`pkg._impl.helper()`, `register(pkg._impl)`), `getattr(pkg, "_impl")`, `sys.modules["pkg._impl"]`, or a call returning the module. Each is reported under `IMP201` as a read (`` `f` reads `pkg._impl` by value ``), with the module as its target, so an import and a read of it in one function share one baseline entry. A read keeps the timing an import in its place has: under `if TYPE_CHECKING:` it counts only with `type-checking = "report"`, and `reach = "import-time"` counts only the reads of the module body. Tier: heuristic, contract ([Modules reached by value](contracts/imports.md#modules-reached-by-value)).
 
 An `allow-imports` or `exclude` entry can say why it is there: list it in a [group with a `reason`](contracts/governance.md#reasons-for-allowances). With [`unused-allowances = "warning"` or `"error"`](contracts/governance.md#unused-allowances) (opt-in, default `"ignore"`), `heki check` over the whole project reports each of these entries that allowed no import the contract would report without them and, for an import pair of `exclude`, stopped no step of a `reach` walk. A named `allow-imports` entry that stops a `reach` walk counts as used only when following past it would break the contract; see [Unused allowances](contracts/governance.md#unused-allowances).
 
@@ -192,7 +192,7 @@ An import is not an effect: a function that only imports stays `pure`. The [fiel
 | [`IMP104`](rules/development-code-import.md) | a module of the distributed package that imports test code, or a module outside the source roots of a `src` layout | heuristic, experimental, opt-in |
 | [`IMP107`](rules/public-api-removed.md) | a public module, an exported name, a public member, or a call of a public function that the summary snapshot records and the package no longer gives or takes | exact, experimental, opt-in (once a snapshot is written) |
 | [`IMP302`](rules/optional-dependency-at-import-time.md) | an import of a top-level package or a script's module that loads a module provided only by an extra | heuristic, experimental, opt-in |
-| [`IMP201`](rules/import-boundary-violation.md) | an import that an `import-boundaries` contract forbids or does not allow | heuristic, experimental, contract |
+| [`IMP201`](rules/import-boundary-violation.md) | an import that an `import-boundaries` contract forbids or does not allow | exact, contract |
 | [`IMP202`](rules/unresolved-guarded-import.md) | strict mode of `import-boundaries`: an import whose module heki cannot name | heuristic, experimental, contract |
 
 [Experimental Features](experimental.md) says why each one is marked. Which imports count for `IMP101` is the `cycle-edges` setting of `[tool.heki.imports]`: `"body"` by default, and `"lazy"`, `"function"`, and `"type-checking"` on request. What an import loads is decided as Python decides it: `from pkg import name` reads the package `pkg` while it may still be loading, unless `name` is a submodule. A name the package binds only through star imports of modules that import the submodule of that name is the submodule, whether or not their `__all__` lists it, since importing the submodule binds it on the package. A name the package's module `__getattr__` returns is that value, and no submodule, when the hook only tests the name and returns a value for it ([`IMP101`](rules/import-cycle.md) has the details). This is how heki reads the binding, and it does not follow the order of the statements. When the package binds the name itself, or a star-imported module sets it and lists it in `__all__`, heki reads the name as that binding. Python's final binding can differ in two cases. A star import that runs after the submodule was imported can replace the submodule with a value. A `pkg/__init__.py` that sets the name only after the submodule was already loaded through an import that ran earlier leaves the submodule bound at the time of the import, which heki does not see. The rule stays heuristic, experimental, and opt-in.

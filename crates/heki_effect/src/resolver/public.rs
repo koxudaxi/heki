@@ -4,7 +4,9 @@
 //! re-exports ([`exported`]), and the project functions and classes those names reach
 //! ([`public_paths`]).
 
-use super::{Asker, LazyListing, ModuleDecls, ProjectDecls, Search, Symbol, aliases_of};
+use super::{
+    Asker, DeclKeys, KeyKind, LazyListing, ModuleDecls, ProjectDecls, Search, Symbol, aliases_of,
+};
 use crate::ModuleInput;
 use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
 use heki_ir::{BinOpKind, BuiltinKind, Change, InstKind, IrFunction, LastBindings, VarId};
@@ -512,6 +514,40 @@ pub(super) fn hook_fixed(project: &ProjectDecls, m: &ModuleDecls, listing: &Lazy
             None => !project.rebound_elsewhere(global, Asker::Production),
         }
     })
+}
+
+/// The name whose key changes whenever a file of the project appears or goes, or its import facts
+/// change.
+const ANY_FILE: &str = "*";
+
+impl DeclKeys {
+    /// A file of the project appeared or is gone, or its import facts changed
+    /// ([`ProjectDecls::note_files`]).
+    pub fn files_changed(&mut self) {
+        self.insert(KeyKind::Module, ANY_FILE);
+    }
+}
+
+impl ProjectDecls {
+    /// Note that the analysis reads which files the project has, and import facts of them.
+    pub(crate) fn note_files(&self) {
+        self.read(|k| k.note(KeyKind::Module, ANY_FILE));
+    }
+
+    /// Whether nothing gives `name` of the project package `package` a value but importing its
+    /// submodule: its `__init__.py` binds no such name in any statement, one under
+    /// `TYPE_CHECKING` included, has no `__getattr__` and no star import, stores nothing through
+    /// `globals()`, and no other module stores the name in it. heki follows no store on a package
+    /// without that file. Python itself sets names of two underscores on a module (`__name__`,
+    /// `__path__`).
+    pub(crate) fn leaves_to_submodule(&self, package: &str, name: &str) -> bool {
+        let free = |m: &ModuleDecls, name| !m.may_bind(name) && !m.unknown_globals.contains(name);
+        !name.starts_with("__")
+            && !self.rebound_elsewhere(&format!("{package}.{name}"), Asker::Tests)
+            && self
+                .module(package)
+                .is_some_and(|m| !m.binds_unnamed && free(m, name) && free(m, "__getattr__"))
+    }
 }
 
 /// What `from module import name` finds in a project module at run time, whatever the module

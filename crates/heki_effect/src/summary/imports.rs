@@ -866,6 +866,7 @@ impl Extractor<'_> {
             handled: handlers.taken_at(bb),
             raised_again: handlers.raised_again_at(bb),
             unconditional,
+            top_level: false,
             lazy: false,
             lazy_allowed: false,
             read_while_loading: false,

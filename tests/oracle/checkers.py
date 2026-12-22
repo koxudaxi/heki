@@ -993,7 +993,7 @@ def _check_same_collection(result, run, traversals, exhausted):
 
 
 # ---------------------------------------------------------------------------------------------
-# IMP102 and IMP104: imports in a fresh interpreter (`import_runs.py`)
+# IMP102, IMP104 and IMP201: imports in a fresh interpreter (`import_runs.py`)
 # ---------------------------------------------------------------------------------------------
 def _import_outcome(run):
     if run.get("error") is None:
@@ -1040,6 +1040,28 @@ def check_imp104(claim, runs, sources=None):
     return result
 
 
+def check_imp201(claim, runs, sources=None):
+    """Importing the reported importer module loads the claimed forbidden module into
+    `sys.modules` (or its owning parent module only when the claim is for a name imported from
+    that module)."""
+    result = Result(claim)
+    target = claim["target"]
+    is_name = bool(claim.get("is_name"))
+    parent = target.rsplit(".", 1)[0] if is_name and "." in target else None
+    for run in runs:
+        if run.get("entry") != claim["module"]:
+            continue
+        result.checked += 1
+        loaded = set(run.get("loaded") or ())
+        ok = run.get("error") is None and (target in loaded or (parent is not None and parent in loaded))
+        if ok:
+            continue
+        kind = "import-failed" if run.get("error") is not None else "module-not-loaded"
+        premise = f"Claim: importing `{run['entry']}` did not load `{target}` ({_import_outcome(run)})"
+        result.refute(kind, premise, run, {"target": target, "outcome": _import_outcome(run)})
+    return result
+
+
 CHECKERS = {
     "EFF101": check_eff101,
     "EFF105": check_eff105,
@@ -1066,6 +1088,7 @@ CHECKERS = {
     "OPT113": check_opt113,
     "IMP102": check_imp102,
     "IMP104": check_imp104,
+    "IMP201": check_imp201,
 }
 
 

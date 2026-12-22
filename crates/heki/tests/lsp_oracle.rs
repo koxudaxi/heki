@@ -19828,6 +19828,12 @@ impl Diag {
             _ => common::with_tier(&self.code, &self.certainty),
         }
     }
+
+    /// Whether a step's `label` names it: as [`Self::tiered_code`], or with its tier whatever the
+    /// rule (`IMP201 [exact]`).
+    fn is_labeled(&self, label: &str) -> bool {
+        self.tiered_code() == label || format!("{} [{}]", self.code, self.certainty) == label
+    }
 }
 
 /// Byte offset -> LSP position (0-based line, UTF-16 column) in `text`.
@@ -20268,7 +20274,7 @@ impl Session {
             assert!(
                 reference
                     .get(*file)
-                    .is_some_and(|d| d.iter().any(|x| x.tiered_code() == *code)),
+                    .is_some_and(|d| d.iter().any(|x| x.is_labeled(code))),
                 "step `{}`: the CLI does not report {code} in {file}: {reference:#?}",
                 step.name
             );
@@ -20277,7 +20283,7 @@ impl Session {
             assert!(
                 !reference
                     .get(*file)
-                    .is_some_and(|d| d.iter().any(|x| x.tiered_code() == *code)),
+                    .is_some_and(|d| d.iter().any(|x| x.is_labeled(code))),
                 "step `{}`: the CLI reports {code} in {file}: {reference:#?}",
                 step.name
             );
@@ -22902,6 +22908,156 @@ fn lsp_diagnostics_equal_a_full_check_when_a_module_loads_before_the_hook() {
         .present(&[("pkg/client.py", "IMP201")]),
         Step::new("the module is gone", vec![Action::Delete("profile.py")])
             .absent(&[("pkg/client.py", "IMP201")]),
+    ];
+    run_steps(s, &steps);
+}
+
+/// The tier of an `import-boundaries` report reads which files share the name of the module it
+/// names, what the package of a `from` import binds, and whether a directory below the package or
+/// beside the importer has the name: another file changing one of them changes the report, in a
+/// contract on the statements (`pkg/near.py`) and in one that walks the imports (`pkg/far.py`).
+#[test]
+fn lsp_diagnostics_equal_a_full_check_through_what_an_import_may_load() {
+    let config = r#"[project]
+name = "t"
+
+[tool.heki]
+src = [".", "other"]
+
+[tool.heki.lint]
+select = ["IMP201"]
+
+[[tool.heki.import-boundaries]]
+name = "statements"
+importers = ["pkg.near", "pkg.name", "tool.run"]
+forbid-imports = ["held", "held.sub"]
+
+[[tool.heki.import-boundaries]]
+name = "walked"
+importers = ["pkg.far"]
+forbid-imports = ["held.sub"]
+reach = "import-time"
+"#;
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/near.py", "from held import sub\n".to_owned()),
+        ("pkg/far.py", "import pkg.near\n".to_owned()),
+        ("pkg/name.py", "from held import VALUE\n".to_owned()),
+        ("held/__init__.py", "VALUE = 1\n".to_owned()),
+        ("held/sub.py", String::new()),
+        (
+            "held/hook.py",
+            "def lookup(name):\n    return 3\n".to_owned(),
+        ),
+        ("pkg/patch.py", "import held\n".to_owned()),
+        ("tool/run.py", "import held\n".to_owned()),
+    ];
+    let s = Session::start_with("lsp_oracle_import_tiers", config, files, false);
+    const EXACT: &[(&str, &str)] = &[
+        ("pkg/near.py", "IMP201 [exact]"),
+        ("pkg/far.py", "IMP201 [exact]"),
+        ("pkg/name.py", "IMP201 [exact]"),
+        ("tool/run.py", "IMP201 [exact]"),
+    ];
+    const SUB_OPEN: &[(&str, &str)] = &[
+        ("pkg/near.py", "IMP201 [heuristic]"),
+        ("pkg/far.py", "IMP201 [heuristic]"),
+        ("pkg/name.py", "IMP201 [exact]"),
+    ];
+    const ALL_OPEN: &[(&str, &str)] = &[
+        ("pkg/near.py", "IMP201 [heuristic]"),
+        ("pkg/far.py", "IMP201 [heuristic]"),
+        ("pkg/name.py", "IMP201 [heuristic]"),
+    ];
+    const NAME_OPEN: &[(&str, &str)] = &[
+        ("pkg/near.py", "IMP201 [exact]"),
+        ("pkg/far.py", "IMP201 [exact]"),
+        ("pkg/name.py", "IMP201 [heuristic]"),
+    ];
+    let steps = [
+        Step::new("each import loads one file", Vec::new()).present(EXACT),
+        Step::new(
+            "the package gets a `__getattr__` of another module",
+            vec![save(
+                "held/__init__.py",
+                "from .hook import lookup as __getattr__\n\nVALUE = 1\n",
+            )],
+        )
+        .present(SUB_OPEN),
+        Step::new("it is gone", vec![save("held/__init__.py", "VALUE = 1\n")]).present(EXACT),
+        Step::new(
+            "another module stores the name in the package",
+            vec![save("pkg/patch.py", "import held\n\nheld.sub = 1\n")],
+        )
+        .present(SUB_OPEN),
+        Step::new(
+            "it no longer does",
+            vec![save("pkg/patch.py", "import held\n")],
+        )
+        .present(EXACT),
+        Step::new(
+            "a stub of the submodule appears",
+            vec![Action::Create("held/sub.pyi", String::new())],
+        )
+        .present(SUB_OPEN),
+        Step::new("the stub is gone", vec![Action::Delete("held/sub.pyi")]).present(EXACT),
+        Step::new(
+            "another source root gets the package too",
+            vec![Action::Create(
+                "other/held/__init__.py",
+                "VALUE = 1\n".to_owned(),
+            )],
+        )
+        .present(ALL_OPEN),
+        Step::new(
+            "that one is gone",
+            vec![Action::Delete("other/held/__init__.py")],
+        )
+        .present(EXACT),
+        Step::new(
+            "a directory below the package gets the name of the value",
+            vec![Action::Create("held/VALUE/inner.py", String::new())],
+        )
+        .present(NAME_OPEN),
+        Step::new(
+            "the directory is gone",
+            vec![Action::Delete("held/VALUE/inner.py")],
+        )
+        .present(EXACT),
+        Step::new(
+            "the package binds the value under a guard",
+            vec![save("held/__init__.py", "if __debug__:\n    VALUE = 1\n")],
+        )
+        .present(NAME_OPEN),
+        Step::new(
+            "it binds it at the top level again",
+            vec![save("held/__init__.py", "VALUE = 1\n")],
+        )
+        .present(EXACT),
+        Step::new(
+            "the step of a chain moves into a `try` statement",
+            vec![save(
+                "pkg/near.py",
+                "try:\n    from held import sub\nfinally:\n    pass\n",
+            )],
+        )
+        .present(SUB_OPEN),
+        Step::new(
+            "it is a statement of the module body again",
+            vec![save("pkg/near.py", "from held import sub\n")],
+        )
+        .present(EXACT),
+        Step::new(
+            "a script gets a file of the package's name beside it",
+            vec![Action::Create("tool/held.py", String::new())],
+        )
+        .present(&[("tool/run.py", "IMP201 [heuristic]")]),
+        Step::new("that file is gone", vec![Action::Delete("tool/held.py")]).present(EXACT),
+        Step::new(
+            "the package moves down in its text",
+            vec![save("held/__init__.py", "# Values.\n\nVALUE = 1\n")],
+        )
+        .present(EXACT),
     ];
     run_steps(s, &steps);
 }
