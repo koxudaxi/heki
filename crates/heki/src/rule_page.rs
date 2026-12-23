@@ -36,7 +36,7 @@ pub(crate) fn short(rule: &RuleMeta) -> String {
         first_paragraph(rule.doc, "What a report states").to_owned(),
         format!("Example:\n\n{}", through_last_block(wrong)),
     ];
-    parts.extend(code_block(right).map(|block| format!("Use instead:\n\n{block}")));
+    parts.extend(code_blocks(right).map(|blocks| format!("Use instead:\n\n{blocks}")));
     let fix = first_paragraph(rule.doc, "Fix safety");
     if !fix.is_empty() {
         parts.push(fix.to_owned());
@@ -95,9 +95,17 @@ fn through_last_block(text: &str) -> &str {
         .map_or(text, |at| &text[..at + FENCE.len()])
 }
 
-/// The first fenced code block of `text`, with its fences.
-fn code_block(text: &str) -> Option<&str> {
+/// The first fenced code block of `text` with those that follow it without a line of prose
+/// between: a repair can change several files.
+fn code_blocks(text: &str) -> Option<&str> {
     let start = text.find("```")?;
-    let length = text[start..].find(FENCE)? + FENCE.len();
-    Some(&text[start..start + length])
+    let mut end = start;
+    loop {
+        end += text[end..].find(FENCE)? + FENCE.len();
+        let next = text[end..].trim_start();
+        if !next.starts_with("```") {
+            return Some(&text[start..end]);
+        }
+        end = text.len() - next.len();
+    }
 }

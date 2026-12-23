@@ -2129,6 +2129,23 @@ fn the_short_rule_page_has_claim_example_and_fix() {
                 "{block}: {page}"
             );
         }
+        // And every block of the repair up to the prose after it: a repair can change two files.
+        let parts = |text: &str| -> Vec<String> {
+            let right = text
+                .split_once("Use instead:")
+                .map_or("", |(_, right)| right);
+            right.split("```").skip(1).map(str::to_owned).collect()
+        };
+        for part in parts(example).chunks(2) {
+            let block = format!("```{}```\n", part[0]);
+            assert!(
+                parts(&page).join("```").contains(&part[0]),
+                "{block}: {page}"
+            );
+            if part.get(1).is_some_and(|prose| !prose.trim().is_empty()) {
+                break;
+            }
+        }
     }
 }
 

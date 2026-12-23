@@ -1,5 +1,5 @@
 //! The short page of every rule (`heki rule CODE`), run: heki reports the example the page shows,
-//! with the severity the page states.
+//! with the severity the page states, and no longer once the repair it shows is in place.
 
 mod common;
 
@@ -8,12 +8,23 @@ use rayon::prelude::*;
 use serde_json::Value;
 
 /// What an example leaves to its reader, by rule: text added to a file, before the example's own.
-const SETUP: [(&str, &str, &str); 9] = [
+const SETUP: [(&str, &str, &str); 11] = [
     (
         "MUT204",
         "pkg/store.py",
         "class Reference: ...\n\n\nclass DataType:\n    def replace_reference(self, ref: Reference) -> None: ...\n\n\n\
          class FinalFacts: ...\n\n\n",
+    ),
+    (
+        "MUT205",
+        "a.py",
+        "class Model:\n    fields: list[str]\n\n\n",
+    ),
+    (
+        "MUT206",
+        "a.py",
+        "class Reference:\n    children: list[\"Reference\"]\n\n\nclass GenerationIndex:\n    \
+         def children_of(self, ref: Reference) -> list[Reference]:\n        return list(ref.children)\n\n\n",
     ),
     (
         "MUT208",
@@ -50,6 +61,11 @@ const SETUP: [(&str, &str, &str); 9] = [
     ),
     ("IMP202", "pkg/plugins/first.py", ""),
 ];
+
+/// The rules whose repair leaves a report, and what the reported line holds: `EFF103` cannot tell
+/// one query for each batch from one for each key, and its report is heuristic, and the repair of
+/// `MUT205` is of the first of three functions.
+const LEFT: [(&str, &str); 2] = [("EFF103", "cursor.execute("), ("MUT205", "setattr(")];
 
 /// The fenced code blocks of `text`: the language and the lines of each.
 fn blocks(text: &str) -> Vec<(&str, &str)> {
@@ -128,8 +144,75 @@ fn project_of(code: &str, example: &str) -> Project {
     p
 }
 
+/// The parts of `text` that start at the indentation `indent`, each with the name it defines or
+/// binds, or its first line: a function with its decorators, an assignment, an import. The lines
+/// around them have no name.
+fn parts(text: &str, indent: usize) -> Vec<(String, String)> {
+    let mut parts: Vec<(String, String)> = Vec::new();
+    let mut decorated = false;
+    for line in text.split_inclusive('\n') {
+        let code = line.trim_start();
+        let at = line.len() - code.len();
+        let continues = code.is_empty() || at > indent || code.starts_with([')', ']', '}']);
+        if (continues || decorated) && !parts.is_empty() {
+            parts.last_mut().unwrap().1.push_str(line);
+        } else {
+            parts.push((String::new(), line.to_owned()));
+        }
+        if at == indent && !continues {
+            let code = code.strip_prefix("async ").unwrap_or(code);
+            let end = match code.split(' ').next() {
+                Some("def" | "class") => code.find(['(', ':']),
+                Some("import" | "from") => None,
+                _ => code.find([' ', ':']),
+            };
+            parts.last_mut().unwrap().0 = code[..end.unwrap_or(code.len())].trim_end().to_owned();
+            decorated = code.starts_with(['@', '#']);
+        }
+    }
+    parts
+}
+
+/// `text` with the parts of `repair` in the place of those of the same name, and its new parts
+/// before the first of these.
+fn repaired(text: &str, repair: &str) -> String {
+    let first = repair.lines().find(|line| !line.is_empty()).unwrap();
+    let indent = first.len() - first.trim_start().len();
+    let new = parts(repair, indent);
+    let old = parts(text, indent);
+    let is_in = |name: &str, all: &[(String, String)]| all.iter().any(|(of, _)| of == name);
+    let mut added: String = (new.iter().filter(|(name, _)| !is_in(name, &old)))
+        .map(|(_, part)| part.as_str())
+        .collect();
+    let mut out = String::new();
+    for (name, part) in &old {
+        match new.iter().find(|(of, _)| of == name && !name.is_empty()) {
+            Some((_, part)) => {
+                out.push_str(&std::mem::take(&mut added));
+                out.push_str(part);
+            }
+            None => out.push_str(part),
+        }
+    }
+    added + &out
+}
+
+/// Put the `repair` of a page in the place of the example in `p`: a file it names is new or
+/// replaced whole, and a block without a name repairs `reported`, the file with the report.
+fn repair(p: &Project, repair: &str, reported: &str) {
+    for (_, block) in blocks(repair) {
+        for (file, text) in files(block, "") {
+            if file.is_empty() {
+                p.write(reported, &repaired(&p.read(reported), &text));
+            } else {
+                p.write(file, &text);
+            }
+        }
+    }
+}
+
 #[test]
-fn heki_reports_the_example_of_every_short_page_with_the_severity_it_states() {
+fn heki_reports_the_example_of_every_short_page_until_it_is_repaired() {
     let p = Project::new("rule_examples");
     let (_, rules, _) = p.heki(&["rule", "--all", "--output-format", "json"]);
     let rules: Vec<Value> = serde_json::from_str(&rules).unwrap();
@@ -138,10 +221,13 @@ fn heki_reports_the_example_of_every_short_page_with_the_severity_it_states() {
         let code = rule["code"].as_str().unwrap();
         let (_, page, _) = p.heki(&["rule", code]);
         let (_, example) = page.split_once("\nExample:\n").unwrap();
-        let example = example.split("\nUse instead:\n").next().unwrap();
+        let (example, right) = (example.split_once("\nUse instead:\n")).unwrap_or((example, ""));
         let q = project_of(code, example);
-        let (_, stdout, stderr) = q.check(&["--output-format", "json"]);
-        let reports: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+        let run = || -> (Vec<Value>, String) {
+            let (_, stdout, stderr) = q.check(&["--output-format", "json"]);
+            (serde_json::from_str(&stdout).unwrap(), stderr)
+        };
+        let (reports, stderr) = run();
         let of_rule = || reports.iter().filter(|d| d["rule_code"] == code);
         // An exact rule can have a heuristic report beside its exact one.
         let report = (of_rule().find(|d| d["certainty"] == rule["certainty"]))
@@ -156,5 +242,20 @@ fn heki_reports_the_example_of_every_short_page_with_the_severity_it_states() {
             page.contains(&format!(" Severity: {severity}.")),
             "{severity}: {page}"
         );
+        if !right.is_empty() {
+            let reported = report["path"].as_str().unwrap();
+            repair(&q, right, reported);
+            let text = q.read(reported);
+            let known = |d: &Value| {
+                let line = text.lines().nth(d["line"].as_u64().unwrap() as usize - 1);
+                let holds = |part: &str| line.is_some_and(|line| line.contains(part));
+                (LEFT.iter()).any(|(of, part)| *of == code && holds(part))
+                    && d["certainty"] == "heuristic"
+            };
+            let (mut left, _) = run();
+            left.retain(|d| d["rule_code"] == code || d["rule_code"] == "invalid-syntax");
+            left.retain(|d| !known(d));
+            assert!(left.is_empty(), "{code}: {left:?}\n{text}");
+        }
     });
 }
