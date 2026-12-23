@@ -799,14 +799,22 @@ fn a_locked_run_keeps_a_package_whose_manifest_is_a_link() {
             ("app.py", "x = 1\n"),
         ],
     );
+    let calls = "import util\n\n\nasync def handler():\n    util.pause()\n";
     let manifest = r.0.dir.join("packages/a/pyproject.toml");
-    std::os::unix::fs::symlink("project.toml", manifest).unwrap();
-    r.commit("linked");
-    r.edit(&[(
-        "app.py",
-        "import util\n\n\nasync def handler():\n    util.pause()\n",
-    )]);
     let target = r.0.dir.join("packages/a/project.toml");
+
+    // To a file outside the repository.
+    let outside = common::fresh_dir("since_regressions_manifest").join("project.toml");
+    std::fs::copy(&target, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &manifest).unwrap();
+    r.commit("linked to a file outside");
+    r.edit(&[("app.py", calls)]);
+    std::fs::remove_file(&manifest).unwrap();
+    r.fails_on(LOCKED, &["app.py:5:5: EFF101"]);
+
+    std::os::unix::fs::symlink("project.toml", &manifest).unwrap();
+    r.edit(&[("app.py", "x = 1\n")]).commit("linked");
+    r.edit(&[("app.py", calls)]);
     std::fs::remove_file(&target).unwrap();
     r.fails_on(LOCKED, &["app.py:5:5: EFF101"]);
 
