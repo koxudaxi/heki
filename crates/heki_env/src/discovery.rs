@@ -42,9 +42,10 @@ fn holds_settings(pyproject: &Path) -> bool {
 }
 
 /// The warning on the configurations at `root` that heki does not read because another one
-/// comes before them; `None` with one.
-pub fn unread_configurations(root: &Path) -> Option<String> {
-    let found = configurations(root);
+/// comes before them and includes only the files `included`; `None` when it reads all of them.
+pub fn unread_configurations(root: &Path, included: &[PathBuf]) -> Option<String> {
+    let mut found = configurations(root);
+    found.retain(|name| !included.contains(&root.join(name)));
     let (read, unread) = found.split_first()?;
     let named: Vec<String> = (unread.iter())
         .map(|name| match *name {

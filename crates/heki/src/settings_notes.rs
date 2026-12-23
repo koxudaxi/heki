@@ -9,7 +9,7 @@ use std::path::Path;
 /// is not read, unless the command line names the file to read (`chosen`), and the `src` entries
 /// that name no path.
 pub(crate) fn warn(cfg: &HekiConfig, root: &Path, chosen: bool, format: OutputFormat) {
-    if !chosen && let Some(unread) = discovery::unread_configurations(root) {
+    if !chosen && let Some(unread) = discovery::unread_configurations(root, &cfg.sources.included) {
         log!(format, "warning: {unread}");
     }
     warn_missing_source_roots(cfg, root, format);

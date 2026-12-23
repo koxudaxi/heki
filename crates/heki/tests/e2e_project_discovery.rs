@@ -1226,4 +1226,13 @@ fn one_configuration_does_not() {
     }
     p.write("app/heki.toml", "");
     assert_eq!(unread(&p, &["check"]), none);
+    // A file the configuration includes is read, and the third one is not.
+    p.write("heki.toml", "include = [\".heki.toml\"]\n")
+        .write(".heki.toml", "");
+    assert_eq!(unread(&p, &["check"]), none);
+    p.write("pyproject.toml", "[tool.heki.lint]\nselect = []\n");
+    let [line] = &unread(&p, &["check"])[..] else {
+        panic!("one warning");
+    };
+    assert!(!line.contains(".heki.toml"), "{line}");
 }

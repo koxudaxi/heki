@@ -1894,6 +1894,21 @@ fn lsp_logs_a_configuration_it_does_not_read() {
     lsp.stop(true);
 }
 
+/// A file the configuration includes is read: only the other one is logged.
+#[test]
+fn lsp_logs_no_included_file_as_unread() {
+    let p = Project::new("lsp_included_configuration");
+    p.write("heki.toml", "include = [\".heki.toml\"]\n")
+        .write(".heki.toml", "")
+        .write("pyproject.toml", "[tool.heki.lint]\nselect = []\n")
+        .write("m.py", "x = 1\n");
+    let mut lsp = ready_server(&p, json!({}));
+    let log = lsp.log("heki reads `heki.toml` and not");
+    let text = log["params"]["message"].as_str().unwrap();
+    assert!(!text.contains("`.heki.toml`"), "{text}");
+    lsp.stop(true);
+}
+
 /// `lint.unmatched-contract-entries = "error"` logs the entry as an error, as `heki check`
 /// reports it.
 #[test]

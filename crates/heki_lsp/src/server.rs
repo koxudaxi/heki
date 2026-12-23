@@ -424,7 +424,12 @@ impl State {
                 folder.baseline = ws.baseline_path().map(Path::to_path_buf);
                 let environment = environment_warnings(&ws.env.python);
                 let unread = (opts.config.is_none())
-                    .then(|| heki_env::discovery::unread_configurations(&ws.env.root))
+                    .then(|| {
+                        heki_env::discovery::unread_configurations(
+                            &ws.env.root,
+                            &ws.env.cfg.sources.included,
+                        )
+                    })
                     .flatten();
                 let unmatched = unmatched_entries(&ws, &paths[0]);
                 // A file that does not parse or decode is a report of its own
