@@ -225,19 +225,15 @@ impl<'a> Structure<'a> {
 
     /// The private modules, when each is imported only inside the package that owns it.
     fn private_modules(&self) -> Option<Shown> {
-        let mut inside = 0;
-        for &(a, b) in &self.imports {
-            // A private module of the top package is the whole package's.
-            let owner = private_owner(self.name(b)).filter(|owner| owner.contains('.'));
-            if let Some(owner) = owner {
-                let importer = self.name(a);
-                if importer != owner && !is_below(importer, owner) {
-                    return None;
-                }
-                inside += 1;
-            }
-        }
-        (inside >= PRIVATE_IMPORTS).then(|| Shown {
+        // A private module of the top package is the whole package's.
+        let owned = self.imports.iter().filter_map(|&(a, b)| {
+            let owner = private_owner(self.name(b)).filter(|owner| owner.contains('.'))?;
+            Some((self.name(a), owner))
+        });
+        let (inside, crossing): (Vec<_>, Vec<_>) =
+            owned.partition(|&(importer, owner)| importer == owner || is_below(importer, owner));
+        let kept = crossing.is_empty() && inside.len() >= PRIVATE_IMPORTS;
+        kept.then(|| Shown {
             form: WallForm::Private,
             about: "private modules".to_owned(),
             besides: Vec::new(),
@@ -246,7 +242,7 @@ impl<'a> Structure<'a> {
                 ..ImportBoundaryRule::default()
             },
             modules: self.modules.len(),
-            evidence: inside,
+            evidence: inside.len(),
             crossings: 0,
         })
     }
