@@ -42,7 +42,8 @@ impl AtCommit {
     }
 
     fn text_at(&self, place: &str) -> IoResult<String> {
-        let (kind, contents) = self.blobs.entry(&format!("{}:{place}", self.oid))?;
+        let entry = self.blobs.entry(&format!("{}:{place}", self.oid));
+        let (kind, contents) = entry.map_err(|e| self.why_not(place, e))?;
         let text =
             String::from_utf8(contents).map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
         match kind.as_str() {
@@ -54,6 +55,25 @@ impl AtCommit {
             }
             _ => Err(ErrorKind::NotFound.into()),
         }
+    }
+}
+
+impl AtCommit {
+    /// Git says `missing` of a file the commit does not have and of one whose contents are not
+    /// here, as in a partial clone without its remote. Settings of the second kind are no
+    /// settings left out: the run cannot know them.
+    fn why_not(&self, place: &str, error: Error) -> Error {
+        let named = run_git(
+            &self.top,
+            &["ls-tree", "-z", "--full-tree", &self.oid, "--", place],
+        );
+        if error.kind() == ErrorKind::NotFound && named.is_ok_and(|named| named.is_empty()) {
+            return error;
+        }
+        Error::other(format!(
+            "Git cannot read `{place}` of the commit `{}`",
+            self.oid
+        ))
     }
 }
 

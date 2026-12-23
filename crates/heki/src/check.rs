@@ -102,7 +102,7 @@ fn snapshot_for(
         return Ok(None);
     }
     let path = root.join(SNAPSHOT_FILE);
-    if settings_files::is_file(&path) {
+    if settings_files::exists(&path) {
         return Ok(Some(loaded_snapshot(&path, selection, format)?));
     }
     if selection.is_enabled("MUT103") {

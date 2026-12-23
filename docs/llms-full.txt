@@ -1641,7 +1641,8 @@ They are the configuration (`heki.toml`, `.heki.toml`, `[tool.heki]` and the oth
 in `pyproject.toml`) with the files its `include` lists, pytest's settings files, the baseline, the
 summary snapshot, and the ignore files. Of files `--config`, `--baseline` and `--snapshot` name in
 the repository, heki also reads the version of `<ref>`. What the change does to them counts once it is
-merged, and a note names the ones it edits. So:
+merged, and a note names the ones it edits. A run that cannot read one of them from Git (a partial
+clone without its remote) ends with exit code 2. So:
 
 - A pull request that adds heki to a project is checked with the default settings, since `<ref>` has
   none.

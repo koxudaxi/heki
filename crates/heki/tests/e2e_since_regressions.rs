@@ -468,3 +468,37 @@ fn a_locked_run_needs_a_ref_and_a_settings_change_of_heki_to_say_so() {
         assert!(!stderr.contains("settings"), "{stderr}");
     }
 }
+
+/// Settings Git cannot read, as in a partial clone without its remote, are not settings the ref
+/// does not have: the run ends rather than going on with the defaults.
+#[test]
+fn a_locked_run_ends_on_settings_git_cannot_read() {
+    let contract =
+        "[[effect-boundaries]]\nname = \"b\"\nscopes = [\"app.*\"]\nforbid = [\"sleep\"]\n";
+    let files = [("app.py", "x = 1\n"), ("heki.toml", contract)];
+    let r = Repo::new("unreadable", &files);
+    r.edit(&[("app.py", "import time\n\n\ndef f():\n    time.sleep(1)\n")]);
+    r.fails_on(LOCKED, &["app.py:5:5: EFF201"]);
+
+    let blob = r.git(&["rev-parse", "HEAD:heki.toml"]);
+    let (dir, file) = blob.trim_end().split_at(2);
+    let object = r.0.dir.join(".git/objects").join(dir).join(file);
+    let kept = std::fs::read(&object).unwrap();
+    std::fs::remove_file(&object).unwrap();
+    let (code, _, stderr) = r.since(LOCKED);
+    assert_eq!(code, 2, "{stderr}");
+    let cause = "Git cannot read `heki.toml` of the commit `";
+    assert!(stderr.contains(cause), "{stderr}");
+    std::fs::write(&object, kept).unwrap();
+
+    // Text in no encoding heki reads.
+    std::fs::write(r.0.dir.join("heki.toml"), [0xff, 0xfe, b'\n']).unwrap();
+    r.commit("not text");
+    r.edit(&[("heki.toml", contract)]);
+    let (code, _, stderr) = r.since(LOCKED);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.contains("cannot read the configuration file"),
+        "{stderr}"
+    );
+}
