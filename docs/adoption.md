@@ -6,9 +6,9 @@ commands, run in the project root, then show today's findings, record them and a
 ([Set up a repository](getting-started.md#set-up-a-repository-heki-init)):
 
 1. `uvx heki check` runs the default rules, with no configuration.
-2. `uvx heki init --contracts high` writes `heki.toml` with `inline-suppressions = "report"` (so
-   new `# heki: ignore[...]` comments fail the run while existing ones enter the baseline) and at
-   most three [import walls](recommend.md#import-walls) that no import crosses today, plus a
+2. `uvx heki init --contracts high` writes `heki.toml` with
+   `inline-suppressions = { deny = "all" }` (so a new `# noqa`, `# type: ignore`, or
+   `# heki: ignore[...]` fails the run while existing ones enter the baseline) and at most three [import walls](recommend.md#import-walls) that no import crosses today, plus a
    [Ratchet baseline](#ratchet-baselines) of today's findings, so that heki fails only on new ones.
    Run `heki recommend` to inspect fine-grained ownership candidates (or pass `--contracts all` to
    enable the ready ones too).
@@ -148,10 +148,13 @@ keeps apart, name them in its `exclude` (`"app.tests.*"`).
 ### Walls for a team or a coding agent
 
 `heki init --contracts high` enables the import walls the package structure already keeps, at most
-three ([Import walls](recommend.md#import-walls)). Declare the rest of the
+three ([Import walls](recommend.md#import-walls)): a package only the top of the program imports, a
+layer the rest builds on, private modules that stay inside their packages, or test code the program
+never imports. Declare the rest of the
 architecture as contracts, whose reports fail the run, and give the file an owner, so that a wall
-moves only in a reviewed change. Replace the `inline-suppressions = "report"` line that `heki init`
-wrote under `[lint]` with `[lint.inline-suppressions]` (keeping both is a duplicate TOML key):
+moves only in a reviewed change. To give the denied comments a message of your own, replace the
+`inline-suppressions` line that `heki init` wrote under `[lint]` with `[lint.inline-suppressions]`
+(keeping both is a duplicate TOML key):
 
 ```toml
 # heki.toml
@@ -830,9 +833,11 @@ In GitHub Actions (`GITHUB_ACTIONS=true`), `heki check` writes annotations. To k
 there, pass `--output-format full`, or set `HEKI_OUTPUT_FORMAT` (any format) in the job's `env`.
 
 Each annotation is one workflow command at the reported location: its title names the rule
-(`heki EFF101`, `heki EFF101 (heuristic)` for a heuristic report), and its body is the message followed by one
+(`heki EFF101`, `heki EFF101 (heuristic)` for a heuristic report), and its body is the message, a
+`help: <text>` line (the `message` of a contract, or what to do about the report), and one
 `related: <path>:<line>:<col>: <message>` line per related location (the hops of a call chain, in order).
-The annotation of a suppression comment `lint.inline-suppressions` denies ends with a `help: <text>` line.
+GitHub cuts a message at 4,096 characters and shows ten annotations of a level per step. The log of
+the step has every report, and `--output-format full` is easier to read there.
 A configuration or baseline entry a setting judges is an annotation at the entry, titled by the
 setting (`heki unmatched-contract-entries`), and a file heki could not read or parse is an `error`
 annotation titled `heki`.

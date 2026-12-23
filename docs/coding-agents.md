@@ -66,7 +66,7 @@ works:
 
 On demand, when a task calls for them: `--touched` for only the reports a change reaches,
 [`heki inspect <function>`](#what-a-function-does-heki-inspect-experimental) for what a function
-does, `heki rule <CODE>` for a rule's documentation, and `--output-format json` for the fields
+does, `heki rule <CODE>` for what a rule reports with an example, and `--output-format json` for the fields
 below.
 
 ```console
@@ -81,7 +81,8 @@ The text output is the one to read. Each report shows its severity and tier: an
 exact one `[error]` or `[warning]`, a heuristic one `[error, heuristic]` or
 `[warning, heuristic]`, and the summary line counts the heuristic ones. Below it are the `related`
 lines of the call chain and the `help` line ([Read a diagnostic](getting-started.md#read-a-diagnostic)).
-In GitHub Actions the default format is `github`, without the help: pass `--output-format full`.
+In GitHub Actions the default format is `github`, one annotation per report with its message, help and
+call chain. `--output-format full` keeps the text output there.
 
 Use `--output-format json` when the agent needs a field the text leaves out (`sites`,
 `unresolved_sites`, `evidence`, `blocker`, a `fix`'s byte spans) or a program reads the output
@@ -139,8 +140,9 @@ diagnostics of the other files (a file that does not parse is one of them, `inva
 Apply what `help` says. `candidates` holds the names a misspelled one may have meant, the closest
 first.
 
-`heki rule <CODE>` prints a rule's documentation: what it does, why it matters, and what to do
-instead, which makes a good prompt for the fix. `heki rule --all --output-format json` gives
+`heki rule <CODE>` prints a short page on a rule: what a report states, an example with its repair,
+and whether heki has a fix, which makes a good prompt for the fix. `heki rule <CODE> --full` prints
+the whole page, with the exclusions, options and limits. `heki rule --all --output-format json` gives
 every rule's metadata and documentation, the premises of its exact claim, and its published
 precision: its certification and its latest measurement ([Rule Precision](precision.md)).
 
@@ -354,7 +356,8 @@ Three layers carry the checks, and only the last one is written by hand:
 A contract list nobody can review stops protecting anything. Keep a wall when breaking it is a
 decision for the maintainers. `heki init --contracts high` enables at most three
 [import walls](recommend.md#import-walls) that no import crosses today (and sets
-`inline-suppressions = "report"` to audit `# heki: ignore[...]` comments), leaving fine-grained
+`inline-suppressions = { deny = "all" }`, so that a new suppression comment of any tool fails
+`heki check`), leaving fine-grained
 ownership candidates to `heki recommend` (or `--contracts all`). Look over `heki.toml` before the
 commit, and delete a table that guards nothing the maintainers want kept.
 
@@ -445,14 +448,21 @@ configuration error (exit code 2). It does so once per stop: `stop_hook_active` 
 
 Its second line has the arguments. Give the hook the check your CI job runs:
 
-- `check --since origin/main` for the
+- `check --since origin/main --locked-config` for the
   [workflow for pull requests](adoption.md#continuous-integration), which needs no baseline (`main`
   stands for your default branch)
 - `check` for a job that checks the whole project with a [baseline](adoption.md#ratchet-baselines)
 
+With [`--locked-config`](adoption.md#a-change-that-edits-its-own-check) the hook reads `heki.toml`, the
+baseline and the ignore files as `origin/main` has them, so an agent that loosens one gains nothing.
+Name the default branch and not `HEAD`: a commit moves `HEAD`, and a loosening the agent committed
+would count. When you edit `heki.toml` yourself, the hook goes on with the settings of `origin/main`
+until the edit is merged, and a note says which files it did not use. `heki check` without the option
+tries the edit. Give a change of the settings a pull request of its own.
+
 ```sh
 #!/bin/sh
-set -- check --since origin/main
+set -- check --since origin/main --locked-config
 cd "${CLAUDE_PROJECT_DIR}" || exit 0
 input=$(cat)
 case $input in
@@ -550,7 +560,10 @@ against them. Replace `app` with your package.
     ```
 
 5. Run the checks on every pull request. The first step runs the walls with the baseline. The
-   second compares the pull request with its protected base branch: no inline suppression that
+   second reads the settings from the protected base branch, so that a pull request cannot loosen
+   its own check ([`--locked-config`](adoption.md#a-change-that-edits-its-own-check)). A pull request
+   that changes a wall together with the code it holds fails this step, and a maintainer decides on it.
+   The third compares the pull request with the base: no inline suppression that
    hides a report may be new ([Auditing inline suppressions](adoption.md#auditing-inline-suppressions)),
    and no public function may have gained an effect
    ([`MUT103` against the base](adoption.md#comparing-with-the-protected-base)):
@@ -571,6 +584,10 @@ against them. Replace `app` with your package.
           - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
           - name: Walls
             run: uvx heki==0.37.0 check
+          - name: The change under the settings of the base branch
+            env:
+              BASE: ${{ github.base_ref }}
+            run: uvx heki==0.37.0 check --since "origin/$BASE" --locked-config
           - name: Compare with the base branch
             shell: bash
             env:
@@ -631,7 +648,8 @@ against them. Replace `app` with your package.
     ```
 
 What each layer catches: the hook gives the agent the report at once, the first CI step fails a
-pull request that crosses a wall or adds a finding, and the comparison step fails one that hides
+pull request that crosses a wall or adds a finding, the second fails one that loosens the settings to
+pass, and the comparison step fails one that hides
 a report instead of fixing it or gives a public function a new effect. A change to the walls, the
 baseline, the workflow, the hook, or the agent instructions is a change to a protected file, so a maintainer reads it.
 
@@ -880,4 +898,4 @@ and use its diagnostics, related information, and code actions directly, as edit
 | File | Content |
 | ---- | ------- |
 | [llms.txt](llms.txt) | an index of every page, with a one-line description |
-| [llms-full.txt](llms-full.txt) | the full text of every page for users and the rule catalog (each rule's page stays at its URL, and `heki rule <CODE>` prints it) |
+| [llms-full.txt](llms-full.txt) | the full text of every page for users and the rule catalog (each rule's page stays at its URL, and `heki rule <CODE> --full` prints it) |
