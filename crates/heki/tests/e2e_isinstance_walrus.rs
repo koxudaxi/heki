@@ -1365,7 +1365,7 @@ async def flush_passing(s: Both5 | Storage) -> None:
 // Each member of `Storage | Local | Cached | Fast` meets `Flushing` in the same five classes: a
 // union holds four, so the test narrows to `Flushing` whole and the call reaches `Both5`. Of
 // `Both5 | Storage`, `Both5` passes the test and `Storage` meets it in more classes than a union
-// holds: the value is what passes, `Both5`.
+// holds: the value stays `Both5 | Storage`, since a `Both1` passes too.
 #[test]
 fn a_test_met_by_more_classes_than_a_declared_union_holds_narrows_to_the_tested_class() {
     let p = Project::new("isinstance_intersection_chain");
@@ -1384,8 +1384,147 @@ fn a_test_met_by_more_classes_than_a_declared_union_holds_narrows_to_the_tested_
         .collect();
     assert_eq!(
         found,
-        [(48, "heuristic".to_owned()), (53, "exact".to_owned())]
+        [(48, "heuristic".to_owned()), (53, "heuristic".to_owned())]
     );
+}
+
+const PAST_THE_LIMIT: &str = r#"import time
+from typing import TypeGuard, TypeIs
+
+
+class Slow:
+    def fetch(self):
+        time.sleep(1)
+
+
+class Fast:
+    def fetch(self):
+        return 1
+
+
+class F1(Fast): ...
+
+
+class F2(Fast): ...
+
+
+class F3(Fast): ...
+
+
+class S1(Slow): ...
+
+
+class S2(Slow): ...
+
+
+class S3(Slow): ...
+
+
+class S4(Slow): ...
+
+
+def guard(x) -> TypeGuard[Slow | F1 | F2 | F3]:
+    return isinstance(x, (Slow, F1, F2, F3))
+
+
+def is_one(x) -> TypeIs[Slow | F1 | F2 | F3]:
+    return isinstance(x, (Slow, F1, F2, F3))
+
+
+async def three(x: Slow | Fast):
+    if isinstance(x, (Slow, F1, F2)):
+        x.fetch()
+
+
+async def four(x: Slow | Fast):
+    if isinstance(x, (Slow, F1, F2, F3)):
+        x.fetch()
+
+
+async def early_return(x: Slow | Fast):
+    if not isinstance(x, (Slow, F1, F2, F3)):
+        return
+    x.fetch()
+
+
+async def type_guard(x: Slow | Fast):
+    if guard(x):
+        x.fetch()
+
+
+async def type_is(x: Slow | Fast):
+    if is_one(x):
+        x.fetch()
+
+
+async def class_pattern(x: Slow | Fast):
+    match x:
+        case Slow() | F1() | F2() | F3():
+            x.fetch()
+
+
+async def walrus(rows: dict[str, Slow | Fast]):
+    if isinstance(x := rows["a"], (Slow, F1, F2, F3)):
+        x.fetch()
+
+
+async def tested_again(x: Slow | Fast):
+    if isinstance(x, (Slow, F1, F2, F3)) and isinstance(x, (Slow, F1)):
+        x.fetch()
+
+
+async def decided_after(x: Slow | Fast):
+    if isinstance(x, (Slow, F1, F2, F3)) and isinstance(x, Slow):
+        x.fetch()
+
+
+async def subclasses(x: Slow):
+    if isinstance(x, (S1, S2, S3, S4)):
+        x.fetch()
+
+
+async def optional(x: Slow | None):
+    if isinstance(x, (Slow, F1, F2, F3)):
+        x.fetch()
+
+
+async def left_by_false(x: Slow | Fast):
+    if not isinstance(x, (Fast, F1, F2, F3)):
+        x.fetch()
+"#;
+
+// `Slow` waits and the subclasses of `Fast` do not. Where a test lets both through, an `F1` runs
+// `Fast.fetch`, however many classes the test names. Only a `Slow` reaches the last four calls.
+#[test]
+fn a_test_of_more_classes_than_one_type_holds_leaves_out_none_that_passes() {
+    let p = Project::new("isinstance_past_the_limit");
+    p.write("pyproject.toml", PYPROJECT)
+        .write("pkg/__init__.py", "")
+        .write("pkg/tested.py", PAST_THE_LIMIT);
+    let found: Vec<_> = diagnostics(&p, "py313")
+        .into_iter()
+        .filter(|d| d["rule_code"] == "EFF101")
+        .map(|d| {
+            let text = |key: &str| d[key].as_str().unwrap().to_owned();
+            (text("qualname"), text("certainty"))
+        })
+        .collect();
+    let expected = [
+        ("three", "heuristic"),
+        ("four", "heuristic"),
+        ("early_return", "heuristic"),
+        ("type_guard", "heuristic"),
+        ("type_is", "heuristic"),
+        ("class_pattern", "heuristic"),
+        ("walrus", "heuristic"),
+        ("tested_again", "heuristic"),
+        ("decided_after", "exact"),
+        ("subclasses", "exact"),
+        ("optional", "exact"),
+        ("left_by_false", "exact"),
+    ]
+    .map(|(function, certainty)| (function.to_owned(), certainty.to_owned()));
+    assert_eq!(found, expected);
 }
 
 const MANY_BOTH_THROUGH_A_PROTOCOL: &str = r#"import time

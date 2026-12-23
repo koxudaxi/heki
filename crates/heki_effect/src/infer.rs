@@ -3664,10 +3664,11 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// of no known type is an instance of them, and so is one that may be another object than an
     /// instance it names ([`Obj::open`]); one candidate of the value's class
     /// ([`Opening::Candidate`]) is met as it is, and stays one. When the instances met are more
-    /// classes than one type holds, the tested classes stand for them whole. False drops them
-    /// unless a class has a custom metaclass. A value left with no instance is of unknown class
-    /// ([`Narrowed`]). An instance false keeps excludes the tested project subclasses of its class
-    /// ([`Obj::excluded`]).
+    /// classes than one type holds, the tested classes stand for them whole where no instance is
+    /// one of them, and the test narrows nothing where one is or the tested classes are too many
+    /// too. False drops them unless a class has a custom metaclass. A value left with no instance
+    /// is of unknown class ([`Narrowed`]). An instance false keeps excludes the tested project
+    /// subclasses of its class ([`Obj::excluded`]).
     fn narrow(&self, t: Option<&Ty>, classes: &[String], truth: bool) -> Option<Option<Ty>> {
         let (project, kb) = (self.cx.project, self.cx.kb);
         let is_a = |c: &str| {
@@ -3680,9 +3681,8 @@ impl<'e, 'a> Engine<'e, 'a> {
             if members.is_empty() || members.iter().any(|o| o.open > Some(Opening::Candidate)) {
                 return Ty::of_members(classes.iter().map(|k| instance_of(k))).map(Some);
             }
-            let passed: Vec<Obj> = members.iter().filter(|o| is_a(&o.class)).cloned().collect();
-            let none_passed = passed.is_empty();
-            let mut kept = passed.clone();
+            let mut kept: Vec<Obj> = members.iter().filter(|o| is_a(&o.class)).cloned().collect();
+            let none_passed = kept.is_empty();
             let mut open: Vec<&String> = Vec::new();
             for o in members.iter().filter(|o| !is_a(&o.class)) {
                 for k in classes {
@@ -3698,20 +3698,15 @@ impl<'e, 'a> Engine<'e, 'a> {
                 kept.extend(open.into_iter().map(|k| instance_of(k)));
             }
             if kept.is_empty() {
-                Some(None)
-            } else {
-                // The instances met make no type past `Ty::part_limit` classes: the value is then
-                // what the instances passing the test make, or the tested classes whole when none
-                // passes.
-                let coarse = || {
-                    if none_passed {
-                        Ty::of_members(classes.iter().map(|k| instance_of(k)))
-                    } else {
-                        Ty::of_part(passed, members)
-                    }
-                };
-                Ty::of_part(kept, members).or_else(coarse).map(Some)
+                return Some(None);
             }
+            // The instances met make no type past `Ty::part_limit` classes. The tested classes
+            // hold them all where none passes; the passing ones alone would leave out the rest.
+            match Ty::of_part(kept, members) {
+                None if none_passed => Ty::of_members(classes.iter().map(|k| instance_of(k))),
+                met => met,
+            }
+            .map(Some)
         } else {
             // A metaclass's `__instancecheck__` may reject an instance of its class or of a
             // subclass, so a false test rules out only classes `type` or `abc.ABCMeta` made.
@@ -3745,8 +3740,9 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// subclasses of its class deriving from `k`, and `None` when there is none: a class outside
     /// the project may be both, and the annotation may be wrong, so `k` counts whole. No class
     /// listed for a protocol: nothing implementing it is of `o`'s class, and the value is of
-    /// unknown class. Past `most` subclasses no type holds them ([`Self::narrow`] then falls
-    /// back, and a protocol counts whole), so one more is all a test needs to see.
+    /// unknown class. Past `most` subclasses no type holds them (a protocol then counts
+    /// whole, and [`Self::narrow`] says what the value is), so one more is all a test needs to
+    /// see.
     fn also_instance_of(&self, o: &Obj, k: &str, most: usize) -> Option<Vec<Obj>> {
         let (project, kb) = (self.cx.project, self.cx.kb);
         let asker = self.cx.asker();
@@ -3773,8 +3769,7 @@ impl<'e, 'a> Engine<'e, 'a> {
             if first == [&class] {
                 return Some(vec![o.clone()]);
             }
-            // Past `most` classes the protocol counts whole, as a tested class does in
-            // [`Self::narrow`].
+            // Past `most` classes the protocol counts whole, and holds them all.
             if first.len() > most {
                 return Some(vec![instance_of(k)]);
             }
