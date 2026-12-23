@@ -118,7 +118,7 @@ def helper_b() -> int:
 
 
 def uses_a() -> int:
-    from pkg.a import helper_a
+    from pkg.a import helper_a  # only when no code reads the name while `pkg.b` loads
 
     return helper_a()
 ```

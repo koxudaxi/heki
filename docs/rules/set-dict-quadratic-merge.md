@@ -57,7 +57,7 @@ Use instead:
 def squares(n: int) -> dict[int, int]:
     d = {}
     for i in range(n):
-        d.update({i: i * i})
+        d.update({i: i * i})  # for keys without an `__eq__` of their own, such as `int` or `str`
     return d
 ```
 
