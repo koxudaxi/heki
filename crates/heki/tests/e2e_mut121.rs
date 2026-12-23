@@ -964,9 +964,11 @@ fn a_by_name_store_through_an_untyped_receiver_holds_the_report_back() {
 #[test]
 fn the_rule_is_opt_in() {
     let p = project("mut121_opt_in");
+    p.write("pyproject.toml", "[project]\nname = \"pkg\"\n");
+    assert!(mut121(&p).is_empty());
     p.write(
         "pyproject.toml",
         "[project]\nname = \"pkg\"\n\n[tool.heki.lint]\nselect = [\"MUT\"]\n",
     );
-    assert!(mut121(&p).is_empty());
+    assert!(!mut121(&p).is_empty());
 }

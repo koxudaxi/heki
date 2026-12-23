@@ -66,13 +66,13 @@ pub use mut_rules::{
 };
 pub use run_texts::{FileText, RunTexts};
 pub use selection::{
-    EffectiveSelectors, RECOMMEND_HINT, RuleSelection, SelectionError, Selectors, checked_line,
-    heuristic_hint, not_failing_note, shows_next_steps,
+    EffectiveSelectors, RuleSelection, SelectionError, Selectors, checked_line, heuristic_hint,
+    next_step, not_failing_note, shows_next_steps,
 };
 pub(crate) use sites::{FnSites, SitesBySpan};
 pub use snapshot::{
-    ApiSnapshot, SNAPSHOT_FILE, SnapshotError, SummarySnapshot, directories_asked,
-    placed_report_files,
+    ApiSnapshot, SNAPSHOT_FILE, SNAPSHOT_RULES, SnapshotError, SummarySnapshot, directories_asked,
+    has_snapshot, placed_report_files, runs_on,
 };
 pub use unit::ModuleUnit;
 
@@ -115,14 +115,14 @@ pub enum RuleFamily {
     Imp,
 }
 
-/// When a rule runs without being named by its code or name.
+/// What makes a rule run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum Activation {
-    /// In the default selection, and matched by a prefix or `ALL`. Only an exact rule is a
-    /// `Default` one.
+    /// In the default selection. Only an exact rule is a `Default` one.
     Default,
-    /// Only by its exact code or name.
+    /// Only when `select` or `extend-select` selects it: by its code or name, or, unless it is
+    /// experimental, by a prefix or `ALL`.
     OptIn,
     /// Selected as a `Default` rule is, whatever its certainty: it reports only what a declared
     /// contract asks for, so declaring the contract is what selects it.
@@ -156,7 +156,7 @@ pub struct RuleMeta {
     /// Whether the rule's safe rewrite pays off for every input (an editor's preferred quick fix).
     pub auto_fix_default: bool,
     /// A proven-safe rewrite that pays off with size: the rule is opt-in, and `--fix` applies the
-    /// rewrite when a selection names the rule.
+    /// rewrite when a selection runs the rule.
     pub size_dependent_fix: bool,
     /// A fix that may change what the program does: `--fix` and `--diff` apply it only with
     /// `--unsafe-fixes`, and the language server offers it as a quick fix that is not preferred.
@@ -175,21 +175,16 @@ pub struct RuleMeta {
 }
 
 impl RuleMeta {
-    /// Whether the rule runs without being named: in the default selection and for a prefix or
-    /// `ALL`.
+    /// Whether the rule runs without a selection: it is in the default one.
     pub const fn runs_unnamed(&self) -> bool {
         matches!(self.activation, Activation::Default | Activation::Contract)
     }
 
-    /// Whether the enabled rule shows its heuristic reports, the single heuristic reports of an
-    /// exact `Default` rule (an `EFF101` report of a call only some paths make) or every report
-    /// of another rule: with `lint.heuristic` (`heuristic`), when `select` / `extend-select`
-    /// names its code or name (`named`), and always for an opt-in or contract rule.
+    /// Whether the enabled rule shows its heuristic reports: with `lint.heuristic`
+    /// (`heuristic`), when `select` / `extend-select` names its code or name (`named`), and
+    /// always for a contract rule.
     pub const fn shows_heuristic_reports(&self, named: bool, heuristic: bool) -> bool {
-        match self.activation {
-            Activation::Default => heuristic || named,
-            Activation::OptIn | Activation::Contract => true,
-        }
+        heuristic || named || matches!(self.activation, Activation::Contract)
     }
 
     /// What `heki rule <CODE>` and the rule's page say about a heuristic rule: what its
@@ -198,11 +193,13 @@ impl RuleMeta {
         if self.certainty == Certainty::Exact {
             return None;
         }
-        let runs = match self.activation {
-            Activation::OptIn | Activation::Default => {
-                "It runs only when `select` or `extend-select` names its code or name."
-            }
-            Activation::Contract => "It runs when its contract is declared.",
+        let runs = if self.activation == Activation::Contract {
+            "It runs when its contract is declared."
+        } else if experimental::experimental_rule(self.code).is_some() {
+            "It runs only when `select` or `extend-select` names its code or name."
+        } else {
+            "It runs when `select` or `extend-select` selects it. Its reports show when they name \
+             its code or name, and for a prefix or `ALL` with `--heuristic`."
         };
         Some(format!(
             "This rule is heuristic: a premise of its claim can be open (\"What a report \
@@ -218,8 +215,8 @@ impl RuleMeta {
 
 /// The certainty of the eight Soundness-lane `OPT` rules (`OPT101`-`OPT103`, `OPT110`, `OPT111`,
 /// `OPT120`, `OPT121`, `OPT130`). Their exact tier is the reports whose rewrite is proven safe,
-/// the others are heuristic whatever this says. They are certified
-/// together. All are opt-in. The rewrites of `OPT101` and `OPT102` are faster for every input.
+/// the others are heuristic whatever this says. They are certified together. `OPT101` and
+/// `OPT102` run by default: their rewrites are faster for every input.
 const PROVEN_OPT_TIER: Certainty = Certainty::Exact;
 
 /// Core v1.0 rule catalog.
@@ -831,7 +828,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         slug: "loop-carried-concat",
         family: RuleFamily::Data,
         certainty: Certainty::Exact,
-        activation: Activation::OptIn,
+        activation: Activation::Default,
         consequence: Consequence::Slowdown,
         size_dependent_fix: false,
         unsafe_fix: false,
@@ -1027,7 +1024,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         slug: "list-quadratic-concat",
         family: RuleFamily::Opt,
         certainty: PROVEN_OPT_TIER,
-        activation: Activation::OptIn,
+        activation: Activation::Default,
         consequence: Consequence::Slowdown,
         size_dependent_fix: false,
         unsafe_fix: false,
@@ -1041,7 +1038,7 @@ pub const CORE_RULES: &[RuleMeta] = &[
         slug: "set-dict-quadratic-merge",
         family: RuleFamily::Opt,
         certainty: PROVEN_OPT_TIER,
-        activation: Activation::OptIn,
+        activation: Activation::Default,
         consequence: Consequence::Slowdown,
         size_dependent_fix: false,
         unsafe_fix: false,
@@ -1777,16 +1774,6 @@ pub(crate) struct CheckContext<'a> {
     /// [`CheckExtras::covered`].
     covered: Option<&'a (dyn Fn(&str) -> bool + Sync)>,
 }
-
-/// Whether [`check_project`] runs the rule `code` on the file at the project-relative `rel_path`:
-/// `selection` enables it there, and `MUT103` and `IMP107` also need the summary snapshot they
-/// compare with (`snapshot`).
-pub fn runs_on(selection: &RuleSelection, snapshot: bool, code: &str, rel_path: &str) -> bool {
-    selection.is_enabled_for(code, rel_path) && (!SNAPSHOT_RULES.contains(&code) || snapshot)
-}
-
-/// The rules that compare with the summary snapshot: they run only when one is loaded.
-pub const SNAPSHOT_RULES: [&str; 2] = ["MUT103", "IMP107"];
 
 /// Whether `--fix` applies the fix of `d` without options, and the language server offers it as
 /// the preferred quick fix: a `safe` + `unconditional` rule's, or a suppression report's.
@@ -3406,14 +3393,14 @@ mod registry_tests {
         };
         use Activation::{Contract, Default, OptIn};
         use Certainty::{Exact, Heuristic};
-        // Whether it runs without being named, and whether it shows its heuristic reports when
+        // Whether it runs without a selection, and whether it shows its heuristic reports when
         // it runs unnamed without `lint.heuristic`; with it or named, every rule shows them.
         for (certainty, activation, unnamed, shows_plain) in [
             (Exact, Default, true, false),
             (Exact, Contract, true, true),
             (Heuristic, Contract, true, true),
-            (Exact, OptIn, false, true),
-            (Heuristic, OptIn, false, true),
+            (Exact, OptIn, false, false),
+            (Heuristic, OptIn, false, false),
         ] {
             let r = rule(certainty, activation);
             assert_eq!(r.runs_unnamed(), unnamed, "{certainty:?} {activation:?}");

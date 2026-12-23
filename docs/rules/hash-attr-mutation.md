@@ -8,7 +8,7 @@ A method other than the initializers rebinds or changes in place an attribute th
 
 !!! note "Heuristic"
 
-    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs only when `select` or `extend-select` names its code or name. Of 50 sampled reports (round 5, 2026-12-04), 98% were right about the code. See [Rule Precision](../precision.md).
+    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when `select` or `extend-select` selects it. Its reports show when they name its code or name, and for a prefix or `ALL` with `--heuristic`. Of 50 sampled reports (round 5, 2026-12-04), 98% were right about the code. See [Rule Precision](../precision.md).
 
 ## What it does
 Checks methods that rebind or mutate an attribute that the `__hash__` of their instances reads

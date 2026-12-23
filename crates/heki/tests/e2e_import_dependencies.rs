@@ -201,7 +201,7 @@ fn each_rule_reports_its_imports_in_a_src_layout() {
     );
 }
 
-/// The rules are opt-in: `ALL` and a prefix do not run them.
+/// The rules are experimental: `ALL` and a prefix do not run them.
 #[test]
 fn only_their_codes_select_them() {
     let p = src_layout();
@@ -1535,7 +1535,10 @@ fn the_build_decides_the_premises_a_report_leaves_open() {
         (
             "a setup.cfg that configures setuptools",
             built("setuptools.build_meta", ""),
-            &[("setup.cfg", "[options]\npackages = find:\n")],
+            &[(
+                "setup.cfg",
+                "# coding: cp1252\n[options]\npackages = find:\n",
+            )],
             unread,
         ),
         (

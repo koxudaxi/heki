@@ -15,7 +15,7 @@ pub use api::{ApiSnapshot, directories_asked, placed_report_files};
 pub(crate) use api::{compares_interface, imp107};
 
 use crate::eff_rules::effect_name;
-use crate::{CheckContext, ModuleUnit};
+use crate::{CheckContext, ModuleUnit, RuleSelection};
 use heki_diagnostics::Diagnostic;
 use heki_effect::code_kind::CodeKind;
 use heki_effect::{AttrKeyPath, EffectSummary, FuncKey, ProjectDecls, ProjectIndex, func_qualname};
@@ -71,6 +71,36 @@ pub struct SummarySnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub functions: Option<BTreeMap<String, SnapshotEntry>>,
 }
+
+impl SummarySnapshot {
+    /// Whether the file records what the rule `code`, one of
+    /// [`SNAPSHOT_RULES`], compares with.
+    pub fn compares(&self, code: &str) -> bool {
+        match code {
+            "MUT103" => self.functions.is_some(),
+            _ => !self.api.modules.is_empty(),
+        }
+    }
+}
+
+/// Whether [`check_project`](crate::check_project) runs the rule `code` on the file at the project-relative `rel_path`:
+/// `selection` enables it there, and `snapshot` holds what it compares with.
+pub fn runs_on(
+    selection: &RuleSelection,
+    snapshot: Option<&SummarySnapshot>,
+    code: &str,
+    rel_path: &str,
+) -> bool {
+    selection.is_enabled_for(code, rel_path) && has_snapshot(snapshot, code)
+}
+
+/// Whether the rule `code` needs no summary snapshot, or `snapshot` holds what it compares with.
+pub fn has_snapshot(snapshot: Option<&SummarySnapshot>, code: &str) -> bool {
+    !SNAPSHOT_RULES.contains(&code) || snapshot.is_some_and(|s| s.compares(code))
+}
+
+/// The rules that compare with the summary snapshot ([`has_snapshot`]).
+pub const SNAPSHOT_RULES: [&str; 2] = ["MUT103", "IMP107"];
 
 /// The version field alone of a snapshot file, whatever its other fields.
 #[derive(Deserialize)]

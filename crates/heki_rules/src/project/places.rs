@@ -3,10 +3,11 @@
 
 use super::{
     CatalogInputs, DiscoveredFile, ExcludeSet, NestedTrees, ProjectEnv, ProjectError,
-    ProjectSources, RulesRead, ScopeRules, canonical, canonical_or_given, ignore_rules,
-    ignore_rules_above, ignore_scope, is_excluded, relative_path,
+    ProjectSources, ScopeRules, canonical, canonical_or_given, ignore_rules, ignore_scope,
+    is_excluded, relative_path,
 };
 use heki_effect::{ModuleLayout, ProjectTree};
+use rustc_hash::FxHashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -72,49 +73,84 @@ pub(super) fn place_in(tree: &ProjectTree, path: &Path) -> Option<PathBuf> {
     (!tree.lacks(&place) && !tree.lacks_as(|| own_path(path))).then_some(place)
 }
 
-/// The rules of the directory `scope`, kept in `read` for the next that asks them.
-pub(super) fn rules_of(
-    scope: &Path,
-    in_working_tree: bool,
-    hidden: bool,
-    read: &mut RulesRead,
-) -> Arc<Mutex<ScopeRules>> {
-    let rules = read.entry(scope.to_path_buf()).or_insert_with(|| {
-        Arc::new(Mutex::new(ScopeRules {
-            rules: Some(ignore_rules(scope, in_working_tree, hidden)),
-            nested: (!in_working_tree).then(|| NestedTrees::new(scope.to_path_buf(), hidden)),
-        }))
-    });
-    Arc::clone(rules)
+/// The rules of each scope that the walks of `tree` given them read: one walk compiles the ignore
+/// files of a scope, and the next ones ask the same rules.
+pub(super) struct RulesRead<'t> {
+    pub(super) tree: &'t ProjectTree,
+    rules: FxHashMap<PathBuf, Arc<Mutex<ScopeRules>>>,
 }
 
-/// Those of `files` (relative to `top`) that a walk of the Git working tree at `top` finds by its
-/// ignore files.
-pub fn not_ignored<'a>(
-    top: &Path,
-    files: impl Iterator<Item = &'a Path>,
-) -> impl Iterator<Item = &'a Path> {
-    let mut rules = ignore_rules(top, true, true);
-    files.filter(move |rel| !rules.matched(rel, false).is_ignore())
+impl<'t> RulesRead<'t> {
+    pub(super) fn of(tree: &'t ProjectTree) -> Self {
+        let rules = FxHashMap::default();
+        Self { tree, rules }
+    }
+
+    /// The rules of the directory `scope`.
+    pub(super) fn of_scope(
+        &mut self,
+        scope: &Path,
+        in_working_tree: bool,
+        hidden: bool,
+    ) -> Arc<Mutex<ScopeRules>> {
+        let files = self.tree.ignore_files_of(scope);
+        let files = files.as_deref().unwrap_or(scope);
+        let rules = self.rules.entry(scope.to_path_buf()).or_insert_with(|| {
+            Arc::new(Mutex::new(ScopeRules {
+                rules: Some(ignore_rules(files, in_working_tree, hidden)),
+                nested: (!in_working_tree).then(|| NestedTrees::new(scope.to_path_buf(), hidden)),
+            }))
+        });
+        Arc::clone(rules)
+    }
+
+    /// The ignore files that apply to a walk of the directory `dir` (canonical) besides those of
+    /// `dir` and below: those of `scope` ([`ignore_scope`]) and of the directories on the way from
+    /// it to `dir`, with that way. A directory on the way, or `dir`, that those ignore files leave
+    /// out (or a hidden one) starts the scope itself: the walk was given what is below it. `None`
+    /// when the scope is `dir`.
+    pub(super) fn above(
+        &mut self,
+        dir: &Path,
+        mut scope: PathBuf,
+        in_working_tree: bool,
+        hidden: bool,
+    ) -> Option<(Arc<Mutex<ScopeRules>>, PathBuf)> {
+        loop {
+            let on_the_way = (dir.strip_prefix(&scope).ok())
+                .filter(|way| !way.as_os_str().is_empty())?
+                .to_path_buf();
+            let rules = self.of_scope(&scope, in_working_tree, hidden);
+            let mut walked = PathBuf::new();
+            let left_out = on_the_way.components().find_map(|c| {
+                walked.push(c);
+                let mut rules = rules.lock().unwrap_or_else(PoisonError::into_inner);
+                rules.ignores(&walked, true).then(|| walked.clone())
+            });
+            match left_out {
+                Some(left_out) => scope.push(left_out),
+                None => return Some((rules, on_the_way)),
+            }
+        }
+    }
 }
 
 /// The Python files that `tree` holds and the disk does not, as a walk of `paths` would find
-/// them, and those it keeps: one `exclude` names is left out, and one an ignore file names that
-/// `tree` does not keep.
+/// them: one that `exclude` or an ignore file names is left out.
 pub(super) fn restored_files(
     tree: &ProjectTree,
     paths: &[PathBuf],
     root: &Path,
     exclude: &ExcludeSet,
 ) -> Vec<DiscoveredFile> {
-    let mut read = RulesRead::default();
+    let mut read = RulesRead::of(tree);
     let mut found = Vec::new();
     for path in paths {
         let dir = canonical_or_given(path);
         let (scope, in_working_tree) = ignore_scope(&dir, root);
-        let above = ignore_rules_above(&dir, scope, in_working_tree, true, &mut read);
+        let above = read.above(&dir, scope, in_working_tree, true);
         let (rules, on_the_way) = above.unwrap_or_else(|| {
-            let own = rules_of(&dir, in_working_tree, true, &mut read);
+            let own = read.of_scope(&dir, in_working_tree, true);
             (own, PathBuf::new())
         });
         let mut rules = rules.lock().unwrap_or_else(PoisonError::into_inner);
@@ -124,7 +160,7 @@ pub(super) fn restored_files(
             let python = place.extension().is_some_and(|e| e == "py" || e == "pyi");
             if python
                 && !is_excluded(&rel, exclude)
-                && (tree.keeps(place) || !rules.ignores(&on_the_way.join(below), false))
+                && !rules.ignores(&on_the_way.join(below), false)
             {
                 found.push(DiscoveredFile {
                     path: path.join(below),

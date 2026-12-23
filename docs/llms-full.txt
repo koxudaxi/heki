@@ -306,12 +306,15 @@ false ([Rule Precision](https://heki.koxudaxi.dev/precision/#certifications)). W
 - [`EFF103` (loop-db-query)](https://heki.koxudaxi.dev/rules/loop-db-query/)
 - [`EFF109` (lock-reacquired-while-held)](https://heki.koxudaxi.dev/rules/lock-reacquired-while-held/)
 - [`EFF116` (generator-never-iterated)](https://heki.koxudaxi.dev/rules/generator-never-iterated/)
+- [`DATA101` (loop-carried-concat)](https://heki.koxudaxi.dev/rules/loop-carried-concat/)
+- [`OPT101` (list-quadratic-concat)](https://heki.koxudaxi.dev/rules/list-quadratic-concat/)
+- [`OPT102` (set-dict-quadratic-merge)](https://heki.koxudaxi.dev/rules/set-dict-quadratic-merge/)
 
-`MUT101`, `MUT111`, `DATA101`, and the `OPT` rules (`OPT101`, `OPT102`, `OPT103`, `OPT110`, `OPT111`,
-`OPT113`, `OPT120`, `OPT121`, `OPT130`) are exact too, but run only when `select` or `extend-select` names them (in `pyproject.toml` or on the command
-line, by code or name), and `--fix` then applies the proven rewrites of the seven `OPT` rules
-with one (not `OPT103` or `OPT113`). `DATA101` and the `OPT` rules report slower code, not a bug,
-and the reports of the others were rarely harmful ([Rule Precision](https://heki.koxudaxi.dev/precision/)).
+`DATA101`, `OPT101`, and `OPT102` report slower code, and `--fix` applies the proven rewrites of
+the two `OPT` rules. The other rules are opt-in: `heki check --select ALL` runs every one that is
+not experimental and shows its exact reports. The exact ones among them (`EFF105`, `MUT101`, and
+the `OPT` rules whose rewrites pay off with size) were rarely harmful or report local file I/O
+([Rule Precision](https://heki.koxudaxi.dev/precision/)).
 
 A report of an exact rule that did not establish every premise of its claim, such as an `OPT`
 rewrite heki could not prove safe, is heuristic. A text run says how many heuristic rules and
@@ -464,7 +467,7 @@ each. It analyzes the project as `heki check` does and says which parameter type
 and contracts the code already keeps, which rules would report here, and what heki could not
 see, with the keys to add to `[tool.heki]`. It writes no file. A run of `heki check` that shows nothing
 starts with what it checked (the files, and the kinds of bugs its rules look for), and on a project without a heki configuration or a baseline it ends with a line that points to
-`heki recommend`. When many imports of the project name files below a directory that is no source root
+`heki check --select ALL` and `heki recommend`. When many imports of the project name files below a directory that is no source root
 (`backend/shop/` imported as `shop`), that last line gives the `src` key to add instead: heki does not
 follow these imports without it
 ([Module names follow the source roots](https://heki.koxudaxi.dev/configuration/#module-names-follow-the-source-roots)). On the
@@ -473,8 +476,8 @@ tests:
 
 ```console
 $ heki check
-Checked 4 file(s) (11 function(s)) with 8 rule(s) for changes to objects other code holds and blocking calls and other side effects: no reports.
-Next: `heki recommend` lists the rules worth turning on here and the parameter types the code already keeps.
+Checked 4 file(s) (11 function(s)) with 11 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no reports.
+Next: `heki check --select ALL` also runs the opt-in rules. `heki recommend` lists the ones worth turning on here and the parameter types the code already keeps.
 $ heki recommend
 heki recommend (experimental) on .: 4 file(s), 11 function(s)
 
@@ -569,12 +572,11 @@ lists them all.
 
 ## Fix what heki can prove
 
-`OPT101` and `OPT102` report a list, set, or dict copied on every iteration of a loop. With
-them selected, `--fix` applies the rewrites heki proves safe and always faster, and `--diff`
-shows them first:
+`OPT101` and `OPT102` report a list, set, or dict copied on every iteration of a loop. `--fix`
+applies the rewrites heki proves safe and always faster, and `--diff` shows them first:
 
 ```console
-$ heki check --extend-select OPT101,OPT102 --diff
+$ heki check --diff
 --- a/app/report.py
 +++ b/app/report.py
 @@ -1,5 +1,5 @@
@@ -585,7 +587,7 @@ $ heki check --extend-select OPT101,OPT102 --diff
 +        rows.append(item)
      return rows
 Would fix 1 issue(s) in 1 file(s).
-$ heki check --extend-select OPT101,OPT102 --fix
+$ heki check --fix
 Fixed 1 issue(s) in 1 file(s).
 ```
 
@@ -621,12 +623,14 @@ The other forms (`# heki: ignore`, `# noqa: EFF101`) and `per-file-ignores` are 
 
 ```console
 $ heki check --select EFF,MUT        # only these families
+$ heki check --select ALL            # every rule that is not experimental
 $ heki check --extend-select EFF105  # add an opt-in rule
 $ heki check --ignore EFF103         # everything except one rule
 ```
 
-Codes, code prefixes, and rule names (`async-blocking-call`) are accepted. A prefix does not
-enable the opt-in rules: see
+Codes, code prefixes, and rule names (`async-blocking-call`) are accepted. A prefix and `ALL`
+show the exact reports of the rules they match, and `--heuristic` adds the others. A code or name
+shows every report of its rule: see
 [Rule selection](https://heki.koxudaxi.dev/configuration/#rule-selection-toolhekilint).
 
 ## Output formats
@@ -685,8 +689,8 @@ on, and a pipe gets the text alone.
 
 | Code | Meaning |
 | ---- | ------- |
-| `0` | no diagnostics, or only warnings (they are printed). A heuristic report, and in test code a report of a default rule or of a file that does not parse, is a warning unless the configuration makes it fail |
-| `1` | an error found, or any report with `--fail-on warning` (`lint.fail-on = "warning"`), among the Ratchet regressions when a baseline is used. Also when `--update-baseline` refuses a grown entry, a baseline entry matched nothing with [`report-unused-suppressions`](https://heki.koxudaxi.dev/configuration/#unused-suppressions), or `--diff` would change files. A file outside test code that does not parse or decode is such an error: an `invalid-syntax` report of its own, as in Ruff, which a baseline records and `extend-exclude` leaves out |
+| `0` | no diagnostics, or only warnings (they are printed). A heuristic report, and in test code a report of a default rule, is a warning unless the configuration makes it fail |
+| `1` | an error found, or any report with `--fail-on warning` (`lint.fail-on = "warning"`), among the Ratchet regressions when a baseline is used. Also when `--update-baseline` refuses a grown entry, a baseline entry matched nothing with [`report-unused-suppressions`](https://heki.koxudaxi.dev/configuration/#unused-suppressions), or `--diff` would change files. A file that does not parse or decode is such an error: an `invalid-syntax` report of its own, as in Ruff, which a baseline records and `extend-exclude` leaves out |
 | `2` | configuration error, unknown rule, or a file that cannot be read. With files given (`heki check src/app.py`, `--touched`), only one of those files fails the run, and the others are named in a note |
 
 
@@ -1025,7 +1029,7 @@ The recorded set can only shrink:
 | A finding was fixed | a note that the entry can shrink. With [`report-unused-suppressions`](https://heki.koxudaxi.dev/configuration/#unused-suppressions), an entry that matches nothing is an error (exit code 1). With [`baseline-exact`](https://heki.koxudaxi.dev/adoption/#exact-baselines), every entry that can shrink is | records the smaller entry |
 | An entry grew, a recorded heuristic report is exact now, or a new finding appeared | reports it, with a note on the allowed and found counts (exit code 1 for an error, and for a warning with [`fail-on = "warning"`](https://heki.koxudaxi.dev/configuration/#rule-selection-toolhekilint)) | reports it the same way and leaves the file as it is (exit code 1), unless `--accept-moves` or `--record-contract` records it as the paragraphs below show |
 | A recorded exact report is heuristic now | a note that the entry can shrink. An error with [`baseline-exact`](https://heki.koxudaxi.dev/adoption/#exact-baselines) | records it as heuristic |
-| A file does not parse or decode | reports it (`invalid-syntax`, exit code 1 unless an entry holds it or the file is test code) and the other files' findings | records its report in a new baseline. In an existing one, a report no entry holds is a new finding, reported the same way, and the baseline is left as it is (exit code 1). With an entry that holds the report, keeps the file's other entries and the groups of its module, which a run that reads the file decides again |
+| A file does not parse or decode | reports it (`invalid-syntax`, exit code 1 unless an entry holds it) and the other files' findings | records its report in a new baseline. In an existing one, a report no entry holds is a new finding, reported the same way, and the baseline is left as it is (exit code 1). With an entry that holds the report, keeps the file's other entries and the groups of its module, which a run that reads the file decides again |
 | A file cannot be read | reports the error and the other files' findings (exit code 2). A run over given files fails only on an error in one of them | writes nothing, so the entries of that file are not lost (exit code 2) |
 
 A change that only moves recorded sites, such as a renamed function or a module moved to another
@@ -1213,8 +1217,9 @@ error: baseline entry app/x.py::f MUT204 `app.db.Session.commit` can shrink 2 ->
   each. An entry of a rule the run left off (not selected, `per-file-ignores`) keeps its
   note. A run over part of the project judges the
   entries of the files below its paths, and `--touched` the entries in view.
-- A heuristic report that the run withholds (an exact rule's report without `--heuristic`)
-  counts for its entry, so an entry it fills is no error.
+- A heuristic report that the run withholds (without `--heuristic`, one of a default rule or of a
+  rule that `ALL` or a prefix selects) counts for its entry, so an entry it fills cannot shrink,
+  and `--update-baseline` keeps it. The update records no withheld report that has no entry.
 
 ### Reasons for entries
 
@@ -1519,9 +1524,8 @@ as a call that blocks the event loop (`EFF101`). It also fails on a file that do
 decode (`invalid-syntax`). Warnings (slower code, or a bug that is rarely
 harmful) and heuristic reports, which can be wrong about the code, are reported without failing
 it by default, unless `lint.severity` or a failing configuration makes them an `error`. In test
-code, the reports of the default rules and `invalid-syntax` are warnings too. To fail on them, name
-them in [`lint.fail`](https://heki.koxudaxi.dev/configuration/#rule-selection-toolhekilint)
-(`fail = ["EFF109", "invalid-syntax"]`).
+code, the reports of the default rules are warnings too. To fail on them, name the rules in
+[`lint.fail`](https://heki.koxudaxi.dev/configuration/#rule-selection-toolhekilint) (`fail = ["EFF109"]`).
 A contract table makes the reports of its contract fail the run unless it sets `fail = false`, and
 `fail-on = "warning"` in `[tool.heki.lint]` (or `--fail-on warning`) makes every one of them fail it.
 [`heki recommend`](https://heki.koxudaxi.dev/recommend/) says how many reports fail the run now.
@@ -1542,8 +1546,7 @@ A `warning` titled `heki` at no file says that heki did not follow the imports o
 directory that is no source root ([Module names follow the source roots](https://heki.koxudaxi.dev/configuration/#module-names-follow-the-source-roots)).
 
 The level of an annotation is its report's severity, as in the JSON, SARIF, and text formats.
-A heuristic report, and in test code a report of a default rule or of a file that does not
-parse, is a `warning` unless `lint.severity` sets its severity or the
+A heuristic report, and in test code a report of a default rule, is a `warning` unless `lint.severity` sets its severity or the
 configuration makes it fail (`lint.fail`, or a contract with `fail = true`), which makes it an
 `error`. With `fail-on = "warning"`, a heuristic report stays a warning that fails the run. The reports of a contract with
 [`fail = true`](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract) and of a rule
@@ -1599,8 +1602,8 @@ memory: the files Git has in that commit, with the text they had. The configurat
 files, the Python environment and the files Git ignores are those of the run. It does so only when
 the project has a finding to compare, and such a run takes up to twice as long. When it has only
 comments for other tools to compare, heki analyzes just the changed files of the base, which takes
-little time. In a project without contracts, heki analyzes nothing when no Python file, ignore file or
-settings file changed, moved or was deleted. The two sides are matched as a [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) matches its
+little time. In a project without contracts, heki analyzes nothing when no file was deleted or moved
+and no Python file, ignore file or settings file changed. The two sides are matched as a [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) matches its
 entries: by rule, path, function, target, the number of sites, and exact against heuristic. So a
 second blocking call of the same kind in a function is new and shows both, a finding that turns from
 heuristic to exact is new, and renaming a function brings its findings back. A file that Git shows
@@ -1650,9 +1653,11 @@ $ heki check --since origin/main --locked-config
 
 They are the configuration (`heki.toml`, `.heki.toml`, `[tool.heki]` and the other tables heki reads
 in `pyproject.toml`) with the files its `include` lists, pytest's settings files, the baseline, the
-summary snapshot, and the ignore files. Of files `--config`, `--baseline` and `--snapshot` name in
+summary snapshot, and the ignore files. The manifests of workspace members and `setup.cfg` are those
+of `<ref>` too, where it has them. Of files `--config`, `--baseline` and `--snapshot` name in
 the repository, heki also reads the version of `<ref>`. What the change does to them counts once it is
-merged, and a note names the ones it edits. So:
+merged, and a note names the ones it edits. A run that cannot read one of them from Git (a partial
+clone without its remote) ends with exit code 2. So:
 
 - A pull request that adds heki to a project is checked with the default settings, since `<ref>` has
   none.
@@ -1831,8 +1836,8 @@ heki is pre-1.0, and any release can change what it reports, its options, and it
    the project, what heki could not see, and the contracts the code already keeps, with the keys
    to add. It writes no file.
 2. Start with the default rules and a baseline, or `--select` one family at a time. Only the
-   default rules, which are exact, run by default. Name the heuristic rules you want in
-   `extend-select`.
+   default rules, which are exact, run by default. `--select ALL` shows the exact reports of every
+   rule that is not experimental. Name the heuristic rules you want in `extend-select`.
    Their reports can be wrong about the code, and every output labels them `heuristic`
    ([Rule Precision](https://heki.koxudaxi.dev/precision/)).
 3. Declare [contracts](https://heki.koxudaxi.dev/contracts/) for the shared state and the operations you
@@ -1864,9 +1869,6 @@ exact ones that are not opt-in do ([Getting Started](https://heki.koxudaxi.dev/g
   exception. `MUT109` is now `MUT208` and the old code is no alias, so an entry with rule `MUT109`
   no longer matches: its report counts as a regression. Change `rule_code = "MUT109"` to
   `"MUT208"` in those entries, or record the baseline anew.
-- `heki check --fix` applies the proven fixes of `OPT101` and `OPT102` where the selection names
-  the rules: 0.1 applied them by default, as every release up to 0.35 did
-  ([From heki 0.35 and earlier](https://heki.koxudaxi.dev/adoption/#from-heki-035-and-earlier)).
 
 ### From heki 0.2 and 0.3
 
@@ -1941,18 +1943,29 @@ Two contract defaults changed, so a configuration can report more than before:
 
 ### From heki 0.35 and earlier
 
-The rules that report slower code are opt-in, so a run without a selection shows fewer reports
-and applies none of their fixes:
+`OPT113` ran by default up to 0.35 and is opt-in now. `OPT101`, `OPT102`, and `DATA101`, which 0.36
+and 0.37 left out of the default rules too, run by default again.
 
-- `OPT101`, `OPT102`, `OPT113`, and `DATA101` ran by default up to 0.35. To keep them, name them:
-  `extend-select = ["OPT101", "OPT102", "OPT113", "DATA101"]` under `[tool.heki.lint]`, or
-  `--extend-select OPT101,OPT102,OPT113,DATA101`. A prefix (`OPT`, `DATA`) or `ALL` does not
-  select them ([Rule selection](https://heki.koxudaxi.dev/configuration/#rule-selection-toolhekilint)).
-- `heki check --fix` applies the rewrites of `OPT101` and `OPT102` only when the selection names
-  them.
-- A baseline's entries of these rules match no report while the rules do not run:
-  `heki check` notes that each can shrink, and `heki baseline upgrade` removes them. To keep the
-  entries, select the rules before you run the upgrade.
+- To keep `OPT113`, name it: `extend-select = ["OPT113"]` under `[tool.heki.lint]`, or
+  `--extend-select OPT113` ([Rule selection](https://heki.koxudaxi.dev/configuration/#rule-selection-toolhekilint)).
+- A baseline's entries of a rule match no report while the rule does not run: `heki check` notes
+  that each can shrink, and `heki baseline upgrade` removes them. To keep the entries, select the
+  rule before you run the upgrade.
+
+### From heki 0.37 and earlier
+
+- `ALL` and a prefix in `select` and `extend-select` select every rule they match that is not
+  experimental, where they selected the default rules only. `select = ["EFF"]` now also runs
+  `EFF105`, whose new reports fail `heki check --since`: add `ignore = ["EFF105"]` to keep the old
+  output. The heuristic reports of the rules they add show with `heuristic = true`.
+- `OPT101`, `OPT102`, and `DATA101` run by default, as warnings. A baseline has no entry for their
+  reports: run `heki baseline upgrade` once ([After upgrading heki](https://heki.koxudaxi.dev/adoption/#after-upgrading-heki)). `heki
+  check --fix` applies the rewrites of `OPT101` and `OPT102` without a selection. To keep them off,
+  add `ignore = ["OPT101", "OPT102", "DATA101"]`.
+- A file in test code that does not parse or decode is an `error` and fails the run. For files
+  broken on purpose, leave them out with `extend-exclude`, set
+  `severity = { invalid-syntax = "warning" }`, or record them in a
+  [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines).
 
 ## Effect snapshots (`MUT103`)
 
@@ -2419,7 +2432,7 @@ A text run ends with one line per reported rule: `heki rule <CODE>` and the rule
 
 The run exits with 1 when it shows an `error`, or with `fail-on = "warning"` any report. An exact
 report of a bug that can be critical is an `error` by default. A heuristic report, and in test
-code a report of a default rule or of a file that does not parse (`invalid-syntax`), is a `warning` unless
+code a report of a default rule, is a `warning` unless
 `lint.severity` names it, and a report of a contract with `fail = true` or of a rule
 `lint.fail` lists is an `error`.
 
@@ -3220,7 +3233,7 @@ heki finds in-place changes of read-only parameters, cached results, and frozen 
 
 Python has no owner for a value: any code that reaches an object can change it. Type checkers see a change made on a value of a read-only type. heki follows the value through aliases and helper calls, so it also sees the change that a function three calls below makes. This page has three parts: who may change, read, or call what, how to leave a borrowed or shared value alone, and values that may be used only once. A table at the end maps the ideas to the words Rust uses for them. [Contracts](https://heki.koxudaxi.dev/contracts/) has every key, and [Rules](https://heki.koxudaxi.dev/rules/) has one page per rule.
 
-Each entry names its rule and its tier, as `heki rule --all` gives it. An exact rule states a fact about the code. A heuristic rule can be wrong about the code, runs only when you name it or declare its contract, and its reports are warnings. An opt-in rule is off until you name it in `extend-select`, for example `--extend-select MUT115`. A prefix such as `MUT` or `ALL` never enables it. An experimental rule can change or go away between releases, and [Experimental Features](https://heki.koxudaxi.dev/experimental/) says why each one is marked.
+Each entry names its rule and its tier, as `heki rule --all` gives it. An exact rule states a fact about the code. A heuristic rule can be wrong about the code, runs only when you select it or declare its contract, and its reports are warnings. An opt-in rule is off until you name it in `extend-select`, for example `--extend-select MUT115`. A prefix such as `MUT`, or `ALL`, also runs it unless it is experimental, and shows its exact reports only. An experimental rule can change or go away between releases, and [Experimental Features](https://heki.koxudaxi.dev/experimental/) says why each one is marked.
 
 ## 📜 Who may change, read, or call what
 
@@ -3773,7 +3786,7 @@ The typeshed stubs of `dateutil`, `docutils`, `jsonschema`, `openpyxl`, `pexpect
 
 A method call on a standard-library value takes the overloads its positional arguments select, so `match.group()` and `match.group(1)` give a `str` and `match.group(1, 2)` a tuple; a call with keyword or unpacked arguments still joins every overload, and so does a module function. A library class written with type arguments keeps them (`re.Match[str]`, `os._Environ[str]`), an operator on two operands of one builtin class, or with a `str` on the right, gives the result the stubs declare (`("A" + s).lower()`, `(n + 1).bit_length()`), and an item of a `TypedDict` at a constant key its class declares has the key's annotated type (`payload["name"].upper()`). Operands of different classes (`s * 2`), an undeclared or computed key and a union of library classes (`str | bytes`) stay unknown. An effect boundary with `unresolved = "report"` no longer reports such a call. Tier: exact, default ([`EFF101`](https://heki.koxudaxi.dev/rules/async-blocking-call/) and the other effect rules).
 
-`DATA101` (exact, opt-in, [`loop-carried-concat`](https://heki.koxudaxi.dev/rules/loop-carried-concat/)) also reports an array grown through `numpy.r_[...]` or `numpy.c_[...]` on every iteration (`arr = np.r_[arr, chunk]`), also when a helper returns that concatenation (`arr = grow(arr, chunk)`), as it does for `numpy.hstack`. A loop that first removes items of the array with a call the catalog lists as one (`x = np.delete(x, i)`, then `x = np.append(x, v)`) replaces items rather than accumulating them and is not reported.
+`DATA101` (exact, default, [`loop-carried-concat`](https://heki.koxudaxi.dev/rules/loop-carried-concat/)) also reports an array grown through `numpy.r_[...]` or `numpy.c_[...]` on every iteration (`arr = np.r_[arr, chunk]`), also when a helper returns that concatenation (`arr = grow(arr, chunk)`), as it does for `numpy.hstack`. A loop that first removes items of the array with a call the catalog lists as one (`x = np.delete(x, i)`, then `x = np.append(x, v)`) replaces items rather than accumulating them and is not reported.
 
 `DATA102` (heuristic, opt-in, [`merged-json-kinds`](https://heki.koxudaxi.dev/rules/merged-json-kinds/)) reports a JSON value hashed or compared where Python merges `true` with `1` and `false` with `0`: a set member, a dict key, a `functools` cache argument without `typed=True`, `==`, `!=`, or `in`. `DATA103` (heuristic, opt-in, [`json-falsy-as-absent`](https://heki.koxudaxi.dev/rules/json-falsy-as-absent/)) reports a truthiness test of a JSON value that is not declared a container, where a `false`, `0`, or `""` reads as absent. A JSON value is what a call or attribute declared `data-value = "json"` gives (`json.loads`, `tomllib.load`, PyYAML's loaders, and `orjson.loads` are declared in the catalog), and a function declared `data-key = true` keeps the kinds apart ([Configuration](https://heki.koxudaxi.dev/configuration/)), as does a tuple holding the value beside its type (`(type(v), v)`); `DATA102` also takes a value of a declared union of `bool` and a number. A value whose type at the site holds only one of the kinds, as declared or narrowed by `isinstance` or a `match` pattern, is no site, and `DATA102` does not follow such a value past a return or a project call, nor a value a function annotated `-> str | None` returns. A tuple keeps the position of the value apart from its other items: the index `enumerate()` pairs with an item and the key `.items()` pairs with a value are no JSON values. Both follow the value through the calls of the project and report each site where the value meets it, or the call handing it to a function that does. The value is followed into a comprehension or generator expression iterating it, on every Python version, and the site there is reported in the function it is written in; a generator gives back what it yields, and `next()` an item of what it is handed. An attribute declared `data-value` holds on instances of the class's subclasses too, up to one that declares or stores the attribute itself, and pydantic's `model_validate_json`, `model_validate_strings`, `parse_obj`, `parse_raw` and `parse_file` give an instance of the class they are called on.
 
@@ -3858,7 +3871,7 @@ The async rules `EFF101`, `EFF105`, and `EFF106` skip test code as pytest finds 
 
 ## 🔧 Rules to switch on
 
-These rules are off by default. Name one in `extend-select` or with `--extend-select EFF105`. A prefix such as `EFF` or `ALL` never enables them.
+These rules are off by default. Name one in `extend-select` or with `--extend-select EFF105`, which shows every report of it. A prefix such as `EFF`, or `ALL`, runs those that are not experimental and shows their exact reports.
 
 ```toml
 # heki.toml
@@ -3889,7 +3902,7 @@ Experimental rules can change or go away between releases. [Experimental Feature
 
 ## 🔒 Exclusive use and lock safety
 
-Some objects allow one user at a time: a lock, a stream reader, a database connection. These rules report code that breaks that. The opt-in ones (`EFF106` and `EFF110`) are off until you name them in `extend-select`, for example `--extend-select EFF106`. A prefix such as `EFF` or `ALL` never enables them.
+Some objects allow one user at a time: a lock, a stream reader, a database connection. These rules report code that breaks that. The opt-in ones (`EFF106` and `EFF110`) are off until you name them in `extend-select`, for example `--extend-select EFF106`: both are heuristic, so a prefix or `ALL` shows no report of them without `--heuristic`.
 
 ```toml
 # heki.toml
@@ -3997,7 +4010,7 @@ app/sync.py:10:16: EFF106 (lock-or-tx-held-across-io) [warning, heuristic] `refr
   = related: app/sync.py:10:16: `refresh` calls `requests.get`
   = help: make the request before taking the lock and hold it only for the update
 
-Checked 2 file(s) (3 function(s)) with 9 rule(s) for changes to objects other code holds and blocking calls and other side effects: no errors, 1 warning(s) (1 heuristic).
+Checked 2 file(s) (3 function(s)) with 12 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no errors, 1 warning(s) (1 heuristic).
 ...
 ```
 
@@ -4314,7 +4327,7 @@ $ heki check --output-format concise
 pkg/core.py:1:27: IMP104 [warning, heuristic] `<module>` imports `tests.helpers` while `pkg.core` loads, test code outside the package (`tests/helpers.py`) that the installed package does not include
 pkg/fixtures.py:1:19: IMP302 [warning, heuristic] `<module>` imports `faker` while `pkg.fixtures` loads, which importing `pkg` loads, and the project declares `faker`, which provides it, only in the extra `fixtures`: `import pkg` needs it
 
-Checked 5 file(s) (6 function(s)) with 10 rule(s) for changes to objects other code holds, blocking calls and other side effects, and imports: no errors, 2 warning(s) (2 heuristic).
+Checked 5 file(s) (6 function(s)) with 13 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, slow code in loops, and imports: no errors, 2 warning(s) (2 heuristic).
 ```
 
 `IMP104` leaves out an import under `if __name__ == "__main__":`, which runs only when the module runs as a script, and gives no report in a project with a `setup.py` at its root, which may ship any file and which heki does not read. With `[tool.setuptools.packages.find]`, the packages it finds are the package code (`where`, `include`, `exclude` and `namespaces` as setuptools reads them), so `tests/` is package code when setuptools ships it, and every other module is development code. `[tool.setuptools] py-modules` adds its modules. An import that importing the package module runs on every load (in the module body, on every path, not lazy) leaves no premise of its claim open when heki reads the build: setuptools, Hatch, uv or Flit, without a setting that adds files to the wheel or renames them, and no code the package may run loads modules dynamically or switches imports to lazy ones (`sys.set_lazy_imports`, `sys.set_lazy_imports_filter`), as for `IMP102`. The claims of these rules and of `IMP102` assume that the interpreter runs without `-X lazy_imports=all` or `PYTHON_LAZY_IMPORTS=all`. A project without packaging metadata (no `[build-system]` or `[project]` table, `setup.py` or `setup.cfg` for setuptools) leaves "Package code" open, and another backend or such a setting leaves "Development code" open. One in a function, a lazy import (also one `__lazy_modules__` lists in code for a version before 3.15, which may run lazily or not), or one on a branch stays heuristic for that reason. The message of one on a branch (or in a class body) says it "may run" while the module loads. A function import says when it runs and a lazy one at its first use.
@@ -4329,7 +4342,7 @@ A runtime dependency whose `python_version` or `python_full_version` marker is f
 $ heki check --output-format concise
 pkg/__init__.py:1:8: IMP302 [warning, heuristic] `<module>` imports `typing_extensions` while `pkg` loads, and the project declares `typing-extensions`, which provides it, only in the extra `compat`: `import pkg` needs it
 
-Checked 1 file(s) (1 function(s)) with 10 rule(s) for changes to objects other code holds, blocking calls and other side effects, and imports: no errors, 1 warning(s) (1 heuristic).
+Checked 1 file(s) (1 function(s)) with 13 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, slow code in loops, and imports: no errors, 1 warning(s) (1 heuristic).
 ```
 
 `from tests import helpers` also resolves the module `tests/helpers.py` when `tests/` has no `__init__.py` (a namespace package), so such an import counts as test code too.
@@ -8917,9 +8930,9 @@ must prove.
 ## Fix commands
 
 ```console
-$ heki check --extend-select OPT101,OPT102 --diff # preview (exit code 1 when something would change)
-$ heki check --extend-select OPT101,OPT102 --fix  # apply the safe fixes of the rules that run
-$ heki check --fix --extend-select OPT110        # the proven-safe OPT110 rewrites
+$ heki check --diff                              # preview (exit code 1 when something would change)
+$ heki check --fix                               # apply the safe fixes of the rules that run
+$ heki check --fix --extend-select OPT110        # the proven-safe OPT110 rewrites too
 $ heki check --fix --unsafe-fixes                # also the unsafe fixes
 ```
 
@@ -8927,18 +8940,18 @@ $ heki check --fix --unsafe-fixes                # also the unsafe fixes
   rewrite heki proves safe has a safe fix, and it is [exact](https://heki.koxudaxi.dev/precision/#certifications) only
   when its other premises hold too: an `OPT120` report in a `while` loop is heuristic even when
   its rewrite is proven safe, because the loop's trip count is open.
-- Every `OPT` rule is opt-in: it runs, and `--fix` applies its fixes, when `select` or
-  `extend-select` names it. A run without a selection applies none of them. The rewrites of
-  `OPT101` and `OPT102` are faster for every input, so a project that wants them names the two
-  rules in `extend-select`.
+- `OPT101` and `OPT102` run by default, and `--fix` applies their rewrites, which are faster for
+  every input. On mature code it often finds none to apply.
 - The size-dependent rules (`OPT103`, `OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130`) are
-  exact too, but the loops they report were rarely large enough to matter
-  ([Rule precision](https://heki.koxudaxi.dev/precision/#certifications)).
+  exact too, but opt-in: the loops they report were rarely large enough to matter
+  ([Rule precision](https://heki.koxudaxi.dev/precision/#certifications)). `select` or `extend-select` runs them.
 - `--fix` applies the safe fixes of every rule that runs. Selecting a size-dependent rule with a
   rewrite (`OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130`, but not `OPT103`, which has no
   rewrite) is the call that its rewrites pay off: with `--fix` its proven rewrites apply in every
   function outside test code, which `relax-slowdown-in-tests = false` includes (with `--diff`,
-  they are shown), also over a loop whose trip count the data does not decide. A report whose
+  they are shown). A prefix (`OPT`) or `ALL` shows only the exact reports, and so rewrites only
+  the loops whose trip count the data decides. With the rule's code or name, or `--heuristic`, the
+  proven rewrites of the other loops apply too. A report whose
   rewrite is not proven has no fix and stays as it is. After the fixes, the run lists their
   reports it could not rewrite, each with the obligation that blocks it.
 - [`lint.unfixable`](https://heki.koxudaxi.dev/configuration/#rule-selection-toolhekilint) names rules whose fixes
@@ -8995,7 +9008,7 @@ containers can differ in it.
 
 | Profitability | Rules | Certainty | Applied by |
 | ------------- | ----- | --------- | ---------- |
-| Unconditional (faster from the first iteration) | `OPT101`, `OPT102` | exact (the proven reports) | `heki check --fix` with the rule selected |
+| Unconditional (faster from the first iteration) | `OPT101`, `OPT102` | exact (the proven reports) | `heki check --fix` |
 | Size-dependent | `OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130` | exact (the proven reports over a loop the data sizes) | `heki check --fix` with the rule selected |
 | Size-dependent, no rewrite | `OPT103`, `OPT112`, `OPT113` | `OPT103` exact (the proven reports over a loop the data sizes), `OPT113` exact (its exact tier; a join on `==` or on `in` against the inner item, where no project subclass of a container the join reads defines the method it calls), `OPT112` heuristic | none: suggestion only |
 
@@ -9161,8 +9174,9 @@ every exact group, and `--focus types --diff` prints them as a patch
   at the end.
   A kind with nothing behind it has no line ([below](https://heki.koxudaxi.dev/recommend/#the-takeaways)).
 - **Reports now**: what `heki check` prints with the configuration, as exact and heuristic
-  reports (reports sharing a root cause count once, as `heki check` folds them), the heuristic
-  reports of exact rules that `lint.heuristic = false` withholds. With a baseline, the reports it allows and the regressions.
+  reports (reports sharing a root cause count once, as `heki check` folds them), and the
+  heuristic reports that `lint.heuristic = false` withholds (those of the rules that run and that
+  no selection names). With a baseline, the reports it allows and the regressions.
 - **Read-only parameters**: the [suggestions](https://heki.koxudaxi.dev/recommend/#suggestions), counted exact and
   heuristic, and whether heki found a type checker's configuration (without one, half of each
   guard is missing). The first 3 exact groups by rank are listed, each on one line with its
@@ -9721,7 +9735,7 @@ Rules to turn on
   MUT106        1      -  bug          87% (62-96%), n=15, 2026-12-04    27%        yes
   OPT110        1      0  slowdown     100% (93-100%), n=50, 2026-12-04  32%        no: slower code, not a bug
   see the 2 report(s): heki check app --extend-select MUT106,OPT110
-  No reports here: 38 rule(s); exact: DATA101, EFF105, MUT101, OPT101, OPT102, OPT103, OPT111, OPT113, OPT120, OPT121, OPT130; heki recommend --all names the 27 heuristic one(s)
+  No reports here: 35 rule(s); exact: EFF105, MUT101, OPT103, OPT111, OPT113, OPT120, OPT121, OPT130; heki recommend --all names the 27 heuristic one(s)
 
 Rules the code already follows (contract candidates)
   None here.
@@ -9859,7 +9873,8 @@ are counted in the text and in `suggestions.narrowed_out` (`exact`, `heuristic`)
 [schemas/recommend-4.json](https://heki.koxudaxi.dev/schemas/recommend-4.json), the URL its `$schema` field names, which
 `heki recommend --output-format-json-schema` prints. Version 3 lists contracts as blocks, with
 `targets` in place of one `target`. In version 4, the `form` of an import wall can be `private` or
-`tests` too.
+`tests` too, and `reports_now.withheld_heuristic` counts the withheld reports of every rule that
+runs, not of the exact rules alone.
 
 The `version` changes when a field is removed, renamed, or changes meaning, and when a field whose
 values the schema lists can have a new one, such as the `form` of an import wall, the `kind` of a
@@ -10193,14 +10208,17 @@ the installed release changed, and the changelog on GitHub lists every release.
   A pattern of `exclude` matches the path or any of its components (`app.py` also leaves out
   `pkg/app.py`); a leading `./` anchors it to the project root (`./app.py` leaves out the root file only), and a
   leading `/` is an absolute path (`/app.py` leaves out nothing), as in Ruff.
-- Files that cannot be parsed or decoded are reported as `invalid-syntax`, an `error`, and in
-  test code a `warning`, which does not fail the run (`severity` and `fail` in
-  [`[tool.heki.lint]`](https://heki.koxudaxi.dev/configuration/#rule-selection-toolhekilint) take the name `invalid-syntax`). In text output (`full`
-  and `concise`), when more than five files of one severity fail to parse or decode, heki collapses
-  them into a single summary line on stderr, which says so when they fail the run, so real findings
-  stay visible; pass `--show-parse-errors` to list every parse error individually, or exclude
-  intentionally broken fixture directories with `extend-exclude`. Machine formats (`json`, `sarif`, `github`) always include every
-  `invalid-syntax` report.
+- Files that cannot be parsed or decoded are reported as `invalid-syntax`, an `error` in test
+  code too: a test file with a syntax error runs no test. In text output (`full` and `concise`),
+  when more than five files fail to parse or decode, heki collapses them into a single summary
+  line on stderr, which says so when they fail the run, so real findings stay visible; pass
+  `--show-parse-errors` to list every parse error individually. Machine formats (`json`, `sarif`,
+  `github`) always include every `invalid-syntax` report.
+- A project that keeps such files on purpose, the fixtures of a parser for example, has three ways
+  to say so: leave them out with `extend-exclude`, make every such report a warning with
+  `severity = { invalid-syntax = "warning" }` in [`[tool.heki.lint]`](https://heki.koxudaxi.dev/configuration/#rule-selection-toolhekilint),
+  or record them in a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines), which still reports a file that
+  breaks later.
 - Ignore files apply from the top of the Git working tree that holds the project root down, as
   Git reads them: `.gitignore`, `.git/info/exclude`, and the global excludes file
   (`core.excludesFile`) only inside a working tree, and a nested working tree with its own.
@@ -10283,12 +10301,12 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 | `extend-select` | `[]` | Rules to add. |
 | `ignore` | `[]` | Rules to disable. |
 | `per-file-ignores` | `{}` | Glob → rules disabled in matching files (project-relative POSIX paths). As in Ruff, `*` also matches `/`: `scripts/*.py` covers `scripts/tools/worker.py` too, and a glob starting with `!` matches every file the rest of it does not: `"!src/**" = ["EFF"]` turns `EFF` off everywhere but below `src/`. |
-| `severity` | `"warning"` for the rules that report slower code (`EFF102`, `EFF103`, `EFF105`, `DATA101`, and the `OPT` rules) and for `MUT110`, which reports a bug that is rarely harmful; `"error"` for the others, which report bugs that can be critical (`EFF101`: a blocked event loop holds up every other task). In test code, found as `relax-async-in-tests` finds it, `"warning"` for every default rule and for `invalid-syntax`, the report of a file that does not parse or decode. The opt-in rules and the contract rules keep their severity there | Rule → `"error"` or `"warning"`, the severity of every report of the rule, exact or heuristic, in every output, in test code too. `invalid-syntax` is accepted as a name. Without it, a heuristic report is a `warning` whatever the rule's default, unless `lint.fail` or a contract with `fail = true` makes it fail, which makes it an `error` even when this key says `"warning"`. An `error` makes `heki check` fail, so `"error"` on a rule makes its heuristic reports fail the run too. `fail-on = "warning"` makes warnings fail it. |
+| `severity` | `"warning"` for the rules that report slower code (`EFF102`, `EFF103`, `EFF105`, `DATA101`, and the `OPT` rules) and for `MUT110`, which reports a bug that is rarely harmful; `"error"` for the others, which report bugs that can be critical (`EFF101`: a blocked event loop holds up every other task). In test code, found as `relax-async-in-tests` finds it, `"warning"` for every default rule. The opt-in rules, the contract rules, and `invalid-syntax`, the report of a file that does not parse or decode, an `"error"`, keep their severity there | Rule → `"error"` or `"warning"`, the severity of every report of the rule, exact or heuristic, in every output, in test code too. `invalid-syntax` is accepted as a name. Without it, a heuristic report is a `warning` whatever the rule's default, unless `lint.fail` or a contract with `fail = true` makes it fail, which makes it an `error` even when this key says `"warning"`. An `error` makes `heki check` fail, so `"error"` on a rule makes its heuristic reports fail the run too. `fail-on = "warning"` makes warnings fail it. |
 | `relax-async-in-tests` | `true` | Skip `EFF101`, `EFF105`, and `EFF106` in test code as pytest finds it: the functions of `test_*.py` and `*_test.py` files, `conftest.py` files, files under `test/` or `tests/`, `tests.py` files (Django's test runner), and the files the `python_files` setting of the project's pytest settings names, below its `testpaths`. |
 | `relax-slowdown-in-tests` | `true` | Skip the rules that report slower code (`EFF102`, `EFF103`, `EFF105`, `DATA101`, and the `OPT` rules) in test code, found as `relax-async-in-tests` finds it. A rule that reports a bug is not affected. `false` reports slower code in tests too. |
-| `heuristic` | `false` | Whether the rules that run without their code or name being selected also show their heuristic reports (an `EFF101` report of a blocking call that only some paths make). It runs no other rule. `--heuristic` and `--no-heuristic` override it. |
+| `heuristic` | `false` | Whether the rules whose code or name is not selected also show their heuristic reports (an `EFF101` report of a blocking call that only some paths make). It runs no other rule. `--heuristic` and `--no-heuristic` override it. |
 | `fail-on` | `"error"` | The least severity whose reports make `heki check` (and `--watch`) exit with code 1: `"error"`, or `"warning"` to fail on warnings too. A report of a default rule in test code and a heuristic report are warnings unless `lint.severity` sets the rule's severity, or the configuration makes them fail (`lint.fail`, or a contract with `fail = true`), in which case they are an `error`. A heuristic report can be wrong about the code, so otherwise it does not fail the run at `"error"`. Warnings are reported either way, and the language server shows them. `--fail-on` overrides it. A report of a contract with [`fail = true`](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract) fails the run at either value. |
-| `fail` | `[]` | Rules whose reports fail `heki check` (and `--watch`) with exit code 1 whatever their tier, named as `select` names them (`["IMP101", "EFF"]`), in test code too. `invalid-syntax` is accepted as a name and makes every file that does not parse or decode fail the run; `ALL` names the rules only. A rule that is not selected reports nothing, so nothing fails on it. Like [`fail = true`](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract) on a contract, it makes the severity of those reports `error` (a heuristic one shows `[error, heuristic]`) and leaves `fail-on` and the tiers as they are, and a report a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) records or an inline [suppression](https://heki.koxudaxi.dev/configuration/#inline-suppressions) hides does not fail the run. An unknown rule is a configuration error. |
+| `fail` | `[]` | Rules whose reports fail `heki check` (and `--watch`) with exit code 1 whatever their tier, named as `select` names them (`["IMP101", "EFF"]`), in test code too. `invalid-syntax` is accepted as a name; `ALL` names the rules only. A rule that is not selected reports nothing, so nothing fails on it. Like [`fail = true`](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract) on a contract, it makes the severity of those reports `error` (a heuristic one shows `[error, heuristic]`) and leaves `fail-on` and the tiers as they are, and a report a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) records or an inline [suppression](https://heki.koxudaxi.dev/configuration/#inline-suppressions) hides does not fail the run. An unknown rule is a configuration error. |
 | `unfixable` | `[]` | Rules whose fixes `heki check --fix`, `--diff`, and `--unsafe-fixes` do not apply, named as `ignore` names them (a prefix covers every rule it matches). Their reports are still shown, and the language server still offers their fixes as code actions. Selecting a [size-dependent](https://heki.koxudaxi.dev/fixes/#profitability) rule (`OPT110`) and listing it here shows its reports and leaves the code as it is. An unknown rule is a configuration error. |
 | `report-unused-suppressions` | `false` | Report the codes of suppression comments that suppressed no report, and the baseline entries that matched none. See [Unused suppressions](https://heki.koxudaxi.dev/configuration/#unused-suppressions). |
 | `require-suppression-codes` | `false` | Report the `# heki: ignore` comments that name no rule. See [Suppressions that name no rule](https://heki.koxudaxi.dev/configuration/#suppressions-that-name-no-rule). |
@@ -10308,31 +10326,38 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 - Every rule is exact or heuristic ([Rule Precision](https://heki.koxudaxi.dev/precision/)), and its activation is
   `default`, `opt-in`, or `contract` (`heki rule --all` lists it). The default rules are exact.
   A heuristic rule is opt-in or a contract rule.
-- A code or name selects its rule whatever its activation, and the rule then shows every report.
-- The defaults, a prefix, and `ALL` select the default rules and the contract rules, and never
-  an opt-in rule. `select = ["ALL"]` selects the same rules as no `select`. `heki check` warns
-  about `ALL` in `select` or `extend-select`, and about a prefix that matches opt-in rules and
-  no default rule (`IMP3`).
+- What runs, and which reports show, depends on how the rule is selected:
+
+  | Written | Runs | Shows |
+  | --- | --- | --- |
+  | nothing | the default rules | their exact reports |
+  | `ALL`, or a prefix (`OPT`, `EFF1`) | every rule it matches that is not experimental | their exact reports; `heuristic = true` adds the others |
+  | a code or a name | that rule, an experimental one too | every report |
+
+  The contract rules also run without a selection, and for `ALL` or a prefix that matches them.
+  They report only for a declared contract, and show every report.
 - An experimental rule's behavior may still change
-  ([Experimental Features](https://heki.koxudaxi.dev/experimental/)). Its `experimental` field in
-  `heki rule --output-format json` says why.
-- A default rule's report that did not establish every premise of its claim (an `EFF101` report
-  of a blocking call that only some paths make) is heuristic, and is shown with `heuristic = true`
-  or when the rule's code or name is selected.
-- On a project with no heki configuration, run without a baseline, a run of `full` or `concise`
-  output that leaves heuristic reports out says how many. `heki recommend` counts them on any
-  project.
-- A prefix or `ALL` never enables the opt-in rules (`DATA101`, `DATA102`, `DATA103`, `DATA104`, `DATA105`, `EFF105`,
+  ([Experimental Features](https://heki.koxudaxi.dev/experimental/)), so only its code or name selects it. `heki check`
+  warns about a prefix that matches no other rule (`IMP3`). The `experimental` field in
+  `heki rule --output-format json` says why a rule is experimental.
+- A report that did not establish every premise of its claim (an `EFF101` report of a blocking
+  call that only some paths make) is heuristic.
+- A run of `full` or `concise` output that leaves heuristic reports out says how many, when the
+  project has no heki configuration and the run no baseline, or when the command line has
+  `--select` or `--extend-select`. `heki recommend` counts them on any project.
+- The opt-in rules (`DATA102`, `DATA103`, `DATA104`, `DATA105`, `EFF105`,
   `EFF106`, `EFF107`, `EFF110`, `EFF112`, `EFF114`, `EFF115`, `EFF117`, `EFF118`, `EFF119`, `EFF121`, `EFF124`, `EFF125`, `IMP101`,
   `IMP102`, `IMP104`, `IMP105`, `IMP106`, `IMP107`, `IMP302`, `MUT101`, `MUT103`, `MUT106`, `MUT107`, `MUT108`,
-  `MUT111`, `MUT112`, `MUT113`, `MUT115`, `MUT118`, `MUT120`, `MUT121`, `OPT101`, `OPT102`, `OPT103`, `OPT110`, `OPT111`,
-  `OPT112`, `OPT113`, `OPT120`, `OPT121`, `OPT130`): they need their exact code or name. In `ignore`, a prefix covers every rule it matches.
+  `MUT111`, `MUT112`, `MUT113`, `MUT115`, `MUT118`, `MUT120`, `MUT121`, `OPT103`, `OPT110`, `OPT111`,
+  `OPT112`, `OPT113`, `OPT120`, `OPT121`, `OPT130`) run only when they are selected. In `ignore`,
+  a prefix covers every rule it matches, the experimental ones included.
 - The command line wins: `--select` replaces `select`, `--extend-select` and `--ignore` add to the
   configured lists, and `--heuristic` / `--no-heuristic` replace `heuristic`.
 
 ```toml
 [tool.heki.lint]
-heuristic = true   # also the heuristic reports of the default rules
+select = ["ALL"]   # every rule that is not experimental
+heuristic = true   # with their heuristic reports
 ```
 
 ## Contracts
@@ -10635,7 +10660,7 @@ a.py:6:12: unused-suppression [error] No `EFF101` report on this line to suppres
 - A code is judged only when its rule ran on the file. A rule that did not run reported nothing a
   suppression could match, so its codes are never reported: an opt-in rule not selected, a
   rule `--select` leaves out or `per-file-ignores` turns off in the file, and `MUT103` without
-  its summary snapshot.
+  a summary snapshot that holds effect summaries.
 - A code that names no heki rule is another tool's and stays: `F401` in `# noqa: F401, EFF101`.
   A suppression without codes is never reported as unused: a bare `# heki: ignore` covers rules
   that did not run, and a bare `# noqa` belongs to Ruff as much as to heki.
@@ -10921,8 +10946,9 @@ Source: https://heki.koxudaxi.dev/rules/
 
 heki has 67 rules in four families. A rule is exact when it reports only what it established and was certified on the corpus, and heuristic (≈) when a report can be wrong about the code: [Rule Precision](https://heki.koxudaxi.dev/precision/) says how a rule is certified and what each one measured. Each rule's page says what a report states.
 
-- The default rules are exact. They run by default, and for a prefix such as `EFF` or `ALL`. A report of a default rule that did not establish every premise (an `EFF101` report of a blocking call that only some paths make) is shown with `lint.heuristic = true` (`--heuristic`) or when `select` / `extend-select` names the rule's code or name.
-- The opt-in rules marked 🔌 run only when `select` / `extend-select` names their exact code or name, and then show every report. A prefix or `ALL` never selects them.
+- The default rules are exact, and run without a selection.
+- The opt-in rules marked 🔌 run when `select` / `extend-select` selects them: by code, by name, by a prefix such as `EFF`, or by `ALL`. A prefix and `ALL` leave out the experimental rules.
+- A report that did not establish every premise (an `EFF101` report of a blocking call that only some paths make) is shown with `lint.heuristic = true` (`--heuristic`) or when `select` / `extend-select` names the rule's code or name.
 - The contract rules marked 📜 run when their contract is declared, whatever their certainty.
 
 ## Legend
@@ -10931,7 +10957,7 @@ heki has 67 rules in four families. A rule is exact when it reports only what it
 - ≈ Heuristic rule: a report can be wrong about the code. Every output labels its reports `heuristic`.
 - 🔌 Opt-in rule.
 - 📜 Contract rule: it reports only what a declared contract asks for.
-- 🧪 Experimental rule. Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable and runs when its code or name is selected. See [Experimental Features](https://heki.koxudaxi.dev/experimental/).
+- 🧪 Experimental rule. Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable, and a prefix and `ALL` select it too. See [Experimental Features](https://heki.koxudaxi.dev/experimental/).
 
 ## Mutation & State (MUT)
 
@@ -10996,7 +11022,7 @@ Values of data formats and data libraries: quadratic re-allocation of DataFrames
 
 | Code | Name | Message | |
 | ---- | ---- | ------- | ------: |
-| DATA101 | [loop-carried-concat](https://heki.koxudaxi.dev/rules/loop-carried-concat/) | Loop-carried quadratic `pandas.concat` / `numpy.vstack` / `numpy.append` accumulation. | 🔌 |
+| DATA101 | [loop-carried-concat](https://heki.koxudaxi.dev/rules/loop-carried-concat/) | Loop-carried quadratic `pandas.concat` / `numpy.vstack` / `numpy.append` accumulation. |  |
 | DATA102 | [merged-json-kinds](https://heki.koxudaxi.dev/rules/merged-json-kinds/) | A JSON value (from a declared `data-value` source, or of a declared union of `bool` and a number) hashed or compared where a `true` merges with a `1`: a set member, a dict key, a `functools` cache argument, `==`, `!=`, or `in`. | ≈ 🔌 |
 | DATA103 | [json-falsy-as-absent](https://heki.koxudaxi.dev/rules/json-falsy-as-absent/) | A truthiness test (`if v`, `not v`, `v or d`, `bool(v)`) of a JSON value from a declared `data-value` source that is not declared a container: a JSON `false`, `0`, or `""` reads as absent. | ≈ 🔌 |
 | DATA104 | [invalid-regex-pattern](https://heki.koxudaxi.dev/rules/invalid-regex-pattern/) | A regular expression literal its engine refuses: the `pattern` of a pydantic model's field (`Field`, `StringConstraints`, `constr`) that the Rust `regex` engine the model's configuration chooses cannot compile, so building the model raises `SchemaError`. | ≈ 🔌 |
@@ -11008,8 +11034,8 @@ Quadratic patterns heki can rewrite, each proven safe by the alias analysis befo
 
 | Code | Name | Message | |
 | ---- | ---- | ------- | ------: |
-| OPT101 | [list-quadratic-concat](https://heki.koxudaxi.dev/rules/list-quadratic-concat/) | Unconditionally profitable `list` quadratic concatenation (`x = x + [e]` -> `x.append(e)`). | 🛠️ 🔌 |
-| OPT102 | [set-dict-quadratic-merge](https://heki.koxudaxi.dev/rules/set-dict-quadratic-merge/) | Unconditionally profitable `set`/`dict` quadratic merge (`{**d, ...}` with `d` first). | 🛠️ 🔌 |
+| OPT101 | [list-quadratic-concat](https://heki.koxudaxi.dev/rules/list-quadratic-concat/) | Unconditionally profitable `list` quadratic concatenation (`x = x + [e]` -> `x.append(e)`). | 🛠️ |
+| OPT102 | [set-dict-quadratic-merge](https://heki.koxudaxi.dev/rules/set-dict-quadratic-merge/) | Unconditionally profitable `set`/`dict` quadratic merge (`{**d, ...}` with `d` first). | 🛠️ |
 | OPT103 | [immutable-quadratic-concat](https://heki.koxudaxi.dev/rules/immutable-quadratic-concat/) | Size-dependent immutable quadratic accumulation (`bytes`/`tuple`/attr `str`). | 🔌 |
 | OPT110 | [loop-linear-membership](https://heki.koxudaxi.dev/rules/loop-linear-membership/) | Size-dependent `e in lst` inside a loop -> hoist `set` outside loop. | 🛠️ 🔌 |
 | OPT111 | [loop-linear-dedup](https://heki.koxudaxi.dev/rules/loop-linear-dedup/) | Size-dependent `if v not in seen: seen.append(v)` -> auxiliary `set`. | 🛠️ 🔌 |
@@ -11042,9 +11068,9 @@ Source: https://heki.koxudaxi.dev/cli-reference/
 
 # CLI Reference
 
-Exit codes: `0` no diagnostic that fails the run (warnings are reported without failing it, and a heuristic report, and in test code a report of a default rule or of a file that does not parse, is a warning unless the configuration makes it fail), `1` an `error` diagnostic, or any diagnostic with `--fail-on warning` (`lint.fail-on`), among the Ratchet regressions when a baseline is used (or a refused `--update-baseline`, or pending `--diff` changes), `2` configuration / I/O errors.
+Exit codes: `0` no diagnostic that fails the run (warnings are reported without failing it, and a heuristic report, and in test code a report of a default rule, is a warning unless the configuration makes it fail), `1` an `error` diagnostic, or any diagnostic with `--fail-on warning` (`lint.fail-on`), among the Ratchet regressions when a baseline is used (or a refused `--update-baseline`, or pending `--diff` changes), `2` configuration / I/O errors.
 
-A file that cannot be read or does not parse does not stop the run: `heki check` checks and reports the other files. A file that does not parse or decode is a report of its own, `invalid-syntax` (exact, an `error`, and in test code a `warning`). A file that cannot be read is an error of the run, which exits with `2`, also when it reports diagnostics. A run over given files (file PATHS, or `--touched`) reports and fails on only the errors of those files, as it does with diagnostics, and names the other files it could not analyze in a note. A file that does not parse cannot run either, so nothing it would do is assumed; a name in its module resolves to nothing, while a module below it that parses (`pkg.users` below a `pkg/__init__.py` that does not) is still known. GitHub output writes a file that cannot be read as an `error` annotation, and SARIF output lists it as an `error` notification of a run that did not execute successfully (`invocations[0].toolExecutionNotifications`, `executionSuccessful: false`). `heki recommend`, `heki inspect`, `heki dump-open-premises`, `heki snapshot`, `heki assumptions`, and `heki dump-recommend-facts` name a file that does not parse by its report on stderr and go on as without it. `heki snapshot --write` writes nothing while such a file would leave its records out.
+A file that cannot be read or does not parse does not stop the run: `heki check` checks and reports the other files. A file that does not parse or decode is a report of its own, `invalid-syntax` (exact, an `error`). A file that cannot be read is an error of the run, which exits with `2`, also when it reports diagnostics. A run over given files (file PATHS, or `--touched`) reports and fails on only the errors of those files, as it does with diagnostics, and names the other files it could not analyze in a note. A file that does not parse cannot run either, so nothing it would do is assumed; a name in its module resolves to nothing, while a module below it that parses (`pkg.users` below a `pkg/__init__.py` that does not) is still known. GitHub output writes a file that cannot be read as an `error` annotation, and SARIF output lists it as an `error` notification of a run that did not execute successfully (`invocations[0].toolExecutionNotifications`, `executionSuccessful: false`). `heki recommend`, `heki inspect`, `heki dump-open-premises`, `heki snapshot`, `heki assumptions`, and `heki dump-recommend-facts` name a file that does not parse by its report on stderr and go on as without it. `heki snapshot --write` writes nothing while such a file would leave its records out.
 
 The configuration and baseline entries a setting judges (`unmatched-contract-entries`, `unused-allowances`, `report-unused-suppressions`, `baseline-exact`, `baseline-reasons`) are written to stderr in every format, as annotations at the entry in GitHub output, and as notifications in SARIF output (`invocations[0].toolConfigurationNotifications`, with the setting as `descriptor.id`). An `error` among them fails the run (exit code `1`), which then did not execute successfully. An `import-boundaries` contract whose walks stop at their budget before every importer is judged ([`reach`](https://heki.koxudaxi.dev/contracts/imports/#import-boundaries)) is a warning of the run, written to stderr in every format, as an annotation at the contract in GitHub output, and as a `warning` notification in SARIF output (`invocations[0].toolExecutionNotifications`). JSON output holds the diagnostics only.
 
@@ -11089,7 +11115,7 @@ Documentation:
 
 Exit codes:
   0  no diagnostic fails the run
-  1  a diagnostic at the `fail-on` severity (an `error` by default, and a heuristic report, or in test code any report of a default rule or of a file that does not parse, is a `warning` unless `lint.severity` sets its severity or the configuration makes it fail with `lint.fail` or a contract with `fail = true`, in which case it is an `error`), a report of a contract with `fail = true`, a refused `--update-baseline`, or pending `--diff` changes
+  1  a diagnostic at the `fail-on` severity (an `error` by default, and a heuristic report, or in test code any report of a default rule, is a `warning` unless `lint.severity` sets its severity or the configuration makes it fail with `lint.fail` or a contract with `fail = true`, in which case it is an `error`), a report of a contract with `fail = true`, a refused `--update-baseline`, or pending `--diff` changes
   2  a configuration, path, or read error; the error says what to do and links the documentation
 
 Examples:
@@ -11130,7 +11156,7 @@ Arguments:
 
 Options:
       --fix
-          Apply the safe fixes of the rules that run: the proven rewrites of the opt-in rules a selection names (`OPT101`, `OPT102`, `OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130`). `lint.unfixable` keeps the rules it names out
+          Apply the safe fixes of the rules that run: `OPT101` and `OPT102`, and the proven rewrites of the size-dependent rules a selection adds (`OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130`). `lint.unfixable` keeps the rules it names out
 
       --unsafe-fixes
           With `--fix` or `--diff`, also apply the unsafe fixes, which change what the program does in a way the rule's page states (`MUT118`)
@@ -11189,7 +11215,7 @@ Options:
           Find no environment (`library-types.discover-python = false`)
 
       --fail-on <FAIL_ON>
-          Exit with code 1 on reports of this severity or higher: `error` (the default), or `warning` to fail on warnings too (`lint.fail-on`). A heuristic report, and in test code any report of a default rule or of a file that does not parse, is a warning unless `lint.severity` sets its severity or the configuration makes it fail (`lint.fail`, or a contract with `fail = true`), which makes it an error. A report of a contract with `fail = true` fails the run at either
+          Exit with code 1 on reports of this severity or higher: `error` (the default), or `warning` to fail on warnings too (`lint.fail-on`). A heuristic report, and in test code any report of a default rule, is a warning unless `lint.severity` sets its severity or the configuration makes it fail (`lint.fail`, or a contract with `fail = true`), which makes it an error. A report of a contract with `fail = true` fails the run at either
           
           [possible values: error, warning]
 
@@ -11281,7 +11307,7 @@ Documentation:
 
 Exit codes:
   0  no diagnostic fails the run
-  1  a diagnostic at the `fail-on` severity (an `error` by default, and a heuristic report, or in test code any report of a default rule or of a file that does not parse, is a `warning` unless `lint.severity` sets its severity or the configuration makes it fail with `lint.fail` or a contract with `fail = true`, in which case it is an `error`), a report of a contract with `fail = true`, a refused `--update-baseline`, or pending `--diff` changes
+  1  a diagnostic at the `fail-on` severity (an `error` by default, and a heuristic report, or in test code any report of a default rule, is a `warning` unless `lint.severity` sets its severity or the configuration makes it fail with `lint.fail` or a contract with `fail = true`, in which case it is an `error`), a report of a contract with `fail = true`, a refused `--update-baseline`, or pending `--diff` changes
   2  a configuration, path, or read error; the error says what to do and links the documentation
 
 Examples:
@@ -12244,7 +12270,7 @@ Source: https://heki.koxudaxi.dev/experimental/
 
 # Experimental Features
 
-Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable and runs when its code or name is selected. A feature leaves this page when it becomes stable.
+Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable, and a prefix and `ALL` select it too. A feature leaves this page when it becomes stable.
 
 An experimental rule is never enabled by default: it runs only when `select` or `extend-select` names its code or name, and `heki check` then reports it like any other rule. `heki rule <CODE>` and the rule's page say that it is experimental.
 
@@ -12647,13 +12673,13 @@ def fetch(url, refresh):
 
 ```console
 $ heki check .
-Checked 1 file(s) (3 function(s)) with 8 rule(s) for changes to objects other code holds and blocking calls and other side effects: no reports.
+Checked 1 file(s) (3 function(s)) with 11 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no reports.
 Not shown: 1 heuristic report(s), which may be wrong about the code (`--heuristic` lists them).
 ...
 $ heki check --heuristic .
 app.py:11:12: EFF101 (async-blocking-call) [warning, heuristic] `handler` reaches the blocking call `requests.get` on the event loop
 ...
-Checked 1 file(s) (3 function(s)) with 8 rule(s) for changes to objects other code holds and blocking calls and other side effects: no errors, 1 warning(s) (1 heuristic).
+Checked 1 file(s) (3 function(s)) with 11 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no errors, 1 warning(s) (1 heuristic).
 
 heki check does not fail on 1 report(s) shown now: warnings. `fail-on = "warning"` in the lint settings makes them fail it.
 ...
@@ -12670,7 +12696,7 @@ async def handler(url, callback):
 
 ```console
 $ heki check --heuristic .
-Checked 1 file(s) (2 function(s)) with 8 rule(s) for changes to objects other code holds and blocking calls and other side effects: no reports.
+Checked 1 file(s) (2 function(s)) with 11 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no reports.
 ...
 $ heki recommend .
 ...
@@ -12714,14 +12740,15 @@ rewrite there to the author. By default heki shows the exact reports of the defa
 and every violation of a declared contract, the heuristic ones included.
 
 - A heuristic rule is opt-in or a contract rule. An opt-in rule runs when `select` or
-  `extend-select` names its code or name, and then shows every report.
-- The heuristic reports of a default rule are shown with `lint.heuristic = true`
-  (`--heuristic`), or when its code or name is selected.
+  `extend-select` selects it: by its code or name, or by a prefix or `ALL` unless it is
+  experimental.
+- The heuristic reports of a rule are shown with `lint.heuristic = true` (`--heuristic`), or when
+  its code or name is selected.
 - A contract rule runs when its contract is declared, whatever its certainty.
 - On a project with no heki configuration, run without a baseline, a run of `full` or `concise`
   output that leaves heuristic reports out ends with a note saying how many. Once heki is set up,
-  what a run shows is the maintainers' choice, and [`heki recommend`](https://heki.koxudaxi.dev/recommend/) counts the
-  reports withheld.
+  what a run shows is the maintainers' choice, and the note comes only with `--select` or
+  `--extend-select`. [`heki recommend`](https://heki.koxudaxi.dev/recommend/) counts the reports withheld on any project.
 - Only an exact report fails a run by default, and in test code no report of a default rule does:
   it is a `warning` there, exact or heuristic. A heuristic report is a `warning`, whatever its
   rule's default severity, and fails the run only with
@@ -12735,7 +12762,7 @@ and every violation of a declared contract, the heuristic ones included.
 See [Rule selection](https://heki.koxudaxi.dev/configuration/#rule-selection-toolhekilint). `EFF101`, `EFF102`,
 `EFF103`, `EFF105`, `EFF109`, `EFF116`, `DATA101`, `IMP107`, `MUT101`, `MUT110`, `MUT111`, `MUT114`, `MUT119`, the proven tier of the eight `OPT`
 rewrite rules, and the exact tier of `OPT113` are exact (certified below); the other rules are
-heuristic. `MUT101`, `MUT111`, and the six size-dependent `OPT` rules (`OPT103`, `OPT110`,
+heuristic. `MUT101`, `MUT111`, `OPT113`, and the six size-dependent `OPT` rules (`OPT103`, `OPT110`,
 `OPT111`, `OPT120`, `OPT121`, `OPT130`) are exact and opt-in, for their share of real harm
 (below); `EFF105` is exact and opt-in, as local file I/O is usually fast; `IMP107` is exact,
 experimental, and opt-in.
@@ -12932,17 +12959,24 @@ Each checked report gets one class:
 | F (false) | The report is wrong about the code. |
 
 "Right about the code" is C, P, and B together; "real harm" is C and P. Real harm is published
-for each rule. It decides only whether an exact rule that reports a bug, or I/O repeated in a
-loop, runs by default: it does when its share of real harm is worth the line it prints, and is
-opt-in otherwise.
+for each rule. It decides only whether an exact rule runs by default. A new exact report of a
+default rule fails `heki check --since`, so the rule has to be worth failing a pull request for:
+at least 10% of its judged reports did real harm, or it has a safe fix that is faster for every
+input, so that `heki check --fix` clears the report.
 
-- `DATA101` and the `OPT` rules are opt-in whatever their share. They report code that is slower
-  in memory and gives the same result, and a run without configuration reports bugs and I/O
-  repeated in a loop. With one of them selected, `heki check --fix` applies its proven rewrites
-  ([Fixes and Safety](https://heki.koxudaxi.dev/fixes/)). For the `OPT` rules the share is that of their exact reports in
-  their certification runs ([Harm of the exact reports](https://heki.koxudaxi.dev/precision/#harm-of-the-exact-reports)): of the
-  exact reports of the six size-dependent rules, only 2 of the 203 the census classified, and 1
-  of the 233 of the holdout run, were of real harm.
+- `OPT101` and `OPT102` run by default for their fix. None of the 9 reports their certification
+  classed did harm, and none was false.
+- `DATA101` runs by default on narrower evidence. None of its 6 certified exact reports was false,
+  but their harm was not classed. The 40% of real harm in
+  [its measurement](https://heki.koxudaxi.dev/precision/#measurements-of-heuristic-reports) (20 of 50 reports) is of the same loop with
+  a premise open. Each iteration copies the whole frame.
+- `OPT113` is opt-in. Its measurement also gives 40%, but only 2 of its 14 certified exact reports did
+  harm, and it has no fix.
+- The six size-dependent `OPT` rules are opt-in
+  ([Harm of the exact reports](https://heki.koxudaxi.dev/precision/#harm-of-the-exact-reports)): of their exact reports, only 2 of the
+  203 the census classified, and 1 of the 233 of the holdout run, were of real harm.
+- `EFF105` is opt-in although 36% of its exact reports did harm. It reports every local file call
+  in a coroutine, and would be most of what a default run prints.
 - A rule with fewer than 10 exact reports in its certification runs by default on the real bugs
   it found instead: [Rare failures](https://heki.koxudaxi.dev/precision/#rare-failures).
 
@@ -13701,7 +13735,7 @@ Two more cases stay quiet by design:
   reported.
 
 A file that does not parse or decode is reported (`invalid-syntax`, an exact report of no rule, as
-in Ruff: an `error`, and a `warning` in test code), a file that cannot be read is an error of the run (exit code 2), and every other file is
+in Ruff, and an `error`), a file that cannot be read is an error of the run (exit code 2), and every other file is
 checked as usual. A file that does not parse cannot run either, so heki assumes nothing it would
 do: it calls nothing, defines no subclass, and patches no `builtins`. Its module still owns its
 name: `import requests` reaches a project's own `requests.py`, and while that file does not
@@ -14186,7 +14220,9 @@ in order:
    belongs in a linter such as Ruff.
 4. **Does it need at least one of the proofs below?** Only then is it a heki rule.
 
-A heki rule is measured on a corpus and reviewed by hand before it is enabled by default. Where
+A heki rule is measured on a corpus and reviewed by hand before it is enabled by default. It then
+has to be worth failing a pull request for: it is exact, and its reports do real harm often enough
+or have a safe fix that is faster for every input ([Rule Precision](https://heki.koxudaxi.dev/precision/)). Where
 another tool covers part of it, heki keeps only the rest (`EFF107` and Ruff's `RUF006`). An idea
 from another language's tools goes through the same questions, and joins with counts on a corpus,
 real harm in the reports, and no false exact claim.

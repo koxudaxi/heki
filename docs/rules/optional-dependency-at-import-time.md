@@ -12,7 +12,7 @@ Importing a top-level package or a script's module loads, while it loads, a modu
 
 !!! warning "Experimental"
 
-    It is new: every report rests on established premises only, but its reports are heuristic until a review of its reports on real code bases certifies its claim, and which distributions provide a module and which modules are base modules can still change. Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable and runs when its code or name is selected. See [Experimental Features](../experimental.md).
+    It is new: every report rests on established premises only, but its reports are heuristic until a review of its reports on real code bases certifies its claim, and which distributions provide a module and which modules are base modules can still change. Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable, and a prefix and `ALL` select it too. See [Experimental Features](../experimental.md).
 
 ## What it does
 Reports an import, run while a base module of the project loads, of a module whose distribution

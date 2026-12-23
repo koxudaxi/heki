@@ -8,7 +8,7 @@ Family: Mutation & State (MUT) · Heuristic · Opt-in · Severity `error` (a bug
 
 !!! note "Heuristic"
 
-    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs only when `select` or `extend-select` names its code or name. It has not been measured yet. See [Rule Precision](../precision.md).
+    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when `select` or `extend-select` selects it. Its reports show when they name its code or name, and for a prefix or `ALL` with `--heuristic`. It has not been measured yet. See [Rule Precision](../precision.md).
 
 ## What it does
 Checks `copy.deepcopy` calls that copy an instance holding an `object()` sentinel in an

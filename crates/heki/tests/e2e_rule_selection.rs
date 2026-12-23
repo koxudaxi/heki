@@ -149,8 +149,8 @@ fn heuristic_reports_show_when_named_or_with_lint_heuristic_and_contract_rules_w
     // The default set is the exact rules, which show their exact reports only, and the contract
     // rules.
     assert_eq!(plain(&p, &[]).1, ["MUT201"]);
-    // A prefix or `ALL` shows no heuristic report without `lint.heuristic`; a contract rule it
-    // matches still runs.
+    // A prefix or `ALL` shows no heuristic report without `lint.heuristic`, except those of the
+    // contract rules it matches.
     assert_eq!(plain(&p, &["--select", "EFF"]).1, Vec::<String>::new());
     assert_eq!(plain(&p, &["--select", "ALL"]).1, ["MUT201"]);
     // An exact code or name shows them.
@@ -266,8 +266,7 @@ fn a_text_run_says_how_many_heuristic_reports_it_left_off() {
         let tail = format!("{note}{after}");
         assert!(stderr.ends_with(&tail), "{format}: {stderr}");
     }
-    // The heuristic rules that are off, which `--heuristic` also runs, are not counted. The run
-    // shows nothing, so it also points to `heki recommend`.
+    // A run that selects rules and shows nothing also points to `heki recommend`.
     let next = format!(
         "{note}Next: `heki recommend` lists the rules worth turning on here and the parameter \
          types the code already keeps.\n"
@@ -279,7 +278,7 @@ fn a_text_run_says_how_many_heuristic_reports_it_left_off() {
         let (_, _, stderr) = p.heki(&[&["check"][..], args].concat());
         assert!(stderr.ends_with(&next), "{args:?}: {stderr}");
     }
-    // Nothing withheld, nothing said: also when heuristic rules are off.
+    // Nothing withheld, nothing said: also when opt-in rules are off.
     for args in [
         &["--heuristic"][..],
         &["--select", "EFF101"],
@@ -295,20 +294,24 @@ fn a_text_run_says_how_many_heuristic_reports_it_left_off() {
         assert!(!stderr.contains("heuristic"), "{format}: {stderr}");
     }
     // Once heki is set up in the project, what a run shows is the maintainers' choice: a run with
-    // a baseline, or of a project with a heki configuration, says nothing of what it withholds.
+    // a baseline, or of a project with a heki configuration, says nothing of what it withholds,
+    // unless its command line selects rules.
     let (code, _, stderr) = p.heki(&["check", "--baseline", "b.toml", "--update-baseline"]);
     assert_eq!(code, 0, "{stderr}");
     let (code, _, stderr) = p.heki(&["check", "--baseline", "b.toml"]);
     assert_eq!(code, 0, "{stderr}");
     assert!(!stderr.contains("Not shown:"), "{stderr}");
     let p = heuristic_and_contract("heuristic_hint_configured", "");
-    for args in [
-        &[][..],
-        &["--select", "EFF"],
-        &["--output-format", "concise"],
+    for (args, told) in [
+        (&[][..], false),
+        (&["--output-format", "concise"], false),
+        (&["--select", "ALL"], true),
+        (&["--extend-select", "OPT"], true),
+        (&["--extend-select", "EFF101"], false),
     ] {
         let (_, _, stderr) = p.heki(&[&["check"][..], args].concat());
-        assert!(!stderr.contains("Not shown:"), "{args:?}: {stderr}");
+        assert_eq!(stderr.contains(note), told, "{args:?}: {stderr}");
+        assert!(!stderr.contains("Next:"), "{args:?}: {stderr}");
     }
 }
 
@@ -523,17 +526,13 @@ fn the_size_dependent_rewrites_are_opt_in_and_fix_applies_them_once_selected() {
             })
             .collect()
     };
-    // A run without configuration, a prefix, `ALL`, and `--heuristic` leave them off.
-    for args in [
-        &[][..],
-        &["--heuristic"],
-        &["--select", "OPT"],
-        &["--select", "ALL", "--heuristic"],
-    ] {
+    // A run without a selection leaves them off, with `--heuristic` too.
+    for args in [&[][..], &["--heuristic"]] {
         assert_eq!(lines(args), [], "{args:?}");
     }
-    // Their codes select them, with their heuristic reports.
+    // A prefix selects them with their exact reports, their codes with the heuristic ones too.
     let named = [("OPT103".to_owned(), 4), ("OPT110".to_owned(), 5)];
+    assert_eq!(lines(&["--select", "OPT"]), named);
     assert_eq!(
         lines(&["--extend-select", "OPT103,OPT110"]),
         [
@@ -542,14 +541,17 @@ fn the_size_dependent_rewrites_are_opt_in_and_fix_applies_them_once_selected() {
             ("OPT110".to_owned(), 14)
         ]
     );
-    // Selecting a rule with a rewrite is what lets `--diff` and `--fix` apply it, also over the
-    // loop the code fixes at 50 trips. `ignore` still removes it.
-    let (code, _, stderr) = p.heki(&["check", "--diff", "--extend-select", "OPT110"]);
-    assert_eq!(code, 1, "{stderr}");
-    assert!(
-        stderr.contains("Would fix 2 issue(s) in 1 file(s)."),
-        "{stderr}"
-    );
+    // Selecting a rule with a rewrite is what lets `--diff` and `--fix` apply it to the reports
+    // the run shows: by its code also over the loop the code fixes at 50 trips. `ignore` still
+    // removes it.
+    for (selector, fixes) in [("OPT", 1), ("OPT110", 2)] {
+        let (code, _, stderr) = p.heki(&["check", "--diff", "--extend-select", selector]);
+        assert_eq!(code, 1, "{stderr}");
+        assert!(
+            stderr.contains(&format!("Would fix {fixes} issue(s) in 1 file(s).")),
+            "{selector}: {stderr}"
+        );
+    }
     let ignored = ["--extend-select", "OPT110", "--ignore", "OPT110"];
     assert_eq!(lines(&ignored), []);
     for args in [&[][..], &ignored] {
@@ -559,12 +561,13 @@ fn the_size_dependent_rewrites_are_opt_in_and_fix_applies_them_once_selected() {
 }
 
 #[test]
-fn a_clean_text_run_of_a_project_nobody_set_heki_up_in_points_to_recommend() {
-    let families = "for changes to objects other code holds and blocking calls and other side \
-                    effects";
-    let checked = format!("Checked 2 file(s) (3 function(s)) with 8 rule(s) {families}");
-    let hint = "Next: `heki recommend` lists the rules worth turning on here and the parameter \
-                types the code already keeps.\n";
+fn the_first_run_line_names_all_and_a_selecting_run_does_not() {
+    let families = "for changes to objects other code holds, blocking calls and other side \
+                    effects, slow pandas and NumPy building, and slow code in loops";
+    let checked = format!("Checked 2 file(s) (3 function(s)) with 11 rule(s) {families}");
+    let hint = "Next: `heki check --select ALL` also runs the opt-in rules. `heki recommend` \
+                lists the ones worth turning on here and the parameter types the code already \
+                keeps.\n";
     let p = Project::new("recommend_hint");
     p.write("pyproject.toml", "[project]\nname = \"t\"\n")
         .write("app/__init__.py", "")
@@ -578,6 +581,13 @@ fn a_clean_text_run_of_a_project_nobody_set_heki_up_in_points_to_recommend() {
     for args in [&[][..], &["--output-format", "concise"], &["app"]] {
         let out = stderr(args);
         assert_eq!(out, format!("{checked}: no reports.\n{hint}"), "{args:?}");
+    }
+    // A run that selects rules, by a prefix or a code, is past that step.
+    let recommend = "\nNext: `heki recommend` lists the rules worth turning on here and the \
+                     parameter types the code already keeps.\n";
+    for args in [&["--select", "ALL"], &["--extend-select", "OPT103"]] {
+        let out = stderr(args);
+        assert!(out.ends_with(recommend), "{args:?}: {out}");
     }
     // Not in the other formats, not for a file or the files of `--touched`, and not with a
     // baseline.
@@ -612,7 +622,7 @@ fn a_clean_text_run_of_a_project_nobody_set_heki_up_in_points_to_recommend() {
         "pyproject.toml",
         &format!("[project]\nname = \"t\"\n\n[tool.heki]\n{only_target}"),
     );
-    let checked_wait = format!("Checked 3 file(s) (5 function(s)) with 8 rule(s) {families}");
+    let checked_wait = format!("Checked 3 file(s) (5 function(s)) with 11 rule(s) {families}");
     assert_eq!(stderr(&[]), format!("{checked_wait}: no reports.\n"));
     p.write("pyproject.toml", "[project]\nname = \"t\"\n")
         .write("heki.toml", only_target);
@@ -627,7 +637,7 @@ fn a_clean_text_run_of_a_project_nobody_set_heki_up_in_points_to_recommend() {
     assert_eq!(
         stderr(&[]),
         format!(
-            "Checked 2 file(s) (3 function(s)) with 8 rule(s) and the declared contracts \
+            "Checked 2 file(s) (3 function(s)) with 11 rule(s) and the declared contracts \
              {families}: no reports.\n"
         )
     );
@@ -643,20 +653,23 @@ fn a_clean_text_run_of_a_project_nobody_set_heki_up_in_points_to_recommend() {
 const OPT_IN_REPORTS: &str = "class Key:\n    def __init__(self, name):\n        self.name = name\n\n    def __hash__(self):\n        return hash(self.name)\n\n    def __eq__(self, other):\n        return isinstance(other, Key) and self.name == other.name\n\n    def rename(self, name):\n        self.name = name\n\n\ndef join(parts: list[bytes]) -> bytes:\n    out = b\"\"\n    for part in parts:\n        out += part\n    return out\n";
 
 #[test]
-fn six_rules_run_only_when_named_and_the_removed_key_and_flags_are_refused() {
+fn opt_in_rules_run_once_selected_and_the_removed_key_and_flags_are_refused() {
     let p = Project::new("opt_in_six");
     p.write("app.py", OPT_IN_REPORTS);
     let shown = vec!["MUT107".to_owned(), "OPT103".to_owned()];
-    // Not run by default, by their prefixes or `ALL`, or with `--heuristic`.
+    // Not run without a selection. Their prefixes and `ALL` run them and withhold these reports,
+    // which are heuristic, unless `--heuristic` shows them.
     for args in [
         &[][..],
+        &["--heuristic"],
         &["--select", "MUT,OPT"],
         &["--select", "ALL"],
-        &["--heuristic"],
     ] {
         let (code, codes, _) = plain(&p, args);
         assert_eq!((code, codes), (0, Vec::new()), "{args:?}");
     }
+    let (code, codes, _) = plain(&p, &["--select", "MUT,OPT", "--heuristic"]);
+    assert_eq!((code, &codes), (0, &shown));
     // Their codes select them, with their heuristic reports, which fail no run by default.
     let named = ["--extend-select", "MUT107,OPT103"];
     let (code, codes, _) = plain(&p, &named);
@@ -707,6 +720,70 @@ fn six_rules_run_only_when_named_and_the_removed_key_and_flags_are_refused() {
     }
 }
 
+/// A property of a read-only protocol that a helper without annotations rebinds: `MUT120`, an
+/// experimental rule.
+const READ_ONLY_VIEW: &str = "from typing import Protocol\n\n\nclass FieldView(Protocol):\n    @property\n    def required(self) -> bool: ...\n\n\ndef _flip(field):\n    field.required = not field.required\n\n\ndef decide(field: FieldView) -> None:\n    _flip(field)\n";
+
+#[test]
+fn a_prefix_and_all_select_every_stable_rule() {
+    let p = Project::new("stable_rules");
+    p.write("acc.py", TUPLE_GROWTH)
+        .write("key.py", OPT_IN_REPORTS)
+        .write("view.py", READ_ONLY_VIEW);
+    let found = |args: &[&str]| -> Vec<(String, String)> {
+        let all = [&["check", "--output-format", "json"][..], args].concat();
+        let (code, stdout, stderr) = p.heki(&all);
+        assert_eq!(code, 0, "{stdout}{stderr}");
+        let diags: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
+        (diags.iter())
+            .map(|d| {
+                let text = |key: &str| d[key].as_str().unwrap().to_owned();
+                (text("rule_code"), text("certainty"))
+            })
+            .collect()
+    };
+    let report = |code: &str, certainty: &str| (code.to_owned(), certainty.to_owned());
+    // `ALL` and a prefix show the exact reports of the opt-in rules and count the others.
+    let exact = [report("OPT103", "exact")];
+    assert_eq!(found(&[]), []);
+    for (selector, withheld) in [("OPT", 1), ("ALL", 2)] {
+        assert_eq!(found(&["--select", selector]), exact, "{selector}");
+        let (_, _, stderr) = p.heki(&["check", "--select", selector]);
+        let note = format!("Not shown: {withheld} heuristic report(s)");
+        assert!(stderr.contains(&note), "{selector}: {stderr}");
+    }
+    // `--heuristic` adds them. The experimental rule stays off until its code is selected.
+    let every = found(&["--select", "ALL", "--heuristic"]);
+    assert_eq!(
+        every,
+        [
+            report("OPT103", "exact"),
+            report("MUT107", "heuristic"),
+            report("OPT103", "heuristic"),
+        ]
+    );
+    let experimental = found(&["--select", "ALL", "--extend-select", "MUT120"]);
+    assert_eq!(experimental[0], exact[0]);
+    assert_eq!(experimental[1].0, "MUT120");
+    // `ignore` removes a rule `ALL` selects.
+    assert_eq!(found(&["--select", "ALL", "--ignore", "OPT103"]), []);
+}
+
+#[test]
+fn all_does_not_ask_for_a_snapshot() {
+    let p = Project::new("all_without_snapshot");
+    p.write("app.py", "def add(a, b):\n    return a + b\n");
+    let warned = |selector: &str| {
+        let (code, _, stderr) = p.heki(&["check", "--select", selector]);
+        assert_eq!(code, 0, "{stderr}");
+        stderr.contains("warning: `MUT103` is enabled but ")
+    };
+    // Neither without a snapshot nor with one that holds no effect summaries.
+    assert_eq!(["ALL", "MUT", "MUT103"].map(warned), [false, false, true]);
+    assert_eq!(p.heki(&["snapshot", "--write"]).0, 0);
+    assert_eq!(["ALL", "MUT", "MUT103"].map(warned), [false, false, true]);
+}
+
 /// One exact report of each of `OPT101`, `OPT102` and `OPT113` (slower code in loops) and
 /// `DATA101` (a DataFrame grown by concatenation), the examples of their rule pages.
 const SLOWER_CODE: [(&str, &str); 4] = [
@@ -736,78 +813,72 @@ const SLOWER_CODE: [(&str, &str); 4] = [
 ];
 
 #[test]
-fn the_default_set_is_eight_rules_and_the_slower_code_rules_run_only_when_named() {
-    let p = Project::new("default_set_eight");
+fn the_default_set_is_eleven_rules_and_fix_applies_the_two_rewrites() {
+    let p = Project::new("default_set_eleven");
     for (path, text) in SLOWER_CODE {
         p.write(path, text);
     }
-    let reports = |args: &[&str]| -> Vec<(String, String)> {
+    let exact = |path: &str, code: &str| [path, code, "exact", "warning"].map(str::to_owned);
+    let reports = |args: &[&str]| -> Vec<[String; 4]> {
         let all = [&["check", "--output-format", "json"][..], args].concat();
         let (code, stdout, stderr) = p.heki(&all);
-        assert!(code == 0 || code == 1, "{stdout}{stderr}");
+        assert_eq!(code, 0, "{stdout}{stderr}");
         let diags: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
         (diags.iter())
             .map(|d| {
-                let text = |key: &str| d[key].as_str().unwrap().to_owned();
-                (text("rule_code"), text("certainty"))
+                ["path", "rule_code", "certainty", "severity"]
+                    .map(|key| d[key].as_str().unwrap().to_owned())
             })
             .collect()
     };
-    // A run without a selection checks with the eight default rules and reports none of them.
-    let (code, stdout, stderr) = p.heki(&["check"]);
-    assert_eq!((code, stdout.as_str()), (0, ""), "{stderr}");
+    // A run without a selection reports three of the four, and passes.
+    let found = [
+        exact("concat.py", "OPT101"),
+        exact("frames.py", "DATA101"),
+        exact("merge.py", "OPT102"),
+    ];
+    assert_eq!(reports(&[]), found);
+    let (_, stdout, stderr) = p.heki(&["check"]);
     assert_eq!(
-        stderr,
-        "Checked 4 file(s) (8 function(s)) with 8 rule(s) for changes to objects other code \
-         holds and blocking calls and other side effects: no reports.\n\
-         Next: `heki recommend` lists the rules worth turning on here and the parameter types \
-         the code already keeps.\n"
+        stdout.matches("[safe fix: `heki check --fix`]").count(),
+        2,
+        "{stdout}"
     );
-    // Their prefixes and `ALL` do not select them either.
-    for args in [
-        &[][..],
-        &["--select", "OPT"],
-        &["--select", "DATA"],
-        &["--select", "ALL"],
+    assert!(
+        stderr.contains("Checked 4 file(s) (8 function(s)) with 11 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no errors, 3 warning(s)."),
+        "{stderr}"
+    );
+    // `--fix` applies the two rewrites, and leaves the files of the rules without one.
+    for fixed in [
+        "Fixed 2 issue(s) in 2 file(s).\n",
+        "Fixed 0 issue(s) in 0 file(s).\n",
     ] {
-        assert_eq!(reports(args), [], "{args:?}");
+        let (code, _, stderr) = p.heki(&["check", "--fix"]);
+        assert_eq!(code, 0, "{stderr}");
+        assert!(stderr.starts_with(fixed), "{stderr}");
+        assert_eq!(
+            p.read("concat.py"),
+            "def squares(n: int) -> list[int]:\n    out = []\n    for i in range(n):\n        \
+             out.append(i * i)\n    return out\n"
+        );
+        assert_eq!(
+            p.read("merge.py"),
+            "def squares(n: int) -> dict[int, int]:\n    d = {}\n    for i in range(n):\n        \
+             d.update({i: i * i})\n    return d\n"
+        );
+        for (path, text) in &SLOWER_CODE[2..] {
+            assert_eq!(p.read(path), *text, "{path}");
+        }
     }
-    // Their codes do, and each reports its exact claim.
-    let exact = |code: &str| (code.to_owned(), "exact".to_owned());
-    assert_eq!(
-        reports(&["--extend-select", "OPT101,OPT102,OPT113,DATA101"]),
-        [
-            exact("OPT101"),
-            exact("DATA101"),
-            exact("OPT113"),
-            exact("OPT102")
-        ]
-    );
-    // `--fix` without a selection leaves every file as it was.
-    let (code, _, stderr) = p.heki(&["check", "--fix"]);
-    assert_eq!(code, 0, "{stderr}");
-    assert!(
-        stderr.starts_with("Fixed 0 issue(s) in 0 file(s).\n"),
-        "{stderr}"
-    );
+    assert_eq!(reports(&[]), found[1..2]);
+    // The same loops in test code are not reported.
+    let tests = Project::new("default_set_eleven_tests");
     for (path, text) in SLOWER_CODE {
-        assert_eq!(p.read(path), text, "{path}");
+        tests.write(&format!("tests/{path}"), text);
     }
-    // Naming `OPT101` applies its rewrite, and only its.
-    let (code, _, stderr) = p.heki(&["check", "--extend-select", "OPT101", "--fix"]);
-    assert_eq!(code, 0, "{stderr}");
-    assert!(
-        stderr.starts_with("Fixed 1 issue(s) in 1 file(s).\n"),
-        "{stderr}"
-    );
-    assert_eq!(
-        p.read("concat.py"),
-        "def squares(n: int) -> list[int]:\n    out = []\n    for i in range(n):\n        \
-         out.append(i * i)\n    return out\n"
-    );
-    for (path, text) in &SLOWER_CODE[1..] {
-        assert_eq!(p.read(path), *text, "{path}");
-    }
+    let (code, stdout, stderr) = tests.heki(&["check"]);
+    assert_eq!((code, stdout.as_str()), (0, ""), "{stderr}");
+    assert!(stderr.contains(": no reports."), "{stderr}");
 }
 
 /// A blocking call on the event loop (`EFF101`, a bug) and two loops that compute the right
@@ -880,8 +951,9 @@ fn the_text_output_counts_errors_and_warnings_in_the_report_order() {
     assert_eq!((code, out.as_str()), (0, improvements), "{err}");
     assert!(
         err.starts_with(
-            "\nChecked 1 file(s) (4 function(s)) with 9 rule(s) for changes to objects other code \
-             holds, blocking calls and other side effects, and slow code in loops: no errors, 2 \
+            "\nChecked 1 file(s) (4 function(s)) with 12 rule(s) for changes to objects other code \
+             holds, blocking calls and other side effects, slow pandas and NumPy building, and \
+             slow code in loops: no errors, 2 \
              warning(s) (1 heuristic).\n"
         ),
         "{err}"

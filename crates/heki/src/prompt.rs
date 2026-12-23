@@ -28,7 +28,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 /// The version of the JSON object: it changes when a field is removed or changes meaning.
-const PROMPT_VERSION: u32 = 3;
+const PROMPT_VERSION: u32 = 4;
 
 /// The bytes of concise diagnostic lines a prompt holds. The diagnostics past them are counted,
 /// not shown, so that the prompt of a large run still fits what a model reads.
@@ -136,7 +136,8 @@ struct Diagnostics {
     /// The diagnostics past `limit_bytes` of concise lines.
     omitted: usize,
     limit_bytes: usize,
-    /// The heuristic reports of exact rules withheld because `lint.heuristic` is off.
+    /// The heuristic reports withheld because `lint.heuristic` is off, without those the
+    /// baseline allows.
     heuristic_reports_withheld: usize,
     /// The note on them ([`heuristic_hint`]), when the run has one.
     #[serde(skip)]
@@ -174,12 +175,16 @@ pub(crate) fn run(args: &CheckArgs, question: &str) -> Result<ExitCode> {
     if let Some(touched) = &touched {
         touched.warn(args.output_format);
     }
-    baseline.keep_shown(&mut diags, &project.baseline_key(), touched.as_ref())?;
+    let (key_path, touched_files) = (project.baseline_key(), touched.as_ref());
+    let shown = baseline.withheld_shown(&diags, &withheld, &key_path, touched_files);
+    baseline.keep_shown(&mut diags, &withheld, &key_path, touched_files)?;
     let baseline = baseline.path;
     fold_root_causes(&mut diags);
     show_paths(&mut diags, &std::env::current_dir().unwrap_or_default());
     let selection = &indexed.selection;
-    let withheld = Touched::shown(touched.as_ref(), &withheld);
+    let withheld = heki_rules::FoldedCount::of(&shown);
+    let told = heki_rules::shows_next_steps(&project.env.cfg, baseline.is_some())
+        || crate::check::selectors(&args.analysis).chosen();
     let prompt = Prompt {
         version: PROMPT_VERSION,
         question: Some(question.trim())
@@ -195,13 +200,14 @@ pub(crate) fn run(args: &CheckArgs, question: &str) -> Result<ExitCode> {
         rules: CORE_RULES
             .iter()
             .filter(|r| selection.is_enabled(r.code))
+            .filter(|r| heki_rules::has_snapshot(indexed.snapshot.as_ref(), r.code))
             .map(AppliedRule::of)
             .collect(),
         diagnostics: Diagnostics::of(
             &diags,
             project.files.len() + project.errors.iter().filter(|e| e.kind.is_report()).count(),
             &withheld,
-            heuristic_hint(&withheld, &project.env.cfg, baseline.is_some(), None),
+            heuristic_hint(&withheld, told, None),
             shown_errors(&project.errors),
         ),
         guidance: GUIDANCE,
@@ -491,7 +497,7 @@ fn write_rules(out: &mut String, rules: &[AppliedRule]) {
         "\n## Rules that apply\n\n`heki check` runs these {} rule(s). An `exact` rule \
          established every premise of a report's claim; a `heuristic` one may have left a \
          premise open, so its report can be wrong about the code. The activation says when a \
-         rule runs: `default` without being named, `opt-in` only when named, `contract` when its \
+         rule runs: `default` without being named, `opt-in` only when selected, `contract` when its \
          contract is declared. `heki rule <CODE> --full` prints a rule's documentation: what it checks, \
          the premises of its claim, and what to do instead.\n\n",
         rules.len()

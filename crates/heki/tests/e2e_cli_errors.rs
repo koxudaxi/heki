@@ -1396,7 +1396,7 @@ fn file_errors_say_what_to_do_with_the_file() {
     assert_eq!(code, 1, "{stderr}");
     assert!(
         stdout.contains(
-            "b.py:1:7: invalid-syntax [error] syntax error: Expected a parameter or the end of the parameter list (2 error(s))\n  |\n1 | def f(:\n  |       ^\n  = help: fix the syntax error, or exclude the file with `extend-exclude`\n"
+            "b.py:1:7: invalid-syntax [error] syntax error: Expected a parameter or the end of the parameter list (2 error(s))\n  |\n1 | def f(:\n  |       ^\n  = help: fix the syntax error\n"
         ),
         "{stdout}"
     );
@@ -1407,7 +1407,7 @@ fn file_errors_say_what_to_do_with_the_file() {
     assert!(
         stdout.contains(
             "b.py:1:1: invalid-syntax [error] the file is not text in its encoding: stream did not contain valid UTF-8\n"
-        ) && stdout.contains("  = help: save the file as UTF-8 text and change or remove an encoding declaration (`# -*- coding: ... -*-`) that names another encoding, or exclude the file with `extend-exclude`\n"),
+        ) && stdout.contains("  = help: save the file as UTF-8 text and change or remove an encoding declaration (`# -*- coding: ... -*-`) that names another encoding\n"),
         "{stdout}"
     );
 }

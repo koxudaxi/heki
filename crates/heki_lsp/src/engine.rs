@@ -941,7 +941,7 @@ impl Workspace {
             &selection,
             snapshot.as_ref(),
             modules_of(&files),
-            opts.tree.unwrap_or(&ProjectTree::default()),
+            opts.tree.unwrap_or(ProjectTree::disk()),
         ));
         let reach = contract_reach(env_cfg, &selection);
         let example_owners = ExampleOwners::new(env_cfg);
@@ -1139,7 +1139,7 @@ impl Workspace {
             stats: EngineStats::default(),
         };
         ws.stats.indexed_files = ws.index.files.len();
-        ws.note_data_directories(&ProjectTree::default());
+        ws.note_data_directories(ProjectTree::disk());
         let extras = ws.check_extras(texts);
         let (env, index) = (&ws.env, &ws.index);
         let project_shared =
@@ -1407,7 +1407,7 @@ impl Workspace {
     pub fn rules_run(&self) -> RulesRun<'_> {
         RulesRun {
             selection: &self.selection,
-            snapshot: self.snapshot.is_some(),
+            snapshot: self.snapshot.as_ref(),
             lint: &self.env.cfg.lint,
         }
     }

@@ -401,8 +401,7 @@ fn ratchet_baseline_update_and_compare() {
     assert_eq!(code, 0, "{stderr}");
     assert!(
         stderr.contains(
-            "blocking calls and other side effects: no reports besides the 1 recorded in \
-             heki-baseline.toml.\n"
+            "slow code in loops: no reports besides the 1 recorded in heki-baseline.toml.\n"
         ),
         "{stderr}"
     );
@@ -430,8 +429,8 @@ fn ratchet_baseline_update_and_compare() {
     assert!(stderr.contains("can shrink 1 -> 0"), "{stderr}");
     // The baseline holds nothing back.
     assert!(
-        stderr.contains("\nChecked 1 file(s) (2 function(s)) with 8 rule(s) for ")
-            && stderr.contains("blocking calls and other side effects: no reports.\n"),
+        stderr.contains("\nChecked 1 file(s) (2 function(s)) with 11 rule(s) for ")
+            && stderr.contains("slow code in loops: no reports.\n"),
         "{stderr}"
     );
 
@@ -598,7 +597,6 @@ const FORMATS: [&str; 5] = ["full", "concise", "json", "github", "sarif"];
 fn warnings_do_not_fail_the_check_unless_fail_on_says_so() {
     let p = Project::new("fail_on");
     p.write("app.py", SLOW);
-    // `OPT101` is opt-in: every run names it.
     let heki = |args: &[&str]| p.heki(&[&["--extend-select", "OPT101"][..], args].concat());
     // Only warnings: they are printed, and the run passes.
     let (code, stdout, stderr) = heki(&[]);
@@ -2155,7 +2153,6 @@ fn a_github_annotation_has_the_final_severity_of_its_report() {
     p.write("app/__init__.py", "")
         .write("app/concat.py", SLOW)
         .write("app/maybe.py", MAYBE_BLOCKING);
-    // `OPT101` is opt-in: every run names it.
     let heki = |args: &[&str]| p.heki(&[&["--extend-select", "OPT101"][..], args].concat());
     let github = |args: &[&str]| {
         let (code, stdout, stderr) = heki(&[&["--output-format", "github"][..], args].concat());
@@ -2332,7 +2329,6 @@ fn naming_a_configuration_file_shows_every_report() {
         "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"quick\"\nscopes = [\"app.api.handler\"]\nforbid = [\"sleep\"]\n",
     );
     let every = ["app/api.py:5:5", "app/api.py:5:5", "app/concat.py:4:9"];
-    // `OPT101` is opt-in: every run names it.
     let heki = |args: &[&str]| p.heki(&[&["--extend-select", "OPT101"][..], args].concat());
     for named in [
         &["--touched", "pyproject.toml"][..],
@@ -2388,7 +2384,7 @@ fn runs_over_given_files_fail_only_on_their_own_file_errors() {
         .write("src/p/a.py", "def f():\n    return 1\n")
         .write("data/bad1.py", "def f(:\n")
         .write("data/bad2.py", "x = = 1\n");
-    let note = "note: 2 file(s) the run does not report on could not be analyzed: `data/bad1.py`, `data/bad2.py`; reports that need their code are missing: name a file to see its error, or exclude it with `extend-exclude`";
+    let note = "note: 2 file(s) the run does not report on could not be analyzed: `data/bad1.py`, `data/bad2.py`; reports that need their code are missing: name a file to see its error";
     for args in [&["src/p/a.py"][..], &["--touched", "src/p/a.py"]] {
         let (code, stdout, stderr) = p.heki(args);
         assert_eq!((code, stdout.as_str()), (0, ""), "{args:?}: {stderr}");
@@ -2439,7 +2435,7 @@ fn runs_over_given_files_fail_only_on_their_own_file_errors() {
     let (code, _, stderr) = p.heki(&["src"]);
     assert_eq!(code, 0, "{stderr}");
     assert!(
-        stderr.starts_with("Checked 2 file(s) (3 function(s)) with 8 rule(s) for "),
+        stderr.starts_with("Checked 2 file(s) (3 function(s)) with 11 rule(s) for "),
         "{stderr}"
     );
     // The note names the first three of the files it counts.
@@ -2523,7 +2519,7 @@ fn files_that_do_not_parse_or_decode_are_reports_in_every_format() {
     let (code, _, stderr) = p.heki(&[]);
     assert_eq!(code, 0, "{stderr}");
     assert!(
-        stderr.starts_with("Checked 2 file(s) (3 function(s)) with 8 rule(s) for "),
+        stderr.starts_with("Checked 2 file(s) (3 function(s)) with 11 rule(s) for "),
         "{stderr}"
     );
 }

@@ -36,8 +36,9 @@ every exact group, and `--focus types --diff` prints them as a patch
   at the end.
   A kind with nothing behind it has no line ([below](#the-takeaways)).
 - **Reports now**: what `heki check` prints with the configuration, as exact and heuristic
-  reports (reports sharing a root cause count once, as `heki check` folds them), the heuristic
-  reports of exact rules that `lint.heuristic = false` withholds. With a baseline, the reports it allows and the regressions.
+  reports (reports sharing a root cause count once, as `heki check` folds them), and the
+  heuristic reports that `lint.heuristic = false` withholds (those of the rules that run and that
+  no selection names). With a baseline, the reports it allows and the regressions.
 - **Read-only parameters**: the [suggestions](#suggestions), counted exact and
   heuristic, and whether heki found a type checker's configuration (without one, half of each
   guard is missing). The first 3 exact groups by rank are listed, each on one line with its
@@ -598,7 +599,7 @@ Rules to turn on
   MUT106        1      -  bug          87% (62-96%), n=15, 2026-12-04    27%        yes
   OPT110        1      0  slowdown     100% (93-100%), n=50, 2026-12-04  32%        no: slower code, not a bug
   see the 2 report(s): heki check app --extend-select MUT106,OPT110
-  No reports here: 38 rule(s); exact: DATA101, EFF105, MUT101, OPT101, OPT102, OPT103, OPT111, OPT113, OPT120, OPT121, OPT130; heki recommend --all names the 27 heuristic one(s)
+  No reports here: 35 rule(s); exact: EFF105, MUT101, OPT103, OPT111, OPT113, OPT120, OPT121, OPT130; heki recommend --all names the 27 heuristic one(s)
 
 Rules the code already follows (contract candidates)
   None here.
@@ -738,7 +739,8 @@ are counted in the text and in `suggestions.narrowed_out` (`exact`, `heuristic`)
 [schemas/recommend-4.json](schemas/recommend-4.json), the URL its `$schema` field names, which
 `heki recommend --output-format-json-schema` prints. Version 3 lists contracts as blocks, with
 `targets` in place of one `target`. In version 4, the `form` of an import wall can be `private` or
-`tests` too.
+`tests` too, and `reports_now.withheld_heuristic` counts the withheld reports of every rule that
+runs, not of the exact rules alone.
 
 The `version` changes when a field is removed, renamed, or changes meaning, and when a field whose
 values the schema lists can have a new one, such as the `form` of an import wall, the `kind` of a

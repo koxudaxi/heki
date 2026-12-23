@@ -35,7 +35,7 @@ const CHECK_EXITS: &[(u8, &str)] = &[
     (0, "no diagnostic fails the run"),
     (
         1,
-        "a diagnostic at the `fail-on` severity (an `error` by default, and a heuristic report, or in test code any report of a default rule or of a file that does not parse, is a `warning` unless `lint.severity` sets its severity or the configuration makes it fail with `lint.fail` or a contract with `fail = true`, in which case it is an `error`), a report of a contract with `fail = true`, a refused `--update-baseline`, or pending `--diff` changes",
+        "a diagnostic at the `fail-on` severity (an `error` by default, and a heuristic report, or in test code any report of a default rule, is a `warning` unless `lint.severity` sets its severity or the configuration makes it fail with `lint.fail` or a contract with `fail = true`, in which case it is an `error`), a report of a contract with `fail = true`, a refused `--update-baseline`, or pending `--diff` changes",
     ),
     ERROR_EXIT,
 ];

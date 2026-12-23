@@ -12,7 +12,7 @@ An `async def` handed to a library call that calls it without awaiting what it r
 
 !!! warning "Experimental"
 
-    The development corpus has no report of it, so its precision is not measured, and its premises are not yet certified. Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable and runs when its code or name is selected. See [Experimental Features](../experimental.md).
+    The development corpus has no report of it, so its precision is not measured, and its premises are not yet certified. Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable, and a prefix and `ALL` select it too. See [Experimental Features](../experimental.md).
 
 ## What it does
 Checks for an `async def` handed to a library call that calls it as a plain function and never
