@@ -75,7 +75,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: koxudaxi/heki@v0.36.0
+      - uses: koxudaxi/heki@v0.37.0
 ```
 
 The action fails on a new error in the code a branch changes or in the functions that call it. A
@@ -83,7 +83,7 @@ branch that adds the HTTP call to `app/users.py` gets the `EFF101` report at `gr
 does not touch. Errors the base had do not fail it, so it needs no baseline. A new suppression
 comment (`# heki: ignore`, `# noqa`, `# type: ignore`) fails it too.
 
-`uvx heki==0.36.0 check --since origin/main` runs the same check on your machine, and a
+`uvx heki==0.37.0 check --since origin/main` runs the same check on your machine, and a
 [Stop hook](coding-agents.md#a-stop-hook-for-claude-code) runs it when a
 coding agent ends its turn. [Continuous integration](adoption.md#continuous-integration)
 has the other CI setups.
@@ -93,7 +93,7 @@ Any release can change what heki reports, so pin it in `.pre-commit-config.yaml`
 ```yaml
 repos:
   - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.36.0
+    rev: v0.37.0
     hooks:
       - id: heki
 ```
