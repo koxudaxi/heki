@@ -14,13 +14,24 @@ version, run `heki baseline upgrade` once
 
 - `heki check --since REF` reports every finding the project did not have at `REF`, in any file. Before, it showed only findings on added or changed lines, in functions the change touches, or with a hop of their call chain on such a line. It passed when a change broke a file it does not edit: a `@lru_cache` added to a function whose caller changes the result in place (`MUT114`), a deleted early return that makes a caller in an `async def` always wait (`EFF101`), a `yield` that turns a function into a generator (`EFF116`), and a file moved without an edit into a directory where another contract applies (#2588). The note on stderr reads "note: N report(s) were there at `REF` and do not fail this run" and counts the old findings of the whole project. When heki cannot analyze the project at `REF`, it shows every finding of the project ([Continuous integration](docs/adoption.md#continuous-integration)).
 - With `--since`, a new exact finding outside test code fails the run also when its rule is a warning by default (`EFF102`, `EFF103`, `EFF116`, `MUT110`, and the opt-in rules on slower code). Its severity in the output is `error`. To let the findings of a rule pass, set its severity: `severity = { EFF102 = "warning" }` under `[tool.heki.lint]`. Heuristic findings, the default rules' findings in test code, and contracts with `fail = false` do not fail the run, as before.
+- `heki rule CODE` prints a short page: what the rule claims, an example and its fix. Pass `--full` for the whole page.
+- `heki init` with `--agents-md`, `--skill`, or `--contracts high` or `all` writes `inline-suppressions = { deny = "all" }`, so a new suppression comment of any tool fails `heki check`. The baseline records the comments that are there. Before, it wrote `"report"`. To keep that, set `inline-suppressions = "report"` under `[lint]` ([Denying inline suppressions](docs/configuration.md#denying-inline-suppressions)).
+- `heki recommend --output-format json` is version 4, with the schema `recommend-4.json`: the `form` of an import wall can be `private` or `tests`.
 
 ### Added
 
 - `heki check --since REF --locked-config` (also `--config-from-base`) reads the settings as `REF` has them: the configuration with its `include` files, the baseline, the summary snapshot and the ignore files. A pull request that adds an `ignore`, sets `inline-suppressions = "allow"`, records its own finding in the baseline or adds a line to `.hekiignore` is checked as if it had not. A `REF` without a heki configuration is checked with the default settings. Without the option, a note says when the change edits these files ([A change that edits its own check](docs/adoption.md#a-change-that-edits-its-own-check)).
+- `heki recommend` and `heki init` propose two more import walls. One keeps private modules (`_name`) inside the package that owns them, and one keeps the program from importing its test package. Each is proposed only when no import crosses it. `heki init --contracts high` enables them, and at most three walls in all ([Import walls](docs/recommend.md#import-walls)).
+
+### Changed
+
+- Every annotation of `--output-format github` has the help after the message. Before, only that of a denied suppression comment had it.
+- The summary `heki init` prints of a new baseline lists the reports of the rules first, and counts the suppression comments in a line of their own.
+- The Agent Skill is less than half as long. The Stop hook of [Coding Agents](docs/coding-agents.md#a-stop-hook-for-claude-code) runs `heki check --since` with `--locked-config`, so settings an agent loosens in its own change do not count.
 
 ### Fixed
 
+- The help of a question `heki init` cannot ask without a terminal names a command with the options of the run. Before, following it lost them.
 - `heki check --since REF` no longer stops at "No changed Python files" when the change only deletes or moves Python files, or edits only the configuration, an included file, the baseline or an ignore file.
 
 ## [0.37.0] - 2026-12-23
