@@ -2052,7 +2052,7 @@ fn rule_is_colored_with_the_styles_of_the_reports() {
     );
     assert!(
         all.contains(&format!(
-            "\n\n{DIM}default: runs by default and for a prefix or `ALL`."
+            "\n\n{DIM}default: runs without a selection. opt-in: "
         )),
         "{all}"
     );
@@ -2153,7 +2153,7 @@ fn rule_and_explain_commands() {
     assert_eq!(lines[68], "", "{all}");
     assert_eq!(
         lines[69],
-        "default: runs by default and for a prefix or `ALL`. opt-in: runs only when its code or name is selected, for example with `--extend-select`. contract: runs when a declared contract selects it."
+        "default: runs without a selection. opt-in: runs when a code, a name, a prefix, or `ALL` selects it; an experimental one only by its code or name. contract: runs when a declared contract selects it."
     );
     assert_eq!(
         words(lines[1]),

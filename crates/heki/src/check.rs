@@ -81,7 +81,7 @@ pub(crate) fn any_failing(diags: &[Diagnostic], fail_on: Severity) -> bool {
 
 /// The summary snapshot `MUT103` and `IMP107` compare with: the file `--snapshot` names, which
 /// must load and needs one of them enabled, else the saved one at the project root when one of
-/// them is enabled (`None` if missing, with a warning when `MUT103` is enabled).
+/// them is enabled (`None` if missing, with a warning when `MUT103` is named).
 fn snapshot_for(
     selection: &RuleSelection,
     root: &Path,
@@ -105,7 +105,7 @@ fn snapshot_for(
     if settings_files::is_file(&path) {
         return Ok(Some(loaded_snapshot(&path, selection, format)?));
     }
-    if selection.is_enabled("MUT103") {
+    if selection.names("MUT103") {
         log!(
             format,
             "warning: `MUT103` is enabled but `{}` does not exist; run `heki snapshot --write` first",
@@ -116,14 +116,14 @@ fn snapshot_for(
 }
 
 /// The summary snapshot at `path`, with a warning when another version of heki wrote it, and
-/// when `MUT103` is enabled in `selection` and the file holds no effect summaries.
+/// when `selection` names `MUT103` and the file holds no effect summaries.
 fn loaded_snapshot(
     path: &Path,
     selection: &RuleSelection,
     format: OutputFormat,
 ) -> Result<SummarySnapshot> {
     let snapshot = SummarySnapshot::load(path)?;
-    if snapshot.functions.is_none() && selection.is_enabled("MUT103") {
+    if snapshot.functions.is_none() && selection.names("MUT103") {
         log!(
             format,
             "warning: `MUT103` is enabled but the summary snapshot `{}` holds no effect summaries: `MUT103` was not enabled where it was written; enable it in the configuration and run `heki snapshot --write`",
@@ -2319,15 +2319,16 @@ fn report(
     }
     // Every format: a JSON array has no place for it.
     not_shown_note(not_shown, fmt);
-    let git_ref = args.since.as_deref();
-    let shows_next_steps = heki_rules::shows_next_steps(cfg, baseline_path.is_some());
+    let chosen = selectors(&args.analysis).chosen();
+    let unconfigured = heki_rules::shows_next_steps(cfg, baseline_path.is_some());
+    let told = unconfigured || chosen;
     let withheld = if let Some((since, all)) = &since {
         since.note(fmt);
-        since.withheld(&analyzed.found.withheld, all, project, shows_next_steps)
+        since.withheld(&analyzed.found.withheld, all, project, told)
     } else {
         Touched::shown(touched, &analyzed.found.withheld)
     };
-    let heuristic = heki_rules::heuristic_hint(&withheld, cfg, baseline_path.is_some(), git_ref);
+    let heuristic = heki_rules::heuristic_hint(&withheld, told, args.since.as_deref());
     if text {
         for note in &analyzed.found.hook_notes {
             eprintln!("{note}");
@@ -2335,9 +2336,8 @@ fn report(
         let not_failing = not_failing_hint(&diags, fail_on, baseline_path.is_some())
             .map(|note| notes.dim(note).to_string());
         // A file given as a path selects what is shown, as `--touched` does.
-        let next = analyzed.found.missed_roots.clone().or_else(|| {
-            (passed && shows_next_steps).then(|| heki_rules::RECOMMEND_HINT.to_owned())
-        });
+        let next = (analyzed.found.missed_roots.clone())
+            .or_else(|| (passed && unconfigured).then(|| heki_rules::next_step(chosen).to_owned()));
         closing_lines([not_failing, heuristic, next], passed);
     } else if let Some(note) = heuristic.filter(|_| analyzed.since.is_some()) {
         log_line(fmt, &note);

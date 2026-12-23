@@ -201,7 +201,7 @@ fn each_rule_reports_its_imports_in_a_src_layout() {
     );
 }
 
-/// The rules are opt-in: `ALL` and a prefix do not run them.
+/// The rules are experimental: `ALL` and a prefix do not run them.
 #[test]
 fn only_their_codes_select_them() {
     let p = src_layout();

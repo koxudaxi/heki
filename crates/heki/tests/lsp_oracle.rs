@@ -19844,15 +19844,13 @@ fn cli(p: &Project) -> BTreeMap<String, Vec<Diag>> {
 /// [`cli`] from a run with the cache folder `cache` that the session's earlier runs left: the
 /// cached run analyzes again what the step changed, and prints what a run with no cache prints
 /// (the oracle of the cache).
-fn cli_incrementally(p: &Project, cache: &Path) -> (BTreeMap<String, Vec<Diag>>, Option<String>) {
-    let args = [
-        "check",
-        "--heuristic",
-        "--fail-on",
-        "warning",
-        "--output-format",
-        "json",
-    ];
+/// `options` are those of the session.
+fn cli_incrementally(
+    p: &Project,
+    cache: &Path,
+    options: &[&str],
+) -> (BTreeMap<String, Vec<Diag>>, Option<String>) {
+    let args = [&["check", "--output-format", "json"], options].concat();
     let (out, _way) = p.heki_incrementally(cache, &args);
     cli_of(p, out)
 }
@@ -20008,6 +20006,8 @@ struct Session {
     cache: PathBuf,
     /// The error the CLI failed with after the step before.
     failed: Option<String>,
+    /// The options of the session's `heki check` runs besides the format.
+    options: &'static [&'static str],
 }
 
 impl Session {
@@ -20037,6 +20037,28 @@ impl Session {
             files,
             true,
         )
+    }
+
+    /// A project whose steps change what its configuration selects: the configuration alone says
+    /// whether heuristic reports show.
+    fn start_selection(name: &str) -> Self {
+        let files = vec![
+            ("pkg/__init__.py", String::new()),
+            ("pkg/rows.py", ROWS_APPENDED.to_owned()),
+            ("pkg/pairs.py", PAIRS_GROWN.to_owned()),
+            ("pkg/key.py", KEY_RENAMED.to_owned()),
+            (
+                "tests/test_rows.py",
+                "def test_rows():\n    pass\n".to_owned(),
+            ),
+        ];
+        let config = "[project]\nname = \"t\"\n";
+        let p = Project::new(name);
+        p.write("pyproject.toml", config);
+        Self {
+            options: &[],
+            ..Self::start_by(p, None, files, false, Lsp::start_as_configured)
+        }
     }
 
     /// A session over `files` with the configuration `config`; `snapshot`: the effect summaries
@@ -20110,6 +20132,18 @@ impl Session {
         snapshot: bool,
         env: &[(&str, &str)],
     ) -> Self {
+        let start = |dir: &Path| Lsp::start_with_env(dir, &["server", "--stdio"], env);
+        Self::start_by(p, working_tree, files, snapshot, start)
+    }
+
+    /// [`Self::start_in`] with the server `start` starts in the project's directory.
+    fn start_by(
+        p: Project,
+        working_tree: Option<Project>,
+        files: Vec<(&'static str, String)>,
+        snapshot: bool,
+        start: impl Fn(&Path) -> Lsp,
+    ) -> Self {
         for (rel, text) in &files {
             p.write(rel, text);
         }
@@ -20118,7 +20152,7 @@ impl Session {
         }
         let root = format!("{}/", uri(&p.dir));
         let p_dir = p.dir.clone();
-        let mut lsp = Lsp::start_with_env(&p.dir, &["server", "--stdio"], env);
+        let mut lsp = start(&p.dir);
         lsp.request(
             "initialize",
             json!({
@@ -20136,6 +20170,7 @@ impl Session {
             _working_tree: working_tree,
             cache: p_dir.join(".heki_cache"),
             failed: None,
+            options: &["--heuristic", "--fail-on", "warning"],
         };
         for (rel, text) in files {
             s.open(rel, &text);
@@ -20220,7 +20255,7 @@ impl Session {
             self.apply(action);
         }
         let after = self.lsp.settle();
-        let (reference, error) = cli_incrementally(&self.p, &self.cache);
+        let (reference, error) = cli_incrementally(&self.p, &self.cache, self.options);
         if let Some(part) = step.fails {
             assert!(
                 error.as_deref().is_some_and(|e| e.contains(part)),
@@ -21929,6 +21964,57 @@ sessions!(interface, Session::start_interface, {
     left_all: steps_left_all,
     gone_module: steps_gone_module,
     unread_store: steps_unread_store,
+});
+
+// ------------------------------------------------- what the configuration selects
+
+const ROWS_APPENDED: &str = "def rows(items: list[int]) -> list[int]:\n    out = []\n    for item in items:\n        out.append(item)\n    return out\n";
+/// A tuple grown in a loop: an exact `OPT103` report.
+const PAIRS_GROWN: &str = "def pairs(items):\n    out = ()\n    for item in items:\n        out = out + (item,)\n    return out\n";
+/// A method that rebinds what the hash reads: a heuristic `MUT107` report.
+const KEY_RENAMED: &str = "class Key:\n    def __init__(self, name):\n        self.name = name\n\n    def __hash__(self):\n        return hash(self.name)\n\n    def __eq__(self, other):\n        return isinstance(other, Key) and self.name == other.name\n\n    def rename(self, name):\n        self.name = name\n";
+
+/// The rules a run without a selection runs, those `ALL` adds, the reports `ALL` withholds, and
+/// the severity of a test file that does not parse.
+fn steps_rule_selection() -> Vec<Step> {
+    let lint = |keys: &str| {
+        let text = format!("[project]\nname = \"t\"\n\n[tool.heki.lint]\n{keys}");
+        Action::Configure(text)
+    };
+    let concatenated = ROWS_APPENDED.replace("out.append(item)", "out = out + [item]");
+    vec![
+        Step::new(
+            "a list is concatenated in a loop, and nothing is selected",
+            vec![save("pkg/rows.py", &concatenated)],
+        )
+        .present(&[("pkg/rows.py", "OPT101")])
+        .absent(&[("pkg/pairs.py", "OPT103"), ("pkg/key.py", "MUT107")]),
+        Step::new(
+            "the configuration selects `ALL`",
+            vec![lint("select = [\"ALL\"]\n")],
+        )
+        .present(&[("pkg/rows.py", "OPT101"), ("pkg/pairs.py", "OPT103")])
+        .absent(&[("pkg/key.py", "MUT107")]),
+        Step::new(
+            "the configuration shows heuristic reports",
+            vec![lint("select = [\"ALL\"]\nheuristic = true\n")],
+        )
+        .present(&[("pkg/pairs.py", "OPT103"), ("pkg/key.py", "MUT107")]),
+        Step::new(
+            "a test file stops parsing",
+            vec![save("tests/test_rows.py", "def test_rows(:\n    pass\n")],
+        )
+        .present(&[("tests/test_rows.py", "invalid-syntax")]),
+        Step::new(
+            "the test file parses again",
+            vec![save("tests/test_rows.py", "def test_rows():\n    pass\n")],
+        )
+        .absent(&[("tests/test_rows.py", "invalid-syntax")]),
+    ]
+}
+
+sessions!(selection, Session::start_selection, {
+    rule_selection: steps_rule_selection,
 });
 
 // ------------------------------------------- a project below a Git working tree (session 3)

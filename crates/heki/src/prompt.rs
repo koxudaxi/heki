@@ -179,6 +179,8 @@ pub(crate) fn run(args: &CheckArgs, question: &str) -> Result<ExitCode> {
     show_paths(&mut diags, &std::env::current_dir().unwrap_or_default());
     let selection = &indexed.selection;
     let withheld = Touched::shown(touched.as_ref(), &withheld);
+    let told = heki_rules::shows_next_steps(&project.env.cfg, baseline.is_some())
+        || crate::check::selectors(&args.analysis).chosen();
     let prompt = Prompt {
         version: PROMPT_VERSION,
         question: Some(question.trim())
@@ -200,7 +202,7 @@ pub(crate) fn run(args: &CheckArgs, question: &str) -> Result<ExitCode> {
             &diags,
             project.files.len() + project.errors.iter().filter(|e| e.kind.is_report()).count(),
             &withheld,
-            heuristic_hint(&withheld, &project.env.cfg, baseline.is_some(), None),
+            heuristic_hint(&withheld, told, None),
             shown_errors(&project.errors),
         ),
         guidance: GUIDANCE,
@@ -498,7 +500,7 @@ fn write_rules(out: &mut String, rules: &[AppliedRule]) {
         "\n## Rules that apply\n\n`heki check` runs these {} rule(s). An `exact` rule \
          established every premise of a report's claim; a `heuristic` one may have left a \
          premise open, so its report can be wrong about the code. The activation says when a \
-         rule runs: `default` without being named, `opt-in` only when named, `contract` when its \
+         rule runs: `default` without being named, `opt-in` only when selected, `contract` when its \
          contract is declared. `heki rule <CODE>` prints a rule's documentation: what it checks, \
          the premises of its claim, and what to do instead.\n\n",
         rules.len()

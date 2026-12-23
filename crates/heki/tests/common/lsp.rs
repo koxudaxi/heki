@@ -54,6 +54,17 @@ impl Lsp {
         Self::spawn(server)
     }
 
+    /// Start `heki server --stdio`, where the configuration alone says whether heuristic reports
+    /// show.
+    pub fn start_as_configured(dir: &Path) -> Self {
+        let mut server = Command::new(super::heki_exe());
+        server
+            .args(["server", "--stdio"])
+            .envs([SERVER_THREADS])
+            .current_dir(dir);
+        Self::spawn(server)
+    }
+
     /// Start the server `command` runs, talking to it over the command's stdin and stdout.
     pub fn spawn(mut command: Command) -> Self {
         let mut child = command

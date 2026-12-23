@@ -1,6 +1,6 @@
 //! What replaced the preview stage (end to end, through the real binary): `lint.preview`,
 //! `--preview` and `--no-preview` are removed, the rule JSON has no `stage`, and `heki check`
-//! warns about `ALL` and a prefix that selects no default rule in `select` / `extend-select`.
+//! warns about a prefix that selects no rule in `select` / `extend-select`.
 
 mod common;
 
@@ -75,36 +75,28 @@ fn no_rule_has_a_stage() {
 }
 
 #[test]
-fn all_and_a_prefix_that_selects_no_default_rule_warn() {
+fn a_prefix_that_matches_only_experimental_rules_warns() {
     let p = project("select_hint", "");
     let check = |args: &[&str]| {
         let mut all = vec!["check", "--no-cache"];
         all.extend_from_slice(args);
         p.heki(&all)
     };
-    let plain = check(&[]);
-    // `ALL` selects what no `select` selects, and says so.
-    let (code, out, err) = check(&["--select", "ALL"]);
-    assert_eq!((code, &out), (plain.0, &plain.1), "{err}");
-    assert!(
-        err.contains(
-            "warning: Selection `ALL` selects the default rules, as no `select` does. Name an \
-             opt-in rule by its code or name to run it (`heki rule --all` lists them)"
-        ),
-        "{err}"
-    );
-    // `IMP3` matches opt-in rules only.
     let (code, out, err) = check(&["--select", "IMP3"]);
     assert_eq!(code, 0, "{out}{err}");
     assert!(
         err.contains(
-            "warning: Selection `IMP3` selects no default rule: `IMP3` and other prefixes select \
-             only the default rules and the contract rules."
+            "warning: Selection `IMP3` selects no rule: the rules it matches are experimental. \
+             Name one by its code or name to run it (`heki rule --all` lists them)\n"
         ),
         "{err}"
     );
-    // A prefix that selects a default rule, and a code, do not warn.
-    for args in [&["--select", "EFF"][..], &["--extend-select", "IMP101"]] {
+    // `ALL`, a prefix that selects a rule, and a code do not warn.
+    for args in [
+        &["--select", "ALL"][..],
+        &["--select", "EFF"],
+        &["--extend-select", "IMP302"],
+    ] {
         let (_, _, err) = check(args);
         assert!(!err.contains("warning: Selection"), "{args:?}: {err}");
     }

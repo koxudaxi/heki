@@ -318,7 +318,7 @@ struct CheckArgs {
     analysis: AnalysisArgs,
     /// Exit with code 1 on reports of this severity or higher: `error` (the default), or
     /// `warning` to fail on warnings too (`lint.fail-on`). A heuristic report, and in test code any
-    /// report of a default rule or of a file that does not parse, is a warning unless
+    /// report of a default rule, is a warning unless
     /// `lint.severity` sets its severity or the configuration makes it fail (`lint.fail`,
     /// or a contract with `fail = true`), which makes it an error. A report of a contract with
     /// `fail = true` fails the run at either.
@@ -985,7 +985,7 @@ impl RuleRecord {
 }
 
 /// The line under the `heki rule --all` table: what each word of its `Activation` column means.
-const ACTIVATION_LEGEND: &str = "default: runs by default and for a prefix or `ALL`. opt-in: runs only when its code or name is selected, for example with `--extend-select`. contract: runs when a declared contract selects it.";
+const ACTIVATION_LEGEND: &str = "default: runs without a selection. opt-in: runs when a code, a name, a prefix, or `ALL` selects it; an experimental one only by its code or name. contract: runs when a declared contract selects it.";
 
 /// When a rule runs, as `heki rule --all` lists it: the word of its activation, with
 /// `, experimental` for an experimental rule.

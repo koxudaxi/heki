@@ -1,26 +1,24 @@
 //! Rule selection (docs/configuration.md, Ruff precedence).
 //!
-//! - Default: every `CORE_RULES` entry that runs without being named
+//! - Default: every `CORE_RULES` entry that runs without a selection
 //!   ([`RuleMeta::runs_unnamed`]): the `Default` rules, which are exact, and the `Contract`
 //!   rules.
 //! - `select` (CLI over config) replaces the default set (an empty `select` in the
 //!   configuration selects no rule); `extend-select` adds; `ignore` and
 //!   `per-file-ignores` remove.
 //! - A selector is a code (`EFF105`), a slug (`async-blocking-fs`), or a code prefix
-//!   (`EFF`, `MUT2`, `ALL`). A prefix enables only the rules that run without being named: the
-//!   opt-in rules, such as `EFF105`, need their exact code or slug, and the run warns about a
-//!   prefix that leaves out every opt-in rule it matches and selects no default rule, and about
-//!   `ALL`. A code or slug selects its rule whatever its activation. `ignore` prefixes cover
-//!   every matching rule.
-//! - An exact rule whose single reports can be heuristic (an `OPT` report whose rewrite is not
-//!   proven) shows those reports only with `lint.heuristic` or when its code or slug is
-//!   selected.
+//!   (`EFF`, `MUT2`, `ALL`). A prefix enables every matching rule that is not experimental: an
+//!   experimental rule needs its exact code or slug, and the run warns about a prefix that
+//!   matches no other rule. `ignore` prefixes cover every matching rule.
+//! - Heuristic reports show only with `lint.heuristic` or when the code or slug of their rule is
+//!   selected. A contract rule shows every report.
 //! - `lint.unfixable` names rules (as `ignore` does, prefixes covering every matching rule)
 //!   whose fixes `--fix` and `--diff` leave out: their reports are still shown.
 
+use crate::experimental::experimental_rule;
 use crate::inline_policy::InlinePolicy;
 use crate::severity::names_invalid_syntax;
-use crate::{Activation, CORE_RULES, Certainty, RuleMeta, find_rule, removed_rule};
+use crate::{CORE_RULES, Certainty, RuleMeta, find_rule, removed_rule};
 use heki_diagnostics::Diagnostic;
 use heki_env::glob::FileSelector;
 use heki_env::{Docs, Explain, HekiConfig, LintConfig, Problem, Setting};
@@ -175,12 +173,21 @@ pub struct Selectors {
     pub heuristic: Option<bool>,
 }
 
+impl Selectors {
+    /// Whether the command line chooses the rules to run (`--select`, `--extend-select`).
+    pub fn chosen(&self) -> bool {
+        !self.select.is_empty() || !self.extend_select.is_empty()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct RuleSelection {
     enabled: BTreeSet<&'static str>,
+    /// The rules `select` / `extend-select` name by their code or slug.
+    named: BTreeSet<&'static str>,
     per_file: Vec<(FileSelector, BTreeSet<&'static str>)>,
-    /// The enabled rules whose heuristic reports are withheld: exact rules that run without
-    /// being named while `lint.heuristic` is off.
+    /// The enabled rules whose heuristic reports are withheld: those of no contract that run
+    /// without being named while `lint.heuristic` is off.
     exact_reports_only: BTreeSet<&'static str>,
     /// `lint.heuristic`, the command line's over the configuration's.
     heuristic: bool,
@@ -191,9 +198,8 @@ pub struct RuleSelection {
     /// The rules `lint.unfixable` names (by code, slug, or prefix): `--fix` and `--diff` apply
     /// none of their fixes.
     unfixable: BTreeSet<&'static str>,
-    /// The prefixes and `ALL` of `select` / `extend-select` that leave out opt-in rules they
-    /// match ([`unnamed_opt_in`]).
-    leaves_out_opt_in: Vec<String>,
+    /// The prefixes of `select` / `extend-select` that select no rule ([`selects_no_rule`]).
+    selects_no_rule: Vec<String>,
     /// The inline suppression comments `lint.inline-suppressions` reports.
     inline: InlinePolicy,
     /// Whether an exact report fails the run also when its rule's default severity is `warning`:
@@ -234,17 +240,18 @@ fn named(rules: &'static [RuleMeta], selector: &str) -> Option<&'static RuleMeta
 enum Takes {
     /// Every rule: `ignore`, `per-file-ignores`, `fail`, `unfixable`.
     Any,
-    /// A named rule whatever its activation, and of the rules a prefix or `ALL` matches those
-    /// that run without being named: `select` and `extend-select`.
+    /// A named rule, and of the rules a prefix or `ALL` matches those that are not experimental
+    /// and those of a contract, which report only once it is declared: `select` and
+    /// `extend-select`.
     Running,
 }
 
 impl Takes {
     /// Whether the list takes `rule` when a prefix or `ALL` matches it.
-    const fn matched(self, rule: &RuleMeta) -> bool {
+    fn matched(self, rule: &RuleMeta) -> bool {
         match self {
             Self::Any => true,
-            Self::Running => rule.runs_unnamed(),
+            Self::Running => rule.runs_unnamed() || experimental_rule(rule.code).is_none(),
         }
     }
 }
@@ -321,25 +328,23 @@ fn selecting<'s>(
     )
 }
 
-/// The enabled rules of `rules` before `ignore`, with the list `takes` for `select` and
-/// `extend-select`.
+/// The enabled rules of `rules` before `ignore`.
 fn enabled_before_ignore(
     rules: &'static [RuleMeta],
     lint: &LintConfig,
     cli: &Selectors,
-    takes: Takes,
 ) -> Result<BTreeSet<&'static str>, SelectionError> {
     let (select, extend) = selecting(lint, cli);
     let mut enabled: BTreeSet<&'static str> = match select {
         None => rules
             .iter()
-            .filter(|r| takes.matched(r))
+            .filter(|r| r.runs_unnamed())
             .map(|r| r.code)
             .collect(),
-        Some(select) => codes(rules, select, takes)?,
+        Some(select) => codes(rules, select, Takes::Running)?,
     };
     for list in extend {
-        enabled.extend(codes(rules, list, takes)?);
+        enabled.extend(codes(rules, list, Takes::Running)?);
     }
     Ok(enabled)
 }
@@ -359,23 +364,15 @@ fn named_rules(
         .collect()
 }
 
-/// The selectors of `select` / `extend-select` that leave out opt-in rules they match, where
-/// that is likely not what was meant: `ALL`, which selects what no `select` selects, and a
-/// prefix that matches opt-in rules and no default rule (`IMP3`).
-fn unnamed_opt_in(rules: &'static [RuleMeta], lint: &LintConfig, cli: &Selectors) -> Vec<String> {
+/// The selectors of `select` / `extend-select` that select no rule: prefixes that match
+/// experimental rules alone (`IMP3`).
+fn selects_no_rule(rules: &'static [RuleMeta], lint: &LintConfig, cli: &Selectors) -> Vec<String> {
     let (select, extend) = selecting(lint, cli);
     select
         .into_iter()
         .chain(extend)
         .flat_map(|(list, _)| list)
-        .filter(|s| {
-            let s = s.trim();
-            let Some(matching) = matching(rules, s).filter(|_| named(rules, s).is_none()) else {
-                return false;
-            };
-            let has = |activation| matching.iter().any(|r| r.activation == activation);
-            s.eq_ignore_ascii_case("ALL") || has(Activation::OptIn) && !has(Activation::Default)
-        })
+        .filter(|s| resolve(rules, s, Takes::Running).is_some_and(|taken| taken.is_empty()))
         .cloned()
         .collect()
 }
@@ -395,7 +392,7 @@ impl RuleSelection {
         cli: &Selectors,
     ) -> Result<Self, SelectionError> {
         let heuristic = cli.heuristic.or(lint.heuristic).unwrap_or(false);
-        let mut enabled = enabled_before_ignore(rules, lint, cli, Takes::Running)?;
+        let mut enabled = enabled_before_ignore(rules, lint, cli)?;
         let ignored = codes(rules, (&lint.ignore, "lint.ignore"), Takes::Any)?
             .into_iter()
             .chain(codes(rules, (&cli.ignore, "--ignore"), Takes::Any)?)
@@ -436,8 +433,9 @@ impl RuleSelection {
         let unfixable = codes(rules, (&lint.unfixable, "lint.unfixable"), Takes::Any)?;
         Ok(Self {
             inline: InlinePolicy::compile(lint)?,
-            leaves_out_opt_in: unnamed_opt_in(rules, lint, cli),
+            selects_no_rule: selects_no_rule(rules, lint, cli),
             enabled,
+            named: named_codes,
             per_file,
             exact_reports_only,
             heuristic,
@@ -453,27 +451,22 @@ impl RuleSelection {
         &self.inline
     }
 
-    /// What the run warns about its selection: each `ALL` and prefix of `select` /
-    /// `extend-select` that leaves out the opt-in rules it matches ([`unnamed_opt_in`]).
+    /// What the run warns about its selection: each prefix of `select` / `extend-select` that
+    /// selects no rule ([`selects_no_rule`]).
     pub fn warnings(&self) -> Vec<String> {
-        self.leaves_out_opt_in
-            .iter()
-            .map(|s| {
-                let selects = if s.trim().eq_ignore_ascii_case("ALL") {
-                    "selects the default rules, as no `select` does".to_owned()
-                } else {
-                    format!(
-                        "selects no default rule: `{}` and other prefixes select only the \
-                         default rules and the contract rules",
-                        s.trim()
-                    )
-                };
-                format!(
-                    "Selection `{s}` {selects}. Name an opt-in rule by its code or name to run \
-                     it (`heki rule --all` lists them)"
-                )
-            })
-            .collect()
+        let warning = |s: &String| {
+            format!(
+                "Selection `{s}` selects no rule: the rules it matches are experimental. Name one \
+                 by its code or name to run it (`heki rule --all` lists them)"
+            )
+        };
+        self.selects_no_rule.iter().map(warning).collect()
+    }
+
+    /// Whether the rule `code` runs and `select` or `extend-select` names it by its code or slug,
+    /// where a prefix or `ALL` only matches it.
+    pub fn names(&self, code: &str) -> bool {
+        self.is_enabled(code) && self.named.contains(code)
     }
 
     /// Whether the heuristic reports of the rules that run unnamed are shown
@@ -537,7 +530,7 @@ impl RuleSelection {
         withheld
     }
 
-    /// Whether the selection withholds the report `d`: a heuristic report of an exact rule.
+    /// Whether the selection withholds the report `d`: a heuristic one of a rule nothing names.
     pub fn withholds(&self, d: &Diagnostic) -> bool {
         d.certainty != Certainty::Exact && self.exact_reports_only.contains(d.rule_code.as_str())
     }
@@ -557,18 +550,18 @@ pub fn shows_next_steps(cfg: &HekiConfig, baseline: bool) -> bool {
 /// named as a description, not as a command: a first run would take a command for its next step,
 /// while a report whose premises heki could not establish may be wrong about the code. Nothing
 /// withheld, no line: the heuristic
-/// rules that are off alone are no report the run held back. Only a run [`shows_next_steps`] of
-/// the project configured by `cfg`, run with a `baseline` or without, has it. With the option, a
+/// rules that are off alone are no report the run held back. Only a run that [`shows_next_steps`]
+/// or whose command line chooses the rules ([`Selectors::chosen`]) has it (`told`): a user who
+/// just asked for rules is not left to read their silence as a clean result. With the option, a
 /// run over the changes `since` a git ref lists only what the ref did not have.
 pub fn heuristic_hint(
     withheld: &crate::FoldedCount,
-    cfg: &HekiConfig,
-    baseline: bool,
+    told: bool,
     since: Option<&str>,
 ) -> Option<String> {
     let reports: usize = withheld.by_rule().values().sum();
     let listed = since.map_or("them".into(), |at| format!("those `{at}` did not have"));
-    (reports > 0 && shows_next_steps(cfg, baseline)).then(|| {
+    (reports > 0 && told).then(|| {
         format!(
             "Not shown: {reports} heuristic report(s), which may be wrong about the code \
              (`--heuristic` lists {listed})."
@@ -645,9 +638,18 @@ pub fn not_failing_note(count: usize, which: &str) -> String {
 }
 
 /// The line a text run ends with when it shows nothing on a whole project that [`shows_next_steps`]:
-/// what to do next is `heki recommend`'s question.
-pub const RECOMMEND_HINT: &str = "Next: `heki recommend` lists the rules worth turning on here \
-    and the parameter types the code already keeps.";
+/// what to do next is `heki recommend`'s question, after the opt-in rules for a run whose command
+/// line has not `chosen` rules ([`Selectors::chosen`]). It says nothing of what they would report:
+/// running them for a count would make every first run half as long again.
+pub fn next_step(chosen: bool) -> &'static str {
+    if chosen {
+        "Next: `heki recommend` lists the rules worth turning on here and the parameter types the \
+         code already keeps."
+    } else {
+        "Next: `heki check --select ALL` also runs the opt-in rules. `heki recommend` lists the \
+         ones worth turning on here and the parameter types the code already keeps."
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -676,75 +678,66 @@ mod tests {
     #[test]
     fn defaults_prefixes_opt_in_and_ignores() {
         let lint = with_heuristic();
-        let d = sel(&lint, &[], &[], &[]);
-        assert!(d.is_enabled("EFF101") && d.is_enabled("MUT201") && d.is_enabled("MUT119"));
-        assert!(!d.is_enabled("EFF105") && !d.is_enabled("MUT103"));
-        // Of the rules for slower code, these run by default and `OPT113` only by its code.
-        for code in ["OPT101", "OPT102", "DATA101"] {
-            assert!(d.is_enabled(code), "{code}");
+        let default = sel(&lint, &[], &[], &[]);
+        for code in ["EFF101", "MUT119", "MUT201", "OPT101", "OPT102", "DATA101"] {
+            assert!(default.is_enabled(code), "{code}");
         }
-        for unnamed in [&[][..], &["OPT"], &["ALL"]] {
-            assert!(!sel(&lint, unnamed, &[], &[]).is_enabled("OPT113"));
+        // An opt-in rule runs when its prefix, `ALL`, its code or its slug is selected.
+        for code in ["EFF105", "MUT103", "OPT103", "OPT113"] {
+            assert!(!default.is_enabled(code), "{code}");
+            let family = code.trim_end_matches(|c: char| c.is_ascii_digit());
+            for selector in [
+                family,
+                &code[..4],
+                "ALL",
+                code,
+                find_rule(code).unwrap().slug,
+            ] {
+                let selected = sel(&lint, &[], &[selector], &[]);
+                assert!(selected.is_enabled(code), "{code} by {selector}");
+            }
         }
-        assert!(sel(&lint, &[], &["OPT113"], &[]).is_enabled("OPT113"));
+        assert!(!sel(&lint, &["EFF"], &[], &[]).is_enabled("MUT201"));
 
-        // A prefix never turns on opt-in rules; an exact code or slug does.
-        let eff = sel(&lint, &["EFF"], &[], &[]);
-        assert!(eff.is_enabled("EFF101") && !eff.is_enabled("EFF105") && !eff.is_enabled("MUT201"));
-        assert!(sel(&lint, &[], &["EFF105"], &[]).is_enabled("EFF105"));
-        assert!(sel(&lint, &["async-blocking-fs"], &[], &[]).is_enabled("EFF105"));
-
-        let ign = sel(&lint, &[], &[], &["MUT", "loop-db-query"]);
-        assert!(!ign.is_enabled("MUT101") && !ign.is_enabled("EFF103") && ign.is_enabled("EFF101"));
-        assert!(ign.is_ignored("MUT101") && ign.is_ignored("EFF103") && !ign.is_ignored("EFF101"));
+        let ign = sel(&lint, &["ALL"], &[], &["MUT", "async-blocking-fs"]);
+        assert!(!ign.is_enabled("MUT101") && !ign.is_enabled("EFF105") && ign.is_enabled("EFF101"));
+        assert!(ign.is_ignored("MUT101") && ign.is_ignored("EFF105") && !ign.is_ignored("EFF101"));
     }
 
     #[test]
-    fn heuristic_rules_run_only_when_named() {
-        let plain = LintConfig::default();
-        // The default set is the rules that run without being named, with `lint.heuristic` too.
-        for lint in [plain.clone(), with_heuristic()] {
-            let all = sel(&lint, &[], &[], &[]);
+    fn all_selects_every_rule_but_the_experimental_ones_of_no_contract() {
+        for lint in [LintConfig::default(), with_heuristic()] {
+            let default = sel(&lint, &[], &[], &[]);
+            let all = sel(&lint, &["ALL"], &[], &[]);
             for r in CORE_RULES {
-                assert_eq!(all.is_enabled(r.code), r.runs_unnamed(), "{}", r.code);
-            }
-        }
-        // A heuristic rule that is no contract's runs neither by default nor for a prefix or
-        // `ALL`, whatever `lint.heuristic` says. Its code or name selects it.
-        for code in ["MUT118", "EFF117", "EFF118", "OPT112"] {
-            let rule = find_rule(code).unwrap();
-            assert_eq!(rule.activation, Activation::OptIn, "{code}");
-            for lint in [plain.clone(), with_heuristic()] {
-                for prefix in [&code[..3], "ALL"] {
-                    assert!(!sel(&lint, &[prefix], &[], &[]).is_enabled(code), "{code}");
+                assert_eq!(default.is_enabled(r.code), r.runs_unnamed(), "{}", r.code);
+                let contract = r.activation == Activation::Contract;
+                let taken = contract || experimental_rule(r.code).is_none();
+                assert_eq!(all.is_enabled(r.code), taken, "{}", r.code);
+                assert!(!all.names(r.code), "{}", r.code);
+                for name in [r.code, r.slug] {
+                    let named = sel(&lint, &[], &[name], &[]);
+                    assert!(named.is_enabled(r.code) && named.names(r.code), "{name}");
+                    assert!(!named.withholds_heuristic(r.code), "{name}");
                 }
             }
-            for named in [code, rule.slug] {
-                let s = sel(&plain, &[], &[named], &[]);
-                assert!(
-                    s.is_enabled(code) && !s.withholds_heuristic(code),
-                    "{named}"
-                );
-            }
         }
-        assert!(sel(&plain, &["MUT"], &[], &[]).is_enabled("MUT201"));
     }
 
     #[test]
-    fn opt_in_rules_run_only_when_named_and_then_show_their_heuristic_reports() {
-        let plain = LintConfig::default();
-        // A heuristic opt-in rule and an exact one whose unproven rewrites are heuristic reports.
-        for code in ["MUT107", "OPT103"] {
-            assert!(!sel(&plain, &[], &[], &[]).is_enabled(code), "{code}");
-            assert!(!sel(&plain, &["ALL"], &[], &[]).is_enabled(code), "{code}");
-            let prefix = sel(&with_heuristic(), &[&code[..3]], &[], &[]);
-            assert!(!prefix.is_enabled(code), "{code}");
-            let named = sel(&plain, &[], &[code], &[]);
-            assert!(
-                named.is_enabled(code) && !named.withholds_heuristic(code),
-                "{code}"
-            );
+    fn a_prefix_withholds_the_heuristic_reports_a_code_shows() {
+        // A heuristic opt-in rule, an exact one whose unproven rewrites are heuristic reports,
+        // and a default rule.
+        for code in ["MUT107", "OPT103", "EFF101"] {
+            for selector in [&code[..3], "ALL"] {
+                let plain = sel(&LintConfig::default(), &[selector], &[], &[]);
+                assert!(plain.withholds_heuristic(code), "{code} by {selector}");
+                let shown = sel(&with_heuristic(), &[selector], &[], &[]);
+                assert!(!shown.withholds_heuristic(code), "{code} by {selector}");
+            }
         }
+        // A contract rule shows every report: declaring the contract asks for them.
+        assert!(!sel(&LintConfig::default(), &["MUT"], &[], &[]).withholds_heuristic("MUT201"));
     }
 
     #[test]
@@ -787,13 +780,14 @@ mod tests {
         };
         let selection = RuleSelection {
             enabled: BTreeSet::from(["OPT110", "OPT111"]),
+            named: BTreeSet::from(["OPT111"]),
             per_file: Vec::new(),
             exact_reports_only: BTreeSet::from(["OPT110"]),
             heuristic: false,
             ignored: BTreeSet::new(),
             fail: BTreeSet::new(),
             unfixable: BTreeSet::new(),
-            leaves_out_opt_in: Vec::new(),
+            selects_no_rule: Vec::new(),
             inline: InlinePolicy::default(),
             fail_on_exact: false,
         };
@@ -821,15 +815,8 @@ mod tests {
 
     #[test]
     fn nothing_withheld_is_no_line() {
-        assert_eq!(
-            heuristic_hint(
-                &crate::FoldedCount::default(),
-                &HekiConfig::default(),
-                false,
-                None
-            ),
-            None
-        );
+        let withheld = crate::FoldedCount::default();
+        assert_eq!(heuristic_hint(&withheld, true, None), None);
     }
 
     #[test]
@@ -940,34 +927,27 @@ mod tests {
     }
 
     #[test]
-    fn a_prefix_that_leaves_out_opt_in_rules_and_selects_no_default_rule_warns() {
+    fn a_prefix_of_experimental_rules_alone_warns() {
         let plain = LintConfig::default();
-        let hint = |s: &str| {
-            format!(
-                "Selection `{s}` selects no default rule: `{s}` and other prefixes select only \
-                 the default rules and the contract rules. Name an opt-in rule by its code or \
-                 name to run it (`heki rule --all` lists them)"
-            )
-        };
-        let all = "Selection `ALL` selects the default rules, as no `select` does. Name an \
-                   opt-in rule by its code or name to run it (`heki rule --all` lists them)";
-        // `IMP3` matches opt-in rules only; `ALL` selects the default set.
         let imp = sel(&plain, &["IMP3"], &["ALL"], &[]);
-        assert!(!imp.is_enabled("IMP302") && !imp.is_enabled("IMP107") && imp.is_enabled("EFF101"));
-        assert_eq!(imp.warnings(), [hint("IMP3"), all.to_owned()]);
-        assert_eq!(sel(&plain, &[], &["all"], &[]).warnings().len(), 1);
-        // A prefix that selects a default rule, one that matches no opt-in rule (`MUT2`, the
-        // contract rules), a code, a name, and `ignore` do not warn.
+        assert!(!imp.is_enabled("IMP302") && imp.is_enabled("EFF101"));
+        assert_eq!(
+            imp.warnings(),
+            [
+                "Selection `IMP3` selects no rule: the rules it matches are experimental. Name one \
+              by its code or name to run it (`heki rule --all` lists them)"
+            ]
+        );
+        // `ALL`, other prefixes, a code, a name, and `ignore` do not warn.
         for (select, ignore) in [
-            (&["EFF"][..], &[][..]),
+            (&["ALL"][..], &[][..]),
+            (&["EFF"], &[]),
             (&["MUT2"], &[]),
-            (&["IMP101", "import-cycle"], &[]),
-            (&[], &["IMP"]),
+            (&["IMP302", "import-cycle"], &[]),
+            (&[], &["IMP3"]),
         ] {
-            assert!(
-                sel(&plain, select, &[], ignore).warnings().is_empty(),
-                "{select:?}"
-            );
+            let warnings = sel(&plain, select, &[], ignore).warnings();
+            assert_eq!(warnings, [""; 0], "{select:?}");
         }
     }
 }

@@ -207,7 +207,7 @@
           "enum": ["exact", "heuristic"]
         },
         "activation": {
-          "description": "default: runs without being named; opt-in: only when named; contract: when its contract is declared.",
+          "description": "default: runs without being named; opt-in: only when selected; contract: when its contract is declared.",
           "enum": ["default", "opt-in", "contract"]
         },
         "claim": {

@@ -265,8 +265,8 @@ impl Watcher<'_> {
             let note = ws.and_then(|ws| {
                 heki_rules::heuristic_hint(
                     &ws.withheld_heuristic(),
-                    &ws.env.cfg,
-                    ws.baseline_path().is_some(),
+                    heki_rules::shows_next_steps(&ws.env.cfg, ws.baseline_path().is_some())
+                        || crate::check::selectors(&self.args.analysis).chosen(),
                     None,
                 )
             });

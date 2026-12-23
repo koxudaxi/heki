@@ -555,7 +555,7 @@ fn the_diagnostics_are_capped_with_a_note_counting_the_rest() {
 fn a_baseline_withheld_heuristic_reports_and_files_heki_cannot_parse_are_said() {
     let p = Project::new("prompt_baseline");
     p.write("app.py", API);
-    let baseline = ["--extend-select", "OPT101", "--baseline", "b.toml"];
+    let baseline = ["--baseline", "b.toml"];
     let (code, _, err) = p.heki(&[&["check"][..], &baseline, &["--update-baseline"]].concat());
     assert_eq!(code, 0, "{err}");
     p.write("more.py", API)
@@ -584,13 +584,17 @@ fn a_baseline_withheld_heuristic_reports_and_files_heki_cannot_parse_are_said() 
         )),
         "{diagnostics}"
     );
-    // A run with a baseline says nothing of the heuristic report it withholds. The JSON object
-    // below counts it, and so does the prompt of a run without the baseline.
+    // A run with a baseline says nothing of the heuristic report it withholds, unless its command
+    // line selects rules. The JSON object below counts it, and so does the prompt of a run without
+    // the baseline.
     let note = "\nNot shown: 1 heuristic report(s), which may be wrong about the code (`--heuristic` lists them).\n";
     assert!(!diagnostics.contains("Not shown:"), "{diagnostics}");
-    let unbaselined = prompt(&p, &["--extend-select", "OPT101", "--generate-prompt"]);
-    let without = section(&unbaselined, "Diagnostics");
-    assert!(without.contains(note), "{without}");
+    let selects = ["--baseline", "b.toml", "--extend-select", "OPT103"];
+    for args in [&[][..], &selects] {
+        let text = prompt(&p, &[args, &["--generate-prompt"]].concat());
+        let diagnostics = section(&text, "Diagnostics");
+        assert!(diagnostics.contains(note), "{args:?}: {diagnostics}");
+    }
     assert!(
         diagnostics.ends_with(
             "\nheki could not analyze these files, so nothing they do is known:\n\n- broken.py:1:7: \

@@ -30,14 +30,17 @@ false ([Rule Precision](precision.md#certifications)). Without configuration, it
 - [`EFF103` (loop-db-query)](rules/loop-db-query.md)
 - [`EFF109` (lock-reacquired-while-held)](rules/lock-reacquired-while-held.md)
 - [`EFF116` (generator-never-iterated)](rules/generator-never-iterated.md)
+- [`DATA101` (loop-carried-concat)](rules/loop-carried-concat.md)
+- [`OPT101` (list-quadratic-concat)](rules/list-quadratic-concat.md)
+- [`OPT102` (set-dict-quadratic-merge)](rules/set-dict-quadratic-merge.md)
 
 <!-- End of the generated default-rules. -->
 
-`MUT101`, `MUT111`, `DATA101`, and the `OPT` rules (`OPT101`, `OPT102`, `OPT103`, `OPT110`, `OPT111`,
-`OPT113`, `OPT120`, `OPT121`, `OPT130`) are exact too, but run only when `select` or `extend-select` names them (in `pyproject.toml` or on the command
-line, by code or name), and `--fix` then applies the proven rewrites of the seven `OPT` rules
-with one (not `OPT103` or `OPT113`). `DATA101` and the `OPT` rules report slower code, not a bug,
-and the reports of the others were rarely harmful ([Rule Precision](precision.md)).
+`DATA101`, `OPT101`, and `OPT102` report slower code, and `--fix` applies the proven rewrites of
+the two `OPT` rules. The other rules are opt-in: `heki check --select ALL` runs every one that is
+not experimental and shows its exact reports. The exact ones among them (`EFF105`, `MUT101`, and
+the `OPT` rules whose rewrites pay off with size) were rarely harmful or report local file I/O
+([Rule Precision](precision.md)).
 
 A report of an exact rule that did not establish every premise of its claim, such as an `OPT`
 rewrite heki could not prove safe, is heuristic. A text run says how many heuristic rules and
@@ -186,7 +189,7 @@ each. It analyzes the project as `heki check` does and says which parameter type
 and contracts the code already keeps, which rules would report here, and what heki could not
 see, with the keys to add to `[tool.heki]`. It writes no file. A run of `heki check` that shows nothing
 starts with what it checked (the files, and the kinds of bugs its rules look for), and on a project without a heki configuration or a baseline it ends with a line that points to
-`heki recommend`. When many imports of the project name files below a directory that is no source root
+`heki check --select ALL` and `heki recommend`. When many imports of the project name files below a directory that is no source root
 (`backend/shop/` imported as `shop`), that last line gives the `src` key to add instead: heki does not
 follow these imports without it
 ([Module names follow the source roots](configuration.md#module-names-follow-the-source-roots)). On the
@@ -196,7 +199,7 @@ tests:
 ```console
 $ heki check
 Checked 4 file(s) (11 function(s)) with 11 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no reports.
-Next: `heki recommend` lists the rules worth turning on here and the parameter types the code already keeps.
+Next: `heki check --select ALL` also runs the opt-in rules. `heki recommend` lists the ones worth turning on here and the parameter types the code already keeps.
 $ heki recommend
 heki recommend (experimental) on .: 4 file(s), 11 function(s)
 
@@ -290,12 +293,11 @@ lists them all.
 
 ## Fix what heki can prove
 
-`OPT101` and `OPT102` report a list, set, or dict copied on every iteration of a loop. With
-them selected, `--fix` applies the rewrites heki proves safe and always faster, and `--diff`
-shows them first:
+`OPT101` and `OPT102` report a list, set, or dict copied on every iteration of a loop. `--fix`
+applies the rewrites heki proves safe and always faster, and `--diff` shows them first:
 
 ```console
-$ heki check --extend-select OPT101,OPT102 --diff
+$ heki check --diff
 --- a/app/report.py
 +++ b/app/report.py
 @@ -1,5 +1,5 @@
@@ -306,7 +308,7 @@ $ heki check --extend-select OPT101,OPT102 --diff
 +        rows.append(item)
      return rows
 Would fix 1 issue(s) in 1 file(s).
-$ heki check --extend-select OPT101,OPT102 --fix
+$ heki check --fix
 Fixed 1 issue(s) in 1 file(s).
 ```
 
@@ -342,12 +344,14 @@ The other forms (`# heki: ignore`, `# noqa: EFF101`) and `per-file-ignores` are 
 
 ```console
 $ heki check --select EFF,MUT        # only these families
+$ heki check --select ALL            # every rule that is not experimental
 $ heki check --extend-select EFF105  # add an opt-in rule
 $ heki check --ignore EFF103         # everything except one rule
 ```
 
-Codes, code prefixes, and rule names (`async-blocking-call`) are accepted. A prefix does not
-enable the opt-in rules: see
+Codes, code prefixes, and rule names (`async-blocking-call`) are accepted. A prefix and `ALL`
+show the exact reports of the rules they match, and `--heuristic` adds the others. A code or name
+shows every report of its rule: see
 [Rule selection](configuration.md#rule-selection-toolhekilint).
 
 ## Output formats
@@ -406,6 +410,6 @@ on, and a pipe gets the text alone.
 
 | Code | Meaning |
 | ---- | ------- |
-| `0` | no diagnostics, or only warnings (they are printed). A heuristic report, and in test code a report of a default rule or of a file that does not parse, is a warning unless the configuration makes it fail |
-| `1` | an error found, or any report with `--fail-on warning` (`lint.fail-on = "warning"`), among the Ratchet regressions when a baseline is used. Also when `--update-baseline` refuses a grown entry, a baseline entry matched nothing with [`report-unused-suppressions`](configuration.md#unused-suppressions), or `--diff` would change files. A file outside test code that does not parse or decode is such an error: an `invalid-syntax` report of its own, as in Ruff, which a baseline records and `extend-exclude` leaves out |
+| `0` | no diagnostics, or only warnings (they are printed). A heuristic report, and in test code a report of a default rule, is a warning unless the configuration makes it fail |
+| `1` | an error found, or any report with `--fail-on warning` (`lint.fail-on = "warning"`), among the Ratchet regressions when a baseline is used. Also when `--update-baseline` refuses a grown entry, a baseline entry matched nothing with [`report-unused-suppressions`](configuration.md#unused-suppressions), or `--diff` would change files. A file that does not parse or decode is such an error: an `invalid-syntax` report of its own, as in Ruff, which a baseline records and `extend-exclude` leaves out |
 | `2` | configuration error, unknown rule, or a file that cannot be read. With files given (`heki check src/app.py`, `--touched`), only one of those files fails the run, and the others are named in a note |
