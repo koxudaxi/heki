@@ -77,12 +77,12 @@ comment on a line the branch adds or changes (`# heki: ignore`, `# noqa`, `# typ
 the run too. A coding agent can run `heki check` before it ends its turn.
 
 heki is pre-1.0, and any release can change what it reports. Pin the version in CI
-(`uvx heki==0.35.0 check`) and in `.pre-commit-config.yaml`:
+(`uvx heki==0.36.0 check`) and in `.pre-commit-config.yaml`:
 
 ```yaml
 repos:
   - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.35.0
+    rev: v0.36.0
     hooks:
       - id: heki
 ```
