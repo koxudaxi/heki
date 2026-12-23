@@ -235,20 +235,9 @@ fn plan(args: &InitArgs) -> Result<Plan> {
     }
     let errors = project.errors.clone();
     let analysis = (analyzes.then(|| Analysis::of(project, run_recommend))).transpose()?;
-    let mut problems = Vec::new();
-    let mut wanted = match (&analysis, baseline_choice) {
-        (_, Some(false)) | (None, _) => Some(false),
-        (Some(analysis), choice) => {
-            baseline_wanted(&root, analysis, choice, &asker, &mut problems)?
-        }
-    };
-    let mut baseline = match &analysis {
-        Some(analysis) if wanted == Some(true) => Some(new_baseline(&root, analysis)),
-        _ => None,
-    };
-    if let Some(baseline) = &baseline {
-        refuse_replacing(&baseline.path, args.force)?;
-    }
+    let records = baseline_choice != Some(false);
+    let mut baseline =
+        (analysis.as_ref().filter(|_| records)).and_then(|analysis| new_baseline(&root, analysis));
     let (agents, wants_section) = agents(args, &asker, &root)?;
     let mut skills = Vec::new();
     for agent in agents {
@@ -259,7 +248,6 @@ fn plan(args: &InitArgs) -> Result<Plan> {
     if wants_section {
         sections(&root, args.force, &mut texts, &mut kept)?;
     }
-    problems.extend(failure::of_files(unread(&errors)));
     let advice = match analysis {
         Some(Analysis {
             found: Found::Discovery(discovery),
@@ -283,13 +271,13 @@ fn plan(args: &InitArgs) -> Result<Plan> {
     });
     // The contracts were tried with the source roots `heki recommend` proposes, which name the
     // modules below them from them and resolve the imports into them: the baseline holds what
-    // `heki check` reports with the configuration written, `src` enabled or not, and the question
-    // is asked now when the analysis without the contracts found nothing to record. An answer that
-    // denies the suppression comments of every tool adds them to those reports.
+    // `heki check` reports with the configuration written, `src` enabled or not. An answer that
+    // denies the suppression comments of every tool adds them to those reports. So the baseline
+    // is the last question, and says how many reports it records.
     let denies_comments = asked_to_deny || wants_section || !skills.is_empty() || enabled;
     let reports_change =
         proposed.is_some_and(Proposed::changes_reports) || denies_comments != asked_to_deny;
-    if reports_change && wanted != Some(false) {
+    if reports_change && records {
         let config = Config {
             denies_comments,
             excluded: &excluded,
@@ -297,15 +285,19 @@ fn plan(args: &InitArgs) -> Result<Plan> {
             ..base.clone()
         };
         let analysis = Analysis::of(load(&root, &config_path, &config.text())?, false)?;
-        if wanted.is_none() {
-            wanted = baseline_wanted(&root, &analysis, baseline_choice, &asker, &mut problems)?;
-        }
-        baseline = (wanted == Some(true) && !analysis.diags.is_empty())
-            .then(|| new_baseline(&root, &analysis));
-        if let Some(baseline) = &baseline {
-            refuse_replacing(&baseline.path, args.force)?;
+        baseline = new_baseline(&root, &analysis);
+    }
+    let mut problems = Vec::new();
+    let unread = unread(&errors);
+    if let Some(found) = baseline.take() {
+        if unread.is_empty() {
+            baseline = recorded(found, baseline_choice, args.force, &asker)?;
+        } else {
+            let path = shown_path(&found.path);
+            problems.push(not_written("baseline", &path, unread.len()));
         }
     }
+    problems.extend(failure::of_files(unread));
     let text = Config {
         baseline: baseline.is_some(),
         denies_comments,
@@ -348,8 +340,8 @@ fn plan(args: &InitArgs) -> Result<Plan> {
 
 /// The errors of files that could not be read, which stay reported: only a file that does not
 /// parse or decode is a reason to exclude it.
-fn unread(errors: &[FileError]) -> impl Iterator<Item = &FileError> {
-    errors.iter().filter(|e| !e.kind.is_report())
+fn unread(errors: &[FileError]) -> Vec<&FileError> {
+    errors.iter().filter(|e| !e.kind.is_report()).collect()
 }
 
 /// The project-relative paths of the files that do not parse or decode, sorted.
@@ -381,45 +373,35 @@ fn exclusion_pattern(rel: &str) -> String {
     pattern
 }
 
-/// Whether the reports of `analysis` go in a baseline: `None` when it has none, and nothing is
-/// asked, else as `choice` says or the answer to the question. The reports of the files that do
-/// not parse or decode are among them. A file that cannot be read would leave its reports out,
-/// so it leaves no baseline.
-fn baseline_wanted(
-    root: &Path,
-    analysis: &Analysis,
+/// `baseline` when its reports are to be recorded, as `choice` says or the answer to the question.
+fn recorded(
+    baseline: NewBaseline,
     choice: Option<bool>,
+    force: bool,
     asker: &Asker,
-    problems: &mut Vec<Problem>,
-) -> Result<Option<bool>> {
-    let path = root.join(BASELINE_FILE);
-    let reports = analysis.diags.len();
-    if reports == 0 {
-        return Ok(None);
-    }
-    let unread = unread(&analysis.project().errors).count();
-    if unread > 0 {
-        problems.push(not_written("baseline", &shown_path(&path), unread));
-        return Ok(Some(false));
-    }
+) -> Result<Option<NewBaseline>> {
     let wanted = match choice {
         Some(given) => given,
         None => {
-            let comments = match comments(&analysis.diags) {
+            let comments = match baseline.comments {
                 0 => String::new(),
                 n => format!(", {n} of them suppression comment(s)"),
             };
             asker.ask(
                 &format!(
-                    "heki check reports {reports} diagnostic(s) now{comments}: record them in {}, so that only new ones fail?",
-                    shown_text(&path)
+                    "heki check reports {} diagnostic(s) now{comments}: record them in {}, so that only new ones fail?",
+                    baseline.reports,
+                    shown_text(&baseline.path)
                 ),
                 true,
                 "`--baseline` or `--no-baseline`",
             )?
         }
     };
-    Ok(Some(wanted))
+    if wanted {
+        refuse_replacing(&baseline.path, force)?;
+    }
+    Ok(wanted.then_some(baseline))
 }
 
 /// Writes the files of `plan`, or with `--dry-run` prints the text ones as diffs, then the
@@ -1251,7 +1233,8 @@ impl Analysis {
     }
 }
 
-/// A Ratchet baseline of every report, as `heki check --update-baseline` writes a new one.
+/// A Ratchet baseline of every report, as `heki check --update-baseline` writes a new one. The
+/// reports of the files that do not parse or decode are among them.
 struct NewBaseline {
     path: PathBuf,
     /// Whether a file is there now, which `--force` replaces.
@@ -1270,14 +1253,13 @@ fn is_comment(d: &Diagnostic) -> bool {
     d.rule_code == INLINE_SUPPRESSION
 }
 
-/// How many of `diags` are reports of suppression comments.
-fn comments(diags: &[Diagnostic]) -> usize {
-    diags.iter().filter(|d| is_comment(d)).count()
-}
-
-fn new_baseline(root: &Path, analysis: &Analysis) -> NewBaseline {
+/// The baseline of the reports of `analysis`, `None` without any.
+fn new_baseline(root: &Path, analysis: &Analysis) -> Option<NewBaseline> {
     let path = root.join(BASELINE_FILE);
     let (diags, project) = (&analysis.diags, analysis.project());
+    if diags.is_empty() {
+        return None;
+    }
     let key_path = project.baseline_key();
     let written = BaselineVersion::default();
     let counts = baseline_counts(diags, &key_path, written);
@@ -1292,15 +1274,15 @@ fn new_baseline(root: &Path, analysis: &Analysis) -> NewBaseline {
             ..d.clone()
         })
         .collect();
-    NewBaseline {
+    Some(NewBaseline {
         replaces: path.exists(),
         path,
         text: baseline.to_toml_string(),
         entries: baseline.counts.len(),
         reports: diags.len(),
-        comments: comments(diags),
+        comments: diags.iter().filter(|d| is_comment(d)).count(),
         listed,
-    }
+    })
 }
 
 /// The agents to install the skill for, and whether the instruction files get the heki section:

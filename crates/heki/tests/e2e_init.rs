@@ -805,20 +805,20 @@ fn the_answers_choose_what_is_written() {
     let p = Project::new("init_answers");
     p.write("app.py", BLOCKING);
     std::fs::create_dir_all(p.dir.join(".claude")).unwrap();
-    // The table of `pyproject.toml` (after an answer that is neither), the baseline by default,
-    // the agents: the skill for Claude Code by default (`.claude/` is there), not for Codex, and
-    // a new `AGENTS.md`. The keys `heki recommend` proposes are no question.
-    let (code, stdout, stderr) = answered(&p, &["--no-recommend"], "maybe\nn\n\nY\n\n\nyes\n");
+    // The table of `pyproject.toml` (after an answer that is neither), the agents:
+    // the skill for Claude Code by default (`.claude/` is there), not for Codex, and a new
+    // `AGENTS.md`, then the baseline by default. The keys `heki recommend` proposes are no question.
+    let (code, stdout, stderr) = answered(&p, &["--no-recommend"], "maybe\nn\nY\n\n\nyes\n\n");
     assert_eq!((code, stdout.as_str()), (0, ""), "{stderr}");
     let prompts = [
         "heki init in .: Enter takes the answer in capitals.\n",
         "Write the configuration to heki.toml (n: the [tool.heki] table of pyproject.toml)? [Y/n] Answer y or n.\n",
         "Write the configuration to heki.toml (n: the [tool.heki] table of pyproject.toml)? [Y/n] ",
-        "heki check reports 1 diagnostic(s) now: record them in heki-baseline.toml, so that only new ones fail? [Y/n] ",
         "Set up coding agents (the Agent Skill, AGENTS.md)? [y/N] ",
         "Install the heki Agent Skill for Claude Code in .claude/skills/heki? [Y/n] ",
         "Install the heki Agent Skill for Codex in .agents/skills/heki? [y/N] ",
         "Create AGENTS.md with a heki section? [y/N] ",
+        "heki check reports 1 diagnostic(s) now: record them in heki-baseline.toml, so that only new ones fail? [Y/n] ",
         "Updated pyproject.toml\nCreated heki-baseline.toml (1 entries, 1 diagnostic(s))\nCreated AGENTS.md\nInstalled the heki Agent Skill (experimental) at .claude/skills/heki\n",
     ]
     .concat();
@@ -1502,23 +1502,22 @@ fn each_question_needs_an_answer_or_an_option() {
     assert_eq!(
         open(&["--no-recommend"]),
         format!(
-            "error: `heki init` needs an answer, and the standard input is not a terminal: heki check reports 1 diagnostic(s) now: record them in heki-baseline.toml, so that only new ones fail?\n{}{}  = docs: {DOCS}\n",
+            "error: `heki init` needs an answer, and the standard input is not a terminal: Set up coding agents (the Agent Skill, AGENTS.md)?\n{}{}  = docs: {DOCS}\n",
             open_question_help(
                 " --config heki.toml --no-recommend",
-                "`--baseline` or `--no-baseline`"
+                "`--skill` and `--agents-md`"
             ),
             agent_help(" --config heki.toml --no-recommend")
         )
     );
     assert_eq!(
-        open(&["--no-recommend", "--no-baseline"]),
+        open(&["--no-recommend", "--agents-md"]),
         format!(
-            "error: `heki init` needs an answer, and the standard input is not a terminal: Set up coding agents (the Agent Skill, AGENTS.md)?\n{}{}  = docs: {DOCS}\n",
+            "error: `heki init` needs an answer, and the standard input is not a terminal: heki check reports 1 diagnostic(s) now: record them in heki-baseline.toml, so that only new ones fail?\n{}  = docs: {DOCS}\n",
             open_question_help(
-                " --config heki.toml --no-recommend --no-baseline",
-                "`--skill` and `--agents-md`"
-            ),
-            agent_help(" --config heki.toml --no-recommend --no-baseline")
+                " --config heki.toml --no-recommend --agents-md",
+                "`--baseline` or `--no-baseline`"
+            )
         )
     );
     assert_eq!(files(&p.dir).len(), 2);
@@ -2238,8 +2237,8 @@ fn src_stays_commented_out_with_the_contracts_unless_they_are_enabled() {
         stderr.contains("\nheki recommend found 1 contract(s) the code keeps with high confidence (1 import-boundaries), with `src = [\"backend\"]`, the source roots they are named under. Keeping them is the maintainers' decision: `heki init --force --contracts high` writes them enabled.\n"),
         "{stderr}"
     );
-    // Without `src`, `heki check` reports nothing, so the baseline question waits for the answer
-    // that sets it, and comes after it.
+    // Without `src`, `heki check` reports nothing: the baseline question comes after the answer
+    // that sets it.
     let force = [&["--force"][..], &others[..]].concat();
     let (code, _, stderr) = answered(&p, &force, "y\n");
     assert_eq!(code, 2, "{stderr}");
@@ -3004,19 +3003,21 @@ fn the_agent_set_up_without_reports_writes_no_baseline() {
 /// them.
 #[test]
 fn an_answer_that_sets_up_agents_denies_comments_too() {
-    let question = |reports: usize| {
-        format!(
-            "heki check reports {reports} diagnostic(s) now, 1 of them suppression comment(s): record them in heki-baseline.toml, so that only new ones fail? [Y/n] "
-        )
-    };
+    let question = "heki check reports 2 diagnostic(s) now, 1 of them suppression comment(s): record them in heki-baseline.toml, so that only new ones fail? [Y/n] ";
     let old = "x: int = \"\"  # type: ignore\n";
     let p = Project::new("init_agent_answer");
-    p.write("old.py", old);
+    // The number asked about is the number written, the comments the answers deny among them.
+    p.write("old.py", old).write("app.py", BLOCKING);
     let args = ["--config", "heki.toml", "--no-recommend"];
     // Agents, no skill, no skill, the section, the baseline.
     let (code, _, stderr) = answered(&p, &args, "y\nn\nn\ny\n\n");
     assert_eq!(code, 0, "{stderr}");
-    assert!(stderr.contains(&question(1)), "{stderr}");
+    assert!(stderr.contains(question), "{stderr}");
+    assert_eq!(stderr.matches("record them in").count(), 1, "{stderr}");
+    assert!(
+        stderr.contains("Created heki-baseline.toml (2 entries, 2 diagnostic(s))\n"),
+        "{stderr}"
+    );
     assert!(p.read("heki.toml").contains(DENYING_LINT_SECTION));
     assert_eq!(checked(&p), (0, Vec::new()));
 
@@ -3027,7 +3028,12 @@ fn an_answer_that_sets_up_agents_denies_comments_too() {
     // No agents, the contracts, the baseline.
     let (code, _, stderr) = answered(&p, &args, "n\ny\n\n");
     assert_eq!(code, 0, "{stderr}");
-    assert!(stderr.contains(&question(2)), "{stderr}");
+    assert!(stderr.contains(question), "{stderr}");
+    assert_eq!(stderr.matches("record them in").count(), 1, "{stderr}");
+    assert!(
+        stderr.contains("Created heki-baseline.toml (2 entries, 2 diagnostic(s))\n"),
+        "{stderr}"
+    );
     assert!(p.read("heki.toml").contains(DENYING_LINT_SECTION));
     assert_eq!(checked(&p), (0, Vec::new()));
 }
