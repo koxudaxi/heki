@@ -8,7 +8,7 @@ Family: Execution Effects (EFF) · Heuristic · Opt-in · Severity `error` (a bu
 
 !!! note "Heuristic"
 
-    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs only when `select` or `extend-select` names its code or name. Of 50 sampled reports (round 5, 2026-12-04), 76% were right about the code. See [Rule Precision](../precision.md).
+    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when `select` or `extend-select` selects it. Its reports show when they name its code or name, and for a prefix or `ALL` with `--heuristic`. Of 50 sampled reports (round 5, 2026-12-04), 76% were right about the code. See [Rule Precision](../precision.md).
 
 ## What it does
 Checks for an `await` (also the implicit ones of `async for` and `async with`), or a call
@@ -90,5 +90,5 @@ No automatic fix.
 
 ## Options
 - `lint.extend-select = ["EFF106"]` (or `--extend-select EFF106`) enables the rule. It is
-  opt-in: selecting the `EFF` prefix does not enable it.
+  opt-in: the `EFF` prefix and `ALL` run it too, and show its reports with `--heuristic`.
 - `lint.relax-async-in-tests` applies as for `EFF101`.

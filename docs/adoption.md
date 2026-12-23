@@ -325,7 +325,7 @@ The recorded set can only shrink:
 | A finding was fixed | a note that the entry can shrink. With [`report-unused-suppressions`](configuration.md#unused-suppressions), an entry that matches nothing is an error (exit code 1). With [`baseline-exact`](#exact-baselines), every entry that can shrink is | records the smaller entry |
 | An entry grew, a recorded heuristic report is exact now, or a new finding appeared | reports it, with a note on the allowed and found counts (exit code 1 for an error, and for a warning with [`fail-on = "warning"`](configuration.md#rule-selection-toolhekilint)) | reports it the same way and leaves the file as it is (exit code 1), unless `--accept-moves` or `--record-contract` records it as the paragraphs below show |
 | A recorded exact report is heuristic now | a note that the entry can shrink. An error with [`baseline-exact`](#exact-baselines) | records it as heuristic |
-| A file does not parse or decode | reports it (`invalid-syntax`, exit code 1 unless an entry holds it or the file is test code) and the other files' findings | records its report in a new baseline. In an existing one, a report no entry holds is a new finding, reported the same way, and the baseline is left as it is (exit code 1). With an entry that holds the report, keeps the file's other entries and the groups of its module, which a run that reads the file decides again |
+| A file does not parse or decode | reports it (`invalid-syntax`, exit code 1 unless an entry holds it) and the other files' findings | records its report in a new baseline. In an existing one, a report no entry holds is a new finding, reported the same way, and the baseline is left as it is (exit code 1). With an entry that holds the report, keeps the file's other entries and the groups of its module, which a run that reads the file decides again |
 | A file cannot be read | reports the error and the other files' findings (exit code 2). A run over given files fails only on an error in one of them | writes nothing, so the entries of that file are not lost (exit code 2) |
 
 A change that only moves recorded sites, such as a renamed function or a module moved to another
@@ -819,9 +819,8 @@ as a call that blocks the event loop (`EFF101`). It also fails on a file that do
 decode (`invalid-syntax`). Warnings (slower code, or a bug that is rarely
 harmful) and heuristic reports, which can be wrong about the code, are reported without failing
 it by default, unless `lint.severity` or a failing configuration makes them an `error`. In test
-code, the reports of the default rules and `invalid-syntax` are warnings too. To fail on them, name
-them in [`lint.fail`](configuration.md#rule-selection-toolhekilint)
-(`fail = ["EFF109", "invalid-syntax"]`).
+code, the reports of the default rules are warnings too. To fail on them, name the rules in
+[`lint.fail`](configuration.md#rule-selection-toolhekilint) (`fail = ["EFF109"]`).
 A contract table makes the reports of its contract fail the run unless it sets `fail = false`, and
 `fail-on = "warning"` in `[tool.heki.lint]` (or `--fail-on warning`) makes every one of them fail it.
 [`heki recommend`](recommend.md) says how many reports fail the run now.
@@ -840,8 +839,7 @@ A `warning` titled `heki` at no file says that heki did not follow the imports o
 directory that is no source root ([Module names follow the source roots](configuration.md#module-names-follow-the-source-roots)).
 
 The level of an annotation is its report's severity, as in the JSON, SARIF, and text formats.
-A heuristic report, and in test code a report of a default rule or of a file that does not
-parse, is a `warning` unless `lint.severity` sets its severity or the
+A heuristic report, and in test code a report of a default rule, is a `warning` unless `lint.severity` sets its severity or the
 configuration makes it fail (`lint.fail`, or a contract with `fail = true`), which makes it an
 `error`. With `fail-on = "warning"`, a heuristic report stays a warning that fails the run. The reports of a contract with
 [`fail = true`](contracts/index.md#failing-on-a-contract) and of a rule
@@ -1129,8 +1127,8 @@ heki is pre-1.0, and any release can change what it reports, its options, and it
    the project, what heki could not see, and the contracts the code already keeps, with the keys
    to add. It writes no file.
 2. Start with the default rules and a baseline, or `--select` one family at a time. Only the
-   default rules, which are exact, run by default. Name the heuristic rules you want in
-   `extend-select`.
+   default rules, which are exact, run by default. `--select ALL` shows the exact reports of every
+   rule that is not experimental. Name the heuristic rules you want in `extend-select`.
    Their reports can be wrong about the code, and every output labels them `heuristic`
    ([Rule Precision](precision.md)).
 3. Declare [contracts](contracts/index.md) for the shared state and the operations you
@@ -1162,9 +1160,6 @@ exact ones that are not opt-in do ([Getting Started](getting-started.md#run-it) 
   exception. `MUT109` is now `MUT208` and the old code is no alias, so an entry with rule `MUT109`
   no longer matches: its report counts as a regression. Change `rule_code = "MUT109"` to
   `"MUT208"` in those entries, or record the baseline anew.
-- `heki check --fix` applies the proven fixes of `OPT101` and `OPT102` where the selection names
-  the rules: 0.1 applied them by default, as every release up to 0.35 did
-  ([From heki 0.35 and earlier](#from-heki-035-and-earlier)).
 
 ### From heki 0.2 and 0.3
 
@@ -1239,18 +1234,29 @@ Two contract defaults changed, so a configuration can report more than before:
 
 ### From heki 0.35 and earlier
 
-The rules that report slower code are opt-in, so a run without a selection shows fewer reports
-and applies none of their fixes:
+`OPT113` ran by default up to 0.35 and is opt-in now. `OPT101`, `OPT102`, and `DATA101`, which 0.36
+and 0.37 left out of the default rules too, run by default again.
 
-- `OPT101`, `OPT102`, `OPT113`, and `DATA101` ran by default up to 0.35. To keep them, name them:
-  `extend-select = ["OPT101", "OPT102", "OPT113", "DATA101"]` under `[tool.heki.lint]`, or
-  `--extend-select OPT101,OPT102,OPT113,DATA101`. A prefix (`OPT`, `DATA`) or `ALL` does not
-  select them ([Rule selection](configuration.md#rule-selection-toolhekilint)).
-- `heki check --fix` applies the rewrites of `OPT101` and `OPT102` only when the selection names
-  them.
-- A baseline's entries of these rules match no report while the rules do not run:
-  `heki check` notes that each can shrink, and `heki baseline upgrade` removes them. To keep the
-  entries, select the rules before you run the upgrade.
+- To keep `OPT113`, name it: `extend-select = ["OPT113"]` under `[tool.heki.lint]`, or
+  `--extend-select OPT113` ([Rule selection](configuration.md#rule-selection-toolhekilint)).
+- A baseline's entries of a rule match no report while the rule does not run: `heki check` notes
+  that each can shrink, and `heki baseline upgrade` removes them. To keep the entries, select the
+  rule before you run the upgrade.
+
+### From heki 0.37 and earlier
+
+- `ALL` and a prefix in `select` and `extend-select` select every rule they match that is not
+  experimental, where they selected the default rules only. `select = ["EFF"]` now also runs
+  `EFF105`, whose new reports fail `heki check --since`: add `ignore = ["EFF105"]` to keep the old
+  output. The heuristic reports of the rules they add show with `heuristic = true`.
+- `OPT101`, `OPT102`, and `DATA101` run by default, as warnings. A baseline has no entry for their
+  reports: run `heki baseline upgrade` once ([After upgrading heki](#after-upgrading-heki)). `heki
+  check --fix` applies the rewrites of `OPT101` and `OPT102` without a selection. To keep them off,
+  add `ignore = ["OPT101", "OPT102", "DATA101"]`.
+- A file in test code that does not parse or decode is an `error` and fails the run. For files
+  broken on purpose, leave them out with `extend-exclude`, set
+  `severity = { invalid-syntax = "warning" }`, or record them in a
+  [baseline](#ratchet-baselines).
 
 ## Effect snapshots (`MUT103`)
 

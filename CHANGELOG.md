@@ -14,10 +14,19 @@ version, run `heki baseline upgrade` once
 
 - `heki check --since REF` reports every finding the project did not have at `REF`, in any file. Before, it showed only findings on added or changed lines, in functions the change touches, or with a hop of their call chain on such a line. It passed when a change broke a file it does not edit: a `@lru_cache` added to a function whose caller changes the result in place (`MUT114`), a deleted early return that makes a caller in an `async def` always wait (`EFF101`), a `yield` that turns a function into a generator (`EFF116`), and a file moved without an edit into a directory where another contract applies (#2588). The note on stderr reads "note: N report(s) were there at `REF` and do not fail this run" and counts the old findings of the whole project. When heki cannot analyze the project at `REF`, it shows every finding of the project ([Continuous integration](docs/adoption.md#continuous-integration)).
 - With `--since`, a new exact finding outside test code fails the run also when its rule is a warning by default (`EFF102`, `EFF103`, `EFF116`, `MUT110`, and the opt-in rules on slower code). Its severity in the output is `error`. To let the findings of a rule pass, set its severity: `severity = { EFF102 = "warning" }` under `[tool.heki.lint]`. Heuristic findings, the default rules' findings in test code, and contracts with `fail = false` do not fail the run, as before.
+- `ALL` and a prefix (`OPT`, `EFF`) in `select` and `extend-select` select every matching rule that is not experimental. Before, they selected the default rules only. They show the exact reports of these rules, and `--heuristic` adds the others. `select = ["EFF"]` now also runs `EFF105`: add `ignore = ["EFF105"]` under `[tool.heki.lint]` to keep the old output ([Rule selection](docs/configuration.md#rule-selection-toolhekilint)).
+- A file in test code that does not parse or decode is an `error` and fails the run. Before, its `invalid-syntax` report was a warning. For files broken on purpose, leave them out with `extend-exclude`, set `severity = { invalid-syntax = "warning" }` under `[tool.heki.lint]`, or record them in a baseline.
 
 ### Added
 
 - `heki check --since REF --locked-config` (also `--config-from-base`) reads the settings as `REF` has them: the configuration with its `include` files, the baseline, the summary snapshot and the ignore files. A pull request that adds an `ignore`, sets `inline-suppressions = "allow"`, records its own finding in the baseline or adds a line to `.hekiignore` is checked as if it had not. A `REF` without a heki configuration is checked with the default settings. Without the option, a note says when the change edits these files ([A change that edits its own check](docs/adoption.md#a-change-that-edits-its-own-check)).
+
+### Changed
+
+- `OPT101`, `OPT102` and `DATA101` run by default, as warnings, and `heki check --fix` applies the rewrites of `OPT101` and `OPT102` without a selection. With `--since`, a new report of them fails the run. A baseline has no entry for their reports: run `heki baseline upgrade` once.
+- The help of an `invalid-syntax` report says how to fix the file, and no longer suggests to exclude it. More than five such files are one line in text output, wherever they are.
+- A run that reports nothing, in a project without heki settings, ends with a line that names `heki check --select ALL` beside `heki recommend`. When `--select` or `--extend-select` chooses the rules, the run also says how many heuristic reports it left out, in a project with heki settings and with a baseline too.
+- `ALL` and a prefix do not warn about a missing summary snapshot for `MUT103`. The warning comes when the selection names the rule.
 
 ### Fixed
 

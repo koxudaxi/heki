@@ -8,7 +8,7 @@ An instance rebuilt by pickle or copy from a state, or made by `cls.__new__(cls)
 
 !!! note "Heuristic"
 
-    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs only when `select` or `extend-select` names its code or name. It has not been measured yet. See [Rule Precision](../precision.md).
+    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when `select` or `extend-select` selects it. Its reports show when they name its code or name, and for a prefix or `ALL` with `--heuristic`. It has not been measured yet. See [Rule Precision](../precision.md).
 
 ## What it does
 Checks instances that are built without running `__init__` and miss an attribute `__init__`
@@ -118,5 +118,5 @@ No automatic fix.
 
 ## Options
 - `lint.extend-select = ["MUT121"]` (or `--extend-select MUT121`) enables the rule. It is
-  opt-in: selecting the `MUT` prefix does not enable it.
+  opt-in: the `MUT` prefix and `ALL` run it too, and show its reports with `--heuristic`.
 - No other configuration: the rule reads the code only.

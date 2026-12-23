@@ -12,7 +12,7 @@ Strict mode of an `import-boundaries` contract (`unresolved = "report"`): an imp
 
 !!! warning "Experimental"
 
-    Its heuristic reports of unresolved imports are still being calibrated as heki's dynamic-import resolution evolves. Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable and runs when its code or name is selected. See [Experimental Features](../experimental.md).
+    Its heuristic reports of unresolved imports are still being calibrated as heki's dynamic-import resolution evolves. Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable, and a prefix and `ALL` select it too. See [Experimental Features](../experimental.md).
 
 ## What it does
 The strict mode of a `[[tool.heki.import-boundaries]]` contract that sets `unresolved = "report"`:
