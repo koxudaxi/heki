@@ -3,6 +3,7 @@
 mod config_schema;
 mod declared;
 mod defaults;
+pub mod discovery;
 pub mod environment;
 pub mod flags;
 mod fold;
@@ -2304,18 +2305,6 @@ impl HekiConfig {
             cause,
         })?;
         ConfigLayout::of(path).parse(path, &text, root)
-    }
-
-    /// The configuration files of a project root, in the order heki looks for them.
-    pub const FILES: [&'static str; 3] = ["heki.toml", ".heki.toml", "pyproject.toml"];
-
-    /// The file a project rooted at `root` reads its configuration from: the first of
-    /// [`Self::FILES`] there.
-    pub fn file_in(root: &Path) -> Option<PathBuf> {
-        Self::FILES
-            .into_iter()
-            .map(|candidate| root.join(candidate))
-            .find(|p| settings_files::is_file(p))
     }
 
     /// The configuration of `path` with its `src` entries in their project-relative form

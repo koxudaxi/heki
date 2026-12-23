@@ -124,10 +124,6 @@ fn runs_that_say_nothing_of_missed_source_roots() {
     let (_, _, err) = p.heki(&["check", "backend"]);
     assert!(!err.contains("source root"), "{err}");
 
-    let few = shop("missed_roots_few", 9);
-    let (_, _, err) = few.heki(&["check"]);
-    assert!(notes(&err).starts_with(NEXT), "{err}");
-
     // Ten of 1,010 imports.
     let rare = shop("missed_roots_rare", 10);
     rare.write("util.py", "x = 1\n")
@@ -315,4 +311,144 @@ fn a_first_run_that_shows_nothing_prints_at_most_three_lines() {
         "{err}"
     );
     assert_eq!(format!("{}\n", lines[2]), BACKEND);
+}
+
+/// One import that heki does not follow is a line in a project with few imports of its own.
+#[test]
+fn one_missed_import_in_a_small_project() {
+    let p = shop("missed_roots_one", 1);
+    let (_, _, err) = p.heki(&["check"]);
+    assert_eq!(notes(&err), BACKEND.replacen("10", "1", 1));
+}
+
+/// A project whose code in `src/`, no package, is imported by its path from the project root,
+/// `routes` times.
+fn by_path(name: &str, routes: usize) -> Project {
+    let p = Project::new(name);
+    p.write("src/shop/__init__.py", "")
+        .write("src/shop/rates.py", RATES);
+    for i in 0..routes {
+        p.write(
+            &format!("src/shop/route_{i}.py"),
+            &ROUTE.replace("shop.rates", "src.shop.rates"),
+        );
+    }
+    p
+}
+
+const BY_PATH: &str = "3 import(s) name files below `src` by their path from the project root \
+     (`src.shop.rates`), so heki did not follow them";
+
+/// heki names the files below `src` from there. Where the imports name them from the project root,
+/// the project root alone is the source root they need: the line gives the key, `heki recommend`
+/// lists it as it lists a directory, and heki follows the imports with it.
+#[test]
+fn imports_through_the_name_of_a_source_root() {
+    let p = by_path("missed_by_path", 3);
+    let (code, out, err) = p.heki(&["check"]);
+    let line = format!("{BY_PATH}: set `src = [\".\"]`{PLACE}\n");
+    assert_eq!((code, out.as_str(), notes(&err)), (0, "", line.as_str()));
+    let (_, advice, _) = p.heki(&["recommend"]);
+    assert!(
+        advice.contains(
+            "source root `.`: 3 import(s) name its files (src.shop.rates.fetch_rate): in the block"
+        ),
+        "{advice}"
+    );
+    assert!(
+        advice.contains(
+            "Add src = [\".\"] (in the keys at the end): 3 import(s) name their files by the path \
+             from the project root, as heki does not."
+        ),
+        "{advice}"
+    );
+    p.write("heki.toml", "src = [\".\"]\n");
+    let (code, out, err) = p.heki(&["check", "--output-format", "concise"]);
+    assert_eq!((code, out.matches("EFF101").count()), (1, 3), "{out}");
+    assert!(!err.contains("import(s)"), "{err}");
+
+    // More imports name files below another directory: that line is the one.
+    let p = by_path("missed_by_path_less", 1);
+    for i in 0..2 {
+        p.write(&format!("backend/lib_{i}.py"), "x = 1\n")
+            .write(&format!("backend/run_{i}.py"), &format!("import lib_{i}\n"));
+    }
+    let (_, _, err) = p.heki(&["check"]);
+    assert!(
+        notes(&err).starts_with("2 import(s) name files below `backend`"),
+        "{err}"
+    );
+}
+
+/// The project root is not tried either when the paths given leave out more files than heki reads,
+/// since it renames what those import.
+#[test]
+fn imports_by_path_are_not_tried_over_files_left_out() {
+    let p = by_path("missed_by_path_left_out", 3);
+    for i in 0..55 {
+        p.write(&format!("tests/test_{i}.py"), "");
+    }
+    let (_, out, _) = p.heki(&["recommend", "src", "--output-format", "json"]);
+    let report: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let root = &report["blind_spots"]["source_roots"][0];
+    assert_eq!(
+        (&root["directory"], &root["in_block"]),
+        (&".".into(), &false.into())
+    );
+    let reason = root["reason"].as_str().unwrap();
+    assert!(
+        reason.starts_with("not tried: the paths given leave out more Python files"),
+        "{reason}"
+    );
+}
+
+/// The project root as the source root would rename the files below `src`: heki does not propose it
+/// where an import it follows now, or a contract, names them as they are named now.
+#[test]
+fn imports_by_path_get_no_key_when_a_name_would_change() {
+    let p = by_path("missed_by_path_followed", 3);
+    p.write("src/shop/job.py", "import shop.rates\n");
+    // Directories below which other imports name files are still tried.
+    p.write("tools/lib.py", "x = 1\n")
+        .write("tools/run.py", "import lib\n");
+    let refused = "1 import(s) that heki follows now would no longer name their file";
+    let (_, _, err) = p.heki(&["check"]);
+    assert_eq!(
+        notes(&err),
+        format!("{BY_PATH}. `heki recommend` does not propose `src = [\".\"]`: {refused}\n")
+    );
+    let (_, advice, _) = p.heki(&["recommend"]);
+    assert!(
+        advice.contains(&format!("stays out: {refused}\n")),
+        "{advice}"
+    );
+    assert!(
+        advice.contains("source root `tools`: 1 import(s)"),
+        "{advice}"
+    );
+    assert!(advice.contains("src = [\"src\", \"tools\"]"), "{advice}");
+
+    let p = by_path("missed_by_path_contract", 3);
+    p.write("tools/lib.py", "x = 1\n")
+        .write("tools/run.py", "import lib\n")
+        .write(
+            "heki.toml",
+            "[[effect-boundaries]]\nname = \"rates\"\nscopes = [\"shop.rates\"]\nforbid = [\"blocking-db\"]\n",
+        );
+    let (_, _, err) = p.heki(&["check"]);
+    assert!(
+        notes(&err).starts_with(&format!("{BY_PATH}. `heki recommend` does not propose")),
+        "{err}"
+    );
+    assert!(err.contains("shop.rates"), "{err}");
+    // Without the contract the project root is taken, and no directory beside it is tried.
+    p.write("heki.toml", "");
+    let (_, advice, _) = p.heki(&["recommend"]);
+    assert!(
+        advice.contains(
+            "source root `tools`: 1 import(s) name its files (lib): stays out: not tried: the \
+             project root is the only source root of the block"
+        ),
+        "{advice}"
+    );
 }

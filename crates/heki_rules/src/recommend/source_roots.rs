@@ -3,12 +3,15 @@
 //! `heki recommend` lists them with the trial's verdicts, and `heki check` says in one line how
 //! many imports it does not follow for want of them ([`missed_line`]).
 
+mod by_path;
+
 use super::{MAX_EXAMPLES, MAX_LISTED, block};
 use crate::DottedPattern;
 use crate::contracts::{ConfiguredName, configured_names, first_name_change};
 use crate::project::{
     FileError, ParsedFile, Project, ProjectEnv, display_path, module_of, parse_source, rel_posix,
 };
+use by_path::{ByPath, PROJECT_ROOT};
 use heki_ast::LineIndex;
 use heki_diagnostics::RatchetBaseline;
 use heki_effect::{
@@ -25,10 +28,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
 
-/// The fewest imports below directories that are no source root `heki check` says a line about,
-/// and the share of the project's own imports (one in a hundred) they are at least.
-const MIN_MISSED_IMPORTS: usize = 10;
+/// The share of the project's own imports (one in a hundred) that those heki does not follow are
+/// at least for `heki check` to say a line about them.
 const MISSED_SHARE: usize = 100;
+
+/// Whether `count` imports that heki does not follow, beside `followed` ones, are enough for a
+/// line ([`MISSED_SHARE`]).
+fn missed(count: usize, followed: usize) -> bool {
+    count > 0 && count * MISSED_SHARE >= followed + count
+}
 
 /// Where a key goes in a project without heki settings, as the line says it.
 const SETTINGS_PLACE: &str = " in `heki.toml`, or under `[tool.heki]` in `pyproject.toml`";
@@ -83,9 +91,10 @@ impl<'p> Searched<'p> {
 }
 
 /// The line of `heki check` on the imports it does not follow because the files they name are
-/// below directories that are no source root: how many, the directories, and the `src` key the
-/// trial proposes, or why it proposes none. `None` with `src` set, and when they are few
-/// ([`MIN_MISSED_IMPORTS`], [`MISSED_SHARE`]): the trial does not run then.
+/// below directories that are no source root, or are named by their path from the project root
+/// ([`by_path`]): how many, the directories, and the `src` key the trial proposes, or why it
+/// proposes none. `None` with `src` set, and when they are few ([`MISSED_SHARE`]): the trial does
+/// not run then.
 pub fn missed_line(
     project: Searched<'_>,
     decls: &ProjectDecls,
@@ -97,11 +106,35 @@ pub fn missed_line(
     }
     let missed = Missed::of(project, Some(&[]));
     let imports: usize = missed.ranked.iter().map(|(_, imports)| imports.len()).sum();
-    let own = missed.resolved_now.len() + imports;
-    if imports < MIN_MISSED_IMPORTS || imports * MISSED_SHARE < own {
+    // A project with settings has one file they are read from.
+    let place = if project.env.cfg.configured {
+        ""
+    } else {
+        SETTINGS_PLACE
+    };
+    let by_path = (missed.misses_by_path()).then(|| missed.by_path.named[0].clone());
+    if by_path.is_none() && !self::missed(imports, missed.resolved_now.len()) {
         return None;
     }
     let roots = missed.tried(decls, baseline, shown);
+    if let Some(named) = by_path {
+        let SourceRoot {
+            imports,
+            in_block,
+            reason,
+            ..
+        } = &roots.candidates[0];
+        let (top, _) = named.split_once('.').unwrap_or((&named, ""));
+        let key = "`src = [\".\"]`";
+        let end = match in_block {
+            true => format!(": set {key}{place}"),
+            false => format!(". `heki recommend` does not propose {key}: {reason}"),
+        };
+        return Some(format!(
+            "{imports} import(s) name files below `{top}` by their path from the project root \
+             (`{named}`), so heki did not follow them{end}"
+        ));
+    }
     let (proposed, refused): (Vec<&SourceRoot>, Vec<&SourceRoot>) =
         roots.candidates.iter().partition(|root| root.in_block);
     let told = if roots.src.is_some() {
@@ -119,12 +152,6 @@ pub fn missed_line(
         "{imports} import(s) name files below {below}, which {are}, so heki did not follow them"
     );
     if let Some(src) = &roots.src {
-        // A project with settings has one file they are read from.
-        let place = if project.env.cfg.configured {
-            ""
-        } else {
-            SETTINGS_PLACE
-        };
         line += &format!(": set `src = {}`{place}", block::array(src));
         if !refused.is_empty() {
             let (more, below) = imports_below(&refused);
@@ -540,6 +567,8 @@ pub(super) struct Missed<'p> {
     ranked: Vec<(String, Vec<Unresolved>)>,
     /// The imports that name a project module now, by file, then index among its imports.
     resolved_now: Vec<(usize, usize)>,
+    /// The imports of files below a source root by their path from the project root.
+    by_path: ByPath,
     /// [`SourceRoots::below`].
     below: FxHashSet<String>,
 }
@@ -579,6 +608,7 @@ impl<'p> Missed<'p> {
         let mut named_below: FxHashSet<String> = FxHashSet::default();
         let mut by_dir: BTreeMap<String, Vec<Unresolved>> = BTreeMap::new();
         let mut resolved_now: Vec<(usize, usize)> = Vec::new();
+        let mut by_path = ByPath::of(project);
         for (i, f) in tree.iter().enumerate() {
             for (k, imp) in f.imports().iter().enumerate() {
                 let Some(name) = current.imported(i, imp) else {
@@ -597,7 +627,13 @@ impl<'p> Missed<'p> {
                 {
                     continue;
                 }
+                let unresolved = |name| Unresolved {
+                    file: i,
+                    import: k,
+                    name,
+                };
                 let Some(dotted) = module_prefix(&name, |p| below.contains_key(p)) else {
+                    by_path.offer(unresolved(name));
                     continue;
                 };
                 let (count, first) = &below[dotted];
@@ -614,11 +650,8 @@ impl<'p> Missed<'p> {
                         .find(|dir| pairs.contains(&(dotted.to_owned(), dir.clone())))
                 };
                 if let Some(dir) = dir {
-                    by_dir.entry(dir).or_default().push(Unresolved {
-                        file: i,
-                        import: k,
-                        name: name.clone(),
-                    });
+                    let imports = by_dir.entry(dir).or_default();
+                    imports.push(unresolved(name.clone()));
                 }
             }
         }
@@ -633,6 +666,7 @@ impl<'p> Missed<'p> {
             current,
             ranked,
             resolved_now,
+            by_path,
             below: named_below,
         }
     }
@@ -652,7 +686,9 @@ impl<'p> Missed<'p> {
     /// same module of the same file, and the configuration's contracts and `baseline`'s entries name
     /// what they name now, by the matchers the rules use. The block is then judged whole: a
     /// candidate under which an import no candidate taken was taken for would name a file below
-    /// another root than the importing file's stays out, and the others are tried again.
+    /// another root than the importing file's stays out, and the others are tried again. Where the
+    /// project misses its imports by path ([`Self::misses_by_path`]), the project root is tried
+    /// before them, as the only source root.
     pub(super) fn tried(
         mut self,
         decls: &ProjectDecls,
@@ -664,6 +700,11 @@ impl<'p> Missed<'p> {
             below: std::mem::take(&mut self.below),
             ..SourceRoots::default()
         };
+        let by_path = self.misses_by_path();
+        if by_path {
+            out.total += 1;
+            out.below.extend(std::mem::take(&mut self.by_path.named));
+        }
         self.ranked.truncate(MAX_LISTED);
         let (tree, current, ranked) = (&self.tree, &self.current, &self.ranked);
         let trial = SourceRootTrial {
@@ -676,7 +717,15 @@ impl<'p> Missed<'p> {
         // The block, judged whole: a candidate taken that makes an import no candidate taken was
         // taken for resolve into a file below another root than the importing file's is left out,
         // and the others are tried again without it.
-        let block = if self.left_out.is_none() {
+        let unverifiable = self.left_out.is_none();
+        let root = by_path.then(|| match unverifiable {
+            true => Err(Block::unverifiable_reason()),
+            false => self.with_project_root(&trial),
+        });
+        let refused = root.as_ref().map(|root| root.as_ref().err().cloned());
+        let block = if let Some(Ok(names)) = root {
+            Block::of_project_root(names, ranked.len())
+        } else if unverifiable {
             Block::unverifiable(ranked.len())
         } else {
             let mut kept_out: BTreeMap<usize, String> = BTreeMap::new();
@@ -690,17 +739,22 @@ impl<'p> Missed<'p> {
                 }
             }
         };
-        for (n, (dir, imports)) in ranked.iter().enumerate() {
-            let examples = imports
-                .iter()
-                .take(MAX_LISTED)
+        let examples = |imports: &[Unresolved]| -> Vec<ImportAt> {
+            (imports.iter().take(MAX_LISTED))
                 .map(|u| ImportAt {
                     path: shown(&tree[u.file].path),
                     line: LineIndex::from_source(&self.project.files[u.file].source)
                         .line(self.tree[u.file].imports()[u.import].span.start),
                     name: u.name.clone(),
                 })
-                .collect();
+                .collect()
+        };
+        if let Some(refused) = refused {
+            let examples = examples(&self.by_path.imports);
+            let root = self.project_root(examples, refused.as_ref());
+            out.candidates.push(root);
+        }
+        for (n, (dir, imports)) in ranked.iter().enumerate() {
             let verdict = block.verdicts.get(n).cloned().unwrap_or_else(|| {
                 Some(format!(
                     "not tried: only the first {MAX_SOURCE_ROOT_TRIALS} directories by imports are"
@@ -709,7 +763,7 @@ impl<'p> Missed<'p> {
             out.candidates.push(SourceRoot {
                 directory: dir.clone(),
                 imports: imports.len(),
-                examples,
+                examples: examples(imports),
                 in_block: verdict.is_none(),
                 reason: verdict.unwrap_or_else(|| {
                     "its imports resolve, and no import, contract, or baseline entry loses its \
@@ -718,6 +772,7 @@ impl<'p> Missed<'p> {
                 }),
             });
         }
+        out.candidates.truncate(MAX_LISTED);
         if let Some(names) = &block.names {
             let renamed = renamed_files(tree, current, current, names).into_iter();
             out.renamed = Renamed::of(
@@ -916,14 +971,30 @@ impl Block {
     /// The verdicts when the paths given leave out Python files heki does not read: no
     /// candidate is tried, as heki cannot check what the block changes for them.
     fn unverifiable(candidates: usize) -> Self {
-        let reason = format!(
-            "not tried: the paths given leave out more Python files below the project root \
-             than heki reads ({MAX_LISTED}), and a source root may change what those import"
-        );
+        let reason = Self::unverifiable_reason();
         Self {
             verdicts: vec![Some(reason); candidates.min(MAX_SOURCE_ROOT_TRIALS)],
             src: None,
             names: None,
+            kept: FxHashSet::default(),
+        }
+    }
+
+    fn unverifiable_reason() -> String {
+        format!(
+            "not tried: the paths given leave out more Python files below the project root \
+             than heki reads ({MAX_LISTED}), and a source root may change what those import"
+        )
+    }
+
+    /// The project root as the only source root, which gives the files `names`: none of the
+    /// `candidates` is one beside it.
+    fn of_project_root(names: Names, candidates: usize) -> Self {
+        let reason = "not tried: the project root is the only source root of the block";
+        Self {
+            verdicts: vec![Some(reason.to_owned()); candidates],
+            src: Some(vec![PROJECT_ROOT.to_owned()]),
+            names: Some(names),
             kept: FxHashSet::default(),
         }
     }

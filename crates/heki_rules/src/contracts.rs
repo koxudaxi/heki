@@ -1521,6 +1521,16 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
         ];
         add(&mut out, "invalidation", &r.name, &lists);
     }
+    for r in &config.import_boundaries {
+        let lists = [
+            (
+                "importers",
+                texts(r.importers.as_deref().unwrap_or_default()),
+            ),
+            ("forbid-imports", texts(&r.forbid_imports)),
+        ];
+        add(&mut out, "import-boundaries", &r.name, &lists);
+    }
     for r in &config.walk_mirrors {
         let walks: Vec<Named<'_>> = (r.home.iter().chain(&r.mirrors))
             .map(|e| (e.function(), e.function(), None))

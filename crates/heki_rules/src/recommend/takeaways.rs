@@ -266,10 +266,15 @@ fn source_root(report: &RecommendReport) -> Option<String> {
         .collect();
     let imports: usize = roots.iter().map(|r| r.imports).sum();
     let directories: Vec<&str> = roots.iter().map(|r| r.directory.as_str()).collect();
+    let named = match directories[..] {
+        ["."] => "their files by the path from the project root, as heki does not".to_owned(),
+        _ => format!(
+            "files below {}, which heki does not take for a source root",
+            directories.join(", ")
+        ),
+    };
     Some(format!(
-        "Add {src} (in the keys at the end): {imports} import(s) name files below {}, which heki \
-         does not take for a source root. Then run heki recommend again, as it renames modules \
-         (Code heki cannot see into)",
-        directories.join(", ")
+        "Add {src} (in the keys at the end): {imports} import(s) name {named}. Then run heki \
+         recommend again, as it renames modules (Code heki cannot see into)"
     ))
 }

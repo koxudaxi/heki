@@ -1147,3 +1147,83 @@ fn a_name_the_root_package_binds_is_not_its_module() {
         assert_eq!(!reports.is_empty(), module, "{init}: {reports:?}");
     }
 }
+
+/// The warnings of a run on configurations it does not read.
+fn unread(p: &Project, args: &[&str]) -> Vec<String> {
+    let (code, _, stderr) = p.heki(args);
+    assert_ne!(code, 2, "{stderr}");
+    (stderr.lines())
+        .filter(|l| l.contains("heki reads"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// heki reads the first configuration of the project root. Another one there, which it does not
+/// read, is a warning in every format and command that loads the project, and changes no exit
+/// code.
+#[test]
+fn two_configurations_warn() {
+    let table = "[tool.heki.lint]\nselect = [\"MUT101\"]\n";
+    let end = "is applied or checked. Keep one of them, or name the file with `--config`";
+    for (files, text) in [
+        (
+            [("heki.toml", ""), ("pyproject.toml", table)].as_slice(),
+            "`heki.toml` and not the `[tool.heki]` table of `pyproject.toml` beside it: nothing in that table",
+        ),
+        (
+            &[(".heki.toml", ""), ("pyproject.toml", table)],
+            "`.heki.toml` and not the `[tool.heki]` table of `pyproject.toml` beside it: nothing in that table",
+        ),
+        (
+            &[("heki.toml", ""), (".heki.toml", "")],
+            "`heki.toml` and not `.heki.toml` beside it: nothing in that file",
+        ),
+        (
+            &[
+                ("heki.toml", ""),
+                (".heki.toml", ""),
+                ("pyproject.toml", table),
+            ],
+            "`heki.toml` and not `.heki.toml` or the `[tool.heki]` table of `pyproject.toml` beside it: nothing in them",
+        ),
+    ] {
+        let p = Project::new("disc_two_configurations");
+        p.write("app.py", "x = 1\n");
+        for (file, text) in files {
+            p.write(file, text);
+        }
+        let expected = [format!("warning: heki reads {text} {end}")];
+        for args in [
+            ["check"].as_slice(),
+            &["check", "--output-format", "json"],
+            &["check", "--fix"],
+            &["recommend"],
+            &["inspect", "--contracts"],
+        ] {
+            assert_eq!(unread(&p, args), expected, "{args:?}");
+        }
+    }
+}
+
+/// One configuration, one the command line names, a `pyproject.toml` without a key for heki, and
+/// the configuration of a folder below the root warn of nothing.
+#[test]
+fn one_configuration_does_not() {
+    let p = Project::new("disc_one_configuration");
+    p.write("app.py", "x = 1\n").write(
+        "pyproject.toml",
+        "[tool.heki.lint]\nselect = [\"MUT101\"]\n",
+    );
+    let none: [String; 0] = [];
+    assert_eq!(unread(&p, &["check"]), none);
+    p.write("heki.toml", "");
+    for file in ["heki.toml", "pyproject.toml"] {
+        assert_eq!(unread(&p, &["check", "--config", file]), none, "{file}");
+    }
+    for text in ["[project]\nname = \"t\"\n", "[tool.heki]\n"] {
+        p.write("pyproject.toml", text);
+        assert_eq!(unread(&p, &["check"]), none, "{text}");
+    }
+    p.write("app/heki.toml", "");
+    assert_eq!(unread(&p, &["check"]), none);
+}

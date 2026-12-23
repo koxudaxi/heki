@@ -423,6 +423,9 @@ impl State {
             Ok((ws, errors)) => {
                 folder.baseline = ws.baseline_path().map(Path::to_path_buf);
                 let environment = environment_warnings(&ws.env.python);
+                let unread = (opts.config.is_none())
+                    .then(|| heki_env::discovery::unread_configurations(&ws.env.root))
+                    .flatten();
                 let unmatched = unmatched_entries(&ws, &paths[0]);
                 // A file that does not parse or decode is a report of its own
                 // (`Workspace::diagnose`), published with the others: only a failed read is
@@ -434,6 +437,7 @@ impl State {
                     Some(ws),
                     (failed.iter().map(ToString::to_string))
                         .chain(environment)
+                        .chain(unread)
                         .map(Log::from)
                         .chain(unmatched)
                         .collect(),
