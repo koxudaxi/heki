@@ -2169,7 +2169,7 @@ fn rule_and_explain_commands() {
     }
     // Each rule's certainty, default severity, when it runs with no configuration, and fix.
     for (code, state) in [
-        ("OPT101", "exact warning opt-in yes"),
+        ("OPT101", "exact warning default yes"),
         ("EFF105", "exact warning opt-in no"),
         ("MUT114", "exact error default no"),
         ("MUT110", "exact warning default no"),
@@ -2248,7 +2248,7 @@ fn rule_and_explain_commands() {
             &one["activation"],
             &one["default_enabled"]
         ),
-        (&json!("exact"), &json!("opt-in"), &json!(false))
+        (&json!("exact"), &json!("default"), &json!(true))
     );
     let default: Value =
         serde_json::from_str(&heki(&["rule", "EFF101", "--output-format", "json"]).1).unwrap();
@@ -2490,7 +2490,7 @@ def flag_true():
     m[\"items\"].append(1)
 ",
         );
-    // `OPT101` is opt-in: the run names it, and the soundness lane walks the files for it.
+    // The soundness lane walks the files for `OPT101`.
     for version in ["py311", "py315"] {
         let (code, stdout, stderr) = p.check(&[
             "--output-format",

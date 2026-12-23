@@ -211,7 +211,7 @@ targets = ["app.store.Store.items"]
             r["activation"].as_str().unwrap(),
             first_claim_paragraph(r["doc"].as_str().unwrap())
         );
-        // `ignore` removes `OPT110`, and `EFF105` and `OPT101` are opt-in and selected.
+        // `ignore` removes `OPT110`, and `EFF105` is opt-in and selected.
         let applies = match code {
             "OPT110" => false,
             "EFF105" | "OPT101" => true,
@@ -523,7 +523,6 @@ fn the_diagnostics_are_capped_with_a_note_counting_the_rest() {
         })
         .collect();
     p.write("app.py", &functions);
-    // `OPT101` is opt-in: every run names it.
     let selected = ["--extend-select", "OPT101"];
     let lines = concise(&p, &selected);
     assert_eq!(lines.len(), 400);
@@ -556,7 +555,6 @@ fn the_diagnostics_are_capped_with_a_note_counting_the_rest() {
 fn a_baseline_withheld_heuristic_reports_and_files_heki_cannot_parse_are_said() {
     let p = Project::new("prompt_baseline");
     p.write("app.py", API);
-    // `OPT101` is opt-in: every run names it.
     let baseline = ["--extend-select", "OPT101", "--baseline", "b.toml"];
     let (code, _, err) = p.heki(&[&["check"][..], &baseline, &["--update-baseline"]].concat());
     assert_eq!(code, 0, "{err}");

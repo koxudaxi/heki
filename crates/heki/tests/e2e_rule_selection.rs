@@ -560,9 +560,9 @@ fn the_size_dependent_rewrites_are_opt_in_and_fix_applies_them_once_selected() {
 
 #[test]
 fn a_clean_text_run_of_a_project_nobody_set_heki_up_in_points_to_recommend() {
-    let families = "for changes to objects other code holds and blocking calls and other side \
-                    effects";
-    let checked = format!("Checked 2 file(s) (3 function(s)) with 8 rule(s) {families}");
+    let families = "for changes to objects other code holds, blocking calls and other side \
+                    effects, slow pandas and NumPy building, and slow code in loops";
+    let checked = format!("Checked 2 file(s) (3 function(s)) with 11 rule(s) {families}");
     let hint = "Next: `heki recommend` lists the rules worth turning on here and the parameter \
                 types the code already keeps.\n";
     let p = Project::new("recommend_hint");
@@ -612,7 +612,7 @@ fn a_clean_text_run_of_a_project_nobody_set_heki_up_in_points_to_recommend() {
         "pyproject.toml",
         &format!("[project]\nname = \"t\"\n\n[tool.heki]\n{only_target}"),
     );
-    let checked_wait = format!("Checked 3 file(s) (5 function(s)) with 8 rule(s) {families}");
+    let checked_wait = format!("Checked 3 file(s) (5 function(s)) with 11 rule(s) {families}");
     assert_eq!(stderr(&[]), format!("{checked_wait}: no reports.\n"));
     p.write("pyproject.toml", "[project]\nname = \"t\"\n")
         .write("heki.toml", only_target);
@@ -627,7 +627,7 @@ fn a_clean_text_run_of_a_project_nobody_set_heki_up_in_points_to_recommend() {
     assert_eq!(
         stderr(&[]),
         format!(
-            "Checked 2 file(s) (3 function(s)) with 8 rule(s) and the declared contracts \
+            "Checked 2 file(s) (3 function(s)) with 11 rule(s) and the declared contracts \
              {families}: no reports.\n"
         )
     );
@@ -736,78 +736,72 @@ const SLOWER_CODE: [(&str, &str); 4] = [
 ];
 
 #[test]
-fn the_default_set_is_eight_rules_and_the_slower_code_rules_run_only_when_named() {
-    let p = Project::new("default_set_eight");
+fn the_default_set_is_eleven_rules_and_fix_applies_the_two_rewrites() {
+    let p = Project::new("default_set_eleven");
     for (path, text) in SLOWER_CODE {
         p.write(path, text);
     }
-    let reports = |args: &[&str]| -> Vec<(String, String)> {
+    let exact = |path: &str, code: &str| [path, code, "exact", "warning"].map(str::to_owned);
+    let reports = |args: &[&str]| -> Vec<[String; 4]> {
         let all = [&["check", "--output-format", "json"][..], args].concat();
         let (code, stdout, stderr) = p.heki(&all);
-        assert!(code == 0 || code == 1, "{stdout}{stderr}");
+        assert_eq!(code, 0, "{stdout}{stderr}");
         let diags: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
         (diags.iter())
             .map(|d| {
-                let text = |key: &str| d[key].as_str().unwrap().to_owned();
-                (text("rule_code"), text("certainty"))
+                ["path", "rule_code", "certainty", "severity"]
+                    .map(|key| d[key].as_str().unwrap().to_owned())
             })
             .collect()
     };
-    // A run without a selection checks with the eight default rules and reports none of them.
-    let (code, stdout, stderr) = p.heki(&["check"]);
-    assert_eq!((code, stdout.as_str()), (0, ""), "{stderr}");
+    // A run without a selection reports three of the four, and passes.
+    let found = [
+        exact("concat.py", "OPT101"),
+        exact("frames.py", "DATA101"),
+        exact("merge.py", "OPT102"),
+    ];
+    assert_eq!(reports(&[]), found);
+    let (_, stdout, stderr) = p.heki(&["check"]);
     assert_eq!(
-        stderr,
-        "Checked 4 file(s) (8 function(s)) with 8 rule(s) for changes to objects other code \
-         holds and blocking calls and other side effects: no reports.\n\
-         Next: `heki recommend` lists the rules worth turning on here and the parameter types \
-         the code already keeps.\n"
+        stdout.matches("[safe fix: `heki check --fix`]").count(),
+        2,
+        "{stdout}"
     );
-    // Their prefixes and `ALL` do not select them either.
-    for args in [
-        &[][..],
-        &["--select", "OPT"],
-        &["--select", "DATA"],
-        &["--select", "ALL"],
+    assert!(
+        stderr.contains("Checked 4 file(s) (8 function(s)) with 11 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no errors, 3 warning(s)."),
+        "{stderr}"
+    );
+    // `--fix` applies the two rewrites, and leaves the files of the rules without one.
+    for fixed in [
+        "Fixed 2 issue(s) in 2 file(s).\n",
+        "Fixed 0 issue(s) in 0 file(s).\n",
     ] {
-        assert_eq!(reports(args), [], "{args:?}");
+        let (code, _, stderr) = p.heki(&["check", "--fix"]);
+        assert_eq!(code, 0, "{stderr}");
+        assert!(stderr.starts_with(fixed), "{stderr}");
+        assert_eq!(
+            p.read("concat.py"),
+            "def squares(n: int) -> list[int]:\n    out = []\n    for i in range(n):\n        \
+             out.append(i * i)\n    return out\n"
+        );
+        assert_eq!(
+            p.read("merge.py"),
+            "def squares(n: int) -> dict[int, int]:\n    d = {}\n    for i in range(n):\n        \
+             d.update({i: i * i})\n    return d\n"
+        );
+        for (path, text) in &SLOWER_CODE[2..] {
+            assert_eq!(p.read(path), *text, "{path}");
+        }
     }
-    // Their codes do, and each reports its exact claim.
-    let exact = |code: &str| (code.to_owned(), "exact".to_owned());
-    assert_eq!(
-        reports(&["--extend-select", "OPT101,OPT102,OPT113,DATA101"]),
-        [
-            exact("OPT101"),
-            exact("DATA101"),
-            exact("OPT113"),
-            exact("OPT102")
-        ]
-    );
-    // `--fix` without a selection leaves every file as it was.
-    let (code, _, stderr) = p.heki(&["check", "--fix"]);
-    assert_eq!(code, 0, "{stderr}");
-    assert!(
-        stderr.starts_with("Fixed 0 issue(s) in 0 file(s).\n"),
-        "{stderr}"
-    );
+    assert_eq!(reports(&[]), found[1..2]);
+    // The same loops in test code are not reported.
+    let tests = Project::new("default_set_eleven_tests");
     for (path, text) in SLOWER_CODE {
-        assert_eq!(p.read(path), text, "{path}");
+        tests.write(&format!("tests/{path}"), text);
     }
-    // Naming `OPT101` applies its rewrite, and only its.
-    let (code, _, stderr) = p.heki(&["check", "--extend-select", "OPT101", "--fix"]);
-    assert_eq!(code, 0, "{stderr}");
-    assert!(
-        stderr.starts_with("Fixed 1 issue(s) in 1 file(s).\n"),
-        "{stderr}"
-    );
-    assert_eq!(
-        p.read("concat.py"),
-        "def squares(n: int) -> list[int]:\n    out = []\n    for i in range(n):\n        \
-         out.append(i * i)\n    return out\n"
-    );
-    for (path, text) in &SLOWER_CODE[1..] {
-        assert_eq!(p.read(path), *text, "{path}");
-    }
+    let (code, stdout, stderr) = tests.heki(&["check"]);
+    assert_eq!((code, stdout.as_str()), (0, ""), "{stderr}");
+    assert!(stderr.contains(": no reports."), "{stderr}");
 }
 
 /// A blocking call on the event loop (`EFF101`, a bug) and two loops that compute the right
@@ -880,8 +874,9 @@ fn the_text_output_counts_errors_and_warnings_in_the_report_order() {
     assert_eq!((code, out.as_str()), (0, improvements), "{err}");
     assert!(
         err.starts_with(
-            "\nChecked 1 file(s) (4 function(s)) with 9 rule(s) for changes to objects other code \
-             holds, blocking calls and other side effects, and slow code in loops: no errors, 2 \
+            "\nChecked 1 file(s) (4 function(s)) with 12 rule(s) for changes to objects other code \
+             holds, blocking calls and other side effects, slow pandas and NumPy building, and \
+             slow code in loops: no errors, 2 \
              warning(s) (1 heuristic).\n"
         ),
         "{err}"

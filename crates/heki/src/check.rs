@@ -529,10 +529,9 @@ fn find(
 }
 
 /// Whether `--fix` / `--diff` applies this diagnostic's fix, which a report carries only when
-/// the rewrite is proven safe: the fixes of `safe` rules (the `OPT` rewrite rules, which are
-/// opt-in and run only when selected) and of reports on suppression
-/// comments always, and unsafe ones (`MUT118`) with `--unsafe-fixes`. `lint.unfixable` keeps
-/// the rules it names out.
+/// the rewrite is proven safe: the fixes of `safe` rules (the `OPT` rewrite rules) and of
+/// reports on suppression comments always, and unsafe ones (`MUT118`) with `--unsafe-fixes`.
+/// `lint.unfixable` keeps the rules it names out.
 fn applicable(d: &Diagnostic, args: &CheckArgs, selection: &RuleSelection) -> bool {
     let rule = find_rule(&d.rule_code);
     d.fix.is_some()

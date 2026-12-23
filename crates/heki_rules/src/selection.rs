@@ -679,14 +679,14 @@ mod tests {
         let d = sel(&lint, &[], &[], &[]);
         assert!(d.is_enabled("EFF101") && d.is_enabled("MUT201") && d.is_enabled("MUT119"));
         assert!(!d.is_enabled("EFF105") && !d.is_enabled("MUT103"));
-        // The rules for slow code are opt-in: no prefix selects them, their code does.
-        for code in ["OPT101", "OPT102", "OPT113", "DATA101"] {
-            let family = code.trim_end_matches(|c: char| c.is_ascii_digit());
-            for unnamed in [&[][..], &[family], &["ALL"]] {
-                assert!(!sel(&lint, unnamed, &[], &[]).is_enabled(code), "{code}");
-            }
-            assert!(sel(&lint, &[], &[code], &[]).is_enabled(code), "{code}");
+        // Of the rules for slower code, these run by default and `OPT113` only by its code.
+        for code in ["OPT101", "OPT102", "DATA101"] {
+            assert!(d.is_enabled(code), "{code}");
         }
+        for unnamed in [&[][..], &["OPT"], &["ALL"]] {
+            assert!(!sel(&lint, unnamed, &[], &[]).is_enabled("OPT113"));
+        }
+        assert!(sel(&lint, &[], &["OPT113"], &[]).is_enabled("OPT113"));
 
         // A prefix never turns on opt-in rules; an exact code or slug does.
         let eff = sel(&lint, &["EFF"], &[], &[]);

@@ -16,6 +16,7 @@ import time
 from collections.abc import Mapping
 from functools import lru_cache
 
+import pandas as pd
 import requests
 
 
@@ -85,6 +86,27 @@ def extended(name: str) -> list[str]:
 def ordered(values: list[int]) -> list[int]:
     list(values).sort()
     return values
+
+
+def squares(n: int) -> list[int]:
+    out = []
+    for i in range(n):
+        out = out + [i * i]
+    return out
+
+
+def square_of(n: int) -> dict[int, int]:
+    found = {}
+    for i in range(n):
+        found = {**found, i: i * i}
+    return found
+
+
+def load(chunks: list[pd.DataFrame]) -> pd.DataFrame:
+    df = pd.DataFrame()
+    for chunk in chunks:
+        df = pd.concat([df, chunk])
+    return df
 "#;
 
 const BLOCKING: &str = "import time\n\n\nasync def handler() -> None:\n    time.sleep(1)\n";
@@ -156,6 +178,9 @@ fn a_default_rule_reports_a_warning_in_test_code_and_its_own_severity_beside_it(
             "app/api.py MUT110 warning exact",
             "app/api.py MUT114 error exact",
             "app/api.py MUT119 error exact",
+            "app/api.py OPT101 warning exact",
+            "app/api.py OPT102 warning exact",
+            "app/api.py DATA101 warning exact",
         ]
     );
     std::fs::rename(p.dir.join("app"), p.dir.join("tests")).unwrap();

@@ -234,8 +234,7 @@ fn since_checks_untracked_files_and_supports_fix_and_diff_and_baseline() {
         )
         .commit_all("initial");
 
-    // Record a baseline for legacy without inline-suppressions enabled. `OPT101` is opt-in:
-    // every run names it.
+    // Record a baseline for legacy without inline-suppressions enabled.
     let (code, _, stderr) = r.check(&[
         "--extend-select",
         "OPT101",
@@ -1698,6 +1697,31 @@ fn since_compares_the_reports_of_test_code() {
     assert_eq!(code, 0, "{stderr}");
     assert_eq!(stderr.matches("invalid-syntax").count(), 1, "{stderr}");
     assert!(stderr.contains("tests/new_broken.py"), "{stderr}");
+}
+
+#[test]
+fn a_new_slower_loop_fails_since_and_an_old_one_does_not() {
+    let r = Repo::new("slower_loop");
+    let load = |extra: &str| {
+        format!(
+            "import pandas as pd\n\n\ndef load(chunks: list[pd.DataFrame]) -> pd.DataFrame:\n{extra}    df = pd.DataFrame()\n    for chunk in chunks:\n        df = pd.concat([df, chunk])\n    return df\n"
+        )
+    };
+    r.init_git()
+        .write("old.py", &load(""))
+        .commit_all("initial");
+    r.write("old.py", &load(LOG_LINE)).only_old(1);
+    r.write("new.py", &load(""))
+        .new_beside_old(&["new.py:7:14: DATA101 [error] "], 1);
+    // A run over the whole project passes, and so does a project that keeps such loops.
+    let (code, stdout, stderr) = r.check(&["--output-format", "concise"]);
+    assert_eq!((code, stdout.lines().count()), (0, 2), "{stdout}{stderr}");
+    r.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nseverity = { DATA101 = \"warning\" }\n",
+    );
+    let (code, stdout, stderr) = r.since_head(&[]);
+    assert_eq!((code, stdout.lines().count()), (0, 1), "{stdout}{stderr}");
 }
 
 #[test]
