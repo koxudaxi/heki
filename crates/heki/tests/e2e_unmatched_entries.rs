@@ -876,7 +876,410 @@ fn an_entry_naming_only_an_empty_package_names_nothing() {
     );
     let (_, _, stderr) = p.heki(&["check"]);
     assert!(lines(&stderr, "error: ").is_empty(), "{stderr}");
-    assert!(lines(&stderr, "warning: ").is_empty(), "{stderr}");
+    let warned = lines(&stderr, "warning: ");
+    let of = ["`scopes` entry", "`importers` entry"];
+    assert_eq!(warned.len(), of.len(), "{stderr}");
+    for (warning, entry) in warned.iter().zip(of) {
+        assert!(
+            warning.starts_with(entry)
+                && warning
+                    .contains("names only `plug/plugins/__init__.py`, not the module below it"),
+            "{stderr}"
+        );
+    }
+}
+
+/// Packages with modules below them: `shop.api` and `shop.db`, whose `__init__.py` holds code,
+/// `shop.empty`, whose `__init__.py` holds none, the namespace package `shop.ns`, and `shop.one`
+/// with one module. `lint` is the rest of the `lint` table, `contracts` the contracts.
+fn shop(name: &str, lint: &str, contracts: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "heki.toml",
+        &format!(
+            "[lint]\nselect = [\"IMP201\", \"EFF201\", \"MUT201\", \"MUT204\", \"MUT206\"]\n{lint}\n{contracts}"
+        ),
+    )
+    .write("shop/__init__.py", "")
+    .write("shop/api/__init__.py", "VERSION = 1\n")
+    .write(
+        "shop/api/views.py",
+        "from shop.db import engine\nfrom shop.db.tables import rows\n\n\n\
+         def show() -> object:\n    return engine, rows()\n",
+    )
+    .write("shop/api/admin.py", "import os\n\nHOME = os.sep\n")
+    .write("shop/db/__init__.py", "engine = 1\n")
+    .write("shop/db/tables.py", "def rows() -> int:\n    return 1\n")
+    .write("shop/one/__init__.py", "ONE = 1\n")
+    .write("shop/one/only.py", "TWO = 2\n")
+    .write("shop/empty/__init__.py", "")
+    .write("shop/empty/a.py", "THREE = 3\n")
+    .write("shop/ns/a.py", "FOUR = 4\n")
+    .write(
+        "shop/model.py",
+        "class Order:\n    def __init__(self) -> None:\n        self.kind = 1\n\n    \
+         def pay(self) -> None:\n        self.kind = 2\n",
+    );
+    p
+}
+
+const NO_DB: &str = "[[import-boundaries]]\nname = \"no-db\"\n";
+
+/// Contracts naming a package alone in every key where that leaves reports out.
+const ALONE: &str = r#"
+[[import-boundaries]]
+name = "no-db"
+importers = ["shop.api"]
+forbid-imports = ["shop.db", "shop.ns"]
+
+[[import-boundaries]]
+name = "relative"
+importers = ["shop.model"]
+relative-imports = ["shop.one"]
+
+[[effect-boundaries]]
+name = "pure"
+scopes = ["shop.{api,db}"]
+forbid = ["reads-environment"]
+
+[[write-owners]]
+name = "kind"
+targets = ["shop.model.Order.kind"]
+forbidden-writers = ["shop.api"]
+
+[[read-owners]]
+name = "kind"
+targets = ["shop.model.Order.kind"]
+forbidden-readers = ["shop.api"]
+
+[[call-owners]]
+name = "pay"
+targets = ["shop.model.Order.pay"]
+forbidden-callers = ["shop.api"]
+"#;
+
+/// An entry that names a package alone, whose `__init__.py` holds code, names something, and
+/// leaves out the modules below the package: in the keys where that leaves reports out, it is a
+/// warning that says what it names, how to name the modules, and how to say that the package is
+/// meant. `unmatched-contract-entries` makes it an error or leaves it out.
+#[test]
+fn a_bare_package_with_modules_below_is_named() {
+    let p = shop("alone_warned", "", ALONE);
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let api = "names only `shop/api/__init__.py`, not the 2 modules below it: write `shop.api.*` for all of them";
+    let module = "or `shop.api.__init__` if only the package is meant";
+    let code_of = "or `{ modules = [\"shop.api\"] }` if only the package is meant";
+    let expected = [
+        format!("`forbidden-writers` entry `shop.api` of write-owners `kind` {api}, {code_of}"),
+        format!("`forbidden-readers` entry `shop.api` of read-owners `kind` {api}, {code_of}"),
+        format!("`forbidden-callers` entry `shop.api` of call-owners `pay` {api}, {code_of}"),
+        format!("`scopes` entry `shop.{{api,db}}` of effect-boundaries `pure` {api}, {code_of}"),
+        "`scopes` entry `shop.{api,db}` of effect-boundaries `pure` names only `shop/db/__init__.py`, not the module below it: write `shop.db.*` for both, or `{ modules = [\"shop.db\"] }` if only the package is meant".to_owned(),
+        format!("`importers` entry `shop.api` of import-boundaries `no-db` {api}, {module}"),
+        "`forbid-imports` entry `shop.db` of import-boundaries `no-db` names only `shop/db/__init__.py`, not the module below it: write `shop.db.*` for both, or `shop.db.__init__` if only the package is meant".to_owned(),
+        "`forbid-imports` entry `shop.ns` of import-boundaries `no-db` names only the package `shop.ns`, not the module below it: write `shop.ns.*` for both".to_owned(),
+        "`relative-imports` entry `shop.one` of import-boundaries `relative` names only `shop/one/__init__.py`, not the module below it: write `shop.one.*` for both, or `shop.one.__init__` if only the package is meant".to_owned(),
+    ];
+    assert_eq!(lines(&stderr, "warning: "), expected, "{stdout}{stderr}");
+    assert!(lines(&stderr, "error: ").is_empty(), "{stderr}");
+    assert!(
+        stderr.contains(
+            "`importers` entry `shop.api` of import-boundaries `no-db` (from heki.toml:7; contract at heki.toml:5) names only"
+        ),
+        "{stderr}"
+    );
+    let (_, _, stderr) = p.heki(&["check", "shop/api"]);
+    assert!(reported(&stderr).is_empty(), "{stderr}");
+
+    let p = shop(
+        "alone_error",
+        "unmatched-contract-entries = \"error\"\n",
+        ALONE,
+    );
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert_eq!(lines(&stderr, "error: "), expected, "{stdout}{stderr}");
+    let p = shop(
+        "alone_ignored",
+        "unmatched-contract-entries = \"ignore\"\n",
+        ALONE,
+    );
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(reported(&stderr).is_empty(), "{stderr}");
+}
+
+/// Contracts of one name and one entry are one line.
+#[test]
+fn a_bare_package_many_contracts_hold_is_one_line() {
+    let one = "importers = [\"shop.api\"]\nforbid-imports = [\"shop.model\"]\n";
+    let p = shop(
+        "alone_many",
+        "",
+        &format!("{NO_DB}{one}\n[[import-boundaries]]\nname = \"other\"\n{one}"),
+    );
+    let (_, _, stderr) = p.heki(&["check"]);
+    let warned = lines(&stderr, "warning: ");
+    assert_eq!(warned.len(), 1, "{stderr}");
+    assert!(
+        warned[0].starts_with(
+            "`importers` entry `shop.api` of import-boundaries `no-db` and `other` names only"
+        ),
+        "{stderr}"
+    );
+}
+
+/// A package named alone is meant, and not reported, when its list names a module below it too
+/// (also in a selector table), when another key of the contract names the package with its
+/// modules, and when it is written as its `__init__` or in a table. A package without a module
+/// below it, a module, and an entry of a key that allows leave no report out.
+#[test]
+fn a_bare_package_is_quiet_when_its_modules_are_named_or_it_is_meant() {
+    let boundary = |keys: &str| format!("{NO_DB}{keys}\n");
+    let effects = |scopes: &str| {
+        format!(
+            "[[effect-boundaries]]\nname = \"pure\"\nscopes = {scopes}\nforbid = [\"reads-environment\"]\n"
+        )
+    };
+    let contracts = [
+        boundary("importers = [\"shop.api\", \"shop.api.*\"]\nforbid-imports = [\"shop.model\"]"),
+        boundary("importers = [\"shop.api\", \"shop.api.views\"]\nforbid-imports = [\"shop.model\"]"),
+        boundary("importers = [\"shop.db.*\"]\nforbid-imports = [\"shop.db\"]"),
+        boundary("importers = [\"shop.api.__init__\"]\nforbid-imports = [\"shop.db.__init__\"]"),
+        boundary("importers = [\"shop.model\"]\nallow-imports = [\"shop.db\", \"shop.ns\"]"),
+        effects("[\"shop.api\", { modules = [\"shop.api.views\"] }]"),
+        effects("[{ modules = [\"shop.api\"] }]"),
+        "[[write-owners]]\nname = \"kind\"\ntargets = [\"shop.model.Order.kind\"]\nallowed-writers = [\"shop.api\", \"shop.model\"]\n".to_owned(),
+    ];
+    for contract in contracts {
+        let p = shop(
+            "alone_quiet",
+            "unmatched-contract-entries = \"error\"\n",
+            &contract,
+        );
+        let (code, stdout, stderr) = p.heki(&["check"]);
+        assert!(reported(&stderr).is_empty(), "{contract}: {stderr}");
+        assert_eq!(code, 0, "{contract}: {stdout}{stderr}");
+    }
+}
+
+/// The reports of a check as `line path module`, sorted.
+fn import_reports(p: &Project) -> Vec<String> {
+    let (_, stdout, stderr) = p.heki(&["check", "--output-format", "concise"]);
+    let mut out: Vec<String> = (stdout.lines())
+        .filter(|l| l.contains("IMP201"))
+        .map(str::to_owned)
+        .collect();
+    out.sort();
+    assert!(!out.is_empty(), "{stdout}{stderr}");
+    out
+}
+
+/// `package.__init__` in a key of module patterns is the package alone, as the bare name is:
+/// the same reports. A name of a module is none written so, and a glob before it names nothing.
+#[test]
+fn package_init_names_the_package_alone() {
+    for (key, bare, rest) in [
+        ("importers", "shop.api", "forbid-imports = [\"os\"]"),
+        ("forbid-imports", "shop.db", "importers = [\"shop.api.*\"]"),
+        ("allow-imports", "shop.db", "importers = [\"shop.api.*\"]"),
+        ("entry-packages", "shop.db", "importers = [\"shop.api.*\"]"),
+        (
+            "exclude",
+            "shop.api.views",
+            "importers = [\"shop.api.*\"]\nforbid-imports = [\"*\"]",
+        ),
+    ] {
+        let reports = |entry: &str| {
+            let contract = format!("{NO_DB}{key} = [\"{entry}\"]\n{rest}\n");
+            let p = shop("package_init", "", &contract);
+            p.write("shop/api/__init__.py", "import os\n\nSEP = os.sep\n");
+            let (_, _, stderr) = p.heki(&["check"]);
+            assert!(lines(&stderr, "error: ").is_empty(), "{contract}: {stderr}");
+            import_reports(&p)
+        };
+        assert_eq!(reports(bare), reports(&format!("{bare}.__init__")), "{key}");
+    }
+    let p = shop(
+        "package_init_pair",
+        "",
+        &format!(
+            "{NO_DB}importers = [\"shop.api.*\"]\nforbid-imports = [\"shop.db.*\"]\n\
+             exclude = [{{ importer = \"shop.api.views\", imported = \"shop.db.__init__\" }}]\n"
+        ),
+    );
+    let reports = import_reports(&p);
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert!(reports[0].contains("shop.db.tables"), "{reports:?}");
+    let p = shop(
+        "package_init_nothing",
+        "",
+        &format!(
+            "{NO_DB}importers = [\"shop.*.__init__\"]\n\
+             forbid-imports = [\"shop.model.Order.__init__\"]\n"
+        ),
+    );
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 1, "{stderr}");
+    assert_eq!(
+        reported(&stderr),
+        [
+            "`importers` entry `shop.*.__init__` of import-boundaries `no-db` names no module in the analyzed files",
+            "`forbid-imports` entry `shop.model.Order.__init__` of import-boundaries `no-db` names no module in the analyzed files",
+        ],
+        "{stderr}"
+    );
+}
+
+/// An entry of `importers` or `entry-packages` can name project code only, so one whose first
+/// name no module has is an error, as one of `scopes` is, and names the modules like it. So is
+/// one name of a `{...}` group. A first name with a glob may match a module to come, a group with
+/// an empty alternative is one name, a namespace package and a package below a source root are
+/// modules, and a run over a part of the project judges nothing.
+#[test]
+fn an_importer_outside_the_project_is_an_error() {
+    let importers = |entry: &str| {
+        shop(
+            "importer_outside",
+            "",
+            &format!("{NO_DB}importers = [\"{entry}\"]\nforbid-imports = [\"os.path\"]\n"),
+        )
+    };
+    let of = "of import-boundaries `no-db`";
+    for (entry, text) in [
+        (
+            "shoop.api.*",
+            "names no module in the analyzed files; `shop.api.*` exists",
+        ),
+        (
+            "{shop,gen}.api.*",
+            "lists `gen.api.*`, which names no module in the analyzed files",
+        ),
+        ("gen{,_x}.*", "names no module in the analyzed files"),
+    ] {
+        let p = importers(entry);
+        let (code, stdout, stderr) = p.heki(&["check"]);
+        assert_eq!(code, 1, "{stdout}{stderr}");
+        assert_eq!(
+            lines(&stderr, "error: "),
+            [format!("`importers` entry `{entry}` {of} {text}")],
+            "{stderr}"
+        );
+        let (code, _, stderr) = p.heki(&["check", "shop/api"]);
+        assert_eq!(code, 0, "{stderr}");
+        assert!(reported(&stderr).is_empty(), "{stderr}");
+    }
+    for entry in ["*_x.*", "shop.ns.*", "shop{,_gen}.*"] {
+        let p = importers(entry);
+        let (code, stdout, stderr) = p.heki(&["check"]);
+        assert_eq!(code, 0, "{stdout}{stderr}");
+        assert!(reported(&stderr).is_empty(), "{entry}: {stderr}");
+    }
+    let p = shop(
+        "entry_package_outside",
+        "",
+        &format!("{NO_DB}entry-packages = [\"shoop.api\"]\n"),
+    );
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 1, "{stderr}");
+    assert_eq!(
+        lines(&stderr, "error: "),
+        [format!(
+            "`entry-packages` entry `shoop.api` {of} names no package with modules below it in the analyzed files; `shop.api` exists"
+        )],
+        "{stderr}"
+    );
+    let p = Project::new("importer_src_layout");
+    p.write(
+        "heki.toml",
+        &format!("{NO_DB}importers = [\"app.web.*\"]\nforbid-imports = [\"os\"]\n"),
+    )
+    .write("pyproject.toml", "[project]\nname = \"app\"\n")
+    .write("src/app/__init__.py", "")
+    .write("src/app/web/views.py", "X = 1\n");
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(reported(&stderr).is_empty(), "{stderr}");
+}
+
+/// A module pattern that names nothing comes with the patterns like it that name something: with
+/// a name misspelt at any place, and below the package that holds the modules of its name, where
+/// the source root is missing. A scope gets them when no function is like it.
+#[test]
+fn a_module_entry_names_the_modules_like_it() {
+    let nearest = |p: &Project| -> Vec<String> {
+        let (_, _, stderr) = p.heki(&["check"]);
+        (reported(&stderr).iter())
+            .map(|l| l.split_once("in the analyzed files").unwrap().1.to_owned())
+            .collect()
+    };
+    let p = shop(
+        "modules_alike",
+        "",
+        &format!(
+            "{NO_DB}importers = [\"shoop.api.*\", \"shop.apii.*\", \"shop.api.viewz\", \"zzz.api.*\", \
+             \"shoop.zzz\"]\nforbid-imports = [\"shop.dbb.engine\", \"shop.dbb.zzz\"]\n\
+             entry-packages = [\"*.zzz\"]\n\n\
+             [[effect-boundaries]]\nname = \"pure\"\nscopes = [\"shoop.api.*\", \"zzz.api.*\", \"shoop.db\"]\n\
+             forbid = [\"reads-environment\"]\n"
+        ),
+    );
+    assert_eq!(
+        nearest(&p),
+        [
+            "; `shop.api.*` exists",
+            "",
+            "; `shop.db` exists",
+            "; `shop.api.*` exists",
+            "; `shop.api.*` exists",
+            "; `shop.api.views` exists",
+            "",
+            "",
+            "; `shop.db.engine` exists",
+            "",
+            "",
+        ]
+    );
+    let p = Project::new("modules_alike_below");
+    p.write(
+        "heki.toml",
+        &format!("{NO_DB}importers = [\"shop.api.*\"]\nforbid-imports = [\"os\"]\n"),
+    )
+    .write("backend/__init__.py", "")
+    .write("backend/shop/api/views.py", "X = 1\n")
+    .write("other/shop/api/views.py", "X = 1\n")
+    .write("other/myshop/api/views.py", "X = 1\n");
+    assert_eq!(
+        nearest(&p),
+        ["; `backend.shop.api.*` or `other.shop.api.*` exist"]
+    );
+}
+
+/// A namespace package has no code of its own: named alone where a contract lists the code it
+/// judges or allows, it names nothing.
+#[test]
+fn a_namespace_package_alone_guards_nothing() {
+    let p = shop(
+        "namespace_alone",
+        "",
+        &format!(
+            "{NO_DB}importers = [\"shop.ns\"]\nforbid-imports = [\"os\"]\n\n\
+             [[effect-boundaries]]\nname = \"pure\"\nscopes = [\"shop.ns\"]\n\
+             forbid = [\"reads-environment\"]\n"
+        ),
+    );
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 1, "{stderr}");
+    let only = "names only the package `shop.ns`, which has no `__init__.py` in the analyzed files: `shop.ns.*` names the package and the modules below it";
+    assert_eq!(
+        lines(&stderr, "error: "),
+        [
+            format!("`scopes` entry `shop.ns` of effect-boundaries `pure` {only}"),
+            format!("`importers` entry `shop.ns` of import-boundaries `no-db` {only}"),
+        ],
+        "{stderr}"
+    );
 }
 
 /// An entry naming an empty package names something still when it names other code too: a
@@ -1426,12 +1829,13 @@ entry-packages = ["pkg", "pkg.zz", "pkg.store", "pkg.gone_entry.*"]
 /// The keys that may name code outside the project by its full name are judged when an entry's
 /// first name is a module of the project: an effect boundary's read and call targets and
 /// allowed callees, the producers of `readonly-returns` (a function or an attribute), and the
-/// module patterns of `import-boundaries` (each side of an import pair of `exclude`, a namespace
-/// package naming a module). `sys.platform`, `Absent.nothing`, `<stdlib>`, `tests.*`, and a
-/// forbidden third-party module the project never imports are not judged. An `entry-packages`
-/// entry is judged whatever its first name, as a package with a module below it: a package or a
-/// namespace package with a module below it is one, a module is not. A baseline records none of
-/// them and hides none.
+/// imported modules of `import-boundaries` (each side of an import pair of `exclude`, a namespace
+/// package naming a module). `sys.platform`, `Absent.nothing`, `<stdlib>`, and a forbidden
+/// third-party module the project never imports are not judged. An `importers` entry is judged
+/// whatever its first name (`tests.*`), and a namespace package named alone there has no code of
+/// its own. An `entry-packages` entry is judged whatever its first name too, as a package with a
+/// module below it: a package or a namespace package with a module below it is one, a module is
+/// not. A baseline records none of them and hides none.
 #[test]
 fn entries_whose_first_name_is_a_project_module_are_judged() {
     let p = braces_project(
@@ -1448,6 +1852,8 @@ fn entries_whose_first_name_is_a_project_module_are_judged() {
         "`producers` entry `pkg.store.gone` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
         "`producers` entry `pkg.store` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
         "`producers` entry `pkg` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
+        "`importers` entry `pkg.zz` of import-boundaries `imports` names only the package `pkg.zz`, which has no `__init__.py` in the analyzed files: `pkg.zz.*` names the package and the modules below it",
+        "`importers` entry `tests.*` of import-boundaries `imports` names no module in the analyzed files",
         "`importers` entry `pkg.gone` of import-boundaries `imports` names no module in the analyzed files",
         "`exclude` entry `pkg.gone_exempt` of import-boundaries `imports` names no module in the analyzed files",
         "`exclude` entry `{ importer = \"pkg.store\", imported = \"pkg.gone_pair\" }` of import-boundaries `imports` names no module in the analyzed files",
@@ -1534,8 +1940,8 @@ importers = ["store", "Base.gone"]
 /// module, so one starting at a module below the top level (`store.run`, `store.Base.op`) names
 /// nothing. A short name whose first name exists nowhere in the project (`gone`,
 /// `Absent.method`), a glob first name, and a standard library name (`json.loads`, also where
-/// the project has a module `json`) may name code outside the project and are not judged, nor
-/// are the module patterns of `import-boundaries`.
+/// the project has a module `json`) may name code outside the project and are not judged. The
+/// `importers` of `import-boundaries` name modules of the project only, by their full names.
 #[test]
 fn short_class_entries_are_judged_like_full_names() {
     let p = Project::new("unmatched_short_forms");
@@ -1568,6 +1974,8 @@ fn short_class_entries_are_judged_like_full_names() {
             "`producers` entry `Inner.gone` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
             "`producers` entry `store.Base.op` of readonly-returns `shared` names no function, method, or attribute in the analyzed files; `pkg.store.Base.op` exists",
             "`producers` entry `store.Base.gone` of readonly-returns `shared` names no function, method, or attribute in the analyzed files",
+            "`importers` entry `store` of import-boundaries `imports` names no module in the analyzed files; `pkg.store` exists",
+            "`importers` entry `Base.gone` of import-boundaries `imports` names no module in the analyzed files",
         ],
         "{stdout}{stderr}"
     );

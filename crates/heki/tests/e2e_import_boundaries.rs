@@ -3144,3 +3144,38 @@ unresolved = "report"
     assert_eq!(d201["certainty"], json!("exact"), "{d201:#}");
     assert_eq!(d202["certainty"], json!("heuristic"), "{d202:#}");
 }
+
+/// An import that `allow-imports` does not name, of a module below a package it names alone,
+/// comes with the pattern that names both, after the contract's message. A module of another
+/// package, and one below a package written as its `__init__`, comes with the message alone.
+#[test]
+fn a_not_allowed_submodule_names_the_star_form() {
+    let helps = |allowed: &str, message: &str| -> Vec<Value> {
+        let p = Project::new("imp_allowed_alone");
+        p.write(
+            "heki.toml",
+            &format!(
+                "[[import-boundaries]]\nname = \"api\"\nimporters = [\"shop.api\"]\n\
+                 allow-imports = [\"{allowed}\"]\n{message}"
+            ),
+        )
+        .write("shop/__init__.py", "")
+        .write(
+            "shop/api.py",
+            "import json\n\nfrom shop.db import engine\nfrom shop.db.tables import T\n",
+        )
+        .write("shop/db/__init__.py", "engine = 1\n")
+        .write("shop/db/tables.py", "T = 1\n");
+        (diagnostics(&p).iter())
+            .filter(|d| d["target"] != json!("shop.db.engine"))
+            .map(|d| d["help"].clone())
+            .collect()
+    };
+    let star = "`allow-imports` names `shop.db` only; `shop.db.*` names the modules below it too";
+    assert_eq!(helps("shop.db", ""), [json!(null), json!(star)]);
+    assert_eq!(
+        helps("shop.db", "message = \"ask first\"\n"),
+        [json!("ask first"), json!(format!("ask first; {star}"))]
+    );
+    assert_eq!(helps("shop.db.__init__", ""), [json!(null), json!(null)]);
+}

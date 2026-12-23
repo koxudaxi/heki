@@ -107,6 +107,13 @@ pub(super) fn entered_package<'n>(part: &NamePart, module: Imported<'n>) -> Opti
         .find(|&package| part.is_match(package) && enters(package))
 }
 
+/// The package that `text`, a module pattern, names alone by the name Python gives its file:
+/// `app.db` of `app.db.__init__`, which leaves the modules below it out as `app.db` does and says
+/// that this is meant. `None` for any other pattern, a glob of packages included.
+pub(crate) fn own_module(text: &str) -> Option<&str> {
+    (text.strip_suffix(".__init__")).filter(|package| !package.contains(['*', '?', '[']))
+}
+
 /// The `entry-packages` entry `text`, a package or a glob of packages: a group or a name of a
 /// module names no package.
 pub(crate) fn entry_package_part(
@@ -119,7 +126,7 @@ pub(crate) fn entry_package_part(
             context,
         });
     }
-    NamePart::new(text, text, context)
+    NamePart::new(own_module(text).unwrap_or(text), text, context)
 }
 
 /// A module an import loads, as a contract judges it.
@@ -203,6 +210,9 @@ impl ImportPattern {
                 pattern: text.to_owned(),
                 context,
             });
+        }
+        if let Some(package) = own_module(text) {
+            return Ok(Self::Module(NamePart::new(package, text, context)?));
         }
         if let Some((module, name)) = text.rsplit_once('.')
             && names
@@ -320,5 +330,5 @@ pub(super) fn module_part(text: &str, context: &'static str) -> Result<NamePart,
             context,
         });
     }
-    NamePart::new(text, text, context)
+    NamePart::new(own_module(text).unwrap_or(text), text, context)
 }

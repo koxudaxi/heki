@@ -7588,6 +7588,37 @@ fn names_like_entries_that_match_nothing_are_found_under_a_budget() {
     assert_eq!(named(12_000), few);
 }
 
+/// The modules like an entry that names none are found under the same budget: each of a thousand
+/// modules of a package is one part away from every entry with a wrong name there, and two
+/// thousand entries get names for as many of them as two hundred do.
+#[test]
+fn modules_like_entries_that_name_none_are_found_under_a_budget() {
+    let named = |entries: usize| {
+        let p = Project::new("bounds_nearest_modules");
+        for i in 0..1_000 {
+            p.write(&format!("pkg/module_{i}.py"), "X = 1\n");
+        }
+        let listed: Vec<String> = (0..entries).map(|i| format!("\"pkg.modul_{i}\"")).collect();
+        p.write(
+            "heki.toml",
+            &format!(
+                "[[import-boundaries]]\nname = \"near\"\nimporters = [{}]\nforbid-imports = [\"os\"]\n",
+                listed.join(", ")
+            ),
+        );
+        let (code, _, stderr) = p.heki(&["check"]);
+        assert_eq!(code, 1, "{stderr}");
+        let offers: Vec<&str> = (stderr.lines())
+            .filter(|l| l.starts_with("error: `importers` entry"))
+            .collect();
+        assert_eq!(offers.len(), entries, "{stderr}");
+        offers.iter().filter(|l| l.contains("exist")).count()
+    };
+    let few = named(200);
+    assert!((1..200).contains(&few), "{few}");
+    assert_eq!(named(2_000), few);
+}
+
 /// Thousands of references to a `call-owners` target, each a rebinding of one name that a long
 /// chain of phis carries to one use, `last` (with `references`): which values reach a use taking
 /// them is found in one walk of the function, not once per reference (a function twice as long

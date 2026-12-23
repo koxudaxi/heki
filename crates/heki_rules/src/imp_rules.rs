@@ -23,7 +23,7 @@ pub(crate) use dependencies::imp302;
 pub use development::development_import_files;
 pub(crate) use development::imp104;
 pub(crate) use lazy_listing::imp105_imp106;
-pub(crate) use patterns::entry_package_part;
+pub(crate) use patterns::{entry_package_part, own_module};
 
 use crate::allowance_uses::{AllowanceUses, EntryMarks, Judging};
 use crate::mut_rules::{contract_places, reports_unresolved};
@@ -170,6 +170,8 @@ struct ImportContract<'c> {
     label: String,
     note: Option<&'c str>,
     allowed: Imports,
+    /// The entries of `allow-imports`, as written.
+    allow_imports: &'c [String],
     /// The `forbid-imports` patterns, then the `entry-packages` ones from `entries_from` on.
     forbidden: Imports,
     entries_from: usize,
@@ -289,14 +291,27 @@ impl ImportContract<'_> {
     }
 
     /// The help of a report of the `broken` modules that `importer` imports: the contract's
-    /// `message`, or for a module below an entry package, where to import it from.
+    /// `message`, or for a module below an entry package, where to import it from; then, for a
+    /// module below a package that `allow-imports` names alone, the pattern naming both.
     fn help(&self, broken: &[(String, Breach)], importer: &str) -> Option<String> {
-        self.note.map(str::to_owned).or_else(|| {
+        let help = self.note.map(str::to_owned).or_else(|| {
             let package = (broken.iter())
                 .filter(|(_, breach)| breach.why == Why::Entry)
                 .find_map(|(name, breach)| self.entered(name, breach, importer))?;
             Some(format!("import it from `{package}`, or add it there"))
-        })
+        });
+        let below = |module: &str, package: &str| {
+            (module.strip_prefix(package)).is_some_and(|rest| rest.starts_with('.'))
+        };
+        let alone = (broken.iter())
+            .filter(|(_, breach)| breach.why == Why::NotAllowed)
+            .find_map(|(name, _)| self.allow_imports.iter().find(|entry| below(name, entry)));
+        let alone = alone.map(|package| {
+            format!(
+                "`allow-imports` names `{package}` only; `{package}.*` names the modules below it too"
+            )
+        });
+        crate::message_then_help(help.as_deref(), alone)
     }
 
     /// The text of a report saying why the import may break it, for one of `whys`.
@@ -476,6 +491,7 @@ impl<'c> ImportContracts<'c> {
                 label: heki_env::contract_label(&rule.name),
                 note: rule.message.as_deref(),
                 allowed,
+                allow_imports: &rule.allow_imports,
                 forbidden,
                 entries_from,
                 entries,

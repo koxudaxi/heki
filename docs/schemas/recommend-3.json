@@ -2503,6 +2503,12 @@
           "description": "The contracts' kind (`write-owners`), `lambda-parameters` for such a table, or\n`lint.inline-suppressions.allow` for a scope of an inline-suppression allow table.",
           "type": "string"
         },
+        "modules_below": {
+          "description": "For an entry naming a package alone (`shop.api`) in a key where that leaves reports out:\nhow many modules lie below the package, which the entry does not name.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
         "named_at_run_time": {
           "description": "The class family gets attributes named at run time, which may include the entry's:\nheki cannot tell whether it names one (judged only with\n`unmatched-contract-entries = \"error\"`).",
           "type": "boolean"

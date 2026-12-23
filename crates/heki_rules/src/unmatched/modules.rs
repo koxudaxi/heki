@@ -1,18 +1,50 @@
 //! The entries that name modules: whether a module pattern of `import-boundaries` names a module
-//! of the analyzed files, and packages whose `__init__.py` is no code an entry may name.
+//! of the analyzed files, the modules named like one that names none, and the entries that name a
+//! package alone: one without code of its own, or one whose modules they leave out.
 
-use super::{Missing, ProjectNames};
+use super::{Key, MAX_NAMED, Missing, ProjectNames, Shape, TableOf, UnmatchedEntry};
 use crate::{CheckContext, NamePart, RuleConfigError, has_glob_syntax};
 use heki_effect::FileSummary;
+use rustc_hash::{FxHashMap, FxHashSet};
+
+/// The keys in which an entry naming a package alone, without the modules below it, leaves
+/// reports out: what a contract judges, and what it forbids. In a key that allows code or
+/// imports it leaves more to report.
+const RESTRICTING_KEYS: [&str; 7] = [
+    "write-owners.forbidden-writers",
+    "read-owners.forbidden-readers",
+    "call-owners.forbidden-callers",
+    "effect-boundaries.scopes",
+    "import-boundaries.importers",
+    "import-boundaries.forbid-imports",
+    "import-boundaries.relative-imports",
+];
+
+/// The keys of module patterns that only modules of the project can match: a module outside it
+/// imports nothing heki judges, and a relative import stays in its package. An entry is judged
+/// whatever its first name, unless that is a glob, which may match a module to come.
+pub(super) const PROJECT_MODULES_ONLY: [&str; 2] = [
+    "import-boundaries.importers",
+    "import-boundaries.relative-imports",
+];
 
 impl ProjectNames<'_> {
-    /// What an entry naming nothing names none of when it names a package whose `__init__.py`
-    /// holds no code ([`Self::empty_packages`]): only that package, which leaves out the modules
-    /// below it, so it guards or allows nothing.
-    pub(super) fn names_only_empty_package(&self, entry: &str) -> Option<Missing> {
-        if !self.empty_packages.contains(entry) {
+    /// What an entry naming nothing names none of when it names a package that has no code of its
+    /// own: its `__init__.py` holds none ([`Self::empty_packages`]), or it has none, as a
+    /// namespace package. The entry names only that package, which leaves out the modules below
+    /// it, so it guards or allows nothing.
+    pub(super) fn names_no_code_of_package(
+        &self,
+        cx: &CheckContext<'_>,
+        entry: &str,
+    ) -> Option<Missing> {
+        let why = if self.empty_packages.contains(entry) {
+            "whose `__init__.py` holds no code"
+        } else if self.modules.contains(entry) && cx.decls.module(entry).is_none() {
+            "which has no `__init__.py` in the analyzed files"
+        } else {
             return None;
-        }
+        };
         let below = format!("{entry}.");
         let hint = if self.modules.iter().any(|m| m.starts_with(&below)) {
             format!(": `{entry}.*` names the package and the modules below it")
@@ -20,12 +52,192 @@ impl ProjectNames<'_> {
             String::new()
         };
         Some(Missing {
-            selection: Some(format!(
-                "names only the package `{entry}`, whose `__init__.py` holds no code{hint}"
-            )),
+            selection: Some(format!("names only the package `{entry}`, {why}{hint}")),
             ..Missing::new("module".to_owned(), Vec::new())
         })
     }
+}
+
+/// The modules of the analyzed files by the package above them (`""` for the top-level ones) and
+/// by their last name, each list in the order of the names.
+pub(super) struct ModuleNames<'a> {
+    below: FxHashMap<&'a str, Vec<&'a str>>,
+    by_last: FxHashMap<&'a str, Vec<&'a str>>,
+}
+
+impl<'a> ModuleNames<'a> {
+    fn new(modules: &FxHashSet<&'a str>) -> Self {
+        let mut sorted: Vec<&'a str> = modules.iter().copied().collect();
+        sorted.sort_unstable();
+        let mut out = Self {
+            below: FxHashMap::default(),
+            by_last: FxHashMap::default(),
+        };
+        for module in sorted {
+            let (package, last) = module.rsplit_once('.').unwrap_or(("", module));
+            out.below.entry(package).or_default().push(last);
+            out.by_last.entry(last).or_default().push(module);
+        }
+        out
+    }
+}
+
+/// The patterns like `entry`, a pattern of modules that names nothing, that `names_some` says
+/// name something, at most three: `entry` below the packages above the project's modules of that
+/// name (`backend.shop.api.*` of `shop.api.*`, where the source root of `shop` is missing), then
+/// `entry` with its first name that no module has replaced by the closest ones there.
+pub(super) fn nearest_modules<'a>(
+    names: &mut ProjectNames<'a>,
+    entry: &str,
+    names_some: impl Fn(&ProjectNames<'a>, &str) -> Result<bool, RuleConfigError>,
+) -> Result<Vec<String>, RuleConfigError> {
+    let literal = entry.split('.').take_while(|part| !has_glob_syntax(part));
+    let literal: Vec<&str> = literal.collect();
+    let Some(&last) = literal.last() else {
+        return Ok(Vec::new());
+    };
+    let modules = &names.modules;
+    let known = (names.module_names).get_or_insert_with(|| ModuleNames::new(modules));
+    let named = literal.join(".");
+    let rest = &entry[named.len()..];
+    let alike = known.by_last.get(last).map_or(&[][..], Vec::as_slice);
+    let below = format!(".{named}");
+    let mut like = (names.nearest_left).offer(alike.len(), || {
+        let above = alike.iter().filter(|module| module.ends_with(&below));
+        above.map(|module| format!("{module}{rest}")).collect()
+    });
+    let mut start = 0;
+    for part in literal {
+        let end = start + part.len();
+        if !modules.contains(&entry[..end]) {
+            let package = entry[..start].trim_end_matches('.');
+            let siblings = known.below.get(package).map_or(&[][..], Vec::as_slice);
+            like.extend((names.nearest_left).offer(siblings.len(), || {
+                let near = heki_env::problem::nearest(part, siblings.iter().copied());
+                (near.into_iter())
+                    .map(|name| format!("{}{name}{}", &entry[..start], &entry[end..]))
+                    .collect()
+            }));
+            break;
+        }
+        start = end + 1;
+    }
+    let mut out = Vec::new();
+    for pattern in like {
+        if out.len() < MAX_NAMED && names_some(names, &pattern)? {
+            out.push(pattern);
+        }
+    }
+    Ok(out)
+}
+
+/// Add to `found` the entries of `keys` that name a package alone in a key where that leaves
+/// reports out ([`RESTRICTING_KEYS`]): the modules below the package are not named, which a
+/// forgotten `.*` does without a report. An entry is meant when its list names a module below the
+/// package too, or when another key of its contract names `package.*`: both spellings stand side
+/// by side. A selector table says it is meant.
+pub(super) fn packages_alone(
+    cx: &CheckContext<'_>,
+    keys: &[Key<'_>],
+    names: &ProjectNames<'_>,
+    found: &mut Vec<UnmatchedEntry>,
+) {
+    let mut modules: Vec<&str> = names.modules.iter().copied().collect();
+    modules.sort_unstable();
+    let below = |package: &str| {
+        let inside = format!("{package}.");
+        let from = &modules[modules.partition_point(|m| *m < inside.as_str())..];
+        from.partition_point(|m| m.starts_with(&inside))
+    };
+    let mut told: FxHashMap<(&str, &str, String), usize> = FxHashMap::default();
+    for key in keys {
+        if !RESTRICTING_KEYS.contains(&key.context) {
+            continue;
+        }
+        let listed = patterns_of(key);
+        for (position, package) in &listed {
+            let Some(position) = *position else {
+                continue;
+            };
+            let count = below(package);
+            let inside = format!("{package}.");
+            let star = format!("{package}.*");
+            let of_contract = |k: &&Key<'_>| (k.kind(), k.index) == (key.kind(), key.index);
+            if count == 0
+                || listed.iter().any(|(_, other)| other.starts_with(&inside))
+                || (keys.iter().filter(of_contract))
+                    .any(|k| patterns_of(k).iter().any(|(_, other)| *other == star))
+                || guards_nothing(cx, names, key.context, package)
+            {
+                continue;
+            }
+            let (entry, _) = key.entries.iter()[position];
+            let at = *(told.entry((key.context, entry, package.clone()))).or_insert_with(|| {
+                let missing = Missing {
+                    selection: Some(alone_text(cx, key, (package, count))),
+                    names_something: true,
+                    modules_below: u32::try_from(count).unwrap_or(u32::MAX),
+                    ..Missing::new("module".to_owned(), Vec::new())
+                };
+                super::record(found, (key.kind(), key.key()), entry, vec![(None, missing)])[0]
+            });
+            found[at].held_by(cx, key, position);
+        }
+    }
+}
+
+/// The patterns the entries of `key` list, each written out of its braces, with the position of
+/// its entry: none for the modules a function table names, which are no entries of their own.
+fn patterns_of(key: &Key<'_>) -> Vec<(Option<usize>, String)> {
+    let mut out = Vec::new();
+    let mut add = |position: Option<usize>, pattern: &str| {
+        let forms = heki_env::glob::alternatives(pattern).unwrap_or_default();
+        out.extend(forms.into_iter().flatten().map(|form| (position, form)));
+    };
+    for (position, (entry, table)) in key.entries.iter().into_iter().enumerate() {
+        match table {
+            None => add(Some(position), entry),
+            Some(TableOf::Function(table)) => table.modules.iter().for_each(|m| add(None, m)),
+            Some(_) => {}
+        }
+    }
+    out
+}
+
+/// Whether the entry `package` of the key `context` is reported as one that names no code
+/// ([`ProjectNames::names_no_code_of_package`]). An import of such a package is one a contract may
+/// name.
+fn guards_nothing(
+    cx: &CheckContext<'_>,
+    names: &ProjectNames<'_>,
+    context: &str,
+    package: &str,
+) -> bool {
+    !matches!(
+        context,
+        "import-boundaries.forbid-imports" | "import-boundaries.relative-imports"
+    ) && names.names_no_code_of_package(cx, package).is_some()
+}
+
+/// What an entry of `key` naming `package` alone leaves out, `count` modules, and the ways to
+/// write what is meant.
+fn alone_text(cx: &CheckContext<'_>, key: &Key<'_>, (package, count): (&str, usize)) -> String {
+    let (modules, all) = match count {
+        1 => ("module".to_owned(), "both"),
+        _ => (format!("{count} modules"), "all of them"),
+    };
+    let star = format!("the {modules} below it: write `{package}.*` for {all}");
+    if cx.decls.module(package).is_none() {
+        return format!("names only the package `{package}`, not {star}");
+    }
+    let meant = match key.shape {
+        Shape::Definition(_) => format!("{{ modules = [\"{package}\"] }}"),
+        _ => format!("{package}.__init__"),
+    };
+    let file = package.replace('.', "/");
+    format!(
+        "names only `{file}/__init__.py`, not {star}, or `{meant}` if only the package is meant"
+    )
 }
 
 /// Whether the module of `file` holds no code: it binds no name and imports none (under
@@ -49,39 +261,51 @@ pub(crate) fn holds_no_code(file: &FileSummary) -> bool {
 /// files or a package holding one, as `import` finds a namespace package too, or, where the list
 /// takes names (`takes_names`), name a name a project module binds (`app.billing.Invoice`), as
 /// the import of it reads it, or a glob of the names of one.
-pub(super) fn judge_module(
-    cx: &CheckContext<'_>,
-    names: &ProjectNames<'_>,
+pub(super) fn judge_module<'a>(
+    cx: &CheckContext<'a>,
+    names: &mut ProjectNames<'a>,
     entry: &str,
     (context, takes_names): (&'static str, bool),
 ) -> Result<Option<Missing>, RuleConfigError> {
-    let part = NamePart::new(entry, entry, context)?;
-    let binds = |module: &str, name: &str| {
-        has_glob_syntax(name) || cx.decls.module(module).is_some_and(|m| m.may_bind(name))
+    let names_some = |names: &ProjectNames<'a>, entry: &str| {
+        let part = NamePart::new(entry, entry, context)?;
+        let binds = |module: &str, name: &str| {
+            has_glob_syntax(name) || cx.decls.module(module).is_some_and(|m| m.may_bind(name))
+        };
+        Ok(names.modules.iter().any(|m| part.is_match(m))
+            || takes_names
+                && (entry.rsplit_once('.')).is_some_and(|(module, name)| {
+                    let module = NamePart::new(module, entry, context);
+                    module.is_ok_and(|p| {
+                        names
+                            .modules
+                            .iter()
+                            .any(|m| p.is_match(m) && binds(m, name))
+                    })
+                }))
     };
-    let named = names.modules.iter().any(|m| part.is_match(m))
-        || takes_names
-            && (entry.rsplit_once('.')).is_some_and(|(module, name)| {
-                let module = NamePart::new(module, entry, context);
-                module.is_ok_and(|p| {
-                    names
-                        .modules
-                        .iter()
-                        .any(|m| p.is_match(m) && binds(m, name))
-                })
-            });
-    Ok((!named).then(|| Missing::new("module".to_owned(), Vec::new())))
+    if names_some(names, entry)? {
+        return Ok(None);
+    }
+    let nearest = nearest_modules(names, entry, names_some)?;
+    Ok(Some(Missing::new("module".to_owned(), nearest)))
 }
 
 /// An `entry-packages` entry naming no package of the analyzed files with a module below it.
 pub(super) fn judge_package(
-    names: &ProjectNames<'_>,
+    names: &mut ProjectNames<'_>,
     entry: &str,
     context: &'static str,
 ) -> Result<Option<Missing>, RuleConfigError> {
-    let part = crate::imp_rules::entry_package_part(entry, context)?;
-    let named = (names.modules.iter())
-        .any(|m| (m.match_indices('.')).any(|(end, _)| part.is_match(&m[..end])));
+    let names_some = |names: &ProjectNames<'_>, entry: &str| {
+        let part = crate::imp_rules::entry_package_part(entry, context)?;
+        Ok((names.modules.iter())
+            .any(|m| (m.match_indices('.')).any(|(end, _)| part.is_match(&m[..end]))))
+    };
+    if names_some(names, entry)? {
+        return Ok(None);
+    }
+    let nearest = nearest_modules(names, entry, names_some)?;
     let names_no = "package with modules below it".to_owned();
-    Ok((!named).then(|| Missing::new(names_no, Vec::new())))
+    Ok(Some(Missing::new(names_no, nearest)))
 }

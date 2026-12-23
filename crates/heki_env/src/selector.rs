@@ -879,7 +879,9 @@ impl FunctionTable {
         };
         let mut table = toml::Table::new();
         table.insert("modules".to_owned(), list(modules));
-        table.insert(EXCLUDE.to_owned(), list(exclude));
+        if !exclude.is_empty() {
+            table.insert(EXCLUDE.to_owned(), list(exclude));
+        }
         function_table(&table).expect("a table of modules and exclude entries")
     }
 }
