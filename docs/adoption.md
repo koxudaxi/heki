@@ -1,7 +1,8 @@
 # Adopting heki in a Code Base
 
-An existing code base usually has findings you cannot fix at once. Two commands, run in the
-project root, set heki up for it
+An existing code base usually has findings you cannot fix at once. Start with the workflow of
+[Continuous integration](#continuous-integration): it fails a pull request only on what it adds. Two
+commands, run in the project root, then show today's findings, record them and add walls
 ([Set up a repository](getting-started.md#set-up-a-repository-heki-init)):
 
 1. `uvx heki check` runs the default rules, with no configuration.
@@ -16,7 +17,7 @@ Look over `heki.toml` before you commit it. Each wall is a decision once you kee
 that breaks one fails the run. The [starter recipes](#starter-recipes) below are the common setups
 as blocks to copy. The rest of this page goes further:
 
-1. Run heki in [pre-commit](#pre-commit) and [continuous integration](#continuous-integration).
+1. Run heki in [pre-commit](#pre-commit).
 2. [Roll out more rules](#rolling-out-rules): contracts for your shared state, and the opt-in
    rules where they matter.
 3. For a library, save [effect snapshots](#effect-snapshots-mut103) of its public functions.
@@ -34,15 +35,17 @@ package.
 
 ### Add heki to an existing project in one pull request
 
-Run the default rules, then let `heki init` write the configuration with the walls the code keeps
-and a baseline of today's findings:
+Commit the workflow of [Continuous integration](#continuous-integration). It needs no configuration,
+and old findings do not fail it.
+
+To keep the walls the code has today too, run `heki init`. Its baseline of today's findings lets the
+pre-commit hook pass on them:
 
 ```console
-$ uvx heki==0.36.0 check
 $ uvx heki==0.36.0 init --contracts high
 ```
 
-Look over `heki.toml`, then commit the files `heki init` wrote with the hook and the CI step:
+Look over `heki.toml`, then commit the files `heki init` wrote with the hook:
 
 ```yaml
 # .pre-commit-config.yaml
@@ -53,14 +56,9 @@ repos:
       - id: heki   # heki check --touched on the staged files
 ```
 
-```yaml
-# A step of the CI job, with uv installed
-- run: uvx heki==0.36.0 check
-```
-
-The hook shows the reports in and through the staged files, and every regression of the
-baseline. The CI step checks the whole project. Both fail on new exact errors and on a change
-that breaks a wall `heki init` enabled.
+The hook fails on new exact errors and on a change that breaks a wall. The workflow looks at the
+changed code, so it passes a wall crossing that a change causes in an import it leaves alone. The
+action with `since: none` checks the whole project and catches it.
 
 ### An async web or database service
 
@@ -775,6 +773,51 @@ that touch them only: a stale entry elsewhere is left to a run over the whole pr
 
 ## Continuous integration
 
+Start with this workflow. It fails a pull request only on what it adds, so it needs no baseline:
+
+=== "GitHub Action"
+
+    ```yaml
+    # .github/workflows/heki.yml
+    name: heki
+    on: pull_request
+    permissions:
+      contents: read
+    jobs:
+      heki:
+        runs-on: ubuntu-latest
+        steps:
+          - uses: actions/checkout@v7
+          - uses: koxudaxi/heki@v0.36.0
+    ```
+
+    The action fetches the base commit and runs the heki release its tag names (`with: version:` sets
+    another). On `push`, and with `since: none`, it checks the whole project, so a project without a
+    baseline runs it on `pull_request` only.
+
+=== "Without the action"
+
+    ```yaml
+        # In place of the two steps
+        steps:
+          - uses: actions/checkout@v7
+            with:
+              fetch-depth: 0   # for the base branch
+          - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+          - run: uvx heki==0.36.0 check --since "origin/${BASE}"
+            env:
+              BASE: ${{ github.base_ref }}
+    ```
+
+The other setups:
+
+- `uvx heki==0.36.0 check`, the whole project, with a [Ratchet baseline](#ratchet-baselines): take it
+  when the job should also fail on a new report in code the change neither touches nor calls through.
+- [`--touched`](#a-list-of-changed-files): take it when another tool gives you the changed files, as
+  pre-commit does.
+- [The comparison with the base branch](coding-agents.md#the-whole-setup-end-to-end): take it when a
+  pull request must not hide a report behind an old comment or give a public function a new effect.
+
 A run fails (exit code 1) on an exact report of an `error` rule: a bug that can be critical, such
 as a call that blocks the event loop (`EFF101`). It also fails on a file that does not parse or
 decode (`invalid-syntax`). Warnings (slower code, or a bug that is rarely
@@ -784,37 +827,11 @@ code, the reports of the default rules and `invalid-syntax` are warnings too. To
 them in [`lint.fail`](configuration.md#rule-selection-toolhekilint)
 (`fail = ["EFF109", "invalid-syntax"]`).
 A contract table makes the reports of its contract fail the run unless it sets `fail = false`, and
-`fail-on = "warning"` in `[tool.heki.lint]` (or `--fail-on warning`) makes every one of them fail it. A
-code base with errors today records them in a [Ratchet baseline](#ratchet-baselines) first, so
-that the job fails only on new ones. [`heki recommend`](recommend.md) says how many reports fail
-the run now.
+`fail-on = "warning"` in `[tool.heki.lint]` (or `--fail-on warning`) makes every one of them fail it.
+[`heki recommend`](recommend.md) says how many reports fail the run now.
 
-=== "GitHub Action (diff-only PR gate)"
-
-    ```yaml
-    # On pull requests, runs `heki check --since <base-sha>` automatically,
-    # preserving cross-file analysis and blocking newly added inline suppressions
-    # (`# heki: ignore`, `# noqa`, `# type: ignore`, ...) with no baseline needed.
-    # The tag is the heki release the action runs (`with: version:` sets another).
-    - uses: koxudaxi/heki@v0.36.0
-    ```
-
-=== "GitHub Actions annotations"
-
-    ```yaml
-    - run: uvx heki==0.36.0 check --output-format github
-    ```
-
-=== "Code scanning (SARIF)"
-
-    ```yaml
-    # The job needs `permissions: security-events: write`.
-    - run: uvx heki==0.36.0 check --output-format sarif > heki.sarif
-    - uses: github/codeql-action/upload-sarif@v4
-      if: always()
-      with:
-        sarif_file: heki.sarif
-    ```
+In GitHub Actions (`GITHUB_ACTIONS=true`), `heki check` writes annotations. To keep the text output
+there, pass `--output-format full`, or set `HEKI_OUTPUT_FORMAT` (any format) in the job's `env`.
 
 Each annotation is one workflow command at the reported location: its title names the rule
 (`heki EFF101`, `heki EFF101 (heuristic)` for a heuristic report), and its body is the message followed by one
@@ -824,30 +841,41 @@ setting (`heki unmatched-contract-entries`), and a file heki could not read or p
 annotation titled `heki`.
 
 The level of an annotation is its report's severity, as in the JSON, SARIF, and text formats.
-An `error` fails the run, so an `error` annotation reads as a failure. Warnings do not fail the
-step. A heuristic report, and in test code a report of a default rule or of a file that does not
+A heuristic report, and in test code a report of a default rule or of a file that does not
 parse, is a `warning` unless `lint.severity` sets its severity or the
 configuration makes it fail (`lint.fail`, or a contract with `fail = true`), which makes it an
-`error`. `fail-on = "warning"` in `[tool.heki.lint]` (or `--fail-on warning`) makes warnings
-fail the step, as in pre-commit, and a heuristic report stays a warning that fails the run. The reports of a contract with
+`error`. With `fail-on = "warning"`, a heuristic report stays a warning that fails the run. The reports of a contract with
 [`fail = true`](contracts/index.md#failing-on-a-contract) and of a rule
 [`lint.fail`](configuration.md#rule-selection-toolhekilint) names are `error` annotations.
 
-In GitHub Actions (`GITHUB_ACTIONS=true`), `heki check` writes these annotations without
-`--output-format github`. To keep the text output there, pass `--output-format full`, or set
-`HEKI_OUTPUT_FORMAT` (any format) in the job's `env`: it applies whenever the option is not given.
+For code scanning, write SARIF:
 
-One run is enough with either format: the heki step fails the job on what fails the run. With
-SARIF, the upload step runs after a failed heki step too (`if: always()`), so the alerts of a
-failing run are uploaded as well.
-
-On a pull request, a project with old findings can drop in a diff-only PR gate with zero baseline
-using `heki check --since <ref>` (or the `koxudaxi/heki@v0.36.0` GitHub Action above, which passes
-`--since` automatically on pull requests):
-
-```console
-$ uvx heki==0.36.0 check --since origin/main
+```yaml
+# The job needs `permissions: security-events: write`.
+- run: uvx heki==0.36.0 check --output-format sarif > heki.sarif
+- uses: github/codeql-action/upload-sarif@v4
+  if: always()
+  with:
+    sarif_file: heki.sarif
 ```
+
+- findings become code-scanning alerts, warnings included. One that fails the run (exit code
+  `1`) fails the step, and the upload still runs.
+- a configuration or read error (exit code `2`) still fails the step. A file heki could not read
+  is an `error` notification of the run (`invocations[0].toolExecutionNotifications`, with
+  `executionSuccessful: false`), and the results of the other files are kept. A file that does
+  not parse or decode is a result of its own (`invalid-syntax`).
+- a configuration or baseline entry a setting judges (an unmatched contract entry under
+  `unmatched-contract-entries`, an unused allowance, a baseline entry that matched no report) is a
+  notification of the run at the entry (`invocations[0].toolConfigurationNotifications`, the
+  setting as `descriptor.id`). An `error` one fails the step (exit code `1`), and the run reads
+  `executionSuccessful: false`.
+- results carry the message, the location, the call chain (`relatedLocations`), and the help
+  (`properties.help`). SARIF's `rules[].help` is one text per rule, and a report's help can name
+  the object it is about.
+
+For custom tooling, `--output-format json` gives every field: see
+[Coding Agents](coding-agents.md#before-finishing-heki-check).
 
 `--since <ref>` still analyzes the whole project for cross-file soundness, then reports only
 findings on added or modified lines, in touched functions, or with a call-chain hop on a changed
@@ -889,8 +917,9 @@ printed on stderr in every output format. heki does not analyze the base for thi
 the change has no other finding, the count may include reports `<ref>` had, and the line says that
 `--heuristic` lists only the ones it did not have.
 
-When you already manage a file list yourself (for example in pre-commit), `--touched` filters by
-explicit paths instead:
+### A list of changed files
+
+`--touched` filters by explicit paths. After a checkout with `fetch-depth: 0`:
 
 ```yaml
 - run: git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore' | xargs -0 -r uvx heki==0.36.0 check --touched
@@ -926,26 +955,6 @@ variable before it is tested, so the test holds under `set -o pipefail` too:
   env:
     BASE: ${{ github.base_ref }}
 ```
-
-With SARIF:
-
-- findings become code-scanning alerts, warnings included. One that fails the run (exit code
-  `1`) fails the step, and the upload still runs.
-- a configuration or read error (exit code `2`) still fails the step. A file heki could not read
-  is an `error` notification of the run (`invocations[0].toolExecutionNotifications`, with
-  `executionSuccessful: false`), and the results of the other files are kept. A file that does
-  not parse or decode is a result of its own (`invalid-syntax`).
-- a configuration or baseline entry a setting judges (an unmatched contract entry under
-  `unmatched-contract-entries`, an unused allowance, a baseline entry that matched no report) is a
-  notification of the run at the entry (`invocations[0].toolConfigurationNotifications`, the
-  setting as `descriptor.id`). An `error` one fails the step (exit code `1`), and the run reads
-  `executionSuccessful: false`.
-- results carry the message, the location, the call chain (`relatedLocations`), and the help
-  (`properties.help`). SARIF's `rules[].help` is one text per rule, and a report's help can name
-  the object it is about.
-
-For custom tooling, `--output-format json` gives every field: see
-[Coding Agents](coding-agents.md#before-finishing-heki-check).
 
 ### Auditing inline suppressions
 
@@ -1005,7 +1014,8 @@ to any `--output-format`:
   code, and the command exits with 2 when the file cannot be written.
 
 A CI job can run the check on the base branch and on the change, and fail on an entry the change
-adds. Check the base out from its protected ref, so that the change cannot alter the comparison:
+adds. Check the base out from its protected ref (`fetch-depth: 0`), so that the change cannot alter
+the comparison:
 
 ```yaml
 - run: |

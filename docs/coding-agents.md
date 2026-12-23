@@ -54,15 +54,16 @@ $ heki check --since HEAD
 
 ## Before finishing: `heki check`
 
-A change is done when `heki check` at the project root exits with 0. The configuration and its
-baseline decide what fails, so an agent needs one run at the end and no heki call while it works:
+A change is done when the check of your CI job exits with 0 at the project root. That is
+`heki check --since origin/main` for the [workflow for pull requests](adoption.md#continuous-integration),
+and `heki check` for a job that checks the whole project with a
+[baseline](adoption.md#ratchet-baselines). An agent needs one run at the end and no heki call while it
+works:
 
-- With a [Stop hook](#a-stop-hook-for-claude-code) (Claude Code), the hook runs `heki check` once
-  when the agent ends its turn. Exit code 0 ends the turn with no extra one, and exit code 1 hands
-  the failing reports back to the agent, once.
+- With a [Stop hook](#a-stop-hook-for-claude-code) (Claude Code), the hook runs it once when the agent
+  ends its turn, and hands a failing run back, once.
 - Without a hook, the lines of [Architecture rules with agents](#architecture-rules-with-agents)
-  in `AGENTS.md` ask the agent to run `heki check` once at the project root before it finishes,
-  and to fix what makes it exit with 1.
+  in `AGENTS.md` ask the agent to run it.
 
 On demand, when a task calls for them: `--touched` for only the reports a change reaches,
 [`heki inspect <function>`](#what-a-function-does-heki-inspect-experimental) for what a function
@@ -254,6 +255,8 @@ and `heki init --agents-md` writes them:
 >   definition of done: do not edit them or add `# heki: ignore` or `# noqa` unless the maintainer
 >   asks, since a check loosened to pass no longer checks the change.
 
+Without a baseline, write `heki check --since origin/main` in the first line.
+
 The `message` of a contract is what the agent reads as the fix, so write it as an instruction.
 Say in it why the wall exists and where the code goes instead: heki adds up to three allowed
 functions that do the same to the help (`allowed_examples`), and the reason lets an agent pick the
@@ -432,26 +435,38 @@ Before approving a pull request that adds or changes contracts:
 ### A Stop hook for Claude Code
 
 A [Stop hook](https://code.claude.com/docs/en/hooks) runs when Claude Code is about to end its turn.
-With it, the agent needs no heki call while it works. The script below runs `heki check` and, when
-it does not pass, sends the text to the agent and keeps it working: exit code 1 (findings that
-fail the run) and exit code 2 (a run that could not check, such as a baseline that cannot be read
-or a configuration error) alike. Exit code 2 of the hook means "block, and read stderr". On the
-first stop, only a missing `heki` on the path lets the turn end without a check. The hook input has
-`stop_hook_active`, which is `true` while Claude Code is already continuing because of a stop hook.
-The script stops blocking then, so it hands a failing or broken run back once per stop and never
-loops.
+The script runs the check and, when it does not pass, sends the text to the agent and keeps it
+working: on findings that fail the run (exit code 1) and on a run that could not check, such as a
+configuration error (exit code 2). It does so once per stop: `stop_hook_active` in the hook input is
+`true` while Claude Code continues because of a stop hook.
+
+Its second line has the arguments. Give the hook the check your CI job runs:
+
+- `check --since origin/main` for the
+  [workflow for pull requests](adoption.md#continuous-integration), which needs no baseline (`main`
+  stands for your default branch)
+- `check` for a job that checks the whole project with a [baseline](adoption.md#ratchet-baselines)
 
 ```sh
 #!/bin/sh
+set -- check --since origin/main
 cd "${CLAUDE_PROJECT_DIR}" || exit 0
 input=$(cat)
 case $input in
   *'"stop_hook_active":true'* | *'"stop_hook_active": true'*) exit 0 ;;
 esac
-command -v heki >/dev/null 2>&1 || exit 0
-report=$(heki check 2>&1) && exit 0
+if command -v heki >/dev/null 2>&1; then
+  set -- heki "$@"
+elif command -v uvx >/dev/null 2>&1; then
+  set -- uvx heki "$@"
+else
+  echo "heki checked nothing: neither heki nor uvx is on the path" >&2
+  exit 1   # shown to you, and the turn ends
+fi
+report=$("$@" 2>&1) && exit 0
+echo "heki check did not pass"
 printf '%s\n' "$report" >&2
-exit 2
+exit 2   # sent to the agent
 ```
 
 Save it as `.claude/hooks/heki-stop.sh`, make it executable with `chmod +x .claude/hooks/heki-stop.sh`, and
@@ -468,10 +483,6 @@ the hook is found and `heki check` runs on the whole project:
 }
 ```
 
-Run on a project with findings that are already known, it would block every turn. Record them in
-a baseline that the configuration names, as `heki init` does when `heki check` reports something:
-the script's `heki check` reads it, so that only new findings count.
-
 ### The whole setup, end to end
 
 One pull request adds the walls, and every later pull request, from a person or an agent, runs
@@ -487,9 +498,8 @@ against them. Replace `app` with your package.
 
     Look over `heki.toml` before you commit it. Each enabled table is a decision once you keep it.
 
-2. Add the walls the team wants beyond those to `heki.toml`, and replace the
-   `inline-suppressions = "report"` line that `heki init` wrote under `[lint]` with
-   `[lint.inline-suppressions]` (keeping both is a duplicate TOML key). Their reports fail the run.
+2. Add the walls the team wants beyond those to `heki.toml`. Put `baseline` at the top, and write the
+   two `lint` tables in place of the `[lint]` table of `heki init`. Their reports fail the run.
    heki reads the first of `heki.toml`, `.heki.toml`, and `pyproject.toml` it finds and does not
    merge them: a project that already has `[tool.heki]` in `pyproject.toml` must move every
    setting into `heki.toml` (without the `tool.heki` prefix), or they stop applying:
@@ -497,6 +507,9 @@ against them. Replace `app` with your package.
     ```toml
     # heki.toml
     baseline = "heki-baseline.toml"
+
+    [lint]
+    extend-select = ["MUT103"]   # step 5 compares the effects of public functions
 
     [lint.inline-suppressions]
     deny = "all"   # every suppression comment, heki's and other tools', is a report
@@ -579,8 +592,9 @@ against them. Replace `app` with your package.
               new=$(diff "$RUNNER_TEMP/base.keys" "$RUNNER_TEMP/head.keys" | grep '^>' || true)
               test -z "$new" || { echo "New inline suppressions:"; echo "$new"; exit 1; }
               (cd ../base && uvx heki==0.36.0 snapshot --config "$GITHUB_WORKSPACE/heki.toml" --target-version "$TARGET" > "$RUNNER_TEMP/base-summary.json")
-              uvx heki==0.36.0 check --select MUT103 --fail-on warning --no-baseline --target-version "$TARGET" --snapshot "$RUNNER_TEMP/base-summary.json" \
-                --report-suppressed "$RUNNER_TEMP/mut103.json"
+              uvx heki==0.36.0 check --select MUT103 --no-baseline --target-version "$TARGET" --snapshot "$RUNNER_TEMP/base-summary.json" \
+                --report-suppressed "$RUNNER_TEMP/mut103.json" --output-format github > "$RUNNER_TEMP/mut103.txt" || test "$?" -eq 1
+              if grep "title=heki MUT103" "$RUNNER_TEMP/mut103.txt"; then exit 1; fi
               keys "$RUNNER_TEMP/mut103.json" > "$RUNNER_TEMP/mut103.keys"
               test ! -s "$RUNNER_TEMP/mut103.keys" || { echo "Effect changes hidden by inline suppressions:"; cat "$RUNNER_TEMP/mut103.keys"; exit 1; }
     ```
@@ -589,19 +603,18 @@ against them. Replace `app` with your package.
     request cannot change what it is compared with. The `MUT103` comparison needs the same
     settings on both sides: the base snapshot is made with the pull request's `heki.toml`
     (`--config`) and the same `--target-version` as the check, so a pull request that changes
-    the settings does not make unchanged code look different. The settings change itself is a
-    change to a protected file. That `heki.toml` enables `MUT103` (`extend-select =
-    ["MUT103"]`): a snapshot records the effect summaries only then. The first audit has no
-    snapshot to compare with, so it does not see a `# heki: ignore[MUT103]`. The last run ignores the baseline (`--no-baseline`): an entry the baseline already holds for
-    `MUT103` would otherwise hide a function that gained an effect, and the step would pass. It writes its own audit file, and any entry in it fails the
-    step, since the base compared with its own snapshot has no `MUT103` report to hide.
+    the settings does not make unchanged code look different. The first audit has no snapshot to
+    compare with, so it does not see a `# heki: ignore[MUT103]`. The last run ignores the baseline (`--no-baseline`), where a `MUT103`
+    entry could hide a function that gained an effect. It then also lists the old suppression
+    comments, so the step reads only its `MUT103` reports. Any entry in its audit file fails the step,
+    since the base compared with its own snapshot has no `MUT103` report to hide. The other runs warn
+    that there is no `.heki-summary-snapshot.json`: this setup commits none.
     The base checkout sits next to the project (`../base`), not inside it, so that heki does not
     analyze it too.
 
-6. For Claude Code, add the [Stop hook](#a-stop-hook-for-claude-code) and register it in
-   `.claude/settings.json`: the agent then sees a failing report before it ends its turn, not
-   after CI. Its `heki check` reads the baseline `heki.toml` names, and it needs `heki` on the
-   path (`uv tool install heki`).
+6. For Claude Code, add the [Stop hook](#a-stop-hook-for-claude-code) with the arguments `check`, as
+   in the first step of the workflow, and register it in `.claude/settings.json`: the agent then sees
+   a failing report before it ends its turn.
 
 7. Install the [skill](#install-the-skill) (experimental) and commit it, so that every clone has it, and put the
    three lines of [Architecture rules with agents](#architecture-rules-with-agents) in `AGENTS.md`
@@ -610,8 +623,8 @@ against them. Replace `app` with your package.
    (`--skill codex` for Codex) in a shell without a terminal. Without it:
 
     ```console
-    $ heki skill install --agent claude-code
-    $ heki skill install --agent codex
+    $ uvx heki skill install --agent claude-code
+    $ uvx heki skill install --agent codex
     ```
 
 What each layer catches: the hook gives the agent the report at once, the first CI step fails a

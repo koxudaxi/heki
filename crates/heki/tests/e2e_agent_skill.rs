@@ -503,14 +503,15 @@ fn the_long_help_links_the_documentation() {
     }
 }
 
-/// The Stop hook script of the page, run as Claude Code runs it from a subdirectory: a run that
+/// The Stop hook script of the page, run as Claude Code runs it from a subdirectory. It runs
+/// `heki`, or `uvx heki` without one, and without both it says that nothing was checked. A run that
 /// fails or that could not check (exit code 1 or 2) goes back to the agent with heki's output,
-/// once, and a clean run, a hook that is already continuing, and a missing `heki` let the turn
-/// end.
+/// once. A clean run and a hook that is already continuing let the turn end.
 #[cfg(unix)]
 #[test]
 fn the_stop_hook_hands_a_failing_or_broken_run_back_once() {
     use std::io::Write as _;
+    use std::os::unix::fs::PermissionsExt;
     use std::process::{Command, Stdio};
     let page = repo_file(PAGE);
     let after = page
@@ -521,10 +522,33 @@ fn the_stop_hook_hands_a_failing_or_broken_run_back_once() {
     let script = script.split_once("```").unwrap().0;
     let p = Project::new("stop_hook");
     p.write(".claude/hooks/heki-stop.sh", script)
-        .write("a.py", "x = 1\n")
-        .write("sub/b.py", "y = 2\n");
+        .write("a.py", "names = list({}).sort()\n")
+        .write("sub/b.py", "y = 2\n")
+        .write(".gitignore", "/bin/\n");
+    let git = |args: &[&str]| {
+        let identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+        let out = Command::new("git")
+            .args(identity)
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&p.dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "base"]);
+    git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
     let bin = p.dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
+    // The path of the hook holds these alone: a system directory may have a `uvx` of its own.
+    let path = std::env::var_os("PATH").unwrap();
+    for tool in ["sh", "cat", "git"] {
+        let mut places = std::env::split_paths(&path).map(|dir| dir.join(tool));
+        let found = places.find(|file| file.is_file()).unwrap();
+        std::os::unix::fs::symlink(found, bin.join(tool)).unwrap();
+    }
     let hook = |input: &str| -> (i32, String) {
         let mut sh = Command::new("sh");
         for (key, value) in heki_command().get_envs() {
@@ -536,7 +560,8 @@ fn the_stop_hook_hands_a_failing_or_broken_run_back_once() {
         let mut child = (sh.arg(p.dir.join(".claude/hooks/heki-stop.sh")))
             .current_dir(p.dir.join("sub"))
             .env("CLAUDE_PROJECT_DIR", &p.dir)
-            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("HEKI_EXE", heki_exe())
+            .env("PATH", &bin)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -549,26 +574,41 @@ fn the_stop_hook_hands_a_failing_or_broken_run_back_once() {
             .write_all(input.as_bytes())
             .unwrap();
         let out = child.wait_with_output().unwrap();
-        (
-            out.status.code().unwrap(),
-            String::from_utf8(out.stderr).unwrap(),
-        )
+        let code = out.status.code().unwrap();
+        // With a blank stdout, Claude Code takes `No such file` in stderr for a missing script.
+        assert_eq!(code == 2, !out.stdout.is_empty(), "{out:?}");
+        (code, String::from_utf8(out.stderr).unwrap())
     };
     let stop = r#"{"hook_event_name": "Stop", "stop_hook_active": false}"#;
     let again = r#"{"hook_event_name": "Stop", "stop_hook_active": true}"#;
-    // No `heki` on the path.
-    assert_eq!(hook(stop), (0, String::new()));
-    std::os::unix::fs::symlink(heki_exe(), bin.join("heki")).unwrap();
-    assert_eq!(hook(stop), (0, String::new()));
-    // A report that fails the run (exit code 1).
-    p.write(
-        "a.py",
-        "import time\n\n\nasync def handler():\n    time.sleep(1)\n",
-    );
-    let (code, stderr) = hook(stop);
-    assert_eq!(code, 2, "{stderr}");
-    assert!(stderr.contains("a.py:5:5: EFF101"), "{stderr}");
-    assert_eq!(hook(again), (0, String::new()));
+    // Neither `heki` nor `uvx` on the path: Claude Code shows the message, and the turn ends.
+    let nothing = "heki checked nothing: neither heki nor uvx is on the path\n";
+    assert_eq!(hook(stop), (1, nothing.to_owned()));
+    // `uvx heki` first, then an installed `heki`: the report `main` has lets the turn end, and one
+    // the change adds goes back (exit code 1).
+    for command in ["uvx", "heki"] {
+        if command == "uvx" {
+            let uvx = "#!/bin/sh\nshift\nexec \"${HEKI_EXE}\" \"$@\"\n";
+            p.write("bin/uvx", uvx);
+            std::fs::set_permissions(bin.join("uvx"), PermissionsExt::from_mode(0o755)).unwrap();
+        } else {
+            std::fs::remove_file(bin.join("uvx")).unwrap();
+            std::os::unix::fs::symlink(heki_exe(), bin.join("heki")).unwrap();
+        }
+        p.write("sub/b.py", "y = 2\n");
+        assert_eq!(hook(stop), (0, String::new()), "{command}");
+        p.write(
+            "sub/b.py",
+            "import time\n\n\nasync def handler():\n    time.sleep(1)\n",
+        );
+        let (code, stderr) = hook(stop);
+        assert_eq!(code, 2, "{command}: {stderr}");
+        assert!(
+            stderr.contains("sub/b.py:5:5: EFF101") && !stderr.contains("MUT119"),
+            "{command}: {stderr}"
+        );
+        assert_eq!(hook(again), (0, String::new()), "{command}");
+    }
     // A baseline that cannot be read (exit code 2), as after its deletion.
     p.write(
         "pyproject.toml",

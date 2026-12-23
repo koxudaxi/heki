@@ -86,7 +86,7 @@ nobody reads. Wait for the user's answer before writing either.
    decide with the user before recording it.
 4. Add the pre-commit hook and the CI job from
    [Adopting heki](https://heki.koxudaxi.dev/adoption/#pre-commit). The hook passes the staged
-   files to `--touched`; CI runs the whole project.
+   files to `--touched`; the job compares a pull request with its base.
 5. For Claude Code, offer the
    [Stop hook](https://heki.koxudaxi.dev/coding-agents/#a-stop-hook-for-claude-code): it runs
    `heki check` once when the agent ends its turn and hands a failing run back to it. Add it when
