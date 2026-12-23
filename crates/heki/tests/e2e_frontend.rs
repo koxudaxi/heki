@@ -2119,8 +2119,16 @@ fn the_short_rule_page_has_claim_example_and_fix() {
             doc.contains("\nUse instead:\n"),
             "{page}"
         );
-        let blocks = 1 + usize::from(page.contains("\nUse instead:\n"));
-        assert_eq!(page.matches("\n```\n").count(), blocks, "{page}");
+        // Every block of the example is there, a configuration or the code before an edit too.
+        let (_, example) = doc.split_once("\n## Example\n").unwrap();
+        let example = example.split("\n## ").next().unwrap();
+        let wrong = example.split("Use instead:").next().unwrap();
+        for block in wrong.split("```").skip(1).step_by(2) {
+            assert!(
+                page.contains(&format!("```{block}```\n")),
+                "{block}: {page}"
+            );
+        }
     }
 }
 
@@ -2135,6 +2143,14 @@ fn the_short_rule_page_says_when_the_rule_runs() {
         (
             "IMP201",
             "Runs when the configuration declares `import-boundaries`. Tier: exact. Severity: error.",
+        ),
+        (
+            "EFF107",
+            "Runs when selected, for example with `--extend-select EFF107`. Tier: heuristic. Severity: warning.",
+        ),
+        (
+            "MUT201",
+            "Runs when the configuration declares `write-owners`. Tier: heuristic. Severity: error.",
         ),
     ] {
         let (_, page, _) = heki(&["rule", rule]);

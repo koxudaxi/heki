@@ -41,6 +41,13 @@ impl RuleMeta {
         }
     }
 
+    /// The severity a run with the default settings gives the rule's reports of its own tier
+    /// ([`Self::report_severity`]): a contract fails the run unless it says `fail = false`.
+    pub fn severity_by_default(&self) -> Severity {
+        let fails = self.activation == Activation::Contract;
+        self.report_severity(&HekiConfig::default(), self.certainty, fails, false, false)
+    }
+
     /// The severity `lint.severity` gives the rule, by code or name, when it names the rule.
     pub(crate) fn configured_severity(&self, config: &HekiConfig) -> Option<Severity> {
         let named =
