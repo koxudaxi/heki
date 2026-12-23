@@ -56,8 +56,9 @@ repos:
       - id: heki   # heki check --touched on the staged files
 ```
 
-The hook shows the reports in and through the staged files, and every regression of the
-baseline. Like the workflow, it fails on new exact errors and on a change that breaks a wall.
+The hook fails on new exact errors and on a change that breaks a wall. The workflow looks at the
+changed code, so it passes a wall crossing that a change causes in an import it leaves alone. The
+action with `since: none` checks the whole project and catches it.
 
 ### An async web or database service
 
@@ -791,8 +792,8 @@ Start with this workflow. It fails a pull request only on what it adds, so it ne
     ```
 
     The action fetches the base commit and runs the heki release its tag names (`with: version:` sets
-    another). On `push` it compares with the commit before the push. When there is none, as for a new
-    branch or tag, or with `since: none`, it checks the whole project.
+    another). On `push`, and with `since: none`, it checks the whole project, so a project without a
+    baseline runs it on `pull_request` only.
 
 === "Without the action"
 
@@ -801,9 +802,11 @@ Start with this workflow. It fails a pull request only on what it adds, so it ne
         steps:
           - uses: actions/checkout@v7
             with:
-              fetch-depth: 0   # for `origin/main`
+              fetch-depth: 0   # for the base branch
           - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-          - run: uvx heki==0.36.0 check --since origin/main
+          - run: uvx heki==0.36.0 check --since "origin/${BASE}"
+            env:
+              BASE: ${{ github.base_ref }}
     ```
 
 The other setups:
@@ -841,8 +844,7 @@ The level of an annotation is its report's severity, as in the JSON, SARIF, and 
 A heuristic report, and in test code a report of a default rule or of a file that does not
 parse, is a `warning` unless `lint.severity` sets its severity or the
 configuration makes it fail (`lint.fail`, or a contract with `fail = true`), which makes it an
-`error`. `fail-on = "warning"` in `[tool.heki.lint]` (or `--fail-on warning`) makes warnings
-fail the step, as in pre-commit, and a heuristic report stays a warning that fails the run. The reports of a contract with
+`error`. With `fail-on = "warning"`, a heuristic report stays a warning that fails the run. The reports of a contract with
 [`fail = true`](contracts/index.md#failing-on-a-contract) and of a rule
 [`lint.fail`](configuration.md#rule-selection-toolhekilint) names are `error` annotations.
 

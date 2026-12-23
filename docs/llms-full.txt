@@ -91,9 +91,10 @@ branch that adds the HTTP call to `app/users.py` gets the `EFF101` report at `gr
 does not touch. Errors the base had do not fail it, so it needs no baseline. A new suppression
 comment (`# heki: ignore`, `# noqa`, `# type: ignore`) fails it too.
 
-Without the action, run `uvx heki==0.36.0 check --since origin/main` after a checkout with
-`fetch-depth: 0`. A [Stop hook](https://heki.koxudaxi.dev/coding-agents/#a-stop-hook-for-claude-code)
-runs the same check when a coding agent ends its turn.
+Without the action, run `uvx heki==0.36.0 check --since "origin/${GITHUB_BASE_REF}"` after a checkout
+with `fetch-depth: 0`. A
+[Stop hook](https://heki.koxudaxi.dev/coding-agents/#a-stop-hook-for-claude-code) runs the same check
+when a coding agent ends its turn.
 [Other CI setups](https://heki.koxudaxi.dev/adoption/#continuous-integration)
 
 Any release can change what heki reports, so pin it in `.pre-commit-config.yaml`:
@@ -832,8 +833,9 @@ repos:
       - id: heki   # heki check --touched on the staged files
 ```
 
-The hook shows the reports in and through the staged files, and every regression of the
-baseline. Like the workflow, it fails on new exact errors and on a change that breaks a wall.
+The hook fails on new exact errors and on a change that breaks a wall. The workflow looks at the
+changed code, so it passes a wall crossing that a change causes in an import it leaves alone. The
+action with `since: none` checks the whole project and catches it.
 
 ### An async web or database service
 
@@ -1567,8 +1569,8 @@ Start with this workflow. It fails a pull request only on what it adds, so it ne
     ```
 
     The action fetches the base commit and runs the heki release its tag names (`with: version:` sets
-    another). On `push` it compares with the commit before the push. When there is none, as for a new
-    branch or tag, or with `since: none`, it checks the whole project.
+    another). On `push`, and with `since: none`, it checks the whole project, so a project without a
+    baseline runs it on `pull_request` only.
 
 === "Without the action"
 
@@ -1577,9 +1579,11 @@ Start with this workflow. It fails a pull request only on what it adds, so it ne
         steps:
           - uses: actions/checkout@v7
             with:
-              fetch-depth: 0   # for `origin/main`
+              fetch-depth: 0   # for the base branch
           - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-          - run: uvx heki==0.36.0 check --since origin/main
+          - run: uvx heki==0.36.0 check --since "origin/${BASE}"
+            env:
+              BASE: ${{ github.base_ref }}
     ```
 
 The other setups:
@@ -1617,8 +1621,7 @@ The level of an annotation is its report's severity, as in the JSON, SARIF, and 
 A heuristic report, and in test code a report of a default rule or of a file that does not
 parse, is a `warning` unless `lint.severity` sets its severity or the
 configuration makes it fail (`lint.fail`, or a contract with `fail = true`), which makes it an
-`error`. `fail-on = "warning"` in `[tool.heki.lint]` (or `--fail-on warning`) makes warnings
-fail the step, as in pre-commit, and a heuristic report stays a warning that fails the run. The reports of a contract with
+`error`. With `fail-on = "warning"`, a heuristic report stays a warning that fails the run. The reports of a contract with
 [`fail = true`](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract) and of a rule
 [`lint.fail`](https://heki.koxudaxi.dev/configuration/#rule-selection-toolhekilint) names are `error` annotations.
 
@@ -2397,7 +2400,7 @@ and `heki check` for a job that checks the whole project with a
 works:
 
 - With a [Stop hook](https://heki.koxudaxi.dev/coding-agents/#a-stop-hook-for-claude-code) (Claude Code), the hook runs it once when the agent
-  ends its turn, and hands a failing run back to the agent, once.
+  ends its turn, and hands a failing run back, once.
 - Without a hook, the lines of [Architecture rules with agents](https://heki.koxudaxi.dev/coding-agents/#architecture-rules-with-agents)
   in `AGENTS.md` ask the agent to run it.
 
@@ -2779,7 +2782,8 @@ configuration error (exit code 2). It does so once per stop: `stop_hook_active` 
 Its second line has the arguments. Give the hook the check your CI job runs:
 
 - `check --since origin/main` for the
-  [workflow for pull requests](https://heki.koxudaxi.dev/adoption/#continuous-integration), which needs no baseline
+  [workflow for pull requests](https://heki.koxudaxi.dev/adoption/#continuous-integration), which needs no baseline (`main`
+  stands for your default branch)
 - `check` for a job that checks the whole project with a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines)
 
 ```sh

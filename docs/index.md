@@ -83,9 +83,10 @@ branch that adds the HTTP call to `app/users.py` gets the `EFF101` report at `gr
 does not touch. Errors the base had do not fail it, so it needs no baseline. A new suppression
 comment (`# heki: ignore`, `# noqa`, `# type: ignore`) fails it too.
 
-Without the action, run `uvx heki==0.36.0 check --since origin/main` after a checkout with
-`fetch-depth: 0`. A [Stop hook](coding-agents.md#a-stop-hook-for-claude-code)
-runs the same check when a coding agent ends its turn.
+Without the action, run `uvx heki==0.36.0 check --since "origin/${GITHUB_BASE_REF}"` after a checkout
+with `fetch-depth: 0`. A
+[Stop hook](coding-agents.md#a-stop-hook-for-claude-code) runs the same check
+when a coding agent ends its turn.
 [Other CI setups](adoption.md#continuous-integration)
 
 Any release can change what heki reports, so pin it in `.pre-commit-config.yaml`:

@@ -10,7 +10,7 @@ inputs:
     required: false
     default: ""
   since:
-    description: "Git ref to diff against (`heki check --since <ref>`). When omitted, it is the base commit of a pull request and the commit before a push. A push without one (a new branch or tag) and `none` check the whole project."
+    description: "Git ref to diff against (`heki check --since <ref>`). On pull requests, defaults to the pull request base SHA when omitted; set to `none` to check the whole repository."
     required: false
     default: ""
   args:
@@ -42,7 +42,6 @@ runs:
         HEKI_ACTION_PATHS: ${{ inputs.paths }}
         HEKI_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         HEKI_PR_BASE_REF: ${{ github.base_ref }}
-        HEKI_PUSH_BEFORE: ${{ github.event.before }}
       run: |
         set -euo pipefail
         pkg="heki"
@@ -57,10 +56,6 @@ runs:
         if [ -z "$since" ] && [ -n "$HEKI_PR_BASE_SHA" ]; then
           since="$HEKI_PR_BASE_SHA"
           auto_since=true
-        elif [ -z "$since" ] && [[ "$HEKI_PUSH_BEFORE" =~ [1-9a-f] ]]; then
-          if git cat-file -e "${HEKI_PUSH_BEFORE}^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$HEKI_PUSH_BEFORE" 2>/dev/null; then
-            since="$HEKI_PUSH_BEFORE"
-          fi
         fi
         if [ -n "$since" ] && [ "$since" != "none" ]; then
           if ! git rev-parse --verify --quiet "${since}^{tree}" >/dev/null 2>&1; then

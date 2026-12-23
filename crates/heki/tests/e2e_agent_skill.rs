@@ -542,6 +542,13 @@ fn the_stop_hook_hands_a_failing_or_broken_run_back_once() {
     git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
     let bin = p.dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
+    // The path of the hook holds these alone: a system directory may have a `uvx` of its own.
+    let path = std::env::var_os("PATH").unwrap();
+    for tool in ["sh", "cat", "git"] {
+        let mut places = std::env::split_paths(&path).map(|dir| dir.join(tool));
+        let found = places.find(|file| file.is_file()).unwrap();
+        std::os::unix::fs::symlink(found, bin.join(tool)).unwrap();
+    }
     let hook = |input: &str| -> (i32, String) {
         let mut sh = Command::new("sh");
         for (key, value) in heki_command().get_envs() {
@@ -554,7 +561,7 @@ fn the_stop_hook_hands_a_failing_or_broken_run_back_once() {
             .current_dir(p.dir.join("sub"))
             .env("CLAUDE_PROJECT_DIR", &p.dir)
             .env("HEKI_EXE", heki_exe())
-            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("PATH", &bin)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

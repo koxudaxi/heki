@@ -61,7 +61,7 @@ and `heki check` for a job that checks the whole project with a
 works:
 
 - With a [Stop hook](#a-stop-hook-for-claude-code) (Claude Code), the hook runs it once when the agent
-  ends its turn, and hands a failing run back to the agent, once.
+  ends its turn, and hands a failing run back, once.
 - Without a hook, the lines of [Architecture rules with agents](#architecture-rules-with-agents)
   in `AGENTS.md` ask the agent to run it.
 
@@ -443,7 +443,8 @@ configuration error (exit code 2). It does so once per stop: `stop_hook_active` 
 Its second line has the arguments. Give the hook the check your CI job runs:
 
 - `check --since origin/main` for the
-  [workflow for pull requests](adoption.md#continuous-integration), which needs no baseline
+  [workflow for pull requests](adoption.md#continuous-integration), which needs no baseline (`main`
+  stands for your default branch)
 - `check` for a job that checks the whole project with a [baseline](adoption.md#ratchet-baselines)
 
 ```sh
