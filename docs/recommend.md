@@ -419,7 +419,7 @@ order of this table. A key of a wall has few patterns, so that a person can revi
 | `role` | `app.*.repository` never imports `app.*.service` | the modules named `service` make at least 20 imports of those named `repository` and none goes back, with at least 10 modules on each side |
 | `foundation` | `app.core.*` imports only itself from `app`. What it imports from outside `app` is not judged | at least 20 modules, or a third of the others, import the package, and it imports at most two other places |
 | `private` | a private module (`_name`) is imported only inside its own package ([Private modules](contracts/imports.md#private-modules)) | packages make at least 5 imports of their own private modules, and nothing imports one from outside its package. A private module of the top package belongs to all of it and does not count |
-| `tests` | `app` never imports `tests.*`. The test code inside `app` is left out | the package `tests` or `test` beside the project's package has at least 3 test modules, the project's package at least 5 modules, and none of them imports it. The patterns that leave the test code out match no other module of the project |
+| `tests` | `app` never imports `tests.*`. The test code inside `app` is left out | the package `tests` or `test` beside the project's package has at least 3 test modules, the project's package at least 5 modules, and none of them imports it. At most three names cover the test code inside the package |
 
 The contract trial below declares the walls too. A wall it reports nothing for goes into the block,
 and `heki init --contracts high` enables it. A wall that imports in at most three files cross is

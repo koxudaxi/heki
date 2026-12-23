@@ -1062,21 +1062,24 @@ fn test_code_inside_the_package_is_no_crossing() {
         ),
         serde_json::json!(["app.a.test.*", "app.a.tests.*", "app.b.c.tests.*"])
     );
-    let four = ["app.a.tests", "app.b.tests", "app.c.test", "app.d.test"];
-    let four = four.map(|package| format!("{package}.test_a"));
+    // A wall names at most three of them, and leaves none out in silence.
+    let more = |inside: &[&str], name: &str| {
+        let mut tree = tested("tests", 5, 3);
+        for module in inside {
+            tree.module(module, &[]);
+        }
+        tree.walls(name)
+    };
+    let modules = ["app.test_0", "app.test_1", "app.test_2", "app.test_3"];
+    assert_eq!(more(&modules[..3], "walls_tests_three"), clean("tests"));
+    assert_eq!(more(&modules, "walls_tests_beside"), []);
+    let packages = ["app.a.tests.t", "app.b.tests.t", "app.c.tests.t"];
     assert_eq!(
-        excluded(&four.each_ref().map(String::as_str), "walls_tests_four"),
-        serde_json::json!(["app.*.test.*", "app.*.tests.*"])
-    );
-    // Four test modules beside the code are too many to name.
-    let mut tree = tested("tests", 5, 3);
-    for name in names("app.test_", 4) {
-        tree.module(&name, &[]);
-    }
-    let report = recommended(&tree.write("walls_tests_beside"));
-    assert_eq!(
-        report["import_walls"]["walls"][0]["entry"]["exclude"],
-        Value::Null
+        more(
+            &[&packages[..], &["app.conftest"]].concat(),
+            "walls_tests_four"
+        ),
+        []
     );
 }
 
@@ -1113,9 +1116,6 @@ fn a_tests_wall_excludes_no_module_of_the_program() {
         stdout.starts_with("app/foo/test.py:1:8: IMP201 "),
         "{stdout}"
     );
-    // More test packages than a wall names take a pattern, which would match the module.
-    let four = ["app.a.test", "app.b.test", "app.c.test", "app.d.test"];
-    assert_eq!(with(&four, &[]).walls("walls_test_module_four"), []);
 }
 
 #[test]

@@ -257,7 +257,7 @@ impl<'a> Structure<'a> {
         let (top, evidence) = (TEST_PACKAGES.map(|top| (top, modules(top))).into_iter())
             .find(|&(_, n)| n >= TEST_MODULES)?;
         let about = format!("{top}.*");
-        let exclude = self.tests_inside().into_iter();
+        let exclude = self.tests_inside()?.into_iter();
         Some(Shown {
             form: WallForm::Tests,
             rule: ImportBoundaryRule {
@@ -274,32 +274,22 @@ impl<'a> Structure<'a> {
         })
     }
 
-    /// Patterns of the test code inside the root package: each test package and each test module
-    /// beside the code by its name, when they are few. Of more, the names test packages have, and
-    /// the modules are left out.
-    fn tests_inside(&self) -> Vec<String> {
-        let (mut packages, mut names, mut modules) =
-            (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    /// The test packages and the test modules beside the code inside the root package, each by its
+    /// name: a pattern for several could name a module of the program too. `None` when they are
+    /// more than a wall lists.
+    fn tests_inside(&self) -> Option<Vec<String>> {
+        let mut found = BTreeSet::new();
         for test in self.tests.iter().filter(|t| is_below(t, &self.root)) {
             let parts: Vec<&str> = test.split('.').collect();
-            let below = &parts[self.depth..];
-            match below.iter().position(|part| TEST_PACKAGES.contains(part)) {
-                Some(at) => {
-                    packages.insert(format!("{}.*", parts[..=self.depth + at].join(".")));
-                    let anywhere = if at == 0 { "" } else { "*." };
-                    names.insert(self.below_root(&format!("{anywhere}{}.*", below[at])));
-                }
-                None => {
-                    modules.insert(test.clone());
-                }
-            }
+            let package = parts[self.depth..]
+                .iter()
+                .position(|part| TEST_PACKAGES.contains(part));
+            found.insert(match package {
+                Some(at) => format!("{}.*", parts[..=self.depth + at].join(".")),
+                None => test.clone(),
+            });
         }
-        if packages.len() + modules.len() <= MAX_PATTERNS {
-            packages.extend(modules);
-            return packages.into_iter().collect();
-        }
-        let few = packages.len() <= MAX_PATTERNS;
-        (if few { packages } else { names }).into_iter().collect()
+        (found.len() <= MAX_PATTERNS).then(|| found.into_iter().collect())
     }
 
     /// The packages only the modules assembling the program import, each importing the rest: the
