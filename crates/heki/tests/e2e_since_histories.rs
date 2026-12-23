@@ -467,6 +467,22 @@ fn renamed_entries(
     toml::to_string(&file).unwrap()
 }
 
+/// The baseline `text` without the entries of suppression comments that `now`, a baseline of the
+/// tree compared with it, has not. They hold no report there, and an entry whose function is gone
+/// would give its site to a new comment, which `--since` judges by its line.
+fn without_moved_comments(text: &str, now: &str) -> String {
+    let (mut file, now): (toml::Table, toml::Table) = (text.parse().unwrap(), now.parse().unwrap());
+    let place = |e: &toml::Value| ["path", "qualname", "target"].map(|key| e[key].to_string());
+    let is_comment = |e: &toml::Value| e["rule_code"].as_str() == Some("inline-suppression");
+    let there: BTreeSet<[String; 3]> = (now["entries"].as_array().unwrap().iter())
+        .filter(|entry| is_comment(entry))
+        .map(place)
+        .collect();
+    let entries = file["entries"].as_array_mut().unwrap();
+    entries.retain(|entry| !is_comment(entry) || there.contains(&place(entry)));
+    toml::to_string(&file).unwrap()
+}
+
 /// The lines the changes of a history add or modify, by the resolved path of their file.
 struct AddedLines {
     dir: PathBuf,
@@ -632,7 +648,9 @@ fn compare(seed: usize) -> Compared {
         .collect();
     let entries = std::fs::read_to_string(&of_base).unwrap();
     let entries = renamed_entries(&entries, &renamed, &modules_of(&old), &modules_of(&h.dir));
-    std::fs::write(&of_now, entries).unwrap();
+    heki(&h.dir, &[&record[..], &[&recorded]].concat());
+    let recorded_now = std::fs::read_to_string(&recorded).unwrap();
+    std::fs::write(&of_now, without_moved_comments(&entries, &recorded_now)).unwrap();
     let (not_in_base, _) = reports(&h.dir, &["--baseline", &of_now]);
 
     let (of_tree, _) = reports(&h.dir, &[]);
@@ -663,9 +681,7 @@ fn compare(seed: usize) -> Compared {
     assert_eq!(shown, expected, "history {seed} in {}", h.dir.display());
 
     // Beside a recorded baseline that holds some of the reports, a report is new to both.
-    heki(&h.dir, &[&record[..], &[&recorded]].concat());
-    let entries = std::fs::read_to_string(&recorded).unwrap();
-    let kept: String = (entries.lines())
+    let kept: String = (recorded_now.lines())
         .filter(|line| !line.contains("rule_code = ") || h.rng.one_in(2))
         .map(|line| format!("{line}\n"))
         .collect();
