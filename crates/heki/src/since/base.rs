@@ -16,7 +16,7 @@ use heki_effect::code_kind::is_test_module;
 use heki_effect::{ProjectDecls, ProjectTree, module_prefix};
 use heki_env::TestFiles;
 use heki_rules::matching_code_families;
-use heki_rules::project::{Facts, Indexed, ProjectSources, is_suppression_report, own_path};
+use heki_rules::project::{Facts, Indexed, ProjectSources, own_path};
 use rustc_hash::FxHashMap;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -73,7 +73,7 @@ impl Base {
         let names = NamesNow::of(&indexed, project, renamed);
         let key_path = indexed.project.baseline_key();
         let recorded = |diags: &mut [Diagnostic]| {
-            judge_all_but_comments(diags);
+            judge_all(diags);
             let counts = baseline_counts(diags, &key_path, BaselineVersion::default());
             let counts = counts.into_iter();
             let counts = counts.filter_map(|(key, sites)| Some((names.key(key)?, sites)));
@@ -261,11 +261,11 @@ impl<'b> NamesNow<'b> {
     }
 }
 
-/// Let the comparison judge every report but those on suppression comments, which their line
-/// alone decides: also a report of a contract that no recorded baseline may hold.
-pub(super) fn judge_all_but_comments(diags: &mut [Diagnostic]) {
+/// Let the comparison judge every report, also one of a contract that no recorded baseline may
+/// hold.
+pub(super) fn judge_all(diags: &mut [Diagnostic]) {
     for d in diags {
-        d.baseline_never = is_suppression_report(&d.rule_code);
+        d.baseline_never = false;
     }
 }
 

@@ -10,7 +10,7 @@ mod base;
 use crate::check::{log_line, shown_text};
 use crate::{CheckArgs, OutputFormat};
 use anyhow::Result;
-use base::{Base, judge_all_but_comments};
+use base::{Base, judge_all};
 use heki_ast::raw_ast::{ExceptHandler, Stmt};
 use heki_ast::{LineIndex, Ranged, Span};
 use heki_diagnostics::{Diagnostic, FileLines, RatchetBaseline, TextEdit, UnresolvedSite};
@@ -337,7 +337,7 @@ impl ResolvedSince {
     /// Whether `diags`, or the files of `project` that do not parse, have a report of the changes
     /// that the base may have had.
     pub(crate) fn compares(&self, diags: &[Diagnostic], project: &ProjectSources<()>) -> bool {
-        (diags.iter()).any(|d| !is_suppression_report(&d.rule_code) && self.matches(d))
+        diags.iter().any(|d| self.matches(d))
             || (project.errors.iter()).any(|e| self.files.contains_key(&e.path))
     }
 
@@ -347,7 +347,7 @@ impl ResolvedSince {
     /// base had. The base is analyzed only when a report is left to compare.
     pub(crate) fn keep(&self, diags: &mut Vec<Diagnostic>, all: &[Diagnostic], run: SinceRun<'_>) {
         diags.retain(|d| self.matches(d));
-        if diags.iter().any(|d| !is_suppression_report(&d.rule_code))
+        if !diags.is_empty()
             && let Some([old, _]) = self.base.reports(run)
         {
             let there = leave_out(diags, all, old, run.0);
@@ -450,7 +450,7 @@ fn leave_out(
     project: &ProjectSources<()>,
 ) -> Vec<Diagnostic> {
     let mut judged = all.to_vec();
-    judge_all_but_comments(&mut judged);
+    judge_all(&mut judged);
     let new = regressed(old, &judged, &project.baseline_key());
     let mut all = all.iter().zip(new);
     let mut is_new = |d: &Diagnostic| all.find(|(of, _)| *of == d).is_some_and(|(_, new)| new);

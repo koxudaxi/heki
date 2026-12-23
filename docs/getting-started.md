@@ -167,7 +167,7 @@ base of `origin/main` and `HEAD`. The report above is in `app/api.py`, a file th
 change: its chain runs through the changed lines of `app/users.py`. The `MUT119` report in
 `app/teams.py` stays out, as `main` has it.
 
-A `# noqa`, `# type: ignore`, or `# heki: ignore` comment on an added or modified line is
+A new `# noqa`, `# type: ignore`, or `# heki: ignore` comment on an added or modified line is
 reported too and fails the run. `lint.inline-suppressions = { deny = ["heki"] }` in the
 configuration limits this to the comments that silence heki, and
 `lint.inline-suppressions = "allow"` turns it off.

@@ -374,7 +374,7 @@ base of `origin/main` and `HEAD`. The report above is in `app/api.py`, a file th
 change: its chain runs through the changed lines of `app/users.py`. The `MUT119` report in
 `app/teams.py` stays out, as `main` has it.
 
-A `# noqa`, `# type: ignore`, or `# heki: ignore` comment on an added or modified line is
+A new `# noqa`, `# type: ignore`, or `# heki: ignore` comment on an added or modified line is
 reported too and fails the run. `lint.inline-suppressions = { deny = ["heki"] }` in the
 configuration limits this to the comments that silence heki, and
 `lint.inline-suppressions = "allow"` turns it off.
@@ -1666,13 +1666,14 @@ note: 2 report(s) in the changed code were there at `origin/main` and do not fai
 To know them, heki also analyzes the project as it was at the merge base of `<ref>` and `HEAD`, in
 memory: the files Git has in that commit, with the text they had. The configuration, the ignore
 files, the Python environment and the files Git ignores are those of the run. It does so only when
-the change has a finding to compare, and such a run takes up to twice as long. The two sides are
-matched as a [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) matches its entries: by rule, path, function,
-target, the number of sites, and exact against heuristic. So a second blocking call of the same
-kind in a function is new and shows both, a finding that turns from heuristic to exact is new, and
-renaming a function brings its findings back. A file that Git shows as renamed keeps its findings,
-unless it moves out of the [test code](https://heki.koxudaxi.dev/configuration/#rule-selection-toolhekilint): what was a
-warning there may be an error in its new place, so its findings are new.
+the change has a finding or a suppression comment to compare, and such a run takes up to twice as
+long. The two sides are matched as a [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) matches its entries: by
+rule, path, function, target, the number of sites, and exact against heuristic. So a second blocking
+call of the same kind in a function is new and shows both, a finding that turns from heuristic to
+exact is new, and renaming a function brings its findings back. A file that Git shows as renamed
+keeps its findings, unless it moves out of the
+[test code](https://heki.koxudaxi.dev/configuration/#rule-selection-toolhekilint): what was a warning there may be an error
+in its new place, so its findings are new.
 A contract that names the new name of a renamed module finds nothing in the old one, so its
 findings are new. With a baseline configured, a finding fails the run only when neither the
 baseline nor `<ref>` has it. heki reports every finding of the change, and the note says why, when
@@ -1683,9 +1684,16 @@ Python file changed.
 `--since` also denies the suppression comments of every tool on added and modified lines, as
 [`lint.inline-suppressions = { deny = "all" }`](https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions) does,
 so a new `# type: ignore`, `# noqa: E501`, or `# heki: ignore` in a pull request fails the run. A
-comment on a line the change leaves alone is not reported. A project that wants only heki's own
-comments checked sets `lint.inline-suppressions = { deny = ["heki"] }`, and with
-`lint.inline-suppressions = "allow"` no comment is reported.
+comment on a line the change leaves alone is not reported, and neither is one the code had at
+`<ref>`. Comments are matched as the findings are: by their text, with a count for each function,
+and for the code outside functions in each class body and file. So a comment whose line was
+indented, edited, or moved within its function is not reported. One more comment of the same text
+in the function is new, and so is one with another code in its list, or one that went to another
+function. Of `# noqa: BLE001  # nosec B110`, only `# nosec B110` is new when the line had the
+first. A comment that takes the place of a removed one with the same text in the same function
+passes, whatever it silences. A project that wants only heki's own comments checked sets
+`lint.inline-suppressions = { deny = ["heki"] }`, and with `lint.inline-suppressions = "allow"` no
+comment is reported.
 
 On a project with no heki configuration, run without a baseline, the line
 `Not shown: N heuristic report(s)` counts the heuristic reports of the change. With `--since` it is
@@ -2722,8 +2730,8 @@ An agent copies the suppression comments it sees into new code, and silences a l
 checker with a `# noqa` or a `# type: ignore` as readily as heki.
 For pull requests without a baseline yet, `heki check --since origin/main` (or the 1-line GitHub
 Action `uses: koxudaxi/heki@v0.36.0`) fails only on reports the base did not have. It also denies
-the inline suppression comments on added or modified lines (`# heki: ignore`, `# noqa`,
-`# type: ignore`, and other tools') and leaves the comments on other lines alone. A project that
+the inline suppression comments a change adds (`# heki: ignore`, `# noqa`, `# type: ignore`, and
+other tools') and leaves the ones the base had alone, also on a line the change edits. A project that
 wants only heki's own comments checked sets `lint.inline-suppressions = { deny = ["heki"] }`.
 For whole-repository enforcement,
 [`lint.inline-suppressions`](https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions) written as a table
@@ -10711,9 +10719,9 @@ a.py:4:30: inline-suppression [error] `# noqa` suppresses heki rules inline
 - `"report"` is the table `deny = ["heki"]` below, and `"allow"`, the default, reports nothing.
   With `heki check --since REF`, the default and `"report"` are both the table `deny = "all"`, so a
   new comment of any tool fails the run. A project that wants only heki's own comments checked sets
-  `inline-suppressions = { deny = ["heki"] }`. The line alone decides: a comment on an added or
-  modified line is reported also when the code had a comment there at `REF`. Every other report the
-  code had at `REF` is left out ([Continuous integration](https://heki.koxudaxi.dev/adoption/#continuous-integration)).
+  `inline-suppressions = { deny = ["heki"] }`. A comment is reported when it is on an added or
+  modified line and the code did not have it at `REF`
+  ([Continuous integration](https://heki.koxudaxi.dev/adoption/#continuous-integration)).
 
 Written as a table, the setting denies the suppression comments of other tools as well as heki's
 own: a linter's `# noqa`, a type checker's `# type: ignore`, coverage's `# pragma: no cover`. A

@@ -890,13 +890,14 @@ note: 2 report(s) in the changed code were there at `origin/main` and do not fai
 To know them, heki also analyzes the project as it was at the merge base of `<ref>` and `HEAD`, in
 memory: the files Git has in that commit, with the text they had. The configuration, the ignore
 files, the Python environment and the files Git ignores are those of the run. It does so only when
-the change has a finding to compare, and such a run takes up to twice as long. The two sides are
-matched as a [Ratchet baseline](#ratchet-baselines) matches its entries: by rule, path, function,
-target, the number of sites, and exact against heuristic. So a second blocking call of the same
-kind in a function is new and shows both, a finding that turns from heuristic to exact is new, and
-renaming a function brings its findings back. A file that Git shows as renamed keeps its findings,
-unless it moves out of the [test code](configuration.md#rule-selection-toolhekilint): what was a
-warning there may be an error in its new place, so its findings are new.
+the change has a finding or a suppression comment to compare, and such a run takes up to twice as
+long. The two sides are matched as a [Ratchet baseline](#ratchet-baselines) matches its entries: by
+rule, path, function, target, the number of sites, and exact against heuristic. So a second blocking
+call of the same kind in a function is new and shows both, a finding that turns from heuristic to
+exact is new, and renaming a function brings its findings back. A file that Git shows as renamed
+keeps its findings, unless it moves out of the
+[test code](configuration.md#rule-selection-toolhekilint): what was a warning there may be an error
+in its new place, so its findings are new.
 A contract that names the new name of a renamed module finds nothing in the old one, so its
 findings are new. With a baseline configured, a finding fails the run only when neither the
 baseline nor `<ref>` has it. heki reports every finding of the change, and the note says why, when
@@ -907,9 +908,16 @@ Python file changed.
 `--since` also denies the suppression comments of every tool on added and modified lines, as
 [`lint.inline-suppressions = { deny = "all" }`](configuration.md#denying-inline-suppressions) does,
 so a new `# type: ignore`, `# noqa: E501`, or `# heki: ignore` in a pull request fails the run. A
-comment on a line the change leaves alone is not reported. A project that wants only heki's own
-comments checked sets `lint.inline-suppressions = { deny = ["heki"] }`, and with
-`lint.inline-suppressions = "allow"` no comment is reported.
+comment on a line the change leaves alone is not reported, and neither is one the code had at
+`<ref>`. Comments are matched as the findings are: by their text, with a count for each function,
+and for the code outside functions in each class body and file. So a comment whose line was
+indented, edited, or moved within its function is not reported. One more comment of the same text
+in the function is new, and so is one with another code in its list, or one that went to another
+function. Of `# noqa: BLE001  # nosec B110`, only `# nosec B110` is new when the line had the
+first. A comment that takes the place of a removed one with the same text in the same function
+passes, whatever it silences. A project that wants only heki's own comments checked sets
+`lint.inline-suppressions = { deny = ["heki"] }`, and with `lint.inline-suppressions = "allow"` no
+comment is reported.
 
 On a project with no heki configuration, run without a baseline, the line
 `Not shown: N heuristic report(s)` counts the heuristic reports of the change. With `--since` it is
