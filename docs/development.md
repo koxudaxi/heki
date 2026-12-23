@@ -793,8 +793,8 @@ $ uv run --only-group docs --isolated zensical serve
   with the first sentence of its section in `cli-reference.md` or `configuration.md`), every page
   of the navigation, and the exact rules that run by default. `llms-full.txt` holds the text of
   the navigation's pages except Development. Each rule's page stays at its URL.
-- Rule documentation lives in `crates/heki_rules/rule-docs/<CODE>.md`: `heki rule <CODE>` prints
-  it, and the generator copies it into `docs/rules/`. CI fails when the generated pages are
+- Rule documentation lives in `crates/heki_rules/rule-docs/<CODE>.md`: `heki rule <CODE> --full`
+  prints it, and the generator copies it into `docs/rules/`. CI fails when the generated pages are
   stale.
 - Experimental features are listed, each with why it is experimental, in
   `crates/heki_rules/src/experimental.rs`. `heki rule <CODE>` and the generated pages (the rule

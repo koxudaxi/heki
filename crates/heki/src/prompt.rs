@@ -492,7 +492,7 @@ fn write_rules(out: &mut String, rules: &[AppliedRule]) {
          established every premise of a report's claim; a `heuristic` one may have left a \
          premise open, so its report can be wrong about the code. The activation says when a \
          rule runs: `default` without being named, `opt-in` only when named, `contract` when its \
-         contract is declared. `heki rule <CODE>` prints a rule's documentation: what it checks, \
+         contract is declared. `heki rule <CODE> --full` prints a rule's documentation: what it checks, \
          the premises of its claim, and what to do instead.\n\n",
         rules.len()
     );
