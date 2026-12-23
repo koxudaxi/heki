@@ -437,6 +437,243 @@ fn eff109_reports_a_lock_read_from_its_cell() {
     );
 }
 
+/// A function reads a variable as a closure cell where a nested scope only declares it
+/// (`nonlocal`), and where a nested function binds its own variable of the name in a generator
+/// expression. No nested scope uses such a variable: it names no lock, and a call of its method
+/// may give back any. Each file is checked alone: a lock is taken again at the line given, or
+/// none is.
+const CELLS_NO_NESTED_SCOPE_USES: [(&str, Option<u64>, &str); 10] = [
+    (
+        "declared.py",
+        None,
+        r#"def outer(name: str) -> None:
+    name = name.strip()
+
+    def inner() -> None:
+        nonlocal name
+"#,
+    ),
+    (
+        "async_generator.py",
+        None,
+        r#"from collections.abc import AsyncIterator
+
+
+def outer(name: str) -> AsyncIterator[int]:
+    name = name.strip()
+
+    async def inner() -> AsyncIterator[int]:
+        nonlocal name
+        yield 1
+
+    return inner()
+"#,
+    ),
+    (
+        "same_name.py",
+        None,
+        r#"import threading
+
+
+def outer(names: list[str]) -> object:
+    lock = threading.Lock()
+
+    def last(names: list[str]) -> object:
+        any((lock := name) for name in names)
+        return lock
+
+    with lock:
+        lock.acquire()
+    return last(names)
+"#,
+    ),
+    (
+        "beside_a_store.py",
+        Some(15),
+        r#"import threading
+
+
+def outer() -> None:
+    lock = threading.Lock()
+
+    def inner() -> None:
+        nonlocal lock
+
+    def reset() -> None:
+        nonlocal lock
+        lock = threading.Lock()
+
+    with lock:
+        lock.acquire()
+    reset()
+"#,
+    ),
+    (
+        "beside_a_read.py",
+        Some(14),
+        r#"import threading
+
+
+def outer() -> None:
+    lock = threading.Lock()
+
+    def inner() -> None:
+        nonlocal lock
+
+    def take() -> None:
+        lock.acquire()
+
+    with lock:
+        take()
+"#,
+    ),
+    (
+        "called_before.py",
+        Some(14),
+        r#"import threading
+
+LOCK = threading.Lock()
+
+
+def outer(name: str) -> None:
+    name = name.strip()
+
+    def inner() -> None:
+        nonlocal name
+
+    name.strip()
+    with LOCK:
+        LOCK.acquire()
+"#,
+    ),
+    (
+        "kept_before_rebinding.py",
+        None,
+        r#"import threading
+
+
+def outer() -> None:
+    lock: threading.Lock = threading.Lock()
+
+    def inner() -> None:
+        nonlocal lock
+
+    old = lock
+    lock = threading.Lock()
+    with old:
+        lock.acquire()
+"#,
+    ),
+    (
+        "own_lock_each_call.py",
+        None,
+        r#"import threading
+
+
+def visit(lock, depth):
+    lock: threading.Lock
+
+    def inner() -> None:
+        nonlocal lock
+
+    with lock:
+        if depth:
+            visit(threading.Lock(), depth - 1)
+"#,
+    ),
+    (
+        "given_back_by_a_method.py",
+        None,
+        r#"import threading
+
+LOCK = threading.Lock()
+
+
+class Turn:
+    def hand_over(self, lock: threading.Lock) -> None:
+        lock.release()
+
+
+def outer() -> None:
+    turn = Turn()
+
+    def inner() -> None:
+        nonlocal turn
+
+    with LOCK:
+        turn.hand_over(LOCK)
+        LOCK.acquire()
+"#,
+    ),
+    (
+        "given_back_elsewhere.py",
+        None,
+        r#"import threading
+
+LOCK = threading.Lock()
+
+
+def signal() -> None:
+    held = LOCK
+
+    def inner() -> None:
+        nonlocal held
+
+    held.release()
+
+
+def outer() -> None:
+    with LOCK:
+        LOCK.acquire()
+"#,
+    ),
+];
+
+#[test]
+fn eff109_names_no_lock_by_a_cell_no_nested_scope_uses() {
+    for (name, line, source) in CELLS_NO_NESTED_SCOPE_USES {
+        let p = Project::new("eff109_unused_cell");
+        p.write(name, source);
+        let lines: Vec<u64> = (found(&diagnostics(&p, SELECT)).iter())
+            .map(|(_, line, _, _)| *line)
+            .collect();
+        assert_eq!(lines, Vec::from_iter(line), "{name}");
+    }
+}
+
+/// A helper of another module gives back the lock it is handed by a variable that its nested
+/// scope only declares `nonlocal`.
+#[test]
+fn eff109_leaves_a_lock_a_helper_gives_back_by_a_cell_no_nested_scope_uses() {
+    let p = Project::new("eff109_unused_cell_helper");
+    p.write(
+        "helpers.py",
+        r#"def give(held):
+    def inner() -> None:
+        nonlocal held
+
+    held.release()
+"#,
+    );
+    p.write(
+        "app.py",
+        r#"import threading
+
+from helpers import give
+
+LOCK = threading.Lock()
+
+
+def outer() -> None:
+    with LOCK:
+        give(LOCK)
+        LOCK.acquire()
+"#,
+    );
+    let diags = diagnostics(&p, SELECT);
+    assert!(diags.is_empty(), "{diags:#?}");
+}
+
 /// `Lock.acquire(blocking=True, timeout=-1)` waits without limit when `blocking` is true and
 /// `timeout` is -1, each positional, keyword or defaulted; `blocking=False`, a timeout of zero
 /// or more and an argument that is not a literal can return, so they are not reported.

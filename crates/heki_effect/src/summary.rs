@@ -9579,14 +9579,14 @@ impl<'a> Extractor<'a> {
     /// acquisition is known, [`Self::lock_owner_tests`]).
     fn lock_acquired(&mut self, (bb, index): (BlockId, usize), kind: &InstKind, span: Span) {
         // A branch on a constant never takes the lock its dead side would.
-        if !matches!(
-            kind,
-            InstKind::EnterWith { .. } | InstKind::MethodCall { .. }
-        ) || !self.live.block(bb)
-        {
+        if !self.live.block(bb) {
             return;
         }
         let def = |v: VarId| self.defs.get(&v).copied();
+        if locks::unfollowed(self.f, &self.types, &def, kind) {
+            self.summary.lock_facts_mut().give_back(locks::ANY_LOCK);
+            return;
+        }
         let class_of = |v: VarId| locks::lock_class(self.cx, self.f, &self.types, &def, v);
         let Some(LockStep::Acquire(var)) = locks::lock_step(self.cx, kind, &def, &class_of) else {
             return;
