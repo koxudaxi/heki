@@ -38,6 +38,7 @@ use heki_ir::walk::{Answer, FnShape};
 use heki_ir::{BlockId, FunctionKind, Inst, InstKind, IrFunction, VarId};
 use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::cell::Cell;
 use std::collections::BTreeSet;
 
 /// A function's lock steps, in the blocks a run reaches (`live`).
@@ -45,6 +46,8 @@ struct Steps<'f> {
     shape: FnShape<'f>,
     live: ownership::Live,
     locks: LockSteps,
+    /// Whether the function itself may give back any lock ([`locks::unfollowed`]).
+    gives_any: bool,
 }
 
 /// A lock as every function of a module can name it ([`handoff_key`]).
@@ -82,7 +85,8 @@ fn gives_back_handed(f: &EffectSummary) -> bool {
 
 /// The locks some function of the module releases where it does not hold them: a signal
 /// between threads. A lock of an open receiver counts: an instance of the class may be one.
-/// `None`: any may be, as a task or a thread running a function of this file gives one back.
+/// `None`: any may be, as a task or a thread running a function of this file gives one back, or
+/// a function that calls `release()` may give back any ([`Steps::gives_any`]).
 fn handoffs(
     cx: &CheckContext<'_>,
     tcx: &TypeCtx<'_>,
@@ -110,6 +114,9 @@ fn handoffs(
         let types = tcx.infer(f).into_iter();
         let types = types.map(|(v, held)| (v, held.closed().clone())).collect();
         let steps = lock_steps(cx, tcx, sites, f, (&key, &types));
+        if steps.gives_any {
+            return None;
+        }
         for lock in locks::unheld_releases(&steps.shape, &steps.locks) {
             out.extend(handoff_key(f, &lock));
         }
@@ -328,7 +335,12 @@ fn lock_steps<'f>(
         .collect();
     let def = |v: VarId| defs.get(&v).copied();
     let live = ownership::Live::of(f, &defs);
+    let gives_any = Cell::new(false);
     let rebound = |inst: &Inst| -> Vec<ObjRef> {
+        if locks::unfollowed(f, types, &def, &inst.kind) {
+            gives_any.set(true);
+            return vec![ANY_LOCK];
+        }
         let own = locks::rebound_name(tcx, f, key, types, &def, &inst.kind);
         let mut names: Vec<ObjRef> = own.into_iter().collect();
         if anchors_call_site(&inst.kind) {
@@ -342,6 +354,7 @@ fn lock_steps<'f>(
         shape: FnShape::new(f),
         live,
         locks,
+        gives_any: gives_any.get(),
     }
 }
 

@@ -799,7 +799,9 @@ pub fn lock_class<'i>(
         Some(Val::Inst(c, _)) => c.clone(),
         _ => match def(through_copies(def, var)).map(|i| &i.kind) {
             Some(InstKind::LoadDeref { name, .. }) => tcx.captured(f, name)?.1?,
-            Some(InstKind::LoadCell { name, .. }) => tcx.bound_class(f, name)?,
+            Some(InstKind::LoadCell { name, .. }) if f.captured_vars.contains(name) => {
+                tcx.bound_class(f, name)?
+            }
             _ => return None,
         },
     };
@@ -807,6 +809,27 @@ pub fn lock_class<'i>(
         .lookup(&class)
         .is_some_and(|e| e.non_reentrant_lock)
         .then_some(class)
+}
+
+/// Whether `kind` enters, or calls a method of, a variable `f` reads as a closure cell though no
+/// nested scope is seen to use it (`IrFunction::captured_vars`): one only declares it
+/// (`nonlocal x`), or binds its own variable of the name. heki does not follow what such a cell
+/// holds: it has no lock class and no name, and the call may give back any lock.
+pub fn unfollowed<'i>(
+    f: &IrFunction,
+    types: &FxHashMap<VarId, Val>,
+    def: &dyn Fn(VarId) -> Option<&'i Inst>,
+    kind: &InstKind,
+) -> bool {
+    let (InstKind::EnterWith { mgr: var, .. } | InstKind::MethodCall { recv: var, .. }) = kind
+    else {
+        return false;
+    };
+    if matches!(types.get(var), Some(Val::Inst(..))) {
+        return false;
+    }
+    let read = def(through_copies(def, *var)).map(|i| &i.kind);
+    matches!(read, Some(InstKind::LoadCell { name, .. }) if !f.captured_vars.contains(name))
 }
 
 /// The object `var` is, in the names of `f` (the function `key`): a parameter or its

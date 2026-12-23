@@ -292,6 +292,14 @@ def latest(kind, plain) -> list:
     return collections.deque()
 
 
+@cache
+def checked(kind) -> list:
+    def valid(kinds):
+        return any((kind := k) for k in kinds)
+
+    return []
+
+
 def register(k, v):
     handlers(k).append(v)
     commands()[k] = v
@@ -302,6 +310,7 @@ def register(k, v):
     through(k).append(v)
     ordered(k)["a"] = v
     latest(k, v).append(v)
+    checked(k).append(v)
 
 
 def through(k):
