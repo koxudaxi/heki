@@ -67,7 +67,7 @@ def test_every_version_a_build_reads_is_written(checkout: Path, capsys) -> None:
     }
     written = (
         "Cargo.toml, pyproject.toml, Cargo.lock, uv.lock, README.md, index.md, adoption.md, "
-        "coding-agents.md, getting-started.md"
+        "coding-agents.md"
     )
     assert capsys.readouterr().out == f"9.8.7: wrote {written}.\n"
 

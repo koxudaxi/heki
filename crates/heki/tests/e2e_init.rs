@@ -1544,20 +1544,11 @@ fn without_counts(line: &str) -> String {
 
 #[test]
 fn the_transcript_of_the_page_is_what_heki_init_prints() {
-    let page = repo_file("docs/getting-started.md");
-    let (options, transcript) = init_transcript(&page);
-    assert!(options.is_empty(), "{options:?}");
-    // Every line is a prompt or a line of the summary, as heki prints them on the project whose
-    // two reports the page reads.
-    let p = Project::new("init_transcript");
-    p.write("pyproject.toml", "[project]\nname = \"app\"\n");
-    let (_, diagnostic) = page.split_once("\n## Read a diagnostic\n").unwrap();
-    let (diagnostic, _) = diagnostic.split_once("\n## ").unwrap();
-    for block in diagnostic.split("```python\n# ").skip(1) {
-        let (text, _) = block.split_once("```").unwrap();
-        let (path, _) = text.split_once('\n').unwrap();
-        p.write(path, &format!("# {text}"));
-    }
+    let (options, transcript) = init_transcript(&repo_file("docs/getting-started.md"));
+    assert_eq!(options, ["--contracts", "high"]);
+    // Every line is a prompt or a line of the summary, as heki prints them.
+    let p = sample_service("init_transcript");
+    p.write("handler.py", BLOCKING);
     let options: Vec<&str> = options.iter().map(String::as_str).collect();
     let (code, _, stderr) = answered(&p, &options, "\n\n\n");
     assert_eq!(code, 0, "{stderr}");

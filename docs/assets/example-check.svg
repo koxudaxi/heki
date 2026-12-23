@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="936" height="616" viewBox="0 0 936 616" role="img">
+<svg xmlns="http://www.w3.org/2000/svg" width="927" height="322" viewBox="0 0 927 322" role="img">
 <title>heki check on the example of the README</title>
 <style>
 text{font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;font-size:15px;white-space:pre;fill:#d6e1e4}
@@ -10,32 +10,19 @@ text{font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono
 .f12{fill:#7cc0ff}
 .f14{fill:#91ede1}
 </style>
-<rect width="936" height="616" rx="10" fill="#22323a"/>
-<path d="M0 34H936V606A10 10 0 0 1 926 616H10A10 10 0 0 1 0 606Z" fill="#172328"/>
+<rect width="927" height="322" rx="10" fill="#22323a"/>
+<path d="M0 34H927V312A10 10 0 0 1 917 322H10A10 10 0 0 1 0 312Z" fill="#172328"/>
 <circle cx="20" cy="17" r="6" fill="#ff5f57"/>
 <circle cx="40" cy="17" r="6" fill="#febc2e"/>
 <circle cx="60" cy="17" r="6" fill="#28c840"/>
 <text y="68" xml:space="preserve"><tspan x="18" textLength="9" class="f6">$</tspan><tspan x="27" textLength="99"> heki check</tspan></text>
-<text y="89" xml:space="preserve"><tspan x="18" textLength="90" class="b">app/api.py</tspan><tspan x="108" textLength="9" class="f6">:</tspan><tspan x="117" textLength="9">6</tspan><tspan x="126" textLength="9" class="f6">:</tspan><tspan x="135" textLength="18">22</tspan><tspan x="153" textLength="9" class="f6">:</tspan><tspan x="171" textLength="54" class="b f1">EFF101</tspan><tspan x="225" textLength="216"> (async-blocking-call) [</tspan><tspan x="441" textLength="45" class="b f9">error</tspan><tspan x="486" textLength="423">] `app.users.load_name` always runs the waiting</tspan></text>
-<text y="110" xml:space="preserve"><tspan x="18" textLength="603">call `requests.get` on the event loop (2 calls down, on every path)</tspan></text>
+<text y="89" xml:space="preserve"><tspan x="18" textLength="90" class="b">app/api.py</tspan><tspan x="108" textLength="9" class="f6">:</tspan><tspan x="117" textLength="9">7</tspan><tspan x="126" textLength="9" class="f6">:</tspan><tspan x="135" textLength="9">5</tspan><tspan x="144" textLength="9" class="f6">:</tspan><tspan x="162" textLength="54" class="b f1">MUT114</tspan><tspan x="216" textLength="243"> (cached-result-mutation) [</tspan><tspan x="459" textLength="45" class="b f9">error</tspan><tspan x="504" textLength="405">] `request_headers` changes in place the dict</tspan></text>
+<text y="110" xml:space="preserve"><tspan x="18" textLength="711">that `base_headers` returned; `base_headers` is cached by `functools.lru_cache`</tspan></text>
 <text y="131" xml:space="preserve"><tspan x="36" textLength="9" class="b f12">|</tspan></text>
-<text y="152" xml:space="preserve"><tspan x="18" textLength="27" class="b f12">6 |</tspan><tspan x="45" textLength="378">     return f"Hello, {load_name(user_id)}"</tspan></text>
-<text y="173" xml:space="preserve"><tspan x="36" textLength="9" class="b f12">|</tspan><tspan x="243" textLength="9" class="b f9">^</tspan></text>
-<text y="194" xml:space="preserve"><tspan x="36" textLength="9" class="b f12">=</tspan><tspan x="54" textLength="63" class="b f12">related</tspan><tspan x="117" textLength="18">: </tspan><tspan x="135" textLength="90" class="b">app/api.py</tspan><tspan x="225" textLength="9" class="f6">:</tspan><tspan x="234" textLength="9">6</tspan><tspan x="243" textLength="9" class="f6">:</tspan><tspan x="252" textLength="18">22</tspan><tspan x="270" textLength="9" class="f6">:</tspan><tspan x="279" textLength="324"> `greet` calls `app.users.load_name`</tspan></text>
-<text y="215" xml:space="preserve"><tspan x="36" textLength="9" class="b f12">=</tspan><tspan x="54" textLength="63" class="b f12">related</tspan><tspan x="117" textLength="18">: </tspan><tspan x="135" textLength="108" class="b">app/users.py</tspan><tspan x="243" textLength="9" class="f6">:</tspan><tspan x="252" textLength="9">6</tspan><tspan x="261" textLength="9" class="f6">:</tspan><tspan x="270" textLength="18">12</tspan><tspan x="288" textLength="9" class="f6">:</tspan><tspan x="297" textLength="369"> `load_name` calls `app.users.fetch_text`</tspan></text>
-<text y="236" xml:space="preserve"><tspan x="36" textLength="9" class="b f12">=</tspan><tspan x="54" textLength="63" class="b f12">related</tspan><tspan x="117" textLength="18">: </tspan><tspan x="135" textLength="108" class="b">app/users.py</tspan><tspan x="243" textLength="9" class="f6">:</tspan><tspan x="252" textLength="18">10</tspan><tspan x="270" textLength="9" class="f6">:</tspan><tspan x="279" textLength="18">12</tspan><tspan x="297" textLength="9" class="f6">:</tspan><tspan x="306" textLength="306"> `fetch_text` calls `requests.get`</tspan></text>
-<text y="257" xml:space="preserve"><tspan x="36" textLength="9" class="b f12">=</tspan><tspan x="54" textLength="36" class="b f14">help</tspan><tspan x="90" textLength="549">: offload it with `asyncio.to_thread`, or use an async client</tspan></text>
-<text y="299" xml:space="preserve"><tspan x="18" textLength="108" class="b">app/teams.py</tspan><tspan x="126" textLength="9" class="f6">:</tspan><tspan x="135" textLength="9">3</tspan><tspan x="144" textLength="9" class="f6">:</tspan><tspan x="153" textLength="18">13</tspan><tspan x="171" textLength="9" class="f6">:</tspan><tspan x="189" textLength="54" class="b f1">MUT119</tspan><tspan x="243" textLength="270"> (change-lost-on-new-object) [</tspan><tspan x="513" textLength="45" class="b f9">error</tspan><tspan x="558" textLength="324">] `sort` changes a new `list`, which</tspan></text>
-<text y="320" xml:space="preserve"><tspan x="18" textLength="900">nothing else holds and no name keeps: the change is lost when the statement ends, and the assignment</tspan></text>
-<text y="341" xml:space="preserve"><tspan x="18" textLength="333">stores the `None` that `sort` returns</tspan></text>
-<text y="362" xml:space="preserve"><tspan x="36" textLength="9" class="b f12">|</tspan></text>
-<text y="383" xml:space="preserve"><tspan x="18" textLength="27" class="b f12">3 |</tspan><tspan x="45" textLength="297">     names = list(members).sort()</tspan></text>
-<text y="404" xml:space="preserve"><tspan x="36" textLength="9" class="b f12">|</tspan><tspan x="162" textLength="9" class="b f9">^</tspan></text>
-<text y="425" xml:space="preserve"><tspan x="36" textLength="9" class="b f12">=</tspan><tspan x="54" textLength="36" class="b f14">help</tspan><tspan x="90" textLength="774">: bind the new `list` to a name and change it there, or build the changed value in one</tspan></text>
-<text y="446" xml:space="preserve"><tspan x="18" textLength="468">expression (`sorted(...)`, `{**a, **b}`, `[*a, *b]`)</tspan></text>
-<text y="488" xml:space="preserve"><tspan x="18" textLength="45" class="b">Found</tspan><tspan x="72" textLength="90" class="b f9">2 error(s)</tspan><tspan x="162" textLength="126"> in 3 file(s).</tspan></text>
-<text y="530" xml:space="preserve"><tspan x="18" textLength="54" class="b f1">EFF101</tspan><tspan x="72" textLength="261">  async-blocking-call        </tspan><tspan x="333" textLength="144" class="d">heki rule EFF101</tspan></text>
-<text y="551" xml:space="preserve"><tspan x="18" textLength="468" class="d">https://heki.koxudaxi.dev/rules/async-blocking-call/</tspan></text>
-<text y="572" xml:space="preserve"><tspan x="18" textLength="54" class="b f1">MUT119</tspan><tspan x="72" textLength="261">  change-lost-on-new-object  </tspan><tspan x="333" textLength="144" class="d">heki rule MUT119</tspan></text>
-<text y="593" xml:space="preserve"><tspan x="18" textLength="522" class="d">https://heki.koxudaxi.dev/rules/change-lost-on-new-object/</tspan></text>
+<text y="152" xml:space="preserve"><tspan x="18" textLength="27" class="b f12">7 |</tspan><tspan x="45" textLength="441">     headers["Authorization"] = f"Bearer {token}"</tspan></text>
+<text y="173" xml:space="preserve"><tspan x="36" textLength="9" class="b f12">|</tspan><tspan x="90" textLength="9" class="b f9">^</tspan></text>
+<text y="194" xml:space="preserve"><tspan x="36" textLength="9" class="b f12">=</tspan><tspan x="54" textLength="36" class="b f14">help</tspan><tspan x="90" textLength="333">: change a copy (`dict(...)`) instead</tspan></text>
+<text y="236" xml:space="preserve"><tspan x="18" textLength="45" class="b">Found</tspan><tspan x="72" textLength="90" class="b f9">1 error(s)</tspan><tspan x="162" textLength="126"> in 2 file(s).</tspan></text>
+<text y="278" xml:space="preserve"><tspan x="18" textLength="54" class="b f1">MUT114</tspan><tspan x="72" textLength="234">  cached-result-mutation  </tspan><tspan x="306" textLength="144" class="d">heki rule MUT114</tspan></text>
+<text y="299" xml:space="preserve"><tspan x="18" textLength="495" class="d">https://heki.koxudaxi.dev/rules/cached-result-mutation/</tspan></text>
 </svg>
