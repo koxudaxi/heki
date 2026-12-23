@@ -889,8 +889,8 @@ note: 2 report(s) were there at `origin/main` and do not fail this run
 ```
 
 A new exact report outside test code fails the run also when its rule is a warning by default, such
-as a query in a loop (`EFF102`). To let one pass, set its severity
-(`severity = { EFF102 = "warning" }` under `[tool.heki.lint]`).
+as a query in a loop (`EFF103`). To let one pass, set its severity
+(`severity = { EFF103 = "warning" }` under `[tool.heki.lint]`).
 
 To know them, heki also analyzes the project as it was at the merge base of `<ref>` and `HEAD`, in
 memory: the files Git has in that commit, with the text they had. The configuration, the ignore
@@ -932,15 +932,16 @@ comment is reported.
 On a project with no heki configuration, run without a baseline, the line
 `Not shown: N heuristic report(s)` counts the heuristic reports `<ref>` did not have. With `--since`
 it is printed on stderr in every output format. heki does not analyze the base for this line alone:
-when the project has no other finding, it counts those in and through the changed files, and the
-line says that `--heuristic` lists only the ones `<ref>` did not have.
+when the project has no other finding, it counts those in and through the changed files, also ones
+`<ref>` had, and the line says that `--heuristic` lists only the new ones.
 
 #### A change that edits its own check
 
 A pull request may edit `heki.toml` or the baseline together with the code: an `ignore`, an
 `inline-suppressions = "allow"`, a baseline entry for its own report, a line in `.hekiignore`. The run
 uses the edited files and says so in a note. With `--locked-config` it reads the settings as `<ref>`
-has them:
+has them, at the merge base of `<ref>` and `HEAD`: one that `<ref>` got since then counts once the
+branch has it.
 
 ```console
 $ heki check --since origin/main --locked-config
@@ -948,8 +949,8 @@ $ heki check --since origin/main --locked-config
 
 They are the configuration (`heki.toml`, `.heki.toml`, `[tool.heki]` and the other tables heki reads
 in `pyproject.toml`) with the files its `include` lists, pytest's settings files, the baseline, the
-summary snapshot, and the ignore files. The manifests of workspace members and `setup.cfg` are those
-of `<ref>` too, where it has them. Of files `--config`, `--baseline` and `--snapshot` name in
+summary snapshot, and the ignore files. `setup.cfg` is that of `<ref>` too, and so are the manifests
+of workspace members, where it has them. Of files `--config`, `--baseline` and `--snapshot` name in
 the repository, heki also reads the version of `<ref>`. What the change does to them counts once it is
 merged, and a note names the ones it edits. A run that cannot read one of them from Git (a partial
 clone without its remote) ends with exit code 2. So:
