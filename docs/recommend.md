@@ -229,7 +229,7 @@ one before, never by a weight: the keys of each list are given with it below.
   are more than the 50 it reads, no directory is tried), resolves each import as heki's index
   does, and takes the directory into the block only when the imports it was tried for name its
   own files, no two files of one kind then define one module unless just those files did before,
-  every import that names a module of the project now, and every import a directory already
+  every import that names a module of the project now (`from m import *` too), and every import a directory already
   taken was taken for, still names the same module of the same file, and every contract of the
   configuration and every baseline entry still names what it names now (the rules' matchers
   judge each definition by its name now and its name with the directory; a baseline entry must

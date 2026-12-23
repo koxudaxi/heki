@@ -28,11 +28,13 @@ version, run `heki baseline upgrade` once
 - `heki check` warns when the project root holds a second heki configuration that it does not read, such as a `[tool.heki]` table beside a `heki.toml`. The language server logs the same line. The exit code does not change, and `--config` turns the warning off.
 - `heki check` says that it did not follow imports below a directory that is no source root when they are 1% of the project's own imports. Before, it said so only from 10 imports on.
 - `heki check`, `heki recommend` and `heki init` propose `src = ["."]` for a project whose imports name the files below a source root by their path from the project root (`from src.store import load` for `src/store.py`). When the key would lose an import heki follows now, the line says so instead (#2579).
+- `heki check`, `heki recommend` and `heki init` no longer propose a directory for `src` when a `from module import *` that heki follows now, or an entry in any key of a contract, would then name another module (#2589).
 - The help of a report of `allow-imports` says when the list names the package of the imported module alone, and what to write for the modules below it.
 
 ### Fixed
 
 - `heki check --since REF` no longer stops at "No changed Python files" when the change only deletes or moves Python files, or edits only the configuration, an included file, the baseline or an ignore file.
+- `heki check`, `heki recommend` and `heki init` proposed a `src` key that heki does not accept for a directory whose path has a character of a glob (`app[0]/`). They now say why they propose none.
 
 ## [0.37.0] - 2026-12-23
 

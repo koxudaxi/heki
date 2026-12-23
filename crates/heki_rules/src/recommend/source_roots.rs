@@ -19,7 +19,7 @@ use heki_effect::{
     is_stub, module_name_for_path, module_precedence, module_prefix,
 };
 use heki_env::HekiConfig;
-use heki_semantic::ModuleImport;
+use heki_semantic::{ModuleImport, StarImport};
 use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -112,26 +112,28 @@ pub fn missed_line(
     } else {
         SETTINGS_PLACE
     };
-    let by_path = (missed.misses_by_path()).then(|| missed.by_path.named[0].clone());
+    let by_path = (missed.misses_by_path()).then(|| {
+        let ByPath { named, roots, .. } = &missed.by_path;
+        (named[0].clone(), format!("`{}`", roots.join("`, `")))
+    });
     if by_path.is_none() && !self::missed(imports, missed.resolved_now.len()) {
         return None;
     }
     let roots = missed.tried(decls, baseline, shown);
-    if let Some(named) = by_path {
+    if let Some((named, below)) = by_path {
         let SourceRoot {
             imports,
             in_block,
             reason,
             ..
         } = &roots.candidates[0];
-        let (top, _) = named.split_once('.').unwrap_or((&named, ""));
         let key = "`src = [\".\"]`";
         let end = match in_block {
             true => format!(": set {key}{place}"),
             false => format!(". `heki recommend` does not propose {key}: {reason}"),
         };
         return Some(format!(
-            "{imports} import(s) name files below `{top}` by their path from the project root \
+            "{imports} import(s) name files below {below} by their path from the project root \
              (`{named}`), so heki did not follow them{end}"
         ));
     }
@@ -351,6 +353,15 @@ impl TreeFile<'_> {
         }
     }
 
+    /// The `from m import *` statements, which [`Self::imports`] leaves out.
+    fn star_imports(&self) -> &[StarImport] {
+        match &self.read {
+            Read::Analyzed(f) => &f.semantic.star_imports,
+            Read::LeftOut(facts) => &facts.star_imports,
+            Read::Unread => &[],
+        }
+    }
+
     /// The qualnames of its functions (its body, `<module>`, included) and classes.
     fn definitions(&self) -> Vec<&str> {
         match &self.read {
@@ -369,6 +380,7 @@ pub struct LeftOutFacts {
     pub(super) rel: String,
     pub(super) source: String,
     imports: Vec<ModuleImport>,
+    star_imports: Vec<StarImport>,
     names: Vec<String>,
 }
 
@@ -395,6 +407,7 @@ impl LeftOutFile {
             Some(LeftOutFacts {
                 names: file_definitions(&f).map(str::to_owned).collect(),
                 imports: f.analysis.semantic.imports,
+                star_imports: f.analysis.semantic.star_imports,
                 path: f.path,
                 rel: f.rel,
                 source,
@@ -510,6 +523,18 @@ impl Names {
             module,
             *is_package,
             imp,
+            self.layout.root_package.as_deref(),
+        )
+    }
+
+    /// The module the star import `star` of file `i` takes the names of.
+    fn star_imported(&self, i: usize, star: &StarImport) -> Option<String> {
+        let (module, is_package) = &self.files[i];
+        heki_semantic::loaded_module(
+            module,
+            *is_package,
+            star.level,
+            star.module.as_deref(),
             self.layout.root_package.as_deref(),
         )
     }
@@ -720,7 +745,12 @@ impl<'p> Missed<'p> {
         let unverifiable = self.left_out.is_none();
         let root = by_path.then(|| match unverifiable {
             true => Err(Block::unverifiable_reason()),
-            false => self.with_project_root(&trial),
+            false => trial.attempt(
+                current,
+                &[PROJECT_ROOT.to_owned()],
+                &self.by_path.imports,
+                &self.resolved_now,
+            ),
         });
         let refused = root.as_ref().map(|root| root.as_ref().err().cloned());
         let block = if let Some(Ok(names)) = root {
@@ -838,36 +868,62 @@ impl SourceRootTrial<'_> {
             let mut with: Vec<String> = roots.clone();
             with.extend(accepted.iter().map(|d| (*d).to_owned()));
             with.push(dir.clone());
-            // A configured `src` replaces the detection, the workspace members' packages
-            // included ([`ModuleLayout::detect`]): the block's layout names those files below
-            // its roots, and the imports resolved now that it would change keep it out.
-            let layout = ModuleLayout {
-                source_roots: with.clone(),
-                ..ModuleLayout::default()
-            };
-            let next = Names::under(&self.missed.tree, &layout);
             let prev = block.names.as_ref().unwrap_or(&self.missed.current);
-            let reason = self.refusal(prev, &next, &layout, dir, imports, &kept);
-            if reason.is_none() {
-                accepted.push(dir);
-                block.src = Some(with);
-                kept.extend(imports.iter().map(|u| (u.file, u.import)));
-                block.names = Some(next);
-            }
+            let reason = match self.attempt(prev, &with, imports, &kept) {
+                Ok(next) => {
+                    accepted.push(dir);
+                    block.src = Some(with);
+                    kept.extend(imports.iter().map(|u| (u.file, u.import)));
+                    block.names = Some(next);
+                    None
+                }
+                Err(reason) => Some(reason),
+            };
             block.verdicts.push(reason);
         }
         block.kept = kept.into_iter().collect();
         block
     }
 
-    /// Why the layout `next`, that of `prev` with `dir` a source root too, stays out of the
-    /// block, or `None` when it may enter it. `imports` are the imports `dir` is tried for, and
-    /// under `prev` each import of `kept` names what it must keep naming.
+    /// The module names with the source roots `src`, the last of which is tried for `imports`, or
+    /// why it stays out of the block. `prev` are the names without it, under which each import of
+    /// `kept` names what it must keep naming.
+    fn attempt(
+        &self,
+        prev: &Names,
+        src: &[String],
+        imports: &[Unresolved],
+        kept: &[(usize, usize)],
+    ) -> Result<Names, String> {
+        let mut source_roots = Vec::new();
+        for directory in src {
+            let root = heki_env::source_root(directory);
+            source_roots
+                .push(root.map_err(|_| format!("`src` would read `{directory}` as a glob"))?);
+        }
+        let env = self.missed.project.env;
+        // A configured `src` replaces the detection, the workspace members' packages included:
+        // the layout names those files below its roots, and the imports resolved now that it
+        // would change keep the directory out.
+        let configured = HekiConfig {
+            src: Some(source_roots),
+            ..env.cfg.clone()
+        };
+        let layout = ModuleLayout::detect(&env.root, &configured);
+        let next = Names::under(&self.missed.tree, &layout);
+        let dir = src.last().map_or(PROJECT_ROOT, String::as_str);
+        match self.refusal(prev, &next, dir, imports, kept) {
+            Some(reason) => Err(reason),
+            None => Ok(next),
+        }
+    }
+
+    /// Why the layout of `next` stays out of the block, or `None` when it may enter it
+    /// ([`Self::attempt`]).
     fn refusal(
         &self,
         prev: &Names,
         next: &Names,
-        layout: &ModuleLayout,
         dir: &str,
         imports: &[Unresolved],
         kept: &[(usize, usize)],
@@ -879,7 +935,7 @@ impl SourceRootTrial<'_> {
             let Some(t) = next.target(&u.name) else {
                 return Some(format!("`{}` would still name no project module", u.name));
             };
-            if next.root_of(tree, t.file) != Some(dir) {
+            if next.root_of(tree, t.file).unwrap_or(PROJECT_ROOT) != dir {
                 return Some(format!(
                     "`{}` in {} would name {}, not a file below `{dir}`",
                     u.name,
@@ -904,27 +960,32 @@ impl SourceRootTrial<'_> {
         // a candidate was taken for name: a later, deeper source root may rename those files. A
         // prefix still being a module is not enough (`backend` of `backend.lib.config.env` once
         // `backend/lib` is a source root): heki would follow the name into another file.
-        let moved = kept.iter().find_map(|&(i, k)| {
-            let imp = &tree[i].imports()[k];
-            let name = prev.imported(i, imp)?;
-            let moved = next.imported(i, imp);
-            let was = prev.target(&name);
-            let now = moved.as_deref().and_then(|n| next.target(n));
-            (now != was).then(|| {
+        let moved = |i: usize, named: &dyn Fn(&Names) -> Option<String>| {
+            let (name, renamed) = (named(prev)?, named(next));
+            let was = prev.target(&name)?;
+            let now = renamed.as_deref().and_then(|n| next.target(n));
+            (now != Some(was)).then(|| {
                 format!(
                     "`{name}` in {} would name {}, not {}",
                     shown(&tree[i].path),
                     Target::describe(now, tree, shown),
-                    Target::describe(was, tree, shown)
+                    Target::describe(Some(was), tree, shown)
                 )
             })
-        });
-        moved
-            .or_else(|| self.contract_change(prev, next, layout))
+        };
+        (kept.iter())
+            .find_map(|&(i, k)| moved(i, &|names| names.imported(i, &tree[i].imports()[k])))
+            .or_else(|| {
+                (tree.iter().enumerate()).find_map(|(i, f)| {
+                    (f.star_imports().iter())
+                        .find_map(|star| moved(i, &|names| names.star_imported(i, star)))
+                })
+            })
+            .or_else(|| self.contract_change(prev, next))
             .or_else(|| self.baseline_change(next))
     }
 
-    fn contract_change(&self, prev: &Names, next: &Names, layout: &ModuleLayout) -> Option<String> {
+    fn contract_change(&self, prev: &Names, next: &Names) -> Option<String> {
         let uses_decls =
             !self.configured.is_empty() && crate::contracts::uses_declarations(self.configured);
         let picked = (0..self.missed.tree.len())
@@ -940,7 +1001,7 @@ impl SourceRootTrial<'_> {
         let ctx = uses_decls.then_some((
             self.missed.project,
             self.missed.left_out.unwrap_or_default(),
-            layout,
+            &next.layout,
         ));
         contract_change_text(self.configured, &rows, self.decls, ctx)
     }

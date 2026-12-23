@@ -144,8 +144,9 @@ are relative to the project root.
   The line names several directories with the most imports first, and appears when at least 1% of
   the project's own imports name such files. When
   [`heki recommend`](recommend.md) keeps a directory out of `src`, for example because two
-  directories hold a file of the same name, the line gives its reason in place of the key. In a
-  project that has heki settings, the line names only the key, which goes into their file. The line
+  directories hold a file of the same name, or its path has a character of a glob (`app[0]`), the
+  line gives its reason in place of the key. In a project that has heki settings, the line names
+  only the key, which goes into their file. The line
   changes no report and no exit code. The `github` format has it as a `warning` annotation titled
   `heki`, which names no file. Setting `src` turns it off (`src = ["."]` for the project root
   alone), and the `json` and `sarif` formats, `--watch`, the language server, and a run whose paths
@@ -160,8 +161,9 @@ are relative to the project root.
   12 import(s) name files below `src` by their path from the project root (`src.store.db`), so heki did not follow them: set `src = ["."]` in `heki.toml`, or under `[tool.heki]` in `pyproject.toml`
   ```
 
-  When an import heki follows now would name another file or none with `src = ["."]`, or a name in a
-  contract or the baseline would change, the line gives that reason in place of the key.
+  When an import heki follows now would name another file or none with `src = ["."]`, two files would
+  get one module name, or a name in a contract or the baseline would change, the line gives that
+  reason in place of the key.
 
 #### A project root that is a package
 

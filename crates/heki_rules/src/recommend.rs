@@ -645,10 +645,11 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
                 label: RunLabel::SourceRootDiscovery,
             });
             // As a configuration is read: the project root, written `.`, is the empty path.
-            let roots = roots.iter().map(|root| heki_env::source_root(root));
+            // The trial takes no other directory.
             let roots = roots
-                .collect::<Result<_, _>>()
-                .expect("directories of the project");
+                .iter()
+                .filter_map(|root| heki_env::source_root(root).ok())
+                .collect();
             let (project, generated, decls_after) =
                 under_source_roots(project.with_src(roots), &current)?;
             (project, generated, Some(decls), decls_after)

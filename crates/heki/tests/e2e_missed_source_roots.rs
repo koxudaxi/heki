@@ -411,7 +411,8 @@ fn imports_by_path_get_no_key_when_a_name_would_change() {
     // Directories below which other imports name files are still tried.
     p.write("tools/lib.py", "x = 1\n")
         .write("tools/run.py", "import lib\n");
-    let refused = "1 import(s) that heki follows now would no longer name their file";
+    let refused = "`shop.rates` in src/shop/job.py would name no project module, not \
+                   src/shop/rates.py";
     let (_, _, err) = p.heki(&["check"]);
     assert_eq!(
         notes(&err),
@@ -449,6 +450,147 @@ fn imports_by_path_get_no_key_when_a_name_would_change() {
             "source root `tools`: 1 import(s) name its files (lib): stays out: not tried: the \
              project root is the only source root of the block"
         ),
+        "{advice}"
+    );
+}
+
+/// What a run says of `src = ["."]` in `p`: the reason it does not propose the key for.
+fn refused_by_path(p: &Project) -> String {
+    let (_, _, err) = p.heki(&["check"]);
+    let does_not = "`heki recommend` does not propose `src = [\".\"]`: ";
+    let (_, reason) = err.split_once(does_not).expect(&err);
+    reason.trim_end().to_owned()
+}
+
+/// The project root is refused for what any other directory is: a star import heki follows now,
+/// and two files of one module name.
+#[test]
+fn imports_by_path_get_no_key_for_a_star_import_or_two_files_of_one_name() {
+    let p = by_path("missed_by_path_star", 1);
+    p.write("use.py", "from shop.rates import *\n");
+    assert_eq!(
+        refused_by_path(&p),
+        "`shop.rates` in use.py would name no project module, not src/shop/rates.py"
+    );
+    let p = Project::new("missed_by_path_collision");
+    p.write("src/foo.py", "")
+        .write("src.foo.py", "")
+        .write("src/bar.py", "")
+        .write("use.py", "import src.bar\n");
+    assert_eq!(
+        refused_by_path(&p),
+        "src/foo.py and src.foo.py would each define module `src.foo`"
+    );
+}
+
+/// A star import counts for a directory too: `lib` as a source root would name `tools/lib/util.py`
+/// otherwise.
+#[test]
+fn a_directory_stays_out_for_a_star_import() {
+    let p = Project::new("missed_roots_star");
+    p.write("tools/lib/util.py", "x = 1\n")
+        .write("tools/lib/run.py", "import util\n")
+        .write("use.py", "from tools.lib.util import *\n");
+    let (_, _, err) = p.heki(&["check"]);
+    let reason = "keeps `tools/lib` out of `src`: `tools.lib.util` in use.py would name no project \
+                  module, not tools/lib/util.py\n";
+    assert!(err.contains(reason), "{err}");
+}
+
+/// A contract that names modules in any of its keys keeps the project root out, and names of code
+/// outside the project do not.
+#[test]
+fn imports_by_path_get_no_key_when_an_entry_of_a_contract_would_name_other_modules() {
+    let p = Project::new("missed_by_path_keys");
+    p.write("src/pkg/api.py", "import src.pkg.db\n")
+        .write("src/pkg/db.py", "class Row:\n    pass\n");
+    let import = "import-boundaries";
+    for (table, key, value) in [
+        (import, "importers", "[\"pkg.db.__init__\"]"),
+        (
+            import,
+            "layers",
+            "[{ modules = [\"pkg.api\"] }, \"pkg.db\"]",
+        ),
+        (import, "entry-packages", "[\"pkg\"]"),
+        (import, "relative-imports", "[\"pkg.db\"]"),
+        (import, "allow-imports", "[\"<stdlib>\", \"pkg.db.Row\"]"),
+        (import, "exclude", "[\"pkg.db\"]"),
+        (
+            import,
+            "exclude",
+            "[{ importer = \"pkg.api\", imported = \"os\" }]",
+        ),
+        (
+            import,
+            "exclude",
+            "[{ importer = \"*\", imported = \"pkg.d*\" }]",
+        ),
+        (
+            "effect-boundaries",
+            "scopes",
+            "[{ passed-to = \"pkg.db.Row\", parameter = \"when\" }]",
+        ),
+        (
+            "walk-mirrors",
+            "home",
+            "\"pkg.db.rows\"\nmirrors = [\"pkg.api.rows\"]",
+        ),
+        (
+            "write-owners",
+            "targets",
+            "[{ classes = { modules = [\"pkg.*\"] }, attributes = \"kind\" }]",
+        ),
+    ] {
+        let text = format!("[[{table}]]\nname = \"c\"\n{key} = {value}\n");
+        p.write("heki.toml", &text);
+        let reason = refused_by_path(&p);
+        assert!(
+            reason.contains(&format!("({key}) of the {table} contract `c` names")),
+            "{text}{reason}"
+        );
+    }
+    p.write(
+        "heki.toml",
+        "[[import-boundaries]]\nname = \"c\"\nallow-imports = [\"<stdlib>\", \"*\"]\nexclude = [\"tests.*\"]\n",
+    );
+    let (_, _, err) = p.heki(&["check"]);
+    assert!(err.contains(": set `src = [\".\"]`"), "{err}");
+}
+
+/// The line names each source root the imports are below.
+#[test]
+fn imports_by_path_below_several_source_roots() {
+    let p = Project::new("missed_by_path_several");
+    p.write("src/a.py", "")
+        .write("python/b.py", "")
+        .write("use.py", "import src.a\nimport python.b\nimport src.a\n");
+    let (_, _, err) = p.heki(&["check"]);
+    assert!(
+        notes(&err).starts_with(
+            "3 import(s) name files below `src`, `python` by their path from the project root \
+             (`src.a`), so heki did not follow them: set `src = [\".\"]`"
+        ),
+        "{err}"
+    );
+}
+
+/// `src` takes no path with a character of the glob syntax: such a directory stays out.
+#[test]
+fn a_directory_src_cannot_name_stays_out() {
+    let p = Project::new("missed_roots_brackets");
+    p.write("folder[0]/helpers.py", "")
+        .write("folder[0]/main.py", "import helpers\n");
+    let reason = "`src` would read `folder[0]` as a glob";
+    let (_, _, err) = p.heki(&["check"]);
+    assert!(
+        err.ends_with(&format!("keeps `folder[0]` out of `src`: {reason}\n")),
+        "{err}"
+    );
+    let (code, advice, err) = p.heki(&["recommend"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        advice.contains(&format!("stays out: {reason}\n")),
         "{advice}"
     );
 }

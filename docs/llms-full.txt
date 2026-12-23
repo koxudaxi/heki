@@ -6896,6 +6896,7 @@ app/domain/order.py:1:8: IMP201 (import-boundary-violation) [error] `<module>` i
   reported when it leads through modules in no layer. A chain that enters another layer is judged
   at the module where it enters, so each import that breaks the order is reported once. The default
   `"statement"` judges each module's own imports.
+- A layer holds modules of the project only. A glob such as `"*.path"` does not name `os.path`.
 - A module in no layer is not judged. `heki inspect --contracts` prints the number of modules of
   each layer and of those in none, with three of their names.
 - A module that two layers name is an error
@@ -7770,7 +7771,8 @@ error: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-cach
   package whose `__init__.py` holds no code (it is empty, or holds a docstring or comments:
   it binds, imports, and calls nothing) names nothing: `importers = ["plug.plugins"]` guards
   no import of `plug/plugins/a.py`, and the report says that `plug.plugins.*` names the package
-  and the modules below it. The same holds for a package without an `__init__.py`.
+  and the modules below it. The same holds for a package without an `__init__.py`. An empty
+  package can be imported, so it can be a layer (`"plug.plugins.__init__"` in `layers`).
 - An entry that names a package alone, and leaves out the modules below it, is a warning in the
   keys where that leaves reports out: `forbidden-writers`, `forbidden-readers`,
   `forbidden-callers`, `scopes`, `importers`, `layers`, `forbid-imports`, and `relative-imports`:
@@ -9412,7 +9414,7 @@ one before, never by a weight: the keys of each list are given with it below.
   are more than the 50 it reads, no directory is tried), resolves each import as heki's index
   does, and takes the directory into the block only when the imports it was tried for name its
   own files, no two files of one kind then define one module unless just those files did before,
-  every import that names a module of the project now, and every import a directory already
+  every import that names a module of the project now (`from m import *` too), and every import a directory already
   taken was taken for, still names the same module of the same file, and every contract of the
   configuration and every baseline entry still names what it names now (the rules' matchers
   judge each definition by its name now and its name with the directory; a baseline entry must
@@ -10099,8 +10101,9 @@ are relative to the project root.
   The line names several directories with the most imports first, and appears when at least 1% of
   the project's own imports name such files. When
   [`heki recommend`](https://heki.koxudaxi.dev/recommend/) keeps a directory out of `src`, for example because two
-  directories hold a file of the same name, the line gives its reason in place of the key. In a
-  project that has heki settings, the line names only the key, which goes into their file. The line
+  directories hold a file of the same name, or its path has a character of a glob (`app[0]`), the
+  line gives its reason in place of the key. In a project that has heki settings, the line names
+  only the key, which goes into their file. The line
   changes no report and no exit code. The `github` format has it as a `warning` annotation titled
   `heki`, which names no file. Setting `src` turns it off (`src = ["."]` for the project root
   alone), and the `json` and `sarif` formats, `--watch`, the language server, and a run whose paths
@@ -10115,8 +10118,9 @@ are relative to the project root.
   12 import(s) name files below `src` by their path from the project root (`src.store.db`), so heki did not follow them: set `src = ["."]` in `heki.toml`, or under `[tool.heki]` in `pyproject.toml`
   ```
 
-  When an import heki follows now would name another file or none with `src = ["."]`, or a name in a
-  contract or the baseline would change, the line gives that reason in place of the key.
+  When an import heki follows now would name another file or none with `src = ["."]`, two files would
+  get one module name, or a name in a contract or the baseline would change, the line gives that
+  reason in place of the key.
 
 #### A project root that is a package
 
