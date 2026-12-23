@@ -95,16 +95,6 @@ impl AtCommit {
         }
     }
 
-    /// Whether `path` leads to a file.
-    fn is_file(&self, path: &Path) -> IoResult<bool> {
-        match self.resolve(path) {
-            Ok(Ok(place)) => Ok(self.files.contains_key(&place)),
-            Ok(Err(outside)) => Ok(outside.is_file()),
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
-            Err(e) => Err(e),
-        }
-    }
-
     /// `path` from the top of the repository as it is written, `None` for one outside it. The
     /// outermost directory that is the top counts: one below may be a link back to it.
     fn below_top(&self, path: &Path) -> Option<PathBuf> {
@@ -164,7 +154,8 @@ impl settings_files::AtCommit for AtCommit {
 
     fn place(&self, path: &Path) -> IoResult<PathBuf> {
         let place = self.resolve(path)?;
-        Ok(place.map_or_else(|outside| outside, |place| self.top.join(place)))
+        let outside = |path: PathBuf| canonical(&path).unwrap_or(path);
+        Ok(place.map_or_else(outside, |place| self.top.join(place)))
     }
 }
 
@@ -184,20 +175,23 @@ impl Lock {
         settings_files::lock(Arc::clone(commit) as Arc<dyn settings_files::AtCommit>);
         let is_manifest =
             |path: &Path| path.ends_with("pyproject.toml") || path.ends_with("setup.cfg");
-        let mut manifests = BTreeSet::new();
         for rel in commit.files.keys().filter(|rel| is_manifest(rel)) {
-            let path = commit.top.join(rel);
-            if commit.is_file(&path)? {
-                manifests.insert(path);
+            // One that leads nowhere is none.
+            if let Err(e) = commit.resolve(&commit.top.join(rel))
+                && e.kind() != ErrorKind::NotFound
+            {
+                return Err(e.into());
             }
         }
-        let contents = move |path: &Path| {
+        let manifests = move |path: &Path| {
             let text = is_manifest(path).then(|| settings_files::locked(path))??;
             let missing = (text.as_ref()).is_err_and(|e| e.kind() == ErrorKind::NotFound);
-            (!missing).then(|| text.map(String::into_bytes))
+            // The change may add a package, with its manifest.
+            let is_added = missing && path.ends_with("pyproject.toml");
+            (!is_added).then(|| text.map(String::into_bytes))
         };
         let shown = (ignore_files.as_ref()).map(|files| (commit.top.clone(), files.0.clone()));
-        ProjectTree::lock_disk(manifests, Box::new(contents), shown);
+        ProjectTree::lock_disk(Arc::new(manifests), shown);
         Ok(Self { ignore_files })
     }
 }

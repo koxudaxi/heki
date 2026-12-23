@@ -780,6 +780,41 @@ fn a_locked_run_keeps_a_package_whose_manifest_the_change_deletes() {
     r.fails_on(LOCKED, &["app.py:5:5: EFF101"]);
 }
 
+/// A build file the change adds says nothing in a locked run, as the note on it states.
+#[test]
+fn a_locked_run_leaves_out_a_build_file_the_change_adds() {
+    let project = "[build-system]\nrequires = [\"setuptools\"]\n\
+         build-backend = \"setuptools.build_meta\"\n[project]\nname = \"acme\"\nversion = \"1\"\n";
+    let r = Repo::new(
+        "added_build_file",
+        &[
+            ("pyproject.toml", project),
+            ("src/acme/__init__.py", ""),
+            ("tools/__init__.py", ""),
+            ("tools/dev.py", "x = 1\n"),
+        ],
+    );
+    r.edit(&[
+        ("src/acme/__init__.py", "import tools.dev\n"),
+        ("setup.cfg", "[options]\npackages = find:\n"),
+    ]);
+    let reports = |more: &[&str]| {
+        let args = [
+            "check",
+            "--since",
+            "HEAD",
+            "--select",
+            "IMP104",
+            "--heuristic",
+        ];
+        let (_, out, stderr) = r.0.heki(&[&args[..], more].concat());
+        assert!(out.contains("IMP104"), "{out}{stderr}");
+        out.contains("unread build: `setup.cfg`")
+    };
+    assert!(reports(&[]));
+    assert!(!reports(LOCKED));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_locked_run_keeps_a_package_whose_manifest_is_a_link() {
@@ -921,8 +956,17 @@ fn a_locked_run_finds_the_settings_by_the_paths_of_the_ref() {
     std::fs::write(&shared, contract).unwrap();
     let r = Repo::new("above", &[("app.py", "x = 1\n"), ("shared.toml", "")]);
     r.edit(&[("app.py", waits)]);
-    let up = format!("../{}/shared.toml", outside.file_name().unwrap().display());
+    let name = outside.file_name().unwrap().display();
+    let up = format!("../{name}/shared.toml");
     r.fails_on(&[LOCKED, &["--config", &up]].concat(), &reports);
+    // Included in two ways.
+    symlink(".", outside.join("again")).unwrap();
+    let twice = format!("include = [\"{up}\", \"../{name}/again/shared.toml\"]\n");
+    r.edit(&[("app.py", "x = 1\n"), ("heki.toml", &twice)]);
+    r.commit("twice");
+    let (code, _, stderr) = r.since(LOCKED);
+    let entry = "/again/shared.toml";
+    assert_eq!((code, stderr.contains(entry)), (2, true), "{stderr}");
 
     // An included file that the change makes a link to the file that includes it.
     let main = "include = [\"rules.toml\"]\n";
