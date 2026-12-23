@@ -42,8 +42,11 @@ fn shows(p: &Project, reports: &[(&str, &str)], old: usize) {
         })
         .collect();
     assert_eq!(shown, reports, "{stderr}");
-    let note = format!("note: {old} report(s) in the changed code were there at `HEAD`");
-    assert_eq!(stderr.contains(&note), old > 0, "{stderr}");
+    let mut notes = (stderr.lines()).filter(|line| line.contains("in the changed code were there"));
+    let note = format!(
+        "note: {old} report(s) in the changed code were there at `HEAD` and do not fail this run"
+    );
+    assert_eq!(notes.next(), (old > 0).then_some(note.as_str()), "{stderr}");
 }
 
 #[test]
@@ -112,6 +115,42 @@ fn comments_are_counted_in_their_function_and_outside_functions_in_the_file() {
     shows(&p, &[], 1);
     p.write("other.py", "import sys  # noqa: F401\n");
     shows(&p, &[("other.py:1:13", "# noqa: F401")], 1);
+}
+
+#[test]
+fn a_comment_of_the_one_function_of_a_file_is_that_function_s() {
+    // The file ends with the function, without a line break.
+    let p = committed("one_function", "def f(t):  # noqa: ARG001\n    return 3");
+    p.write("app.py", "def g(t):  # noqa: ARG001\n    return 3");
+    shows(&p, &[("app.py:1:12", "# noqa: ARG001")], 0);
+}
+
+#[test]
+fn a_comment_that_names_a_renamed_module_is_compared_as_text() {
+    let text = |value: u32, code: &str| {
+        format!(
+            "x = {value}  # type: ignore[{code}]\n\n\ndef foo():\n    \"\"\"Return the value of the module.\"\"\"\n    return x\n"
+        )
+    };
+    let p = committed("module_name", &text(1, "app.foo"));
+    git(&p, &["mv", "app.py", "new.py"]);
+    p.write("new.py", &text(2, "app.foo"));
+    shows(&p, &[], 1);
+    p.write("new.py", &text(2, "new.foo"));
+    shows(&p, &[("new.py:1:8", "# type: ignore[new.foo]")], 0);
+}
+
+#[test]
+fn a_comment_that_comes_to_hold_for_the_lines_below_it_is_new() {
+    let p = committed(
+        "below",
+        "def f(a):\n    x = a.b  # pylint: disable=no-member\n    return x\n",
+    );
+    p.write(
+        "app.py",
+        "def f(a):\n    # pylint: disable=no-member\n    x = a.b\n    return x\n",
+    );
+    shows(&p, &[("app.py:2:5", "# pylint: disable=no-member")], 0);
 }
 
 #[test]

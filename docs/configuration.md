@@ -969,7 +969,9 @@ The `# type: ignore[import-untyped]` in `load_untyped` is allowed. The one at mo
 since `scopes` names the function and not the module.
 
 - Each is an `inline-suppression` report at the directive's `#`, an error and exact, with no fix.
-  A file-level directive says `in the whole file` in place of `inline`.
+  A file-level directive says `in the whole file` in place of `inline`, and one that holds from its
+  line on (`# pylint: disable=...` on a line of its own, `# ruff: disable[...]`) says
+  `on the lines below it`.
 - Its target is the directive in one spelling (`# type: ignore[attr-defined, misc]`,
   `# pylint: disable=unused-import`), so reformatting the comment does not change its baseline
   entry.

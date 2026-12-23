@@ -289,7 +289,7 @@ impl InlinePolicy {
         SuppressionReport {
             code: crate::project::INLINE_SUPPRESSION,
             setting: suppression_settings::INLINE,
-            message: message(&d.target, &groups, d.reach == Reach::File),
+            message: message(&d.target, &groups, d.reach),
             target: d.target.clone(),
             help,
             fix: None,
@@ -560,9 +560,8 @@ const SILENCED: [(ToolGroup, &str); 3] = [
     (ToolGroup::TypeCheckers, "type checker errors"),
 ];
 
-/// What a denied directive silences, by the groups of its denied claims, inline or (`file`) in
-/// the whole file.
-fn message(target: &str, groups: &[ToolGroup], file: bool) -> String {
+/// What a denied directive silences, by the groups of its denied claims, and how far it reaches.
+fn message(target: &str, groups: &[ToolGroup], reach: Reach) -> String {
     if groups == [ToolGroup::Coverage] {
         return format!("`{target}` excludes code from coverage");
     }
@@ -570,7 +569,11 @@ fn message(target: &str, groups: &[ToolGroup], file: bool) -> String {
         .filter(|(g, _)| groups.contains(g))
         .map(|(_, noun)| *noun)
         .collect();
-    let place = if file { "in the whole file" } else { "inline" };
+    let place = match reach {
+        Reach::File => "in the whole file",
+        Reach::Range => "on the lines below it",
+        Reach::Line | Reach::NextLine => "inline",
+    };
     format!("`{target}` suppresses {} {place}", nouns.join(" and "))
 }
 

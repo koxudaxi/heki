@@ -232,14 +232,15 @@ impl<'b> NamesNow<'b> {
     }
 
     /// `text` with each dotted name in it that names a module of the base, or something the
-    /// module binds, as it is called now. A name in quotes is a key or an argument, not code.
+    /// module binds, as it is called now. A name in quotes is a key or an argument, and one in
+    /// backticks is part of a suppression comment: neither is code.
     fn names_in(&self, text: &str, names_modules: bool) -> String {
         let in_name = |c: char| c.is_alphanumeric() || c == '_' || c == '.';
         let parts = text.split_inclusive(|c| !in_name(c));
         let mut quoted: Option<char> = None;
         parts
             .map(|part| {
-                let mark = part.chars().next_back().filter(|c| matches!(c, '"' | '\''));
+                let mark = part.chars().next_back().filter(|c| "\"'`".contains(*c));
                 if let Some(open) = quoted {
                     quoted = quoted.filter(|_| mark != Some(open));
                     return part.to_owned();
@@ -262,8 +263,7 @@ impl<'b> NamesNow<'b> {
 }
 
 /// Let the comparison judge every report, also one of a contract that no recorded baseline may
-/// hold, and one on a suppression comment by its message, which says whether the comment holds
-/// for the whole file.
+/// hold, and one on a suppression comment by its message, which says how far the comment reaches.
 pub(super) fn judge_all(diags: &mut [Diagnostic]) {
     for d in diags {
         d.baseline_never = false;

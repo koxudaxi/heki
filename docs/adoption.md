@@ -913,11 +913,12 @@ reported again when its line moves within the function or is reformatted, or whe
 it changes. heki compares the text of the comments and counts them in each function, and for the
 code outside functions in each class body and file. So one more comment of the same text in a
 function is new, and so is one with another code in its list, one that went to another function, or
-a `# type: ignore` that now holds for the whole file. Of `# noqa: BLE001  # nosec B110`, only
-`# nosec B110` is new when the line had the first. A comment that takes the place of a removed one
-with the same text in the same function is not reported, whatever it silences. A project that wants
-only heki's own comments checked sets `lint.inline-suppressions = { deny = ["heki"] }`, and with
-`lint.inline-suppressions = "allow"` no comment is reported.
+a comment that now holds for the whole file or the lines below it. Of
+`# noqa: BLE001  # nosec B110`, only `# nosec B110` is new when the line had the first. A comment
+that takes the place of a removed one with the same text in the same function is not reported,
+whatever it silences. A project that wants only heki's own comments checked sets
+`lint.inline-suppressions = { deny = ["heki"] }`, and with `lint.inline-suppressions = "allow"` no
+comment is reported.
 
 On a project with no heki configuration, run without a baseline, the line
 `Not shown: N heuristic report(s)` counts the heuristic reports of the change. With `--since` it is
