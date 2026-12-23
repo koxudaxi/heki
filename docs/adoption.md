@@ -342,13 +342,6 @@ finding that no entry can give a site to still refuses the update. A pair does n
 it keeps the count of each rule and target from growing, and the `moved:` lines are what to
 review.
 
-A recorded suppression comment, which `lint.inline-suppressions` denies, needs no
-`--accept-moves`. When its function is renamed or its file is moved, the entry covers the same
-comment in the new place: `heki check` passes, with a note on the old entry, and the next
-`heki check --update-baseline` writes the new place. While the old function still exists, a
-comment in another one is new. An entry can cover a comment that a change adds beside a rename.
-`heki check --since REF` reports each denied comment on an added or changed line, so run it in CI.
-
 A new contract finds the old violations of the code it walls off. Record them with
 `heki check --update-baseline --record-contract <name>`, once for each new contract. The update
 records the findings of the named contracts and refuses every other new finding.

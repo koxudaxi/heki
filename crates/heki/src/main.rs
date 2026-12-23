@@ -8,7 +8,6 @@ macro_rules! log {
 }
 
 mod baseline;
-mod baseline_compare;
 mod cache;
 mod check;
 mod color;

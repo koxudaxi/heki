@@ -948,36 +948,6 @@ fn since_applies_a_baseline_beside_the_base() {
     assert_eq!(stdout.lines().count(), 1, "{stdout}");
 }
 
-/// A run without `--since` takes the comment for the recorded one of the renamed function.
-#[test]
-fn since_reports_a_comment_on_a_new_line_also_where_a_recorded_one_follows_its_code() {
-    let r = Repo::new("comment_follows");
-    let config = "baseline = \"b.toml\"\n\n[lint]\ninline-suppressions = { deny = \"all\" }\n";
-    r.init_git().write("heki.toml", config).write(
-        "app.py",
-        "def load(x):\n    y = 1\n    return x.y  # type: ignore\n",
-    );
-    assert_eq!(r.check(&["--update-baseline"]).0, 0);
-    r.commit_all("initial");
-    let concise = ["--output-format", "concise"];
-    let fetch = "def fetch(x):\n    y = 1\n    return x.y  # type: ignore\n";
-    r.write("app.py", fetch);
-    let (code, stdout, stderr) = r.since_head(&[]);
-    assert_eq!((code, stdout.as_str()), (0, ""), "{stderr}");
-    r.write(
-        "app.py",
-        "def fetch(x):\n    y = x.z  # type: ignore\n    return x.y\n",
-    );
-    let (code, stdout, stderr) = r.check(&concise);
-    assert_eq!((code, stdout.as_str()), (0, ""), "{stderr}");
-    let (code, stdout, stderr) = r.since_head(&[]);
-    assert_eq!(code, 1, "{stdout}{stderr}");
-    assert!(
-        stdout.contains("app.py:2:14: inline-suppression"),
-        "{stdout}"
-    );
-}
-
 #[test]
 fn since_compares_a_dirty_tree_with_the_merge_base() {
     let r = Repo::new("dirty_tree");

@@ -27,7 +27,6 @@ version, run `heki baseline upgrade` once
 
 - Every annotation of `--output-format github` has the help after the message. Before, only that of a denied suppression comment had it.
 - The summary `heki init` prints of a new baseline lists the reports of the rules first, and counts the suppression comments in a line of their own.
-- A suppression comment recorded in the baseline follows its code when the function is renamed or the file is moved, without `--accept-moves`. The next `heki check --update-baseline` writes the new place ([Adopting heki](docs/adoption.md)).
 - The Agent Skill is less than half as long. The Stop hook of [Coding Agents](docs/coding-agents.md#a-stop-hook-for-claude-code) runs `heki check --since` with `--locked-config`, so settings an agent loosens in its own change do not count.
 
 ### Fixed
