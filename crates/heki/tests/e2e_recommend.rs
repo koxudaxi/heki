@@ -515,7 +515,7 @@ fn a_file_that_does_not_parse_is_named_by_its_report_after_the_advice() {
         "{out}"
     );
     assert!(
-        err.ends_with("app/broken.py:1:7: invalid-syntax [error] syntax error: Expected a parameter or the end of the parameter list (2 error(s))\n  |\n1 | def f(:\n  |       ^\n  = help: fix the syntax error, or exclude the file with `extend-exclude`\n\n")
+        err.ends_with("app/broken.py:1:7: invalid-syntax [error] syntax error: Expected a parameter or the end of the parameter list (2 error(s))\n  |\n1 | def f(:\n  |       ^\n  = help: fix the syntax error\n\n")
             && !err.lines().any(|l| l.starts_with("error: ")),
         "{err}"
     );

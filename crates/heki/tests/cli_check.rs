@@ -2348,7 +2348,7 @@ fn runs_over_given_files_fail_only_on_their_own_file_errors() {
         .write("src/p/a.py", "def f():\n    return 1\n")
         .write("data/bad1.py", "def f(:\n")
         .write("data/bad2.py", "x = = 1\n");
-    let note = "note: 2 file(s) the run does not report on could not be analyzed: `data/bad1.py`, `data/bad2.py`; reports that need their code are missing: name a file to see its error, or exclude it with `extend-exclude`";
+    let note = "note: 2 file(s) the run does not report on could not be analyzed: `data/bad1.py`, `data/bad2.py`; reports that need their code are missing: name a file to see its error";
     for args in [&["src/p/a.py"][..], &["--touched", "src/p/a.py"]] {
         let (code, stdout, stderr) = p.heki(args);
         assert_eq!((code, stdout.as_str()), (0, ""), "{args:?}: {stderr}");

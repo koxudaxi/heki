@@ -12,17 +12,12 @@ pub(crate) fn names_invalid_syntax(name: &str) -> bool {
 }
 
 /// The severity of the report of a file that does not parse or decode: what the configuration
-/// says, else `error`, and `warning` in test code, where a file is often broken on purpose.
-pub(crate) fn of_invalid_syntax(lint: &LintConfig, in_test_code: bool) -> Severity {
+/// says, else `error`, in test code too: Python cannot run the file, wherever it is.
+pub(crate) fn of_invalid_syntax(lint: &LintConfig) -> Severity {
     if lint.fail.iter().any(|name| names_invalid_syntax(name)) {
         return Severity::Error;
     }
-    let default = if in_test_code {
-        Severity::Warning
-    } else {
-        Severity::Error
-    };
-    configured(lint, names_invalid_syntax).unwrap_or(default)
+    configured(lint, names_invalid_syntax).unwrap_or(Severity::Error)
 }
 
 /// The severity `lint.severity` gives what `named` names.

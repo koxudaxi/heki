@@ -903,7 +903,7 @@ impl Touched {
             }
             log!(
                 format,
-                "note: {} file(s) the run does not report on could not be analyzed: {}; reports that need their code are missing: name a file to see its error, or exclude it with `extend-exclude`",
+                "note: {} file(s) the run does not report on could not be analyzed: {}; reports that need their code are missing: name a file to see its error",
                 others.len(),
                 paths.join(", ")
             );
@@ -2314,7 +2314,7 @@ fn report(
             &checked_note(analyzed),
             &notes,
         );
-        for collapsed in &collapsed_syntax {
+        if let Some(collapsed) = &collapsed_syntax {
             eprintln!("{}", notes.dim(output::collapsed_syntax_note(collapsed)));
         }
     }
@@ -2687,7 +2687,7 @@ pub(crate) fn not_written(what: &str, path: &Path, failed: usize) -> Problem {
         "{what} `{}` not written: {failed} file(s) could not be analyzed",
         path.display()
     ))
-    .help("fix the files listed below, or exclude them with `extend-exclude`, then run again")
+    .help("fix the files listed below, then run again")
     .docs(docs)
 }
 

@@ -351,8 +351,7 @@ fn inherits_tool_ruff_excludes_from_pyproject_unless_heki_overrides_exclude() {
         "[project]\nname = \"t\"\n\n[tool.ruff]\nexclude = [\"tests/functional/\"]\n\n[tool.heki]\nexclude = [\"generated\"]\n",
     );
     let (code, stdout, stderr) = r.check(&["--output-format", "concise"]);
-    // A broken file in test code is a warning.
-    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert_eq!(code, 1, "{stdout}{stderr}");
     assert!(
         stdout.contains("tests/functional/broken.py:1:9: invalid-syntax"),
         "{stdout}"
@@ -377,7 +376,7 @@ fn collapses_large_invalid_syntax_bursts_in_text_while_preserving_show_and_json(
     assert!(stdout.contains("app/api.py:4:5: EFF101"), "{stdout}");
     assert!(!stdout.contains("invalid-syntax"), "{stdout}");
     assert!(
-        stderr.contains("7 file(s) do not parse and fail the run (`fixtures/bad_1.py`, `fixtures/bad_2.py`, `fixtures/bad_3.py`, ...): fix them, or leave them out with `extend-exclude`. `--show-parse-errors` lists each."),
+        stderr.contains("7 file(s) do not parse and fail the run (`fixtures/bad_1.py`, `fixtures/bad_2.py`, `fixtures/bad_3.py`, ...): fix them. `--show-parse-errors` lists each."),
         "{stderr}"
     );
 
@@ -411,7 +410,7 @@ fn collapsed_syntax_errors_say_they_fail_the_run_and_link_their_page() {
     assert_eq!(code, 1, "{stdout}{stderr}");
     assert!(stdout.is_empty(), "{stdout}");
     assert!(
-        stderr.contains("\n6 file(s) do not parse and fail the run (`bad_1.py`, `bad_2.py`, `bad_3.py`, ...): fix them, or leave them out with `extend-exclude`. `--show-parse-errors` lists each.\n"),
+        stderr.contains("\n6 file(s) do not parse and fail the run (`bad_1.py`, `bad_2.py`, `bad_3.py`, ...): fix them. `--show-parse-errors` lists each.\n"),
         "{stderr}"
     );
     assert!(
@@ -1659,7 +1658,7 @@ fn since_follows_a_renamed_file_that_does_not_parse_from_a_directory_below() {
 }
 
 #[test]
-fn since_compares_the_warnings_of_test_code() {
+fn since_compares_the_reports_of_test_code() {
     let r = Repo::new("test_code");
     let lost = |extra: &str| {
         format!(
@@ -1676,13 +1675,17 @@ fn since_compares_the_warnings_of_test_code() {
         .write("app/broken.py", "x = 1\n\n\ndef broken(:\n")
         .only_old(3);
 
-    // What the change adds to test code is shown, and passes.
-    r.write("tests/new_broken.py", "def broken(:\n")
-        .write("tests/new_lost.py", &lost(""));
+    // What the change adds to test code is shown: a rule's report passes, a broken file fails.
+    r.write("tests/new_lost.py", &lost(""));
     let (code, stdout, stderr) = r.since_head(&[]);
-    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert_eq!((code, stdout.lines().count()), (0, 1), "{stdout}{stderr}");
+    let (code, stdout, stderr) = r.since_head(&["--fail-on", "warning"]);
+    assert_eq!((code, stdout.lines().count()), (1, 1), "{stdout}{stderr}");
+    r.write("tests/new_broken.py", "def broken(:\n");
+    let (code, stdout, stderr) = r.since_head(&[]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
     assert!(
-        stdout.contains("tests/new_broken.py:1:12: invalid-syntax [warning]"),
+        stdout.contains("tests/new_broken.py:1:12: invalid-syntax [error]"),
         "{stdout}"
     );
     assert!(
@@ -1691,9 +1694,6 @@ fn since_compares_the_warnings_of_test_code() {
     );
     assert_eq!(stdout.lines().count(), 2, "{stdout}");
     assert!(stderr.contains(&there_at_head(3)), "{stderr}");
-    // `--fail-on warning` fails on those alone.
-    let (code, stdout, stderr) = r.since_head(&["--fail-on", "warning"]);
-    assert_eq!((code, stdout.lines().count()), (1, 2), "{stdout}{stderr}");
     let (code, _, stderr) = r.check(&["--since", "HEAD", "--diff"]);
     assert_eq!(code, 0, "{stderr}");
     assert_eq!(stderr.matches("invalid-syntax").count(), 1, "{stderr}");
@@ -1701,7 +1701,7 @@ fn since_compares_the_warnings_of_test_code() {
 }
 
 #[test]
-fn since_collapses_the_new_broken_files_of_each_severity() {
+fn since_collapses_the_new_broken_files_into_one_line() {
     let r = Repo::new("test_code_collapse");
     r.init_git();
     for i in 1..=6 {
@@ -1718,22 +1718,13 @@ fn since_collapses_the_new_broken_files_of_each_severity() {
     assert!(!stderr.contains("do not parse"), "{stderr}");
 
     for i in 1..=6 {
-        r.write(&format!("tests/new_{i}.py"), "def broken(:\n");
+        r.write(&format!("tests/new_{i}.py"), "def broken(:\n")
+            .write(&format!("app/new_{i}.py"), "def broken(:\n");
     }
-    let in_tests = "\n6 file(s) do not parse (`tests/new_1.py`, `tests/new_2.py`, `tests/new_3.py`, ...): fix them";
-    let (code, stdout, stderr) = r.since_head(&[]);
-    assert_eq!((code, stdout.as_str()), (0, ""), "{stderr}");
-    assert!(stderr.contains(in_tests), "{stderr}");
-    for i in 1..=6 {
-        r.write(&format!("app/new_{i}.py"), "def broken(:\n");
-    }
-    let in_app = "\n6 file(s) do not parse and fail the run (`app/new_1.py`, `app/new_2.py`, `app/new_3.py`, ...): fix them";
+    let note = "\n12 file(s) do not parse and fail the run (`app/new_1.py`, `app/new_2.py`, `app/new_3.py`, ...): fix them. ";
     let (code, stdout, stderr) = r.since_head(&[]);
     assert_eq!((code, stdout.as_str()), (1, ""), "{stderr}");
-    assert!(
-        stderr.contains(in_tests) && stderr.contains(in_app),
-        "{stderr}"
-    );
+    assert!(stderr.contains(note), "{stderr}");
     assert!(stderr.contains(&there_at_head(12)), "{stderr}");
 }
 

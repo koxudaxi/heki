@@ -1548,7 +1548,7 @@ impl Explain for FileError {
         };
         match self.kind {
             FileErrorKind::Syntax => problem
-                .help("fix the syntax error, or exclude the file with `extend-exclude`")
+                .help("fix the syntax error")
                 .docs(Docs::CheckedFiles),
             FileErrorKind::Unreadable | FileErrorKind::Undecodable => problem
                 .help("make the file readable UTF-8 text, or exclude it with `extend-exclude`")

@@ -1,5 +1,5 @@
-//! The default severity in test code (a `warning` for the default rules and for a file that does
-//! not parse), what overrides it, and what such a warning never does: stand for an error of the
+//! The default severity in test code (a `warning` for the default rules, an `error` for a file that
+//! does not parse), what overrides it, and what such a warning never does: stand for an error of the
 //! application, or let a run over an incomplete analysis replace saved records (end to end,
 //! through the real binary and the real server).
 
@@ -168,34 +168,45 @@ fn a_default_rule_reports_a_warning_in_test_code_and_its_own_severity_beside_it(
 }
 
 #[test]
-fn a_broken_file_fails_the_run_in_the_application_and_not_in_test_code() {
-    let p = Project::new("severity_syntax");
-    p.write("tests/data/broken.py", BROKEN)
-        .write("tests/data/latin.py", "x = 1\n");
-    std::fs::write(p.dir.join("tests/data/latin.py"), b"x = '\xe9'\n").unwrap();
-    let (code, reports) = check(&p, &[]);
-    let in_tests = [
-        "tests/data/broken.py invalid-syntax warning exact",
-        "tests/data/latin.py invalid-syntax warning exact",
-    ];
-    assert_eq!((code, reports), (0, in_tests.map(str::to_owned).to_vec()));
-    let (_, stdout, stderr) = p.heki(&["check", "--output-format", "concise"]);
+fn a_broken_test_file_fails_the_run_and_the_help_only_says_to_fix_it() {
+    let broken = |name: &str, lint: &str| {
+        let p = project(name, lint);
+        p.write("tests/test_a.py", "def test_a(:\n");
+        std::fs::write(p.dir.join("tests/latin.py"), b"x = '\xe9'\n").unwrap();
+        p
+    };
+    let p = broken("severity_syntax", "");
+    let reports = |severity: &str| {
+        ["latin", "test_a"]
+            .map(|file| format!("tests/{file}.py invalid-syntax {severity} exact"))
+            .to_vec()
+    };
+    assert_eq!(check(&p, &[]), (1, reports("error")));
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
     assert!(
-        stdout.contains("tests/data/broken.py:1:7: invalid-syntax [warning] syntax error"),
+        stdout.contains("tests/test_a.py:1:12: invalid-syntax [error] syntax error")
+            && stdout.contains("\n  = help: fix the syntax error\n")
+            && stdout.contains("tests/latin.py:1:1: invalid-syntax [error] ")
+            && stdout.contains(") that names another encoding\n"),
         "{stdout}"
     );
-    assert!(stderr.contains("does not fail on 2 report(s)"), "{stderr}");
+    assert!(
+        !stdout.contains("extend-exclude") && !stderr.contains("extend-exclude"),
+        "{stdout}{stderr}"
+    );
     // The commands that go on without the file name it at the same severity.
     let (code, _, stderr) = p.heki(&["snapshot"]);
     assert!(
-        code == 0 && stderr.contains("invalid-syntax [warning] syntax error"),
+        code == 0 && stderr.contains("invalid-syntax [error] syntax error"),
         "{stderr}"
     );
-    p.write("app/broken.py", BROKEN);
-    let (code, reports) = check(&p, &[]);
-    assert_eq!(code, 1);
-    assert_eq!(reports[0], "app/broken.py invalid-syntax error exact");
-    assert_eq!(reports[1..], in_tests);
+    // A project that keeps such files on purpose says so.
+    let p = broken(
+        "severity_syntax_kept",
+        "severity = { invalid-syntax = \"warning\" }\n",
+    );
+    assert_eq!(check(&p, &[]), (0, reports("warning")));
 }
 
 #[test]
@@ -215,29 +226,28 @@ fn the_configuration_restores_the_failure() {
         (code, severity("MUT119"), severity("invalid-syntax"))
     };
     let expect = |code: i32, rule: &str, syntax: &str| (code, rule.to_owned(), syntax.to_owned());
-    assert_eq!(run("", &[]), expect(0, "warning", "warning"));
+    let passing = "severity = { invalid-syntax = \"warning\" }\n";
+    let failing = format!("fail-on = \"warning\"\n{passing}");
+    assert_eq!(run("", &[]), expect(1, "warning", "error"));
+    assert_eq!(run(passing, &[]), expect(0, "warning", "warning"));
+    assert_eq!(run(&failing, &[]), expect(1, "warning", "warning"));
     assert_eq!(
-        run("fail-on = \"warning\"\n", &[]),
-        expect(1, "warning", "warning")
-    );
-    assert_eq!(
-        run("", &["--fail-on", "warning"]),
+        run(passing, &["--fail-on", "warning"]),
         expect(1, "warning", "warning")
     );
     for (lint, rule, syntax) in [
-        ("fail = [\"MUT119\"]\n", "error", "warning"),
+        ("fail = [\"MUT119\"]\n", "error", "error"),
         ("fail = [\"invalid-syntax\"]\n", "warning", "error"),
         // `ALL` and the prefixes name rules, and `invalid-syntax` is none.
-        ("fail = [\"ALL\"]\n", "error", "warning"),
-        ("severity = { MUT119 = \"error\" }\n", "error", "warning"),
         (
-            "severity = { change-lost-on-new-object = \"error\" }\n",
+            "fail = [\"ALL\"]\nseverity = { Invalid-Syntax = \"warning\" }\n",
             "error",
             "warning",
         ),
+        ("severity = { MUT119 = \"error\" }\n", "error", "error"),
         (
-            "severity = { Invalid-Syntax = \"error\" }\n",
-            "warning",
+            "severity = { change-lost-on-new-object = \"error\" }\n",
+            "error",
             "error",
         ),
         (
@@ -362,14 +372,14 @@ fn sarif_and_github_write_the_severity_of_test_code() {
         .collect();
     let expected = [
         ["MUT119", "error"],
-        ["invalid-syntax", "warning"],
+        ["invalid-syntax", "error"],
         ["MUT119", "warning"],
     ];
     assert_eq!((code, levels), (1, expected.to_vec()));
     let (_, stdout, _) = p.heki(&["check", "--output-format", "github"]);
     for start in [
         "::error file=app.py,",
-        "::warning file=tests/broken.py,",
+        "::error file=tests/broken.py,",
         "::warning file=tests/test_api.py,",
     ] {
         assert!(stdout.lines().any(|l| l.starts_with(start)), "{stdout}");
@@ -508,54 +518,31 @@ fn recommend_names_an_error_to_fix_before_a_warning_of_test_code() {
 }
 
 #[test]
-fn broken_files_collapse_into_a_line_per_severity() {
-    let p = Project::new("severity_collapse");
-    for i in 1..=6 {
-        p.write(&format!("tests/data/bad_{i}.py"), BROKEN);
+fn broken_files_collapse_into_one_line() {
+    let p = project("severity_collapse", "");
+    for i in 1..=3 {
+        p.write(&format!("tests/data/bad_{i}.py"), BROKEN)
+            .write(&format!("web/bad_{i}.py"), BROKEN);
     }
-    let run = || p.heki(&["check", "--output-format", "concise"]);
-    let note = |dir: &str, fails: &str| {
+    let run = |args: &[&str]| p.heki(&[&["check", "--output-format", "concise"], args].concat());
+    let note = |fails: &str| {
         format!(
-            "6 file(s) do not parse{fails} (`{dir}/bad_1.py`, `{dir}/bad_2.py`, `{dir}/bad_3.py`, ...)"
+            "\n6 file(s) do not parse{fails} (`tests/data/bad_1.py`, `tests/data/bad_2.py`, `tests/data/bad_3.py`, ...): fix them. `--show-parse-errors` lists each.\n"
         )
     };
-    let (code, stdout, stderr) = run();
-    assert_eq!((code, stdout.as_str()), (0, ""), "{stderr}");
-    assert!(stderr.contains(&note("tests/data", "")), "{stderr}");
-    // A broken application file is shown beside them.
-    p.write("web/bad_1.py", BROKEN);
-    let (code, stdout, stderr) = run();
-    assert_eq!((code, stdout.lines().count()), (1, 1), "{stdout}{stderr}");
-    assert!(
-        stdout.starts_with("web/bad_1.py:1:7: invalid-syntax [error] syntax error"),
-        "{stdout}"
-    );
-    assert!(
-        stderr.contains("Found 1 error(s) and 6 warning(s) in 7 file(s)")
-            && stderr.contains(&note("tests/data", "")),
-        "{stderr}"
-    );
-    for i in 2..=6 {
-        p.write(&format!("web/bad_{i}.py"), BROKEN);
-    }
-    let (code, stdout, stderr) = run();
+    let (code, stdout, stderr) = run(&[]);
     assert_eq!((code, stdout.as_str()), (1, ""), "{stderr}");
-    assert!(
-        stderr.contains(&note("tests/data", ""))
-            && stderr.contains(&note("web", " and fail the run")),
-        "{stderr}"
+    assert!(stderr.contains(&note(" and fail the run")), "{stderr}");
+    p.write(
+        "pyproject.toml",
+        "[tool.heki.lint]\nseverity = { invalid-syntax = \"warning\" }\n",
     );
-    let (_, _, stderr) = p.heki(&[
-        "check",
-        "--output-format",
-        "concise",
-        "--fail-on",
-        "warning",
-    ]);
-    assert!(
-        stderr.contains(&note("tests/data", " and fail the run")),
-        "{stderr}"
-    );
+    let (code, stdout, stderr) = run(&[]);
+    assert_eq!((code, stdout.as_str()), (0, ""), "{stderr}");
+    assert!(stderr.contains(&note("")), "{stderr}");
+    let (code, _, stderr) = run(&["--fail-on", "warning"]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stderr.contains(&note(" and fail the run")), "{stderr}");
 }
 
 #[test]
@@ -580,8 +567,8 @@ fn a_broken_test_file_leaves_an_analysis_incomplete() {
         "{recorded}"
     );
     p.write("tests/test_api.py", BROKEN);
-    let broken = ["tests/test_api.py invalid-syntax warning exact"];
-    assert_eq!(check(&p, &[]), (0, broken.map(str::to_owned).to_vec()));
+    let broken = ["tests/test_api.py invalid-syntax error exact"];
+    assert_eq!(check(&p, &[]), (1, broken.map(str::to_owned).to_vec()));
     // Neither the snapshot nor the baseline loses the records of the file.
     let (code, _, stderr) = p.heki(&["snapshot", "--write"]);
     assert_eq!(code, 2, "{stderr}");
@@ -632,7 +619,7 @@ fn the_server_shows_the_severity_heki_check_shows() {
             shown == severities
         });
     };
-    shows(&mut lsp, "tests/broken.py", BROKEN, &[2]);
+    shows(&mut lsp, "tests/broken.py", BROKEN, &[1]);
     shows(&mut lsp, "tests/test_api.py", LOST, &[2]);
     shows(&mut lsp, "app/broken.py", BROKEN, &[1]);
     shows(&mut lsp, "app/api.py", LOST, &[1]);
