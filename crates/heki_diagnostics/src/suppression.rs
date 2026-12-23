@@ -259,11 +259,6 @@ impl InlineIgnores {
             .copied()
             .filter(move |&i| self.suppressions[i].suppresses(code, slug))
     }
-
-    /// True when `line` suppresses the rule (`code` or `slug`, case-insensitive).
-    pub fn is_suppressed(&self, line: u32, code: &str, slug: &str) -> bool {
-        self.suppressing(line, code, slug).next().is_some()
-    }
 }
 
 impl Suppression {

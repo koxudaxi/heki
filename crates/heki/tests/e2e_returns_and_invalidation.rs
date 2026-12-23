@@ -2336,8 +2336,8 @@ def either_helper(lang: str, swap: bool) -> None:
 "#;
 
 /// A call is judged for each shared object it hands over to be changed, whichever parameter
-/// takes it: the objects of one producer give one report, and so does an object the call hands
-/// over twice or to several functions it may run.
+/// takes it: the objects of one producer give one report of each rule, and so does an object the
+/// call hands over twice or to several functions it may run.
 #[test]
 fn a_call_changing_several_shared_arguments_is_reported_for_each() {
     let p = Project::new("mut202_several_arguments");
@@ -2354,23 +2354,15 @@ fn a_call_changing_several_shared_arguments_is_reported_for_each() {
         })
         .collect();
     lines.sort_unstable();
-    let cached = |line| (line, "MUT114", "m.defaults");
-    let declared = |line| (line, "MUT202", "m.settings");
-    assert_eq!(
-        lines,
-        vec![
-            cached(24),
-            declared(24),
-            cached(28),
-            declared(28),
-            cached(32),
-            declared(32),
-            declared(37),
-            declared(41),
-            declared(45),
-            declared(50),
-        ]
-    );
+    let mut expected = Vec::new();
+    for line in [24, 28, 32, 37, 41, 45, 50] {
+        if line < 37 {
+            expected.push((line, "MUT114", "m.defaults"));
+        }
+        expected.push((line, "MUT114", "m.settings"));
+        expected.push((line, "MUT202", "m.settings"));
+    }
+    assert_eq!(lines, expected);
 }
 
 /// A cached function whose result a shallow `readonly-returns` contract protects, and helpers

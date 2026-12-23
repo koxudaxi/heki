@@ -993,10 +993,9 @@ These are not seen by default:
   protects them.
 
 A change of the result of a `functools.lru_cache` or `functools.cache` function, also through an
-import alias, is left to [`MUT114`](../rules/cached-result-mutation.md), which checks it without a
-table, also when a table names the function. Its reports are heuristic warnings, shown with
-`--heuristic` or when `MUT114` is selected. A cache decorator the project defines itself needs a
-table that names the function.
+import alias, is reported by [`MUT114`](../rules/cached-result-mutation.md) without a table. A
+table that names the function adds the report of the contract. A cache decorator the project
+defines itself needs a table that names the function.
 
 ## `invalidation`
 

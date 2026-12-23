@@ -2383,7 +2383,6 @@ pub fn check_project(
     cap_environment_reports(&cx, &mut out);
     heki_diagnostics::sort_diagnostics(&mut out);
     gates::fold_reports(&mut out);
-    gates::take_twin_reports(&mut out);
     if let Some(tests) = cx.relax_slowdown_tests() {
         out.retain(|d| !slowdown_in_test_code(&cx, d, tests));
     }
@@ -2881,9 +2880,6 @@ impl<'a> CheckContext<'a> {
             folded: Vec::new(),
             fails_run_by_config: false,
             baseline_never: false,
-            finding: None,
-            claim_sinks: Vec::new(),
-            takes_report_of: Vec::new(),
         });
         out.last_mut()
     }

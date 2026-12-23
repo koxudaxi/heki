@@ -64,14 +64,6 @@ struct Whole {
     folded: Vec<(String, u32)>,
     fails_run_by_config: bool,
     baseline_never: bool,
-    // Read by the last steps of the analysis only (`heki_rules::check_project`), before the
-    // cache keeps the reports.
-    #[serde(skip)]
-    finding: Option<String>,
-    #[serde(skip)]
-    claim_sinks: Vec<String>,
-    #[serde(skip)]
-    takes_report_of: Vec<Diagnostic>,
 }
 
 /// The related locations of a report, their messages as the cache keeps texts.

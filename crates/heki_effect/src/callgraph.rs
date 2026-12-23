@@ -2362,7 +2362,7 @@ pub struct SiteMust {
 
 impl SiteMust {
     /// The functions called with the effect at the end of the chains, each once.
-    pub fn sinks(&self) -> BTreeSet<&str> {
+    fn sinks(&self) -> BTreeSet<&str> {
         self.witnesses.iter().map(|h| h.callee.as_str()).collect()
     }
 

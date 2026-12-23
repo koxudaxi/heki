@@ -13349,8 +13349,7 @@ fn steps_mut114_mut202_mut208() -> Vec<Step> {
                 save("pkg/lookup.py", LOOKUP_SHARED),
             ],
         )
-        .present(&[("pkg/tagger.py", "MUT202")])
-        .absent(&[("pkg/tagger.py", "MUT114")]),
+        .present(&[("pkg/tagger.py", "MUT202"), ("pkg/tagger.py", "MUT114")]),
         Step::new(
             "the producer drops its cache and the wrapper returns a fresh value",
             vec![save("pkg/catalog.py", CATALOG), save("pkg/lookup.py", LOOKUP)],

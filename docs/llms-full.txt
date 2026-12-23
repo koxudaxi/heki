@@ -3308,12 +3308,10 @@ app/cart.py:11:5: MUT208 (write-without-invalidation) [error, heuristic] `remove
 The table sets no `fail`, so the report fails the run (`fail = true` is the default). With
 `fail = false` it is a warning and the run exits with code 0.
 
-A write that may leave a `@cached_property` stale, which `MUT101` (opt-in) reports as
-heuristic, is one report with `MUT208`'s of the same write: the `MUT208` report takes the place
-of those `MUT101` reports of the write, one per cached property. An exact `MUT101` report stays
-beside it, as an invalidator need not clear the property. A comment suppressing only `MUT208`
-there, or a run in which `MUT208` does not run on the file, leaves the `MUT101` reports as with
-no contract. Tier: heuristic, contract ([`MUT208`](https://heki.koxudaxi.dev/rules/write-without-invalidation/)).
+A write that may leave a `@cached_property` stale is reported by `MUT101` (opt-in) too, once per
+cached property. The `full` output shows these reports and the `MUT208` report of the same write as
+one entry ([Output Formats](https://heki.koxudaxi.dev/output-formats/#reports-at-one-place)). Tier: heuristic, contract
+([`MUT208`](https://heki.koxudaxi.dev/rules/write-without-invalidation/)).
 
 ### Which contract do I need?
 
@@ -3471,7 +3469,7 @@ Store.export})` makes that class. So does such a class binding `Sub.export`, whe
 calls `Store.export(self)`, or binding a second name a class body gives the method (`export_data =
 export`). The [rule page](https://heki.koxudaxi.dev/rules/cached-result-mutation/) lists what counts.
 
-An exact `MUT114` report is an error, so it fails the run (in test code it is a warning). A heuristic one fails it only under `fail-on = "warning"`, a contract with `fail = true`, or `MUT114` in the lint settings' `fail` list. A producer that is not cached, such as a function that returns a module-level dict it never fills itself, is covered by a `readonly-returns` contract, which also takes precedence over a cache or a memo where `MUT202` runs on the file. A change of what such a producer returns is then a `MUT202` report with the tier, the severity, and the failing of the run the `MUT114` report has where `MUT114` runs, also under `fail = false`. A comment that suppresses `MUT202` but not `MUT114` on the line leaves the `MUT114` report as with no contract. Where `MUT202` does not run on the file, and for a change below the result that a contract without `deep = true` leaves out, `MUT114` reports the change. A function that returns such a producer's value on some paths and a cached value on others hands out both, and a change of it is reported under each rule. A copy chosen by a test of a condition and changed under a test of the same condition (`data = settings(lang).copy() if preview else settings(lang)`, then `if preview: data["title"] = ...`) is not reported under either rule, for a condition not set again between the tests that is a `bool`, a number, a string, or a tuple, or a union of them, whose truth no change can turn, or a value of no class heki knows that the function only tests. A condition a loop sets before the choice keeps one value for the round. Tier: unchanged. A function returning a tuple hands out at each position what it holds there, and an item of a slice with constant bounds (`pair()[1:][0]`) is the element at a position the slice holds for the tuple's length. A call whose constant arguments decide the tests of the function's parameters that a return is behind (`bundle(key, return_down=True)` past `if return_down: return up, dict(down)`) gets nothing from the returns they rule out, also through a function that hands its own parameter on. A default argument, or one heki cannot evaluate, keeps every return.
+An exact `MUT114` report is an error, so it fails the run (in test code it is a warning). A heuristic one fails it only under `fail-on = "warning"`, a contract with `fail = true`, or `MUT114` in the lint settings' `fail` list. A producer that is not cached, such as a function that returns a module-level dict it never fills itself, is covered by a `readonly-returns` contract. A contract may name a cached function too: a change of what it returns then has a `MUT202` report and a `MUT114` report, which the `full` output shows as one entry ([Output Formats](https://heki.koxudaxi.dev/output-formats/#reports-at-one-place)), and a change below the result that a contract without `deep = true` leaves out has the `MUT114` report only. A function that returns a producer's value on some paths and a cached value on others hands out both, and a change of it is reported under each rule. A copy chosen by a test of a condition and changed under a test of the same condition (`data = settings(lang).copy() if preview else settings(lang)`, then `if preview: data["title"] = ...`) is not reported under either rule, for a condition not set again between the tests that is a `bool`, a number, a string, or a tuple, or a union of them, whose truth no change can turn, or a value of no class heki knows that the function only tests. A condition a loop sets before the choice keeps one value for the round. Tier: unchanged. A function returning a tuple hands out at each position what it holds there, and an item of a slice with constant bounds (`pair()[1:][0]`) is the element at a position the slice holds for the tuple's length. A call whose constant arguments decide the tests of the function's parameters that a return is behind (`bundle(key, return_down=True)` past `if return_down: return up, dict(down)`) gets nothing from the returns they rule out, also through a function that hands its own parameter on. A default argument, or one heki cannot evaluate, keeps every return.
 
 ### A shared return value changed
 
@@ -4055,7 +4053,7 @@ Found 1 error(s) in 3 file(s) (1 heuristic).
 
 The run exits with code 1. `forbid` takes tokens such as `blocking`, `blocking-net`, `blocking-db`, `sleep`, `mutates-params`, `reads-environment`, `reads-environment-variables` (its part reading the environment variables), `import-probes`, `writes-environment-variables` (calling `os.putenv`, or changing an entry of `os.environ`, directly, through a callee, or with `monkeypatch.setenv`), and `nondeterminism` (calling what reads the clock or draws a random value, such as `datetime.datetime.now` or `uuid.uuid4`). An `importlib.import_module` call reads no environment when every name it may take is one of the project's modules: a string constant, a value of a module's table of strings (`_LOADERS[kind]`), or a string the parameter's `Literal` annotation allows. [`effect-boundaries`](https://heki.koxudaxi.dev/contracts/effects/#effect-boundaries) lists them all with their extra keys.
 
-A blocking call in an `async def` that the boundary forbids and that `EFF101` or `EFF105` reports too through the same calls is one report: the boundary's `EFF201` report of that call takes the place of theirs at that place, exact and an error where theirs is, also under `fail = false`, for a call the `async def` makes itself. An exact report through helpers stays beside the boundary's, as another implementation or an allowed helper may make the call, and so does another blocking call at the same place. A comment suppressing only `EFF201` there, or a run in which `EFF201` does not run on the file, leaves their reports as with no contract. Tier: heuristic, contract ([`EFF201`](https://heki.koxudaxi.dev/rules/effect-boundary-violation/)), with the tier of the reports it takes the place of.
+A blocking call in an `async def` that the boundary forbids and that `EFF101` or `EFF105` reports too has a report of each rule, each with its own tier, suppression comment and baseline entry. The `full` output shows the two as one entry where they go through the same calls ([Output Formats](https://heki.koxudaxi.dev/output-formats/#reports-at-one-place)). Tier: heuristic, contract ([`EFF201`](https://heki.koxudaxi.dev/rules/effect-boundary-violation/)).
 
 `forbid-writes` and `allow-writes` take the targets `write-owners` takes, [attribute tables](https://heki.koxudaxi.dev/contracts/advanced/#attribute-tables) included, also the items of a project class that derives from a builtin `dict`, `list`, or `set` (`Imports[*]`, `Imports["typing"]`). An entry naming a name of a project module (`pkg.api.HANDLERS`) judges its stores and its changes in place (`api.HANDLERS.append(f)`, `HANDLERS[k] = v` through an import) as `MUT201` does. An attribute pattern such as `Model.*` never names the items, so a boundary that guards them lists them on their own.
 
@@ -5761,10 +5759,9 @@ These are not seen by default:
   protects them.
 
 A change of the result of a `functools.lru_cache` or `functools.cache` function, also through an
-import alias, is left to [`MUT114`](https://heki.koxudaxi.dev/rules/cached-result-mutation/), which checks it without a
-table, also when a table names the function. Its reports are heuristic warnings, shown with
-`--heuristic` or when `MUT114` is selected. A cache decorator the project defines itself needs a
-table that names the function.
+import alias, is reported by [`MUT114`](https://heki.koxudaxi.dev/rules/cached-result-mutation/) without a table. A
+table that names the function adds the report of the contract. A cache decorator the project
+defines itself needs a table that names the function.
 
 ## `invalidation`
 
@@ -10233,7 +10230,7 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 | `extend-select` | `[]` | Rules to add. |
 | `ignore` | `[]` | Rules to disable. |
 | `per-file-ignores` | `{}` | Glob → rules disabled in matching files (project-relative POSIX paths). As in Ruff, `*` also matches `/`: `scripts/*.py` covers `scripts/tools/worker.py` too, and a glob starting with `!` matches every file the rest of it does not: `"!src/**" = ["EFF"]` turns `EFF` off everywhere but below `src/`. |
-| `severity` | `"warning"` for the rules that report slower code (`EFF102`, `EFF103`, `EFF105`, `DATA101`, and the `OPT` rules) and for `MUT110`, which reports a bug that is rarely harmful; `"error"` for the others, which report bugs that can be critical (`EFF101`: a blocked event loop holds up every other task). In test code, found as `relax-async-in-tests` finds it, `"warning"` for every default rule and for `invalid-syntax`, the report of a file that does not parse or decode. The opt-in rules and the contract rules keep their severity there, except that a report of a contract with `fail = false` that takes the place of a default rule's report is as severe as that report | Rule → `"error"` or `"warning"`, the severity of every report of the rule, exact or heuristic, in every output, in test code too. `invalid-syntax` is accepted as a name. Without it, a heuristic report is a `warning` whatever the rule's default, unless `lint.fail` or a contract with `fail = true` makes it fail, which makes it an `error` even when this key says `"warning"`. An `error` makes `heki check` fail, so `"error"` on a rule makes its heuristic reports fail the run too. `fail-on = "warning"` makes warnings fail it. |
+| `severity` | `"warning"` for the rules that report slower code (`EFF102`, `EFF103`, `EFF105`, `DATA101`, and the `OPT` rules) and for `MUT110`, which reports a bug that is rarely harmful; `"error"` for the others, which report bugs that can be critical (`EFF101`: a blocked event loop holds up every other task). In test code, found as `relax-async-in-tests` finds it, `"warning"` for every default rule and for `invalid-syntax`, the report of a file that does not parse or decode. The opt-in rules and the contract rules keep their severity there | Rule → `"error"` or `"warning"`, the severity of every report of the rule, exact or heuristic, in every output, in test code too. `invalid-syntax` is accepted as a name. Without it, a heuristic report is a `warning` whatever the rule's default, unless `lint.fail` or a contract with `fail = true` makes it fail, which makes it an `error` even when this key says `"warning"`. An `error` makes `heki check` fail, so `"error"` on a rule makes its heuristic reports fail the run too. `fail-on = "warning"` makes warnings fail it. |
 | `relax-async-in-tests` | `true` | Skip `EFF101`, `EFF105`, and `EFF106` in test code as pytest finds it: the functions of `test_*.py` and `*_test.py` files, `conftest.py` files, files under `test/` or `tests/`, `tests.py` files (Django's test runner), and the files the `python_files` setting of the project's pytest settings names, below its `testpaths`. |
 | `relax-slowdown-in-tests` | `true` | Skip the rules that report slower code (`EFF102`, `EFF103`, `EFF105`, `DATA101`, and the `OPT` rules) in test code, found as `relax-async-in-tests` finds it. A rule that reports a bug is not affected. `false` reports slower code in tests too. |
 | `heuristic` | `false` | Whether the rules that run without their code or name being selected also show their heuristic reports (an `EFF101` report of a blocking call that only some paths make). It runs no other rule. `--heuristic` and `--no-heuristic` override it. |
@@ -12077,6 +12074,31 @@ with ``from group `name` `` for an entry a group holds). The places are where th
 file, an included one, a defaults table, or a group. SARIF output adds the same places to `relatedLocations`, after the
 steps of the report's chain, and the [language server](https://heki.koxudaxi.dev/lsp/) to its related information. The
 places are no part of a baseline key.
+
+## Reports at one place
+
+A contract and a default rule may both report one call or write: `EFF201` says that a boundary
+forbids a blocking call, and `EFF101` that the call blocks the event loop. The `full` output of
+`heki check` prints reports at one place with the same call chain as one entry when one of them is
+of a contract: the first line of each report with its own help under it, then the source line and
+the chain once.
+
+```console
+$ heki check
+app/pages.py:5:12: EFF101 (async-blocking-call) [error] `app.loader.load_title` always runs the waiting call `requests.get` on the event loop (1 call down, on every path)
+  = help: offload it with `asyncio.to_thread`, or use an async client
+app/pages.py:5:12: EFF201 (effect-boundary-violation) [error, heuristic] `show` reaches blocking-net (`requests.get` via `app.loader.load_title`), which effect boundary `pages` forbids
+  |
+5 |     return load_title(url)
+  |            ^
+  = related: app/pages.py:5:12: `show` calls `app.loader.load_title`
+  = related: app/loader.py:5:12: `load_title` calls `requests.get`
+
+Found 2 error(s) in 2 file(s) (1 heuristic).
+```
+
+Every other format has each report apart. The summary, the exit code, suppression comments and
+baselines go by reports: this run found two.
 
 ## What an effect boundary cannot judge
 

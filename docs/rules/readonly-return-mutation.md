@@ -17,15 +17,10 @@ of it, on some path: a wrapper is a producer itself, without configuration, thro
 of wrappers, property getters, and recursion. The rule runs when such a contract is declared.
 The results of `functools.lru_cache` / `functools.cache` functions are checked without
 configuration by `MUT114` (`cached-result-mutation`). A producer may be such a function, or one
-that keeps its results in a memo it fills itself. Where this rule runs on a file, a change of
-what it returns is reported here in place of `MUT114`. Where `MUT114` runs too, the report has
-the tier `MUT114` gives it, so it is exact where that one is, and it fails the run and is as
-severe as the `MUT114` report, also under `fail = false`. A comment that suppresses this report
-but not `MUT114` on its line leaves the `MUT114` report as with no contract. Where this rule does
-not run on a file (not selected, ignored, or ignored for the file), `MUT114` reports the change
-as with no contract, and so it does for a change below the result that a contract without
-`deep = true` leaves out. A value that is the result of a producer keeping no cache on some paths and a cached
-function's result on others is reported under both rules.
+that keeps its results in a memo it fills itself: a change of what it returns then has a report of
+each rule. A change below the result that a contract without `deep = true` leaves out has the
+`MUT114` report only. A value that is the result of a producer keeping no cache on some paths and
+a cached function's result on others is reported under both rules too.
 
 A call of an `operator.attrgetter` or `itemgetter` object reads what its names or keys read. With
 `deep = true`, if `root.child` returns the producer's result, appending to
