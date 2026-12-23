@@ -1666,12 +1666,13 @@ note: 2 report(s) in the changed code were there at `origin/main` and do not fai
 To know them, heki also analyzes the project as it was at the merge base of `<ref>` and `HEAD`, in
 memory: the files Git has in that commit, with the text they had. The configuration, the ignore
 files, the Python environment and the files Git ignores are those of the run. It does so only when
-the change has a finding or a suppression comment to compare, and such a run takes up to twice as
-long. The two sides are matched as a [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) matches its entries: by
-rule, path, function, target, the number of sites, and exact against heuristic. So a second blocking
-call of the same kind in a function is new and shows both, a finding that turns from heuristic to
-exact is new, and renaming a function brings its findings back. A file that Git shows as renamed
-keeps its findings, unless it moves out of the
+the change has a finding to compare, and such a run takes up to twice as long. When the change has
+only suppression comments to compare, heki analyzes just the changed files of the base, which takes
+little time. The two sides are matched as a [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) matches its
+entries: by rule, path, function, target, the number of sites, and exact against heuristic. So a
+second blocking call of the same kind in a function is new and shows both, a finding that turns from
+heuristic to exact is new, and renaming a function brings its findings back. A file that Git shows
+as renamed keeps its findings, unless it moves out of the
 [test code](https://heki.koxudaxi.dev/configuration/#rule-selection-toolhekilint): what was a warning there may be an error
 in its new place, so its findings are new.
 A contract that names the new name of a renamed module finds nothing in the old one, so its

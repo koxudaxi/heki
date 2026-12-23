@@ -6,7 +6,7 @@
 //! Nothing is checked out. What git cannot tell of the base stops the analysis, and every report
 //! of the changes is shown.
 
-use super::{SinceRun, run_git};
+use super::{ResolvedSince, SinceRun, run_git};
 use crate::check::add_file_reports;
 use anyhow::{Context as _, Result, bail};
 use heki_diagnostics::{
@@ -42,17 +42,20 @@ impl Base {
     /// The reports of the base under the settings of the run.
     pub(super) fn reports(&self, run: SinceRun<'_>) -> Option<&[RatchetBaseline; 2]> {
         let reports = self.reports.get_or_init(|| {
-            let _phase = heki_ir::walk::phase("base");
-            self.analyze(run).map_err(|cause| format!("{cause:#}"))
+            let reports = self.analyze(run, None);
+            reports.map_err(|cause| format!("{cause:#}"))
         });
         reports.as_ref().ok()
     }
 
-    fn analyze(
+    /// The reports of the base. With `changed`, only the files that changed are analyzed, which
+    /// gives the reports on their suppression comments and no other for certain.
+    pub(super) fn analyze(
         &self,
         (project, selection, snapshot): SinceRun<'_>,
+        changed: Option<&ResolvedSince>,
     ) -> Result<[RatchetBaseline; 2]> {
-        let root = &project.env.root;
+        let _phase = heki_ir::walk::phase("base");
         let tree = self.tree()?;
         let mut sources = ProjectSources::read_in(&tree, project)?;
         if let Some(unread) = sources.errors.iter().find(|e| !e.kind.is_report()) {
@@ -64,12 +67,17 @@ impl Base {
             let unread = unread.strip_prefix(&self.repo_root).unwrap_or(unread);
             bail!("git cannot read its `{}`", path_text(unread));
         }
+        let renamed = self.renamed_files(&project.env.root)?;
+        let renamed = self.renamed.get_or_init(|| renamed);
+        if let Some(changed) = changed {
+            let files = (project.files.iter()).filter(|f| changed.contains_file(&f.path));
+            let files: BTreeSet<&String> = files.map(|f| &f.rel).collect();
+            (sources.files).retain(|f| files.contains(renamed.get(&f.rel).unwrap_or(&f.rel)));
+        }
         let (selection, snapshot) = (selection.clone(), snapshot.cloned());
         let indexed = Indexed::build(sources.parse()?, selection, snapshot, Facts::Check)?;
         let (mut diags, withheld) = indexed.diagnose()?;
         add_file_reports(&mut diags, &indexed.project.errors);
-        let renamed = self.renamed_files(root)?;
-        let renamed = self.renamed.get_or_init(|| renamed);
         let names = NamesNow::of(&indexed, project, renamed);
         let key_path = indexed.project.baseline_key();
         let recorded = |diags: &mut [Diagnostic]| {

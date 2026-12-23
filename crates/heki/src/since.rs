@@ -20,7 +20,8 @@ use heki_env::{
     LintConfig, Problem,
 };
 use heki_rules::project::{
-    FileError, Project, ProjectSources, canonical, is_suppression_report, regressed,
+    FileError, INLINE_SUPPRESSION, Project, ProjectSources, canonical, is_suppression_report,
+    regressed,
 };
 use heki_rules::{FoldedCount, RuleSelection, SummarySnapshot, recommend};
 use rustc_hash::FxHashMap;
@@ -344,12 +345,16 @@ impl ResolvedSince {
     /// Keep the reports of `diags`, the ones of `all` that a baseline leaves in their order,
     /// that belong to the changes and that the base did not have. `all` is every report of the
     /// run: what a baseline or a line outside the changes holds back takes its part of what the
-    /// base had. The base is analyzed only when a report is left to compare.
+    /// base had. The base is analyzed only when a report is left to compare, and only its changed
+    /// files when each is on a suppression comment.
     pub(crate) fn keep(&self, diags: &mut Vec<Diagnostic>, all: &[Diagnostic], run: SinceRun<'_>) {
         diags.retain(|d| self.matches(d));
-        if !diags.is_empty()
-            && let Some([old, _]) = self.base.reports(run)
-        {
+        if diags.is_empty() {
+            return;
+        }
+        let comments = diags.iter().all(|d| d.rule_code == INLINE_SUPPRESSION);
+        let comments = comments.then(|| self.base.analyze(run, Some(self)).ok());
+        if let Some([old, _]) = (comments.flatten().as_ref()).or_else(|| self.base.reports(run)) {
             let there = leave_out(diags, all, old, run.0);
             self.left_out.set(FoldedCount::of(there.iter()).shown());
         }
