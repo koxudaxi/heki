@@ -1,6 +1,7 @@
 //! The import walls `heki recommend` draws from the packages and file roles of a project, and
-//! `heki init --contracts high` enables: one entry layer, one boundary between file roles, and
-//! one foundation at most, each at the edge of its conditions.
+//! `heki init --contracts high` enables: at most one entry layer, one boundary between file roles,
+//! one foundation, the private modules, and the test package, each at the edge of its conditions,
+//! and three in all.
 
 mod common;
 
@@ -64,7 +65,7 @@ fn recommended(p: &Project) -> Value {
     let (code, stdout, stderr) = p.heki(&["recommend", "--output-format", "json"]);
     assert_eq!(code, 0, "{stderr}");
     let report = serde_json::from_str(&stdout).unwrap();
-    let schema = serde_json::from_str(&repo_file("docs/schemas/recommend-3.json")).unwrap();
+    let schema = serde_json::from_str(&repo_file("docs/schemas/recommend-4.json")).unwrap();
     assert_eq!(common::schema::errors(&schema, &report), [""; 0]);
     report
 }
@@ -123,6 +124,36 @@ fn foundation(users: usize, others: usize, functions: usize) -> Tree {
         tree.module(&name, &[]);
     }
     tree
+}
+
+/// `app.core._impl`, imported by `inside` modules of `app.core`, beside a module that imports none.
+fn private(inside: usize) -> Tree {
+    let mut tree = Tree::default();
+    tree.module("app.core._impl", &[])
+        .module("app.cli.run", &[]);
+    for name in names("app.core.a", inside) {
+        tree.module(&name, &["app.core._impl".to_owned()]);
+    }
+    tree
+}
+
+/// `program` modules of `app`, and `tests` test modules in `top` that import the first.
+fn tested(top: &str, program: usize, tests: usize) -> Tree {
+    let mut tree = Tree::default();
+    for name in names("app.m", program) {
+        tree.module(&name, &[]);
+    }
+    for name in names(&format!("{top}.test_"), tests) {
+        tree.module(&name, &["app.m0".to_owned()]);
+    }
+    tree
+}
+
+/// The configuration `heki init --contracts high` writes in `p`.
+fn enabled(p: &Project) -> String {
+    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high"]);
+    assert_eq!(code, 0, "{stderr}");
+    p.read("heki.toml")
 }
 
 fn clean(form: &str) -> Vec<(String, usize)> {
@@ -659,8 +690,9 @@ fn recommend_puts_a_kept_wall_in_the_block_and_leaves_out_a_declared_one() {
 fn without_a_wall_init_says_what_it_looked_for() {
     let p = entry(5, 19).write("walls_none");
     p.write("pyproject.toml", "[project]\nname = \"shop\"\n");
-    let none = "the imports of shop show no package that only the top of the project uses, and \
-                none that the rest builds on. Declare the walls you intend: \
+    let none = "the imports of shop show no package that only the top of the project uses, \
+                none that the rest builds on, no private modules that stay inside their packages, \
+                and no test package the program leaves alone. Declare the walls you intend: \
                 https://heki.koxudaxi.dev/adoption/#a-layered-application\n";
     let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high"]);
     assert_eq!(code, 0, "{stderr}");
@@ -895,4 +927,179 @@ fn an_effect_wall_is_written_commented_out_and_checks_once_enabled() {
         let (code, _, stderr) = p.heki(&["check"]);
         assert_eq!(code, 0, "{stderr}");
     }
+}
+
+#[test]
+fn private_modules_nothing_crosses_are_a_wall() {
+    assert_eq!(private(4).walls("walls_private_4"), []);
+    let p = private(5).write("walls_private");
+    let wall = recommended(&p)["import_walls"]["walls"][0].clone();
+    assert_eq!(
+        (&wall["form"], &wall["evidence"], &wall["modules"]),
+        (&"private".into(), &5.into(), &7.into())
+    );
+    let config = enabled(&p);
+    assert!(
+        config.ends_with(
+            "\n[[import-boundaries]]\nname = \"imports of private modules\"\n\
+             forbid-imports = [\"<private>\"]\n\
+             message = \"a private module (`_name`) is imported only inside its own package: \
+             import the public name the package offers, or add one, or ask a maintainer to change \
+             this contract\"\n"
+        ),
+        "{config}"
+    );
+    assert_eq!(concise(&p), (0, String::new()));
+    // Its own package and the tests go on importing it, and a new private module is covered.
+    p.write("app/core/late.py", "import app.core._impl\n");
+    p.write("tests/test_impl.py", "import app.core._impl\n");
+    p.write("app/jobs/_queue.py", "");
+    assert_eq!(concise(&p), (0, String::new()));
+    p.write("app/cli/run.py", "import app.jobs._queue\n");
+    let (code, stdout) = concise(&p);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(
+        stdout.starts_with("app/cli/run.py:1:8: IMP201 ") && stdout.lines().count() == 1,
+        "{stdout}"
+    );
+    let (_, stdout, _) = private(5).write("walls_private_text").heki(&["recommend"]);
+    assert!(
+        stdout.contains(
+            "\n  a private module (`_name`) is imported only inside its own package\n    judges 7 \
+             module(s); 5 import(s) stay inside their package\n"
+        ),
+        "{stdout}"
+    );
+}
+
+/// Most of what crosses such a wall is a name the project uses as a public one.
+#[test]
+fn a_crossed_private_wall_is_not_proposed() {
+    let mut tree = private(50);
+    tree.module("app.cli.run", &["app.core._impl".to_owned()]);
+    let p = tree.write("walls_private_crossed");
+    let walls = &recommended(&p)["import_walls"];
+    assert_eq!(walls["walls"], serde_json::json!([]));
+    assert_eq!(walls["rejected"], serde_json::json!([]));
+    assert!(!enabled(&p).contains("import-boundaries"));
+    // Code that is no part of the program crosses it too.
+    let mut tree = private(5);
+    tree.module("app.examples.e", &["app.core._impl".to_owned()]);
+    assert_eq!(tree.walls("walls_private_sample"), []);
+    // The private modules of the top package are the whole project's.
+    let mut tree = Tree::default();
+    for name in names("app.p", 9) {
+        tree.module(&format!("{name}.m"), &["app._shared".to_owned()]);
+    }
+    tree.module("app._shared", &[]);
+    assert_eq!(tree.walls("walls_private_top"), []);
+}
+
+#[test]
+fn program_code_never_imports_the_tests() {
+    assert_eq!(tested("tests", 5, 2).walls("walls_tests_2"), []);
+    assert_eq!(tested("tests", 4, 3).walls("walls_tests_small"), []);
+    assert_eq!(tested("test", 5, 3).walls("walls_test"), clean("tests"));
+    let p = tested("tests", 5, 3).write("walls_tests");
+    let config = enabled(&p);
+    assert!(
+        config.ends_with(
+            "\n[[import-boundaries]]\nname = \"imports of tests.*\"\nimporters = [\"app.*\"]\n\
+             forbid-imports = [\"tests.*\"]\n\
+             message = \"`app` never imports `tests.*`, its test code: move what both need out of \
+             the tests, or ask a maintainer to change this contract\"\n"
+        ),
+        "{config}"
+    );
+    assert_eq!(concise(&p), (0, String::new()));
+    p.write("tests/helpers.py", "");
+    p.write("app/m1.py", "from tests import helpers\n");
+    let (code, stdout) = concise(&p);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.starts_with("app/m1.py:1:"), "{stdout}");
+    // A program that uses its tests gets no wall, nor one with several packages at the top.
+    let mut tree = tested("tests", 5, 3);
+    tree.module("app.m1", &["tests.test_0".to_owned()]);
+    assert_eq!(tree.walls("walls_tests_crossed"), []);
+    let mut tree = tested("tests", 5, 3);
+    for name in names("other.m", 5) {
+        tree.module(&name, &[]);
+    }
+    assert_eq!(tree.walls("walls_tests_no_root"), []);
+    let (_, stdout, _) = tested("tests", 5, 3)
+        .write("walls_tests_text")
+        .heki(&["recommend"]);
+    assert!(
+        stdout.contains("\n    judges 5 module(s); 3 test module(s) are outside it\n"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn test_code_inside_the_package_is_no_crossing() {
+    let excluded = |inside: &[&str], name: &str| {
+        let mut tree = tested("tests", 5, 3);
+        for module in inside {
+            tree.module(module, &["tests.test_0".to_owned()]);
+        }
+        let report = recommended(&tree.write(name));
+        let wall = report["import_walls"]["walls"][0].clone();
+        assert_eq!(wall["form"], "tests", "{report}");
+        wall["entry"]["exclude"].clone()
+    };
+    assert_eq!(
+        excluded(&["app.conftest", "app.tests.test_a"], "walls_tests_inside"),
+        serde_json::json!(["app.conftest", "app.tests.*"])
+    );
+    assert_eq!(
+        excluded(
+            &[
+                "app.a.tests.test_a",
+                "app.b.c.tests.test_b",
+                "app.a.test.test_c"
+            ],
+            "walls_tests_nested"
+        ),
+        serde_json::json!(["app.*.test.*", "app.*.tests.*"])
+    );
+    // Four test modules beside the code are too many to name.
+    let mut tree = tested("tests", 5, 3);
+    for name in names("app.test_", 4) {
+        tree.module(&name, &[]);
+    }
+    let report = recommended(&tree.write("walls_tests_beside"));
+    assert_eq!(
+        report["import_walls"]["walls"][0]["entry"]["exclude"],
+        Value::Null
+    );
+}
+
+#[test]
+fn at_most_three_walls_the_uncrossed_first() {
+    // An entry layer one import crosses, file roles, private modules, and tests.
+    let mut tree = entry(5, 30);
+    tree.module("app.services.s0", &["app.api.r0".to_owned()]);
+    for (name, (imports, functions)) in roles(20, 20).0 {
+        let moved = |name: &str| name.replacen("app", "app.features", 1);
+        let imports: Vec<String> = imports.iter().map(|i| moved(i)).collect();
+        tree.module(&moved(&name), &imports)
+            .functions(&moved(&name), functions);
+    }
+    let form = |form: &str, crossings: usize| (form.to_owned(), crossings);
+    assert_eq!(tree.walls("walls_two"), [form("entry", 1), form("role", 0)]);
+    for name in names("app.features.f0.a", 5) {
+        tree.module(&name, &["app.features.f0._impl".to_owned()]);
+    }
+    tree.module("app.features.f0._impl", &[]);
+    assert_eq!(
+        tree.walls("walls_three"),
+        [form("entry", 1), form("role", 0), form("private", 0)]
+    );
+    for name in names("tests.test_", 3) {
+        tree.module(&name, &[]);
+    }
+    assert_eq!(
+        tree.walls("walls_four"),
+        [form("role", 0), form("private", 0), form("tests", 0)]
+    );
 }

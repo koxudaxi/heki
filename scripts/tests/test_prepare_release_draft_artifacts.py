@@ -670,7 +670,7 @@ def test_malformed_identities_are_rejected(tmp_path: Path, argument: str, value:
         ("docs/llms.txt", True),
         ("docs/llms-full.txt", True),
         ("docs/schemas/check-1.json", True),
-        ("docs/schemas/recommend-3.json", True),
+        ("docs/schemas/recommend-4.json", True),
         ("docs/assets/example-check.svg", True),
         ("kb/ecosystem/typeshed_stdlib.tsv", True),
         ("kb/ecosystem/typeshed_thirdparty.tsv", True),

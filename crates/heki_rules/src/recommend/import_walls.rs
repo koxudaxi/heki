@@ -1,8 +1,10 @@
 //! The import walls the package structure shows ([`structure`]): at most one entry layer, one
-//! boundary between file roles, and one foundation. The contract trial declares them as the
-//! block would. A wall no import crosses goes into the block; one a few imports cross is shown
-//! beside it with those imports; one the trial reports more for, or with an entry the project
-//! reads two ways, is rejected. A configuration that changes how a wall acts gets none
+//! boundary between file roles, one foundation, the private modules, and the test package, and
+//! [`MAX_WALLS`] of them. The contract trial declares them as the block would. A wall no import
+//! crosses goes into the block; one a few imports cross is shown beside it with those imports; one
+//! the trial reports more for, or with an entry the project reads two ways, is rejected. A crossed
+//! wall around the private modules or the tests is not shown: most of what crosses the first is a
+//! name the project uses as a public one. A configuration that changes how a wall acts gets none
 //! ([`withheld`]).
 
 mod structure;
@@ -27,6 +29,9 @@ use structure::{MAX_CROSSINGS, Module, Shown, Structure};
 pub const KIND: &str = "import-boundaries";
 pub(super) const RULE: &str = "IMP201";
 
+/// The most walls proposed: a maintainer decides on each.
+const MAX_WALLS: usize = 3;
+
 /// What a wall separates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
@@ -37,6 +42,17 @@ pub enum WallForm {
     Role,
     /// A package much of the project uses, which imports at most two other places.
     Foundation,
+    /// The private modules (`_name`), which only the package owning each imports.
+    Private,
+    /// The test package beside the program, which the program never imports.
+    Tests,
+}
+
+impl WallForm {
+    /// Whether the wall is proposed only when nothing crosses it.
+    fn only_uncrossed(self) -> bool {
+        matches!(self, Self::Private | Self::Tests)
+    }
 }
 
 /// The import walls the packages and file roles of the project show.
@@ -47,7 +63,7 @@ pub struct ImportWalls {
     pub project: String,
     /// The modules looked at: no tests, samples, vendored code, or scripts beside the program.
     pub modules: usize,
-    /// At most one of each form.
+    /// At most one of each form, and three in all.
     pub walls: Vec<ImportWall>,
     /// How many more the configuration declares already.
     pub declared: usize,
@@ -67,7 +83,8 @@ pub struct ImportWall {
     pub toml: String,
     /// The modules whose imports it judges.
     pub modules: usize,
-    /// The imports going the way it allows; of a foundation, the modules using it.
+    /// The imports going the way it allows; of a foundation, the modules using it; of the test
+    /// package, its modules.
     pub evidence: usize,
     /// The imports crossing it now, those an inline suppression hides too. Without any, `config_toml` holds the table, and
     /// `heki init --contracts high` enables it.
@@ -127,6 +144,14 @@ fn described(shown: &Shown, root: &str) -> (String, &'static str) {
             format!("`{about}` imports only itself{others} from {project}, which builds on it"),
             "move the code that needs more into the modules using it",
         ),
+        WallForm::Private => (
+            "a private module (`_name`) is imported only inside its own package".to_owned(),
+            "import the public name the package offers, or add one",
+        ),
+        WallForm::Tests => (
+            format!("{project} never imports `{about}`, its test code"),
+            "move what both need out of the tests",
+        ),
     }
 }
 
@@ -164,12 +189,20 @@ impl ImportWalls {
         let graph = ImportGraph::build(discovery.index.files.values(), &discovery.decls);
         let files = discovery.project.files.iter();
         let files: FxHashMap<&Path, &ParsedFile> = files.map(|f| (f.path.as_path(), f)).collect();
-        let mut modules = Vec::new();
+        let (mut modules, mut tests) = (Vec::new(), Vec::new());
         for id in 0..graph.module_count() {
             let (name, path) = (graph.name(ModuleRef::Project(id)), graph.path(id));
             let code = Code::of(&rel_posix(path, &env.root), &env.cfg.test_files);
-            if !crate::names_module_literally(name) || code != Code::Own {
+            if !crate::names_module_literally(name) {
                 continue;
+            }
+            match code {
+                Code::Own => {}
+                Code::Test => {
+                    tests.push(name.to_owned());
+                    continue;
+                }
+                Code::Sample | Code::Vendored => continue,
             }
             let file = files.get(path);
             let functions = file.iter().flat_map(|f| &f.ir.functions);
@@ -185,7 +218,7 @@ impl ImportWalls {
                     .collect(),
             });
         }
-        let structure = Structure::of(&modules);
+        let structure = Structure::of(&modules, &tests);
         let named = env.cfg.project_name.clone();
         let mut out = Self {
             project: named.unwrap_or_else(|| structure.root.clone()),
@@ -204,10 +237,9 @@ impl ImportWalls {
                 out.declared += 1;
                 continue;
             }
-            let of = if shown.form == WallForm::Entry {
-                "of"
-            } else {
-                "in"
+            let of = match shown.form {
+                WallForm::Entry | WallForm::Private | WallForm::Tests => "of",
+                WallForm::Role | WallForm::Foundation => "in",
             };
             let name = format!("imports {of} {}", shown.about);
             rule.name = unique_name(&mut taken, &name, &name);
@@ -246,7 +278,8 @@ impl ImportWalls {
 
     /// Give each wall its crossings, what a run of `cfg` with them declared reported (`kept`) and
     /// what inline suppressions hid of it (`suppressed`), and reject one crossed in more than
-    /// [`MAX_CROSSINGS`] files, by samples or by imports its structure leaves out.
+    /// [`MAX_CROSSINGS`] files, by samples or by imports its structure leaves out. Of more than
+    /// [`MAX_WALLS`], those nothing crosses stay first.
     pub(super) fn judge(
         &mut self,
         cfg: &HekiConfig,
@@ -266,6 +299,9 @@ impl ImportWalls {
             let reports = kept.iter().chain(suppressed).filter(of_wall);
             wall.crossings = reports.map(crossing).collect();
             (wall.crossings).sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
+            if wall.form.only_uncrossed() && !wall.crossings.is_empty() {
+                continue;
+            }
             let files: BTreeSet<&str> = wall.crossings.iter().map(|c| c.path.as_str()).collect();
             if files.len() > MAX_CROSSINGS {
                 let first = &wall.crossings[0];
@@ -274,6 +310,10 @@ impl ImportWalls {
             } else {
                 self.walls.push(wall);
             }
+        }
+        if self.walls.len() > MAX_WALLS {
+            self.walls.sort_by_key(|wall| !wall.crossings.is_empty());
+            self.walls.truncate(MAX_WALLS);
         }
     }
 
@@ -284,8 +324,9 @@ impl ImportWalls {
         }
         let project = Some(self.project.as_str()).filter(|p| !p.is_empty());
         Some(format!(
-            "the imports of {} show no package that only the top of the project uses, and none \
-             that the rest builds on. Declare the walls you intend: {}",
+            "the imports of {} show no package that only the top of the project uses, none that \
+             the rest builds on, no private modules that stay inside their packages, and no test \
+             package the program leaves alone. Declare the walls you intend: {}",
             project.unwrap_or("the project"),
             Docs::DeclareWalls.url()
         ))
@@ -334,7 +375,9 @@ pub(super) fn render(out: &mut String, walls: &ImportWalls, styles: &Stylesheet)
     for wall in &walls.walls {
         let evidence = match wall.form {
             WallForm::Foundation => "module(s) use it",
-            _ => "import(s) go the other way",
+            WallForm::Private => "import(s) stay inside their package",
+            WallForm::Tests => "test module(s) are outside it",
+            WallForm::Entry | WallForm::Role => "import(s) go the other way",
         };
         let (keeps, modules, count) = (&wall.keeps, wall.modules, wall.evidence);
         let _ = writeln!(

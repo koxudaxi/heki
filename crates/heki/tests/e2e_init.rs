@@ -1763,7 +1763,7 @@ fn all_writes_the_ready_contracts_enabled_and_heki_check_keeps_them() {
     );
     assert!(
         stderr.contains(
-            "No wall is enabled: the imports of sample-service show no package that only the top of the project uses, and none that the rest builds on. Declare the walls you intend: https://heki.koxudaxi.dev/adoption/#a-layered-application\n"
+            "No wall is enabled: the imports of sample-service show no package that only the top of the project uses, none that the rest builds on, no private modules that stay inside their packages, and no test package the program leaves alone. Declare the walls you intend: https://heki.koxudaxi.dev/adoption/#a-layered-application\n"
         ),
         "{stderr}"
     );
@@ -1926,7 +1926,7 @@ fn a_terminal_is_asked_last_and_only_when_a_contract_can_be_enabled() {
         q.heki(&[&["init", "--force", "--contracts", "high"][..], &others[..]].concat());
     assert_eq!(code, 0, "{stderr}");
     assert!(
-        stderr.contains("\nNo wall is enabled: the imports of sample-service show no package that only the top of the project uses, and none that the rest builds on. Declare the walls you intend: https://heki.koxudaxi.dev/adoption/#a-layered-application\n"),
+        stderr.contains("\nNo wall is enabled: the imports of sample-service show no package that only the top of the project uses, none that the rest builds on, no private modules that stay inside their packages, and no test package the program leaves alone. Declare the walls you intend: https://heki.koxudaxi.dev/adoption/#a-layered-application\n"),
         "{stderr}"
     );
     let text = q.read("heki.toml");

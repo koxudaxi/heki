@@ -44,10 +44,10 @@ use thiserror::Error;
 
 /// The `version` of the JSON object: it changes when a field is removed or changes meaning;
 /// fields are only added within a version.
-pub const RECOMMEND_VERSION: u32 = 3;
+pub const RECOMMEND_VERSION: u32 = 4;
 
-/// Where the JSON Schema of the object is published (`docs/schemas/recommend-3.json`).
-pub const SCHEMA_URL: &str = "https://heki.koxudaxi.dev/schemas/recommend-3.json";
+/// Where the JSON Schema of the object is published (`docs/schemas/recommend-4.json`).
+pub const SCHEMA_URL: &str = "https://heki.koxudaxi.dev/schemas/recommend-4.json";
 
 /// The most entries a list of the JSON object holds; the list says when it holds fewer than
 /// there are.
@@ -458,7 +458,7 @@ pub struct BaselineSplit {
     pub regressions: usize,
 }
 
-/// The JSON Schema of [`RecommendReport`], as `docs/schemas/recommend-3.json` publishes it.
+/// The JSON Schema of [`RecommendReport`], as `docs/schemas/recommend-4.json` publishes it.
 pub fn json_schema() -> serde_json::Value {
     let mut schema = schemars::schema_for!(RecommendReport);
     schema.insert("$id".to_owned(), SCHEMA_URL.into());

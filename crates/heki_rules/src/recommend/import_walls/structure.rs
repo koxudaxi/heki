@@ -2,6 +2,7 @@
 //! and file roles below it, and the imports between their modules.
 
 use super::WallForm;
+use crate::imp_rules::private_owner;
 use heki_env::{ImportBoundaryRule, ImportExclusion};
 use rustc_hash::FxHashSet;
 use std::cmp::Reverse;
@@ -28,6 +29,12 @@ const ROLE_IMPORTS: usize = 20;
 /// The modules using a foundation (or a third of the others), and the functions it defines.
 const FOUNDATION_USERS: usize = 20;
 const FOUNDATION_FUNCTIONS: usize = 10;
+/// The imports packages make of their own private modules.
+const PRIVATE_IMPORTS: usize = 5;
+/// The packages holding test code, and the modules in one and in the program it tests.
+const TEST_PACKAGES: [&str; 2] = ["tests", "test"];
+const TEST_MODULES: usize = 3;
+const TESTED_MODULES: usize = 5;
 
 /// The top-level names of scripts and settings beside the program.
 const BESIDE_THE_PROGRAM: &str = "scripts script tools benchmarks benchmark bench setup conftest \
@@ -54,7 +61,7 @@ pub(super) struct Shown {
     pub rule: ImportBoundaryRule,
     /// The modules whose imports it judges.
     pub modules: usize,
-    /// The imports going the way it allows, or the modules using a foundation.
+    /// The imports going the way it allows, the modules using a foundation, or the test modules.
     pub evidence: usize,
     /// How many imports cross it, each of one module by another.
     pub crossings: usize,
@@ -80,6 +87,8 @@ pub(super) struct Structure<'a> {
     pub modules: Vec<&'a Module>,
     imports: Vec<Import>,
     imported: FxHashSet<usize>,
+    /// The names of the test modules, which are no part of the program.
+    tests: &'a [String],
 }
 
 /// The first `parts` dotted parts of `name`.
@@ -103,8 +112,8 @@ fn best(walls: Vec<Shown>) -> Option<Shown> {
 }
 
 impl<'a> Structure<'a> {
-    /// The structure of `modules`, sorted by name.
-    pub(super) fn of(modules: &'a [Module]) -> Self {
+    /// The structure of `modules`, sorted by name, beside the test modules `tests`.
+    pub(super) fn of(modules: &'a [Module], tests: &'a [String]) -> Self {
         let beside = |top: &str| BESIDE_THE_PROGRAM.split(' ').any(|name| name == top);
         let mut program: Vec<&Module> = modules.iter().collect();
         program.retain(|m| !beside(head(&m.name, 1)));
@@ -143,6 +152,7 @@ impl<'a> Structure<'a> {
             depth,
             modules: program,
             imports,
+            tests,
         }
     }
 
@@ -201,7 +211,91 @@ impl<'a> Structure<'a> {
         let entry = best(self.entry_packages(&units));
         let layer = best(self.role_layers(&roles, role));
         let foundation = best(self.foundations(&units));
-        [entry, layer, foundation].into_iter().flatten().collect()
+        [
+            entry,
+            layer,
+            foundation,
+            self.private_modules(),
+            self.test_package(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    /// The private modules, when each is imported only inside the package that owns it.
+    fn private_modules(&self) -> Option<Shown> {
+        let mut inside = 0;
+        for &(a, b) in &self.imports {
+            // A private module of the top package is the whole package's.
+            let owner = private_owner(self.name(b)).filter(|owner| owner.contains('.'));
+            if let Some(owner) = owner {
+                let importer = self.name(a);
+                if importer != owner && !is_below(importer, owner) {
+                    return None;
+                }
+                inside += 1;
+            }
+        }
+        (inside >= PRIVATE_IMPORTS).then(|| Shown {
+            form: WallForm::Private,
+            about: "private modules".to_owned(),
+            besides: Vec::new(),
+            rule: ImportBoundaryRule {
+                forbid_imports: vec!["<private>".to_owned()],
+                ..ImportBoundaryRule::default()
+            },
+            modules: self.modules.len(),
+            evidence: inside,
+            crossings: 0,
+        })
+    }
+
+    /// The test package beside the root package. Its imports are not looked at: the trial finds
+    /// the program's imports of it.
+    fn test_package(&self) -> Option<Shown> {
+        if self.depth == 0 || self.modules.len() < TESTED_MODULES {
+            return None;
+        }
+        let modules = |top: &str| self.tests.iter().filter(|t| head(t, 1) == top).count();
+        let (top, evidence) = (TEST_PACKAGES.map(|top| (top, modules(top))).into_iter())
+            .find(|&(_, n)| n >= TEST_MODULES)?;
+        let about = format!("{top}.*");
+        let exclude = self.tests_inside().into_iter();
+        Some(Shown {
+            form: WallForm::Tests,
+            rule: ImportBoundaryRule {
+                importers: Some(vec![self.below_root("*")]),
+                exclude: exclude.map(ImportExclusion::Importers).collect(),
+                forbid_imports: vec![about.clone()],
+                ..ImportBoundaryRule::default()
+            },
+            about,
+            besides: Vec::new(),
+            modules: self.modules.len(),
+            evidence,
+            crossings: 0,
+        })
+    }
+
+    /// Patterns of the test code inside the root package: its test packages, and the test modules
+    /// beside the code when they are few.
+    fn tests_inside(&self) -> Vec<String> {
+        let (mut packages, mut modules) = (BTreeSet::new(), BTreeSet::new());
+        for test in self.tests.iter().filter(|t| is_below(t, &self.root)) {
+            let below = &test[self.root.len() + 1..];
+            let package =
+                (below.split('.').enumerate()).find(|(_, segment)| TEST_PACKAGES.contains(segment));
+            match package {
+                Some((0, name)) => packages.insert(self.below_root(&format!("{name}.*"))),
+                Some((_, name)) => packages.insert(self.below_root(&format!("*.{name}.*"))),
+                None => modules.insert(test.clone()),
+            };
+        }
+        if packages.len() + modules.len() <= MAX_PATTERNS {
+            packages.extend(modules);
+        }
+        packages.into_iter().collect()
     }
 
     /// The packages only the modules assembling the program import, each importing the rest: the
