@@ -59,6 +59,7 @@ version, run `heki baseline upgrade` once
 ### Known problems
 
 - `EFF101` can report a coroutine that a decorator of the project runs in a thread with an event loop of its own: the call blocks only that loop. Such a report can be exact. Suppress it at the call with `# heki: ignore[EFF101]` (#2578).
+- heki does not follow an import that names a file below a detected source root by its path from the project root (`from src.store import load` for `src/store.py`), and does not say so. Set `src = ["."]` in such a project (#2579).
 - `heki check --since REF` passes when a file moves, without a change, to a directory where another contract applies. A run on the whole project reports the crossing (#2588).
 - The `src` key that `heki recommend` and `heki check` propose can take a correct report away when a file below the directory is also imported by its full path in a string or with `*`, or is named like a built-in module. Compare the reports before and after you add the key (#2589).
 
