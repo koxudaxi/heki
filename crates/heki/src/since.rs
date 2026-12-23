@@ -14,7 +14,6 @@ use anyhow::{Result, bail};
 use base::Base;
 use heki_ast::LineIndex;
 use heki_diagnostics::{Diagnostic, FileLines, RatchetBaseline, TextEdit};
-use heki_effect::ProjectTree;
 use heki_env::{
     Docs, HekiConfig, InlineSuppressionTable, InlineSuppressionWord, InlineSuppressions,
     LintConfig, Problem, settings_files,
@@ -25,6 +24,7 @@ use heki_rules::project::{
     own_path, regressed,
 };
 use heki_rules::{FoldedCount, RuleSelection, SummarySnapshot};
+use locked::Lock;
 use rustc_hash::FxHashMap;
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -137,7 +137,11 @@ pub(crate) struct SinceDiff {
 impl SinceDiff {
     /// The diff `--since` of `args` asks for.
     pub(crate) fn of(args: &CheckArgs, analyzed_paths: &[PathBuf]) -> Result<Option<Self>> {
-        let collect = |git_ref| collect(git_ref, analyzed_paths, args.locked_config);
+        let lock = |base: &Base| -> Result<_> {
+            let lock = args.locked_config.then(|| Lock::on(base.commit()?));
+            Ok(lock.transpose()?.map(Rc::new))
+        };
+        let collect = |git_ref| collect(git_ref, analyzed_paths, lock);
         args.since.as_deref().map(collect).transpose()
     }
 
@@ -145,7 +149,8 @@ impl SinceDiff {
     /// A fix may change which files git takes for renamed, and the reports of the base are kept
     /// under the names of the files then: they are kept while the renames are the same.
     pub(crate) fn again(&self, analyzed_paths: &[PathBuf], root: &Path) -> Result<Self> {
-        let now = collect(&self.git_ref, analyzed_paths, self.base.locked)?;
+        let lock = |_: &Base| Ok(self.base.lock.clone());
+        let now = collect(&self.git_ref, analyzed_paths, lock)?;
         let base = Rc::clone(match self.base.renamed.get() {
             Some(renamed) if now.base.renamed_files(root)? != *renamed => &now.base,
             _ => &self.base,
@@ -153,17 +158,18 @@ impl SinceDiff {
         Ok(Self { base, ..now })
     }
 
-    /// Whether the run may have a report the base did not have: a Python file, a submodule, an
-    /// ignore file or a settings file ([`project_wide_files`]) changed or moved, or any file is
-    /// gone: only the base knows whether it was, say, the manifest of a workspace member. A run
+    /// Whether the run may have a report the base did not have: a Python file, one a link of the
+    /// project leads to, a submodule, an ignore file or a settings file ([`project_wide_files`])
+    /// changed or moved, or any file is gone: only the base knows whether it was, say, the manifest of a workspace member. A run
     /// also has a report of its own when it compares a snapshot or judges the entries of
     /// contracts. Says whose settings the run uses ([`Self::note_settings`]).
     pub(crate) fn moves_reports<C>(
         &self,
         args: &CheckArgs,
-        env: &ProjectEnv<C>,
+        project: &ProjectSources<C>,
         compares_snapshot: bool,
     ) -> bool {
+        let env = &project.env;
         self.note_settings(args, env, compares_snapshot);
         let settings = settings_places(&args.analysis, env);
         let moves = |path: &PathBuf| {
@@ -173,15 +179,9 @@ impl SinceDiff {
             || env.cfg.declares_contracts()
             || self.loses_files
             || self.changed.iter().any(moves)
-    }
-
-    /// The disk as the run reads it, a locked one by the settings of the base.
-    pub(crate) fn tree(&self) -> ProjectTree {
-        if self.base.locked {
-            self.base.as_shown(locked::disk(&self.changed))
-        } else {
-            ProjectTree::default()
-        }
+            || !self.changed.is_empty()
+                && (project.files.iter())
+                    .any(|file| canonical(&file.path).is_ok_and(|at| self.changed.contains(&at)))
     }
 
     /// Remap a file's added lines after an in-memory fix pass changes line numbers.
@@ -411,10 +411,10 @@ pub(crate) fn apply_inline_policy(lint: &mut LintConfig) {
 
 /// Collect what differs from `git_ref` in the git repository containing `analyzed_paths`.
 /// `locked` runs use the settings of the base ([`locked`]).
-pub(crate) fn collect(
+fn collect(
     git_ref: &str,
     analyzed_paths: &[PathBuf],
-    locked: bool,
+    lock: impl FnOnce(&Base) -> Result<Option<Rc<Lock>>>,
 ) -> Result<SinceDiff> {
     if git_ref.is_empty() || git_ref.starts_with('-') {
         return Err(
@@ -458,11 +458,8 @@ pub(crate) fn collect(
     let diff_out = run_git(&repo_root, &diff_args)?;
     let mut raw_files = parse_unified_zero_diff(&diff_out);
     let mut base = Base::new(repo_root.clone(), base_oid);
-    if locked {
-        base.ignore_files = locked::lock_settings(&base.repo_root, &base.oid)?;
-        base.locked = true;
-    }
-    let untracked = locked::untracked(&repo_root, base.ignore_files.as_ref())?;
+    base.lock = lock(&base)?;
+    let untracked = locked::untracked(&repo_root, base.lock.as_deref())?;
     let untracked = untracked.iter().map(Path::new);
     raw_files.extend(
         (untracked.clone().filter(|rel| is_python_path(rel)))

@@ -574,7 +574,7 @@ impl ModuleLayout {
     /// The `pyproject.toml` of every workspace member of the project at `root`: the files that
     /// decide which packages the layout holds ([`Self::detect`]), besides the root's own.
     pub fn member_manifests(root: &Path, cfg: &HekiConfig) -> Vec<PathBuf> {
-        (workspace::member_dirs(root, &cfg.workspaces, &ProjectTree::default()).into_iter())
+        (workspace::member_dirs(root, &cfg.workspaces, ProjectTree::disk()).into_iter())
             .map(|member| root.join(member).join("pyproject.toml"))
             .collect()
     }
@@ -583,7 +583,7 @@ impl ModuleLayout {
     /// detects ([`detect_source_roots`]) and those of the members of the project's uv, Hatch,
     /// and PDM workspaces (`HekiConfig::workspaces`).
     pub fn detect(root: &Path, cfg: &HekiConfig) -> Self {
-        Self::detect_in(root, cfg, &ProjectTree::default())
+        Self::detect_in(root, cfg, ProjectTree::disk())
     }
 
     /// [`Self::detect`] for a project that holds `files`.
@@ -661,7 +661,7 @@ pub fn is_source_dir(dir: &Path, files: &ProjectTree) -> bool {
 /// is not a package and holds a Python file ([`holds_python`]). `project_name` is `project.name`
 /// of the `pyproject.toml`, else the root's own name.
 pub fn detect_source_roots(root: &Path, project_name: Option<&str>) -> Vec<String> {
-    source_roots(root, project_name, &ProjectTree::default())
+    source_roots(root, project_name, ProjectTree::disk())
 }
 
 /// [`detect_source_roots`] in a project that holds `files`.

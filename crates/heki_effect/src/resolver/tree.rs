@@ -13,7 +13,6 @@ pub type Contents = dyn Fn(&Path) -> Option<io::Result<Vec<u8>>> + Send + Sync;
 /// What a project holds: the files of the disk, or those with the differences of another state of
 /// the project, such as a commit. Every path is absolute, with only the links of its directory
 /// resolved: a symbolic link has a path of its own.
-#[derive(Default)]
 pub struct ProjectTree {
     /// What the disk has and the project does not: files, links, and directories with all below.
     gone: BTreeSet<PathBuf>,
@@ -27,13 +26,37 @@ pub struct ProjectTree {
     unread: OnceLock<PathBuf>,
 }
 
+static DISK: ProjectTree = ProjectTree::unchanged();
+static LOCKED: OnceLock<ProjectTree> = OnceLock::new();
+
 impl ProjectTree {
+    const fn unchanged() -> Self {
+        Self {
+            gone: BTreeSet::new(),
+            there: BTreeSet::new(),
+            ignore_files: None,
+            contents: None,
+            unread: OnceLock::new(),
+        }
+    }
+
+    /// What this process takes for the disk: every analysis that is given no other tree is of this
+    /// one, whether it reads the sources, a stored result or what a run leaves out.
+    pub fn disk() -> &'static Self {
+        LOCKED.get().unwrap_or(&DISK)
+    }
+
+    /// Take this tree for the disk for the rest of the process. The first call decides.
+    pub fn lock_disk(self) {
+        LOCKED.get_or_init(|| self);
+    }
+
     /// The disk without the files `gone`, which it may still list: a deletion the editor reported
     /// (on Windows a deleted file stays listed until its last handle closes).
     pub fn without(gone: impl IntoIterator<Item = PathBuf>) -> Self {
         Self {
             gone: gone.into_iter().collect(),
-            ..Self::default()
+            ..Self::unchanged()
         }
     }
 
@@ -42,7 +65,7 @@ impl ProjectTree {
         Self {
             there,
             contents: Some(contents),
-            ..Self::default()
+            ..Self::unchanged()
         }
     }
 
@@ -59,8 +82,8 @@ impl ProjectTree {
     }
 
     /// The tree a commit of the repository at `top` had: the disk without `gone`, and with
-    /// `there` and `contents`. A commit has no empty directory, so one that held only files of
-    /// `gone` is gone too.
+    /// `there` and `contents`, seen through the ignore files of [`Self::disk`]. A commit has no
+    /// empty directory, so one that held only files of `gone` is gone too.
     pub fn of_commit(
         top: &Path,
         gone: BTreeSet<PathBuf>,
@@ -75,8 +98,9 @@ impl ProjectTree {
         let mut tree = Self {
             gone,
             there,
+            ignore_files: Self::disk().ignore_files.clone(),
             contents: Some(contents),
-            ..Self::default()
+            ..Self::unchanged()
         };
         // A directory comes before those below it.
         for dir in dirs.into_iter().rev() {

@@ -809,12 +809,10 @@ pub fn collect_files(
     root: &Path,
     exclude: &ExcludeSet,
 ) -> Result<Vec<PathBuf>, ProjectError> {
-    Ok(
-        discovered_files(paths, root, exclude, &ProjectTree::default())?
-            .into_iter()
-            .map(|f| f.path)
-            .collect(),
-    )
+    Ok(discovered_files(paths, root, exclude, ProjectTree::disk())?
+        .into_iter()
+        .map(|f| f.path)
+        .collect())
 }
 
 struct DiscoveredFile {
@@ -881,7 +879,7 @@ fn files_left_out(
 ) -> (Vec<(PathBuf, String)>, bool) {
     let mut found = Vec::new();
     let mut complete = true;
-    let walked = walk_project(root, root, exclude, true, &ProjectTree::default());
+    let walked = walk_project(root, root, exclude, true, ProjectTree::disk());
     for (seen, entry) in walked.enumerate() {
         if seen == max_entries || found.len() == limit {
             return (found, false);
@@ -1140,7 +1138,7 @@ pub fn discovers(dir: &Path, root: &Path, exclude: &ExcludeSet, file: &Path) -> 
         root,
         false,
         true,
-        &mut RulesRead::of(&ProjectTree::default()),
+        &mut RulesRead::of(ProjectTree::disk()),
         on_the_way,
     )
     .flatten()
@@ -1249,7 +1247,7 @@ pub struct ProjectOptions<'a> {
     /// In-memory sources replacing files on disk (keyed like [`ParsedFile::path`]); one that is
     /// not on the disk is a file of the project when discovery would find it there.
     pub overrides: Option<&'a FxHashMap<PathBuf, String>>,
-    /// What the project holds where that is not the disk: discovery, the module layout and the
+    /// What the project holds where that is not [`ProjectTree::disk`]: discovery, the module layout and the
     /// texts read are of this tree. An open document is no file of it that is gone: its text is
     /// in `overrides`.
     pub tree: Option<&'a ProjectTree>,
@@ -1392,7 +1390,7 @@ impl ProjectEnv<CatalogInputs> {
         let python =
             environment::select(&root, &cfg.library_types, opts.python, &Process::current())
                 .map_err(ProjectError::Environment)?;
-        let layout = ModuleLayout::detect_in(&root, &cfg, opts.tree.unwrap_or(&Default::default()));
+        let layout = ModuleLayout::detect_in(&root, &cfg, opts.tree.unwrap_or(ProjectTree::disk()));
         Ok(Self {
             root,
             config_file,
@@ -1566,8 +1564,8 @@ pub type ProjectSources<C = CatalogInputs> = Project<(), C>;
 impl ProjectSources {
     /// Discover and decode the inputs once, before deciding whether they need analysis.
     pub fn read(opts: &ProjectOptions<'_>) -> Result<Self, ProjectError> {
-        let (env, disk) = (ProjectEnv::read(opts)?, ProjectTree::default());
-        Self::discover(env, opts.paths, opts.overrides, opts.tree.unwrap_or(&disk))
+        let tree = opts.tree.unwrap_or(ProjectTree::disk());
+        Self::discover(ProjectEnv::read(opts)?, opts.paths, opts.overrides, tree)
     }
 
     fn discover(

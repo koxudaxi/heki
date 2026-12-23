@@ -4,7 +4,7 @@
 
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 /// The settings files of a commit.
 pub trait AtCommit: Send + Sync {
@@ -16,14 +16,14 @@ pub trait AtCommit: Send + Sync {
     fn place(&self, path: &Path) -> io::Result<PathBuf>;
 }
 
-static AT_COMMIT: OnceLock<Box<dyn AtCommit>> = OnceLock::new();
+static AT_COMMIT: OnceLock<Arc<dyn AtCommit>> = OnceLock::new();
 
 /// Why the first file the commit has and nothing could read was not read.
 static UNREADABLE: OnceLock<String> = OnceLock::new();
 
 /// Read the settings files `at_commit` knows from there for the rest of the process. The first
 /// call decides: the settings of a run come from one place.
-pub fn lock(at_commit: Box<dyn AtCommit>) {
+pub fn lock(at_commit: Arc<dyn AtCommit>) {
     AT_COMMIT.get_or_init(|| at_commit);
 }
 

@@ -6,7 +6,7 @@
 //! Nothing is checked out. What git cannot tell of the base stops the analysis, and every report
 //! of the run is shown.
 
-use super::locked::{IgnoreFiles, untracked};
+use super::locked::{AtCommit, Lock, untracked};
 use super::{ResolvedSince, SinceRun, run_git};
 use crate::check::add_file_reports;
 use anyhow::{Context as _, Result, bail};
@@ -24,7 +24,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead as _, BufReader, ErrorKind, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
-use std::sync::{Mutex, PoisonError};
+use std::rc::Rc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// The base of a diff, analyzed when its reports are first asked for.
 #[derive(Debug)]
@@ -32,10 +33,9 @@ pub(super) struct Base {
     pub(super) repo_root: PathBuf,
     /// The commit or tree the diff is taken against.
     pub(super) oid: String,
-    /// Whether the run reads its settings from the base ([`super::locked`]).
-    pub(super) locked: bool,
-    /// The ignore files of the base that a locked run reads, unless the disk has the same.
-    pub(super) ignore_files: Option<IgnoreFiles>,
+    /// Given when the run reads its settings from the base.
+    pub(super) lock: Option<Rc<Lock>>,
+    commit: OnceCell<Arc<AtCommit>>,
     /// The reports as a Ratchet baseline would record them, those a run shows and those with the
     /// heuristic ones it withholds, or why there are none.
     pub(super) reports: OnceCell<Result<[RatchetBaseline; 2], String>>,
@@ -48,11 +48,20 @@ impl Base {
         Self {
             repo_root,
             oid,
-            locked: false,
-            ignore_files: None,
+            lock: None,
+            commit: OnceCell::new(),
             reports: OnceCell::new(),
             renamed: OnceCell::new(),
         }
+    }
+
+    /// The files of the base: one reader for all that ask.
+    pub(super) fn commit(&self) -> Result<&Arc<AtCommit>> {
+        if self.commit.get().is_none() {
+            let commit = Arc::new(AtCommit::of(&self.repo_root, &self.oid)?);
+            _ = self.commit.set(commit);
+        }
+        Ok(self.commit.get().expect("just set"))
     }
 
     /// The reports of the base under the settings of the run.
@@ -109,14 +118,6 @@ impl Base {
         Ok([shown, recorded(&mut diags)])
     }
 
-    /// `tree` as the ignore files of the run show it.
-    pub(super) fn as_shown(&self, tree: ProjectTree) -> ProjectTree {
-        match &self.ignore_files {
-            Some(files) => files.shown(tree, &self.repo_root),
-            None => tree,
-        }
-    }
-
     /// The files of the base.
     fn tree(&self) -> Result<ProjectTree> {
         let (mut gone, mut there) = (BTreeSet::new(), BTreeSet::new());
@@ -158,13 +159,12 @@ impl Base {
                 there.insert(place);
             }
         }
-        let untracked = untracked(&self.repo_root, self.ignore_files.as_ref())?;
+        let untracked = untracked(&self.repo_root, self.lock.as_deref())?;
         gone.extend((untracked.iter()).map(|path| own_path(&self.repo_root.join(path))));
         let blobs = Blobs::of(&self.repo_root)?;
         let contents = move |path: &Path| Some(blobs.read(texts.get(path)?));
         let top = &self.repo_root;
-        let tree = ProjectTree::of_commit(top, gone, there, Box::new(contents));
-        Ok(self.as_shown(tree))
+        Ok(ProjectTree::of_commit(top, gone, there, Box::new(contents)))
     }
 
     /// The Python files below `root` that git takes for renamed since the base, as the diff of
@@ -307,6 +307,7 @@ pub(super) fn judge_all(diags: &mut [Diagnostic], new: impl Fn(&Diagnostic) -> b
 
 /// The blobs of a repository, read one at a time by a `git cat-file --batch` that waits for the
 /// next name.
+#[derive(Debug)]
 pub(super) struct Blobs(Mutex<(Child, BufReader<ChildStdout>)>);
 
 impl Blobs {
