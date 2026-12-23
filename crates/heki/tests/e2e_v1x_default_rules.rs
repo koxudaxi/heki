@@ -1314,7 +1314,7 @@ fn heki_rule_prints_the_v1x_rule_docs() {
             "Checks nested loops that join two collections",
         ),
     ] {
-        let (status, doc, _) = p.heki(&["rule", code]);
+        let (status, doc, _) = p.heki(&["rule", code, "--full"]);
         assert_eq!(status, 0);
         assert!(doc.starts_with(&format!("# {slug} ({code})\n\n")), "{doc}");
         assert!(doc.contains(&format!("## What it does\n{first}")), "{doc}");
@@ -1323,6 +1323,6 @@ fn heki_rule_prints_the_v1x_rule_docs() {
             "{doc}"
         );
         assert!(doc.contains("## Fix safety\nNo automatic fix"), "{doc}");
-        assert_eq!(p.heki(&["rule", slug]).1, doc);
+        assert_eq!(p.heki(&["rule", slug, "--full"]).1, doc);
     }
 }

@@ -1496,7 +1496,7 @@ fn rule_command_prints_the_documentation() {
         ("EFF106", "lock-or-tx-held-across-io"),
         ("EFF107", "unretained-async-task"),
     ] {
-        let (status, doc, _) = p.heki(&["rule", code]);
+        let (status, doc, _) = p.heki(&["rule", code, "--full"]);
         assert_eq!(status, 0);
         assert!(doc.starts_with(&format!("# {slug} ({code})\n\n")), "{doc}");
         let at = |h: &str| doc.find(h).unwrap_or_else(|| panic!("{code}: no {h}"));

@@ -426,7 +426,7 @@ fn runs_only_when_selected_not_with_heuristic_alone() {
     let plain = Project::new("eff117_no_locks");
     plain.write("m.py", "def f(xs: list[int]) -> None:\n    xs.append(1)\n");
     assert_eq!(found(&diagnostics(&plain, SELECT)), vec![]);
-    let (code, stdout, _) = p.heki(&["rule", "EFF117"]);
+    let (code, stdout, _) = p.heki(&["rule", "EFF117", "--full"]);
     assert_eq!(code, 0);
     assert!(stdout.contains("## What a report states"), "{stdout}");
     assert!(stdout.contains("This rule is heuristic"), "{stdout}");

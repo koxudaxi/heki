@@ -618,7 +618,7 @@ fn runs_only_when_selected_not_with_heuristic_alone() {
         found(&diagnostics(&p, &["--extend-select", "EFF118"])).len(),
         1
     );
-    let (code, stdout, _) = p.heki(&["rule", "EFF118"]);
+    let (code, stdout, _) = p.heki(&["rule", "EFF118", "--full"]);
     assert_eq!(code, 0);
     assert!(stdout.contains("## What a report states"), "{stdout}");
     assert!(stdout.contains("This rule is heuristic"), "{stdout}");

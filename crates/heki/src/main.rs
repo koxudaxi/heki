@@ -23,6 +23,7 @@ mod output;
 mod progress;
 mod prompt;
 mod recommend;
+mod rule_page;
 mod schemas;
 mod since;
 mod skill;
@@ -870,6 +871,11 @@ struct RuleArgs {
     /// reports now, so that old suppression comments and selections can be mapped.
     #[arg(long, conflicts_with_all = ["rule", "all"])]
     removed: bool,
+    /// Print the rule's whole page: what it leaves out, its options, and its limits too. The
+    /// short page says what a report states, with one example and its repair. JSON always holds
+    /// the whole page.
+    #[arg(long, conflicts_with_all = ["all", "removed"])]
+    full: bool,
     /// `text`, or `json` with each rule's metadata and documentation.
     #[arg(long, value_enum, default_value_t = ReportFormat::Text)]
     output_format: ReportFormat,
@@ -1137,7 +1143,7 @@ struct DumpOpenPremisesArgs {
     analysis: AnalysisArgs,
 }
 
-/// `heki rule`: one rule's page in `ruff rule`'s layout, or with `--all` a table of every rule.
+/// `heki rule`: one rule's page ([`rule_page`]), or with `--all` a table of every rule.
 fn rule(args: &RuleArgs) -> Result<ExitCode> {
     let json = args.output_format == ReportFormat::Json;
     let styles = color::stdout_styles(args.color);
@@ -1173,24 +1179,11 @@ fn rule(args: &RuleArgs) -> Result<ExitCode> {
     if json {
         println!("{}", serde_json::to_string_pretty(&RuleRecord::new(r))?);
     } else {
-        // `ruff rule` layout: the rule's Markdown page, with a heuristic rule's note and an
-        // experimental rule's note before its documentation.
-        let heuristic = r.heuristic_note().map(|n| format!("{n}\n\n"));
-        let experimental = experimental_rule(r.code).map(|f| {
-            format!(
-                "This rule is experimental. {} {EXPERIMENTAL_POLICY}\n\n",
-                f.reason
-            )
-        });
-        let note = format!(
-            "{}{}",
-            heuristic.unwrap_or_default(),
-            experimental.unwrap_or_default()
-        );
-        let page = format!(
-            "# {} ({})\n\n{}\n\n{note}{}",
-            r.slug, r.code, r.summary, r.doc
-        );
+        let page = if args.full {
+            rule_page::full(r)
+        } else {
+            rule_page::short(r)
+        };
         print!("{}", styles.markdown(&page));
     }
     Ok(ExitCode::SUCCESS)

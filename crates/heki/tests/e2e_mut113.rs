@@ -1706,7 +1706,7 @@ fn mut113_is_opt_in_suppressible_and_documented() {
         reports(&diagnostics(&p, &["--extend-select", "MUT113"])),
         vec![]
     );
-    let (code, stdout, _) = p.heki(&["rule", "MUT113"]);
+    let (code, stdout, _) = p.heki(&["rule", "MUT113", "--full"]);
     assert_eq!(code, 0);
     assert!(stdout.contains("iterated-container-mutation"), "{stdout}");
     assert!(stdout.contains("## What it does"), "{stdout}");

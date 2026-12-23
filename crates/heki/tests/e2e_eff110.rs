@@ -611,7 +611,7 @@ fn eff110_selection_and_rule_page() {
     let named = diagnostics(&p, &["--select", "exclusive-object-fanout"]);
     assert_eq!(found(&named).len(), 7);
     assert_eq!(named[0]["rule_slug"], "exclusive-object-fanout");
-    let (code, doc, _) = p.heki(&["rule", "EFF110"]);
+    let (code, doc, _) = p.heki(&["rule", "EFF110", "--full"]);
     assert_eq!(code, 0);
     assert!(
         doc.starts_with("# exclusive-object-fanout (EFF110)\n\n"),

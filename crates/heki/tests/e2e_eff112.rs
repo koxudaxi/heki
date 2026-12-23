@@ -3577,7 +3577,7 @@ fn the_rule_is_opt_in() {
 #[test]
 fn heki_rule_explains_it() {
     let p = Project::new("eff112_rule");
-    let (code, stdout, _) = p.heki(&["rule", "EFF112"]);
+    let (code, stdout, _) = p.heki(&["rule", "EFF112", "--full"]);
     assert_eq!(code, 0);
     assert!(stdout.contains("set-order-output"));
     assert!(stdout.contains("Writes in order"));

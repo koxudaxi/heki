@@ -1443,7 +1443,7 @@ fn extension_configuration_errors_exit_2() {
 #[test]
 fn mut204_rule_doc() {
     let p = Project::new("ext_rule_docs");
-    let (status, doc, _) = p.heki(&["rule", "MUT204"]);
+    let (status, doc, _) = p.heki(&["rule", "MUT204", "--full"]);
     assert_eq!(status, 0);
     assert!(
         doc.starts_with("# call-owner-violation (MUT204)\n\n"),
@@ -1461,7 +1461,7 @@ fn mut204_rule_doc() {
     for key in ["allowed-callers", "forbidden-callers", "message"] {
         assert!(doc.contains(key), "{key}: {doc}");
     }
-    let (_, eff201, _) = p.heki(&["rule", "EFF201"]);
+    let (_, eff201, _) = p.heki(&["rule", "EFF201", "--full"]);
     for key in [
         "forbid-reads",
         "forbid-calls",

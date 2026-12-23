@@ -538,7 +538,7 @@ fn the_rule_runs_by_default() {
 #[test]
 fn heki_rule_explains_it() {
     let p = Project::new("eff116_rule");
-    let (code, stdout, _) = p.heki(&["rule", "EFF116"]);
+    let (code, stdout, _) = p.heki(&["rule", "EFF116", "--full"]);
     assert_eq!(code, 0);
     assert!(stdout.contains("generator-never-iterated"));
     assert!(stdout.contains("Never iterated"));

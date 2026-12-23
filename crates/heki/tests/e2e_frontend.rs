@@ -2024,7 +2024,11 @@ fn assumptions_exits_with_2_on_a_file_it_cannot_read() {
 #[test]
 fn rule_is_colored_with_the_styles_of_the_reports() {
     use esc::{BOLD, DIM, ERROR, RESET, RULE_CODE, WARNING};
-    for args in [&["rule", "--all"][..], &["rule", "EFF101"]] {
+    for args in [
+        &["rule", "--all"][..],
+        &["rule", "EFF101"],
+        &["rule", "EFF101", "--full"],
+    ] {
         let (code, plain, _) = heki(args);
         assert_eq!(code, 0);
         let (_, colored, _) = heki(&[args, &["--color", "always"]].concat());
@@ -2056,7 +2060,7 @@ fn rule_is_colored_with_the_styles_of_the_reports() {
         )),
         "{all}"
     );
-    let (_, page, _) = heki(&["rule", "EFF101", "--color", "always"]);
+    let (_, page, _) = heki(&["rule", "EFF101", "--full", "--color", "always"]);
     assert!(
         page.starts_with(&format!("{BOLD}# async-blocking-call (EFF101){RESET}\n\n")),
         "{page}"
@@ -2075,6 +2079,85 @@ fn rule_is_colored_with_the_styles_of_the_reports() {
         "always",
     ]);
     assert!(!json.contains('\x1b'), "{json}");
+}
+
+/// The rules as `heki rule --all --output-format json` lists them.
+fn rule_records() -> Vec<Value> {
+    serde_json::from_str(&heki(&["rule", "--all", "--output-format", "json"]).1).unwrap()
+}
+
+#[test]
+fn the_short_rule_page_has_claim_example_and_fix() {
+    for rule in rule_records() {
+        let text = |key: &str| rule[key].as_str().unwrap();
+        let (code, doc) = (text("code"), text("doc"));
+        let (exit, page, stderr) = heki(&["rule", code]);
+        assert_eq!(exit, 0, "{code}: {stderr}");
+        assert!(page.len() <= 2_500, "{code}: {} bytes", page.len());
+        let head = format!("# {} ({code})\n\n{}\n\n", text("slug"), text("summary"));
+        assert!(page.starts_with(&head), "{page}");
+        let last = format!(
+            "\n\nThe whole page, with exclusions, options and limits: `heki rule {code} --full`\n"
+        );
+        assert!(page.ends_with(&last), "{page}");
+        // A paragraph that opens a list says nothing without it.
+        let first = |heading: &str| {
+            let (_, rest) = doc.split_once(&format!("\n## {heading}\n"))?;
+            let paragraph = rest.trim_start().split("\n\n").next().unwrap();
+            assert!(!paragraph.trim_end().ends_with(':'), "{code}: {paragraph}");
+            assert!(
+                page.contains(&format!("\n\n{}\n\n", paragraph.trim_end())),
+                "{page}"
+            );
+            Some(())
+        };
+        assert!(first("What a report states").is_some(), "{code}");
+        first("Fix safety");
+        assert!(page.contains("\n\nExample:\n\n```"), "{page}");
+        assert_eq!(
+            page.contains("\n\nUse instead:\n\n```"),
+            doc.contains("\nUse instead:\n"),
+            "{page}"
+        );
+        let blocks = 1 + usize::from(page.contains("\nUse instead:\n"));
+        assert_eq!(page.matches("\n```\n").count(), blocks, "{page}");
+    }
+}
+
+#[test]
+fn the_short_rule_page_says_when_the_rule_runs() {
+    for (rule, status) in [
+        ("EFF101", "Runs by default. Tier: exact. Severity: error."),
+        (
+            "OPT101",
+            "Runs when selected, for example with `--extend-select OPT101`. Tier: exact. Severity: warning.",
+        ),
+        (
+            "IMP201",
+            "Runs when the configuration declares `import-boundaries`. Tier: exact. Severity: error.",
+        ),
+    ] {
+        let (_, page, _) = heki(&["rule", rule]);
+        assert!(page.contains(&format!("\n\n{status}\n\n")), "{page}");
+    }
+    let (_, page, _) = heki(&["rule", "MUT112"]);
+    assert!(page.contains(" Experimental.\n\n"), "{page}");
+}
+
+#[test]
+fn full_prints_the_whole_page() {
+    for rule in rule_records() {
+        let code = rule["code"].as_str().unwrap();
+        let (exit, page, _) = heki(&["rule", code, "--full"]);
+        assert_eq!(exit, 0);
+        assert!(page.ends_with(rule["doc"].as_str().unwrap()), "{code}");
+    }
+    for other in ["--all", "--removed"] {
+        assert_eq!(heki(&["rule", other, "--full"]).0, 2, "{other}");
+    }
+    // The JSON is the whole page either way.
+    let json = ["rule", "EFF101", "--output-format", "json"];
+    assert_eq!(heki(&[&json[..], &["--full"]].concat()), heki(&json));
 }
 
 /// `--help` takes the stylesheet's styles on a terminal (`CLICOLOR_FORCE` here), its own
@@ -2191,7 +2274,7 @@ fn rule_and_explain_commands() {
     // Without a rule, `rule` lists them all too.
     assert_eq!(heki(&["rule"]).1, all);
 
-    let (code, by_code, _) = heki(&["rule", "EFF101"]);
+    let (code, by_code, _) = heki(&["rule", "EFF101", "--full"]);
     assert_eq!(code, 0);
     // `ruff rule` layout: title, summary, then the rule's documentation.
     assert!(
@@ -2199,8 +2282,11 @@ fn rule_and_explain_commands() {
             && by_code.contains("\n\n## What it does\n"),
         "{by_code}"
     );
-    assert_eq!(heki(&["explain", "async-blocking-call"]).1, by_code);
-    assert_eq!(heki(&["rule", "eff101"]).1, by_code);
+    assert_eq!(
+        heki(&["explain", "async-blocking-call", "--full"]).1,
+        by_code
+    );
+    assert_eq!(heki(&["rule", "eff101", "--full"]).1, by_code);
 
     let (code, stdout, stderr) = heki(&["explain", "NOPE999"]);
     assert_eq!(code, 2);
@@ -2269,7 +2355,7 @@ fn rule_and_explain_commands() {
         serde_json::from_str(&heki(&["rule", "OPT112", "--output-format", "json"]).1).unwrap();
     let note = heuristic["heuristic_note"].as_str().unwrap();
     assert!(note.starts_with("This rule is heuristic: "), "{note}");
-    let (_, page, _) = heki(&["rule", "OPT112"]);
+    let (_, page, _) = heki(&["rule", "OPT112", "--full"]);
     assert!(
         page.contains(&format!("\n\n{note}\n\n## What it does\n")),
         "{page}"
