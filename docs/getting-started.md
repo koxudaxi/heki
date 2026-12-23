@@ -168,8 +168,9 @@ change: its chain runs through the changed lines of `app/users.py`. The `MUT119`
 `app/teams.py` stays out, as `main` has it.
 
 A new `# noqa`, `# type: ignore`, or `# heki: ignore` comment on an added or modified line is
-reported too and fails the run. `lint.inline-suppressions = { deny = ["heki"] }` in the
-configuration limits this to the comments that silence heki, and
+reported too and fails the run, as does an old one there that silences heki.
+`lint.inline-suppressions = { deny = ["heki"] }` in the configuration limits this to the comments
+that silence heki, and
 `lint.inline-suppressions = "allow"` turns it off.
 [Continuous integration](adoption.md#continuous-integration) has the other setups.
 

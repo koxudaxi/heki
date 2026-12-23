@@ -19,9 +19,9 @@ use heki_env::{
     Docs, HekiConfig, InlineSuppressionTable, InlineSuppressionWord, InlineSuppressions,
     LintConfig, Problem,
 };
+use heki_rules::inline_policy::is_on_heki_comment;
 use heki_rules::project::{
-    FileError, INLINE_SUPPRESSION, Project, ProjectSources, canonical, is_suppression_report,
-    regressed,
+    FileError, Project, ProjectSources, canonical, is_suppression_report, regressed,
 };
 use heki_rules::{FoldedCount, RuleSelection, SummarySnapshot, recommend};
 use rustc_hash::FxHashMap;
@@ -338,7 +338,7 @@ impl ResolvedSince {
     /// Whether `diags`, or the files of `project` that do not parse, have a report of the changes
     /// that the base may have had.
     pub(crate) fn compares(&self, diags: &[Diagnostic], project: &ProjectSources<()>) -> bool {
-        diags.iter().any(|d| self.matches(d))
+        (diags.iter()).any(|d| !is_on_heki_comment(d) && self.matches(d))
             || (project.errors.iter()).any(|e| self.files.contains_key(&e.path))
     }
 
@@ -349,10 +349,10 @@ impl ResolvedSince {
     /// files when each is on a suppression comment.
     pub(crate) fn keep(&self, diags: &mut Vec<Diagnostic>, all: &[Diagnostic], run: SinceRun<'_>) {
         diags.retain(|d| self.matches(d));
-        if diags.is_empty() {
+        if diags.iter().all(is_on_heki_comment) {
             return;
         }
-        let comments = diags.iter().all(|d| d.rule_code == INLINE_SUPPRESSION);
+        let comments = (diags.iter()).all(|d| is_suppression_report(&d.rule_code));
         let comments = comments.then(|| self.base.analyze(run, Some(self)).ok());
         if let Some([old, _]) = (comments.flatten().as_ref()).or_else(|| self.base.reports(run)) {
             let there = leave_out(diags, all, old, run.0);

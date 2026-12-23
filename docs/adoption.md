@@ -891,8 +891,8 @@ To know them, heki also analyzes the project as it was at the merge base of `<re
 memory: the files Git has in that commit, with the text they had. The configuration, the ignore
 files, the Python environment and the files Git ignores are those of the run. It does so only when
 the change has a finding to compare, and such a run takes up to twice as long. When the change has
-only suppression comments to compare, heki analyzes just the changed files of the base, which takes
-little time. The two sides are matched as a [Ratchet baseline](#ratchet-baselines) matches its
+only comments for other tools to compare, heki analyzes just the changed files of the base, which
+takes little time. The two sides are matched as a [Ratchet baseline](#ratchet-baselines) matches its
 entries: by rule, path, function, target, the number of sites, and exact against heuristic. So a
 second blocking call of the same kind in a function is new and shows both, a finding that turns from
 heuristic to exact is new, and renaming a function brings its findings back. A file that Git shows
@@ -909,15 +909,17 @@ Python file changed.
 `--since` also denies the suppression comments of every tool on added and modified lines, as
 [`lint.inline-suppressions = { deny = "all" }`](configuration.md#denying-inline-suppressions) does,
 so a new `# type: ignore`, `# noqa: E501`, or `# heki: ignore` in a pull request fails the run. A
-comment on a line the change leaves alone is not reported. A comment the code had at `<ref>` is not
-reported again when its line moves within the function or is reformatted, or when the code beside
-it changes. heki compares the text of the comments and counts them in each function, and for the
-code outside functions in each class body and file. So one more comment of the same text in a
-function is new, and so is one with another code in its list, one that went to another function, or
-a comment that now holds for the whole file or the lines below it. Of
-`# noqa: BLE001  # nosec B110`, only `# nosec B110` is new when the line had the first. A comment
-that takes the place of a removed one with the same text in the same function is not reported,
-whatever it silences. A project that wants only heki's own comments checked sets
+comment on a line the change leaves alone is not reported. One that silences heki (`# heki: ignore`,
+a bare `# noqa`, a `# noqa` that names a heki rule) is reported on every added and modified line,
+also when the code had it at `<ref>`, as it can hide a new heki report there. A comment for other
+tools that the code had at `<ref>` is not reported again when its line moves within the function or
+is reformatted, or when the code beside it changes. heki compares the text of these comments and
+counts them in each function, and for the code outside functions in each class body and file. So one
+more comment of the same text in a function is new, and so is one with another code in its list, one
+that went to another function, or a comment that now holds for the whole file or the lines below it.
+Of `# noqa: BLE001  # nosec B110`, only `# nosec B110` is new when the line had the first. A comment
+for other tools that takes the place of a removed one with the same text in the same function is not
+reported, whatever it silences. A project that wants only heki's own comments checked sets
 `lint.inline-suppressions = { deny = ["heki"] }`, and with `lint.inline-suppressions = "allow"` no
 comment is reported.
 

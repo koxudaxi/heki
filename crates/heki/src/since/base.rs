@@ -15,6 +15,7 @@ use heki_diagnostics::{
 use heki_effect::code_kind::is_test_module;
 use heki_effect::{ProjectDecls, ProjectTree, module_prefix};
 use heki_env::TestFiles;
+use heki_rules::inline_policy::is_on_heki_comment;
 use heki_rules::matching_code_families;
 use heki_rules::project::{Facts, Indexed, ProjectSources, is_suppression_report, own_path};
 use rustc_hash::FxHashMap;
@@ -270,11 +271,12 @@ impl<'b> NamesNow<'b> {
     }
 }
 
-/// Let the comparison judge every report, also one of a contract that no recorded baseline may
-/// hold, and one on a suppression comment by its message, which says how far the comment reaches.
+/// Let the comparison judge every report but those on the comments heki obeys, as an old one can
+/// hide a new report: also one of a contract that no recorded baseline may hold, and one on
+/// another tool's comment by its message, which says how far the comment reaches.
 pub(super) fn judge_all(diags: &mut [Diagnostic]) {
     for d in diags {
-        d.baseline_never = false;
+        d.baseline_never = is_on_heki_comment(d);
         if is_suppression_report(&d.rule_code) {
             d.key_target = Some(d.message.to_string());
         }

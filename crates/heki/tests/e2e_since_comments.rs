@@ -1,5 +1,6 @@
-//! `heki check --since <ref>` and the suppression comments the code had at the ref: one that
-//! moved, was indented, or stands on an edited line is no report, and a new one is.
+//! `heki check --since <ref>` and the suppression comments the code had at the ref: one for other
+//! tools that moved, was indented, or stands on an edited line is no report, and a new one is. One
+//! that heki obeys is a report on every changed line, as it can hide a new report.
 
 mod common;
 
@@ -156,17 +157,97 @@ fn a_comment_that_comes_to_hold_for_the_whole_file_is_new() {
     shows(&p, &[], 1);
 }
 
+/// A repository with `config` whose `HEAD` waits nowhere, and whose working tree calls
+/// `time.sleep` in a coroutine, on a line with the same `comment` in both.
+fn sleeps_under(name: &str, config: &str, comment: &str) -> Project {
+    let handler = |value: &str| {
+        format!(
+            "import time\n\n\nasync def handler(x):\n    y = {value}  {comment}\n    return y\n"
+        )
+    };
+    let p = committed(name, &handler("x"));
+    p.write("heki.toml", config);
+    p.write("app.py", &handler("time.sleep(5)"));
+    p
+}
+
 #[test]
-fn the_reports_on_heki_s_own_comments_are_compared_too() {
-    let p = committed("own", "def f(a):\n    return a.b  # heki: ignore[EFF101]\n");
+fn an_old_comment_that_heki_obeys_is_reported_on_a_changed_line() {
+    // Each of them hides the new blocking call.
+    for (n, comment) in [
+        "# noqa",
+        "# heki: ignore[EFF101]",
+        "# heki: ignore",
+        "# noqa: EFF101",
+        "# noqa: BLE001, async-blocking-call",
+        "# noqa: *",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let p = sleeps_under(&format!("obeyed_{n}"), "", comment);
+        shows(&p, &[("app.py:5:24", comment)], 0);
+    }
+    // One for other tools alone hides none of heki's reports.
+    for (n, comment) in ["# type: ignore", "# noqa: BLE001"].into_iter().enumerate() {
+        let p = sleeps_under(&format!("others_{n}"), "", comment);
+        let (code, stdout, stderr) =
+            p.heki(&["check", "--since", "HEAD", "--output-format", "concise"]);
+        assert_eq!(code, 1, "{stdout}{stderr}");
+        assert!(stdout.starts_with("app.py:5:9: EFF101 [error]"), "{stdout}");
+        assert!(!stdout.contains("inline-suppression"), "{stdout}");
+        // With a call that heki does not report, nothing is left.
+        p.write(
+            "app.py",
+            &p.read("app.py").replace("time.sleep(5)", "time.time()"),
+        );
+        shows(&p, &[], 1);
+    }
+}
+
+#[test]
+fn of_two_comments_on_a_line_the_one_heki_obeys_is_reported() {
+    let both = "# noqa  # type: ignore";
+    shows(
+        &sleeps_under("both", "", both),
+        &[("app.py:5:24", "# noqa")],
+        1,
+    );
+    let both = "# type: ignore  # heki: ignore[EFF101]";
+    let p = sleeps_under("both_turned", "", both);
+    shows(&p, &[("app.py:5:40", "# heki: ignore[EFF101]")], 1);
+}
+
+#[test]
+fn an_old_comment_that_heki_obeys_is_reported_under_every_policy() {
+    // The policy denies the linters' part of the comment, and heki obeys it all the same.
+    let linters = "[lint]\ninline-suppressions = { deny = [\"linters\"] }\n";
+    let p = sleeps_under("linters", linters, "# noqa");
+    shows(&p, &[("app.py:5:24", "# noqa")], 0);
+
+    // The other two reports on heki's comments are reports on a changed line too.
+    let reported = |p: &Project, report: &str| {
+        let (code, stdout, stderr) =
+            p.heki(&["check", "--since", "HEAD", "--output-format", "concise"]);
+        assert_eq!(code, 1, "{stdout}{stderr}");
+        assert!(stdout.starts_with(report), "{stdout}");
+    };
+    let allowed = "[lint]\ninline-suppressions = \"allow\"\n";
+    let codes = format!("{allowed}require-suppression-codes = true\n");
+    let p = sleeps_under("without_code", &codes, "# heki: ignore");
+    reported(&p, "app.py:5:24: suppression-without-code [error]");
+    let p = committed(
+        "unused",
+        "def f(a):\n    return a.b  # heki: ignore[EFF101]\n",
+    );
     p.write(
         "heki.toml",
-        "[lint]\ninline-suppressions = \"allow\"\nreport-unused-suppressions = true\n",
+        &format!("{allowed}report-unused-suppressions = true\n"),
     );
     let indented = "def f(a):\n    if a:\n        return a.b  # heki: ignore[EFF101]\n";
     p.write("app.py", indented);
-    shows(&p, &[], 1);
-    // `--fix` leaves the old unused one, as it leaves every report the base had.
+    reported(&p, "app.py:3:21: unused-suppression [error]");
     let (code, _, stderr) = p.heki(&["check", "--since", "HEAD", "--fix"]);
-    assert_eq!((code, p.read("app.py").as_str()), (0, indented), "{stderr}");
+    let fixed = "def f(a):\n    if a:\n        return a.b\n";
+    assert_eq!((code, p.read("app.py").as_str()), (0, fixed), "{stderr}");
 }
