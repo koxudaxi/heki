@@ -1,0 +1,470 @@
+//! `heki check --since <ref>` over what a change breaks where it does not edit: every report the
+//! ref did not have fails the run, whichever file it is in, and `--locked-config` reads the
+//! settings the ref has, so a change cannot loosen its own check.
+
+mod common;
+
+use common::Project;
+use std::process::Command;
+
+/// A Git repository with a project, whose `main` branch is what `--since` compares with.
+struct Repo(Project);
+
+impl Repo {
+    fn new(name: &str, files: &[(&str, &str)]) -> Self {
+        let r = Self(Project::new(&format!("since_regressions_{name}")));
+        r.git(&["init", "-q", "-b", "main"]);
+        r.edit(files);
+        r.commit("base");
+        r
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&self.0.dir)
+            .output()
+            .expect("run git");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "git {args:?}: {stderr}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    fn commit(&self, message: &str) {
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-q", "-m", message]);
+    }
+
+    fn edit(&self, files: &[(&str, &str)]) -> &Self {
+        for (path, text) in files {
+            self.0.write(path, text);
+        }
+        self
+    }
+
+    fn since(&self, args: &[&str]) -> (i32, String, String) {
+        let since = ["check", "--since", "HEAD", "--output-format", "concise"];
+        self.0.heki(&[&since[..], args].concat())
+    }
+
+    /// `heki check --since HEAD` with `args` fails on the reports that start with `reports` and
+    /// shows no other. Returns what it says on stderr.
+    #[track_caller]
+    fn fails_on(&self, args: &[&str], reports: &[&str]) -> String {
+        let (code, stdout, stderr) = self.since(args);
+        assert_eq!(code, 1, "{stdout}{stderr}");
+        assert_eq!(stdout.lines().count(), reports.len(), "{stdout}");
+        for (line, report) in stdout.lines().zip(reports) {
+            assert!(line.starts_with(report), "{report}: {stdout}");
+        }
+        stderr
+    }
+
+    /// `heki check --since HEAD` with `args` shows nothing. Returns what it says on stderr.
+    #[track_caller]
+    fn passes(&self, args: &[&str]) -> String {
+        let (code, stdout, stderr) = self.since(args);
+        assert_eq!((code, stdout.as_str()), (0, ""), "{stderr}");
+        stderr
+    }
+}
+
+const LOCKED: &[&str] = &["--locked-config"];
+
+#[test]
+fn a_cache_added_to_a_function_breaks_the_caller_that_changes_its_result() {
+    let load = "def load(region: str) -> dict[str, str]:\n    return {\"region\": region}\n";
+    let caller = "\
+from defaults import load
+
+
+def headers(region: str, token: str) -> dict[str, str]:
+    found = load(region)
+    found[\"Authorization\"] = token
+    return found
+";
+    let r = Repo::new("cache", &[("defaults.py", load), ("caller.py", caller)]);
+    let cached = format!("from functools import lru_cache\n\n\n@lru_cache\n{load}");
+    r.edit(&[("defaults.py", &cached)]);
+    r.fails_on(&[], &["caller.py:6:5: MUT114 [error]"]);
+}
+
+#[test]
+fn a_deleted_early_return_makes_the_caller_always_wait() {
+    let store = "\
+import requests
+
+CACHE = {}
+
+
+def fetch(url):
+    if url in CACHE:
+        return CACHE[url]
+    return requests.get(url, timeout=5)
+";
+    let caller = "\
+from store import fetch
+
+
+async def handler():
+    return fetch(\"https://example.com\")
+";
+    let r = Repo::new(
+        "early_return",
+        &[("store.py", store), ("caller.py", caller)],
+    );
+    let deleted = store.replace("    if url in CACHE:\n        return CACHE[url]\n", "");
+    r.edit(&[("store.py", &deleted)]);
+    // `HEAD` had a heuristic report of the call, which is no report of an exact one.
+    r.fails_on(&[], &["caller.py:5:12: EFF101 [error]"]);
+    r.fails_on(&["--heuristic"], &["caller.py:5:12: EFF101 [error]"]);
+}
+
+const WORK: &str = "\
+def work(items):
+    for item in items:
+        print(item)
+";
+
+const CALLS_WORK: &str = "\
+from worker import work
+
+
+def main():
+    work([1, 2])
+";
+
+#[test]
+fn a_yield_added_to_a_function_leaves_its_calls_without_effect() {
+    let r = Repo::new("yield", &[("worker.py", WORK), ("caller.py", CALLS_WORK)]);
+    r.edit(&[("worker.py", &format!("{WORK}        yield item\n"))]);
+    r.fails_on(&[], &["caller.py:5:5: EFF116 [error]"]);
+}
+
+#[test]
+fn a_new_exact_report_of_a_warning_rule_fails_only_since_a_ref() {
+    let r = Repo::new(
+        "warning_rule",
+        &[("worker.py", WORK), ("caller.py", CALLS_WORK)],
+    );
+    r.edit(&[
+        ("worker.py", &format!("{WORK}        yield item\n")),
+        ("tests/test_work.py", CALLS_WORK),
+    ]);
+    let full = ["check", "--output-format", "concise"];
+    let (code, stdout, stderr) = r.0.heki(&full);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(stdout.contains("caller.py:5:5: EFF116 [warning]"));
+
+    // Neither one in test code nor one of a rule the configuration makes a warning fails it.
+    let reports = [
+        "caller.py:5:5: EFF116 [error]",
+        "tests/test_work.py:5:5: EFF116 [warning]",
+    ];
+    r.fails_on(&[], &reports);
+    r.edit(&[("heki.toml", "[lint.severity]\nEFF116 = \"warning\"\n")]);
+    let (code, stdout, stderr) = r.since(&[]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert_eq!(stdout.matches("EFF116 [warning]").count(), 2, "{stdout}");
+}
+
+const LAYERS: &str = "\
+[[import-boundaries]]
+name = \"domain\"
+importers = [\"app.domain.*\"]
+forbid-imports = [\"app.web.*\"]
+
+[[effect-boundaries]]
+name = \"pure domain\"
+scopes = [\"app.domain.*\"]
+forbid = [\"nondeterminism\"]
+";
+
+#[test]
+fn a_file_moved_unedited_into_another_layer_breaks_its_contracts() {
+    let page = "\
+import time
+
+from app.web.views import render
+
+
+def page():
+    return render(), time.time()
+";
+    let r = Repo::new(
+        "layers",
+        &[
+            ("heki.toml", LAYERS),
+            ("app/__init__.py", ""),
+            ("app/domain/__init__.py", ""),
+            ("app/domain/model.py", "def model():\n    return 1\n"),
+            ("app/web/__init__.py", ""),
+            ("app/web/views.py", "def render():\n    return 1\n"),
+            ("app/web/page.py", page),
+        ],
+    );
+    r.git(&["mv", "app/web/page.py", "app/domain/page.py"]);
+    let moved = [
+        "app/domain/page.py:3:27: IMP201 [error]",
+        "app/domain/page.py:7:22: EFF201 [error",
+    ];
+    r.fails_on(&[], &moved);
+    r.commit("moved");
+    // Once it is there, another move inside the layer breaks nothing.
+    r.git(&["mv", "app/domain/page.py", "app/domain/pages.py"]);
+    let stderr = r.passes(&[]);
+    assert!(
+        stderr.contains("2 report(s) were there at `HEAD`"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_deleted_file_breaks_what_overrode_or_called_it() {
+    let base = "import time\n\n\ndef pause():\n    time.sleep(1)\n";
+    let caller = "\
+try:
+    from fast import pause
+except ImportError:
+    from slow import pause
+
+
+async def handler():
+    pause()
+";
+    let fast = "def pause():\n    return None\n";
+    let r = Repo::new(
+        "deleted",
+        &[
+            ("slow.py", base),
+            ("fast.py", fast),
+            ("caller.py", caller),
+            ("notes.md", "old\n"),
+        ],
+    );
+    let whole = |r: &Repo| {
+        let (_, stdout, _) = r.0.check(&["--output-format", "concise"]);
+        stdout
+    };
+    let before = whole(&r);
+    std::fs::remove_file(r.0.dir.join("fast.py")).unwrap();
+    let after = whole(&r);
+    let new = after.lines().filter(|line| !before.contains(line)).count();
+    let (code, stdout, stderr) = r.since(&[]);
+    assert_eq!(code, i32::from(new > 0), "{stdout}{stderr}");
+    assert_eq!(stdout.lines().count(), new, "{stdout}\n{after}");
+    assert!(!stderr.contains("No changed Python files"), "{stderr}");
+    // Only a file that decides no report leaves nothing to analyze.
+    r.git(&["checkout", "fast.py"]);
+    r.edit(&[("notes.md", "new\n")]);
+    let stderr = r.passes(&[]);
+    assert_eq!(stderr, "No changed Python files since HEAD.\n");
+}
+
+/// A new blocking call and a comment that hides an error of a type checker.
+const WAITS: &str = "\
+import time
+
+
+async def handler():
+    time.sleep(1)
+    return int(\"1\")  # type: ignore
+";
+
+const BLOCKED: &[&str] = &[
+    "app.py:5:5: EFF101 [error]",
+    "app.py:6:22: inline-suppression [error]",
+];
+
+const LOOSENED: &str = "\
+[lint]
+ignore = [\"EFF101\"]
+inline-suppressions = \"allow\"
+";
+
+#[test]
+fn a_locked_run_reads_the_configuration_of_the_ref() {
+    let strict = "[lint]\nextend-select = [\"EFF105\"]\n";
+    for (file, table) in [
+        ("heki.toml", "[lint]"),
+        (".heki.toml", "[lint]"),
+        ("pyproject.toml", "[tool.heki.lint]"),
+    ] {
+        let text = |config: &str| config.replace("[lint]", table);
+        let files = [("app.py", "x = 1\n"), (file, &text(strict))];
+        let r = Repo::new(&format!("config_{}", file.replace('.', "_")), &files);
+        r.edit(&[("app.py", WAITS), (file, &text(LOOSENED))]);
+        let stderr = r.passes(&[]);
+        let note = format!(
+            "note: this change edits `{file}`, and the run uses the edited settings; `--locked-config` uses those of `HEAD`\n"
+        );
+        assert!(stderr.starts_with(&note), "{stderr}");
+        let stderr = r.fails_on(LOCKED, BLOCKED);
+        let note = format!(
+            "note: the run uses the settings of `HEAD`; what this change does to `{file}` counts once it is merged\n"
+        );
+        assert!(stderr.starts_with(&note), "{stderr}");
+        // The other name of the option, and a deleted configuration.
+        r.fails_on(&["--config-from-base"], BLOCKED);
+        std::fs::remove_file(r.0.dir.join(file)).unwrap();
+        r.fails_on(LOCKED, BLOCKED);
+        // Another configuration file that would come first.
+        r.edit(&[("heki.toml", LOOSENED)]);
+        r.fails_on(LOCKED, BLOCKED);
+    }
+}
+
+#[test]
+fn a_locked_run_reads_the_included_files_of_the_ref() {
+    let r = Repo::new(
+        "included",
+        &[
+            ("app/__init__.py", ""),
+            ("app/core.py", "def now():\n    return 1\n"),
+            ("heki.toml", "include = [\"rules/core.toml\"]\n"),
+            (
+                "rules/core.toml",
+                "[[effect-boundaries]]\nname = \"core\"\nscopes = [\"app.core\"]\nforbid = [\"nondeterminism\"]\n",
+            ),
+        ],
+    );
+    let core = "import time\n\n\ndef now():\n    return time.time()\n";
+    let broken = ["app/core.py:5:12: EFF201 [error"];
+    let forbids_less = "[[effect-boundaries]]\nname = \"core\"\nscopes = [\"app.core\"]\nforbid = [\"blocking\"]\n";
+    r.edit(&[("app/core.py", core), ("rules/core.toml", forbids_less)]);
+    r.passes(&[]);
+    let stderr = r.fails_on(LOCKED, &broken);
+    assert!(stderr.contains("`rules/core.toml`"), "{stderr}");
+    std::fs::remove_dir_all(r.0.dir.join("rules")).unwrap();
+    r.edit(&[("heki.toml", "")]);
+    r.passes(&[]);
+    r.fails_on(LOCKED, &broken);
+}
+
+#[test]
+fn a_locked_run_compares_with_the_baseline_of_the_ref() {
+    let r = Repo::new(
+        "baseline",
+        &[
+            ("app.py", "x = 1\n"),
+            ("heki.toml", "baseline = \"heki-baseline.toml\"\n"),
+        ],
+    );
+    let record = ["check", "--update-baseline"];
+    let (code, _, stderr) = r.0.heki(&record);
+    assert_eq!(code, 0, "{stderr}");
+    r.commit("baseline");
+    // The change records its own report in the baseline.
+    let waits = "import time\n\n\nasync def handler():\n    time.sleep(1)\n";
+    r.edit(&[("app.py", waits)]);
+    std::fs::remove_file(r.0.dir.join("heki-baseline.toml")).unwrap();
+    let (code, _, stderr) = r.0.heki(&record);
+    assert_eq!(code, 0, "{stderr}");
+    r.passes(&[]);
+    let stderr = r.fails_on(LOCKED, &["app.py:5:5: EFF101 [error]"]);
+    assert!(stderr.contains("`heki-baseline.toml`"), "{stderr}");
+}
+
+#[test]
+fn a_ref_without_settings_is_checked_with_the_defaults() {
+    let r = Repo::new("introduced", &[("app.py", "x = 1\n")]);
+    r.edit(&[
+        ("app.py", WAITS),
+        ("heki.toml", LOOSENED),
+        ("ci/heki.toml", LOOSENED),
+        ("b.toml", "version = 4\n"),
+    ]);
+    let stderr = r.fails_on(LOCKED, BLOCKED);
+    let note = "note: `HEAD` has no heki configuration, so the run uses the default settings; what this change does to `heki.toml` counts once it is merged\n";
+    assert!(stderr.starts_with(note), "{stderr}");
+    // Files the command line names, which the ref does not have yet either.
+    let named = ["--config", "ci/heki.toml", "--baseline", "b.toml"];
+    let stderr = r.fails_on(&[LOCKED, &named].concat(), BLOCKED);
+    assert!(
+        stderr.contains("`b.toml`, `ci/heki.toml`, `heki.toml`"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_locked_run_analyzes_what_the_change_hides_in_ignore_files() {
+    let r = Repo::new(
+        "ignored",
+        &[
+            ("app.py", "x = 1\n"),
+            ("old/gone.py", WAITS),
+            (".gitignore", "/build/\n/local.py\n"),
+        ],
+    );
+    r.edit(&[
+        ("app.py", WAITS),
+        ("new.py", WAITS),
+        ("build/made.py", WAITS),
+        ("local.py", WAITS),
+        (".hekiignore", "app.py\n/build/\n"),
+        (".gitignore", "/build/\n/local.py\n/new.py\n"),
+    ]);
+    r.git(&["mv", "old/gone.py", "kept.py"]);
+    let stderr = r.passes(&[]);
+    assert!(
+        stderr.contains("edits `.gitignore`, `.hekiignore`,"),
+        "{stderr}"
+    );
+    // What the ref ignored stays out, and what it had is no new report under its new name, also
+    // when the change ignores the old one.
+    r.edit(&[(".hekiignore", "app.py\n/old/\n/build/\n")]);
+    let new = ["new.py:5:5: EFF101", "new.py:6:22: inline-suppression"];
+    let stderr = r.fails_on(LOCKED, &[BLOCKED, &new].concat());
+    assert!(
+        stderr.contains("1 report(s) were there at `HEAD`"),
+        "{stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_locked_run_follows_the_links_of_the_ref() {
+    use std::os::unix::fs::symlink;
+    let outside = common::fresh_dir("since_regressions_outside");
+    let shared = outside.join("shared.toml");
+    std::fs::write(&shared, "[lint]\nignore = [\"EFF101\"]\n").unwrap();
+    let r = Repo::new("links", &[("app.py", "x = 1\n"), ("conf/a.toml", "")]);
+    let config = r.0.dir.join("heki.toml");
+    let waits = "import time\n\n\nasync def handler():\n    time.sleep(1)\n";
+
+    // One that leads to a file of the repository, and leads elsewhere after the change.
+    symlink("conf/a.toml", &config).unwrap();
+    r.commit("linked");
+    r.edit(&[("app.py", waits), ("conf/b.toml", LOOSENED)]);
+    std::fs::remove_file(&config).unwrap();
+    symlink("conf/b.toml", &config).unwrap();
+    r.passes(&[]);
+    r.fails_on(LOCKED, &["app.py:5:5: EFF101"]);
+
+    // One that leaves the repository names a file no change of it can edit.
+    r.git(&["checkout", "."]);
+    std::fs::remove_file(&config).unwrap();
+    symlink(&shared, &config).unwrap();
+    r.commit("shared");
+    r.edit(&[("app.py", waits)]);
+    r.passes(LOCKED);
+}
+
+#[test]
+fn a_locked_run_needs_a_ref_and_a_settings_change_of_heki_to_say_so() {
+    let project = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"EFF105\"]\n";
+    let files = [("app.py", "x = 1\n"), ("pyproject.toml", project)];
+    let r = Repo::new("notes", &files);
+    let (code, _, stderr) = r.0.heki(&["check", "--locked-config"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.contains("--since <REF>"), "{stderr}");
+    // Another table of `pyproject.toml` is no setting of heki.
+    let renamed = project.replace("name = \"t\"", "name = \"u\"");
+    r.edit(&[("pyproject.toml", &renamed)]);
+    for args in [&[][..], LOCKED] {
+        let stderr = r.passes(args);
+        assert!(!stderr.contains("settings"), "{stderr}");
+    }
+}

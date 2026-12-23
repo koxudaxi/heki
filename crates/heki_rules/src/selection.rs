@@ -196,6 +196,9 @@ pub struct RuleSelection {
     leaves_out_opt_in: Vec<String>,
     /// The inline suppression comments `lint.inline-suppressions` reports.
     inline: InlinePolicy,
+    /// Whether an exact report fails the run also when its rule's default severity is `warning`:
+    /// `heki check --since` shows only what a change adds.
+    pub fail_on_exact: bool,
 }
 
 /// The selectors a run applies: the command line's `select` over the configuration's (`None`:
@@ -441,6 +444,7 @@ impl RuleSelection {
             ignored,
             fail,
             unfixable,
+            fail_on_exact: false,
         })
     }
 
@@ -791,6 +795,7 @@ mod tests {
             unfixable: BTreeSet::new(),
             leaves_out_opt_in: Vec::new(),
             inline: InlinePolicy::default(),
+            fail_on_exact: false,
         };
         let mut diags = vec![
             report("OPT110", Certainty::Exact),

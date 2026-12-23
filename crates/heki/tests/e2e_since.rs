@@ -506,8 +506,7 @@ fn since_handles_touched_function_headers_syntax_errors_cache_and_tree_refs() {
         .commit_all("initial");
 
     // Changing only `def handler():` -> `async def handler():` leaves `time.sleep(1)` untouched,
-    // yet `handler` is a touched function so EFF101 is reported; the 4 unchanged syntax errors are
-    // summarized in a note and do not fail the run.
+    // yet the report on that line is new; the 4 syntax errors `HEAD` had do not fail the run.
     r.write(
         "app/service.py",
         "import time\n\nasync def handler():\n    time.sleep(1)\n",
@@ -517,10 +516,7 @@ fn since_handles_touched_function_headers_syntax_errors_cache_and_tree_refs() {
     assert_eq!(code, 1, "{stdout}{stderr}");
     assert!(stdout.contains("app/service.py:4:5: EFF101"), "{stdout}");
     assert!(!stdout.contains("invalid-syntax"), "{stdout}");
-    assert!(
-        stderr.contains("4 unchanged file(s) could not be analyzed:") && stderr.contains("..."),
-        "{stderr}"
-    );
+    assert!(stderr.contains(&there_at_head(4)), "{stderr}");
 
     let (code, stdout, stderr) = r.check_cached(&["--since", "HEAD", "--output-format", "concise"]);
     assert_eq!(code, 1, "{stdout}{stderr}");
@@ -697,9 +693,7 @@ fn handler(extra: &str) -> String {
 const LOG_LINE: &str = "    print(\"called\")\n";
 
 fn there_at_head(reports: usize) -> String {
-    format!(
-        "note: {reports} report(s) in the changed code were there at `HEAD` and do not fail this run\n"
-    )
+    format!("note: {reports} report(s) were there at `HEAD` and do not fail this run\n")
 }
 
 impl Repo {
@@ -721,13 +715,21 @@ impl Repo {
     /// The run fails on each of `reports`, shows as many, and has no note on old ones.
     #[track_caller]
     fn only_new(&self, reports: &[&str]) {
+        self.new_beside_old(reports, 0);
+    }
+
+    /// The run fails on each of `reports`, shows as many, and its note counts `old` that `HEAD`
+    /// had.
+    #[track_caller]
+    fn new_beside_old(&self, reports: &[&str], old: usize) {
         let (code, stdout, stderr) = self.since_head(&[]);
         assert_eq!(code, 1, "{stdout}{stderr}");
         for report in reports {
             assert!(stdout.contains(report), "{report}: {stdout}");
         }
         assert_eq!(stdout.lines().count(), reports.len(), "{stdout}");
-        assert!(!stderr.contains("were there at"), "{stderr}");
+        assert_eq!(stderr.contains("were there at"), old > 0, "{stderr}");
+        assert!(old == 0 || stderr.contains(&there_at_head(old)), "{stderr}");
     }
 }
 
@@ -754,11 +756,12 @@ fn since_leaves_out_a_report_the_base_had_in_every_format() {
     let (code, stdout, _) = r.check(&["--since", "HEAD", "--output-format", "github"]);
     assert_eq!(code, 1, "{stdout}");
     assert_eq!(stdout.matches("::error").count(), 2, "{stdout}");
-    // A waiting call of another kind shows itself alone, beside the note.
+    // A waiting call of another kind shows itself alone, beside the note. Its rule warns about
+    // slower code, and what a change adds of it fails the run.
     r.write("app.py", &handler("    open(\"log\").read()\n"));
     let args = ["--extend-select", "EFF105"];
     let (code, stdout, stderr) = r.since_head(&args);
-    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert_eq!(code, 1, "{stdout}{stderr}");
     assert!(stdout.contains("app.py:5:5: EFF105"), "{stdout}");
     assert!(!stdout.contains("EFF101"), "{stdout}");
     assert!(stderr.contains(&there_at_head(1)), "{stderr}");
@@ -800,7 +803,7 @@ fn since_reports_what_an_edit_makes_of_unchanged_lines() {
             "pkg/util.py",
             "import time\n\n\ndef helper():\n    time.sleep(2)\n    return 1\n",
         )
-        .only_old(2);
+        .only_old(3);
 }
 
 #[test]
@@ -814,7 +817,7 @@ fn since_follows_renamed_files_and_takes_renamed_functions_as_new() {
     // Git may be told not to look for renames: the diff of the run does.
     r.git(&["config", "diff.renames", "false"]);
     r.git(&["mv", "jobs/old.py", "jobs/new name.py"]);
-    r.write("jobs/new name.py", &handler(LOG_LINE)).only_old(1);
+    r.write("jobs/new name.py", &handler(LOG_LINE)).only_old(2);
 
     let renamed = handler("").replace("handler", "on_event");
     r.write("kept.py", &renamed)
@@ -971,9 +974,7 @@ fn since_compares_a_dirty_tree_with_the_merge_base() {
         .collect();
     assert_eq!(paths, ["new.py", "other.py"], "{stdout}");
     assert!(
-        stderr.contains(
-            "note: 1 report(s) in the changed code were there at `main` and do not fail this run"
-        ),
+        stderr.contains("note: 1 report(s) were there at `main` and do not fail this run"),
         "{stderr}"
     );
 }
@@ -1056,7 +1057,7 @@ fn since_shows_every_report_when_git_cannot_read_the_base() {
     assert_eq!(code, 1, "{stdout}{stderr}");
     assert!(stdout.contains("app.py:6:5: EFF101"), "{stdout}");
     assert!(
-        stderr.contains("note: heki could not analyze the project at `HEAD` (git cannot read its `gone.py`), so a report may have been there already\n"),
+        stderr.contains("note: heki could not analyze the project at `HEAD` (git cannot read its `gone.py`), so it shows every report, also those that were there already\n"),
         "{stderr}"
     );
 }
@@ -1195,7 +1196,7 @@ fn since_keeps_apart_a_file_and_the_link_that_replaced_it() {
     assert_eq!(code, 1, "{stdout}{stderr}");
     assert!(stdout.contains("app.py:6:5: EFF101"), "{stdout}");
     assert!(
-        stderr.contains("note: heki could not analyze the project at `HEAD` (the symbolic link `z.py` changed), so a report may have been there already\n"),
+        stderr.contains("note: heki could not analyze the project at `HEAD` (the symbolic link `z.py` changed), so it shows every report, also those that were there already\n"),
         "{stderr}"
     );
 }
@@ -1799,7 +1800,7 @@ fn since_takes_the_reports_of_a_file_that_leaves_the_test_code_as_new() {
     r.git(&["mv", "app/enters.py", "tests/enters.py"]);
     r.write("tests/unit/stays.py", &lost(LOG_LINE))
         .write("tests/enters.py", &lost(LOG_LINE))
-        .only_old(2);
+        .only_old(4);
 
     std::fs::create_dir_all(r.dir.join("app")).unwrap();
     r.git(&["mv", "tests/lost.py", "app/lost.py"]);
@@ -1928,7 +1929,7 @@ fn since_shows_every_report_when_git_cannot_read_a_build_script_of_the_base() {
     assert!(stdout.contains("pkg/__init__.py:1:1: IMP107"), "{stdout}");
     assert!(
         stderr.contains(
-            "(git cannot read its `setup.py`), so a report may have been there already\n"
+            "(git cannot read its `setup.py`), so it shows every report, also those that were there already\n"
         ),
         "{stderr}"
     );
@@ -1968,7 +1969,7 @@ fn since_reads_the_other_files_of_the_base_from_git() {
     .commit_all("builds");
     r.write("pkg/part/pyproject.toml", "[project]\nname = \"part\"\n")
         .write("pkg/part/__init__.py", "x = 2\n")
-        .only_new(&["pkg/part/__init__.py:1:1: IMP107"]);
+        .new_beside_old(&["pkg/part/__init__.py:1:1: IMP107"], 1);
 }
 
 #[cfg(unix)]

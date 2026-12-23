@@ -40,7 +40,7 @@ use thiserror::Error;
 
 mod file_reports;
 mod places;
-pub use places::own_path;
+pub use places::{not_ignored, own_path};
 use places::{place_in, restored_files, rules_of};
 
 /// Directories skipped during discovery unless `exclude` replaces this list (Ruff-style).
@@ -66,9 +66,6 @@ pub const DEFAULT_EXCLUDE: &[&str] = &[
     "site-packages",
     "venv",
 ];
-
-/// The files that hold a configuration and so mark the project root.
-const CONFIG_MARKERS: &[&str] = &["heki.toml", ".heki.toml", "pyproject.toml"];
 
 #[derive(Debug, Error)]
 pub enum ProjectError {
@@ -317,7 +314,7 @@ pub fn display_path(path: &Path) -> PathBuf {
 
 /// The project root of a run from `working_dir` whose first path is `start` (a file or a
 /// directory): the nearest directory at or above `start` holding a configuration file
-/// ([`CONFIG_MARKERS`]), searched up to the top of the enclosing Git working tree
+/// ([`HekiConfig::FILES`]), searched up to the top of the enclosing Git working tree
 /// ([`working_tree_top`]; a configuration above it belongs to another project). Without one, the root is
 /// `working_dir` when that holds `start`, as Ruff and ty take it, but never a directory above the
 /// top of the working tree: then the top itself. Outside both, it is `start`'s own directory.
@@ -364,7 +361,7 @@ fn locate_root(start: &Path, working_dir: &Path) -> FoundRoot {
     };
     let git_top = working_tree_top(&dir);
     for d in dir.ancestors() {
-        if CONFIG_MARKERS.iter().any(|m| d.join(m).exists()) {
+        if HekiConfig::file_in(d).is_some() {
             return FoundRoot {
                 dir: d.to_path_buf(),
                 marked: true,

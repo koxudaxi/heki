@@ -4,8 +4,9 @@
 //! leave the project, return to it or take the text they had. The disk gives the rest, with what
 //! git does not track, and the settings, the rules and the contracts are those of the run.
 //! Nothing is checked out. What git cannot tell of the base stops the analysis, and every report
-//! of the changes is shown.
+//! of the run is shown.
 
+use super::locked::Kept;
 use super::{ResolvedSince, SinceRun, run_git};
 use crate::check::add_file_reports;
 use anyhow::{Context as _, Result, bail};
@@ -15,7 +16,6 @@ use heki_diagnostics::{
 use heki_effect::code_kind::is_test_module;
 use heki_effect::{ProjectDecls, ProjectTree, module_prefix};
 use heki_env::TestFiles;
-use heki_rules::inline_policy::is_on_heki_comment;
 use heki_rules::matching_code_families;
 use heki_rules::project::{Facts, Indexed, ProjectSources, is_suppression_report, own_path};
 use rustc_hash::FxHashMap;
@@ -32,6 +32,10 @@ pub(super) struct Base {
     pub(super) repo_root: PathBuf,
     /// The commit or tree the diff is taken against.
     pub(super) oid: String,
+    /// Whether the run reads its settings from the base ([`super::locked`]).
+    pub(super) locked: bool,
+    /// The files a locked run analyzes whatever the ignore files of the disk say.
+    pub(super) kept: Option<Kept>,
     /// The reports as a Ratchet baseline would record them, those a run shows and those with the
     /// heuristic ones it withholds, or why there are none.
     pub(super) reports: OnceCell<Result<[RatchetBaseline; 2], String>>,
@@ -40,6 +44,17 @@ pub(super) struct Base {
 }
 
 impl Base {
+    pub(super) fn new(repo_root: PathBuf, oid: String) -> Self {
+        Self {
+            repo_root,
+            oid,
+            locked: false,
+            kept: None,
+            reports: OnceCell::new(),
+            renamed: OnceCell::new(),
+        }
+    }
+
     /// The reports of the base under the settings of the run.
     pub(super) fn reports(&self, run: SinceRun<'_>) -> Option<&[RatchetBaseline; 2]> {
         let reports = self.reports.get_or_init(|| {
@@ -82,7 +97,7 @@ impl Base {
         let names = NamesNow::of(&indexed, project, renamed);
         let key_path = indexed.project.baseline_key();
         let recorded = |diags: &mut [Diagnostic]| {
-            judge_all(diags);
+            judge_all(diags, |_| false);
             let counts = baseline_counts(diags, &key_path, BaselineVersion::default());
             let counts = counts.into_iter();
             let counts = counts.filter_map(|(key, sites)| Some((names.key(key)?, sites)));
@@ -139,10 +154,16 @@ impl Base {
         let untracked = run_git(&self.repo_root, &untracked)?;
         let untracked = untracked.split_terminator('\0');
         gone.extend(untracked.map(|path| own_path(&self.repo_root.join(path))));
-        let blobs = Blobs::of(&self.repo_root)?;
+        let kept = self.kept.as_ref();
+        gone.extend(kept.iter().flat_map(|kept| kept.new.iter().cloned()));
+        let blobs = Blobs::of(&self.repo_root, &[])?;
         let contents = move |path: &Path| Some(blobs.read(texts.get(path)?));
         let top = &self.repo_root;
-        Ok(ProjectTree::of_commit(top, gone, there, Box::new(contents)))
+        let tree = ProjectTree::of_commit(top, gone, there, Box::new(contents));
+        Ok(match kept {
+            Some(kept) => tree.with_kept(kept.files.clone()),
+            None => tree,
+        })
     }
 
     /// The Python files below `root` that git takes for renamed since the base, as the diff of
@@ -271,12 +292,12 @@ impl<'b> NamesNow<'b> {
     }
 }
 
-/// Let the comparison judge every report but those on the comments heki obeys, as an old one can
-/// hide a new report: also one of a contract that no recorded baseline may hold, and one on
-/// another tool's comment by its message, which says how far the comment reaches.
-pub(super) fn judge_all(diags: &mut [Diagnostic]) {
+/// Let the comparison judge every report but the `new` ones, which no base holds: also one of a
+/// contract that no recorded baseline may hold, and one on a suppression comment by its message,
+/// which says how far the comment reaches.
+pub(super) fn judge_all(diags: &mut [Diagnostic], new: impl Fn(&Diagnostic) -> bool) {
     for d in diags {
-        d.baseline_never = is_on_heki_comment(d);
+        d.baseline_never = new(d);
         if is_suppression_report(&d.rule_code) {
             d.key_target = Some(d.message.to_string());
         }
@@ -285,12 +306,13 @@ pub(super) fn judge_all(diags: &mut [Diagnostic]) {
 
 /// The blobs of a repository, read one at a time by a `git cat-file --batch` that waits for the
 /// next name.
-struct Blobs(Mutex<(Child, BufReader<ChildStdout>)>);
+pub(super) struct Blobs(Mutex<(Child, BufReader<ChildStdout>)>);
 
 impl Blobs {
-    fn of(repo_root: &Path) -> Result<Self> {
+    pub(super) fn of(repo_root: &Path, options: &[&str]) -> Result<Self> {
         let mut git = Command::new("git")
             .args(["cat-file", "--batch"])
+            .args(options)
             .current_dir(repo_root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -300,19 +322,27 @@ impl Blobs {
         Ok(Self(Mutex::new((git, BufReader::new(answers)))))
     }
 
-    /// The contents of `blob`. git answers `<name> blob <size>`, the contents and a line end, or
-    /// `<name> missing` (a partial clone without its remote).
+    /// The contents of `blob`.
     fn read(&self, blob: &str) -> std::io::Result<Vec<u8>> {
+        Ok(self.entry(blob)?.1)
+    }
+
+    /// What git has for `name`, with its kind: `blob`, or `symlink` for a link that leaves the
+    /// repository. git answers `<name> <kind> <size>` (`<kind> <size>` for a link), the contents
+    /// and a line end, or `<name> missing` (also in a partial clone without its remote).
+    pub(super) fn entry(&self, name: &str) -> std::io::Result<(String, Vec<u8>)> {
         let mut git = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let (git, answers) = &mut *git;
-        writeln!(git.stdin.as_mut().expect("stdin is piped"), "{blob}")?;
+        writeln!(git.stdin.as_mut().expect("stdin is piped"), "{name}")?;
         let mut header = String::new();
         answers.read_line(&mut header)?;
-        let size = header.trim_end().rsplit(' ').next().map(str::parse);
-        let size: usize = size.and_then(Result::ok).ok_or(ErrorKind::NotFound)?;
+        let answer = header.trim_end().rsplit_once(' ');
+        let answer = answer.and_then(|(of, size)| Some((of, size.parse::<usize>().ok()?)));
+        let (of, size) = answer.ok_or(ErrorKind::NotFound)?;
         let mut contents = vec![0; size + 1];
         answers.read_exact(&mut contents)?;
         contents.truncate(size);
-        Ok(contents)
+        let kind = of.rsplit(' ').next().unwrap_or(of);
+        Ok((kind.to_owned(), contents))
     }
 }

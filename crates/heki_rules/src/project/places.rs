@@ -88,8 +88,19 @@ pub(super) fn rules_of(
     Arc::clone(rules)
 }
 
+/// Those of `files` (relative to `top`) that a walk of the Git working tree at `top` finds by its
+/// ignore files.
+pub fn not_ignored<'a>(
+    top: &Path,
+    files: impl Iterator<Item = &'a Path>,
+) -> impl Iterator<Item = &'a Path> {
+    let mut rules = ignore_rules(top, true, true);
+    files.filter(move |rel| !rules.matched(rel, false).is_ignore())
+}
+
 /// The Python files that `tree` holds and the disk does not, as a walk of `paths` would find
-/// them: one an ignore file or `exclude` names is left out.
+/// them, and those it keeps: one `exclude` names is left out, and one an ignore file names that
+/// `tree` does not keep.
 pub(super) fn restored_files(
     tree: &ProjectTree,
     paths: &[PathBuf],
@@ -113,7 +124,7 @@ pub(super) fn restored_files(
             let python = place.extension().is_some_and(|e| e == "py" || e == "pyi");
             if python
                 && !is_excluded(&rel, exclude)
-                && !rules.ignores(&on_the_way.join(below), false)
+                && (tree.keeps(place) || !rules.ignores(&on_the_way.join(below), false))
             {
                 found.push(DiscoveredFile {
                     path: path.join(below),

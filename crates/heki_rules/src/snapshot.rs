@@ -275,7 +275,7 @@ impl SummarySnapshot {
     }
 
     pub fn load(path: &Path) -> Result<Self, SnapshotError> {
-        let text = std::fs::read_to_string(path).map_err(|cause| SnapshotError::Read {
+        let text = heki_env::settings_files::read(path).map_err(|cause| SnapshotError::Read {
             path: path.to_path_buf(),
             cause,
         })?;

@@ -2,6 +2,7 @@
 //! fixtures and which files hold tests (assumption R9: pytest runs with the configuration in the
 //! project's files; options from the command line and the environment are not read).
 
+use crate::settings_files;
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use std::path::Path;
 
@@ -33,7 +34,7 @@ type Entries = Vec<(String, Option<Vec<String>>)>;
 /// pytest skips can only make heki tell less.
 pub fn pytest_discovery_open(root: &Path) -> bool {
     PYTEST_SETTINGS_FILES.iter().any(|(file, section)| {
-        std::fs::read_to_string(root.join(file))
+        settings_files::read(&root.join(file))
             .ok()
             .and_then(|text| section_in(file, section, &text))
             .is_some_and(|entries| discovery_open(&entries))
@@ -69,7 +70,7 @@ pub fn pytest_skips_imported_tests(root: &Path) -> bool {
 /// `.pytest.toml`, `pytest.ini`, `.pytest.ini`) counts even without it (an empty section).
 fn settings_in_use(root: &Path) -> Option<Entries> {
     PYTEST_SETTINGS_FILES.iter().find_map(|(file, section)| {
-        let text = std::fs::read_to_string(root.join(file)).ok()?;
+        let text = settings_files::read(&root.join(file)).ok()?;
         section_in(file, section, &text).or_else(|| (file.contains("pytest.")).then(Vec::new))
     })
 }
