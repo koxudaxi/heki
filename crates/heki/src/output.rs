@@ -6,7 +6,7 @@ use crate::color::print_part;
 use crate::{CheckArgs, OutputFormat};
 use heki_ast::text::Sources;
 use heki_diagnostics::{
-    Cell, Certainty, Diagnostic, RunNotice, Stylesheet, path_text, render, render_json,
+    Cell, Certainty, Diagnostic, NoticeKind, RunNotice, Stylesheet, path_text, render, render_json,
 };
 use heki_env::problem::INVALID_SYNTAX;
 use heki_env::{HekiConfig, Severity};
@@ -231,6 +231,17 @@ pub(crate) fn add_file_reports(diags: &mut Vec<Diagnostic>, errors: &[FileError]
     for report in errors.iter().filter_map(FileError::diagnostic) {
         let at = diags.partition_point(|d| d.sort_key() <= report.sort_key());
         diags.insert(at, report);
+    }
+}
+
+/// A sentence on the whole run, which does not fail it.
+pub(crate) fn warning_at_no_file(message: String) -> RunNotice {
+    RunNotice {
+        kind: NoticeKind::Execution,
+        level: Severity::Warning,
+        path: None,
+        position: None,
+        message,
     }
 }
 

@@ -1191,6 +1191,28 @@ fn sarif_carries_the_reports() {
     );
 }
 
+/// A `github` annotation has the help after the message, a `message` of several lines too.
+#[test]
+fn a_github_annotation_says_how_to_go_on() {
+    let source = [("pkg/a.py", "import os  # noqa: F401\n")];
+    let table = "[tool.heki.lint.inline-suppressions]\n";
+    let own = format!("{table}message = \"\"\"fix it,\nor ask @team\"\"\"\n");
+    let default = "fix what the linter reports, or ask a maintainer to allow this comment in \
+                   `lint.inline-suppressions`";
+    for (lint, help) in [(table, default), (&own, "fix it,%0Aor ask @team")] {
+        let p = project("inline_github", lint, &source);
+        let message = reports(&p)[0]["message"].as_str().unwrap().to_owned();
+        let (code, stdout, stderr) = p.heki(&["check", "--output-format", "github"]);
+        assert_eq!(code, 1, "{stderr}");
+        assert_eq!(
+            stdout,
+            format!(
+                "::error file=pkg/a.py,line=1,col=12,title=heki inline-suppression::{message}%0Ahelp: {help}\n"
+            )
+        );
+    }
+}
+
 /// Each configuration error is exit code 2 at the key, with what the key takes.
 #[test]
 fn configuration_errors_name_the_key_and_what_it_takes() {

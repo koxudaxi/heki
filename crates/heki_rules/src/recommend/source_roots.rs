@@ -30,6 +30,9 @@ use std::path::{Path, PathBuf};
 const MIN_MISSED_IMPORTS: usize = 10;
 const MISSED_SHARE: usize = 100;
 
+/// Where a key goes in a project without heki settings, as the line says it.
+const SETTINGS_PLACE: &str = " in `heki.toml`, or under `[tool.heki]` in `pyproject.toml`";
+
 /// The most directories the source-root trial tries, those resolving the most imports first.
 pub const MAX_SOURCE_ROOT_TRIALS: usize = 8;
 
@@ -116,7 +119,13 @@ pub fn missed_line(
         "{imports} import(s) name files below {below}, which {are}, so heki did not follow them"
     );
     if let Some(src) = &roots.src {
-        line += &format!(": set `src = {}`", block::array(src));
+        // A project with settings has one file they are read from.
+        let place = if project.env.cfg.configured {
+            ""
+        } else {
+            SETTINGS_PLACE
+        };
+        line += &format!(": set `src = {}`{place}", block::array(src));
         if !refused.is_empty() {
             let (more, below) = imports_below(&refused);
             line += &format!(

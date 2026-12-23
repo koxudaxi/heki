@@ -2284,10 +2284,10 @@ fn report(
     let failed = notices.fail();
     let mut notices = notices.found;
     notices.extend(shown_failures(errors.iter().copied(), &base));
-    let text = matches!(
-        args.output_format,
-        OutputFormat::Full | OutputFormat::Concise
-    );
+    if let (OutputFormat::Github, Some(line)) = (fmt, &analyzed.found.missed_roots) {
+        notices.push(output::warning_at_no_file(line.clone()));
+    }
+    let text = matches!(fmt, OutputFormat::Full | OutputFormat::Concise);
     let (shown, collapsed_syntax) =
         output::collapse_syntax_errors(&diags, text, args.show_parse_errors, fail_on);
     let cfg = &project.env.cfg;

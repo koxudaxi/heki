@@ -1750,7 +1750,7 @@ fn since_says_which_source_roots_the_project_misses_now() {
     r.commit_all("initial");
     let line = |imports: usize| {
         format!(
-            "{imports} import(s) name files below `backend`, which is no source root, so heki did not follow them: set `src = [\"backend\"]`\n"
+            "{imports} import(s) name files below `backend`, which is no source root, so heki did not follow them: set `src = [\"backend\"]` in `heki.toml`, or under `[tool.heki]` in `pyproject.toml`\n"
         )
     };
     // The base is analyzed for the old report: it misses 10 imports, the project now 12.
@@ -1767,6 +1767,9 @@ fn since_says_which_source_roots_the_project_misses_now() {
     }
     let (_, _, stderr) = r.check(&["--since", "HEAD", "--output-format", "json"]);
     assert_eq!(stderr, there_at_head(1));
+    let (code, stdout, _) = r.check(&["--since", "HEAD", "--output-format", "github"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert_eq!(stdout, format!("::warning title=heki::{}", line(12)));
 
     // Only the base misses the source root.
     r.git(&["mv", "backend/shop", "shop"]);
