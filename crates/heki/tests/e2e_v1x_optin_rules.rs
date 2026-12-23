@@ -1509,7 +1509,7 @@ fn rule_command_prints_the_documentation() {
             "{doc}"
         );
         assert!(doc.contains(&format!("--extend-select {code}")), "{doc}");
-        assert_eq!(p.heki(&["explain", slug]).1, doc);
+        assert_eq!(p.heki(&["explain", slug, "--full"]).1, doc);
     }
     let (_, all, _) = p.heki(&["rule", "--all"]);
     for code in ["MUT106", "EFF106", "EFF107"] {
