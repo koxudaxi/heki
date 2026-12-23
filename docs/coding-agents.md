@@ -458,7 +458,7 @@ esac
 if command -v heki >/dev/null 2>&1; then
   set -- heki "$@"
 elif command -v uvx >/dev/null 2>&1; then
-  set -- uvx heki "$@"
+  set -- uvx heki==0.36.0 "$@"
 else
   echo "heki checked nothing: neither heki nor uvx is on the path" >&2
   exit 1   # shown to you, and the turn ends

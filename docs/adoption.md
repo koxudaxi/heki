@@ -687,8 +687,8 @@ report cannot be told from the code after it, so:
   the reports of the file it includes.
 
 pre-commit passes only the files a commit leaves in place, so a commit that deletes a configuration
-file, a stub, or a module does not run the hook for it: the whole-project run in continuous
-integration covers it.
+file, a stub, or a module does not run the hook for it. A run on the whole project in continuous
+integration covers it. The workflow for pull requests looks at the changed code only.
 
 Use `--touched` in the hook, and run the whole project, with the baseline, before finishing a
 change and in continuous integration. A local hook may also pass the files as paths
