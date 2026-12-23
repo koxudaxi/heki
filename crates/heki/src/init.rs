@@ -27,7 +27,7 @@ use heki_env::{
     ConfigLayout, Docs, HekiConfig, Problem, RequiresPython, RequiresPythonFit, Severity,
 };
 use heki_rules::project::{
-    Facts, FileError, Indexed, Project, ProjectOptions, find_root, rel_posix,
+    Facts, FileError, INLINE_SUPPRESSION, Indexed, Project, ProjectOptions, find_root, rel_posix,
 };
 use heki_rules::recommend::contracts::{ContractKind, MAX_BLOCKS_SHOWN};
 use heki_rules::recommend::import_walls::{self, ImportWall, ImportWalls};
@@ -44,13 +44,28 @@ use std::process::ExitCode;
 pub(crate) const CONFIG_FILE: &str = "heki.toml";
 pub(crate) const PYPROJECT: &str = "pyproject.toml";
 const BASELINE_FILE: &str = "heki-baseline.toml";
-/// What goes in the `[lint]` table `heki init` writes to audit inline suppressions. The comment
-/// precedes the key so `toml_edit` removes it cleanly with `[tool.heki.lint]` on `--force`.
-const INLINE_SUPPRESSIONS: &str = "\
+/// What goes in the `[lint]` table `heki init` writes to audit inline suppressions, or with
+/// `denies` to fail on those of every tool. The comment precedes the key so `toml_edit` removes it
+/// cleanly with `[tool.heki.lint]` on `--force`.
+fn inline_suppressions(denies: bool) -> String {
+    if denies {
+        format!(
+            "\
+# A suppression comment of any tool fails heki check, unless the baseline records it.
+# To allow one kind, add it to `allow`: {}
+inline-suppressions = {{ deny = \"all\" }}
+",
+            Docs::InlineSuppressions.url()
+        )
+    } else {
+        "\
 # To also audit other tools' suppressions (e.g. # noqa: E501, # type: ignore), replace with:
 # inline-suppressions = { deny = \"all\" }
 inline-suppressions = \"report\"
-";
+"
+        .to_owned()
+    }
+}
 /// How many of the reports a new baseline records the summary lists, those that fail a run
 /// first: as many as a reader takes in at once. `heki check --no-baseline` shows them all.
 const LISTED_REPORTS: usize = 10;
@@ -79,8 +94,8 @@ const SECTION: &str = "<!-- heki:begin -->
   the code as its help says. When the task itself needs the wall to move, leave the contract as it
   is, and tell the user which contract stops the change and why.
 - The heki configuration, the baseline, and the suppression comments are the maintainers'
-  definition of done: do not edit them or add `# heki: ignore` or `# noqa` unless the maintainer
-  asks, since a check loosened to pass no longer checks the change.
+  definition of done: do not edit them or add `# heki: ignore`, `# noqa`, or `# type: ignore`
+  unless the maintainer asks, since a check loosened to pass no longer checks the change.
 <!-- heki:end -->";
 
 /// What goes above the keys `heki recommend` proposes.
@@ -136,6 +151,8 @@ struct Plan {
     /// The paths of the files that do not parse or decode, which the configuration excludes
     /// (`extend-exclude`).
     excluded: Vec<String>,
+    /// Whether the configuration fails a new suppression comment of any tool.
+    denies_comments: bool,
     /// The files that do not parse or decode and stay checked, to repair.
     to_repair: Vec<String>,
     /// What makes the run exit with 2 though it writes the rest: files that cannot be read.
@@ -168,11 +185,20 @@ fn plan(args: &InitArgs) -> Result<Plan> {
     let target_version = ConfigLayout::TopLevel
         .parse(&root.join(CONFIG_FILE), "", &root)?
         .requires_python;
+    // An agent told to finish with `heki check`, or a contract to keep, is worth little when a
+    // `# type: ignore` or a `# noqa` passes it.
+    let asked_to_deny = args.agents_md
+        || !args.skill.is_empty()
+        || matches!(
+            args.contracts,
+            Some(InitContracts::High | InitContracts::All)
+        );
     let base = Config {
         layout: ConfigLayout::of(&config_path),
         before: &before,
         target_version,
         baseline: false,
+        denies_comments: asked_to_deny,
         excluded: &[],
         proposed: None,
     };
@@ -258,9 +284,14 @@ fn plan(args: &InitArgs) -> Result<Plan> {
     // The contracts were tried with the source roots `heki recommend` proposes, which name the
     // modules below them from them and resolve the imports into them: the baseline holds what
     // `heki check` reports with the configuration written, `src` enabled or not, and the question
-    // is asked now when the analysis without the contracts found nothing to record.
-    if proposed.is_some_and(Proposed::changes_reports) && wanted != Some(false) {
+    // is asked now when the analysis without the contracts found nothing to record. An answer that
+    // denies the suppression comments of every tool adds them to those reports.
+    let denies_comments = asked_to_deny || wants_section || !skills.is_empty() || enabled;
+    let reports_change =
+        proposed.is_some_and(Proposed::changes_reports) || denies_comments != asked_to_deny;
+    if reports_change && wanted != Some(false) {
         let config = Config {
+            denies_comments,
             excluded: &excluded,
             proposed,
             ..base.clone()
@@ -277,6 +308,7 @@ fn plan(args: &InitArgs) -> Result<Plan> {
     }
     let text = Config {
         baseline: baseline.is_some(),
+        denies_comments,
         excluded: &excluded,
         proposed,
         ..base
@@ -308,6 +340,7 @@ fn plan(args: &InitArgs) -> Result<Plan> {
         scope,
         kept,
         excluded,
+        denies_comments,
         to_repair,
         problems,
     })
@@ -371,14 +404,20 @@ fn baseline_wanted(
     }
     let wanted = match choice {
         Some(given) => given,
-        None => asker.ask(
-            &format!(
-                "heki check reports {reports} diagnostic(s) now: record them in a Ratchet baseline, {}?",
-                shown_text(&path)
-            ),
-            true,
-            "`--baseline` or `--no-baseline`",
-        )?,
+        None => {
+            let comments = match comments(&analysis.diags) {
+                0 => String::new(),
+                n => format!(", {n} of them suppression comment(s)"),
+            };
+            asker.ask(
+                &format!(
+                    "heki check reports {reports} diagnostic(s) now{comments}: record them in {}, so that only new ones fail?",
+                    shown_text(&path)
+                ),
+                true,
+                "`--baseline` or `--no-baseline`",
+            )?
+        }
     };
     Ok(Some(wanted))
 }
@@ -501,7 +540,7 @@ fn summarize(plan: &Plan, args: &InitArgs, styles: &Stylesheet) {
     lines.push(codeowners_line(&plan.root, &owned));
     let notes = lines.iter().map(|line| styles.code_spans(line)).collect();
     let recorded = plan.baseline.as_ref().map_or_else(Vec::new, |baseline| {
-        recorded_lines(baseline, &verbs, styles)
+        recorded_lines(baseline, plan.denies_comments, &verbs, styles)
     });
     let next = format!(
         "{} {}",
@@ -521,14 +560,21 @@ fn summarize(plan: &Plan, args: &InitArgs, styles: &Stylesheet) {
 
 /// The reports `baseline` records, which `heki check` no longer shows, listed once: a run that
 /// passes says only how many there are, and a person or an agent that takes the default answers
-/// would not see them otherwise. Then the command that shows them.
-fn recorded_lines(baseline: &NewBaseline, verbs: &Verbs, styles: &Stylesheet) -> Vec<String> {
+/// would not see them otherwise. The suppression comments, which outnumber the reports of the code
+/// in most projects, are only counted. Then the command that shows them.
+fn recorded_lines(
+    baseline: &NewBaseline,
+    denies_comments: bool,
+    verbs: &Verbs,
+    styles: &Stylesheet,
+) -> Vec<String> {
     let mut lines = vec![format!(
-        "{} {} {} report(s), which heki check {}:",
+        "{} {} {} report(s), which heki check {}{}",
         shown_text(&baseline.path),
         verbs.record,
         baseline.reports,
-        verbs.no_longer_shows
+        verbs.no_longer_shows,
+        if baseline.listed.is_empty() { "." } else { ":" }
     )];
     let listed = heki_diagnostics::render(
         &baseline.listed,
@@ -538,9 +584,22 @@ fn recorded_lines(baseline: &NewBaseline, verbs: &Verbs, styles: &Stylesheet) ->
         &heki_diagnostics::FileLines::default(),
     );
     lines.extend(listed.lines().map(str::to_owned));
-    let more = baseline.reports - baseline.listed.len();
+    let more = baseline.reports - baseline.comments - baseline.listed.len();
     if more > 0 {
         lines.push(format!("and {more} more."));
+    }
+    if baseline.comments > 0 {
+        let some = !baseline.listed.is_empty();
+        let which = match (some, denies_comments) {
+            (true, true) => format!("and {} suppression comment(s)", baseline.comments),
+            (true, false) => format!(
+                "and {} comment(s) that suppress heki rules",
+                baseline.comments
+            ),
+            (false, true) => "All are suppression comments".to_owned(),
+            (false, false) => "All are comments that suppress heki rules".to_owned(),
+        };
+        lines.push(format!("{which}: a new one fails heki check."));
     }
     lines.push(styles.code_spans("`heki check --no-baseline` shows them."));
     lines
@@ -833,6 +892,8 @@ struct Config<'a> {
     before: &'a str,
     target_version: Option<RequiresPython>,
     baseline: bool,
+    /// Whether a suppression comment of any tool fails `heki check`, not only heki's own.
+    denies_comments: bool,
     /// The paths of the files that cannot be analyzed, which `extend-exclude` names as glob
     /// patterns ([`exclusion_pattern`]).
     excluded: &'a [String],
@@ -928,7 +989,7 @@ impl Config<'_> {
         if !proposed_lint.is_empty() {
             let _ = write!(out, "{}", commented(&proposed_lint));
         }
-        let _ = write!(out, "{INLINE_SUPPRESSIONS}");
+        out.push_str(&inline_suppressions(self.denies_comments));
         if !enabled.is_empty() {
             let tables: Vec<&str> = enabled.iter().map(|(table, _)| table.toml).collect();
             let _ = write!(out, "\n{ENABLED}{}", tables.join("\n"));
@@ -1198,9 +1259,20 @@ struct NewBaseline {
     text: String,
     entries: usize,
     reports: usize,
-    /// The first [`LISTED_REPORTS`] of the reports, those that fail a run at the default
+    /// How many of the reports are of suppression comments.
+    comments: usize,
+    /// The first [`LISTED_REPORTS`] of the other reports, those that fail a run at the default
     /// `fail-on` first, each at its path as the summary shows it.
     listed: Vec<Diagnostic>,
+}
+
+fn is_comment(d: &Diagnostic) -> bool {
+    d.rule_code == INLINE_SUPPRESSION
+}
+
+/// How many of `diags` are reports of suppression comments.
+fn comments(diags: &[Diagnostic]) -> usize {
+    diags.iter().filter(|d| is_comment(d)).count()
 }
 
 fn new_baseline(root: &Path, analysis: &Analysis) -> NewBaseline {
@@ -1212,7 +1284,7 @@ fn new_baseline(root: &Path, analysis: &Analysis) -> NewBaseline {
     let contracts_of = heki_rules::entry_contracts(&project.env.cfg);
     let contracts = baseline_contracts(diags, &key_path, &contracts_of, written);
     let baseline = RatchetBaseline::from_counts(counts, contracts);
-    let mut listed: Vec<&Diagnostic> = diags.iter().collect();
+    let mut listed: Vec<&Diagnostic> = diags.iter().filter(|d| !is_comment(d)).collect();
     listed.sort_by_key(|d| !d.fails_run(Severity::Error));
     let listed = (listed.into_iter().take(LISTED_REPORTS))
         .map(|d| Diagnostic {
@@ -1226,6 +1298,7 @@ fn new_baseline(root: &Path, analysis: &Analysis) -> NewBaseline {
         text: baseline.to_toml_string(),
         entries: baseline.counts.len(),
         reports: diags.len(),
+        comments: comments(diags),
         listed,
     }
 }

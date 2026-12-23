@@ -753,7 +753,7 @@ struct InitArgs {
     config: Option<String>,
     /// Run `heki recommend` and add the coarse keys it proposes to the configuration, commented
     /// out (the default): those commented keys change nothing until you remove their `#`. The
-    /// `[lint]` table enabling `inline-suppressions = "report"` is still written either way.
+    /// `[lint]` table with `inline-suppressions` is written either way.
     #[arg(long, overrides_with = "no_recommend")]
     recommend: bool,
     /// Do not run `heki recommend`, which takes longer than `heki check` on a large project.
@@ -767,7 +767,10 @@ struct InitArgs {
     /// source roots `heki recommend` proposes, `src` is enabled with them, and the baseline is of
     /// what `heki check` reports with the configuration written. `commented` (the default answer)
     /// comments them out. `effect-boundaries` candidates, up to 3, are always commented out.
-    /// Without it, `heki init` asks when there are contracts to enable.
+    /// Without it, `heki init` asks when there are contracts to enable. With `high`, `all`, or yes
+    /// to that question, a new suppression comment of any tool (`# noqa`, `# type: ignore`) fails
+    /// `heki check` (`inline-suppressions = { deny = "all" }`), and the baseline records those the
+    /// code has now.
     #[arg(
         long,
         value_enum,
@@ -788,11 +791,13 @@ struct InitArgs {
     #[arg(long)]
     exclude_unparseable: bool,
     /// Install the Agent Skill into the project for this coding agent, as `heki skill install`
-    /// does; give it twice for both.
+    /// does; give it twice for both. A new suppression comment then fails `heki check`, as with
+    /// `--contracts high`.
     #[arg(long, value_enum, value_name = "AGENT")]
     skill: Vec<SkillAgent>,
     /// Add a heki section to `AGENTS.md` and `CLAUDE.md`, those the project has (a `CLAUDE.md`
-    /// with an `@AGENTS.md` line reads that file already), or to a new `AGENTS.md`.
+    /// with an `@AGENTS.md` line reads that file already), or to a new `AGENTS.md`. A new
+    /// suppression comment then fails `heki check`, as with `--contracts high`.
     #[arg(long)]
     agents_md: bool,
     /// Print the files it would write, the text ones as diffs, and write nothing.

@@ -251,8 +251,8 @@ and `heki init --agents-md` writes them:
 >   the code as its help says. When the task itself needs the wall to move, leave the contract as it
 >   is, and tell the user which contract stops the change and why.
 > - The heki configuration, the baseline, and the suppression comments are the maintainers'
->   definition of done: do not edit them or add `# heki: ignore` or `# noqa` unless the maintainer
->   asks, since a check loosened to pass no longer checks the change.
+>   definition of done: do not edit them or add `# heki: ignore`, `# noqa`, or `# type: ignore`
+>   unless the maintainer asks, since a check loosened to pass no longer checks the change.
 
 Without a baseline, write `heki check --since origin/main` in the first line.
 

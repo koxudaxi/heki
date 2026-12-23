@@ -65,7 +65,7 @@ now, so that only new reports fail. Run it in the project root after `heki check
 $ uvx heki init --contracts high
 heki init in .: Enter takes the answer in capitals.
 Write the configuration to heki.toml (n: the [tool.heki] table of pyproject.toml)? [Y/n]
-heki check reports 1 diagnostic(s) now: record them in a Ratchet baseline, heki-baseline.toml? [Y/n]
+heki check reports 1 diagnostic(s) now: record them in heki-baseline.toml, so that only new ones fail? [Y/n]
 Set up coding agents (the Agent Skill, AGENTS.md)? [y/N]
 Created heki.toml
 Created heki-baseline.toml (1 entries, 1 diagnostic(s))
