@@ -10,7 +10,7 @@ mod base;
 use crate::check::{log_line, shown_text};
 use crate::{CheckArgs, OutputFormat};
 use anyhow::Result;
-use base::{Base, judge_all_but_comments};
+use base::{Base, judge_all};
 use heki_ast::raw_ast::{ExceptHandler, Stmt};
 use heki_ast::{LineIndex, Ranged, Span};
 use heki_diagnostics::{Diagnostic, FileLines, RatchetBaseline, TextEdit, UnresolvedSite};
@@ -19,6 +19,7 @@ use heki_env::{
     Docs, HekiConfig, InlineSuppressionTable, InlineSuppressionWord, InlineSuppressions,
     LintConfig, Problem,
 };
+use heki_rules::inline_policy::is_on_heki_comment;
 use heki_rules::project::{
     FileError, Project, ProjectSources, canonical, is_suppression_report, regressed,
 };
@@ -337,19 +338,23 @@ impl ResolvedSince {
     /// Whether `diags`, or the files of `project` that do not parse, have a report of the changes
     /// that the base may have had.
     pub(crate) fn compares(&self, diags: &[Diagnostic], project: &ProjectSources<()>) -> bool {
-        (diags.iter()).any(|d| !is_suppression_report(&d.rule_code) && self.matches(d))
+        (diags.iter()).any(|d| !is_on_heki_comment(d) && self.matches(d))
             || (project.errors.iter()).any(|e| self.files.contains_key(&e.path))
     }
 
     /// Keep the reports of `diags`, the ones of `all` that a baseline leaves in their order,
     /// that belong to the changes and that the base did not have. `all` is every report of the
     /// run: what a baseline or a line outside the changes holds back takes its part of what the
-    /// base had. The base is analyzed only when a report is left to compare.
+    /// base had. The base is analyzed only when a report is left to compare, and only its changed
+    /// files when each is on a suppression comment.
     pub(crate) fn keep(&self, diags: &mut Vec<Diagnostic>, all: &[Diagnostic], run: SinceRun<'_>) {
         diags.retain(|d| self.matches(d));
-        if diags.iter().any(|d| !is_suppression_report(&d.rule_code))
-            && let Some([old, _]) = self.base.reports(run)
-        {
+        if diags.iter().all(is_on_heki_comment) {
+            return;
+        }
+        let comments = (diags.iter()).all(|d| is_suppression_report(&d.rule_code));
+        let comments = comments.then(|| self.base.analyze(run, Some(self)).ok());
+        if let Some([old, _]) = (comments.flatten().as_ref()).or_else(|| self.base.reports(run)) {
             let there = leave_out(diags, all, old, run.0);
             self.left_out.set(FoldedCount::of(there.iter()).shown());
         }
@@ -450,7 +455,7 @@ fn leave_out(
     project: &ProjectSources<()>,
 ) -> Vec<Diagnostic> {
     let mut judged = all.to_vec();
-    judge_all_but_comments(&mut judged);
+    judge_all(&mut judged);
     let new = regressed(old, &judged, &project.baseline_key());
     let mut all = all.iter().zip(new);
     let mut is_new = |d: &Diagnostic| all.find(|(of, _)| *of == d).is_some_and(|(_, new)| new);

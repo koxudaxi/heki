@@ -384,9 +384,10 @@ An agent copies the suppression comments it sees into new code, and silences a l
 checker with a `# noqa` or a `# type: ignore` as readily as heki.
 For pull requests without a baseline yet, `heki check --since origin/main` (or the 1-line GitHub
 Action `uses: koxudaxi/heki@v0.36.0`) fails only on reports the base did not have. It also denies
-the inline suppression comments on added or modified lines (`# heki: ignore`, `# noqa`,
-`# type: ignore`, and other tools') and leaves the comments on other lines alone. A project that
-wants only heki's own comments checked sets `lint.inline-suppressions = { deny = ["heki"] }`.
+the inline suppression comments a change adds (`# heki: ignore`, `# noqa`, `# type: ignore`, and
+other tools'). On a line the change edits it leaves the ones for other tools that the base had
+alone, and reports the ones that silence heki. A project that wants only heki's own comments
+checked sets `lint.inline-suppressions = { deny = ["heki"] }`.
 For whole-repository enforcement,
 [`lint.inline-suppressions`](configuration.md#denying-inline-suppressions) written as a table
 reports every suppression comment, heki's and other tools', except where an `allow` table in
@@ -458,7 +459,7 @@ esac
 if command -v heki >/dev/null 2>&1; then
   set -- heki "$@"
 elif command -v uvx >/dev/null 2>&1; then
-  set -- uvx heki "$@"
+  set -- uvx heki==0.36.0 "$@"
 else
   echo "heki checked nothing: neither heki nor uvx is on the path" >&2
   exit 1   # shown to you, and the turn ends

@@ -535,13 +535,14 @@ fn ranges_end_at_their_enable_and_pylint_reads_the_next_line_and_the_file() {
         shown(&modules),
         [at("below", 1), at("open", 1), at("whole", 2)]
     );
-    let whole_file = modules
-        .iter()
-        .find(|d| d["path"] == "pkg/whole.py")
-        .unwrap();
+    let messages: Vec<&Value> = modules.iter().map(|d| &d["message"]).collect();
     assert_eq!(
-        whole_file["message"],
-        "`# pylint: disable=all` suppresses linter reports in the whole file"
+        messages,
+        [
+            "`# pylint: disable-next=too-many-locals` suppresses linter reports inline",
+            "`# ruff: disable[E402]` suppresses linter reports on the lines below it",
+            "`# pylint: disable=all` suppresses linter reports in the whole file",
+        ]
     );
     assert_eq!(
         shown(&scoped(

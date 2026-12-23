@@ -6,7 +6,7 @@
 //! Nothing is checked out. What git cannot tell of the base stops the analysis, and every report
 //! of the changes is shown.
 
-use super::{SinceRun, run_git};
+use super::{ResolvedSince, SinceRun, run_git};
 use crate::check::add_file_reports;
 use anyhow::{Context as _, Result, bail};
 use heki_diagnostics::{
@@ -15,6 +15,7 @@ use heki_diagnostics::{
 use heki_effect::code_kind::is_test_module;
 use heki_effect::{ProjectDecls, ProjectTree, module_prefix};
 use heki_env::TestFiles;
+use heki_rules::inline_policy::is_on_heki_comment;
 use heki_rules::matching_code_families;
 use heki_rules::project::{Facts, Indexed, ProjectSources, is_suppression_report, own_path};
 use rustc_hash::FxHashMap;
@@ -42,17 +43,20 @@ impl Base {
     /// The reports of the base under the settings of the run.
     pub(super) fn reports(&self, run: SinceRun<'_>) -> Option<&[RatchetBaseline; 2]> {
         let reports = self.reports.get_or_init(|| {
-            let _phase = heki_ir::walk::phase("base");
-            self.analyze(run).map_err(|cause| format!("{cause:#}"))
+            let reports = self.analyze(run, None);
+            reports.map_err(|cause| format!("{cause:#}"))
         });
         reports.as_ref().ok()
     }
 
-    fn analyze(
+    /// The reports of the base. With `changed`, only the files that changed are analyzed, which
+    /// gives the reports on their suppression comments and no other for certain.
+    pub(super) fn analyze(
         &self,
         (project, selection, snapshot): SinceRun<'_>,
+        changed: Option<&ResolvedSince>,
     ) -> Result<[RatchetBaseline; 2]> {
-        let root = &project.env.root;
+        let _phase = heki_ir::walk::phase("base");
         let tree = self.tree()?;
         let mut sources = ProjectSources::read_in(&tree, project)?;
         if let Some(unread) = sources.errors.iter().find(|e| !e.kind.is_report()) {
@@ -64,16 +68,21 @@ impl Base {
             let unread = unread.strip_prefix(&self.repo_root).unwrap_or(unread);
             bail!("git cannot read its `{}`", path_text(unread));
         }
+        let renamed = self.renamed_files(&project.env.root)?;
+        let renamed = self.renamed.get_or_init(|| renamed);
+        if let Some(changed) = changed {
+            let files = (project.files.iter()).filter(|f| changed.contains_file(&f.path));
+            let files: BTreeSet<&String> = files.map(|f| &f.rel).collect();
+            (sources.files).retain(|f| files.contains(renamed.get(&f.rel).unwrap_or(&f.rel)));
+        }
         let (selection, snapshot) = (selection.clone(), snapshot.cloned());
         let indexed = Indexed::build(sources.parse()?, selection, snapshot, Facts::Check)?;
         let (mut diags, withheld) = indexed.diagnose()?;
         add_file_reports(&mut diags, &indexed.project.errors);
-        let renamed = self.renamed_files(root)?;
-        let renamed = self.renamed.get_or_init(|| renamed);
         let names = NamesNow::of(&indexed, project, renamed);
         let key_path = indexed.project.baseline_key();
         let recorded = |diags: &mut [Diagnostic]| {
-            judge_all_but_comments(diags);
+            judge_all(diags);
             let counts = baseline_counts(diags, &key_path, BaselineVersion::default());
             let counts = counts.into_iter();
             let counts = counts.filter_map(|(key, sites)| Some((names.key(key)?, sites)));
@@ -232,14 +241,15 @@ impl<'b> NamesNow<'b> {
     }
 
     /// `text` with each dotted name in it that names a module of the base, or something the
-    /// module binds, as it is called now. A name in quotes is a key or an argument, not code.
+    /// module binds, as it is called now. A name in quotes is a key or an argument, and one in
+    /// backticks is part of a suppression comment: neither is code.
     fn names_in(&self, text: &str, names_modules: bool) -> String {
         let in_name = |c: char| c.is_alphanumeric() || c == '_' || c == '.';
         let parts = text.split_inclusive(|c| !in_name(c));
         let mut quoted: Option<char> = None;
         parts
             .map(|part| {
-                let mark = part.chars().next_back().filter(|c| matches!(c, '"' | '\''));
+                let mark = part.chars().next_back().filter(|c| "\"'`".contains(*c));
                 if let Some(open) = quoted {
                     quoted = quoted.filter(|_| mark != Some(open));
                     return part.to_owned();
@@ -261,11 +271,15 @@ impl<'b> NamesNow<'b> {
     }
 }
 
-/// Let the comparison judge every report but those on suppression comments, which their line
-/// alone decides: also a report of a contract that no recorded baseline may hold.
-pub(super) fn judge_all_but_comments(diags: &mut [Diagnostic]) {
+/// Let the comparison judge every report but those on the comments heki obeys, as an old one can
+/// hide a new report: also one of a contract that no recorded baseline may hold, and one on
+/// another tool's comment by its message, which says how far the comment reaches.
+pub(super) fn judge_all(diags: &mut [Diagnostic]) {
     for d in diags {
-        d.baseline_never = is_suppression_report(&d.rule_code);
+        d.baseline_never = is_on_heki_comment(d);
+        if is_suppression_report(&d.rule_code) {
+            d.key_target = Some(d.message.to_string());
+        }
     }
 }
 

@@ -18,6 +18,7 @@ use std::process::Command;
 const CONFIG: &str = "\
 [lint]
 extend-select = [\"OPT101\"]
+inline-suppressions = { deny = \"all\" }
 
 [[write-owners]]
 name = \"extras\"
@@ -171,7 +172,10 @@ impl History {
             (8, [(name, id), ..]) => {
                 format!("def keys{n}(s: Store_{id}):\n    s.extras[\"{name}.wait\"] = 1")
             }
-            _ => format!("def nothing{n}():\n    return {n}"),
+            _ => {
+                let comment = ["type: ignore", "noqa"][n % 2];
+                format!("def nothing{n}():\n    return {n}  # {comment}")
+            }
         }
     }
 
@@ -242,13 +246,20 @@ impl History {
         self.save(rel);
     }
 
-    /// Add a line to about half of the functions.
+    /// Add a line to about half of the functions, some with a comment, and change the blanks
+    /// before the comments they have.
     fn touch_functions(&mut self) {
         for (rel, mut module) in self.modules.clone() {
             for definition in &mut module.definitions {
                 let body = definition.find(":\n").unwrap() + 2;
                 if !definition.starts_with("class") && self.rng.one_in(2) {
-                    definition.insert_str(body, "    print(1)\n");
+                    let added = [
+                        "    print(1)\n",
+                        "    print(1)  # type: ignore\n",
+                        "    print(1)  # noqa\n",
+                    ];
+                    definition.insert_str(body, self.rng.pick(&added));
+                    *definition = definition.replace("  # ", " # ");
                 }
             }
             self.modules.insert(rel.clone(), module);
@@ -594,7 +605,8 @@ fn compare(seed: usize) -> Compared {
         "history {seed}: {stderr}"
     );
     let expected: BTreeSet<String> = (of_changes.iter())
-        .filter(|report| !known || not_in_base.contains(*report))
+        // A comment that heki obeys may hide a new report: it is one whatever the base had.
+        .filter(|report| !known || not_in_base.contains(*report) || report.ends_with("\"# noqa\""))
         .cloned()
         .collect();
     assert_eq!(shown, expected, "history {seed} in {}", h.dir.display());

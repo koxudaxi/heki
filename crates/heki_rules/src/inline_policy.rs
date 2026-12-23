@@ -4,12 +4,14 @@
 
 use crate::find_rule;
 use crate::mut_rules::FunctionMatcher;
-use crate::project::{FunctionLines, ParsedFile, SuppressionReport};
+use crate::project::{
+    FunctionLines, INLINE_SUPPRESSION, ParsedFile, SuppressionReport, is_suppression_report,
+};
 use crate::selection::SelectionError;
 use crate::selector::FunctionSelector;
 use heki_ast::{LineIndex, Span};
 use heki_diagnostics::{
-    DirectiveForm, InlineIgnores, Reach, Suppression, SuppressionForm, tool_code_keys,
+    Diagnostic, DirectiveForm, InlineIgnores, Reach, Suppression, SuppressionForm, tool_code_keys,
 };
 use heki_effect::{FuncKey, ProjectDecls};
 use heki_env::problem::suppression_settings;
@@ -287,9 +289,9 @@ impl InlinePolicy {
             };
         }
         SuppressionReport {
-            code: crate::project::INLINE_SUPPRESSION,
+            code: INLINE_SUPPRESSION,
             setting: suppression_settings::INLINE,
-            message: message(&d.target, &groups, d.reach == Reach::File),
+            message: message(&d.target, &groups, d.reach),
             target: d.target.clone(),
             help,
             fix: None,
@@ -553,6 +555,22 @@ fn heki_read(s: &Suppression) -> Judged<'_> {
     }
 }
 
+/// Whether the report `d` is on a suppression comment that heki obeys, so one that can hide a
+/// report of a rule: `# heki: ignore`, a bare `# noqa`, or a `# noqa:` list naming a heki rule.
+pub fn is_on_heki_comment(d: &Diagnostic) -> bool {
+    if d.rule_code != INLINE_SUPPRESSION {
+        return is_suppression_report(&d.rule_code);
+    }
+    let directive = Span {
+        start: 0,
+        end: u32::try_from(d.target.len()).unwrap_or(0),
+    };
+    let names_a_rule = |word: &str| find_rule(word).is_some();
+    let read = InlineIgnores::from_comments(&d.target, &[directive], names_a_rule);
+    let mut claims = (read.suppressions().iter()).flat_map(|s| heki_read(s).claims);
+    claims.any(|c| c.tool == SuppressionTool::Heki)
+}
+
 /// What the directives of a group silence, in the order a message names them.
 const SILENCED: [(ToolGroup, &str); 3] = [
     (ToolGroup::Heki, "heki rules"),
@@ -560,9 +578,8 @@ const SILENCED: [(ToolGroup, &str); 3] = [
     (ToolGroup::TypeCheckers, "type checker errors"),
 ];
 
-/// What a denied directive silences, by the groups of its denied claims, inline or (`file`) in
-/// the whole file.
-fn message(target: &str, groups: &[ToolGroup], file: bool) -> String {
+/// What a denied directive silences, by the groups of its denied claims, and how far it reaches.
+fn message(target: &str, groups: &[ToolGroup], reach: Reach) -> String {
     if groups == [ToolGroup::Coverage] {
         return format!("`{target}` excludes code from coverage");
     }
@@ -570,7 +587,11 @@ fn message(target: &str, groups: &[ToolGroup], file: bool) -> String {
         .filter(|(g, _)| groups.contains(g))
         .map(|(_, noun)| *noun)
         .collect();
-    let place = if file { "in the whole file" } else { "inline" };
+    let place = match reach {
+        Reach::File => "in the whole file",
+        Reach::Range => "on the lines below it",
+        Reach::Line | Reach::NextLine => "inline",
+    };
     format!("`{target}` suppresses {} {place}", nouns.join(" and "))
 }
 

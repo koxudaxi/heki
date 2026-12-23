@@ -808,9 +808,9 @@ a.py:4:30: inline-suppression [error] `# noqa` suppresses heki rules inline
 - `"report"` is the table `deny = ["heki"]` below, and `"allow"`, the default, reports nothing.
   With `heki check --since REF`, the default and `"report"` are both the table `deny = "all"`, so a
   new comment of any tool fails the run. A project that wants only heki's own comments checked sets
-  `inline-suppressions = { deny = ["heki"] }`. The line alone decides: a comment on an added or
-  modified line is reported also when the code had a comment there at `REF`. Every other report the
-  code had at `REF` is left out ([Continuous integration](adoption.md#continuous-integration)).
+  `inline-suppressions = { deny = ["heki"] }`. A comment for other tools that the code had at `REF`
+  is not reported again when its line moves within the function or is reformatted
+  ([Continuous integration](adoption.md#continuous-integration)).
 
 Written as a table, the setting denies the suppression comments of other tools as well as heki's
 own: a linter's `# noqa`, a type checker's `# type: ignore`, coverage's `# pragma: no cover`. A
@@ -969,7 +969,9 @@ The `# type: ignore[import-untyped]` in `load_untyped` is allowed. The one at mo
 since `scopes` names the function and not the module.
 
 - Each is an `inline-suppression` report at the directive's `#`, an error and exact, with no fix.
-  A file-level directive says `in the whole file` in place of `inline`.
+  A file-level directive says `in the whole file` in place of `inline`, and one that holds from its
+  line on (`# pylint: disable=...` on a line of its own, `# ruff: disable[...]`) says
+  `on the lines below it`.
 - Its target is the directive in one spelling (`# type: ignore[attr-defined, misc]`,
   `# pylint: disable=unused-import`), so reformatting the comment does not change its baseline
   entry.
