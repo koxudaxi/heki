@@ -174,12 +174,8 @@ pub(crate) fn run(args: &CheckArgs, question: &str) -> Result<ExitCode> {
     if let Some(touched) = &touched {
         touched.warn(args.output_format);
     }
-    baseline.keep_shown(
-        &mut diags,
-        &project.baseline_key(),
-        &project.env,
-        touched.as_ref(),
-    )?;
+    let key_path = project.baseline_key();
+    baseline.keep_shown(&mut diags, &key_path, &project.env, touched.as_ref())?;
     let baseline = baseline.path;
     fold_root_causes(&mut diags);
     show_paths(&mut diags, &std::env::current_dir().unwrap_or_default());
