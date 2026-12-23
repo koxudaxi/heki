@@ -514,7 +514,7 @@ $ heki check --output-format json
 | `full` (default, `github` in GitHub Actions) | each diagnostic with its source line, call chain, and help |
 | `concise` | one line per diagnostic: the message, without the help |
 | `json` | every field: also the help, the evidence, the blocker that stops a fix, and the fix edits ([fields](coding-agents.md#before-finishing-heki-check)) |
-| `github` | GitHub Actions annotations with the message ([CI](adoption.md#continuous-integration)) |
+| `github` | GitHub Actions annotations with the message, and the help for a suppression comment `lint.inline-suppressions` denies ([CI](adoption.md#continuous-integration)) |
 | `sarif` | the message, the location, the call chain, and the help (`properties.help`), for code-scanning dashboards (no evidence or blocker) |
 
 Without `--output-format`, `HEKI_OUTPUT_FORMAT` chooses the format, and in GitHub Actions

@@ -130,21 +130,26 @@ are relative to the project root.
 - Other layouts need `src`: a subdirectory application whose directories are imported as
   top-level packages (`backend/config/env.py` imported as `config.env`) takes
   `src = ["backend"]`, and a `lib/` layout (`lib/matplotlib`) takes `src = ["lib"]`.
-- Without `src`, a text run of `heki check` says so on stderr when imports of the project name
-  files of such a directory, with the key to add:
+- Without `src`, `heki check` says so when imports of the project name files of such a directory,
+  with the key to add. The text formats write the line on stderr:
 
   ```text
-  4800 import(s) name files below `backend`, which is no source root, so heki did not follow them: set `src = ["backend"]`
+  4800 import(s) name files below `backend`, which is no source root, so heki did not follow them: set `src = ["backend"]` in `heki.toml`, or under `[tool.heki]` in `pyproject.toml`
   ```
 
   The line names several directories with the most imports first, and appears when at least 10
   absolute imports, and at least 1% of the project's own imports, name such files. When
   [`heki recommend`](recommend.md) keeps a directory out of `src`, for example because two
-  directories hold a file of the same name, the line gives its reason in place of the key. The line
-  changes no report and no exit code. Setting `src` turns it off (`src = ["."]` for the project root
-  alone), and the machine formats, `--watch`, the language server, and a run whose paths leave out
-  Python files of the project do not have it. `--touched`, `--since`, and a file given as a path analyze the
-  whole project, so their text output has it.
+  directories hold a file of the same name, the line gives its reason in place of the key. In a
+  project that has heki settings, the line names only the key, which goes into their file. The line
+  changes no report and no exit code. The `github` format has it as a `warning` annotation titled
+  `heki`, which names no file. Setting `src` turns it off (`src = ["."]` for the project root
+  alone), and the `json` and `sarif` formats, `--watch`, the language server, and a run whose paths
+  leave out Python files of the project do not have it. `--touched`, `--since`, and a file given as
+  a path analyze the whole project, so their output has it.
+- heki does not follow an import that names a file below a detected source root by its path from
+  the project root (`from src.store import load` for `src/store.py`, which heki names `store`). A
+  project that writes its imports this way sets `src = ["."]`.
 
 #### A project root that is a package
 

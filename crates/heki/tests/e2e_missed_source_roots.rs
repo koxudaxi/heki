@@ -1,6 +1,6 @@
 //! The line of a text run of `heki check` on the imports heki does not follow because the files
 //! they name are below directories that are no source root (docs/configuration.md, "Module names
-//! follow the source roots").
+//! follow the source roots"), and its annotation in the `github` format.
 
 mod common;
 
@@ -8,7 +8,9 @@ use common::{Project, heki_command, output};
 
 const NEXT: &str = "Next: `heki recommend`";
 const BACKEND: &str = "10 import(s) name files below `backend`, which is no source root, so heki did not follow \
-     them: set `src = [\"backend\"]`\n";
+     them: set `src = [\"backend\"]` in `heki.toml`, or under `[tool.heki]` in \
+     `pyproject.toml`\n";
+const PLACE: &str = " in `heki.toml`, or under `[tool.heki]` in `pyproject.toml`";
 const RATES: &str = "import requests
 
 
@@ -52,6 +54,32 @@ fn a_run_names_the_src_key_that_makes_heki_follow_the_imports() {
     assert!(!err.contains("source root"), "{err}");
 }
 
+/// One warning at no file, which leaves the exit code as it is, also from the cache.
+#[test]
+fn the_github_format_has_the_line_as_a_warning() {
+    let p = shop("missed_roots_github", 10);
+    let annotation = format!("::warning title=heki::{BACKEND}");
+    let github = ["check", "--output-format", "github"];
+    for _ in 0..2 {
+        assert_eq!(p.heki(&github), (0, annotation.clone(), String::new()));
+    }
+    let (code, _, _) = p.heki(&[&github[..], &["--fail-on", "warning"]].concat());
+    assert_eq!(code, 0);
+    // After the reports.
+    p.write(
+        "job.py",
+        "import time\n\n\nasync def job() -> None:\n    time.sleep(1)\n",
+    );
+    let (code, out, _) = p.heki(&github);
+    assert_eq!(code, 1, "{out}");
+    let (report, line) = out.split_once('\n').expect(&out);
+    assert!(report.starts_with("::error file=job.py,line=5,"), "{out}");
+    assert_eq!(line, annotation);
+    p.write("heki.toml", "src = [\"backend\"]\n");
+    let (_, out, _) = p.heki(&github);
+    assert!(!out.contains("source root"), "{out}");
+}
+
 #[test]
 fn the_line_comes_with_reports_and_in_a_configured_project() {
     let p = shop("missed_roots_reports", 10);
@@ -61,12 +89,26 @@ fn the_line_comes_with_reports_and_in_a_configured_project() {
     );
     let (code, out, err) = p.heki(&["check"]);
     assert_eq!((code, out.matches("EFF101").count()), (1, 1), "{out}");
-    assert!(err.contains(&format!("\n\n{BACKEND}")), "{err}");
+    // Its settings are in one file, so the line names none.
+    let line = BACKEND.replace(PLACE, "");
+    assert!(err.contains(&format!("\n\n{line}")), "{err}");
     assert!(!err.contains(NEXT), "{err}");
     // Files to report on: heki analyzes the whole project all the same.
     let (_, _, err) = p.heki(&["check", "--touched", "job.py"]);
-    assert!(err.contains(BACKEND), "{err}");
+    assert!(err.contains(&line), "{err}");
     let (_, _, err) = p.heki(&["check", "job.py"]);
+    assert!(err.contains(&line), "{err}");
+    // The settings of another file, and those of a table.
+    std::fs::remove_file(p.dir.join("heki.toml")).unwrap();
+    p.write("ci.toml", "");
+    let (_, _, err) = p.heki(&["check", "--config", "ci.toml"]);
+    assert!(err.contains(&line), "{err}");
+    p.write("pyproject.toml", "[tool.heki.lint]\n");
+    let (_, _, err) = p.heki(&["check"]);
+    assert!(err.contains(&line), "{err}");
+    // A `pyproject.toml` without heki settings.
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n");
+    let (_, _, err) = p.heki(&["check"]);
     assert!(err.contains(BACKEND), "{err}");
 }
 
@@ -75,6 +117,8 @@ fn runs_that_say_nothing_of_missed_source_roots() {
     let p = shop("missed_roots_silent", 10);
     let (_, out, err) = p.heki(&["check", "--output-format", "json"]);
     assert_eq!((out.trim(), err.as_str()), ("[]", ""));
+    let (_, out, err) = p.heki(&["check", "--output-format", "sarif"]);
+    assert!(!out.contains("source root") && err.is_empty(), "{out}{err}");
     // A count of part of the project.
     p.write("tool.py", "import os\n");
     let (_, _, err) = p.heki(&["check", "backend"]);
@@ -168,7 +212,8 @@ fn several_directories_are_one_line_with_the_largest_first() {
     assert_eq!(
         notes(&err),
         "14 import(s) name files below `backend`, `tools`, which are no source roots, so heki did \
-         not follow them: set `src = [\"src\", \"backend\", \"tools\"]`\n"
+         not follow them: set `src = [\"src\", \"backend\", \"tools\"]` in `heki.toml`, or under \
+         `[tool.heki]` in `pyproject.toml`\n"
     );
 }
 
@@ -188,7 +233,8 @@ fn a_directory_past_those_tried_stays_out_of_the_key() {
         notes(&err),
         "16 import(s) name files below `d0`, `d1`, `d2`, ..., which are no source roots, so heki \
          did not follow them: set `src = [\"d0\", \"d1\", \"d2\", \"d3\", \"d4\", \"d5\", \"d6\", \
-         \"d7\"]`. 2 more name files below `d8`, which `heki recommend` keeps out of `src`\n"
+         \"d7\"]` in `heki.toml`, or under `[tool.heki]` in `pyproject.toml`. 2 more name files \
+         below `d8`, which `heki recommend` keeps out of `src`\n"
     );
 }
 

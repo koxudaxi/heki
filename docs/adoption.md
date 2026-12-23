@@ -836,9 +836,12 @@ there, pass `--output-format full`, or set `HEKI_OUTPUT_FORMAT` (any format) in 
 Each annotation is one workflow command at the reported location: its title names the rule
 (`heki EFF101`, `heki EFF101 (heuristic)` for a heuristic report), and its body is the message followed by one
 `related: <path>:<line>:<col>: <message>` line per related location (the hops of a call chain, in order).
+The annotation of a suppression comment `lint.inline-suppressions` denies ends with a `help: <text>` line.
 A configuration or baseline entry a setting judges is an annotation at the entry, titled by the
 setting (`heki unmatched-contract-entries`), and a file heki could not read or parse is an `error`
 annotation titled `heki`.
+A `warning` titled `heki` at no file says that heki did not follow the imports of files below a
+directory that is no source root ([Module names follow the source roots](configuration.md#module-names-follow-the-source-roots)).
 
 The level of an annotation is its report's severity, as in the JSON, SARIF, and text formats.
 A heuristic report, and in test code a report of a default rule or of a file that does not

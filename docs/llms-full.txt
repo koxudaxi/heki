@@ -721,7 +721,7 @@ $ heki check --output-format json
 | `full` (default, `github` in GitHub Actions) | each diagnostic with its source line, call chain, and help |
 | `concise` | one line per diagnostic: the message, without the help |
 | `json` | every field: also the help, the evidence, the blocker that stops a fix, and the fix edits ([fields](https://heki.koxudaxi.dev/coding-agents/#before-finishing-heki-check)) |
-| `github` | GitHub Actions annotations with the message ([CI](https://heki.koxudaxi.dev/adoption/#continuous-integration)) |
+| `github` | GitHub Actions annotations with the message, and the help for a suppression comment `lint.inline-suppressions` denies ([CI](https://heki.koxudaxi.dev/adoption/#continuous-integration)) |
 | `sarif` | the message, the location, the call chain, and the help (`properties.help`), for code-scanning dashboards (no evidence or blocker) |
 
 Without `--output-format`, `HEKI_OUTPUT_FORMAT` chooses the format, and in GitHub Actions
@@ -1613,9 +1613,12 @@ there, pass `--output-format full`, or set `HEKI_OUTPUT_FORMAT` (any format) in 
 Each annotation is one workflow command at the reported location: its title names the rule
 (`heki EFF101`, `heki EFF101 (heuristic)` for a heuristic report), and its body is the message followed by one
 `related: <path>:<line>:<col>: <message>` line per related location (the hops of a call chain, in order).
+The annotation of a suppression comment `lint.inline-suppressions` denies ends with a `help: <text>` line.
 A configuration or baseline entry a setting judges is an annotation at the entry, titled by the
 setting (`heki unmatched-contract-entries`), and a file heki could not read or parse is an `error`
 annotation titled `heki`.
+A `warning` titled `heki` at no file says that heki did not follow the imports of files below a
+directory that is no source root ([Module names follow the source roots](https://heki.koxudaxi.dev/configuration/#module-names-follow-the-source-roots)).
 
 The level of an annotation is its report's severity, as in the JSON, SARIF, and text formats.
 A heuristic report, and in test code a report of a default rule or of a file that does not
@@ -10047,21 +10050,26 @@ are relative to the project root.
 - Other layouts need `src`: a subdirectory application whose directories are imported as
   top-level packages (`backend/config/env.py` imported as `config.env`) takes
   `src = ["backend"]`, and a `lib/` layout (`lib/matplotlib`) takes `src = ["lib"]`.
-- Without `src`, a text run of `heki check` says so on stderr when imports of the project name
-  files of such a directory, with the key to add:
+- Without `src`, `heki check` says so when imports of the project name files of such a directory,
+  with the key to add. The text formats write the line on stderr:
 
   ```text
-  4800 import(s) name files below `backend`, which is no source root, so heki did not follow them: set `src = ["backend"]`
+  4800 import(s) name files below `backend`, which is no source root, so heki did not follow them: set `src = ["backend"]` in `heki.toml`, or under `[tool.heki]` in `pyproject.toml`
   ```
 
   The line names several directories with the most imports first, and appears when at least 10
   absolute imports, and at least 1% of the project's own imports, name such files. When
   [`heki recommend`](https://heki.koxudaxi.dev/recommend/) keeps a directory out of `src`, for example because two
-  directories hold a file of the same name, the line gives its reason in place of the key. The line
-  changes no report and no exit code. Setting `src` turns it off (`src = ["."]` for the project root
-  alone), and the machine formats, `--watch`, the language server, and a run whose paths leave out
-  Python files of the project do not have it. `--touched`, `--since`, and a file given as a path analyze the
-  whole project, so their text output has it.
+  directories hold a file of the same name, the line gives its reason in place of the key. In a
+  project that has heki settings, the line names only the key, which goes into their file. The line
+  changes no report and no exit code. The `github` format has it as a `warning` annotation titled
+  `heki`, which names no file. Setting `src` turns it off (`src = ["."]` for the project root
+  alone), and the `json` and `sarif` formats, `--watch`, the language server, and a run whose paths
+  leave out Python files of the project do not have it. `--touched`, `--since`, and a file given as
+  a path analyze the whole project, so their output has it.
+- heki does not follow an import that names a file below a detected source root by its path from
+  the project root (`from src.store import load` for `src/store.py`, which heki names `store`). A
+  project that writes its imports this way sets `src = ["."]`.
 
 #### A project root that is a package
 

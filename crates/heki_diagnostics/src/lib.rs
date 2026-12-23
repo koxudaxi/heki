@@ -23,6 +23,7 @@ pub use suppression::{
 use heki_ast::text::{KeyText, Sources, Text};
 use heki_ast::{Place, Span};
 use heki_env::Severity;
+use heki_env::problem::suppression_settings;
 use serde::{Deserialize, Serialize};
 use sources::{end_of, line_of};
 use std::collections::{BTreeMap, BTreeSet};
@@ -964,14 +965,13 @@ fn render_github(diags: &[Diagnostic], notices: &[RunNotice]) -> String {
         let label = d.certainty.label().map(|l| format!(" ({l})"));
         let mut body = d.message.to_string();
         for r in &d.related {
-            let _ = write!(
-                body,
-                "\nrelated: {}:{}:{}: {}",
-                path_text(&r.path),
-                r.line,
-                r.column,
-                r.message.as_str()
-            );
+            let place = format!("{}:{}:{}", path_text(&r.path), r.line, r.column);
+            let _ = write!(body, "\nrelated: {place}: {}", r.message.as_str());
+        }
+        // No rule page says how to go on after a denied suppression comment: the help does.
+        let denied = d.rule_slug == suppression_settings::INLINE;
+        if let Some(help) = d.help.as_ref().filter(|_| denied) {
+            let _ = write!(body, "\nhelp: {}", help.as_str());
         }
         let _ = writeln!(
             out,
