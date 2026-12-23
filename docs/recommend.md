@@ -739,9 +739,11 @@ are counted in the text and in `suggestions.narrowed_out` (`exact`, `heuristic`)
 `heki recommend --output-format-json-schema` prints. Version 3 lists contracts as blocks, with
 `targets` in place of one `target`. In version 4, the `form` of an import wall can be `private` or
 `tests` too.
-Within a `version`, fields are only added; the `version` changes when a field is removed or
-changes meaning. A new value of an enumeration, such as a contract kind or a run, counts as an
-added field: read a value you do not know as unknown.
+
+The `version` changes when a field is removed, renamed, or changes meaning, and when a field whose
+values the schema lists can have a new one, such as the `form` of an import wall, the `kind` of a
+contract, or the name of a run. A new field does not change the `version`: ignore a field you do
+not know.
 
 | Field | Content |
 | ----- | ------- |

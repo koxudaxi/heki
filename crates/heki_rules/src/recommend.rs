@@ -42,8 +42,8 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
-/// The `version` of the JSON object: it changes when a field is removed or changes meaning;
-/// fields are only added within a version.
+/// The `version` of the JSON object: it changes when a field is removed or changes meaning, or
+/// when a field whose values the schema lists can have a new one. A new field does not change it.
 pub const RECOMMEND_VERSION: u32 = 4;
 
 /// Where the JSON Schema of the object is published (`docs/schemas/recommend-4.json`).
@@ -241,7 +241,8 @@ pub struct RecommendReport {
     pub schema: String,
     pub kind: ReportKind,
     /// The version of the object's fields: it changes when a field is removed or changes
-    /// meaning; fields are only added within a version.
+    /// meaning, or when a field whose values this schema lists can have a new one. A new field
+    /// does not change it.
     #[schemars(range(min = RECOMMEND_VERSION, max = RECOMMEND_VERSION))]
     pub version: u32,
     /// The version of heki that wrote the report.
