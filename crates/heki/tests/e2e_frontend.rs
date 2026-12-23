@@ -2154,8 +2154,8 @@ fn the_short_rule_page_says_when_the_rule_runs() {
     for (rule, status) in [
         ("EFF101", "Runs by default. Tier: exact. Severity: error."),
         (
-            "OPT101",
-            "Runs when selected, for example with `--extend-select OPT101`. Tier: exact. Severity: warning.",
+            "OPT103",
+            "Runs when selected, for example with `--extend-select OPT103`. Tier: exact. Severity: warning.",
         ),
         (
             "IMP201",
