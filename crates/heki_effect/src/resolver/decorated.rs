@@ -3,18 +3,24 @@
 //! arguments (`fn(Session(), *args, **kwargs)`). Pass 1 records the decorators of each function
 //! that decide it ([`CallArguments`]) and, of each project function, whether it hands the
 //! arguments on as a decorator ([`HandsCallOn`]). [`ProjectDecls::binds_call_arguments`] reads
-//! the two through the project, wherever the decorator is defined. It records the decorators of
-//! each definition of a name too ([`decorator_objects`]).
+//! the two through the project, wherever the decorator is defined. Whether a call through the
+//! decorators runs the definition at all is a fact of its own ([`RunsDecorated`],
+//! [`TypeCtx::through_decorators`]): a retry hands on the arguments and may return another
+//! object, and a wrapper adding an argument still runs the function. It records the decorators
+//! of each definition of a name too ([`decorator_objects`]).
 
+use super::forwarded::{Cells, decl_of};
 use super::{
-    FunctionDecl, ModuleDecls, ProjectDecls, Symbol, bound_name, decorator_parts,
+    Asker, FunctionDecl, ModuleDecls, ProjectDecls, Symbol, TypeCtx, bound_name, decorator_parts,
     is_called_as_defined, is_overload, is_summarized_function,
 };
-use crate::decorators;
+use crate::decorators::{self, BodyRuns, Decorator};
 use crate::types::Ty;
-use heki_ir::walk::{FnShape, Use};
+use crate::{FuncKey, ThroughDecorators};
+use heki_ir::walk::{Budget, FnShape, Use};
 use heki_ir::{
-    BlockId, FunctionId, FunctionKind, InstKind, IrFunction, ModuleIr, Terminator, VarId,
+    BlockId, FnIndex, FunctionId, FunctionKind, InstKind, IrFunction, ModuleIr, PathReader, Paths,
+    Progress, Terminator, VarId,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
@@ -222,7 +228,188 @@ impl<'i> DecoratorScopes<'i> {
     }
 }
 
-/// What a project function does as a decorator ([`FunctionDecl::hands_call_on`]).
+/// What every definition of a project function does as a decorator
+/// ([`FunctionDecl::as_decorator`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AsDecorator {
+    /// How it hands the function it decorates the arguments of every call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hands_on: Option<HandsCallOn>,
+    /// Which functions run whenever a call through it returns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs: Option<RunsDecorated>,
+}
+
+impl AsDecorator {
+    pub(super) fn is_none(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// What `f`, a function of `ir` in the module `decls` describes, does as a decorator.
+    pub(super) fn of<'i>(
+        f: &'i IrFunction,
+        ir: &'i ModuleIr,
+        decls: &ModuleDecls,
+        cells: &mut Cells<'i>,
+    ) -> Self {
+        Self {
+            hands_on: HandsCallOn::of(f, ir, decls),
+            runs: RunsDecorated::of(f, ir, decls, cells),
+        }
+    }
+
+    /// What two definitions of one name do alike.
+    pub(super) fn joined(self, other: Self) -> Self {
+        let runs = self.runs.zip(other.runs);
+        Self {
+            hands_on: self.hands_on.filter(|h| Some(*h) == other.hands_on),
+            runs: runs.and_then(|(a, b)| (a.called == b.called).then(|| a.both(b))?),
+        }
+    }
+}
+
+/// The functions a project decorator runs whenever a call of what it returns ends normally.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunsDecorated {
+    /// `@d(...)` decorates with what `d` returns, not `@d`.
+    pub called: bool,
+    /// A plain function: it has returned, during the call and on its thread.
+    pub plain: bool,
+    /// A coroutine function: the call returns an awaitable, and once awaiting that ends normally
+    /// the coroutine was awaited to its normal end, in the same task.
+    pub coroutine: bool,
+}
+
+impl RunsDecorated {
+    const EITHER: Self = Self {
+        called: false,
+        plain: true,
+        coroutine: true,
+    };
+
+    fn both(self, other: Self) -> Option<Self> {
+        let joined = Self {
+            called: self.called,
+            plain: self.plain && other.plain,
+            coroutine: self.coroutine && other.coroutine,
+        };
+        (joined.plain || joined.coroutine).then_some(joined)
+    }
+
+    /// Which functions `f`, a function of `ir` in the module `decls` describes, runs as a
+    /// decorator, or as a factory each `return` of which gives such a decorator. The first
+    /// parameter of a `classmethod` is the class, not the function it decorates.
+    fn of<'i>(
+        f: &'i IrFunction,
+        ir: &'i ModuleIr,
+        decls: &ModuleDecls,
+        cells: &mut Cells<'i>,
+    ) -> Option<Self> {
+        if f.has_decorator(&["classmethod"], heki_ast::Branches::Any) {
+            return None;
+        }
+        if let Some(runs) = Self::as_applied(f, ir, decls, cells) {
+            return Some(runs);
+        }
+        let factory = returned(f, ir)?
+            .1
+            .into_iter()
+            .try_fold(Self::EITHER, |all, r| {
+                let Returned::Defined(g) = r else {
+                    return None;
+                };
+                all.both(
+                    Self::as_applied(g, ir, decls, cells)
+                        .filter(|_| is_called_as_defined(g, decls))?,
+                )
+            })?;
+        Some(Self {
+            called: true,
+            ..factory
+        })
+    }
+
+    /// Which functions `f` runs when it is applied to them itself: each `return` gives its first
+    /// parameter, or a function defined in `f` that runs it ([`Self::by_wrapper`]).
+    fn as_applied<'i>(
+        f: &'i IrFunction,
+        ir: &'i ModuleIr,
+        decls: &ModuleDecls,
+        cells: &mut Cells<'i>,
+    ) -> Option<Self> {
+        let (decorated, all) = returned(f, ir)?;
+        all.into_iter().try_fold(Self::EITHER, |all, r| match r {
+            Returned::Decorated => Some(all),
+            Returned::Defined(w) => {
+                let bound = decorated.filter(|p| {
+                    (cells.binding(w, &p.name)).is_some_and(|(object, _)| object == p.var)
+                })?;
+                all.both(Self::by_wrapper(w, &bound.name, ir, decls)?)
+            }
+        })
+    }
+
+    /// Which functions the wrapper `w` runs, whose cell `name` holds the function it wraps: a
+    /// plain `def` that has called it on every path to a `return` runs a plain function, one
+    /// each `return` of which gives what the call returns a coroutine function, and an `async
+    /// def` that has awaited what the call returns on every path a coroutine function. Another
+    /// callable `w` hands the function to (`executor.submit(fn)`) may run it on another thread
+    /// or not at all, and so may a call past the budget.
+    fn by_wrapper(w: &IrFunction, name: &str, ir: &ModuleIr, decls: &ModuleDecls) -> Option<Self> {
+        if !is_called_as_defined(w, decls) {
+            return None;
+        }
+        let ix = FnIndex::new(w, &ir.constants);
+        let shape = &ix.shape;
+        let is_call = |v: VarId| {
+            matches!(shape.inst(shape.copy_root(v)).map(|i| &i.kind), Some(InstKind::Call {
+                callee_var: Some(callee), ..
+            }) if matches!(shape.inst(shape.copy_root(*callee)).map(|i| &i.kind),
+                Some(InstKind::LoadDeref { name: n, .. }) if n == name))
+        };
+        let on_every_return = |runs: &dyn Fn(&InstKind) -> bool| {
+            let points: Vec<(BlockId, usize)> = (w.blocks.iter())
+                .flat_map(|b| {
+                    b.insts
+                        .iter()
+                        .enumerate()
+                        .map(move |(i, inst)| (b.id, i, inst))
+                })
+                .filter(|(_, _, inst)| runs(&inst.kind))
+                .map(|(b, i, _)| (b, i))
+                .collect();
+            let budget = Budget::of_function("resolver::decorated", w);
+            !points.is_empty()
+                && Paths::new(&ix, &PathReader::ir(), &budget)
+                    .on_every_return_passes_one_of(&points, Progress::Returned)
+                    .open_means(false)
+        };
+        let (plain, coroutine) = match w.kind {
+            FunctionKind::Sync => {
+                let gives_call = |b: &heki_ir::BasicBlock| match b.terminator {
+                    Terminator::Return(value) => value.is_some_and(is_call),
+                    _ => true,
+                };
+                let calls = |k: &InstKind| matches!(k, InstKind::Call { dst, .. } if is_call(*dst));
+                let plain = on_every_return(&calls);
+                (plain, plain && w.blocks.iter().all(gives_call))
+            }
+            FunctionKind::Async => (
+                false,
+                on_every_return(&|k| matches!(k, InstKind::Await { value, .. } if is_call(*value))),
+            ),
+            FunctionKind::Generator | FunctionKind::AsyncGenerator => (false, false),
+        };
+        (plain || coroutine).then_some(Self {
+            called: false,
+            plain,
+            coroutine,
+        })
+    }
+}
+
+/// How a project function hands on the arguments of a call as a decorator
+/// ([`AsDecorator::hands_on`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HandsCallOn {
     /// `@d`: every `return` of `d` gives its first parameter itself (a registration), or a
@@ -409,6 +596,41 @@ fn passing_parameters(g: &IrFunction) -> Option<(Vec<VarId>, Option<VarId>, Opti
     simple.then(|| (leading.iter().map(|p| p.var).collect(), varargs, kwargs))
 }
 
+impl TypeCtx<'_> {
+    /// What the decorators of `f`, the function `key` of the module, leave of a call of it. Each
+    /// decorator that runs the body keeps the claim of those under it, so a stack runs the body
+    /// when each does. Calling a generator function runs none of its body.
+    pub(crate) fn through_decorators(&self, f: &IrFunction, key: &FuncKey) -> ThroughDecorators {
+        let module = self.module;
+        if decorators::keeps_returned_value(&f.decorators, module) {
+            return ThroughDecorators::AsWritten;
+        }
+        let coroutine = f.kind == FunctionKind::Async;
+        // The table's word for a decorator, or the project's ([`CallArguments`], which skips the
+        // branches of a conditional decorator that keep the arguments: a cache is one).
+        let known = |d: &String| {
+            heki_ast::decorator_is_plain(d)
+                && decorators::runs_body(d, module)
+                    .unwrap_or_else(|| !decorators::is_functools_cache(d, module))
+        };
+        let through = |decl: &FunctionDecl| match &decl.call_arguments {
+            CallArguments::AsWritten => true,
+            CallArguments::Unknown => false,
+            CallArguments::Through(uses) => {
+                (uses.iter()).all(|u| (self.project).use_runs_body(u, coroutine, self.asker()))
+            }
+        };
+        let runs = (coroutine || f.kind == FunctionKind::Sync)
+            && f.decorators.iter().all(known)
+            && decl_of(module, self.project, key).is_some_and(through);
+        if runs {
+            ThroughDecorators::RunsBody
+        } else {
+            ThroughDecorators::MayReplace
+        }
+    }
+}
+
 impl ProjectDecls {
     /// Whether a call of `decl` hands the definition the call's own arguments, so that each
     /// binds the parameter `decl` lists for it: every decorator keeps them, a project one by
@@ -431,9 +653,12 @@ impl ProjectDecls {
                 Symbol::Function(_, d) => d,
                 // `@traced()`: the instance a call of the class makes.
                 Symbol::Class(_) => return u.called && self.is_context_decorator(&object),
-                _ => return offloads || self.held_method_keeps_arguments(&object, u.called),
+                _ => {
+                    let held = self.held_method(&object, u.called);
+                    return offloads || held.is_some_and(|d| d.keeps_arguments);
+                }
             };
-            let hands_on = match d.hands_call_on {
+            let hands_on = match d.as_decorator.hands_on {
                 Some(HandsCallOn::Decorator) => !u.called && d.called_as_defined,
                 Some(HandsCallOn::Factory) => u.called && d.called_as_defined,
                 // `contextmanager` replaces the generator function with one whose call is known.
@@ -442,6 +667,29 @@ impl ProjectDecls {
             };
             hands_on && !d.definitions_differ
         })
+    }
+
+    /// Whether a call through the decorator `u` that ends normally has run the body of a
+    /// `coroutine` function, or of a plain one. For a call in the code `asker` names.
+    fn use_runs_body(&self, u: &DecoratorUse, coroutine: bool, asker: Asker) -> bool {
+        let object = self.canonical(&u.object);
+        if let Symbol::Function(_, d) = self.symbol(&object) {
+            return d.called_as_defined
+                && !d.definitions_differ
+                && !self.call_rebound(&u.object, asker)
+                && (d.as_decorator.runs).is_some_and(|runs| {
+                    runs.called == u.called
+                        && if coroutine {
+                            runs.coroutine
+                        } else {
+                            runs.plain
+                        }
+                });
+        }
+        // A row that keeps no arguments is among the uses (a validator).
+        (decorators::of_symbol(&u.object).filter(|d| !u.called || d.takes_arguments))
+            .or_else(|| self.held_method(&object, u.called))
+            .is_some_and(|d| d.runs == BodyRuns::Always)
     }
 
     /// Whether an instance of the project class `class` decorates as a
@@ -459,19 +707,19 @@ impl ProjectDecls {
         })
     }
 
-    /// Whether `method`, a method of the object the module global `object` names holds
-    /// (`app.tracer.start_as_current_span`), is a decorator of the table that keeps the
-    /// arguments, applied as written (`called`): the global holds an instance of a library class.
-    fn held_method_keeps_arguments(&self, method: &str, called: bool) -> bool {
+    /// The decorator of the table `method`, a method of the object a module global holds
+    /// (`app.tracer.start_as_current_span`), is when applied as written (`called`): the global
+    /// holds an instance of a library class.
+    fn held_method(&self, method: &str, called: bool) -> Option<&'static Decorator> {
         // `method` is a dotted name under a module, so it always has a head.
         let (global, name) = method.rsplit_once('.').unwrap_or((method, ""));
         let Symbol::Global(Ty::Inst(obj)) = self.symbol(global) else {
-            return false;
+            return None;
         };
         let row = (!self.is_project_class(&obj.class))
             .then(|| decorators::of_symbol(&format!("{}.{name}", obj.class)))
             .flatten();
-        row.is_some_and(|d| d.keeps_arguments && (!called || d.takes_arguments))
+        row.filter(|d| !called || d.takes_arguments)
     }
 }
 

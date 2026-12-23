@@ -1387,7 +1387,7 @@ const EXACT_JOINED_PATCH_STORES: &str = "from pkg import exact_joined\n\n\ndef m
 // library defines.
 const EXACT_BASE_FINAL: &str = "from typing import final\n\nimport requests\n\n\nclass Base:\n    @final\n    def fetch(self, url):\n        return requests.get(url)\n";
 const EXACT_BASE_OTHER_FINAL: &str = "from mylib import final\n\nimport requests\n\n\nclass Base:\n    @final\n    def fetch(self, url):\n        return requests.get(url)\n";
-const EXACT_BASE_TRACED: &str = "from typing import final\n\nimport requests\n\n\ndef traced(fn):\n    return fn\n\n\nclass Base:\n    @final\n    @traced\n    def fetch(self, url):\n        return requests.get(url)\n";
+const EXACT_BASE_TRACED: &str = "from typing import final\n\nimport requests\n\nTRACERS = {}\n\n\ndef traced(fn):\n    return TRACERS.get(fn, fn)\n\n\nclass Base:\n    @final\n    @traced\n    def fetch(self, url):\n        return requests.get(url)\n";
 
 // Store types (`ModuleDecls::global_types`, `ClassDecl::attr_stores`): an `async def` calls a
 // method on a module global, in its module and through an import, and on an instance attribute;
@@ -3279,7 +3279,7 @@ fn steps_exact_effects() -> Vec<Step> {
         .present(&[("pkg/exact_use.py", "EFF101")])
         .absent(&[("pkg/exact_use.py", "EFF101 [heuristic]")]),
         Step::new(
-            "a decorator heki does not know is added below it",
+            "a decorator that may return another function is added below it",
             vec![save("pkg/exact_base.py", EXACT_BASE_TRACED)],
         )
         .present(&[("pkg/exact_use.py", "EFF101 [heuristic]")])
@@ -6718,6 +6718,36 @@ fn steps_library_state_unfollowed() -> Vec<Step> {
             "pkg/unfol_use.py",
             &[(7, "EFF101"), (11, "EFF101 [heuristic]")],
         ),
+    ]
+}
+
+/// Whether a decorator of another module runs the function on every return (`RunsDecorated`).
+fn steps_decorator_runs_the_function() -> Vec<Step> {
+    const ALWAYS: &str = "def traced(fn):\n    def wrapper(*args):\n        value = fn(*args)\n        return [value]\n\n    return wrapper\n";
+    const USE: &str = "import time\n\nfrom pkg.decrun_deco import traced\n\n\n@traced\ndef load(key):\n    time.sleep(1)\n\n\nasync def handler(key):\n    load(key)\n";
+    let sometimes = ALWAYS.replace(
+        "        value",
+        "        if not args:\n            return None\n        value",
+    );
+    vec![
+        Step::new(
+            "the wrapper calls the function on every return",
+            vec![
+                Action::Create("pkg/decrun_deco.py", ALWAYS.to_owned()),
+                Action::Create("pkg/decrun_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/decrun_use.py", &[(12, "EFF101")]),
+        Step::new(
+            "the wrapper returns early on a condition",
+            vec![save("pkg/decrun_deco.py", &sometimes)],
+        )
+        .reported("pkg/decrun_use.py", &[(12, "EFF101 [heuristic]")]),
+        Step::new(
+            "the wrapper calls the function on every return again",
+            vec![save("pkg/decrun_deco.py", ALWAYS)],
+        )
+        .reported("pkg/decrun_use.py", &[(12, "EFF101")]),
     ]
 }
 
@@ -20909,6 +20939,7 @@ sessions!(editing, Session::start, {
     library_state_set: steps_library_state_set,
     library_state_handed: steps_library_state_handed,
     library_state_unfollowed: steps_library_state_unfollowed,
+    decorator_runs_the_function: steps_decorator_runs_the_function,
     library_client_decorated: steps_library_client_decorated,
     library_client_mounted: steps_library_client_mounted,
     stored_constructed: steps_stored_constructed,

@@ -11,7 +11,6 @@ use crate::cli_boundary;
 use crate::construction::{Escape, Made, Pos, Recorder};
 use crate::consumption::{ItemArgs, IterFlow, PerItemCall, Roots, param_iteration};
 use crate::data_values;
-use crate::decorators::keeps_returned_value;
 use crate::environment::{self, AccessKind, ExternalAccess};
 use crate::fresh;
 use crate::fs_paths;
@@ -2474,7 +2473,7 @@ impl<'a> Extractor<'a> {
                 .then_some(ResultCache::Decorator),
             owner_class_qualname: f.owner_class_qualname.clone(),
             decorators: f.decorators.clone(),
-            decorator_may_replace: !keeps_returned_value(&f.decorators, cx.module),
+            through_decorators: cx.through_decorators(f, key),
             // `eval`, `exec`, `locals()`, frame introspection (Assumption A1): code heki cannot
             // follow runs here, or reads and changes this frame's state.
             unknown_calls: !f.a1_hazards.is_empty(),
@@ -2765,7 +2764,7 @@ impl<'a> Extractor<'a> {
             constants: &self.cx.ir().constants,
             captured: &captured,
             captures_of: &captures_of,
-            may_be_replaced: self.summary.decorator_may_replace,
+            may_be_replaced: self.summary.decorator_may_replace(),
         })
     }
 
@@ -5165,7 +5164,7 @@ impl<'a> Extractor<'a> {
         // A decorator that may replace the method runs other code at construction.
         if f.owner_class_qualname.is_some()
             && self.key.qualname.rsplit('.').next() == Some("__init__")
-            && !self.summary.decorator_may_replace
+            && !self.summary.decorator_may_replace()
         {
             self.summary.holds_params = self.params_held_as_self_attrs();
         }
@@ -7628,7 +7627,8 @@ impl<'a> Extractor<'a> {
     fn class_returns(&mut self) {
         use attempts::{ClassReturn, Instance, Returned};
         let f = self.f;
-        if f.kind != FunctionKind::Sync || f.is_module_body || self.summary.decorator_may_replace {
+        if f.kind != FunctionKind::Sync || f.is_module_body || self.summary.decorator_may_replace()
+        {
             return;
         }
         let live = &self.live;
@@ -7797,7 +7797,7 @@ impl<'a> Extractor<'a> {
                 _ => None,
             })
             .collect();
-        if returned.is_empty() || self.summary.decorator_may_replace {
+        if returned.is_empty() || self.summary.decorator_may_replace() {
             return;
         }
         let callees = self.callees_by_result();
@@ -8117,7 +8117,7 @@ impl<'a> Extractor<'a> {
         // Calling a generator or an `async def` returns a generator or a coroutine.
         let returns = self.f.kind == FunctionKind::Sync
             && !self.f.is_module_body
-            && !self.summary.decorator_may_replace;
+            && !self.summary.decorator_may_replace();
         let sites = &self.sites;
         // Hand-overs are to project callees of the function's own call sites.
         let handed_to = |site: u32, callee: u16, known: &[InputGuard]| {

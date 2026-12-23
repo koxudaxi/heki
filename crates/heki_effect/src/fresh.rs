@@ -258,7 +258,7 @@ pub(crate) fn fresh_return<'k>(
         || f.is_module_body
         || f.is_class_body
         || facts.is_generator
-        || facts.decorator_may_replace
+        || facts.decorator_may_replace()
         || !f.a1_hazards.is_empty()
     {
         return None;

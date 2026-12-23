@@ -86,9 +86,20 @@ def _chain(sc, leaf, strip, params, args, prefix="", every_return_ways=EVERY_RET
         if strip == "Every implementation" and level == stripped_level:
             name, call = _dispatched_hop(sc, name, inner, params, args)
             continue
-        sc.define(block(f"def {name}({params}):", ["v = None", *inner, "return v"]))
+        hop = block(f"def {name}({params}):", ["v = None", *inner, "return v"])
+        if sc.chance(0.15):
+            hop = [f"@{_wrapping_decorator(sc)}", *hop]
+        sc.define(hop)
         call = f"{name}({args})"
     return call
+
+
+def _wrapping_decorator(sc):
+    """A decorator whose wrapper calls the function on every path to a return."""
+    deco = sc.name("traced")
+    inner = block("def inner(*a, **k):", ["value = fn(*a, **k)", "return value"])
+    sc.define(block(f"def {deco}(fn):", inner + ["return inner"]))
+    return deco
 
 
 def _dispatched_hop(sc, name, inner, params, args):

@@ -153,7 +153,9 @@ pub(crate) mod tables {
 }
 
 use decorated::DecoratorScopes;
-pub use decorated::{CallArguments, DecoratorObjects, DecoratorUse, HandsCallOn};
+pub use decorated::{
+    AsDecorator, CallArguments, DecoratorObjects, DecoratorUse, HandsCallOn, RunsDecorated,
+};
 pub use fields::{
     BoundObjects, Changeable, FieldDefault, FieldValues, Generated, InitField, InitFields,
 };
@@ -2456,10 +2458,9 @@ pub struct FunctionDecl {
     /// `typing.overload` signatures: what [`ProjectDecls::binds_call_arguments`] reads.
     #[serde(default, skip_serializing_if = "CallArguments::is_as_written")]
     pub call_arguments: CallArguments,
-    /// What every definition does as a decorator, when each hands the function it decorates the
-    /// arguments of every call ([`HandsCallOn`]).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hands_call_on: Option<HandsCallOn>,
+    /// What every definition does as a decorator.
+    #[serde(default, skip_serializing_if = "AsDecorator::is_none")]
+    pub as_decorator: AsDecorator,
     /// An `@abstractmethod`: a call never runs it.
     pub is_abstract: bool,
     /// The return annotation of the getter of a property (`@property` / `cached_property`,
@@ -17090,18 +17091,19 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         }
     }
     let decorator_objects = decorated::decorator_objects(input.ir, &decls);
-    // `FunctionDecl::call_arguments` and `hands_call_on`, joined over the definitions.
+    // `FunctionDecl::call_arguments` and `as_decorator`, joined over the definitions.
     let mut call_arguments: FxHashMap<&str, CallArguments> = FxHashMap::default();
-    let mut hands_call_on: FxHashMap<&str, Option<HandsCallOn>> = FxHashMap::default();
+    let mut as_decorator: FxHashMap<&str, AsDecorator> = FxHashMap::default();
     let decorator_scopes = DecoratorScopes::of(input.ir);
+    let mut cells = forwarded::Cells::new(input.ir);
     for f in (input.ir.functions.iter()).filter(|f| is_summarized_function(f) && !is_overload(f)) {
         let arguments = CallArguments::of(f, input.ir, &decls, &decorator_scopes);
         let slot = call_arguments.entry(&f.qualname).or_default();
         *slot = std::mem::take(slot).joined(arguments);
-        let hands = HandsCallOn::of(f, input.ir, &decls);
-        (hands_call_on.entry(&f.qualname))
-            .and_modify(|seen| *seen = seen.filter(|s| Some(*s) == hands))
-            .or_insert(hands);
+        let does = AsDecorator::of(f, input.ir, &decls, &mut cells);
+        (as_decorator.entry(&f.qualname))
+            .and_modify(|seen| *seen = seen.joined(does))
+            .or_insert(does);
     }
     let captured_params = crate::infer::captured_params(input.ir);
     let differing = differing_definitions(input.ir, &decls);
@@ -17192,7 +17194,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             decorator_objects: (decorator_objects.get(f.qualname.as_str()))
                 .map(|definitions| definitions.as_slice().into()),
             call_arguments: (call_arguments.get(f.qualname.as_str()).cloned()).unwrap_or_default(),
-            hands_call_on: hands_call_on.get(f.qualname.as_str()).copied().flatten(),
+            as_decorator: (as_decorator.get(f.qualname.as_str()).copied()).unwrap_or_default(),
             is_abstract: crate::is_abstract_method(&f.decorators),
             property_type: getter_types.get(f.qualname.as_str()).cloned(),
             returns_param: match &returned_params[f.qualname.as_str()] {

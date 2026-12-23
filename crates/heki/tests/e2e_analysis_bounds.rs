@@ -26477,3 +26477,39 @@ def run_union(xs: list[A | B], ys: list[A | C]) -> None:
         .collect();
     assert_eq!(fanout_hits, vec![("run", 1)], "{fanout_diags:#?}");
 }
+
+/// A function under many decorators, whose wrapper calls it on each of many branches: each
+/// decorator is judged once, and the wrapper's paths are walked once.
+#[test]
+fn stacked_decorators_and_a_wrapper_of_many_branches_stay_linear() {
+    let shape = |n: usize| {
+        let mut lines = vec![
+            "import time".to_owned(),
+            "def traced(fn):".to_owned(),
+            "    def wrapper(mode):".to_owned(),
+        ];
+        for i in 0..n {
+            lines.push(format!("        if mode == {i}:"));
+            lines.push("            return fn(mode)".to_owned());
+        }
+        lines.push("        return fn(mode)".to_owned());
+        lines.push("    return wrapper".to_owned());
+        for _ in 0..n / 10 {
+            lines.push("@traced".to_owned());
+        }
+        lines.push("def load(mode):".to_owned());
+        lines.push("    time.sleep(1)".to_owned());
+        lines.push("async def handler(mode):".to_owned());
+        lines.push("    load(mode)".to_owned());
+        let p = Project::new(&format!("bounds_stacked_decorators_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(2000, shape);
+    assert!(
+        found
+            .iter()
+            .any(|d| d["rule_code"] == "EFF101" && d["qualname"] == "handler"),
+        "{found:#?}"
+    );
+}

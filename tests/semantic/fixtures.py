@@ -21,6 +21,7 @@ import time
 from typing import TYPE_CHECKING, overload
 
 from django.db import transaction
+from tenacity import retry
 from vendor import audited
 
 
@@ -1303,6 +1304,34 @@ async def handler_wait_while_running_tp(process: subprocess.Popen) -> None:
     if process.poll() is None:
         # EXPECT: EFF101 (the child still runs)
         process.wait()
+
+
+def timed(fn):
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        started = time.monotonic()
+        result = fn(*args, **kwargs)
+        print(fn.__name__, time.monotonic() - started)
+        return result
+
+    return wrapper
+
+
+@timed
+def timed_sleep() -> None:
+    time.sleep(0.1)
+
+
+@retry
+def retried_sleep() -> None:
+    time.sleep(0.1)
+
+
+async def handler_through_decorators_tp() -> None:
+    # EXPECT: EFF101 (the wrapper calls the function on every path)
+    timed_sleep()
+    # EXPECT: EFF101 (a retry calls the function at least once)
+    retried_sleep()
 
 
 class RetryJob:

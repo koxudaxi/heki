@@ -167,6 +167,7 @@ pub const EVERY_IMPLEMENTATION: Premise = Premise {
         "heki_effect::resolver::ProjectDecls::lookup_rebound",
         "heki_effect::resolver::ProjectDecls::replaces_delegate",
         "heki_effect::resolver::ProjectDecls::effect_methods_replaced",
+        "heki_effect::resolver::TypeCtx::through_decorators",
         "heki_effect::callgraph::site_must_chain",
         "heki_effect::ProjectIndex::site_must_take",
         "heki_effect::ProjectIndex::must_targets",
@@ -213,7 +214,7 @@ pub const NOT_RUN_AT_THE_CALL: OpenCause = OpenCause {
 pub const DECORATED: OpenCause = OpenCause {
     id: "decorated",
     premise: &EVERY_IMPLEMENTATION,
-    states: "a decorator of a target may not run its body on every call (only `staticmethod`, `classmethod`, `property`, `abstractmethod`, `override`, and `final` of the builtins, `abc`, `typing`, and `typing_extensions` are known to)",
+    states: "a decorator of a target may not run its body on every call, or not at the call: heki knows `staticmethod`, `classmethod`, `property`, `abstractmethod`, `override`, `final`, `functools.wraps`, and pydantic's `computed_field` and validators to, the retry decorators of `tenacity`, `backoff`, and `stamina` without an option that lets a call return after its last run failed, Django's `transaction.atomic`, an OpenTelemetry span, and a project decorator whose wrapper calls the function on every path to a return (awaits it, for an `async def`)",
     closer: Closer::None,
 };
 

@@ -512,3 +512,36 @@ pub fn recommend_candidates_note() -> String {
      a stricter wall in a Ratchet baseline, not in an allowed list."
         .to_owned()
 }
+
+/// Checks that the reports of `rules` on `files`, the modules of a package `app`, are the ones the
+/// marks of their lines ask for: `# exact EFF101`, `# heuristic EFF101`.
+pub fn check_tiers(name: &str, rules: &str, files: &[(&str, &str)]) {
+    let p = Project::new(name);
+    p.write("app/__init__.py", "");
+    let mut asked = Vec::new();
+    for (path, text) in files {
+        p.write(path, text);
+        for (i, line) in text.lines().enumerate() {
+            if let Some((_, mark)) = line.split_once("  # ")
+                && let Some((tier, code)) = mark.split_once(' ')
+                && matches!(tier, "exact" | "heuristic")
+            {
+                asked.push((*path, i as u64 + 1, format!("{code} {tier}")));
+            }
+        }
+    }
+    // Before reports of one blocking call are folded into one.
+    let (code, stdout, stderr) = p.heki(&["dump-open-premises", "--select", rules, "."]);
+    assert_eq!(code, 0, "{stderr}");
+    let out: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let mut found: Vec<(&str, u64, String)> = (out["reports"].as_array().unwrap().iter())
+        .map(|r| {
+            let text = |key: &str| r[key].as_str().unwrap();
+            let tier = format!("{} {}", text("rule"), text("certainty"));
+            (text("path"), r["line"].as_u64().unwrap(), tier)
+        })
+        .collect();
+    found.sort_unstable();
+    asked.sort_unstable();
+    assert_eq!(found, asked, "{name}");
+}
