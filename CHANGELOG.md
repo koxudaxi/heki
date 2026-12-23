@@ -19,6 +19,12 @@ version, run `heki baseline upgrade` once
 
 - `heki check --since REF --locked-config` (also `--config-from-base`) reads the settings as `REF` has them: the configuration with its `include` files, the baseline, the summary snapshot and the ignore files. A pull request that adds an `ignore`, sets `inline-suppressions = "allow"`, records its own finding in the baseline or adds a line to `.hekiignore` is checked as if it had not. A `REF` without a heki configuration is checked with the default settings. Without the option, a note says when the change edits these files ([A change that edits its own check](docs/adoption.md#a-change-that-edits-its-own-check)).
 
+### Changed
+
+- `EFF101`, `EFF105`, `EFF102`, and `EFF103` follow a function through a project decorator whose wrapper calls it on every path to a return, and through `tenacity.retry`, `backoff.on_exception`, `backoff.on_predicate`, `stamina.retry`, `transaction.atomic`, and an OpenTelemetry span. Such reports were heuristic and are now exact, so `heki check` can fail on them.
+- Constructing a pydantic model, and `model_validate`, `model_validate_json`, `model_validate_strings`, `parse_obj`, and `parse_raw`, run the validators of the model. Rules and contracts see what a validator does. A snapshot (`MUT103`) may show new effects once.
+- `EFF103` no longer reports by default a loop over the batches a project function gives (`for batch in chunked(ids, 500)`).
+
 ### Fixed
 
 - `heki check --since REF` no longer stops at "No changed Python files" when the change only deletes or moves Python files, or edits only the configuration, an included file, the baseline or an ignore file.
