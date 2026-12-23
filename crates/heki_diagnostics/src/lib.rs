@@ -23,7 +23,6 @@ pub use suppression::{
 use heki_ast::text::{KeyText, Sources, Text};
 use heki_ast::{Place, Span};
 use heki_env::Severity;
-use heki_env::problem::suppression_settings;
 use serde::{Deserialize, Serialize};
 use sources::{end_of, line_of};
 use std::collections::{BTreeMap, BTreeSet};
@@ -964,14 +963,13 @@ fn render_github(diags: &[Diagnostic], notices: &[RunNotice]) -> String {
         let level = d.severity;
         let label = d.certainty.label().map(|l| format!(" ({l})"));
         let mut body = d.message.to_string();
+        // Before the hops: the runner cuts a long message at its end.
+        if let Some(help) = &d.help {
+            let _ = write!(body, "\nhelp: {}", help.as_str());
+        }
         for r in &d.related {
             let place = format!("{}:{}:{}", path_text(&r.path), r.line, r.column);
             let _ = write!(body, "\nrelated: {place}: {}", r.message.as_str());
-        }
-        // No rule page says how to go on after a denied suppression comment: the help does.
-        let denied = d.rule_slug == suppression_settings::INLINE;
-        if let Some(help) = d.help.as_ref().filter(|_| denied) {
-            let _ = write!(body, "\nhelp: {}", help.as_str());
         }
         let _ = writeln!(
             out,
@@ -3875,7 +3873,7 @@ mod tests {
         );
         assert_eq!(
             render(&diags, &[], GITHUB, &Stylesheet::plain(), &line),
-            "::error file=src/a.py,line=2,col=5,title=heki MUT201::write, outside: owners%0Asecond%0Arelated: src/b.py:3:1: calls helper\n"
+            "::error file=src/a.py,line=2,col=5,title=heki MUT201::write, outside: owners%0Asecond%0Ahelp: use the store%0Arelated: src/b.py:3:1: calls helper\n"
         );
         let json: Vec<Diagnostic> = serde_json::from_str(&json(&diags)).unwrap();
         assert_eq!(json, diags);
