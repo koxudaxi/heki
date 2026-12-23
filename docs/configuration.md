@@ -808,8 +808,8 @@ a.py:4:30: inline-suppression [error] `# noqa` suppresses heki rules inline
 - `"report"` is the table `deny = ["heki"]` below, and `"allow"`, the default, reports nothing.
   With `heki check --since REF`, the default and `"report"` are both the table `deny = "all"`, so a
   new comment of any tool fails the run. A project that wants only heki's own comments checked sets
-  `inline-suppressions = { deny = ["heki"] }`. A comment is reported when it is on an added or
-  modified line and the code did not have it at `REF`
+  `inline-suppressions = { deny = ["heki"] }`. A comment the code had at `REF` is not reported again
+  when its line moves within the function or is reformatted
   ([Continuous integration](adoption.md#continuous-integration)).
 
 Written as a table, the setting denies the suppression comments of other tools as well as heki's

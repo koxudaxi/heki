@@ -115,6 +115,17 @@ fn comments_are_counted_in_their_function_and_outside_functions_in_the_file() {
 }
 
 #[test]
+fn a_comment_that_comes_to_hold_for_the_whole_file_is_new() {
+    let p = committed("whole_file", "import a  # type: ignore\n\nprint(a.b)\n");
+    p.write("app.py", "# type: ignore\nimport a\n\nprint(a.b)\n");
+    shows(&p, &[("app.py:1:1", "# type: ignore")], 0);
+    // It is the same one while it stays there.
+    git(&p, &["commit", "-am", "whole file"]);
+    p.write("app.py", "# type:ignore\nimport a\n\nprint(a.b)\n");
+    shows(&p, &[], 1);
+}
+
+#[test]
 fn the_reports_on_heki_s_own_comments_are_compared_too() {
     let p = committed("own", "def f(a):\n    return a.b  # heki: ignore[EFF101]\n");
     p.write(

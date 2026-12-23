@@ -16,7 +16,7 @@ use heki_effect::code_kind::is_test_module;
 use heki_effect::{ProjectDecls, ProjectTree, module_prefix};
 use heki_env::TestFiles;
 use heki_rules::matching_code_families;
-use heki_rules::project::{Facts, Indexed, ProjectSources, own_path};
+use heki_rules::project::{Facts, Indexed, ProjectSources, is_suppression_report, own_path};
 use rustc_hash::FxHashMap;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -262,10 +262,14 @@ impl<'b> NamesNow<'b> {
 }
 
 /// Let the comparison judge every report, also one of a contract that no recorded baseline may
-/// hold.
+/// hold, and one on a suppression comment by its message, which says whether the comment holds
+/// for the whole file.
 pub(super) fn judge_all(diags: &mut [Diagnostic]) {
     for d in diags {
         d.baseline_never = false;
+        if is_suppression_report(&d.rule_code) {
+            d.key_target = Some(d.message.to_string());
+        }
     }
 }
 
