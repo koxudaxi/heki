@@ -53,6 +53,10 @@ built-in exclusions), or the key does nothing until it is set (`message`).
    folder for the current directory.
 2. heki reads the first of `heki.toml`, `.heki.toml`, and `pyproject.toml` in that directory. A
    `pyproject.toml` without `[tool.heki]` still marks the root: its project gets the defaults.
+   When the directory holds more than one configuration, `heki check` and the language server's log
+   warn about those that are not read:
+   ``warning: heki reads `heki.toml` and not the `[tool.heki]` table of `pyproject.toml` beside it: nothing in that table is applied or checked. Keep one of them, or name the file with `--config` ``.
+   The exit code does not change, and `--config` turns the warning off.
 3. `--config <path>` names the file instead. The project root stays where step 1 finds it.
 
 One run checks one project: its configuration applies to every file of the run, also to
@@ -76,7 +80,7 @@ The file's name decides, as Ruff reads `pyproject.toml` and `ruff.toml`:
 
 heki never ignores a setting of the file it reads. A `[tool.heki]` table in the project's
 `pyproject.toml` is not read when the settings come from `heki.toml`, `.heki.toml`, or a `--config`
-file, so nothing in it is checked, but the rest of that `pyproject.toml` still gives the default
+file, so nothing in it is checked (heki warns about it, unless `--config` names the file), but the rest of that `pyproject.toml` still gives the default
 target version and the source roots; a `pyproject.toml` that is not valid TOML is a configuration
 error (exit code 2) in that case too. These are configuration errors (exit code 2):
 
@@ -137,8 +141,8 @@ are relative to the project root.
   4800 import(s) name files below `backend`, which is no source root, so heki did not follow them: set `src = ["backend"]` in `heki.toml`, or under `[tool.heki]` in `pyproject.toml`
   ```
 
-  The line names several directories with the most imports first, and appears when at least 10
-  absolute imports, and at least 1% of the project's own imports, name such files. When
+  The line names several directories with the most imports first, and appears when at least 1% of
+  the project's own imports name such files. When
   [`heki recommend`](recommend.md) keeps a directory out of `src`, for example because two
   directories hold a file of the same name, the line gives its reason in place of the key. In a
   project that has heki settings, the line names only the key, which goes into their file. The line
@@ -149,7 +153,15 @@ are relative to the project root.
   a path analyze the whole project, so their output has it.
 - heki does not follow an import that names a file below a detected source root by its path from
   the project root (`from src.store import load` for `src/store.py`, which heki names `store`). A
-  project that writes its imports this way sets `src = ["."]`.
+  project that writes its imports this way sets `src = ["."]`, and `heki check` says so under the
+  same conditions as above:
+
+  ```text
+  12 import(s) name files below `src` by their path from the project root (`src.store.db`), so heki did not follow them: set `src = ["."]` in `heki.toml`, or under `[tool.heki]` in `pyproject.toml`
+  ```
+
+  When an import heki follows now would name another file or none with `src = ["."]`, or a name in a
+  contract or the baseline would change, the line gives that reason in place of the key.
 
 #### A project root that is a package
 

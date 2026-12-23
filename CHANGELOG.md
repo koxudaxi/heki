@@ -14,10 +14,21 @@ version, run `heki baseline upgrade` once
 
 - `heki check --since REF` reports every finding the project did not have at `REF`, in any file. Before, it showed only findings on added or changed lines, in functions the change touches, or with a hop of their call chain on such a line. It passed when a change broke a file it does not edit: a `@lru_cache` added to a function whose caller changes the result in place (`MUT114`), a deleted early return that makes a caller in an `async def` always wait (`EFF101`), a `yield` that turns a function into a generator (`EFF116`), and a file moved without an edit into a directory where another contract applies (#2588). The note on stderr reads "note: N report(s) were there at `REF` and do not fail this run" and counts the old findings of the whole project. When heki cannot analyze the project at `REF`, it shows every finding of the project ([Continuous integration](docs/adoption.md#continuous-integration)).
 - With `--since`, a new exact finding outside test code fails the run also when its rule is a warning by default (`EFF102`, `EFF103`, `EFF116`, `MUT110`, and the opt-in rules on slower code). Its severity in the output is `error`. To let the findings of a rule pass, set its severity: `severity = { EFF102 = "warning" }` under `[tool.heki.lint]`. Heuristic findings, the default rules' findings in test code, and contracts with `fail = false` do not fail the run, as before.
+- An `importers` or `entry-packages` entry of an `import-boundaries` contract that names no module of the project is an error, also when its first name exists nowhere (`shpo.api.*`, or `tests.*` when `exclude` leaves `tests` out). Before, `importers` said nothing about such an entry, and `entry-packages` gave a warning. A `relative-imports` entry of this kind is a warning. Correct the entry, or set `unmatched-contract-entries = "warning"` under `[tool.heki.lint]`.
+- `heki check` warns about a contract entry that names only the `__init__.py` of a package with modules below it (`importers = ["shop.api"]`), in the keys where that leaves reports out: `forbidden-writers`, `forbidden-readers`, `forbidden-callers`, `scopes`, `importers`, `forbid-imports` and `relative-imports`. With `unmatched-contract-entries = "error"` this fails the run. Write `shop.api.*` for the package and its modules. When only the package is meant, write `shop.api.__init__` in the keys of `import-boundaries`, and `{ modules = ["shop.api"] }` in the others.
 
 ### Added
 
+- `layers` in an `import-boundaries` contract lists the layers of a project from top to bottom: `layers = ["app.api.*", "app.service.*", { modules = ["app.domain.*", "app.events.*"] }, "app.infra.*"]`. An import of a module of a higher layer is an `IMP201` report, and `reach = "all"` also follows the imports through modules in no layer. `heki inspect --contracts` counts the modules of each layer and those in none ([Layers](docs/contracts/imports.md#layers)).
+- `pkg.sub.__init__` in the keys of `import-boundaries` names the package `pkg.sub` without the modules below it.
 - `heki check --since REF --locked-config` (also `--config-from-base`) reads the settings as `REF` has them: the configuration with its `include` files, the baseline, the summary snapshot and the ignore files. A pull request that adds an `ignore`, sets `inline-suppressions = "allow"`, records its own finding in the baseline or adds a line to `.hekiignore` is checked as if it had not. A `REF` without a heki configuration is checked with the default settings. Without the option, a note says when the change edits these files ([A change that edits its own check](docs/adoption.md#a-change-that-edits-its-own-check)).
+
+### Changed
+
+- `heki check` warns when the project root holds a second heki configuration that it does not read, such as a `[tool.heki]` table beside a `heki.toml`. The language server logs the same line. The exit code does not change, and `--config` turns the warning off.
+- `heki check` says that it did not follow imports below a directory that is no source root when they are 1% of the project's own imports. Before, it said so only from 10 imports on.
+- `heki check`, `heki recommend` and `heki init` propose `src = ["."]` for a project whose imports name the files below a source root by their path from the project root (`from src.store import load` for `src/store.py`). When the key would lose an import heki follows now, the line says so instead (#2579).
+- The help of a report of `allow-imports` says when the list names the package of the imported module alone, and what to write for the modules below it.
 
 ### Fixed
 
@@ -48,7 +59,6 @@ version, run `heki baseline upgrade` once
 ### Known problems
 
 - `EFF101` can report a coroutine that a decorator of the project runs in a thread with an event loop of its own: the call blocks only that loop. Such a report can be exact. Suppress it at the call with `# heki: ignore[EFF101]` (#2578).
-- heki does not follow an import that names a file below a detected source root by its path from the project root (`from src.store import load` for `src/store.py`), and does not say so. Set `src = ["."]` in such a project (#2579).
 - `heki check --since REF` passes when a file moves, without a change, to a directory where another contract applies. A run on the whole project reports the crossing (#2588).
 - The `src` key that `heki recommend` and `heki check` propose can take a correct report away when a file below the directory is also imported by its full path in a string or with `*`, or is named like a built-in module. Compare the reports before and after you add the key (#2589).
 

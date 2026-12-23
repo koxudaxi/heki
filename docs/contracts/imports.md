@@ -32,11 +32,16 @@ or a glob whose `*` spans dots, never a suffix (`pkg.*` names `pkg`, `pkg.facts`
 a module pattern of `exclude`, or the importer of an import pair is a configuration error.
 `entry-packages` names packages instead
 ([Packages entered through their `__init__`](#packages-entered-through-their-__init__)).
+A package's name alone (`pkg.model`) names its `__init__.py` only, without the modules below it.
+`pkg.model.*` names all of them. Where only the package is meant, `pkg.model.__init__` says so and
+keeps `heki check` from
+[warning about the modules it leaves out](governance.md#entries-that-match-nothing).
 
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `name` | its first importer | The contract's name in reports ([Naming a contract](index.md#naming-a-contract)). |
 | `importers` | every module | The modules judged. |
+| `layers` | none | The layers of the project from top to bottom, in place of `importers` and `forbid-imports`: a module of a layer may not import a module of a higher one ([Layers](#layers)). |
 | `exclude` | `[]` | What the contract leaves out. A module pattern names modules of `importers` that are not judged. An import pair, a table of the importing and the imported modules (`{ importer = "pkg.cli", imported = "pkg.db" }`), names imports the contract accepts. `imported = "pkg.db.Session"` accepts one name of the module, as in `allow-imports`. With `reach`, an import accepted or allowed by a name is not followed. |
 | `allow-imports` | `[]` | The modules the importers may import: every other import is reported, but those of `relative-imports`. `"pkg.db.Session"` allows one name the module `pkg.db` binds: only `from pkg.db import Session` imports it, and another name of `pkg.db` is still reported. A glob, and a dotted name of a module outside the project (`"yaml.safe_load"`), name the modules they match and the names a `from` import takes alike. |
 | `forbid-imports` | `[]` | When set, only imports of these modules are reported, less the allowed ones, as in [Allowed and forbidden functions](ownership.md#allowed-and-forbidden-functions). `"pkg.parser._*"` forbids the names and the submodules of `pkg.parser` that match, as Python reads `pkg.parser._x` either way: `from pkg.parser.base import _helper` is reported through `"pkg.parser.*._*"`, and `from pkg.parser import jsonschema` and `from pkg.parser.base import Parser` are not. A contract setting none of `allow-imports`, `forbid-imports`, `entry-packages`, and `relative-imports` allows no imports. |
@@ -105,6 +110,55 @@ importers = ["pkg.cli"]
 forbid-imports = ["torch.*"]
 reach = "import-time"
 ```
+
+### Layers
+
+`layers` lists the layers of a project, the top one first. A module may import the modules of its
+own layer and of every layer below it. An import of a module of a higher layer is reported:
+
+```toml
+[[tool.heki.import-boundaries]]
+name = "app-layers"
+layers = [
+    "app.api.*",
+    "app.service.*",
+    { modules = ["app.domain.*", "app.events.*"] },
+    "app.infra.*",
+]
+```
+
+```text
+app/domain/order.py:1:8: IMP201 (import-boundary-violation) [error] `<module>` imports `app.api.views` while `app.domain.order` loads, in the layer `app.api.*` above `app.domain.*`, a forbidden import of `app-layers`
+  |
+1 | import app.api.views
+  |        ^
+  = help: `app.domain.order` is in the layer `app.domain.*`: move what it needs there or below, or move this code up
+```
+
+- An entry is a module pattern, a table `{ modules = [...] }`, or a group (`"@api"`). Each is one
+  layer, also when the table or the group lists several modules, and these may import each other.
+- The table stands for one contract for each layer below the top one: its modules as `importers`,
+  the modules of all layers above it as `forbid-imports`.
+- `allow-imports` lists modules every layer may import, such as `app.api.types`. `exclude` takes
+  modules out of the contract, or accepts one import, as in every contract.
+- With `reach = "all"` or `"import-time"`, a chain of imports from a layer to a higher one is
+  reported when it leads through modules in no layer. A chain that enters another layer is judged
+  at the module where it enters, so each import that breaks the order is reported once. The default
+  `"statement"` judges each module's own imports.
+- A module in no layer is not judged. `heki inspect --contracts` prints the number of modules of
+  each layer and of those in none, with three of their names.
+- A module that two layers name is an error
+  ([Entries that match nothing](governance.md#entries-that-match-nothing)), and so is a layer that
+  names no module.
+- `importers`, `forbid-imports`, `entry-packages`, or `relative-imports` in the same table is a
+  configuration error, and so are fewer than two layers. Write these keys in a table of their own.
+  The defaults table takes no `layers`.
+- A [baseline](../adoption.md#ratchet-baselines) records the module imported, not the layers, so
+  its entries stay when you add a layer.
+
+The `layers` contract of import-linter differs in three points: it counts chains of imports always
+(here with `reach = "all"`), it takes a package with the modules below it (here `app.api.*`), and
+it lists exceptions under `ignore_imports` (here `allow-imports` and `exclude`).
 
 ### Modules reached by value
 

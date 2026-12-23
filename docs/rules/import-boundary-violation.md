@@ -65,6 +65,11 @@ reported when it names it by its full name (`from pkg._runtime import b`, or a r
 anchored at a package the code spells), whatever the other lists say: a package copied into
 other packages under another name keeps working only with the relative imports.
 
+`layers` lists layers of modules from top to bottom in place of `importers` and `forbid-imports`. An
+import of a module of a higher layer than the importer's is a forbidden import. Imports within a
+layer, of a lower one, and of modules in no layer are free. With `reach`, a chain is followed through
+modules in no layer only: past a module of a layer, that module's own imports are judged.
+
 With `module-reads = "report"`, a module the importer reaches by value without importing it
 counts as an import of it, reported as a read: a submodule read through its package
 (`pkg._impl.helper()`, `register(pkg._impl)`), `getattr(pkg, "_impl")`, and
@@ -120,7 +125,8 @@ Its premises:
       a function body: in no `if` statement (`if TYPE_CHECKING:` is one), `try`, `match`, loop,
       `with` statement, or class body, after no statement that may return from the function, and it
       is not `lazy`.
-- **Breaks the contract**: the module matches `forbid-imports` and neither `allow-imports`
+- **Breaks the contract**: the module matches `forbid-imports` (with `layers`, a layer above the
+  importer's) and neither `allow-imports`
   nor `relative-imports`, or misses both when `forbid-imports` is not set, or it matches
   `relative-imports` and the importer's own import names it by its full name. For `<private>`:
   the module's first private segment and the importer's module name place the importer
@@ -188,9 +194,23 @@ from app.billing import Invoice  # the package's own export: allowed
 from app.billing import invoice  # IMP201: the submodule `app.billing.invoice`
 ```
 
+Layers, the top one first:
+
+```toml
+[[tool.heki.import-boundaries]]
+name = "app-layers"
+layers = ["app.api.*", "app.service.*", "app.infra.*"]
+```
+
+```python
+# app/service/orders.py
+from app.infra import db  # a lower layer: allowed
+from app.api import views  # IMP201: the layer above
+```
+
 ## How to fix
 The help is the contract's `message`. Without one, a report of `entry-packages` names the
-package to import from. With `reach = "import-time"`, when one import carries
+package to import from, and a report of `layers` the layer of the importer. With `reach = "import-time"`, when one import carries
 every chain from the importer to the forbidden module, the help adds it, the one nearest the
 forbidden module: moved into the functions that use it, or made `lazy` on Python 3.15 and later,
 it takes the report away. heki adds it only after one search of what the importer loads without
@@ -206,7 +226,7 @@ import.
 No automatic fix.
 
 ## Options
-- `[[tool.heki.import-boundaries]]`: `importers`, `exclude`, `allow-imports`,
+- `[[tool.heki.import-boundaries]]`: `importers`, `layers`, `exclude`, `allow-imports`,
   `forbid-imports`, `entry-packages`, `relative-imports`, `type-checking`, `reach`,
   `unresolved`, `module-reads`, `message`
   ([configuration](../contracts/imports.md#import-boundaries)).
