@@ -26513,3 +26513,61 @@ fn stacked_decorators_and_a_wrapper_of_many_branches_stay_linear() {
         "{found:#?}"
     );
 }
+
+/// A model with as many validators as heki follows, built at many calls.
+#[test]
+fn many_constructions_of_a_model_with_many_validators_stay_linear() {
+    let shape = |n: usize| {
+        let mut lines = vec![
+            "import time".to_owned(),
+            "from pydantic import BaseModel, model_validator".to_owned(),
+            "class Many(BaseModel):".to_owned(),
+            "    name: str".to_owned(),
+        ];
+        for i in 0..64 {
+            lines.push("    @model_validator(mode=\"after\")".to_owned());
+            lines.push(format!("    def check_{i}(self):"));
+            lines.push("        time.sleep(1)".to_owned());
+            lines.push("        return self".to_owned());
+        }
+        for i in 0..n {
+            lines.push(format!("async def build_{i}(name):"));
+            lines.push("    Many(name=name)".to_owned());
+        }
+        let p = Project::new(&format!("bounds_model_validators_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(2000, shape);
+    assert!(found.iter().any(|d| d["rule_code"] == "EFF101"));
+}
+
+/// A long chain of models, each declaring a field and its validator: the MRO is walked once per
+/// construction.
+#[test]
+fn a_deep_chain_of_models_with_validators_stays_linear() {
+    let shape = |n: usize| {
+        let mut lines = vec![
+            "import time".to_owned(),
+            "from pydantic import BaseModel, field_validator".to_owned(),
+            "class M0(BaseModel):".to_owned(),
+            "    f0: str".to_owned(),
+        ];
+        for i in 1..n {
+            lines.push(format!("class M{i}(M{}):", i - 1));
+            lines.push(format!("    f{i}: str"));
+        }
+        lines.push("    @field_validator(\"f1\")".replace("f1", &format!("f{}", n - 1)));
+        lines.push("    @classmethod".to_owned());
+        lines.push("    def check(cls, value):".to_owned());
+        lines.push("        time.sleep(1)".to_owned());
+        lines.push("        return value".to_owned());
+        lines.push("async def build(data):".to_owned());
+        lines.push(format!("    M{}(**data)", n - 1));
+        let p = Project::new(&format!("bounds_model_chain_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(200, shape);
+    assert!(found.iter().any(|d| d["rule_code"] == "EFF101"));
+}

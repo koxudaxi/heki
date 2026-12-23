@@ -6751,6 +6751,41 @@ fn steps_decorator_runs_the_function() -> Vec<Step> {
     ]
 }
 
+/// The validators of a model of another module (`SparseDecls::validators`), its fields'
+/// defaults, and its bases.
+fn steps_validators_of_a_model() -> Vec<Step> {
+    const MODEL: &str = "import time\n\nfrom pydantic import BaseModel, field_validator\n\n\nclass Base(BaseModel):\n    pass\n\n\nclass User(Base):\n    email: str\n\n    @field_validator(\"email\")\n    @classmethod\n    def check(cls, value):\n        time.sleep(1)\n        return value\n";
+    const USE: &str =
+        "from pkg.valmod_model import User\n\n\nasync def handler(email):\n    User(email=email)\n";
+    let defaulted = MODEL.replace("email: str", "email: str = \"\"");
+    let removed = MODEL.replace("    @field_validator(\"email\")\n", "");
+    let no_model = MODEL.replace("class Base(BaseModel):", "class Base:");
+    let is = |label, text: &str, reported| {
+        Step::new(label, vec![save("pkg/valmod_model.py", text)])
+            .reported("pkg/valmod_use.py", reported)
+    };
+    vec![
+        Step::new(
+            "the field is required",
+            vec![
+                Action::Create("pkg/valmod_model.py", MODEL.to_owned()),
+                Action::Create("pkg/valmod_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/valmod_use.py", &[(5, "EFF101")]),
+        is(
+            "the field gets a default",
+            &defaulted,
+            &[(5, "EFF101 [heuristic]")],
+        ),
+        is("the field is required again", MODEL, &[(5, "EFF101")]),
+        is("the method is no validator", &removed, &[]),
+        is("the method is a validator again", MODEL, &[(5, "EFF101")]),
+        is("the base is no model", &no_model, &[]),
+        is("the base is a model again", MODEL, &[(5, "EFF101")]),
+    ]
+}
+
 /// What a class decorator of another module does to a session subclass
 /// (`FunctionDecl::returns_param`): one that returns a subclass overriding `request` leaves every
 /// session's claim open (any session may be an instance of the subclass, as for a subclass binding
@@ -20940,6 +20975,7 @@ sessions!(editing, Session::start, {
     library_state_handed: steps_library_state_handed,
     library_state_unfollowed: steps_library_state_unfollowed,
     decorator_runs_the_function: steps_decorator_runs_the_function,
+    validators_of_a_model: steps_validators_of_a_model,
     library_client_decorated: steps_library_client_decorated,
     library_client_mounted: steps_library_client_mounted,
     stored_constructed: steps_stored_constructed,

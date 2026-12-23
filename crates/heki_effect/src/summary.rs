@@ -54,11 +54,10 @@ use crate::{
     ContainerParams, ContractClass, Contracts, Dispatch, EffectSummary, EntryKey, ExitTests,
     FileSummary, FuncKey, GuardSubject, GuardTest, HandedBy, HandedCallable, HandedOn, HandedState,
     HeldClasses, Implementers, InputGuard, Items, KeptFacts, ListedCache, MayGiven, ModuleInput,
-    MustExec, NameEnds, NewArg, NewCond, NewFrom, NewKind, OnEveryReturn, OptInFacts,
-    OverrideRoles, ParamCall, PerItem, ProjectDecls, RareOrigin, ReadKind, ReturnsNew, Runner,
-    SharedLine, SharedState, SharedStateFacts, SiteRole, Slot, TypedFieldReadSite,
-    TypedFieldWriteSite, UnawaitedHandoff, Unresolved, UnresolvedAccessSite, UnresolvedWriteSite,
-    WriteKind,
+    MustExec, NameEnds, NewArg, NewFrom, NewKind, OnEveryReturn, OptInFacts, OverrideRoles,
+    ParamCall, PerItem, ProjectDecls, RareOrigin, ReadKind, ReturnsNew, Runner, SharedLine,
+    SharedState, SharedStateFacts, SiteRole, Slot, TypedFieldReadSite, TypedFieldWriteSite,
+    UnawaitedHandoff, Unresolved, UnresolvedAccessSite, UnresolvedWriteSite, WriteKind,
 };
 use crate::{ClassObjectOf, ClassOwner, ConstArg, PassedFunctions, attempts};
 use heki_ast::{Place, Span};
@@ -91,6 +90,7 @@ mod references;
 mod result_caches;
 mod sentinels;
 pub(crate) mod statements;
+mod validators;
 
 use computed_names::{Adds, ComputedName};
 use keywords::KwArg;
@@ -12288,6 +12288,13 @@ impl<'a> Extractor<'a> {
                         ..CallSite::project(key, call.span, loop_depth, Vec::new(), Some(class))
                     });
                 }
+                // Each validator runs, so none is an alternative of another.
+                for (validator, always) in self.validators_of(bb, symbol, call) {
+                    let target = CallTarget::Project(vec![validator]);
+                    let mut site = self.site(bb, target, false, call.span);
+                    site.complete &= always;
+                    self.sites.push(site);
+                }
                 if self.opt_in.unawaited_handoffs {
                     self.unawaited_handoff(bb, symbol, call);
                 }
@@ -12367,20 +12374,7 @@ impl<'a> Extractor<'a> {
                         let receiver = if decl.is_classmethod {
                             ArgOrigin::default()
                         } else if let Some(new) = new_recv {
-                            let made = call.dst.map_or((None, false), |made| self.class_line(made));
-                            ArgOrigin {
-                                new_object: if new {
-                                    NewArg::New {
-                                        kind: NewKind::Own,
-                                        cond: NewCond::default(),
-                                    }
-                                } else {
-                                    NewArg::Old
-                                },
-                                class: made.0,
-                                exact: made.1,
-                                ..ArgOrigin::default()
-                            }
+                            self.made_instance(call, new)
                         } else {
                             handed_recv = call.recv_var.or(call.value);
                             let mut recv = (call.recv.clone())
