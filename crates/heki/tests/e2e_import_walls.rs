@@ -1060,6 +1060,12 @@ fn test_code_inside_the_package_is_no_crossing() {
             ],
             "walls_tests_nested"
         ),
+        serde_json::json!(["app.a.test.*", "app.a.tests.*", "app.b.c.tests.*"])
+    );
+    let four = ["app.a.tests", "app.b.tests", "app.c.test", "app.d.test"];
+    let four = four.map(|package| format!("{package}.test_a"));
+    assert_eq!(
+        excluded(&four.each_ref().map(String::as_str), "walls_tests_four"),
         serde_json::json!(["app.*.test.*", "app.*.tests.*"])
     );
     // Four test modules beside the code are too many to name.
@@ -1072,6 +1078,44 @@ fn test_code_inside_the_package_is_no_crossing() {
         report["import_walls"]["walls"][0]["entry"]["exclude"],
         Value::Null
     );
+}
+
+/// `app/foo/test.py` is code of the program for heki: only a directory is named `test` for tests.
+#[test]
+fn a_tests_wall_excludes_no_module_of_the_program() {
+    let with = |packages: &[&str], imports: &[String]| {
+        let mut tree = tested("tests", 5, 3);
+        tree.module("app.foo.test", imports);
+        for package in packages {
+            tree.module(&format!("{package}.test_a"), &["tests.test_0".to_owned()]);
+        }
+        tree
+    };
+    let one = ["app.bar.test"];
+    let crossed = with(&one, &["tests.test_2".to_owned()]);
+    let p = crossed.write("walls_test_module_crossed");
+    assert_eq!(
+        recommended(&p)["import_walls"]["walls"],
+        serde_json::json!([])
+    );
+    assert!(!enabled(&p).contains("import-boundaries"));
+    // Without the import the wall names the test package alone, so that a later import fails.
+    let p = with(&one, &[]).write("walls_test_module");
+    assert!(
+        enabled(&p).contains("\nexclude = [\"app.bar.test.*\"]\n"),
+        "{}",
+        p.read("heki.toml")
+    );
+    p.write("app/foo/test.py", "import tests.test_2\n");
+    let (code, stdout) = concise(&p);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(
+        stdout.starts_with("app/foo/test.py:1:8: IMP201 "),
+        "{stdout}"
+    );
+    // More test packages than a wall names take a pattern, which would match the module.
+    let four = ["app.a.test", "app.b.test", "app.c.test", "app.d.test"];
+    assert_eq!(with(&four, &[]).walls("walls_test_module_four"), []);
 }
 
 #[test]

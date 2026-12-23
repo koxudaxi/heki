@@ -274,24 +274,32 @@ impl<'a> Structure<'a> {
         })
     }
 
-    /// Patterns of the test code inside the root package: its test packages, and the test modules
-    /// beside the code when they are few.
+    /// Patterns of the test code inside the root package: each test package and each test module
+    /// beside the code by its name, when they are few. Of more, the names test packages have, and
+    /// the modules are left out.
     fn tests_inside(&self) -> Vec<String> {
-        let (mut packages, mut modules) = (BTreeSet::new(), BTreeSet::new());
+        let (mut packages, mut names, mut modules) =
+            (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
         for test in self.tests.iter().filter(|t| is_below(t, &self.root)) {
-            let below = &test[self.root.len() + 1..];
-            let package =
-                (below.split('.').enumerate()).find(|(_, segment)| TEST_PACKAGES.contains(segment));
-            match package {
-                Some((0, name)) => packages.insert(self.below_root(&format!("{name}.*"))),
-                Some((_, name)) => packages.insert(self.below_root(&format!("*.{name}.*"))),
-                None => modules.insert(test.clone()),
-            };
+            let parts: Vec<&str> = test.split('.').collect();
+            let below = &parts[self.depth..];
+            match below.iter().position(|part| TEST_PACKAGES.contains(part)) {
+                Some(at) => {
+                    packages.insert(format!("{}.*", parts[..=self.depth + at].join(".")));
+                    let anywhere = if at == 0 { "" } else { "*." };
+                    names.insert(self.below_root(&format!("{anywhere}{}.*", below[at])));
+                }
+                None => {
+                    modules.insert(test.clone());
+                }
+            }
         }
         if packages.len() + modules.len() <= MAX_PATTERNS {
             packages.extend(modules);
+            return packages.into_iter().collect();
         }
-        packages.into_iter().collect()
+        let few = packages.len() <= MAX_PATTERNS;
+        (if few { packages } else { names }).into_iter().collect()
     }
 
     /// The packages only the modules assembling the program import, each importing the rest: the

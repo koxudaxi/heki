@@ -11,6 +11,7 @@ mod structure;
 
 use super::block::{ProposedContract, set_keys};
 use super::{blind_spots::Code, contracts::unique_name, source_roots::Renamed};
+use crate::NamePart;
 use crate::project::{Indexed, ParsedFile, Project, rel_posix};
 use crate::selection::RuleSelection;
 use heki_diagnostics::{Diagnostic, Stylesheet};
@@ -182,6 +183,13 @@ pub(super) fn withheld(
     }
 }
 
+/// Whether the importers `rule` leaves out are also one of `modules`.
+fn excludes_one_of(rule: &ImportBoundaryRule, modules: &[&str]) -> bool {
+    (rule.excluded_importers())
+        .filter_map(|(_, text)| NamePart::new(text, text, "import-boundaries.exclude").ok())
+        .any(|pattern| modules.iter().any(|module| pattern.is_match(module)))
+}
+
 impl ImportWalls {
     /// The walls the project `discovery` analyzed shows that its configuration does not declare.
     pub(super) fn of(discovery: &Indexed) -> Self {
@@ -189,10 +197,13 @@ impl ImportWalls {
         let graph = ImportGraph::build(discovery.index.files.values(), &discovery.decls);
         let files = discovery.project.files.iter();
         let files: FxHashMap<&Path, &ParsedFile> = files.map(|f| (f.path.as_path(), f)).collect();
-        let (mut modules, mut tests) = (Vec::new(), Vec::new());
+        let (mut modules, mut tests, mut production) = (Vec::new(), Vec::new(), Vec::new());
         for id in 0..graph.module_count() {
             let (name, path) = (graph.name(ModuleRef::Project(id)), graph.path(id));
             let code = Code::of(&rel_posix(path, &env.root), &env.cfg.test_files);
+            if code != Code::Test {
+                production.push(name);
+            }
             if !crate::names_module_literally(name) {
                 continue;
             }
@@ -228,6 +239,10 @@ impl ImportWalls {
         let configured = &env.cfg.import_boundaries;
         let mut taken: FxHashSet<String> = configured.iter().map(|r| r.name.clone()).collect();
         for shown in structure.walls() {
+            // The wall would hide an import of the tests in such a module, a `test.py` for one.
+            if shown.form == WallForm::Tests && excludes_one_of(&shown.rule, &production) {
+                continue;
+            }
             let (keeps, instead) = described(&shown, &structure.root);
             let mut rule = shown.rule;
             let forbids = |r: &ImportBoundaryRule, m| r.forbid_imports.contains(m);
