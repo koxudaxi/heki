@@ -1254,6 +1254,17 @@ fn a_module_entry_names_the_modules_like_it() {
         nearest(&p),
         ["; `backend.shop.api.*` or `other.shop.api.*` exist"]
     );
+    // A directory whose name is no pattern is no suggestion, and no invalid configuration.
+    let p = Project::new("modules_alike_broken");
+    p.write(
+        "heki.toml",
+        "[[import-boundaries]]\nname = \"abs\"\nrelative-imports = [\"shop.api.*\"]\n\n\
+         [[effect-boundaries]]\nname = \"pure\"\nscopes = [\"shop.api.*\"]\n\
+         forbid = [\"reads-environment\"]\n",
+    )
+    .write("broken[/shop/api/views.py", "X = 1\n")
+    .write("other/shop/api/views.py", "X = 1\n");
+    assert_eq!(nearest(&p), ["; `other.shop.api.*` exists"; 2]);
 }
 
 /// A namespace package has no code of its own: named alone where a contract lists the code it

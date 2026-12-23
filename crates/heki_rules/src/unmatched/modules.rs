@@ -4,7 +4,9 @@
 
 use super::{Key, MAX_NAMED, Missing, ProjectNames, Shape, TableOf, UnmatchedEntry};
 use crate::imp_rules::layers::{LAYERS_CONTEXT, Layers};
-use crate::{CheckContext, NamePart, RuleConfigError, has_glob_syntax};
+use crate::{
+    CheckContext, NamePart, RuleConfigError, has_glob_syntax, names_module_literally,
+};
 use heki_effect::FileSummary;
 use heki_env::LayerTable;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -63,7 +65,8 @@ impl ProjectNames<'_> {
 }
 
 /// The modules of the analyzed files by the package above them (`""` for the top-level ones) and
-/// by their last name, each list in the order of the names.
+/// by their last name, each list in the order of the names: those an entry can name, as a
+/// directory may be named `old[1]`.
 pub(super) struct ModuleNames<'a> {
     below: FxHashMap<&'a str, Vec<&'a str>>,
     by_last: FxHashMap<&'a str, Vec<&'a str>>,
@@ -71,7 +74,8 @@ pub(super) struct ModuleNames<'a> {
 
 impl<'a> ModuleNames<'a> {
     fn new(modules: &FxHashSet<&'a str>) -> Self {
-        let mut sorted: Vec<&'a str> = modules.iter().copied().collect();
+        let names = modules.iter().copied();
+        let mut sorted: Vec<&'a str> = names.filter(|name| names_module_literally(name)).collect();
         sorted.sort_unstable();
         let mut out = Self {
             below: FxHashMap::default(),
@@ -94,11 +98,11 @@ pub(super) fn nearest_modules<'a>(
     names: &mut ProjectNames<'a>,
     entry: &str,
     names_some: impl Fn(&ProjectNames<'a>, &str) -> Result<bool, RuleConfigError>,
-) -> Result<Vec<String>, RuleConfigError> {
+) -> Vec<String> {
     let literal = entry.split('.').take_while(|part| !has_glob_syntax(part));
     let literal: Vec<&str> = literal.collect();
     let Some(&last) = literal.last() else {
-        return Ok(Vec::new());
+        return Vec::new();
     };
     let modules = &names.modules;
     let known = (names.module_names).get_or_insert_with(|| ModuleNames::new(modules));
@@ -128,11 +132,12 @@ pub(super) fn nearest_modules<'a>(
     }
     let mut out = Vec::new();
     for pattern in like {
-        if out.len() < MAX_NAMED && names_some(names, &pattern)? {
+        // The name of a directory (`<old>`) may be none the key takes.
+        if out.len() < MAX_NAMED && names_some(names, &pattern).unwrap_or(false) {
             out.push(pattern);
         }
     }
-    Ok(out)
+    out
 }
 
 /// Add to `found` the entries of `keys` that name a package alone in a key where that leaves
@@ -294,7 +299,7 @@ pub(super) fn judge_module<'a>(
     if names_some(names, entry)? {
         return Ok(None);
     }
-    let nearest = nearest_modules(names, entry, names_some)?;
+    let nearest = nearest_modules(names, entry, names_some);
     Ok(Some(Missing::new("module".to_owned(), nearest)))
 }
 
@@ -380,7 +385,7 @@ pub(super) fn judge_package(
     if names_some(names, entry)? {
         return Ok(None);
     }
-    let nearest = nearest_modules(names, entry, names_some)?;
+    let nearest = nearest_modules(names, entry, names_some);
     let names_no = "package with modules below it".to_owned();
     Ok(Some(Missing::new(names_no, nearest)))
 }

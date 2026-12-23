@@ -2127,7 +2127,7 @@ fn judge<'a>(
                 Some(held) => held,
                 None => names_definition(cx, names, definition, module, context)?,
             })
-        })?;
+        });
     }
     Ok(Some(Missing::new(
         definition.names_no().to_owned(),
