@@ -71,8 +71,8 @@ pub use selection::{
 };
 pub(crate) use sites::{FnSites, SitesBySpan};
 pub use snapshot::{
-    ApiSnapshot, SNAPSHOT_FILE, SnapshotError, SummarySnapshot, directories_asked,
-    placed_report_files,
+    ApiSnapshot, SNAPSHOT_FILE, SNAPSHOT_RULES, SnapshotError, SummarySnapshot, directories_asked,
+    has_snapshot, placed_report_files, runs_on,
 };
 pub use unit::ModuleUnit;
 
@@ -1774,16 +1774,6 @@ pub(crate) struct CheckContext<'a> {
     /// [`CheckExtras::covered`].
     covered: Option<&'a (dyn Fn(&str) -> bool + Sync)>,
 }
-
-/// Whether [`check_project`] runs the rule `code` on the file at the project-relative `rel_path`:
-/// `selection` enables it there, and `MUT103` and `IMP107` also need the summary snapshot they
-/// compare with (`snapshot`).
-pub fn runs_on(selection: &RuleSelection, snapshot: bool, code: &str, rel_path: &str) -> bool {
-    selection.is_enabled_for(code, rel_path) && (!SNAPSHOT_RULES.contains(&code) || snapshot)
-}
-
-/// The rules that compare with the summary snapshot: they run only when one is loaded.
-pub const SNAPSHOT_RULES: [&str; 2] = ["MUT103", "IMP107"];
 
 /// Whether `--fix` applies the fix of `d` without options, and the language server offers it as
 /// the preferred quick fix: a `safe` + `unconditional` rule's, or a suppression report's.

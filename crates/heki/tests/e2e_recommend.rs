@@ -965,6 +965,44 @@ fn rules_worth_enabling_follow_the_policy() {
     );
 }
 
+/// `ALL` selects `MUT103` and withholds its reports, which are heuristic: `--all` lists it while
+/// it has one to show, as it lists the other rules.
+#[test]
+fn a_snapshot_rule_that_withholds_a_report_is_advice() {
+    let p = Project::new("advice_snapshot_withheld");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"ALL\"]\n",
+    )
+    .write("api.py", "def add(items, x):\n    return items + [x]\n");
+    let (code, _, stderr) = p.heki(&["snapshot", "--write"]);
+    assert_eq!(code, 0, "{stderr}");
+    let listed = || -> Option<String> {
+        let (code, stdout, stderr) = p.heki(&["recommend", "--all"]);
+        assert_eq!(code, 0, "{stderr}");
+        let line = stdout.lines().find(|l| l.starts_with("  MUT103: "));
+        line.map(str::to_owned)
+    };
+    assert_eq!(listed(), None);
+    p.write(
+        "api.py",
+        "def add(items, x):\n    items.append(x)\n    return items\n",
+    );
+    assert_eq!(
+        listed().as_deref(),
+        Some(
+            "  MUT103: a snapshot file exists at the project root: select `MUT103` \
+             (`extend-select = [\"MUT103\"]` or `--select MUT103`) to compare without overwriting it."
+        )
+    );
+    // Named, it shows the report itself.
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"ALL\"]\nextend-select = [\"MUT103\"]\n",
+    );
+    assert_eq!(listed(), None);
+}
+
 /// `MUT118`'s reference report, a bug no measurement covers: the block enables it and says so.
 /// `MUT108` is measured with real harm below 10%: the block lists it and does not enable it.
 #[test]

@@ -256,7 +256,7 @@
           "minimum": 0
         },
         "heuristic_reports_withheld": {
-          "description": "The heuristic reports of exact rules withheld because lint.heuristic is off.",
+          "description": "The heuristic reports withheld because lint.heuristic is off, without those the baseline allows.",
           "type": "integer",
           "minimum": 0
         },

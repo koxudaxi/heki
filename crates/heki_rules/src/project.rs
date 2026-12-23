@@ -2244,7 +2244,7 @@ impl Indexed {
     pub fn rules_run(&self) -> RulesRun<'_> {
         RulesRun {
             selection: &self.selection,
-            snapshot: self.snapshot.is_some(),
+            snapshot: self.snapshot.as_ref(),
             lint: &self.project.env.cfg.lint,
         }
     }
@@ -2433,8 +2433,8 @@ fn on_suppression_comment(code: &str) -> bool {
 #[derive(Clone, Copy)]
 pub struct RulesRun<'a> {
     pub selection: &'a RuleSelection,
-    /// Whether the check compared with a summary snapshot.
-    pub snapshot: bool,
+    /// The summary snapshot the check compared with.
+    pub snapshot: Option<&'a SummarySnapshot>,
     pub lint: &'a LintConfig,
 }
 

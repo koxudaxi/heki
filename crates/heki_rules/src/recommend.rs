@@ -175,7 +175,7 @@ impl Discovery {
             .collect();
         let run = RulesRun {
             selection: current,
-            snapshot: self.analyzed.snapshot.is_some(),
+            snapshot: self.analyzed.snapshot.as_ref(),
             lint: &env.cfg.lint,
         };
         retain_unsuppressed(&mut reports, files, &run);

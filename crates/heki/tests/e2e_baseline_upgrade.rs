@@ -699,6 +699,33 @@ fn an_upgrade_is_refused_where_the_selection_leaves_out_rules_the_configuration_
     );
 }
 
+/// The configuration runs `MUT103` where the saved snapshot holds the effect summaries it compares
+/// with, so its entries are refused there. Without them no run judges the rule.
+#[test]
+fn an_upgrade_reads_whether_the_saved_snapshot_holds_what_mut103_compares_with() {
+    for (name, written_with, refused) in [
+        ("up_snapshot_effects", "MUT103", true),
+        ("up_snapshot_api_only", "EFF101", false),
+    ] {
+        let p = ruled(
+            name,
+            "select = [\"EFF101\", \"MUT103\"]",
+            &[sleeping("MUT103", "a.py", "handler")],
+        );
+        let config = p.read("pyproject.toml");
+        p.write(
+            "pyproject.toml",
+            &config.replace("\"MUT103\"", &format!("\"{written_with}\"")),
+        );
+        assert_eq!(p.heki(&["snapshot", "--write"]).0, 0);
+        p.write("pyproject.toml", &config);
+        let (code, stdout, stderr) = upgrade(&p, &["--select", "EFF101"]);
+        assert_eq!(code, if refused { 2 } else { 0 }, "{stdout}{stderr}");
+        let named = "of rules this run leaves out: a.py::handler MUT103 `time.sleep`\n";
+        assert_eq!(stderr.contains(named), refused, "{stderr}");
+    }
+}
+
 /// A group entry is refused where `--select` leaves its rule out. A rule the configuration turns
 /// off for one module of the group never judged the entry as a whole, and it goes as before.
 #[test]

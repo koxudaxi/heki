@@ -513,8 +513,9 @@ error: baseline entry app/x.py::f MUT204 `app.db.Session.commit` can shrink 2 ->
   each. An entry of a rule the run left off (not selected, `per-file-ignores`) keeps its
   note. A run over part of the project judges the
   entries of the files below its paths, and `--touched` the entries in view.
-- A heuristic report that the run withholds (an exact rule's report without `--heuristic`)
-  counts for its entry, so an entry it fills is no error.
+- A heuristic report that the run withholds (without `--heuristic`, one of a default rule or of a
+  rule that `ALL` or a prefix selects) counts for its entry, so an entry it fills cannot shrink,
+  and `--update-baseline` keeps it. The update records no withheld report that has no entry.
 
 ### Reasons for entries
 

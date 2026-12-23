@@ -135,7 +135,8 @@ struct Diagnostics {
     /// The diagnostics past `limit_bytes` of concise lines.
     omitted: usize,
     limit_bytes: usize,
-    /// The heuristic reports of exact rules withheld because `lint.heuristic` is off.
+    /// The heuristic reports withheld because `lint.heuristic` is off, without those the
+    /// baseline allows.
     heuristic_reports_withheld: usize,
     /// The note on them ([`heuristic_hint`]), when the run has one.
     #[serde(skip)]
@@ -173,12 +174,14 @@ pub(crate) fn run(args: &CheckArgs, question: &str) -> Result<ExitCode> {
     if let Some(touched) = &touched {
         touched.warn(args.output_format);
     }
-    baseline.keep_shown(&mut diags, &project.baseline_key(), touched.as_ref())?;
+    let (key_path, touched_files) = (project.baseline_key(), touched.as_ref());
+    let shown = baseline.withheld_shown(&diags, &withheld, &key_path, touched_files);
+    baseline.keep_shown(&mut diags, &withheld, &key_path, touched_files)?;
     let baseline = baseline.path;
     fold_root_causes(&mut diags);
     show_paths(&mut diags, &std::env::current_dir().unwrap_or_default());
     let selection = &indexed.selection;
-    let withheld = Touched::shown(touched.as_ref(), &withheld);
+    let withheld = heki_rules::FoldedCount::of(&shown);
     let told = heki_rules::shows_next_steps(&project.env.cfg, baseline.is_some())
         || crate::check::selectors(&args.analysis).chosen();
     let prompt = Prompt {

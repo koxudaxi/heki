@@ -745,7 +745,7 @@ a.py:6:12: unused-suppression [error] No `EFF101` report on this line to suppres
 - A code is judged only when its rule ran on the file. A rule that did not run reported nothing a
   suppression could match, so its codes are never reported: an opt-in rule not selected, a
   rule `--select` leaves out or `per-file-ignores` turns off in the file, and `MUT103` without
-  its summary snapshot.
+  a summary snapshot that holds effect summaries.
 - A code that names no heki rule is another tool's and stays: `F401` in `# noqa: F401, EFF101`.
   A suppression without codes is never reported as unused: a bare `# heki: ignore` covers rules
   that did not run, and a bare `# noqa` belongs to Ruff as much as to heki.

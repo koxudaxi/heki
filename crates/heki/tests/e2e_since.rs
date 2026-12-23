@@ -479,6 +479,23 @@ fn since_counts_only_the_withheld_reports_of_the_change() {
     let (_, _, stderr) = r.since_head(&[]);
     assert!(stderr.contains(note), "{stderr}");
 
+    // A withheld report the baseline allows is not counted, and one it does not allow is, beside
+    // a report to compare.
+    let recorded = ["--select", "EFF", "--baseline", "b.toml"];
+    let update = [&recorded[..], &["--heuristic", "--update-baseline"]].concat();
+    let (code, _, stderr) = r.check(&update);
+    assert_eq!(code, 0, "{stderr}");
+    let (code, stdout, stderr) = r.since_head(&recorded);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(!stderr.contains("Not shown:"), "{stderr}");
+    let four =
+        three.replace("waits", "naps") + "\n\nasync def idles(delay):\n    time.sleep(delay)\n";
+    r.write("app.py", &four);
+    let (code, _, stderr) = r.since_head(&recorded);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stderr.contains(note), "{stderr}");
+    r.write("app.py", &three);
+
     // Without `--since` a text run counts the whole project, and the other formats have no note.
     let (_, _, stderr) = r.check(&["--output-format", "concise"]);
     assert!(

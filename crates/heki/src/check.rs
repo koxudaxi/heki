@@ -4,6 +4,9 @@
 //! are reported), a baseline update refused, or pending `--diff` changes, 2 configuration / I/O /
 //! unknown rule errors.
 
+mod upgradable;
+
+use self::upgradable::upgradable;
 use crate::cache::{BaselineInput, Cache, Captured, Command, Findings, Key};
 use crate::color::{print_part, stderr_styles, stdout_styles};
 use crate::failure;
@@ -16,9 +19,9 @@ use anyhow::{Result, bail};
 use heki_ast::LineIndex;
 use heki_diagnostics::{
     BaselineKey, BaselineUpgrade, BaselineVersion, Cell, CountUnit, Diagnostic, EntryContract,
-    FileLines, Groups, KeyCounts, NoticeKind, RatchetBaseline, RatchetComparison, Regression,
-    Release, RunNotice, StaleEntry, Stylesheet, Tally, TextEdit, UpgradeCause, baseline_contracts,
-    baseline_counts, fix_python_source, github_escape, path_bytes, path_text, unified_diff,
+    FileLines, Groups, NoticeKind, RatchetBaseline, RatchetComparison, Regression, RunNotice,
+    StaleEntry, Stylesheet, Tally, TextEdit, UpgradeCause, baseline_contracts, baseline_counts,
+    fix_python_source, github_escape, path_bytes, path_text, unified_diff,
 };
 use heki_effect::ProjectIndex;
 use heki_env::problem::INVALID_SYNTAX;
@@ -260,7 +263,7 @@ impl Analyzed {
     fn rules_run(&self) -> RulesRun<'_> {
         RulesRun {
             selection: &self.selection,
-            snapshot: self.snapshot.is_some(),
+            snapshot: self.snapshot.as_ref(),
             lint: &self.project.env.cfg.lint,
         }
     }
@@ -916,12 +919,6 @@ impl Touched {
         touched.is_none_or(|t| t.files.contains(&d.path))
     }
 
-    /// How many of `diags` a run with `touched` shows, counted as output prints them: reports
-    /// sharing a root cause folded into one ([`heki_rules::FoldedCount`]).
-    pub(crate) fn shown(touched: Option<&Self>, diags: &[Diagnostic]) -> heki_rules::FoldedCount {
-        heki_rules::FoldedCount::of(diags.iter().filter(|d| Self::shows(touched, d)))
-    }
-
     /// Drop the reports of `diags`, the reports left after a baseline when `compared`, that a run
     /// with these files does not show: those that touch no touched file, and none after a
     /// baseline. An entry counts every report of its key, so a regression fails wherever it is.
@@ -1095,7 +1092,7 @@ fn fix_in_memory(
     let last = loop {
         let mut shown = a.found.diags.clone();
         let key_path = a.project.baseline_key();
-        baseline.keep_shown(&mut shown, &key_path, a.touched.as_ref())?;
+        baseline.keep_shown(&mut shown, &a.found.withheld, &key_path, a.touched.as_ref())?;
         if let Some(since) = &a.since {
             a.analysis = a.analysis.filter(|_| !since.compares(&shown, &a.project));
             since.keep(&mut shown, &a.found.diags, a.run());
@@ -1535,115 +1532,6 @@ impl Unparsed {
     }
 }
 
-/// The refusal of an upgrade that would stamp this release on entries it does not judge: the
-/// first [`recommend::MAX_EXAMPLES`] of `entries` are named, and `cause` says what leaves them
-/// out.
-fn leaves_out(path: &Path, entries: &[&BaselineKey], cause: &str, help: &str) -> Problem {
-    let mut named: Vec<String> = (entries.iter().take(recommend::MAX_EXAMPLES))
-        .map(|key| key.to_string())
-        .collect();
-    if entries.len() > recommend::MAX_EXAMPLES {
-        named.push("...".to_owned());
-    }
-    Problem::new(format!(
-        "baseline `{}` has {} entry(ies) {cause}: {}",
-        shown_text(path),
-        entries.len(),
-        named.join("; ")
-    ))
-    .help(help)
-    .docs(Docs::Baselines)
-}
-
-/// The entries of `baseline` that a command line which narrows the rules keeps this run from
-/// judging: the configuration alone (no `--select`, `--ignore` or `--no-heuristic`) runs their
-/// rule on all their files, and `run` does not. The upgrade would remove them as matching no
-/// report. An entry the configuration itself turns off (`select`, `per-file-ignores`,
-/// `lint.heuristic`) and one of a rule heki does not have are judged by no run: they go as
-/// before.
-fn narrowed_out<'b, T, C>(
-    baseline: &'b RatchetBaseline,
-    project: &Project<T, C>,
-    run: RulesRun<'_>,
-) -> Result<Vec<&'b BaselineKey>> {
-    let configured = selection(&Selectors::default(), project)?;
-    let configured = RulesRun {
-        selection: &configured,
-        snapshot: run.snapshot || project.env.root.join(SNAPSHOT_FILE).exists(),
-        lint: run.lint,
-    };
-    let scope = project.scope();
-    Ok((baseline.counts.keys())
-        .filter(|key| {
-            let files = scope.entry_files(key).0;
-            configured.runs_entry_rule(key, &files) && !run.runs_entry_rule(key, &files)
-        })
-        .collect())
-}
-
-/// Whether `heki baseline upgrade` may rewrite `baseline`, recorded at `path`, from the run
-/// `run` over `project`: an older heki wrote it, or it does not say, the paths of the run cover
-/// every entry ([`Project::covers_entry`]), the run runs the rule of every entry that the
-/// configuration runs ([`narrowed_out`]), and no entry waits for a file that does not parse
-/// (`unparsed`). The upgraded file names this heki as the writer of every entry, so it holds no
-/// entry the run did not see. A project that checks part of its tree upgrades its baseline over
-/// that part.
-fn upgradable<T, C>(
-    path: &Path,
-    baseline: &RatchetBaseline,
-    project: &Project<T, C>,
-    unparsed: &Unparsed,
-    run: RulesRun<'_>,
-) -> Result<()> {
-    if let Some(writer) = baseline.written_by.filter(|_| !baseline.upgradable()) {
-        return Err(Problem::new(format!(
-            "baseline `{}` was written by heki {writer}, and this is heki {}: there is nothing to upgrade",
-            shown_text(path),
-            Release::RUNNING
-        ))
-        .help("run `heki baseline upgrade` once right after upgrading heki, before the baseline is written again. After that, `heki check --update-baseline --accept-moves` records sites that moved, and `--record-contract <name>` the findings of a new contract")
-        .docs(Docs::Baselines)
-        .into());
-    }
-    let covered = project.scope().covers_entry();
-    let left_out: Vec<&BaselineKey> = (baseline.counts.keys()).filter(|k| !covered(k)).collect();
-    if !left_out.is_empty() {
-        return Err(leaves_out(
-            path,
-            &left_out,
-            "the paths of this run leave out",
-            "`heki baseline upgrade` rewrites every entry: give it the paths the baseline was recorded over, or none for the whole project",
-        )
-        .into());
-    }
-    let narrowed = narrowed_out(baseline, project, run)?;
-    if !narrowed.is_empty() {
-        return Err(leaves_out(
-            path,
-            &narrowed,
-            "of rules this run leaves out",
-            "`heki baseline upgrade` rewrites every entry: run it with the rules the configuration runs, without a `--select`, `--ignore` or `--no-heuristic` that leaves out the rule of an entry",
-        )
-        .into());
-    }
-    let waiting: BTreeSet<&str> = (baseline.counts.keys())
-        .flat_map(|key| unparsed.files_of(key))
-        .collect();
-    if !waiting.is_empty() {
-        let files: Vec<String> = waiting.iter().map(|f| format!("`{f}`")).collect();
-        return Err(Problem::new(format!(
-            "baseline `{}` has entries in {} file(s) that do not parse or decode: {}",
-            shown_text(path),
-            waiting.len(),
-            files.join(", ")
-        ))
-        .help("`heki baseline upgrade` upgrades the entries of the files it analyzes: repair these files, which `heki check` reports as `invalid-syntax`, and run it again")
-        .docs(Docs::Baselines)
-        .into());
-    }
-    Ok(())
-}
-
 /// Print what `heki baseline upgrade` changed of the baseline at `path`: each change on stdout
 /// with `--output-format json`, else a summary line and the changes counted by cause and rule,
 /// one aligned row per cause.
@@ -1823,17 +1711,21 @@ impl RunBaseline {
     /// never holds, wherever they are; without one, in a `--touched` run, those that touch a
     /// touched file. Returns the comparison with the baseline, with the number of reports its
     /// entries hold back; legacy entries compare in their own unit, before `--update-baseline`
-    /// rewrites them.
+    /// rewrites them. `withheld` are the reports the run withholds.
     pub(crate) fn keep_shown(
         &self,
         diags: &mut Vec<Diagnostic>,
+        withheld: &[Diagnostic],
         key_path: &dyn Fn(&Path) -> String,
         touched: Option<&Touched>,
     ) -> Result<Option<(RatchetComparison, usize)>> {
         let compared = match (&self.path, &self.recorded) {
-            (Some(bp), Some(baseline)) => {
-                Some(compare_with_baseline(bp, baseline, diags, key_path)?)
-            }
+            (Some(bp), Some(baseline)) => Some(compare_with_baseline(
+                bp,
+                baseline,
+                (diags, withheld),
+                key_path,
+            )?),
             _ => None,
         };
         if let Some(touched) = touched {
@@ -1841,20 +1733,43 @@ impl RunBaseline {
         }
         Ok(compared)
     }
+
+    /// The reports of `withheld` that the run would show if it withheld none, where `diags` are
+    /// the others before [`Self::keep_shown`].
+    pub(crate) fn withheld_shown(
+        &self,
+        diags: &[Diagnostic],
+        withheld: &[Diagnostic],
+        key_path: &dyn Fn(&Path) -> String,
+        touched: Option<&Touched>,
+    ) -> Vec<Diagnostic> {
+        match &self.recorded {
+            Some(baseline) => baseline.past_entries(diags, withheld, key_path),
+            None => (withheld
+                .iter()
+                .filter(|d| Touched::shows(touched, d))
+                .cloned())
+            .collect(),
+        }
+    }
 }
 
 /// Keep the reports of `diags`, every report of a run, that the Ratchet baseline `baseline` (read
 /// from `bp`) lets the run show: those of the keys past their entries and those a baseline never
-/// holds. Returns the comparison, with the number of reports its entries hold back.
+/// holds. Returns the comparison, with the number of reports its entries hold back. The reports
+/// `withheld` by the run match their entries too.
 pub(crate) fn compare_with_baseline(
     bp: &Path,
     baseline: &RatchetBaseline,
-    diags: &mut Vec<Diagnostic>,
+    (diags, withheld): (&mut Vec<Diagnostic>, &[Diagnostic]),
     key_path: &dyn Fn(&Path) -> String,
 ) -> Result<(RatchetComparison, usize)> {
     never_entries_refused(bp, baseline, diags, key_path)?;
     let found = diags.len();
-    let cmp = baseline.keep_regressions(diags, key_path);
+    let own = baseline.counts_of(diags, key_path);
+    let held = baseline.held_back(&own, withheld, key_path);
+    let cmp = baseline.compare_beside(&own, &held);
+    baseline.keep_regressed(diags, key_path, &cmp.regressions);
     Ok((cmp, found - diags.len()))
 }
 
@@ -1863,7 +1778,6 @@ pub(crate) fn compare_with_baseline(
 pub(crate) struct BaselineRun<'a> {
     pub(crate) path: &'a Path,
     pub(crate) baseline: &'a RatchetBaseline,
-    pub(crate) key_path: &'a dyn Fn(&Path) -> String,
     pub(crate) run: RulesRun<'a>,
     pub(crate) scope: &'a RunScope<'a>,
     pub(crate) unparsed: &'a Unparsed,
@@ -1873,19 +1787,16 @@ impl BaselineRun<'_> {
     /// The notes and notices of the entries after the comparison `cmp`: an outdated version, the
     /// entries of no group under `lint.baseline-reasons = "required"`, and the stale entries the
     /// run judges, which `lint.baseline-exact` and `lint.report-unused-suppressions` fail.
-    /// `withheld` are the reports the run withheld, and `shown` says which stale entries a run
-    /// judges of those it covers.
+    /// `shown` says which stale entries a run judges of those it covers.
     pub(crate) fn judge(
         &self,
         cmp: &RatchetComparison,
-        withheld: &[Diagnostic],
         shown: &dyn Fn(&BaselineKey, &[BaselineKey]) -> bool,
         notices: &mut Notices,
     ) {
         let Self {
             path: bp,
             baseline,
-            key_path,
             run,
             scope,
             unparsed,
@@ -1907,11 +1818,8 @@ impl BaselineRun<'_> {
         // names.
         let covered = scope.covers_entry();
         let checked = scope.checked();
-        let withheld = baseline.counts_of(withheld, key_path);
-        let withheld = KeyCounts::of(&withheld);
-        // A report withheld because `lint.heuristic` is off still matches its entry. An entry
-        // that waits for a file that does not parse is judged by a run that reads the file, as
-        // `--update-baseline` keeps it.
+        // An entry that waits for a file that does not parse is judged by a run that reads the
+        // file, as `--update-baseline` keeps it.
         let judged = (cmp.stale_entries.iter())
             .filter(|e| covered(&e.key) && shown(&e.key, &e.within) && !unparsed.waits(&e.key));
         for entry in judged {
@@ -1922,8 +1830,7 @@ impl BaselineRun<'_> {
                 within,
             } = entry;
             let (files, _) = scope.entry_files(key);
-            let matched = *found + withheld.found(key);
-            if run.unused_entry(key, matched.count, &files, &checked) {
+            if run.unused_entry(key, found.count, &files, &checked) {
                 notices.baseline_entry(
                     "report-unused-suppressions",
                     bp,
@@ -1933,11 +1840,9 @@ impl BaselineRun<'_> {
                 );
                 continue;
             }
-            // An exact baseline holds every report of the key, the withheld ones among them.
-            let fails = run.shrinking_entry_fails(key, &files, &checked)
-                && baseline.shrinks(entry, matched);
+            let fails = run.shrinking_entry_fails(key, &files, &checked);
             let message = if within.is_empty() {
-                let (allowed, found) = tallies(*allowed, if fails { matched } else { *found }, "");
+                let (allowed, found) = tallies(*allowed, *found, "");
                 format!(
                     "baseline entry {key} can shrink {allowed} -> {found} (`--update-baseline`)"
                 )
@@ -2061,20 +1966,27 @@ fn report(
     // entries it takes groups from, what each entry allows its own code once the reports of the
     // other code of its family took their part, the report keys whose every report is of a
     // contract `--record-contract` names, and the sites `--accept-moves` moves to the other
-    // report keys from the entries the run decides.
-    let (entries_of, left_to_own_code, of_named, moves) =
+    // report keys from the entries the run decides, and the withheld reports the entries allow.
+    let (mut entries_of, left_to_own_code, of_named, moves, held_back) =
         match recorded.as_ref().filter(|_| args.update_baseline) {
             Some(b) => {
                 let own = b.counts_of(&diags, &key_path);
+                let held_back = b.held_back(&own, &analyzed.found.withheld, &key_path);
                 let of_named = named_contract_keys(b, &diags, &key_path, &contracts_of, args);
                 let moves = if args.accept_moves {
-                    let cmp = b.compare(&own);
+                    let cmp = b.compare_beside(&own, &held_back);
                     b.moves(&cmp, &own, &decided, &|key| !of_named.contains(key))
                 } else {
                     Vec::new()
                 };
                 let entries_of = b.entries_of(&diags, &key_path, &own, &moves);
-                (entries_of, b.left_to_own_code(&own), of_named, moves)
+                (
+                    entries_of,
+                    b.left_to_own_code(&own),
+                    of_named,
+                    moves,
+                    held_back,
+                )
             }
             None => Default::default(),
         };
@@ -2106,7 +2018,9 @@ fn report(
     let mut regressions = 0;
     let mut notices = Notices::new(fmt);
     let since = (analyzed.since.as_ref()).map(|since| (since, diags.clone()));
-    let compared = baseline.keep_shown(&mut diags, &key_path, touched)?;
+    let withheld = &analyzed.found.withheld;
+    let withheld_shown = baseline.withheld_shown(&diags, withheld, &key_path, touched);
+    let compared = baseline.keep_shown(&mut diags, withheld, &key_path, touched)?;
     if let Some((since, all)) = &since {
         since.keep(&mut diags, all, analyzed.run());
     }
@@ -2119,7 +2033,6 @@ fn report(
             let judged = BaselineRun {
                 path: bp,
                 baseline,
-                key_path: &key_path,
                 run: analyzed.rules_run(),
                 scope: &scope,
                 unparsed: &unparsed,
@@ -2128,7 +2041,7 @@ fn report(
             let shown = |key: &BaselineKey, within: &[BaselineKey]| {
                 in_view.as_ref().is_none_or(|v| v.shows(key, within))
             };
-            judged.judge(&cmp, &analyzed.found.withheld, &shown, &mut notices);
+            judged.judge(&cmp, &shown, &mut notices);
         }
         // An upgrade records the regressions, and `--accept-moves` and `--record-contract` the
         // ones they take: the run shows the others.
@@ -2215,6 +2128,7 @@ fn report(
             return finish(fmt, &[], ExitCode::SUCCESS);
         } else {
             let mut counts = current;
+            held_back.record(&mut counts, &mut entries_of);
             let kept_groups = Groups::of(kept.iter().map(|(entry, _)| *entry));
             // A run records every group it reports, and the entries of the files it covers.
             counts.retain(|key, _| {
@@ -2324,9 +2238,9 @@ fn report(
     let told = unconfigured || chosen;
     let withheld = if let Some((since, all)) = &since {
         since.note(fmt);
-        since.withheld(&analyzed.found.withheld, all, project, told)
+        since.withheld((withheld_shown, withheld), all, project, told)
     } else {
-        Touched::shown(touched, &analyzed.found.withheld)
+        heki_rules::FoldedCount::of(&withheld_shown)
     };
     let heuristic = heki_rules::heuristic_hint(&withheld, told, args.since.as_deref());
     if text {
@@ -2698,7 +2612,7 @@ fn checked_note(analyzed: &Analyzed) -> String {
         .filter(|r| {
             r.activation != heki_rules::Activation::Contract
                 && analyzed.selection.is_enabled(r.code)
-                && (analyzed.snapshot.is_some() || !SNAPSHOT_RULES.contains(&r.code))
+                && heki_rules::has_snapshot(analyzed.snapshot.as_ref(), r.code)
         })
         .collect();
     let contracts = analyzed.project.env.cfg.declares_contracts();

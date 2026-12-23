@@ -1407,7 +1407,7 @@ impl Workspace {
     pub fn rules_run(&self) -> RulesRun<'_> {
         RulesRun {
             selection: &self.selection,
-            snapshot: self.snapshot.is_some(),
+            snapshot: self.snapshot.as_ref(),
             lint: &self.env.cfg.lint,
         }
     }

@@ -349,7 +349,7 @@ pub(crate) fn compares_interface(
     selection: &RuleSelection,
     snapshot: Option<&SummarySnapshot>,
 ) -> bool {
-    selection.is_enabled("IMP107") && snapshot.is_some_and(|s| !s.api.modules.is_empty())
+    selection.is_enabled("IMP107") && snapshot.is_some_and(|s| s.compares("IMP107"))
 }
 
 /// The files `IMP107` may report a gone module in, or a name no statement of the module binds:
