@@ -2774,7 +2774,6 @@ impl<'f> FunctionLines<'f> {
         let ranges = ir
             .functions
             .iter()
-            .filter(|f| !f.is_module_body)
             .map(|f| FunctionRange {
                 first: lines.line(f.span.start),
                 last: lines.line(f.span.end),

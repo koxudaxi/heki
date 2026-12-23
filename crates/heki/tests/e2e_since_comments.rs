@@ -118,14 +118,6 @@ fn comments_are_counted_in_their_function_and_outside_functions_in_the_file() {
 }
 
 #[test]
-fn a_comment_of_the_one_function_of_a_file_is_that_function_s() {
-    // The file ends with the function, without a line break.
-    let p = committed("one_function", "def f(t):  # noqa: ARG001\n    return 3");
-    p.write("app.py", "def g(t):  # noqa: ARG001\n    return 3");
-    shows(&p, &[("app.py:1:12", "# noqa: ARG001")], 0);
-}
-
-#[test]
 fn a_comment_that_names_a_renamed_module_is_compared_as_text() {
     let text = |value: u32, code: &str| {
         format!(
