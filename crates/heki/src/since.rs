@@ -10,7 +10,7 @@ mod locked;
 
 use crate::check::project_wide_files;
 use crate::{CheckArgs, OutputFormat};
-use anyhow::Result;
+use anyhow::{Result, bail};
 use base::Base;
 use heki_ast::LineIndex;
 use heki_diagnostics::{Diagnostic, FileLines, RatchetBaseline, TextEdit};
@@ -129,6 +129,8 @@ pub(crate) struct SinceDiff {
     files: FxHashMap<PathBuf, LineSet>,
     /// Every file that differs, whatever its kind, the ones only one side has included.
     changed: Rc<BTreeSet<PathBuf>>,
+    /// Whether one of them is gone or was something else, such as a submodule.
+    loses_files: bool,
     base: Rc<Base>,
 }
 
@@ -152,7 +154,8 @@ impl SinceDiff {
     }
 
     /// Whether the run may have a report the base did not have: a Python file, a submodule, an
-    /// ignore file or a settings file ([`project_wide_files`]) changed, moved or is gone. A run
+    /// ignore file or a settings file ([`project_wide_files`]) changed or moved, or any file is
+    /// gone: only the base knows whether it was, say, the manifest of a workspace member. A run
     /// also has a report of its own when it compares a snapshot or judges the entries of
     /// contracts. Says whose settings the run uses ([`Self::note_settings`]).
     pub(crate) fn moves_reports<C>(
@@ -161,20 +164,26 @@ impl SinceDiff {
         env: &ProjectEnv<C>,
         compares_snapshot: bool,
     ) -> bool {
-        self.note_settings(&args.analysis, env, args.output_format);
+        self.note_settings(args, env, compares_snapshot);
         let settings: BTreeSet<PathBuf> = (project_wide_files(&args.analysis, env).iter())
             .map(|path| own_place(path))
             .collect();
         let moves = |path: &PathBuf| {
             is_python_path(path) || is_ignore_file(path) || settings.contains(path) || path.is_dir()
         };
-        compares_snapshot || env.cfg.declares_contracts() || self.changed.iter().any(moves)
+        compares_snapshot
+            || env.cfg.declares_contracts()
+            || self.loses_files
+            || self.changed.iter().any(moves)
     }
 
-    /// The disk with the files the run analyzes whatever its ignore files say, when they changed
-    /// under a locked run.
-    pub(crate) fn tree(&self) -> Option<ProjectTree> {
-        (self.base.kept.as_ref()).map(|kept| ProjectTree::keeping(kept.files.clone()))
+    /// The disk as the run reads it, a locked one by the settings of the base.
+    pub(crate) fn tree(&self) -> ProjectTree {
+        if self.base.locked {
+            self.base.as_shown(locked::disk())
+        } else {
+            ProjectTree::default()
+        }
     }
 
     /// Remap a file's added lines after an in-memory fix pass changes line numbers.
@@ -200,6 +209,14 @@ impl SinceDiff {
             base: Rc::clone(&self.base),
             left_out: Cell::default(),
         }
+    }
+}
+
+/// An error when a locked run has not read a settings file the base has.
+pub(crate) fn settings_were_read() -> Result<()> {
+    match heki_env::settings_files::unreadable() {
+        Some(cause) => bail!("`--locked-config`: {cause}"),
+        None => Ok(()),
     }
 }
 
@@ -364,8 +381,10 @@ impl ResolvedSince {
         project: &ProjectSources<()>,
         told: bool,
     ) -> FoldedCount {
+        if !told || withheld.is_empty() {
+            return FoldedCount::default();
+        }
         let mut new = withheld.to_vec();
-        new.retain(|_| told);
         if let Some(Ok([_, old])) = self.base.reports.get() {
             self.leave_out(&mut new, &[all, withheld].concat(), old, project);
         } else {
@@ -433,17 +452,27 @@ pub(crate) fn collect(
     ];
     let diff_out = run_git(&repo_root, &diff_args)?;
     let mut raw_files = parse_unified_zero_diff(&diff_out);
-    let untracked = ["ls-files", "--others", "--exclude-standard", "-z"];
-    let untracked = run_git(&repo_root, &untracked)?;
+    let mut base = Base::new(repo_root.clone(), base_oid);
+    if locked {
+        locked::lock_settings(&base.repo_root, &base.oid)?;
+        base.ignore_files = locked::IgnoreFiles::of(&base.repo_root, &base.oid)?;
+        base.locked = true;
+    }
+    let untracked = locked::untracked(&repo_root, base.ignore_files.as_ref())?;
     let untracked = untracked.split_terminator('\0').map(Path::new);
     raw_files.extend(
         (untracked.clone().filter(|rel| is_python_path(rel)))
             .map(|rel| (rel.to_path_buf(), LineSet::All)),
     );
-    let differing = ["diff", "--name-only", "--no-renames", "-z", "--no-ext-diff"];
-    let differing = run_git(&repo_root, &[&differing[..], &[&base_oid, "--"]].concat())?;
-    let differing = differing.split_terminator('\0').map(Path::new);
-    let changed: BTreeSet<PathBuf> = (differing.chain(untracked))
+    let differing = base.differing("--no-renames --ignore-submodules=none", &[])?;
+    // `:<mode of the base> <mode now> <blob of the base> <blob now> <status>`, then the path.
+    let mut fields = differing.split_terminator('\0');
+    let (mut paths, mut loses_files) = (Vec::new(), false);
+    while let (Some(entry), Some(path)) = (fields.next(), fields.next()) {
+        loses_files |= entry.ends_with(['D', 'T']) || entry[1..].starts_with(base::SUBMODULE);
+        paths.push(Path::new(path));
+    }
+    let changed: BTreeSet<PathBuf> = (paths.into_iter().chain(untracked))
         .map(|rel| own_path(&repo_root.join(rel)))
         .collect();
     let mut files = FxHashMap::default();
@@ -456,19 +485,11 @@ pub(crate) fn collect(
             files.insert(canon, added);
         }
     }
-    let mut base = Base::new(repo_root, base_oid);
-    if locked {
-        locked::lock_settings(&base.repo_root, &base.oid)?;
-        base.kept = locked::kept_files(&base.repo_root, &base.oid, &changed)?;
-        base.locked = true;
-        for path in base.kept.iter().flat_map(|kept| &kept.new) {
-            files.entry(path.clone()).or_insert(LineSet::All);
-        }
-    }
     Ok(SinceDiff {
         git_ref: git_ref.to_owned(),
         files,
         changed: Rc::new(changed),
+        loses_files,
         base: Rc::new(base),
     })
 }

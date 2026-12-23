@@ -175,11 +175,11 @@ fn read_with_policy(
     overrides: Option<&FxHashMap<PathBuf, String>>,
     since: Option<&SinceDiff>,
 ) -> Result<(ProjectSources, RuleSelection, Option<SummarySnapshot>)> {
-    let tree = since.and_then(SinceDiff::tree);
+    let tree = since.map(SinceDiff::tree).unwrap_or_default();
     let mut project = Project::read(&ProjectOptions {
         paths,
         config: settings_files::known(analysis.config.as_deref()),
-        tree: tree.as_ref(),
+        tree: Some(&tree),
         working_dir: None,
         target_version: analysis.target_version.as_deref(),
         overrides,
@@ -198,13 +198,10 @@ fn read_with_policy(
         format,
         heki_rules::unselected_unresolved_warnings(&project.env.cfg, &selection),
     );
-    let snapshot = snapshot_for(
-        &selection,
-        &project.env.root,
-        settings_files::known(analysis.snapshot.as_deref()),
-        format,
-    )?;
-    project.note_data_directories(&selection, snapshot.as_ref(), &Default::default());
+    let named = settings_files::known(analysis.snapshot.as_deref());
+    let snapshot = snapshot_for(&selection, &project.env.root, named, format)?;
+    project.note_data_directories(&selection, snapshot.as_ref(), &tree);
+    crate::since::settings_were_read()?;
     Ok((project, selection, snapshot))
 }
 

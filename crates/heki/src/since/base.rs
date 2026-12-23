@@ -6,7 +6,7 @@
 //! Nothing is checked out. What git cannot tell of the base stops the analysis, and every report
 //! of the run is shown.
 
-use super::locked::Kept;
+use super::locked::{IgnoreFiles, untracked};
 use super::{ResolvedSince, SinceRun, run_git};
 use crate::check::add_file_reports;
 use anyhow::{Context as _, Result, bail};
@@ -34,8 +34,8 @@ pub(super) struct Base {
     pub(super) oid: String,
     /// Whether the run reads its settings from the base ([`super::locked`]).
     pub(super) locked: bool,
-    /// The files a locked run analyzes whatever the ignore files of the disk say.
-    pub(super) kept: Option<Kept>,
+    /// The ignore files of the base that a locked run reads, unless the disk has the same.
+    pub(super) ignore_files: Option<IgnoreFiles>,
     /// The reports as a Ratchet baseline would record them, those a run shows and those with the
     /// heuristic ones it withholds, or why there are none.
     pub(super) reports: OnceCell<Result<[RatchetBaseline; 2], String>>,
@@ -49,7 +49,7 @@ impl Base {
             repo_root,
             oid,
             locked: false,
-            kept: None,
+            ignore_files: None,
             reports: OnceCell::new(),
             renamed: OnceCell::new(),
         }
@@ -109,6 +109,14 @@ impl Base {
         Ok([shown, recorded(&mut diags)])
     }
 
+    /// `tree` as the ignore files of the run show it.
+    pub(super) fn as_shown(&self, tree: ProjectTree) -> ProjectTree {
+        match &self.ignore_files {
+            Some(files) => files.shown(tree, &self.repo_root),
+            None => tree,
+        }
+    }
+
     /// The files of the base.
     fn tree(&self) -> Result<ProjectTree> {
         let (mut gone, mut there) = (BTreeSet::new(), BTreeSet::new());
@@ -150,20 +158,14 @@ impl Base {
                 there.insert(place);
             }
         }
-        let untracked = ["ls-files", "--others", "--exclude-standard", "-z"];
-        let untracked = run_git(&self.repo_root, &untracked)?;
+        let untracked = untracked(&self.repo_root, self.ignore_files.as_ref())?;
         let untracked = untracked.split_terminator('\0');
         gone.extend(untracked.map(|path| own_path(&self.repo_root.join(path))));
-        let kept = self.kept.as_ref();
-        gone.extend(kept.iter().flat_map(|kept| kept.new.iter().cloned()));
         let blobs = Blobs::of(&self.repo_root, &[])?;
         let contents = move |path: &Path| Some(blobs.read(texts.get(path)?));
         let top = &self.repo_root;
         let tree = ProjectTree::of_commit(top, gone, there, Box::new(contents));
-        Ok(match kept {
-            Some(kept) => tree.with_kept(kept.files.clone()),
-            None => tree,
-        })
+        Ok(self.as_shown(tree))
     }
 
     /// The Python files below `root` that git takes for renamed since the base, as the diff of
@@ -185,7 +187,7 @@ impl Base {
 
     /// What `git diff --raw` with `options` lists of `paths` (of every path without one): the
     /// files of the working tree that differ from the base.
-    fn differing(&self, options: &str, paths: &[&str]) -> Result<String> {
+    pub(super) fn differing(&self, options: &str, paths: &[&str]) -> Result<String> {
         let args = ["diff", "--raw", "-z", "--no-ext-diff"].into_iter();
         let args = args.chain(options.split(' ')).chain([&*self.oid, "--"]);
         let args: Vec<&str> = args.chain(paths.iter().copied()).collect();
@@ -196,7 +198,7 @@ impl Base {
 /// The modes by which `git diff --raw` tells what is at a path.
 const ABSENT: &str = "000000";
 const LINK: &str = "120000";
-const SUBMODULE: &str = "160000";
+pub(super) const SUBMODULE: &str = "160000";
 
 /// What the files of the base and their modules are called now: a file keeps its reports when it
 /// moves, and so does code that names something in it. One that leaves the test code does not: a

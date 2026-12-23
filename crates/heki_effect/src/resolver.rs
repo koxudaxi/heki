@@ -555,8 +555,7 @@ impl Distribution {
         let setup_cfg = root.join("setup.cfg");
         let configures = || {
             files.is_file(&setup_cfg)
-                && std::fs::read_to_string(&setup_cfg)
-                    .is_ok_and(|text| heki_env::setup_cfg_builds(&text))
+                && (files.read(&setup_cfg)).is_ok_and(|text| heki_env::setup_cfg_builds(&text))
         };
         match build.filter(|b| b.declares) {
             Some(heki_env::Build {

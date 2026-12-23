@@ -19,8 +19,8 @@ pub struct ProjectTree {
     gone: BTreeSet<PathBuf>,
     /// The files the project has and the disk does not, or not as the file they are.
     there: BTreeSet<PathBuf>,
-    /// The files of [`Self::there`] the project has whatever the ignore files of the disk say.
-    kept: BTreeSet<PathBuf>,
+    /// A directory and the one that holds the ignore files of what is below it, in their places.
+    ignore_files: Option<(PathBuf, PathBuf)>,
     /// Asked only for the files an analysis reads.
     contents: Option<Box<Contents>>,
     /// The first restored file [`Self::read`] had no text of.
@@ -37,22 +37,24 @@ impl ProjectTree {
         }
     }
 
-    /// The disk with its files of `kept` in the project, whatever its ignore files say.
-    pub fn keeping(kept: BTreeSet<PathBuf>) -> Self {
-        Self::default().with_kept(kept)
+    /// The disk with other `contents`.
+    pub fn reading(contents: Box<Contents>) -> Self {
+        Self {
+            contents: Some(contents),
+            ..Self::default()
+        }
     }
 
-    /// This tree with the files of `kept` it has, whatever the ignore files of the disk say.
-    pub fn with_kept(mut self, mut kept: BTreeSet<PathBuf>) -> Self {
-        kept.retain(|path| self.is_file(path));
-        self.there.extend(kept.iter().cloned());
-        self.kept = kept;
+    /// This tree with the ignore files `stand_in` holds in place of those below `top`.
+    pub fn with_ignore_files(mut self, top: &Path, stand_in: &Path) -> Self {
+        self.ignore_files = Some((top.to_path_buf(), stand_in.to_path_buf()));
         self
     }
 
-    /// Whether the project has the file at `path` whatever the ignore files of the disk say.
-    pub fn keeps(&self, path: &Path) -> bool {
-        self.kept.contains(path)
+    /// The directory that holds the ignore files of `dir` when they are not those of the disk.
+    pub fn ignore_files_of(&self, dir: &Path) -> Option<PathBuf> {
+        let (top, stand_in) = self.ignore_files.as_ref()?;
+        Some(stand_in.join(dir.strip_prefix(top).ok()?))
     }
 
     /// The tree a commit of the repository at `top` had: the disk without `gone`, and with
@@ -105,9 +107,7 @@ impl ProjectTree {
     pub fn read(&self, path: &Path) -> io::Result<String> {
         let contents = match self.contents.as_ref().and_then(|of| of(path)) {
             Some(contents) => contents,
-            None if self.there.contains(path) && !self.keeps(path) => {
-                Err(io::ErrorKind::NotFound.into())
-            }
+            None if self.there.contains(path) => Err(io::ErrorKind::NotFound.into()),
             None => return read_source(path),
         };
         let contents = contents.inspect_err(|_| _ = self.unread.set(path.to_path_buf()))?;
