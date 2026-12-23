@@ -287,12 +287,8 @@ resolve is not followed:
 - a function outside the checked files that the catalog does not list.
 
 A class that a call makes (`type("Fake", (Quiet, Client), {})`, `types.new_class`, a metaclass
-called by its name) is outside the static binding model (R1 in
-[Rule Precision](precision.md#what-a-report-states)), which holds the classes the `class`
-statements declare. Where heki reads such a call, it takes the class as a subclass of its bases,
-as one of a `class` statement is, and it does not look for every way to make a class. A class
-made or stated in a function with a base that is a value (`class Fake(Quiet, base)`) may be a
-subclass of
+called by its name) is a subclass of its bases, as one of a `class` statement is. A class made or
+stated in a function with a base that is a value (`class Fake(Quiet, base)`) may be a subclass of
 any project class: a method it finds before that base leaves the calls of that name on other
 project classes one candidate, with no exact claim. A private name (`_start`) counts there only
 where heki reads that a project class binds it, not for a library base or for a namespace heki
@@ -336,13 +332,10 @@ that may hold another object (bound again after `global` in a function, by a sta
 it, or from another module), leaves it its default or fills it from an unpacking, a function
 hands it a parameter of its own, or code uses the function otherwise than as a callee or a class
 decorator (an alias, `partial`, `map`, a return). A name a module binds past a class body (`Local.value = 1`) holds
-that object on every MRO through the class, also one another `class` statement gives.
-
-Calling a class runs its `__init__`. A metaclass that binds `__call__` changes that (a singleton
-hands back its cached instance) and is outside the static binding model. Where a class along the
-MROs names one whose `__call__` is anything other than a `def` calling `super().__call__(...)` on
-every path, one heki cannot read, or one on another `class` statement, the call has no exact
-claim.
+that object on every MRO through the class, also one another `class` statement gives. Calling a class runs its `__init__` only where no class along its MROs
+names a metaclass that binds `__call__` (a singleton that hands back its cached instance) other
+than a `def` calling `super().__call__(...)` on every path, one heki cannot read, or one on another
+`class` statement.
 
 Two more cases stay quiet by design:
 
@@ -480,7 +473,7 @@ Missed findings close as heki learns more:
   `__package__`; `__import__("a.b")`, the package `a`, or `a.b` with a non-empty `fromlist`;
   `sys.modules["m"]`; `getattr(m, "name")` on a module, what `m.name` gives), taken to be the
   module of that name for the same reason (a custom loader, or a module putting another object
-  in `sys.modules`, is outside the static binding model), an annotation of a local that names an
+  in `sys.modules`, is not modelled), an annotation of a local that names an
   import of its own function (not a name the function binds more than once or otherwise), a
   call of a value declared `type[C]` wherever the value is held (a parameter, a local, or an
   attribute annotated in `__init__` or the class body, read in a subclass too), and, in a
@@ -746,17 +739,6 @@ async def handler(url: str) -> int:
 `__getattr__` proxies, metaclasses, classes created at run time, and framework machinery
 (validators, ORM lazy loading, dependency injection) are not modeled. heki has no
 framework-specific rules.
-
-Code that replaces a binding at run time is outside the static binding model (R1 in
-[Rule Precision](precision.md#what-a-report-states)): a function, a method, an attribute, or a
-module name replaced through `setattr`, `delattr`, or `__dict__`, a change to `sys.modules`,
-`__bases__`, `__class__`, or `__code__`, an overriding subclass made with `type()`, a
-module-level table changed through an alias, an internal method or an adapter replaced on a
-library client, and a method borrowed for an object of an unrelated class. An exact report states
-what the declared bindings do. Where code relies on such a replacement, suppress the report with
-`# heki: ignore[...]`. Where this page says what heki does on reading one of these in the source,
-it describes the analysis as it is, and heki does not look for every form. A contract still
-reports a write through `setattr`, `delattr`, or `__dict__` to a target it guards.
 
 ### The target Python version
 

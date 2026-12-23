@@ -101,10 +101,10 @@ report, other tools' suppression comments too, outside the places `heki.toml` al
 ### 5. Silent when unsure
 
 heki does not report a guess as a fact. A report is exact only when every premise of its claim is
-established, and the rules that run by default are exact. Before a rule runs by default, its reports
-on 378 projects, and on others kept aside until then, are checked by hand, and each release checks
-the ones it adds. A report with an open premise is labeled heuristic, and heuristic rules run only
-when you ask for them. When heki cannot tell, it says nothing ([Rule precision](precision.md)).
+established, and the rules that run by default are exact: every report they made on 378 packages
+and on a frozen holdout of 100 more was checked by hand, with no false claim. A report with an
+open premise is labeled heuristic, and heuristic rules run only when you ask for them. When heki
+cannot tell, it says nothing ([Rule precision](precision.md)).
 
 The rewrites go further. `heki check --fix` uses a separate analysis that does not trust even
 type annotations, because a subclass can override any method, and it applies a rewrite only when

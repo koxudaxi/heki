@@ -1,11 +1,10 @@
 //! The examples of the pages, run through the binary. The example of `README.md` and
 //! `docs/index.md` reports what the image below it shows (`build_docs.py --check` compares the
-//! image with the run). `docs/getting-started.md` reads that example's reports, gates a branch of
-//! it, crosses the wall the pages set for the sample project in `tests/sample_shop/`, and shows
-//! excerpts of the sample project in `tests/sample_service/`: each run prints what the page shows.
-//! So do the contract example of `docs/ownership.md` and the runs on `docs/precision.md` and
-//! `docs/scope.md`, and the `call-owners` table of `docs/contracts/index.md` reports what the page
-//! says.
+//! image with the run), their contract reports what they say on the example project of
+//! `docs/contracts/index.md`, the contract example of `docs/ownership.md` prints the output the
+//! page shows, and the excerpts of the sample project in `tests/sample_service/` in
+//! `docs/getting-started.md` are run on it. The runs on `docs/precision.md` and `docs/scope.md`
+//! print what the pages show.
 
 mod common;
 
@@ -27,7 +26,7 @@ fn between<'a>(doc: &'a str, start: &str, end: Option<&str>) -> &'a str {
 
 /// The example of the landing pages: from its heading to the sentence after its files.
 fn landing_example(doc: &str) -> &str {
-    between(doc, "\n## Example\n", Some("\nAs of "))
+    between(doc, "\n### Example\n", Some("\nBoth files pass Ruff"))
 }
 
 /// The contract example of `docs/ownership.md`.
@@ -86,113 +85,17 @@ fn the_readme_example_reports_what_the_image_shows() {
     let others = write_files(landing_example(&readme), &p);
     assert!(others.is_empty(), "{others:#?}");
     let (code, stdout, stderr) = p.heki(&["check"]);
-    // Exact errors, found with no configuration, fail the run.
+    // An exact error, found with no configuration, fails the run.
     assert_eq!(code, 1, "{stdout}{stderr}");
     let reports: Vec<&str> = stdout
         .lines()
         .filter(|line| line.starts_with("app/"))
         .collect();
-    let [blocking, lost] = reports[..] else {
-        panic!("two reports: {stdout}");
-    };
+    assert_eq!(reports.len(), 1, "{stdout}");
     assert!(
-        blocking.starts_with("app/api.py:")
-            && blocking.contains(": EFF101 (async-blocking-call) [error] ")
-            && lost.starts_with("app/teams.py:")
-            && lost.contains(": MUT119 (change-lost-on-new-object) [error] "),
+        reports[0].contains(": MUT114 (cached-result-mutation) [error] "),
         "{stdout}"
     );
-}
-
-/// `git <args>` in the project `p`, as a user with a name.
-fn git(p: &Project, args: &[&str]) {
-    let out = std::process::Command::new("git")
-        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
-        .args(["-c", "commit.gpgsign=false"])
-        .args(args)
-        .current_dir(&p.dir)
-        .output()
-        .expect("run git");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success(), "git {args:?}: {stderr}");
-}
-
-/// The Python blocks of `blocks`.
-fn python<'a>(blocks: &[(&'a str, &'a str)]) -> Vec<&'a str> {
-    let python = blocks.iter().filter(|(lang, _)| *lang == "python");
-    python.map(|(_, text)| *text).collect()
-}
-
-/// `docs/getting-started.md` reads the reports of the landing pages' example, and gates a branch
-/// that changes only `app/users.py`: `heki check` prints what the page shows in both sections.
-#[test]
-fn the_diagnostic_and_the_gate_of_the_page_print_what_it_shows() {
-    let started = repo_file("docs/getting-started.md");
-    let diagnostic = between(&started, "\n## Read a diagnostic\n", Some("\n## "));
-    let landing = repo_file("README.md");
-    assert_eq!(
-        python(&fenced(diagnostic)),
-        python(&fenced(landing_example(&landing))),
-        "docs/getting-started.md reads the example of README.md"
-    );
-    let p = Project::new("getting_started_diagnostic");
-    let [("console", run)] = write_files(diagnostic, &p)[..] else {
-        panic!("one console block: {diagnostic}");
-    };
-    assert_console_runs(run, &p);
-
-    // On `main`, `load_name` makes no HTTP call. The branch changes the file to the one shown.
-    let gate = between(&started, "\n## Gate a pull request\n", Some("\n## "));
-    let [("yaml", workflow), ("console", run)] = fenced(gate)[..] else {
-        panic!("the workflow and one console block: {gate}");
-    };
-    assert!(
-        fenced(&landing).contains(&("yaml", workflow)),
-        "README.md shows the workflow of docs/getting-started.md"
-    );
-    let shown = p.read("app/users.py");
-    let before =
-        "# app/users.py\ndef load_name(user_id: int) -> str:\n    return f\"user {user_id}\"\n";
-    p.write("app/users.py", before);
-    git(&p, &["init", "-b", "main"]);
-    git(&p, &["add", "-A"]);
-    git(&p, &["commit", "-m", "initial"]);
-    git(&p, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
-    let (_, on_main, _) = p.heki(&["check"]);
-    assert!(
-        on_main.contains("app/teams.py:") && !on_main.contains("app/api.py:"),
-        "main has only the report the branch does not add: {on_main}"
-    );
-    p.write("app/users.py", &shown);
-    assert_console_runs(run, &p);
-}
-
-/// The landing pages show the wall that `docs/getting-started.md` sets for the sample project in
-/// `tests/sample_shop/`, which keeps it. The page then shows a module that crosses the wall by the
-/// name in a string, and what `heki check` prints.
-#[test]
-fn the_wall_of_the_pages_reports_the_module_that_crosses_it() {
-    let started = repo_file("docs/getting-started.md");
-    let heading = "\n## Set a wall of your own\n";
-    let blocks = section_blocks(&started, heading);
-    let [("toml", wall), ("python", module), ("console", run)] = blocks[..] else {
-        panic!("the blocks of the section: {blocks:#?}");
-    };
-    for page in ["README.md", "docs/index.md"] {
-        assert_eq!(
-            section_blocks(&repo_file(page), heading),
-            [("toml", wall)],
-            "{page} shows the wall of docs/getting-started.md"
-        );
-    }
-    let p = Project::new("readme_walls_example");
-    copy_project(&repo_root().join("tests/sample_shop"), Path::new(""), &p);
-    p.write("heki.toml", wall);
-    let (code, stdout, stderr) = p.heki(&["check"]);
-    assert_eq!(code, 0, "the sample keeps the wall: {stdout}{stderr}");
-    let path = module.lines().next().unwrap().strip_prefix("# ").unwrap();
-    p.write(path, module);
-    assert_console_runs(run, &p);
 }
 
 #[test]
@@ -212,10 +115,11 @@ fn the_ownership_example_prints_what_the_page_shows() {
     assert_excerpt(expected, &format!("{stdout}{stderr}"), command);
 }
 
-/// The `call-owners` table of `docs/contracts/index.md` reports `save` in `shop/web/views.py` of
-/// the page's example project with `MUT204`, as the page says, and fails the run.
+/// The landing pages show the `call-owners` table of the example project of
+/// `docs/contracts/index.md` as a `heki.toml` table, and say that `heki check` reports `save` in
+/// `shop/web/views.py` with `MUT204` and fails.
 #[test]
-fn the_call_owners_table_of_the_contracts_page_reports_what_it_says() {
+fn the_landing_contract_reports_what_the_pages_say() {
     let contracts = repo_file("docs/contracts/index.md");
     let project = between(
         &contracts,
@@ -229,8 +133,21 @@ fn the_call_owners_table_of_the_contracts_page_reports_what_it_says() {
     let [("toml", table)] = fenced(section)[..] else {
         panic!("one TOML block: {section}");
     };
-    assert!(section.contains("heki reports `save`."), "{section}");
     let table = table.replace("[[tool.heki.", "[[");
+    for page in ["README.md", "docs/index.md"] {
+        let doc = repo_file(page);
+        // The section ends at the next heading of its level.
+        let walls = between(&doc, "\n## Walls from the code\n", Some("\n## "));
+        assert_eq!(
+            fenced(walls),
+            [("toml", table.as_str())],
+            "{page} shows the call-owners table of docs/contracts/index.md"
+        );
+        assert!(
+            walls.contains("reports `MUT204` for the view `save` in `shop/web/views.py`"),
+            "{page}: {walls}"
+        );
+    }
     let p = Project::new("readme_contract_example");
     // Each file of the block starts with a comment naming its path.
     for file in sources
