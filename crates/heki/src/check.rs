@@ -1245,7 +1245,7 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
     // It is read once, before the cache key takes its digest.
     let baseline = RunBaseline::load(args, &read.sources.env)?;
     if let Some(diff) = &since_diff
-        && !diff.moves_reports(args, &read.sources, read.snapshot.is_some())
+        && !diff.moves_reports(args, &read.sources, &read.selection)
     {
         Touched::of_run(args, &paths, &read.sources)?;
         return crate::since::finish_empty(&diff.git_ref, args, &styles);

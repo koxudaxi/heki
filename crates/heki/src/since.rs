@@ -23,7 +23,7 @@ use heki_rules::project::{
     FileError, IGNORE_FILES, INLINE_SUPPRESSION, Project, ProjectEnv, ProjectSources, canonical,
     own_path, regressed,
 };
-use heki_rules::{FoldedCount, RuleSelection, SummarySnapshot};
+use heki_rules::{FoldedCount, RuleSelection, SNAPSHOT_RULES, SummarySnapshot};
 use locked::Lock;
 use rustc_hash::FxHashMap;
 use std::borrow::Cow;
@@ -167,8 +167,9 @@ impl SinceDiff {
         &self,
         args: &CheckArgs,
         project: &ProjectSources<C>,
-        compares_snapshot: bool,
+        selection: &RuleSelection,
     ) -> bool {
+        let compares_snapshot = SNAPSHOT_RULES.iter().any(|code| selection.is_enabled(code));
         let env = &project.env;
         self.note_settings(args, env, compares_snapshot);
         let settings = settings_places(&args.analysis, env);

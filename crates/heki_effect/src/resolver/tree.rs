@@ -1,11 +1,11 @@
 //! The files of a project as its discovery and its module layout ask for them.
 
-use heki_ast::{decode_source, read_source};
+use heki_ast::decode_source;
 use std::collections::BTreeSet;
 use std::io;
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 /// The contents of the file at a path where they are not those of the disk.
 pub type Contents = dyn Fn(&Path) -> Option<io::Result<Vec<u8>>> + Send + Sync;
@@ -22,6 +22,10 @@ pub struct ProjectTree {
     ignore_files: Option<(PathBuf, PathBuf)>,
     /// Asked only for the files an analysis reads.
     contents: Option<Box<Contents>>,
+    /// The files that say where packages are and what a build makes, when they are not those of
+    /// the disk, and their contents. They are no files of a directory for a walk: an ignore file
+    /// may leave them out.
+    manifests: Option<Arc<(BTreeSet<PathBuf>, Box<Contents>)>>,
     /// The first restored file [`Self::read`] had no text of.
     unread: OnceLock<PathBuf>,
 }
@@ -36,6 +40,7 @@ impl ProjectTree {
             there: BTreeSet::new(),
             ignore_files: None,
             contents: None,
+            manifests: None,
             unread: OnceLock::new(),
         }
     }
@@ -46,9 +51,19 @@ impl ProjectTree {
         LOCKED.get().unwrap_or(&DISK)
     }
 
-    /// Take this tree for the disk for the rest of the process. The first call decides.
-    pub fn lock_disk(self) {
-        LOCKED.get_or_init(|| self);
+    /// Take for the disk, for the rest of the process, the disk with `manifests`, whose contents
+    /// `contents` gives, and with `ignore_files`: a directory and the one that holds the ignore
+    /// files of what is below it, in their places. The first call decides.
+    pub fn lock_disk(
+        manifests: BTreeSet<PathBuf>,
+        contents: Box<Contents>,
+        ignore_files: Option<(PathBuf, PathBuf)>,
+    ) {
+        LOCKED.get_or_init(|| Self {
+            manifests: Some(Arc::new((manifests, contents))),
+            ignore_files,
+            ..Self::unchanged()
+        });
     }
 
     /// The disk without the files `gone`, which it may still list: a deletion the editor reported
@@ -60,21 +75,6 @@ impl ProjectTree {
         }
     }
 
-    /// The disk with the files `there` too, and with `contents`.
-    pub fn with(there: BTreeSet<PathBuf>, contents: Box<Contents>) -> Self {
-        Self {
-            there,
-            contents: Some(contents),
-            ..Self::unchanged()
-        }
-    }
-
-    /// This tree with the ignore files `stand_in` holds in place of those below `top`.
-    pub fn with_ignore_files(mut self, top: &Path, stand_in: &Path) -> Self {
-        self.ignore_files = Some((top.to_path_buf(), stand_in.to_path_buf()));
-        self
-    }
-
     /// The directory that holds the ignore files of `dir` when they are not those of the disk.
     pub fn ignore_files_of(&self, dir: &Path) -> Option<PathBuf> {
         let (top, stand_in) = self.ignore_files.as_ref()?;
@@ -82,7 +82,7 @@ impl ProjectTree {
     }
 
     /// The tree a commit of the repository at `top` had: the disk without `gone`, and with
-    /// `there` and `contents`, seen through the ignore files of [`Self::disk`]. A commit has no
+    /// `there` and `contents`, with the manifests and ignore files of [`Self::disk`]. A commit has no
     /// empty directory, so one that held only files of `gone` is gone too.
     pub fn of_commit(
         top: &Path,
@@ -99,6 +99,7 @@ impl ProjectTree {
             gone,
             there,
             ignore_files: Self::disk().ignore_files.clone(),
+            manifests: Self::disk().manifests.clone(),
             contents: Some(contents),
             ..Self::unchanged()
         };
@@ -128,15 +129,26 @@ impl ProjectTree {
         (self.there.range::<Path, _>(after)).take_while(move |path| path.starts_with(dir))
     }
 
-    /// The text of the file at `path`. That of a restored file is never the disk's.
+    /// The text of the source file at `path`. That of a restored file is never the disk's.
     pub fn read(&self, path: &Path) -> io::Result<String> {
-        let contents = match self.contents.as_ref().and_then(|of| of(path)) {
+        Ok(decode_source(self.contents(path)?)?)
+    }
+
+    /// The text of a file in UTF-8, whatever encoding a comment in it names.
+    pub fn read_text(&self, path: &Path) -> io::Result<String> {
+        let contents = self.contents(path)?;
+        String::from_utf8(contents).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+    }
+
+    fn contents(&self, path: &Path) -> io::Result<Vec<u8>> {
+        let manifest = (self.manifests.as_ref()).and_then(|manifests| manifests.1(path));
+        let own = || self.contents.as_ref().and_then(|of| of(path));
+        let contents = match manifest.or_else(own) {
             Some(contents) => contents,
             None if self.there.contains(path) => Err(io::ErrorKind::NotFound.into()),
-            None => return read_source(path),
+            None => return std::fs::read(path),
         };
-        let contents = contents.inspect_err(|_| _ = self.unread.set(path.to_path_buf()))?;
-        Ok(decode_source(contents)?)
+        contents.inspect_err(|_| _ = self.unread.set(path.to_path_buf()))
     }
 
     /// The first file asked for whose text the disk does not have and nothing gave: what was
@@ -146,7 +158,9 @@ impl ProjectTree {
     }
 
     pub fn is_file(&self, path: &Path) -> bool {
-        self.there.contains(path) || path.is_file() && !self.lacks(path)
+        self.there.contains(path)
+            || (self.manifests.as_ref()).is_some_and(|manifests| manifests.0.contains(path))
+            || path.is_file() && !self.lacks(path)
     }
 
     pub fn is_dir(&self, path: &Path) -> bool {

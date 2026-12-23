@@ -40,9 +40,13 @@ pub(super) struct AtCommit {
     top: PathBuf,
     oid: String,
     blobs: Blobs,
-    files: BTreeSet<PathBuf>,
-    /// The symbolic links among [`Self::files`].
-    links: BTreeSet<PathBuf>,
+    files: BTreeMap<PathBuf, Entry>,
+}
+
+#[derive(Debug)]
+struct Entry {
+    blob: String,
+    is_link: bool,
 }
 
 /// As many links as Linux follows in one path.
@@ -50,38 +54,32 @@ const MOST_LINKS: usize = 40;
 
 impl AtCommit {
     pub(super) fn of(top: &Path, oid: &str) -> Result<Self> {
-        let (mut files, mut links) = (BTreeSet::new(), BTreeSet::new());
-        // `<mode> <kind> <blob>`, a tab and the path.
         let listed = run_git(top, &["ls-tree", "-r", "-z", "--full-tree", oid])?;
-        for entry in listed.split_terminator('\0') {
-            let (mode, path) = entry.split_once('\t').unwrap_or_default();
-            if mode.starts_with(LINK) {
-                links.insert(PathBuf::from(path));
-            }
-            files.insert(PathBuf::from(path));
-        }
+        // `<mode> <kind> <blob>`, a tab and the path.
+        let files = listed.split_terminator('\0').map(|entry| {
+            let (entry, path) = entry.split_once('\t').unwrap_or_default();
+            let blob = entry.rsplit(' ').next().unwrap_or_default().to_owned();
+            let is_link = entry.starts_with(LINK);
+            (PathBuf::from(path), Entry { blob, is_link })
+        });
         Ok(Self {
             top: top.to_path_buf(),
             oid: oid.to_owned(),
             blobs: Blobs::of(top)?,
-            files,
-            links,
+            files: files.collect(),
         })
     }
 
     /// The contents of the file the commit has at `place`, from the top: of a link, where it leads.
     fn blob(&self, place: &Path) -> IoResult<Vec<u8>> {
-        if !self.files.contains(place) {
-            return Err(ErrorKind::NotFound.into());
-        }
-        let place = path_text(place);
+        let entry = self.files.get(place).ok_or(ErrorKind::NotFound)?;
         // As in a partial clone without its remote. Such a file is not one the commit does not
         // have: the run cannot know what it sets.
         let unread = |_| {
-            let oid = &self.oid;
+            let (place, oid) = (path_text(place), &self.oid);
             Error::other(format!("Git cannot read `{place}` of the commit `{oid}`"))
         };
-        (self.blobs.read(&format!("{}:{place}", self.oid))).map_err(unread)
+        self.blobs.read(&entry.blob).map_err(unread)
     }
 
     /// What [`settings_files::AtCommit::text`] decodes.
@@ -98,11 +96,13 @@ impl AtCommit {
     }
 
     /// Whether `path` leads to a file.
-    fn is_file(&self, path: &Path) -> bool {
-        self.resolve(path).is_ok_and(|place| match place {
-            Ok(place) => self.files.contains(&place),
-            Err(outside) => outside.is_file(),
-        })
+    fn is_file(&self, path: &Path) -> IoResult<bool> {
+        match self.resolve(path) {
+            Ok(Ok(place)) => Ok(self.files.contains_key(&place)),
+            Ok(Err(outside)) => Ok(outside.is_file()),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 
     /// `path` from the top of the repository as it is written, `None` for one outside it. The
@@ -122,7 +122,13 @@ impl AtCommit {
         let mut path = std::path::absolute(path)?;
         for _ in 0..=MOST_LINKS {
             let Some(below) = self.below_top(&path) else {
-                return Ok(Err(path));
+                // A link outside the repository may lead back into it.
+                let outside = own_path(&path);
+                let Ok(target) = std::fs::read_link(&outside) else {
+                    return Ok(Err(path));
+                };
+                path = outside.parent().unwrap_or(&outside).join(target);
+                continue;
             };
             let (mut parts, mut place) = (below.components(), PathBuf::new());
             let elsewhere = loop {
@@ -134,7 +140,7 @@ impl AtCommit {
                     }
                     Some(part) => {
                         place.push(part);
-                        if self.links.contains(&place) {
+                        if self.files.get(&place).is_some_and(|entry| entry.is_link) {
                             let target = self.blob(&place)?;
                             place.pop();
                             let target = String::from_utf8_lossy(&target).into_owned();
@@ -178,21 +184,20 @@ impl Lock {
         settings_files::lock(Arc::clone(commit) as Arc<dyn settings_files::AtCommit>);
         let is_manifest =
             |path: &Path| path.ends_with("pyproject.toml") || path.ends_with("setup.cfg");
-        let manifests = (commit.files.iter())
-            .filter(|rel| is_manifest(rel))
-            .map(|rel| commit.top.join(rel))
-            .filter(|path| commit.is_file(path));
+        let mut manifests = BTreeSet::new();
+        for rel in commit.files.keys().filter(|rel| is_manifest(rel)) {
+            let path = commit.top.join(rel);
+            if commit.is_file(&path)? {
+                manifests.insert(path);
+            }
+        }
         let contents = move |path: &Path| {
             let text = is_manifest(path).then(|| settings_files::locked(path))??;
             let missing = (text.as_ref()).is_err_and(|e| e.kind() == ErrorKind::NotFound);
             (!missing).then(|| text.map(String::into_bytes))
         };
-        let disk = ProjectTree::with(manifests.collect(), Box::new(contents));
-        let disk = match &ignore_files {
-            Some(files) => disk.with_ignore_files(&commit.top, &files.0),
-            None => disk,
-        };
-        disk.lock_disk();
+        let shown = (ignore_files.as_ref()).map(|files| (commit.top.clone(), files.0.clone()));
+        ProjectTree::lock_disk(manifests, Box::new(contents), shown);
         Ok(Self { ignore_files })
     }
 }
@@ -222,7 +227,7 @@ impl IgnoreFiles {
         let exclude = std::fs::read(top.join(exclude.trim_end())).unwrap_or_default();
         files.write(Path::new(".git/info/exclude"), &exclude)?;
         let mut before = BTreeMap::new();
-        for rel in commit.files.iter().filter(|path| is_ignore_file(path)) {
+        for rel in commit.files.keys().filter(|path| is_ignore_file(path)) {
             let path = top.join(rel);
             let contents = commit.contents(&path);
             match contents.unwrap_or_else(|| std::fs::read(&path)) {
@@ -239,8 +244,10 @@ impl IgnoreFiles {
         for (rel, contents) in others.iter().filter_map(|rel| on_disk(rel)) {
             let dir = rel.parent().unwrap_or(&rel);
             let after = (Bound::Excluded(dir), Bound::Unbounded);
-            let tracks =
-                (tracked.range::<Path, _>(after).next()).is_some_and(|path| path.starts_with(dir));
+            let now = tracked.range::<Path, _>(after).next().copied();
+            let then = commit.files.range::<Path, _>(after).next();
+            let next = now.into_iter().chain(then.map(|(path, _)| path.as_path()));
+            let tracks = next.into_iter().any(|path| path.starts_with(dir));
             // As a tool writes it for its cache (`.ruff_cache/.gitignore`): Git sees nothing of
             // the directory.
             let hides_itself = !tracks
@@ -357,14 +364,15 @@ impl SinceDiff {
         if !path.ends_with("pyproject.toml") {
             return true;
         }
-        let settings = |text: String| -> Option<Vec<toml::Value>> {
+        let settings = |text: String| -> Option<Vec<Option<toml::Value>>> {
             let table: toml::Table = toml::from_str(&text).ok()?;
-            let read = SETTINGS_IN_PYPROJECT.iter().filter_map(|keys| {
+            let read = SETTINGS_IN_PYPROJECT.iter().map(|keys| {
                 let (first, rest) = keys.split_first()?;
                 rest.iter()
                     .try_fold(table.get(*first)?, |at, key| at.get(key))
+                    .cloned()
             });
-            Some(read.cloned().collect())
+            Some(read.collect())
         };
         let commit = self.base.commit().ok();
         let before =
