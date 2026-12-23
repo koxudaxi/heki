@@ -78,8 +78,10 @@ could compare its keys with a user `__eq__`, which `d[k] = v` does not do. Write
 hand when the keys are plain values.
 
 ## Fix safety
-Applied by `heki check --fix` only when proven safe, with the same obligations as `OPT101`
-(exact builtin, unique, no live alias / iterator / view, evaluation order preserved), plus:
+`heki check --fix` applies the fix only when heki proves it safe.
+
+It has the same obligations as `OPT101` (exact builtin, unique, no live alias / iterator / view,
+evaluation order preserved), plus:
 
 - the accumulator must be the leading `**` entry. `found = {**site, **found}` keeps the keys
   already in `found`, while `found.update(site)` would overwrite them, so it is never rewritten.

@@ -60,7 +60,7 @@ Examples:
   heki check --fix
       apply the fixes heki proves safe
   heki rule EFF101
-      the documentation of one rule
+      what one rule reports, with an example
   heki init
       set up the configuration, a baseline, and the coding agents in a few questions
   heki skill install --agent claude-code
@@ -326,6 +326,9 @@ Options:
       --removed
           List the rule codes heki no longer has, with their old names and the rule that has their reports now, so that old suppression comments and selections can be mapped
 
+      --full
+          Print the rule's whole page: what it leaves out, its options, and its limits too. The short page says what a report states, with one example and its repair. JSON always holds the whole page
+
       --output-format <OUTPUT_FORMAT>
           `text`, or `json` with each rule's metadata and documentation
           
@@ -357,7 +360,9 @@ Exit codes:
 
 Examples:
   heki rule EFF101
-      a rule by its code
+      what a rule reports, with an example and its repair
+  heki rule EFF101 --full
+      the rule's whole page
   heki rule async-blocking-call
       a rule by its name
   heki rule --all
@@ -734,13 +739,13 @@ Options:
           [possible values: heki.toml, pyproject.toml]
 
       --recommend
-          Run `heki recommend` and add the coarse keys it proposes to the configuration, commented out (the default): those commented keys change nothing until you remove their `#`. The `[lint]` table enabling `inline-suppressions = "report"` is still written either way
+          Run `heki recommend` and add the coarse keys it proposes to the configuration, commented out (the default): those commented keys change nothing until you remove their `#`. The `[lint]` table with `inline-suppressions` is written either way
 
       --no-recommend
           Do not run `heki recommend`, which takes longer than `heki check` on a large project
 
       --contracts <WHICH>
-          Experimental: `high` writes the `import-boundaries` contracts the package structure shows and no import crosses, at most 3, enabled with their `message`, so that `heki check` fails on a change that breaks one, and leaves ownership contracts out (inspect them with `heki recommend`). `all` enables the ownership contracts (`write-owners`, `read-owners`, `call-owners`) the code keeps with high confidence too. When an enabled contract needs the source roots `heki recommend` proposes, `src` is enabled with them, and the baseline is of what `heki check` reports with the configuration written. `commented` (the default answer) comments them out. `effect-boundaries` candidates, up to 3, are always commented out. Without it, `heki init` asks when there are contracts to enable
+          Experimental: `high` writes the `import-boundaries` contracts the package structure shows and no import crosses, at most 3, enabled with their `message`, so that `heki check` fails on a change that breaks one, and leaves ownership contracts out (inspect them with `heki recommend`). `all` enables the ownership contracts (`write-owners`, `read-owners`, `call-owners`) the code keeps with high confidence too. When an enabled contract needs the source roots `heki recommend` proposes, `src` is enabled with them, and the baseline is of what `heki check` reports with the configuration written. `commented` (the default answer) comments them out. `effect-boundaries` candidates, up to 3, are always commented out. Without it, `heki init` asks when there are contracts to enable. With `high`, `all`, or yes to that question, a new suppression comment of any tool (`# noqa`, `# type: ignore`) fails `heki check` (`inline-suppressions = { deny = "all" }`), and the baseline records those the code has now
           
           [possible values: commented, high, all]
 
@@ -754,12 +759,12 @@ Options:
           Write the files that cannot be parsed or decoded into `extend-exclude`, for data that is broken on purpose. Without it `heki init` lists them as files to repair and keeps checking them: `heki check` reports each (`invalid-syntax`), and the baseline records the reports
 
       --skill <AGENT>
-          Install the Agent Skill into the project for this coding agent, as `heki skill install` does; give it twice for both
+          Install the Agent Skill into the project for this coding agent, as `heki skill install` does; give it twice for both. A new suppression comment then fails `heki check`, as with `--contracts high`
           
           [possible values: claude-code, codex]
 
       --agents-md
-          Add a heki section to `AGENTS.md` and `CLAUDE.md`, those the project has (a `CLAUDE.md` with an `@AGENTS.md` line reads that file already), or to a new `AGENTS.md`
+          Add a heki section to `AGENTS.md` and `CLAUDE.md`, those the project has (a `CLAUDE.md` with an `@AGENTS.md` line reads that file already), or to a new `AGENTS.md`. A new suppression comment then fails `heki check`, as with `--contracts high`
 
       --dry-run
           Print the files it would write, the text ones as diffs, and write nothing

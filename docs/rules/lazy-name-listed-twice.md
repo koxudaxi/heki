@@ -22,6 +22,7 @@ list holds it twice.
 ## What a report states
 
 A report states that the returned list holds the named name twice once the name has been read.
+
 Its premises:
 
 - **Served by the hook**: the module's own `__getattr__` returns a value for the name, which no

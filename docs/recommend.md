@@ -604,7 +604,7 @@ Rules the code already follows (contract candidates)
   None here.
 
 Import walls (from the package structure)
-  None: the imports of t show no package that only the top of the project uses, and none that the rest builds on. Declare the walls you intend: https://heki.koxudaxi.dev/adoption/#a-layered-application
+  None: the imports of t show no package that only the top of the project uses, none that the rest builds on, no private modules that stay inside their packages, and no test package the program leaves alone. Declare the walls you intend: https://heki.koxudaxi.dev/adoption/#a-layered-application
 
 Why some reports are heuristic
   1 heuristic report(s) of exact claims: OPT110 1
