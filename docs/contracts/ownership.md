@@ -993,9 +993,9 @@ These are not seen by default:
   protects them.
 
 A change of the result of a `functools.lru_cache` or `functools.cache` function, also through an
-import alias, is reported by [`MUT114`](../rules/cached-result-mutation.md) without a table. A
-heuristic report of it is shown only with `--heuristic` or when the rule is selected by name, and a
-function that hands out a registry its callers fill is left out (the rule page says which). A table
+import alias, is reported by [`MUT114`](../rules/cached-result-mutation.md) without a table. Some
+of its reports are heuristic, which heki hides by default, and without a table it leaves out a
+function that hands out a registry for its callers to fill. The rule page has the details. A table
 that names the function adds the report of the contract. A cache decorator the project defines
 itself needs a table that names the function.
 
