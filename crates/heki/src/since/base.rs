@@ -6,7 +6,7 @@
 //! Nothing is checked out. What git cannot tell of the base stops the analysis, and every report
 //! of the run is shown.
 
-use super::locked::Kept;
+use super::locked::{AtCommit, Lock, untracked};
 use super::{ResolvedSince, SinceRun, run_git};
 use crate::check::add_file_reports;
 use anyhow::{Context as _, Result, bail};
@@ -24,7 +24,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead as _, BufReader, ErrorKind, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
-use std::sync::{Mutex, PoisonError};
+use std::rc::Rc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// The base of a diff, analyzed when its reports are first asked for.
 #[derive(Debug)]
@@ -32,10 +33,9 @@ pub(super) struct Base {
     pub(super) repo_root: PathBuf,
     /// The commit or tree the diff is taken against.
     pub(super) oid: String,
-    /// Whether the run reads its settings from the base ([`super::locked`]).
-    pub(super) locked: bool,
-    /// The files a locked run analyzes whatever the ignore files of the disk say.
-    pub(super) kept: Option<Kept>,
+    /// Given when the run reads its settings from the base.
+    pub(super) lock: Option<Rc<Lock>>,
+    commit: OnceCell<Arc<AtCommit>>,
     /// The reports as a Ratchet baseline would record them, those a run shows and those with the
     /// heuristic ones it withholds, or why there are none.
     pub(super) reports: OnceCell<Result<[RatchetBaseline; 2], String>>,
@@ -48,11 +48,20 @@ impl Base {
         Self {
             repo_root,
             oid,
-            locked: false,
-            kept: None,
+            lock: None,
+            commit: OnceCell::new(),
             reports: OnceCell::new(),
             renamed: OnceCell::new(),
         }
+    }
+
+    /// The files of the base: one reader for all that ask.
+    pub(super) fn commit(&self) -> Result<&Arc<AtCommit>> {
+        if self.commit.get().is_none() {
+            let commit = Arc::new(AtCommit::of(&self.repo_root, &self.oid)?);
+            _ = self.commit.set(commit);
+        }
+        Ok(self.commit.get().expect("just set"))
     }
 
     /// The reports of the base under the settings of the run.
@@ -150,20 +159,12 @@ impl Base {
                 there.insert(place);
             }
         }
-        let untracked = ["ls-files", "--others", "--exclude-standard", "-z"];
-        let untracked = run_git(&self.repo_root, &untracked)?;
-        let untracked = untracked.split_terminator('\0');
-        gone.extend(untracked.map(|path| own_path(&self.repo_root.join(path))));
-        let kept = self.kept.as_ref();
-        gone.extend(kept.iter().flat_map(|kept| kept.new.iter().cloned()));
-        let blobs = Blobs::of(&self.repo_root, &[])?;
+        let untracked = untracked(&self.repo_root, self.lock.as_deref())?;
+        gone.extend((untracked.iter()).map(|path| own_path(&self.repo_root.join(path))));
+        let blobs = Blobs::of(&self.repo_root)?;
         let contents = move |path: &Path| Some(blobs.read(texts.get(path)?));
         let top = &self.repo_root;
-        let tree = ProjectTree::of_commit(top, gone, there, Box::new(contents));
-        Ok(match kept {
-            Some(kept) => tree.with_kept(kept.files.clone()),
-            None => tree,
-        })
+        Ok(ProjectTree::of_commit(top, gone, there, Box::new(contents)))
     }
 
     /// The Python files below `root` that git takes for renamed since the base, as the diff of
@@ -185,7 +186,7 @@ impl Base {
 
     /// What `git diff --raw` with `options` lists of `paths` (of every path without one): the
     /// files of the working tree that differ from the base.
-    fn differing(&self, options: &str, paths: &[&str]) -> Result<String> {
+    pub(super) fn differing(&self, options: &str, paths: &[&str]) -> Result<String> {
         let args = ["diff", "--raw", "-z", "--no-ext-diff"].into_iter();
         let args = args.chain(options.split(' ')).chain([&*self.oid, "--"]);
         let args: Vec<&str> = args.chain(paths.iter().copied()).collect();
@@ -195,8 +196,8 @@ impl Base {
 
 /// The modes by which `git diff --raw` tells what is at a path.
 const ABSENT: &str = "000000";
-const LINK: &str = "120000";
-const SUBMODULE: &str = "160000";
+pub(super) const LINK: &str = "120000";
+pub(super) const SUBMODULE: &str = "160000";
 
 /// What the files of the base and their modules are called now: a file keeps its reports when it
 /// moves, and so does code that names something in it. One that leaves the test code does not: a
@@ -306,13 +307,13 @@ pub(super) fn judge_all(diags: &mut [Diagnostic], new: impl Fn(&Diagnostic) -> b
 
 /// The blobs of a repository, read one at a time by a `git cat-file --batch` that waits for the
 /// next name.
+#[derive(Debug)]
 pub(super) struct Blobs(Mutex<(Child, BufReader<ChildStdout>)>);
 
 impl Blobs {
-    pub(super) fn of(repo_root: &Path, options: &[&str]) -> Result<Self> {
+    pub(super) fn of(repo_root: &Path) -> Result<Self> {
         let mut git = Command::new("git")
             .args(["cat-file", "--batch"])
-            .args(options)
             .current_dir(repo_root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -322,27 +323,19 @@ impl Blobs {
         Ok(Self(Mutex::new((git, BufReader::new(answers)))))
     }
 
-    /// The contents of `blob`.
-    fn read(&self, blob: &str) -> std::io::Result<Vec<u8>> {
-        Ok(self.entry(blob)?.1)
-    }
-
-    /// What git has for `name`, with its kind: `blob`, or `symlink` for a link that leaves the
-    /// repository. git answers `<name> <kind> <size>` (`<kind> <size>` for a link), the contents
-    /// and a line end, or `<name> missing` (also in a partial clone without its remote).
-    pub(super) fn entry(&self, name: &str) -> std::io::Result<(String, Vec<u8>)> {
+    /// The contents of `blob`. git answers `<name> <kind> <size>`, the contents and a line end, or
+    /// `<name> missing` (also in a partial clone without its remote).
+    pub(super) fn read(&self, blob: &str) -> std::io::Result<Vec<u8>> {
         let mut git = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let (git, answers) = &mut *git;
-        writeln!(git.stdin.as_mut().expect("stdin is piped"), "{name}")?;
+        writeln!(git.stdin.as_mut().expect("stdin is piped"), "{blob}")?;
         let mut header = String::new();
         answers.read_line(&mut header)?;
-        let answer = header.trim_end().rsplit_once(' ');
-        let answer = answer.and_then(|(of, size)| Some((of, size.parse::<usize>().ok()?)));
-        let (of, size) = answer.ok_or(ErrorKind::NotFound)?;
+        let size = header.trim_end().rsplit(' ').next();
+        let size: usize = (size.and_then(|size| size.parse().ok())).ok_or(ErrorKind::NotFound)?;
         let mut contents = vec![0; size + 1];
         answers.read_exact(&mut contents)?;
         contents.truncate(size);
-        let kind = of.rsplit(' ').next().unwrap_or(of);
-        Ok((kind.to_owned(), contents))
+        Ok(contents)
     }
 }
