@@ -65,19 +65,31 @@ the counts of each rule.
 
 ## Gate a pull request
 
-```console
-$ uvx heki check --since origin/main
+```yaml
+# .github/workflows/heki.yml
+name: heki
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  heki:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: koxudaxi/heki@v0.36.0
 ```
 
-heki analyzes the whole project and looks at the reports on a line the branch changes, in a
-function it touches, or with a changed line in their chain of calls. It leaves out those the code
-had at the merge base, so there is no baseline file to keep. A branch that adds the HTTP call to
-`app/users.py` gets the `EFF101` report at `greet`, in a file it does not touch. A suppression
-comment on a line the branch adds or changes (`# heki: ignore`, `# noqa`, `# type: ignore`) fails
-the run too. A coding agent can run `heki check` before it ends its turn.
+The action fails on a new error in the code a branch changes or in the functions that call it. A
+branch that adds the HTTP call to `app/users.py` gets the `EFF101` report at `greet`, in a file it
+does not touch. Errors the base had do not fail it, so it needs no baseline. A new suppression
+comment (`# heki: ignore`, `# noqa`, `# type: ignore`) fails it too.
 
-heki is pre-1.0, and any release can change what it reports. Pin the version in CI
-(`uvx heki==0.36.0 check`) and in `.pre-commit-config.yaml`:
+Without the action, run `uvx heki==0.36.0 check --since origin/main` after a checkout with
+`fetch-depth: 0`. A [Stop hook](https://heki.koxudaxi.dev/coding-agents/#a-stop-hook-for-claude-code)
+runs the same check when a coding agent ends its turn.
+[Other CI setups](https://heki.koxudaxi.dev/adoption/#continuous-integration)
+
+Any release can change what heki reports, so pin it in `.pre-commit-config.yaml`:
 
 ```yaml
 repos:

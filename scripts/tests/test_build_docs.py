@@ -214,7 +214,8 @@ def test_an_action_example_must_use_the_release_tag(monkeypatch) -> None:
 
 
 def test_a_use_of_the_action_in_a_page_the_release_does_not_rewrite_fails(monkeypatch) -> None:
-    monkeypatch.setattr(set_release_versions, "ACTION_REF_DOCS", ("docs/adoption.md",))
+    listed = tuple(n for n in set_release_versions.ACTION_REF_DOCS if n != "docs/coding-agents.md")
+    monkeypatch.setattr(set_release_versions, "ACTION_REF_DOCS", listed)
     assert build_docs.stale_release_pins() == [
         "docs/coding-agents.md: uses `koxudaxi/heki@`, whose ref a release does not rewrite (add "
         "the page to ACTION_REF_DOCS in scripts/set_release_versions.py)"

@@ -143,9 +143,13 @@ fn the_diagnostic_and_the_gate_of_the_page_print_what_it_shows() {
 
     // On `main`, `load_name` makes no HTTP call. The branch changes the file to the one shown.
     let gate = between(&started, "\n## Gate a pull request\n", Some("\n## "));
-    let [("console", run)] = fenced(gate)[..] else {
-        panic!("one console block: {gate}");
+    let [("yaml", workflow), ("console", run)] = fenced(gate)[..] else {
+        panic!("the workflow and one console block: {gate}");
     };
+    assert!(
+        fenced(&landing).contains(&("yaml", workflow)),
+        "README.md shows the workflow of docs/getting-started.md"
+    );
     let shown = p.read("app/users.py");
     let before =
         "# app/users.py\ndef load_name(user_id: int) -> str:\n    return f\"user {user_id}\"\n";

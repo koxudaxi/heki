@@ -23,7 +23,7 @@ heki is a static checker that follows calls across Python files
 Run `heki check` once at the project root and fix what makes it exit with 1. It covers the whole
 project because a change can cause a report in a file it did not touch. A Stop hook that runs it
 when the turn ends is that run, so no call is needed while you work. Exit code 2 means heki could
-not check (its error says why).
+not check (its error says why). Where CI runs `heki check --since REF`, run that instead.
 
 - A report can sit in a caller you did not edit. Follow its `related` lines to the root cause and
   fix it there as `help` says. Apply rewrites only with `heki check --fix`: they are proved.

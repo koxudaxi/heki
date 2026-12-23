@@ -23,8 +23,8 @@ CHANGELOG a binary embeds (`heki version --changelog`) has the section `main` ge
   `docs/adoption.md` each ``heki==VERSION`` of a command (`uvx heki==0.6.0 check`) becomes the
   version (`build_docs.py --check` fails when one differs from the workspace version, or when
   another page pins ``heki==``);
-- `docs/adoption.md` and `docs/coding-agents.md`: the ref of each use of the GitHub Action
-  (``uses: koxudaxi/heki@v0.6.0``) becomes the release tag (`build_docs.py --check` fails when
+- `README.md`, `docs/index.md`, and the pages of `ACTION_REF_DOCS`: the ref of each use of the
+  GitHub Action (``uses: koxudaxi/heki@v0.6.0``) becomes the release tag (`build_docs.py --check` fails when
   one is another ref, or when another page uses the action);
 - with ``--changelog DATE``, `CHANGELOG.md`: the first ``## [VERSION] - Unreleased`` heading
   becomes ``## [VERSION] - DATE``, and the ``[VERSION]`` link, a compare that ends at ``HEAD``,
@@ -82,7 +82,13 @@ PACKAGE_PIN_DOCS = ("README.md", "docs/index.md", "docs/adoption.md", "docs/codi
 PACKAGE_PIN = re.compile(r"(?<![\w.-])heki==(?P<value>[0-9][0-9A-Za-z.+-]*[0-9A-Za-z])")
 """A ``heki==`` requirement; the version ends with a letter or digit, not a sentence's period."""
 
-ACTION_REF_DOCS = ("docs/adoption.md", "docs/coding-agents.md")
+ACTION_REF_DOCS = (
+    "README.md",
+    "docs/index.md",
+    "docs/getting-started.md",
+    "docs/adoption.md",
+    "docs/coding-agents.md",
+)
 """The pages whose workflow examples use the GitHub Action (`action.yml`)."""
 ACTION_REF = re.compile(r"(?<![\w./-])koxudaxi/heki@(?P<value>[\w.+-]*\w)")
 """The ref of a use of the action (``koxudaxi/heki@v0.6.0``), up to a sentence's period."""

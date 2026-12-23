@@ -131,9 +131,25 @@ The parts of the first report:
 
 ## Gate a pull request
 
-With `--since`, heki reports only what a branch adds, so a project with old reports needs no
-baseline to start. Say `main` holds the project above with a `load_name` that makes no HTTP call,
-and a branch changes `app/users.py` to the file shown:
+This workflow fails a pull request only on what it adds:
+
+```yaml
+# .github/workflows/heki.yml
+name: heki
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  heki:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: koxudaxi/heki@v0.36.0
+```
+
+The action runs `heki check --since` with the base commit, as you can before you push. Say `main`
+holds the project above with a `load_name` that makes no HTTP call, and a branch changes
+`app/users.py` to the file shown:
 
 ```console
 $ heki check --since origin/main
@@ -145,19 +161,17 @@ $ echo $?
 1
 ```
 
-heki still analyzes the whole project. It then takes the reports on added or modified lines, in
-touched functions, or with a hop of their call chain on a changed line, and those of untracked
-Python files, and leaves out the ones the code had at the merge base of `origin/main` and `HEAD`.
-The report above is in `app/api.py`, a file the branch does not change, because its chain runs
-through the changed lines of `app/users.py`. The `MUT119` report in `app/teams.py` stays out. It
-would also stay out if the branch edited `team_page`, because `main` already has it, and a note
-would count it.
+heki analyzes the whole project and shows the reports on changed lines, in touched functions, or
+with a hop of their call chain on a changed line. It leaves out the ones the code had at the merge
+base of `origin/main` and `HEAD`. The report above is in `app/api.py`, a file the branch does not
+change: its chain runs through the changed lines of `app/users.py`. The `MUT119` report in
+`app/teams.py` stays out, as `main` has it.
 
 A `# noqa`, `# type: ignore`, or `# heki: ignore` comment on an added or modified line is
 reported too and fails the run. `lint.inline-suppressions = { deny = ["heki"] }` in the
 configuration limits this to the comments that silence heki, and
 `lint.inline-suppressions = "allow"` turns it off.
-[Continuous integration](adoption.md#continuous-integration) has the lines for a workflow.
+[Continuous integration](adoption.md#continuous-integration) has the other setups.
 
 ## Set a wall of your own
 
