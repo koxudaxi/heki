@@ -798,6 +798,27 @@ fn watch_compares_with_the_ratchet_baseline_like_check() {
     assert_eq!(out.status.code(), Some(0));
 }
 
+#[test]
+fn a_recorded_comment_follows_its_code_in_the_watch_like_in_check() {
+    let p = Project::new("watch_comment_follows");
+    let commented = |name: &str| format!("def {name}(x):\n    return x.y  # type: ignore\n");
+    p.write("a.py", &commented("load")).write(
+        "heki.toml",
+        "baseline = \"b.toml\"\n\n[lint]\ninline-suppressions = { deny = \"all\" }\n",
+    );
+    assert_eq!(p.check(&["--update-baseline"]).0, 0);
+    let (child, rx) = spawn_watch(&p, &["--output-format", "concise"], "2");
+    wait_for(&rx, "[heki watch] 0 diagnostic(s) in 1 file(s)");
+    // A second function with the comment is new, and one in place of the first is not.
+    let two = format!("{}\n\n{}", commented("load"), commented("fetch"));
+    p.write("a.py", &two);
+    wait_for(&rx, "[heki watch] 1 diagnostic(s) in 1 file(s)");
+    p.write("a.py", &commented("fetch"));
+    wait_for(&rx, "[heki watch] 0 diagnostic(s) in 1 file(s)");
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+}
+
 /// The exit status and stdout of a watch that ends on its own, failing the test (and killing the
 /// watch) once it runs past [`common::HANG`].
 fn finish(mut child: std::process::Child) -> (std::process::ExitStatus, String) {

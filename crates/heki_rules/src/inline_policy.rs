@@ -15,7 +15,9 @@ use heki_diagnostics::{
 };
 use heki_effect::{FuncKey, ProjectDecls};
 use heki_env::problem::suppression_settings;
-use heki_env::{FunctionEntry, FunctionTable, LintConfig, SuppressionTool, ToolGroup, ToolSet};
+use heki_env::{
+    FunctionEntry, FunctionTable, LintConfig, RuntimeProfile, SuppressionTool, ToolGroup, ToolSet,
+};
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
@@ -631,4 +633,14 @@ pub fn allows_heki_ignore_everywhere(lint: &LintConfig, code: &str) -> bool {
                         .any(|c| code_keys(SuppressionTool::Heki, c) == keys)
                 })
         })
+}
+
+/// The qualified names of the functions of `source`, `<module>` among them, as the reports on its
+/// comments name them ([`FunctionLines`]); `None` when it does not parse.
+pub fn function_names(source: &str, runtime: RuntimeProfile) -> Option<HashSet<String>> {
+    let parsed = heki_ast::parse_module(source).ok()?;
+    let semantic = heki_semantic::analyze_module_as(&parsed, source, runtime, None);
+    let ir = heki_ir::build_module_ir(&parsed, source, &semantic, runtime);
+    let names = ir.functions.iter().map(heki_effect::func_qualname);
+    Some(names.map(str::to_owned).collect())
 }

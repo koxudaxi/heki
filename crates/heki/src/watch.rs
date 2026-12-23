@@ -7,6 +7,7 @@
 //! workspace. A reload that fails, a path that disappears, and a check that fails on a rule option are
 //! reported while the watch goes on.
 
+use crate::baseline_compare::compare_with_baseline;
 use crate::check::{BaselineRun, Notices, Unparsed};
 use crate::{CheckArgs, OutputFormat};
 use anyhow::Result;
@@ -313,7 +314,7 @@ fn judged(report: &Report, ws: &Workspace, notices: &mut Notices) -> Result<Vec<
     };
     let root = &ws.env.root;
     let key_path = |p: &Path| rel_posix(p, root);
-    let (cmp, _) = crate::check::compare_with_baseline(bp, baseline, &mut all, &key_path)?;
+    let (cmp, _) = compare_with_baseline(bp, baseline, &mut all, &key_path, Some(&ws.env))?;
     // A file that cannot be read fails the run: only one that does not parse is a report.
     let (parsed, unparsed): (Vec<_>, Vec<_>) = (ws.modules())
         .filter(|(path, _, _)| !report.errors.contains_key(*path))

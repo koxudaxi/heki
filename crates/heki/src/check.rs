@@ -4,6 +4,7 @@
 //! are reported), a baseline update refused, or pending `--diff` changes, 2 configuration / I/O /
 //! unknown rule errors.
 
+use crate::baseline_compare::{comments_that_followed, compare_with_baseline};
 use crate::cache::{BaselineInput, Cache, Captured, Command, Findings, Key};
 use crate::color::{print_part, stderr_styles, stdout_styles};
 use crate::failure;
@@ -1096,7 +1097,7 @@ fn fix_in_memory(
     let last = loop {
         let mut shown = a.found.diags.clone();
         let key_path = a.project.baseline_key();
-        baseline.keep_shown(&mut shown, &key_path, a.touched.as_ref())?;
+        baseline.keep_shown(&mut shown, &key_path, &a.project.env, a.touched.as_ref())?;
         if let Some(since) = &a.since {
             a.analysis = a.analysis.filter(|_| !since.compares(&shown, &a.project));
             since.keep(&mut shown, &a.found.diags, a.run());
@@ -1736,6 +1737,9 @@ pub(crate) struct RunBaseline {
     recorded: Option<RatchetBaseline>,
     /// The digest of the bytes `recorded` was read from, which the cache key takes.
     digest: Option<blake3::Hash>,
+    /// Whether a recorded comment follows its code ([`compare_with_baseline`]). `--since` judges
+    /// a comment by its line, and an update records the moves itself.
+    follows_code: bool,
 }
 
 /// A Ratchet baseline file read once: its entries, and the digest of the bytes they were read
@@ -1811,6 +1815,7 @@ impl RunBaseline {
             path,
             recorded,
             digest,
+            follows_code: args.since.is_none() && !args.update_baseline,
         })
     }
 
@@ -1825,15 +1830,19 @@ impl RunBaseline {
     /// touched file. Returns the comparison with the baseline, with the number of reports its
     /// entries hold back; legacy entries compare in their own unit, before `--update-baseline`
     /// rewrites them.
-    pub(crate) fn keep_shown(
+    pub(crate) fn keep_shown<C>(
         &self,
         diags: &mut Vec<Diagnostic>,
         key_path: &dyn Fn(&Path) -> String,
+        env: &ProjectEnv<C>,
         touched: Option<&Touched>,
     ) -> Result<Option<(RatchetComparison, usize)>> {
         let compared = match (&self.path, &self.recorded) {
             (Some(bp), Some(baseline)) => {
-                Some(compare_with_baseline(bp, baseline, diags, key_path)?)
+                let follows = self.follows_code.then_some(env);
+                Some(compare_with_baseline(
+                    bp, baseline, diags, key_path, follows,
+                )?)
             }
             _ => None,
         };
@@ -1842,21 +1851,6 @@ impl RunBaseline {
         }
         Ok(compared)
     }
-}
-
-/// Keep the reports of `diags`, every report of a run, that the Ratchet baseline `baseline` (read
-/// from `bp`) lets the run show: those of the keys past their entries and those a baseline never
-/// holds. Returns the comparison, with the number of reports its entries hold back.
-pub(crate) fn compare_with_baseline(
-    bp: &Path,
-    baseline: &RatchetBaseline,
-    diags: &mut Vec<Diagnostic>,
-    key_path: &dyn Fn(&Path) -> String,
-) -> Result<(RatchetComparison, usize)> {
-    never_entries_refused(bp, baseline, diags, key_path)?;
-    let found = diags.len();
-    let cmp = baseline.keep_regressions(diags, key_path);
-    Ok((cmp, found - diags.len()))
 }
 
 /// What judges the entries of a run's Ratchet baseline once every report of the run was compared
@@ -1987,32 +1981,6 @@ fn named_contract_keys(
         .collect()
 }
 
-/// A contract with `baseline = "never"` lists every allowed site itself: a baseline entry that
-/// holds only its reports of `diags` is an error.
-fn never_entries_refused(
-    bp: &Path,
-    baseline: &RatchetBaseline,
-    diags: &[Diagnostic],
-    key_path: &dyn Fn(&Path) -> String,
-) -> Result<()> {
-    let never = baseline.never_entries(diags, key_path);
-    if never.is_empty() {
-        return Ok(());
-    }
-    let entries: Vec<String> = never
-        .iter()
-        .map(|k| format!("baseline entry {k}"))
-        .collect();
-    Err(Problem::new(format!(
-        "baseline `{}` holds only reports of contracts with `baseline = \"never\"`: {}",
-        bp.display(),
-        entries.join("; ")
-    ))
-    .help("remove the entries: such a contract allows a site in its own allowance lists, and a baseline never holds its reports")
-    .docs(Docs::Baselines)
-    .into())
-}
-
 fn report(
     args: &CheckArgs,
     analyzed: &Analyzed,
@@ -2026,7 +1994,7 @@ fn report(
     let RunBaseline {
         path: baseline_path,
         recorded,
-        digest: _,
+        ..
     } = baseline;
     let fmt = args.output_format;
     if let Some(touched) = &analyzed.touched {
@@ -2061,18 +2029,18 @@ fn report(
     // What the rewrite takes from the reports before the check keeps only regressions: the
     // entries it takes groups from, what each entry allows its own code once the reports of the
     // other code of its family took their part, the report keys whose every report is of a
-    // contract `--record-contract` names, and the sites `--accept-moves` moves to the other
-    // report keys from the entries the run decides.
+    // contract `--record-contract` names, and the sites `--accept-moves`, or a recorded comment
+    // that follows its code, moves to the other report keys from the entries the run decides.
     let (entries_of, left_to_own_code, of_named, moves) =
         match recorded.as_ref().filter(|_| args.update_baseline) {
             Some(b) => {
                 let own = b.counts_of(&diags, &key_path);
                 let of_named = named_contract_keys(b, &diags, &key_path, &contracts_of, args);
+                let cmp = b.compare(&own);
                 let moves = if args.accept_moves {
-                    let cmp = b.compare(&own);
                     b.moves(&cmp, &own, &decided, &|key| !of_named.contains(key))
                 } else {
-                    Vec::new()
+                    comments_that_followed(b, &cmp, &own, &project.env, &decided)
                 };
                 let entries_of = b.entries_of(&diags, &key_path, &own, &moves);
                 (entries_of, b.left_to_own_code(&own), of_named, moves)
@@ -2107,7 +2075,7 @@ fn report(
     let mut regressions = 0;
     let mut notices = Notices::new(fmt);
     let since = (analyzed.since.as_ref()).map(|since| (since, diags.clone()));
-    let compared = baseline.keep_shown(&mut diags, &key_path, touched)?;
+    let compared = baseline.keep_shown(&mut diags, &key_path, &project.env, touched)?;
     if let Some((since, all)) = &since {
         since.keep(&mut diags, all, analyzed.run());
     }
