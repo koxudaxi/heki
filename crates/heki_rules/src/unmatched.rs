@@ -20,12 +20,15 @@
 //! is.
 
 mod migration;
+mod modules;
 pub use migration::{AmbiguousAt, OldForm, OldFormKind, removed_forms};
 use migration::{
     FormSource, NewForm, class_body_note, exception_entry_form, field_path, lambda_form,
     passed_to_table, with_class_bodies,
 };
 pub(crate) use migration::{ambiguous_setting, apply_ambiguous_nesting};
+pub(crate) use modules::holds_no_code;
+use modules::{judge_module, judge_package};
 
 use crate::mut_rules::{
     Allowance, AllowanceKeys, ContractClasses, ContractTarget, FunctionMatcher, Overrides,
@@ -35,12 +38,11 @@ use crate::mut_rules::{
 use crate::selection::RuleSelection;
 use crate::selector::{FunctionSelector, TableSelector, Unselected, selected_methods};
 use crate::{
-    CheckContext, DottedPattern, GLOB_SYNTAX, NamePart, RuleConfigError, def_spellings,
-    has_glob_syntax, last_name, split_last_dot,
+    CheckContext, DottedPattern, GLOB_SYNTAX, RuleConfigError, def_spellings, has_glob_syntax,
+    last_name, split_last_dot,
 };
 use heki_effect::{
-    AccessKind, ContractClass, FileSummary, FuncKey, ProjectDecls, ReadKind, Unresolved,
-    resolver::FromImport,
+    AccessKind, ContractClass, FuncKey, ProjectDecls, ReadKind, Unresolved, resolver::FromImport,
 };
 use heki_env::{
     AttributeEntry, AttributeTable, CallOwnerTarget, ClassEntry, ClassTable, EntryPlace,
@@ -1193,27 +1195,6 @@ impl<'a> ProjectNames<'a> {
         .any(|&at| pattern.name().is_match(&self.functions[at].module))
     }
 
-    /// What an entry naming nothing names none of when it names a package whose `__init__.py`
-    /// holds no code ([`Self::empty_packages`]): only that package, which leaves out the modules
-    /// below it, so it guards or allows nothing.
-    fn names_only_empty_package(&self, entry: &str) -> Option<Missing> {
-        if !self.empty_packages.contains(entry) {
-            return None;
-        }
-        let below = format!("{entry}.");
-        let hint = if self.modules.iter().any(|m| m.starts_with(&below)) {
-            format!(": `{entry}.*` names the package and the modules below it")
-        } else {
-            String::new()
-        };
-        Some(Missing {
-            selection: Some(format!(
-                "names only the package `{entry}`, whose `__init__.py` holds no code{hint}"
-            )),
-            ..Missing::new("module".to_owned(), Vec::new())
-        })
-    }
-
     /// [`Self::names_within`] by [`DottedPattern::holds`]: a package holds the functions of its
     /// submodules.
     fn holds(&self, pattern: &DottedPattern, part: Option<&str>) -> bool {
@@ -2187,64 +2168,6 @@ fn judge_producer<'a>(
         named_at_run_time,
         ..Missing::new("function, method, or attribute".to_owned(), missing.nearest)
     }))
-}
-
-/// Whether the module of `file` holds no code: it binds no name and imports none (under
-/// `if TYPE_CHECKING:` either), calls nothing, and has no effect, as an empty `__init__.py`, or
-/// one holding a docstring or comments, does. A module heki could not read may hold any.
-pub(crate) fn holds_no_code(file: &FileSummary) -> bool {
-    let d = &file.decls;
-    !d.unread
-        && d.imports.is_empty()
-        && d.type_checking_imports.is_empty()
-        && d.star_imports.is_none()
-        && d.aliases.is_empty()
-        && d.classes.is_empty()
-        && d.functions.is_empty()
-        && d.unknown_globals.is_empty()
-        && file.call_sites.is_empty()
-        && (file.functions.values()).all(|s| s.direct_exec_effects.is_empty())
-}
-
-/// [`judge`] of an `import-boundaries` module pattern: it must match a module of the analyzed
-/// files or a package holding one, as `import` finds a namespace package too, or, where the list
-/// takes names (`takes_names`), name a name a project module binds (`app.billing.Invoice`), as
-/// the import of it reads it, or a glob of the names of one.
-fn judge_module(
-    cx: &CheckContext<'_>,
-    names: &ProjectNames<'_>,
-    entry: &str,
-    (context, takes_names): (&'static str, bool),
-) -> Result<Option<Missing>, RuleConfigError> {
-    let part = NamePart::new(entry, entry, context)?;
-    let binds = |module: &str, name: &str| {
-        has_glob_syntax(name) || cx.decls.module(module).is_some_and(|m| m.may_bind(name))
-    };
-    let named = names.modules.iter().any(|m| part.is_match(m))
-        || takes_names
-            && (entry.rsplit_once('.')).is_some_and(|(module, name)| {
-                let module = NamePart::new(module, entry, context);
-                module.is_ok_and(|p| {
-                    names
-                        .modules
-                        .iter()
-                        .any(|m| p.is_match(m) && binds(m, name))
-                })
-            });
-    Ok((!named).then(|| Missing::new("module".to_owned(), Vec::new())))
-}
-
-/// An `entry-packages` entry naming no package of the analyzed files with a module below it.
-fn judge_package(
-    names: &ProjectNames<'_>,
-    entry: &str,
-    context: &'static str,
-) -> Result<Option<Missing>, RuleConfigError> {
-    let part = crate::imp_rules::entry_package_part(entry, context)?;
-    let named = (names.modules.iter())
-        .any(|m| (m.match_indices('.')).any(|(end, _)| part.is_match(&m[..end])));
-    let names_no = "package with modules below it".to_owned();
-    Ok((!named).then(|| Missing::new(names_no, Vec::new())))
 }
 
 /// Whether the function entries of the key `context` name code, where a module names its own
