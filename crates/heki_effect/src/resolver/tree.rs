@@ -23,9 +23,8 @@ pub struct ProjectTree {
     /// Asked only for the files an analysis reads.
     contents: Option<Box<Contents>>,
     /// The files that say where packages are and what a build makes, when they are not those of
-    /// the disk, and their contents. They are no files of a directory for a walk: an ignore file
-    /// may leave them out.
-    manifests: Option<Arc<(BTreeSet<PathBuf>, Box<Contents>)>>,
+    /// the disk. They are no files of a directory for a walk: an ignore file may leave them out.
+    manifests: Option<Arc<Contents>>,
     /// The first restored file [`Self::read`] had no text of.
     unread: OnceLock<PathBuf>,
 }
@@ -51,16 +50,13 @@ impl ProjectTree {
         LOCKED.get().unwrap_or(&DISK)
     }
 
-    /// Take for the disk, for the rest of the process, the disk with `manifests`, whose contents
-    /// `contents` gives, and with `ignore_files`: a directory and the one that holds the ignore
-    /// files of what is below it, in their places. The first call decides.
-    pub fn lock_disk(
-        manifests: BTreeSet<PathBuf>,
-        contents: Box<Contents>,
-        ignore_files: Option<(PathBuf, PathBuf)>,
-    ) {
+    /// Take for the disk, for the rest of the process, the disk with `manifests`, which answers
+    /// for each manifest it knows, also for one that is not there, and with `ignore_files`: a
+    /// directory and the one that holds the ignore files of what is below it, in their places. The
+    /// first call decides.
+    pub fn lock_disk(manifests: Arc<Contents>, ignore_files: Option<(PathBuf, PathBuf)>) {
         LOCKED.get_or_init(|| Self {
-            manifests: Some(Arc::new((manifests, contents))),
+            manifests: Some(manifests),
             ignore_files,
             ..Self::unchanged()
         });
@@ -141,9 +137,8 @@ impl ProjectTree {
     }
 
     fn contents(&self, path: &Path) -> io::Result<Vec<u8>> {
-        let manifest = (self.manifests.as_ref()).and_then(|manifests| manifests.1(path));
         let own = || self.contents.as_ref().and_then(|of| of(path));
-        let contents = match manifest.or_else(own) {
+        let contents = match self.manifest(path).or_else(own) {
             Some(contents) => contents,
             None if self.there.contains(path) => Err(io::ErrorKind::NotFound.into()),
             None => return std::fs::read(path),
@@ -157,10 +152,16 @@ impl ProjectTree {
         self.unread.get().map(PathBuf::as_path)
     }
 
+    fn manifest(&self, path: &Path) -> Option<io::Result<Vec<u8>>> {
+        self.manifests.as_ref()?(path)
+    }
+
     pub fn is_file(&self, path: &Path) -> bool {
-        self.there.contains(path)
-            || (self.manifests.as_ref()).is_some_and(|manifests| manifests.0.contains(path))
-            || path.is_file() && !self.lacks(path)
+        match self.manifest(path) {
+            Some(Err(e)) => e.kind() != io::ErrorKind::NotFound,
+            Some(Ok(_)) => true,
+            None => self.there.contains(path) || path.is_file() && !self.lacks(path),
+        }
     }
 
     pub fn is_dir(&self, path: &Path) -> bool {
