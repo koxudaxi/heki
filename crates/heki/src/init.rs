@@ -146,7 +146,11 @@ fn plan(args: &InitArgs) -> Result<Plan> {
     let root = find_root(Path::new("."), &std::env::current_dir()?);
     let asker = Asker::new(args, &root);
     let pyproject = PyProject::read(&root)?;
-    let existing = configurations(&root);
+    let mut existing = configurations(&root);
+    // An empty table, or one of another type, is replaced as well, with the comments in it.
+    if !existing.contains(&PYPROJECT) && pyproject.as_ref().is_some_and(PyProject::has_settings) {
+        existing.push(PYPROJECT);
+    }
     if let Some(first) = existing.first().filter(|_| !args.force) {
         return Err(Problem::new("the project has a heki configuration already")
             .at_file(&shown_path(&root.join(first)))
