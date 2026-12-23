@@ -3,10 +3,9 @@
 //!
 //! - `initialized`: index the workspace in the background, then publish diagnostics of every
 //!   open document; register file watchers when the client supports them.
-//! - `didOpen` / `didChange` / `didSave` / `didClose` change the documents in message order;
-//!   the analyses run after, one at a time and in message order too (`Backend::blocking`), on
-//!   the documents as they are then. Closing a document with unsaved changes re-analyzes the
-//!   file from the disk.
+//! - `didOpen` / `didChange` / `didSave` / `didClose` change the documents and run their analyses
+//!   one at a time, in the order the messages arrive (`Activity::turn`). Closing a document with
+//!   unsaved changes re-analyzes the file from the disk.
 //! - `didChange`: after a 250 ms debounce, re-analyze only the edited document (its summary
 //!   update uses Early Cutoff); files it affects are queued.
 //! - `didSave`: re-analyze the document, then every queued file and, in turn, what those
@@ -41,13 +40,14 @@ use heki_rules::project::{
 };
 use heki_rules::{FileText, RunTexts};
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tower_lsp::jsonrpc::{Request, Result as RpcResult};
 use tower_lsp::lsp_types::{
     CodeActionOptions, CodeActionOrCommand, CodeActionParams, CodeActionProviderCapability,
@@ -59,7 +59,7 @@ use tower_lsp::lsp_types::{
     TextDocumentSyncSaveOptions, Unregistration, Url, WorkspaceFolder,
     WorkspaceFoldersServerCapabilities, WorkspaceServerCapabilities,
 };
-use tower_lsp::{Client, LanguageServer, LspService, Server};
+use tower_lsp::{Client, ClientSocket, LanguageServer, LspService, Server};
 
 /// Delay between the last `didChange` and the re-analysis of the document.
 pub const DEBOUNCE: Duration = Duration::from_millis(250);
@@ -93,8 +93,9 @@ struct Published {
 struct Activity {
     in_flight: AtomicUsize,
     published: AtomicU64,
-    /// Analyses run one at a time, in the order of the messages that asked for them (see
-    /// `Backend::blocking`).
+    /// A message or an ended delay takes its place in this line before it waits for anything
+    /// else, and uses the state only in its turn. One that waited for the state first, which a
+    /// running analysis holds, would let every delay that ends meanwhile pass.
     turn: Arc<tokio::sync::Mutex<()>>,
     /// Publications go out one batch at a time, in the order the analyses that made them ran
     /// (see `Backend::blocking`).
@@ -293,17 +294,17 @@ struct State {
     deleted: FxHashSet<PathBuf>,
     /// Debounce tokens per document.
     generation: FxHashMap<PathBuf, u64>,
+    /// The edits, with their generation, whose delay has not been handled, in message order.
+    /// Their delays are equally long, so whichever handler sees its own end, the first is over.
+    delayed: VecDeque<(PathBuf, u64)>,
     /// Documents with a `didChange` edit still waiting for its debounce delay.
     debouncing: BTreeSet<PathBuf>,
-    /// Latest debounce generation already analyzed for each document.
-    flushed_gen: FxHashMap<PathBuf, u64>,
     /// Documents flushed early whose `didChange` debounce timer has not fired yet.
-    retained_pending: FxHashMap<PathBuf, u64>,
+    retained_pending: FxHashSet<PathBuf>,
 }
 
 struct PendingFlush {
     path: PathBuf,
-    generation: u64,
     doc: Doc,
 }
 
@@ -612,7 +613,7 @@ impl State {
                     && (!retained_pending.is_empty() || !folder.retained_fired.is_empty())
                 {
                     let eligible = |dep: &PathBuf| {
-                        retained_pending.contains_key(dep) || folder.retained_fired.contains(dep)
+                        retained_pending.contains(dep) || folder.retained_fired.contains(dep)
                     };
                     for dep in &outcome.affected {
                         if eligible(dep) {
@@ -697,9 +698,7 @@ impl State {
     /// Whether folder `i` accepts any document whose early-flushed debounce timer is still in
     /// flight.
     fn has_retained_pending(&self, i: usize) -> bool {
-        self.retained_pending
-            .keys()
-            .any(|p| self.folders[i].accepts(p))
+        (self.retained_pending.iter()).any(|p| self.folders[i].accepts(p))
     }
 
     /// Drop retained-batch state in `folders` that have no more early-flushed timers in flight.
@@ -752,8 +751,7 @@ impl State {
         if self.generation.get(path) != Some(&generation) {
             return Vec::new();
         }
-        if self.flushed_gen.get(path) == Some(&generation) {
-            self.retained_pending.remove(path);
+        if self.retained_pending.remove(path) {
             let affected_folders: Vec<usize> = (0..self.folders.len())
                 .filter(|&i| self.folders[i].accepts(path))
                 .collect();
@@ -789,7 +787,6 @@ impl State {
             return pubs;
         }
         self.debouncing.remove(path);
-        self.flushed_gen.insert(path.to_path_buf(), generation);
         self.docs
             .get(path)
             .cloned()
@@ -809,8 +806,7 @@ impl State {
             .collect()
     }
 
-    /// Cancel any pending debounced analysis of `path`. `flushed_gen` stays until the close's
-    /// own analysis turn so earlier queued snapshots still deduplicate the same generation.
+    /// Cancel any pending debounced analysis of `path`.
     fn clear_debounce(&mut self, path: &Path) {
         self.debouncing.remove(path);
         self.prune_retained(path);
@@ -819,38 +815,32 @@ impl State {
         }
     }
 
-    /// Capture only the documents currently waiting for their debounce delay at arrival.
+    /// Capture only the documents currently waiting for their debounce delay.
     fn snapshot_debouncing(&self) -> Vec<PendingFlush> {
         self.debouncing
             .iter()
             .filter_map(|p| {
                 Some(PendingFlush {
                     path: p.clone(),
-                    generation: *self.generation.get(p)?,
                     doc: self.docs.get(p)?.clone(),
                 })
             })
             .collect()
     }
 
-    /// Install unflushed debouncing documents into `analyzed_docs` before a workspace reload so
+    /// Install debouncing documents into `analyzed_docs` before a workspace reload so
     /// [`Self::load`] validates and indexes the captured open buffers, returning any replaced
     /// entries so edits not absorbed by an added folder can be restored.
     fn stage_debouncing(&mut self, debouncing: &[PendingFlush]) -> Vec<(PathBuf, Option<Doc>)> {
-        let mut previous = Vec::new();
-        for entry in debouncing {
-            if self.flushed_gen.get(&entry.path) != Some(&entry.generation) {
-                let prev = self
-                    .analyzed_docs
-                    .insert(entry.path.clone(), entry.doc.clone());
-                previous.push((entry.path.clone(), prev));
-            }
-        }
-        previous
+        let mut install =
+            |e: &PendingFlush| self.analyzed_docs.insert(e.path.clone(), e.doc.clone());
+        (debouncing.iter())
+            .map(|entry| (entry.path.clone(), install(entry)))
+            .collect()
     }
 
-    /// Analyze debouncing documents whose captured generation has not been analyzed yet (other
-    /// than `skip`) before a save, watched-file change, or close runs.
+    /// Analyze debouncing documents (other than `skip`) before a save, watched-file change, or
+    /// close runs.
     fn flush_debouncing(
         &mut self,
         debouncing: &[PendingFlush],
@@ -859,16 +849,8 @@ impl State {
     ) -> Vec<Publish> {
         let mut pubs = Vec::new();
         for entry in debouncing {
-            if self.flushed_gen.get(&entry.path) == Some(&entry.generation) {
-                continue;
-            }
-            if self.generation.get(&entry.path) == Some(&entry.generation) {
-                self.debouncing.remove(&entry.path);
-                self.retained_pending
-                    .insert(entry.path.clone(), entry.generation);
-            }
-            self.flushed_gen
-                .insert(entry.path.clone(), entry.generation);
+            self.debouncing.remove(&entry.path);
+            self.retained_pending.insert(entry.path.clone());
             self.analyzed_docs
                 .insert(entry.path.clone(), entry.doc.clone());
             if skip(&entry.path) {
@@ -1055,10 +1037,7 @@ impl State {
         }
         let relevant: Vec<PendingFlush> = debouncing
             .into_iter()
-            .filter(|e| {
-                self.flushed_gen.get(&e.path) != Some(&e.generation)
-                    && added_roots.iter().any(|r| e.path.starts_with(r))
-            })
+            .filter(|e| added_roots.iter().any(|r| e.path.starts_with(r)))
             .collect();
         let staged = self.stage_debouncing(&relevant);
         for &idx in &loaded {
@@ -1210,7 +1189,6 @@ impl State {
             self.note_data_directories();
             pubs.extend(self.flush_pending());
         }
-        self.flushed_gen.remove(path);
         self.prune_retained(path);
         self.diags.remove(path);
         if report.is_empty() {
@@ -1412,12 +1390,15 @@ impl Backend {
     fn watch_loaded_files(&self) {
         let state = self.state.clone();
         let client = self.client.clone();
+        let activity = self.activity.clone();
         let one_at_a_time = self.loaded_registration.clone();
         tokio::spawn(async move {
             // What to register is decided once the turn comes, from the newest load, so a task
             // that ran late finds the work done.
-            let _turn = one_at_a_time.lock().await;
+            let _registering = one_at_a_time.lock().await;
+            let turn = activity.turn.lock().await;
             let change = lock(&state).loaded_watch_change();
+            drop(turn);
             if let Some((withdraw, register)) = change {
                 if withdraw {
                     let _ = client
@@ -1441,12 +1422,9 @@ impl Backend {
     ///
     /// Each analysis leaves the index the next one reads, and the files it affects wait for a
     /// save, so the order of the analyses decides what is published: a document opened after a
-    /// module it imports has to be analyzed after that module entered the index. The pool's
-    /// threads take the state lock in no particular order; the turn is a fair lock that a handler
-    /// queues for before its first other `await`, and handlers are first polled in message order
-    /// (a debounced edit queues when its delay ends). The turn is held until `f` has returned
-    /// and the handler has queued for the gate, also a fair lock, so batches go out in the order
-    /// the analyses ran, whatever the time each takes to send.
+    /// module it imports has to be analyzed after that module entered the index. The turn is held
+    /// until `f` has returned and the handler has queued for the gate, also a fair lock, so
+    /// batches go out in the order the analyses ran, whatever the time each takes to send.
     async fn blocking<'w, T: Default + Send + 'static>(
         work: &'w Work,
         state: &Arc<Mutex<State>>,
@@ -1480,6 +1458,7 @@ impl Backend {
     /// open (a client can tell when an earlier `didOpen` has been applied), and the work in
     /// flight (see [`Activity`]).
     async fn stats(&self) -> RpcResult<serde_json::Value> {
+        let _turn = self.activity.turn.lock().await;
         // `in_flight` first: work that has ended has counted its publications already.
         let in_flight = self.activity.in_flight.load(Ordering::SeqCst);
         let published = self.activity.published.load(Ordering::SeqCst);
@@ -1576,11 +1555,7 @@ impl LanguageServer for Backend {
 
     async fn initialized(&self, _: InitializedParams) {
         let work = Work::start(&self.activity);
-        let (watch_files, debouncing) = {
-            let st = lock(&self.state);
-            (st.watch_files, st.snapshot_debouncing())
-        };
-        if watch_files {
+        if lock(&self.state).watch_files {
             // Files created, changed, or deleted outside the editor (`git checkout`, code
             // generators) reach the index through these events. A client that refuses the
             // registration sends none; its documents are still analyzed.
@@ -1593,6 +1568,7 @@ impl LanguageServer for Backend {
         }
         let started = Instant::now();
         let ((pubs, errors, indexed), gate) = Self::blocking(&work, &self.state, move |st| {
+            let debouncing = st.snapshot_debouncing();
             let (pubs, errors, indexed) = st.load_all(debouncing);
             let (pubs, errors) = st.show_failures((pubs, errors));
             (pubs, errors, indexed)
@@ -1623,20 +1599,14 @@ impl LanguageServer for Backend {
         let Some(path) = path_of(&params.text_document.uri) else {
             return;
         };
-        // Documents change in message order (a `didChange` or `didClose` right after this one
-        // applies after it); apply the same delta to `analyzed_docs` on this turn so queued
-        // analyses see the version from when this notification arrived.
         let doc = Doc {
             uri: params.text_document.uri,
             text: Arc::new(params.text_document.text),
             version: params.text_document.version,
         };
-        {
-            let mut st = lock(&self.state);
+        let ((pubs, errors), gate) = Self::publishing(&work, &self.state, move |st| {
             st.clear_debounce(&path);
             st.docs.insert(path.clone(), doc.clone());
-        }
-        let ((pubs, errors), gate) = Self::publishing(&work, &self.state, move |st| {
             let text = Arc::clone(&doc.text);
             st.analyzed_docs.insert(path.clone(), doc);
             let p = st.reanalyze_with(
@@ -1658,34 +1628,37 @@ impl LanguageServer for Backend {
         let Some(path) = path_of(&params.text_document.uri) else {
             return;
         };
-        let generation = {
+        let version = params.text_document.version;
+        let edit = async {
+            let _turn = self.activity.turn.lock().await;
             let mut st = lock(&self.state);
-            let Some(doc) = st.docs.get_mut(&path) else {
-                return;
-            };
-            if params.text_document.version < doc.version {
-                return;
-            }
+            let doc = st.docs.get_mut(&path).filter(|doc| version >= doc.version);
+            let doc = doc.ok_or(())?;
             if let Some(change) = params.content_changes.into_iter().last() {
                 doc.text = Arc::new(change.text);
             }
-            doc.version = params.text_document.version;
+            doc.version = version;
             st.debouncing.insert(path.clone());
             st.prune_retained(&path);
             let g = st.generation.entry(path.clone()).or_default();
             *g += 1;
-            *g
+            let g = *g;
+            st.delayed.push_back((path, g));
+            Ok(())
         };
-        let state = Arc::clone(&self.state);
-        let client = self.client.clone();
-        tokio::spawn(async move {
+        // The delay runs from the arrival of the edit, also while the edit waits for its turn.
+        let delayed = async {
             tokio::time::sleep(DEBOUNCE).await;
-            let ((pubs, errors), gate) = Self::publishing(&work, &state, move |st| {
+            let ((pubs, errors), gate) = Self::publishing(&work, &self.state, |st| {
+                let (path, generation) = st.delayed.pop_front().unwrap_or_default();
                 (st.debounce_tick(&path, generation), Vec::new())
             })
             .await;
-            Self::send(&work, &client, gate, pubs, errors).await;
-        });
+            Self::send(&work, &self.client, gate, pubs, errors).await;
+            Ok(())
+        };
+        // An edit that is not taken ends both.
+        let _: Result<_, ()> = tokio::try_join!(biased; edit, delayed);
     }
 
     async fn did_save(&self, params: DidSaveTextDocumentParams) {
@@ -1693,8 +1666,7 @@ impl LanguageServer for Backend {
         let Some(path) = path_of(&params.text_document.uri) else {
             return;
         };
-        let (saved_doc, debouncing) = {
-            let mut st = lock(&self.state);
+        let ((pubs, errors), gate) = Self::publishing(&work, &self.state, move |st| {
             // The editor wrote the file.
             st.deleted.remove(&path);
             if let (Some(text), Some(doc)) = (params.text, st.docs.get_mut(&path))
@@ -1702,9 +1674,7 @@ impl LanguageServer for Backend {
             {
                 doc.text = Arc::new(text);
             }
-            (st.docs.get(&path).cloned(), st.snapshot_debouncing())
-        };
-        let ((pubs, errors), gate) = Self::publishing(&work, &self.state, move |st| {
+            let (saved_doc, debouncing) = (st.docs.get(&path).cloned(), st.snapshot_debouncing());
             st.saved(&path, saved_doc, debouncing)
         })
         .await;
@@ -1714,8 +1684,8 @@ impl LanguageServer for Backend {
 
     async fn did_change_watched_files(&self, params: DidChangeWatchedFilesParams) {
         let work = Work::start(&self.activity);
-        let debouncing = lock(&self.state).snapshot_debouncing();
         let ((pubs, errors), gate) = Self::publishing(&work, &self.state, move |st| {
+            let debouncing = st.snapshot_debouncing();
             st.files_changed(params.changes, debouncing)
         })
         .await;
@@ -1727,8 +1697,8 @@ impl LanguageServer for Backend {
         let work = Work::start(&self.activity);
         let added = folder_paths(params.event.added);
         let removed = folder_paths(params.event.removed);
-        let debouncing = lock(&self.state).snapshot_debouncing();
         let ((pubs, errors), gate) = Self::publishing(&work, &self.state, move |st| {
+            let debouncing = st.snapshot_debouncing();
             st.folders_changed(added, &removed, debouncing)
         })
         .await;
@@ -1741,14 +1711,10 @@ impl LanguageServer for Backend {
         let Some(path) = path_of(&params.text_document.uri) else {
             return;
         };
-        let (closed_doc, debouncing) = {
-            let mut st = lock(&self.state);
-            st.clear_debounce(&path);
-            let closed_doc = st.docs.remove(&path);
-            (closed_doc, st.snapshot_debouncing())
-        };
         let uri = params.text_document.uri;
         let ((pubs, errors), gate) = Self::publishing(&work, &self.state, move |st| {
+            st.clear_debounce(&path);
+            let (closed_doc, debouncing) = (st.docs.remove(&path), st.snapshot_debouncing());
             st.closed(&path, uri, closed_doc, debouncing)
         })
         .await;
@@ -1765,6 +1731,7 @@ impl LanguageServer for Backend {
             return Ok(Some(Vec::new()));
         }
         let (text, uri, version, hits, lint) = {
+            let _turn = self.activity.turn.lock().await;
             let st = lock(&self.state);
             let (Some(doc), Some(published)) = (st.docs.get(&path), st.diags.get(&path)) else {
                 return Ok(None);
@@ -1884,10 +1851,26 @@ fn protocol_runtime() -> std::io::Result<tokio::runtime::Runtime> {
     runtime
 }
 
-/// How much of the client's input the server reads ahead of the protocol loop. A handler that
-/// needs the state waits while an analysis holds it, and the loop waits with it; stdin is read
-/// apart from the loop so that its end is seen at once. Past this much unread input the client
-/// waits, as on a full pipe, and the end is seen once the loop reads again.
+/// How many messages and delays wait at once. A message takes its place in the line of
+/// `Activity::turn` when its handler starts, so a delay can still pass those above this number.
+const WAITING: usize = 256;
+
+/// The protocol loop: one task that starts the handlers in the order of their messages and wakes
+/// them in the order their delays end. Tokio's budget would send some of them to the back.
+fn serve(
+    input: impl AsyncRead + Unpin,
+    output: impl AsyncWrite,
+    socket: ClientSocket,
+    service: EndAtExit<LspService<Backend>>,
+) -> impl Future<Output = ()> {
+    let server = Server::new(input, output, socket).concurrency_level(WAITING);
+    tokio::task::coop::unconstrained(server.serve(service))
+}
+
+/// How much of the client's input the server reads ahead of the protocol loop, which stops
+/// reading some 100 messages after [`WAITING`] handlers wait; stdin is read apart from the loop so
+/// that its end is seen at once. Past this much unread input the client waits, as on a full pipe,
+/// and the end is seen once the loop reads again.
 const INPUT_READ_AHEAD: usize = 8 << 20;
 
 /// Serve LSP over stdin / stdout with `selectors` over the configuration of the workspace, until
@@ -1909,10 +1892,9 @@ pub fn run_stdio(selectors: Selectors) -> std::io::Result<bool> {
         };
         let (received, mut input) = tokio::io::simplex(INPUT_READ_AHEAD);
         let mut stdin = tokio::io::stdin();
-        // The loop runs on a worker thread, which a handler may hold; this thread only passes
-        // the input on and watches for the end of the session.
-        let serving =
-            tokio::spawn(Server::new(received, tokio::io::stdout(), socket).serve(service));
+        // The loop runs on a worker thread; this thread only passes the input on and watches for
+        // the end of the session.
+        let serving = tokio::spawn(serve(received, tokio::io::stdout(), socket, service));
         tokio::select! {
             _ = serving => {}
             _ = tokio::io::copy(&mut stdin, &mut input) => {}
@@ -1926,39 +1908,4 @@ pub fn run_stdio(selectors: Selectors) -> std::io::Result<bool> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{Doc, State};
-    use std::path::PathBuf;
-    use std::sync::Arc;
-    use tower_lsp::lsp_types::Url;
-
-    #[test]
-    fn snapshot_debouncing_captures_only_debouncing_docs_and_shares_text() {
-        let mut state = State::default();
-        let idle = PathBuf::from("/p/idle.py");
-        let active = PathBuf::from("/p/active.py");
-        state.docs.insert(
-            idle,
-            Doc {
-                uri: Url::parse("file:///p/idle.py").expect("valid file url"),
-                text: Arc::new("idle\n".to_owned()),
-                version: 1,
-            },
-        );
-        state.docs.insert(
-            active.clone(),
-            Doc {
-                uri: Url::parse("file:///p/active.py").expect("valid file url"),
-                text: Arc::new("active\n".to_owned()),
-                version: 2,
-            },
-        );
-        state.debouncing.insert(active.clone());
-        state.generation.insert(active.clone(), 1);
-        let snap = state.snapshot_debouncing();
-        assert_eq!(snap.len(), 1);
-        assert_eq!(snap[0].path, active);
-        assert_eq!(snap[0].generation, 1);
-        assert!(Arc::ptr_eq(&state.docs[&active].text, &snap[0].doc.text));
-    }
-}
+mod tests;
