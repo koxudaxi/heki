@@ -704,7 +704,8 @@ commands, run in the project root, then show today's findings, record them and a
 1. `uvx heki check` runs the default rules, with no configuration.
 2. `uvx heki init --contracts high` writes `heki.toml` with
    `inline-suppressions = { deny = "all" }` (so a new `# noqa`, `# type: ignore`, or
-   `# heki: ignore[...]` fails the run while existing ones enter the baseline) and at most three [import walls](https://heki.koxudaxi.dev/recommend/#import-walls) that no import crosses today, plus a
+   `# heki: ignore[...]` fails the run while existing ones enter the baseline) and at most three
+   [import walls](https://heki.koxudaxi.dev/recommend/#import-walls) that no import crosses today, plus a
    [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) of today's findings, so that heki fails only on new ones.
    Run `heki recommend` to inspect fine-grained ownership candidates (or pass `--contracts all` to
    enable the ready ones too).
