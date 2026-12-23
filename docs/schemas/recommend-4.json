@@ -2846,7 +2846,7 @@
       "type": "array"
     },
     "version": {
-      "description": "The version of the object's fields: it changes when a field is removed or changes\nmeaning; fields are only added within a version.",
+      "description": "The version of the object's fields: it changes when a field is removed or changes\nmeaning, or when a field whose values this schema lists can have a new one. A new field\ndoes not change it.",
       "format": "uint32",
       "maximum": 4,
       "minimum": 4,

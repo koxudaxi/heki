@@ -57,7 +57,7 @@ def __getattr__(name):
     raise AttributeError(name)
 ```
 
-## Use instead:
+Use instead:
 Read one table in both hooks:
 
 ```python

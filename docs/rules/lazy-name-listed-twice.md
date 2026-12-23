@@ -63,7 +63,7 @@ def __dir__():
     return sorted([*globals(), *_LAZY])
 ```
 
-## Use instead:
+Use instead:
 Keep one table that both hooks read, and list it as a set:
 
 ```python
