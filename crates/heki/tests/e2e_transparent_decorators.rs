@@ -427,7 +427,7 @@ const OPEN: &[(&str, &str)] = &[
     ),
     (
         "the_function_or_another",
-        "def d(fn):\n    def quiet(*a):\n        return None\n    if READY:\n        return fn\n    return quiet\n",
+        "def d(fn):\n    def as_given(g):\n        return g\n    if READY:\n        return fn\n    return as_given\n",
     ),
     (
         "another_function_in_the_cell",
