@@ -144,7 +144,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: koxudaxi/heki@v0.36.0
+      - uses: koxudaxi/heki@v0.37.0
 ```
 
 The action runs `heki check --since` with the base commit, as you can before you push. Say `main`

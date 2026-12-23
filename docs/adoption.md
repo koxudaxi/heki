@@ -42,7 +42,7 @@ To keep the walls the code has today too, run `heki init`. Its baseline of today
 pre-commit hook pass on them:
 
 ```console
-$ uvx heki==0.36.0 init --contracts high
+$ uvx heki==0.37.0 init --contracts high
 ```
 
 Look over `heki.toml`, then commit the files `heki init` wrote with the hook:
@@ -51,7 +51,7 @@ Look over `heki.toml`, then commit the files `heki init` wrote with the hook:
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.36.0
+    rev: v0.37.0
     hooks:
       - id: heki   # heki check --touched on the staged files
 ```
@@ -190,7 +190,7 @@ forbid-imports = ["app.web.*"]
 - A contract's reports fail the run unless it sets `fail = false`, and leave every other warning
   and heuristic report advisory. `fail-on = "warning"` would fail on all of them, which a project
   that wants that can still set. Record today's findings in the baseline once the walls are in
-  (`uvx heki==0.36.0 check --update-baseline`, after `heki init --no-baseline`), so that only new
+  (`uvx heki==0.37.0 check --update-baseline`, after `heki init --no-baseline`), so that only new
   ones fail. A baseline refuses new findings once it exists: a wall added later records its old
   violations with `--record-contract` and its name, as [Ratchet baselines](#ratchet-baselines)
   shows.
@@ -231,7 +231,7 @@ message = "call app.users.get_user instead, and datetime.now(timezone.utc) for t
 ```
 
 ```console
-$ uvx heki==0.36.0 check --update-baseline   # record the calls that exist today
+$ uvx heki==0.37.0 check --update-baseline   # record the calls that exist today
 ```
 
 - Without `allowed-callers`, no function may call the targets. A target can be a function of the
@@ -700,7 +700,7 @@ file is left, and the run says how many were.
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.36.0
+    rev: v0.37.0
     hooks:
       - id: heki
 ```
@@ -721,7 +721,7 @@ A local hook can run any version of the PyPI wheel, also without a compile or a 
         hooks:
           - id: heki
             name: heki
-            entry: uvx heki==0.36.0 check --touched
+            entry: uvx heki==0.37.0 check --touched
             language: system   # needs uv on PATH
             types_or: [python, pyi, toml]
             files: '\.(py|pyi|toml)$'
@@ -741,7 +741,7 @@ A local hook can run any version of the PyPI wheel, also without a compile or a 
             name: heki
             entry: heki check --touched
             language: python
-            additional_dependencies: [heki==0.36.0]
+            additional_dependencies: [heki==0.37.0]
             types_or: [python, pyi, toml]
             files: '\.(py|pyi|toml)$'
             pass_filenames: true
@@ -788,7 +788,7 @@ Start with this workflow. It fails a pull request only on what it adds, so it ne
         runs-on: ubuntu-latest
         steps:
           - uses: actions/checkout@v7
-          - uses: koxudaxi/heki@v0.36.0
+          - uses: koxudaxi/heki@v0.37.0
     ```
 
     The action fetches the base commit and runs the heki release its tag names (`with: version:` sets
@@ -804,14 +804,14 @@ Start with this workflow. It fails a pull request only on what it adds, so it ne
             with:
               fetch-depth: 0   # for the base branch
           - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-          - run: uvx heki==0.36.0 check --since "origin/${BASE}"
+          - run: uvx heki==0.37.0 check --since "origin/${BASE}"
             env:
               BASE: ${{ github.base_ref }}
     ```
 
 The other setups:
 
-- `uvx heki==0.36.0 check`, the whole project, with a [Ratchet baseline](#ratchet-baselines): take it
+- `uvx heki==0.37.0 check`, the whole project, with a [Ratchet baseline](#ratchet-baselines): take it
   when the job should also fail on a new report in code the change neither touches nor calls through.
 - [`--touched`](#a-list-of-changed-files): take it when another tool gives you the changed files, as
   pre-commit does.
@@ -855,7 +855,7 @@ For code scanning, write SARIF:
 
 ```yaml
 # The job needs `permissions: security-events: write`.
-- run: uvx heki==0.36.0 check --output-format sarif > heki.sarif
+- run: uvx heki==0.37.0 check --output-format sarif > heki.sarif
 - uses: github/codeql-action/upload-sarif@v4
   if: always()
   with:
@@ -937,7 +937,7 @@ the change has no other finding, the count may include reports `<ref>` had, and 
 `--touched` filters by explicit paths. After a checkout with `fetch-depth: 0`:
 
 ```yaml
-- run: git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore' | xargs -0 -r uvx heki==0.36.0 check --touched
+- run: git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore' | xargs -0 -r uvx heki==0.37.0 check --touched
   env:
     BASE: ${{ github.base_ref }}
 ```
@@ -955,7 +955,7 @@ excluded, or it has none) is named and stopped the same way.
 
 A deleted path has nothing to touch: `--touched` names it in a warning and shows nothing for it,
 though deleting a configuration file, a stub, or a module can change reports elsewhere. A pull
-request that deletes one should run the whole project (`uvx heki==0.36.0 check`). With
+request that deletes one should run the whole project (`uvx heki==0.37.0 check`). With
 `--no-renames`, a renamed file counts as the deletion of its old path, and the list is kept in a
 variable before it is tested, so the test holds under `set -o pipefail` too:
 
@@ -963,9 +963,9 @@ variable before it is tested, so the test holds under `set -o pipefail` too:
 - run: |
     deleted=$(git diff --name-only --no-renames --diff-filter=D "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore')
     if [ -n "$deleted" ]; then
-      uvx heki==0.36.0 check
+      uvx heki==0.37.0 check
     else
-      git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore' | xargs -0 -r uvx heki==0.36.0 check --touched
+      git diff -z --name-only --diff-filter=d "origin/$BASE...HEAD" -- '*.py' '*.pyi' '*.toml' ':(glob)**/.hekiignore' ':(glob)**/.gitignore' ':(glob)**/.ignore' | xargs -0 -r uvx heki==0.37.0 check --touched
     fi
   env:
     BASE: ${{ github.base_ref }}
