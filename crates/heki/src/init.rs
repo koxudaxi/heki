@@ -19,6 +19,7 @@ use crate::{
     ColorChoice, InitArgs, InitContracts, OutputFormat, SkillAgent, failure, on_off, skill,
 };
 use anyhow::Result;
+use clap::ValueEnum;
 use heki_diagnostics::{
     BaselineVersion, Diagnostic, RatchetBaseline, Stylesheet, baseline_contracts, baseline_counts,
 };
@@ -610,10 +611,49 @@ fn refuse_replacing(path: &Path, force: bool) -> Result<()> {
     Ok(())
 }
 
-/// The command a coding agent's shell, which has no terminal, sets heki up with: the default
-/// answers set up no agent, so it names the options that do.
-const AGENT_INIT: &str =
-    "`heki init --yes --agents-md --skill claude-code` (`--skill codex` for Codex)";
+/// The options of the run as they were given, so that the commands its help names keep them.
+fn given_options(args: &InitArgs) -> Vec<String> {
+    let InitArgs {
+        // A run that asks a question was not given it.
+        yes: _,
+        config,
+        recommend,
+        no_recommend,
+        contracts,
+        baseline,
+        no_baseline,
+        exclude_unparseable,
+        skill,
+        agents_md,
+        dry_run,
+        force,
+        color,
+    } = args;
+    let flag = |name: &str, given: &bool| given.then(|| name.to_owned());
+    let mut options = vec![
+        config.as_ref().map(|file| format!("--config {file}")),
+        flag("--recommend", recommend),
+        flag("--no-recommend", no_recommend),
+        contracts.map(|which| format!("--contracts {}", value_name(&which))),
+        flag("--baseline", baseline),
+        flag("--no-baseline", no_baseline),
+        flag("--exclude-unparseable", exclude_unparseable),
+    ];
+    options.extend((skill.iter()).map(|agent| Some(format!("--skill {}", value_name(agent)))));
+    options.extend([
+        flag("--agents-md", agents_md),
+        flag("--dry-run", dry_run),
+        flag("--force", force),
+        (*color != ColorChoice::Auto).then(|| format!("--color {}", value_name(color))),
+    ]);
+    options.into_iter().flatten().collect()
+}
+
+/// The value of an option as the command line writes it.
+fn value_name(value: &impl ValueEnum) -> String {
+    let value = value.to_possible_value().expect("no value is skipped");
+    value.get_name().to_owned()
+}
 
 /// Asks the questions the options leave open: on stderr, the answers read from stdin, or with
 /// `--yes` the default answers.
@@ -622,6 +662,8 @@ struct Asker {
     terminal: bool,
     /// Whether `--skill` or `--agents-md` says how the coding agents are set up.
     agents_given: bool,
+    /// `heki init` with the options of the run.
+    command: String,
     /// What the first question is preceded by, until it is asked.
     intro: Cell<Option<String>>,
 }
@@ -632,6 +674,9 @@ impl Asker {
             yes: args.yes,
             terminal: std::io::stdin().is_terminal() || std::env::var_os(TERMINAL_ENV).is_some(),
             agents_given: !args.skill.is_empty() || args.agents_md,
+            command: [vec!["heki init".to_owned()], given_options(args)]
+                .concat()
+                .join(" "),
             intro: Cell::new(Some(format!(
                 "heki init in {}: Enter takes the answer in capitals.",
                 shown_dir(root)
@@ -650,11 +695,13 @@ impl Asker {
                 "`heki init` needs an answer, and the standard input is not a terminal: {question}"
             ))
             .help(format!(
-                "pass `--yes` to take the default answers, or answer this question with {options}"
+                "run `{} --yes` to take the default answers, or answer this question with {options}",
+                self.command
             ));
             if !self.agents_given {
                 problem = problem.help(format!(
-                    "in a coding agent's shell, run {AGENT_INIT}: the default answers set up no agent"
+                    "in a coding agent's shell, run `{} --yes --agents-md --skill claude-code` (`--skill codex` for Codex): the default answers set up no agent",
+                    self.command
                 ));
             }
             return Err(problem.docs(Docs::Init).into());

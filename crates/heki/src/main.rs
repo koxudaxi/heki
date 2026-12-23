@@ -71,7 +71,7 @@ enum OutputFormat {
 }
 
 /// `--color`: when a command colors its text output (Ruff's `--color`).
-#[derive(Debug, Clone, Copy, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum ColorChoice {
     Auto,
     Always,

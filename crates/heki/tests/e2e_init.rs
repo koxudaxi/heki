@@ -17,10 +17,20 @@ const HEADER: &str = "# heki settings: https://heki.koxudaxi.dev/configuration/\
 const LINT_SECTION: &str = "\n[lint]\n# To also audit other tools' suppressions (e.g. # noqa: E501, # type: ignore), replace with:\n# inline-suppressions = { deny = \"all\" }\ninline-suppressions = \"report\"\n";
 const PYPROJECT_LINT_SECTION: &str = "\n[tool.heki.lint]\n# To also audit other tools' suppressions (e.g. # noqa: E501, # type: ignore), replace with:\n# inline-suppressions = { deny = \"all\" }\ninline-suppressions = \"report\"\n";
 const NEXT: &str = "\nNext: `heki check`, and `heki recommend` for what else fits the project.\n";
-/// The help line of a question left open without a terminal, unless `--skill` or `--agents-md`
-/// is given: the command a coding agent's shell sets heki up with.
-const AGENT_HELP: &str = "  = help: in a coding agent's shell, run `heki init --yes --agents-md \
-    --skill claude-code` (`--skill codex` for Codex): the default answers set up no agent\n";
+/// The help of a question left open without a terminal in a run with the options `given`, which
+/// `options` answer.
+fn open_question_help(given: &str, options: &str) -> String {
+    format!(
+        "  = help: run `heki init{given} --yes` to take the default answers, or answer this question with {options}\n"
+    )
+}
+/// The help line after it, unless `--skill` or `--agents-md` is given: the command a coding
+/// agent's shell sets heki up with.
+fn agent_help(given: &str) -> String {
+    format!(
+        "  = help: in a coding agent's shell, run `heki init{given} --yes --agents-md --skill claude-code` (`--skill codex` for Codex): the default answers set up no agent\n"
+    )
+}
 /// What the summary says of the report of [`BLOCKING`] in `app.py` that a new baseline records,
 /// after the line of the baseline and a blank line.
 const RECORDED_BLOCKING: &str = "heki-baseline.toml records 1 report(s), which heki check no \
@@ -241,8 +251,8 @@ fn the_reports_a_new_baseline_records_are_listed_once() {
         stderr.starts_with(
             "error: `heki init` needs an answer, and the standard input is not a terminal: "
         ) && stderr.contains(
-            "\n  = help: pass `--yes` to take the default answers, or answer this question with "
-        ) && stderr.contains(AGENT_HELP),
+            "\n  = help: run `heki init --no-recommend --yes` to take the default answers, or answer this question with "
+        ) && stderr.contains(&agent_help(" --no-recommend")),
         "{stderr}"
     );
     let (code, _, stderr) = p.heki(&["init", "--yes", "--no-recommend"]);
@@ -697,7 +707,9 @@ fn a_question_left_open_without_a_terminal_fails_at_once() {
     assert_eq!(
         stderr,
         format!(
-            "error: `heki init` needs an answer, and the standard input is not a terminal: Write the configuration to heki.toml (n: the [tool.heki] table of pyproject.toml)?\n  = help: pass `--yes` to take the default answers, or answer this question with `--config`\n{AGENT_HELP}  = docs: {DOCS}\n"
+            "error: `heki init` needs an answer, and the standard input is not a terminal: Write the configuration to heki.toml (n: the [tool.heki] table of pyproject.toml)?\n{}{}  = docs: {DOCS}\n",
+            open_question_help("", "`--config`"),
+            agent_help("")
         )
     );
     assert_eq!(files(&p.dir).len(), 1);
@@ -725,6 +737,38 @@ fn a_question_left_open_without_a_terminal_fails_at_once() {
     assert_eq!(code, 0, "{stderr}");
     assert!(
         stderr.contains("\nCreated AGENTS.md\nInstalled the heki Agent Skill (experimental) at .claude/skills/heki\n"),
+        "{stderr}"
+    );
+}
+
+/// The commands the help names are the run's own with what it lacked: a flag the user gave is
+/// never dropped.
+#[test]
+fn help_without_a_terminal_keeps_the_options() {
+    let p = Project::new("init_help_options");
+    let open = |args: &[&str]| {
+        let (code, _, stderr) = p.heki(&[&["init"][..], args].concat());
+        assert_eq!(code, 2, "{stderr}");
+        stderr
+    };
+    for given in [
+        "--contracts high --no-baseline --exclude-unparseable",
+        "--recommend --contracts all --baseline --dry-run --force --color never",
+        "--no-recommend --color always",
+    ] {
+        let stderr = open(&given.split(' ').collect::<Vec<_>>());
+        let given = format!(" {given}");
+        assert!(
+            stderr.contains(&open_question_help(&given, "`--config`"))
+                && stderr.contains(&agent_help(&given)),
+            "{stderr}"
+        );
+    }
+    let agents = "--contracts commented --skill claude-code --skill codex --agents-md";
+    let stderr = open(&agents.split(' ').collect::<Vec<_>>());
+    assert!(
+        stderr.contains(&open_question_help(&format!(" {agents}"), "`--config`"))
+            && !stderr.contains("coding agent's shell"),
         "{stderr}"
     );
 }
@@ -1024,7 +1068,7 @@ fn the_question_about_files_that_cannot_be_parsed_is_answered_or_needs_an_option
     let (code, _, stderr) = p.heki(&[&["init"][..], &args].concat());
     assert_eq!(code, 2, "{stderr}");
     assert!(
-        stderr.contains("1 file(s) cannot be parsed or decoded: exclude them from the checks (`extend-exclude`) instead of repairing them?\n  = help: pass `--yes` to take the default answers, or answer this question with `--exclude-unparseable`\n"),
+        stderr.contains("1 file(s) cannot be parsed or decoded: exclude them from the checks (`extend-exclude`) instead of repairing them?\n  = help: run `heki init --config heki.toml --no-recommend --baseline --agents-md --yes` to take the default answers, or answer this question with `--exclude-unparseable`\n"),
         "{stderr}"
     );
     assert!(!p.dir.join("heki.toml").exists());
@@ -1455,13 +1499,23 @@ fn each_question_needs_an_answer_or_an_option() {
     assert_eq!(
         open(&["--no-recommend"]),
         format!(
-            "error: `heki init` needs an answer, and the standard input is not a terminal: heki check reports 1 diagnostic(s) now: record them in a Ratchet baseline, heki-baseline.toml?\n  = help: pass `--yes` to take the default answers, or answer this question with `--baseline` or `--no-baseline`\n{AGENT_HELP}  = docs: {DOCS}\n"
+            "error: `heki init` needs an answer, and the standard input is not a terminal: heki check reports 1 diagnostic(s) now: record them in a Ratchet baseline, heki-baseline.toml?\n{}{}  = docs: {DOCS}\n",
+            open_question_help(
+                " --config heki.toml --no-recommend",
+                "`--baseline` or `--no-baseline`"
+            ),
+            agent_help(" --config heki.toml --no-recommend")
         )
     );
     assert_eq!(
         open(&["--no-recommend", "--no-baseline"]),
         format!(
-            "error: `heki init` needs an answer, and the standard input is not a terminal: Set up coding agents (the Agent Skill, AGENTS.md)?\n  = help: pass `--yes` to take the default answers, or answer this question with `--skill` and `--agents-md`\n{AGENT_HELP}  = docs: {DOCS}\n"
+            "error: `heki init` needs an answer, and the standard input is not a terminal: Set up coding agents (the Agent Skill, AGENTS.md)?\n{}{}  = docs: {DOCS}\n",
+            open_question_help(
+                " --config heki.toml --no-recommend --no-baseline",
+                "`--skill` and `--agents-md`"
+            ),
+            agent_help(" --config heki.toml --no-recommend --no-baseline")
         )
     );
     assert_eq!(files(&p.dir).len(), 2);
@@ -1811,7 +1865,11 @@ fn the_contracts_question_needs_an_answer_or_an_option_without_a_terminal() {
     assert_eq!(
         stderr,
         format!(
-            "error: `heki init` needs an answer, and the standard input is not a terminal: Enable the 1 contract(s) the code keeps with high confidence (1 import-boundaries), with `src = [\"backend\"]`, the source roots they are named under, so that heki check fails on a change that breaks one?\n  = help: pass `--yes` to take the default answers, or answer this question with `--contracts high` or `--contracts commented`\n  = docs: {DOCS}\n"
+            "error: `heki init` needs an answer, and the standard input is not a terminal: Enable the 1 contract(s) the code keeps with high confidence (1 import-boundaries), with `src = [\"backend\"]`, the source roots they are named under, so that heki check fails on a change that breaks one?\n{}  = docs: {DOCS}\n",
+            open_question_help(
+                " --config heki.toml --no-baseline --agents-md",
+                "`--contracts high` or `--contracts commented`"
+            )
         )
     );
     assert_eq!(files(&p.dir), before);
