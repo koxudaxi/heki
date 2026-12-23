@@ -5,6 +5,7 @@
 //! unknown rule errors.
 
 mod upgradable;
+mod withheld;
 
 use self::upgradable::upgradable;
 use crate::cache::{BaselineInput, Cache, Captured, Command, Findings, Key};
@@ -1733,25 +1734,6 @@ impl RunBaseline {
         }
         Ok(compared)
     }
-
-    /// The reports of `withheld` that the run would show if it withheld none, where `diags` are
-    /// the others before [`Self::keep_shown`].
-    pub(crate) fn withheld_shown(
-        &self,
-        diags: &[Diagnostic],
-        withheld: &[Diagnostic],
-        key_path: &dyn Fn(&Path) -> String,
-        touched: Option<&Touched>,
-    ) -> Vec<Diagnostic> {
-        match &self.recorded {
-            Some(baseline) => baseline.past_entries(diags, withheld, key_path),
-            None => (withheld
-                .iter()
-                .filter(|d| Touched::shows(touched, d))
-                .cloned())
-            .collect(),
-        }
-    }
 }
 
 /// Keep the reports of `diags`, every report of a run, that the Ratchet baseline `baseline` (read
@@ -2019,7 +2001,13 @@ fn report(
     let mut notices = Notices::new(fmt);
     let since = (analyzed.since.as_ref()).map(|since| (since, diags.clone()));
     let withheld = &analyzed.found.withheld;
-    let withheld_shown = baseline.withheld_shown(&diags, withheld, &key_path, touched);
+    let text = matches!(fmt, OutputFormat::Full | OutputFormat::Concise);
+    let chosen = selectors(&args.analysis).chosen();
+    let unconfigured = heki_rules::shows_next_steps(&project.env.cfg, baseline_path.is_some());
+    let told = unconfigured || chosen;
+    let counted = told && (text || since.is_some());
+    let counted: &[Diagnostic] = if counted { withheld } else { &[] };
+    let withheld_shown = baseline.withheld_shown(&diags, counted, &key_path, touched);
     let compared = baseline.keep_shown(&mut diags, withheld, &key_path, touched)?;
     if let Some((since, all)) = &since {
         since.keep(&mut diags, all, analyzed.run());
@@ -2197,7 +2185,6 @@ fn report(
     if let (OutputFormat::Github, Some(line)) = (fmt, &analyzed.found.missed_roots) {
         notices.push(output::warning_at_no_file(line.clone()));
     }
-    let text = matches!(fmt, OutputFormat::Full | OutputFormat::Concise);
     let (shown, collapsed_syntax) =
         output::collapse_syntax_errors(&diags, text, args.show_parse_errors, fail_on);
     let cfg = &project.env.cfg;
@@ -2233,9 +2220,6 @@ fn report(
     }
     // Every format: a JSON array has no place for it.
     not_shown_note(not_shown, fmt);
-    let chosen = selectors(&args.analysis).chosen();
-    let unconfigured = heki_rules::shows_next_steps(cfg, baseline_path.is_some());
-    let told = unconfigured || chosen;
     let withheld = if let Some((since, all)) = &since {
         since.note(fmt);
         since.withheld((withheld_shown, withheld), all, project, told)

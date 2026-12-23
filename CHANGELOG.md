@@ -16,6 +16,8 @@ version, run `heki baseline upgrade` once
 - With `--since`, a new exact finding outside test code fails the run also when its rule is a warning by default (`EFF102`, `EFF103`, `EFF116`, `MUT110`, and the opt-in rules on slower code). Its severity in the output is `error`. To let the findings of a rule pass, set its severity: `severity = { EFF102 = "warning" }` under `[tool.heki.lint]`. Heuristic findings, the default rules' findings in test code, and contracts with `fail = false` do not fail the run, as before.
 - `ALL` and a prefix (`OPT`, `EFF`) in `select` and `extend-select` select every matching rule that is not experimental. Before, they selected the default rules only. They show the exact reports of these rules, and `--heuristic` adds the others. `select = ["EFF"]` now also runs `EFF105`: add `ignore = ["EFF105"]` under `[tool.heki.lint]` to keep the old output ([Rule selection](docs/configuration.md#rule-selection-toolhekilint)).
 - A file in test code that does not parse or decode is an `error` and fails the run. Before, its `invalid-syntax` report was a warning. For files broken on purpose, leave them out with `extend-exclude`, set `severity = { invalid-syntax = "warning" }` under `[tool.heki.lint]`, or record them in a baseline.
+- `heki recommend --output-format json` is version 4, with the schema `recommend-4.json`: `reports_now.withheld_heuristic` counts the withheld reports of every rule that runs, not of the exact rules alone.
+- The object of `heki check --generate-prompt --output-format json` is version 4: `heuristic_reports_withheld` counts the withheld reports of every rule that runs, and leaves out those the baseline allows.
 
 ### Added
 
@@ -33,7 +35,6 @@ version, run `heki baseline upgrade` once
 - `heki check --since REF` no longer stops at "No changed Python files" when the change only deletes or moves Python files, or edits only the configuration, an included file, the baseline or an ignore file.
 - `heki check --update-baseline` keeps an entry that a heuristic report matches when the run does not show the report. Before, the update removed the entry, and the next run with `--heuristic` reported the code as a regression. A run without `--update-baseline` no longer notes that such an entry can shrink.
 - With a summary snapshot that holds no effect summaries, `heki check --fix` no longer removes a `# heki: ignore[MUT103]` comment as unused, and the baseline entries of `MUT103` stay as they are.
-- `heuristic_reports_withheld` of `heki check --generate-prompt --output-format json` leaves out the reports the baseline allows.
 
 ## [0.37.0] - 2026-12-23
 

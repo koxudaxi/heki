@@ -24,7 +24,7 @@ CLI_REFERENCE = "docs/cli-reference.md"
 EXPERIMENTAL_PAGE = "docs/experimental.md"
 EXAMPLE_IMAGE = "docs/assets/example-check.svg"
 SCHEMA_DIRECTORY = "docs/schemas/"
-RECOMMEND_SCHEMA = f"{SCHEMA_DIRECTORY}recommend-3.json"
+RECOMMEND_SCHEMA = f"{SCHEMA_DIRECTORY}recommend-4.json"
 # The other JSON formats, by the name `heki check --output-format-json-schema` takes and the file
 # of `docs/schemas/` it publishes (`generate-prompt` keeps its schema in the binary).
 JSON_SCHEMAS = (

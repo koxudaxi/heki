@@ -115,6 +115,9 @@ impl RatchetBaseline {
         withheld: &[Diagnostic],
         key_path: &dyn Fn(&Path) -> String,
     ) -> Vec<Diagnostic> {
+        if withheld.is_empty() {
+            return Vec::new();
+        }
         let together = sum(
             self.counts_of(shown, key_path),
             &self.counts_of(withheld, key_path),

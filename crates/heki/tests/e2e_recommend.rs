@@ -349,7 +349,7 @@ fn the_json_object_names_the_project_and_its_run() {
         (&report["kind"], &report["version"], &report["heki"]),
         (
             &json!("heki-recommend"),
-            &json!(3),
+            &json!(4),
             &json!(env!("CARGO_PKG_VERSION"))
         )
     );
@@ -963,6 +963,88 @@ fn rules_worth_enabling_follow_the_policy() {
             .iter()
             .all(|r| r["code"] != "MUT103")
     );
+}
+
+/// The counts are those of `heki check` with the block, for a rule the block turns on and for one
+/// that `ALL` or its prefix runs already: `src` in the block changes what both report.
+#[test]
+fn the_counts_of_a_rule_that_runs_already_are_those_the_block_gives() {
+    let project = |name: &str, use_py: &str| {
+        let p = Project::new(name);
+        p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+            .write("backend/shop/__init__.py", "")
+            .write(
+                "backend/shop/conf.py",
+                "DELAY = 0\n\n\ndef rows(n):\n    for i in range(n):\n        yield i\n",
+            )
+            .write("backend/shop/use.py", use_py);
+        p
+    };
+    let twice = "    a = list(it)\n    return a, list(it)\n";
+    let more = format!(
+        "from shop.conf import rows\n\n\ndef local(n):\n    it = (i for i in range(n))\n{twice}\n\n\
+         def imported(n):\n    it = rows(n)\n{twice}"
+    );
+    // The wait is for no time once `DELAY` resolves.
+    let none = "import time\n\nfrom shop.conf import DELAY\n\n\ndef pause(flag):\n    if flag:\n        time.sleep(DELAY)\n\n\nasync def tick(flag):\n    if flag:\n        pause(flag)\n";
+    for (code, source, prefix, promised) in [
+        ("MUT106", more.as_str(), "MUT", 2),
+        ("EFF101", none, "EFF", 0),
+    ] {
+        for select in [&[][..], &["--select", "ALL"], &["--select", prefix]] {
+            let p = project("counts_of_the_block", source);
+            p.write(
+                "base.toml",
+                "version = 8\nwritten-by = \"0.37.0\"\nentries = []\n",
+            );
+            let args = [select, &["--baseline", "base.toml"]].concat();
+            let (_, report, _) = recommend_json(&p, &args);
+            assert_eq!(report["config"]["src"], json!(["backend"]));
+            let row = (report["rules"].as_array().unwrap().iter()).find(|r| r["code"] == code);
+            let row = row.unwrap_or_else(|| panic!("{select:?}: {report}"));
+            assert_eq!(row["reports"], promised, "{select:?}: {row}");
+            assert_eq!(
+                row["baseline"],
+                json!({"allowed": 0, "regressions": promised}),
+                "{select:?}: {row}"
+            );
+            assert_eq!(row["in_block"], promised > 0, "{select:?}: {row}");
+            let named = report["config"]["lint"]["extend-select"].as_array();
+            let named = named.is_some_and(|codes| codes.contains(&json!(code)));
+            assert_eq!(named, promised > 0, "{select:?}: {report}");
+            // The keys of the block, applied.
+            p.write(
+                "heki.toml",
+                &format!("src = [\"backend\"]\n\n[lint]\nextend-select = [\"{code}\"]\n"),
+            );
+            let (_, stdout, _) = p.heki(&["check", "--output-format", "concise"]);
+            let found = stdout.lines().filter(|l| l.contains(code)).count();
+            assert_eq!(found, promised, "{select:?}: {stdout}");
+        }
+    }
+}
+
+/// The count of withheld reports has the heuristic rules a prefix or `ALL` runs in it.
+#[test]
+fn the_reports_now_count_what_every_running_rule_withholds() {
+    let p = Project::new("withheld_of_every_rule");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n").write(
+        "key.py",
+        "class Key:\n    def __init__(self, name):\n        self.name = name\n\n    def __hash__(self):\n        return hash(self.name)\n\n    def rename(self, name):\n        self.name = name\n",
+    );
+    for (select, withheld) in [
+        (&[][..], 0),
+        (&["--select", "ALL"], 1),
+        (&["--select", "MUT"], 1),
+        (&["--select", "MUT107"], 0),
+        (&["--select", "ALL", "--ignore", "MUT107"], 0),
+    ] {
+        let (_, report, _) = recommend_json(&p, select);
+        let found = &report["reports_now"]["withheld_heuristic"];
+        assert_eq!(found, withheld, "{select:?}: {report}");
+        assert_eq!(report["version"], 4);
+        assert_follows_the_schema(&report);
+    }
 }
 
 /// `ALL` selects `MUT103` and withholds its reports, which are heuristic: `--all` lists it while

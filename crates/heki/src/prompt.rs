@@ -27,7 +27,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 /// The version of the JSON object: it changes when a field is removed or changes meaning.
-const PROMPT_VERSION: u32 = 3;
+const PROMPT_VERSION: u32 = 4;
 
 /// The bytes of concise diagnostic lines a prompt holds. The diagnostics past them are counted,
 /// not shown, so that the prompt of a large run still fits what a model reads.
@@ -199,6 +199,7 @@ pub(crate) fn run(args: &CheckArgs, question: &str) -> Result<ExitCode> {
         rules: CORE_RULES
             .iter()
             .filter(|r| selection.is_enabled(r.code))
+            .filter(|r| heki_rules::has_snapshot(indexed.snapshot.as_ref(), r.code))
             .map(AppliedRule::of)
             .collect(),
         diagnostics: Diagnostics::of(

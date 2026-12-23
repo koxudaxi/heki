@@ -262,14 +262,12 @@ impl Watcher<'_> {
                 all.len(),
                 report.diags.len()
             );
-            let note = ws.and_then(|ws| {
-                heki_rules::heuristic_hint(
-                    &withheld_shown(report, ws),
-                    heki_rules::shows_next_steps(&ws.env.cfg, ws.baseline_path().is_some())
-                        || crate::check::selectors(&self.args.analysis).chosen(),
-                    None,
-                )
-            });
+            let told = |ws: &&Workspace| {
+                heki_rules::shows_next_steps(&ws.env.cfg, ws.baseline_path().is_some())
+                    || crate::check::selectors(&self.args.analysis).chosen()
+            };
+            let note = (ws.filter(told))
+                .and_then(|ws| heki_rules::heuristic_hint(&withheld_shown(report, ws), true, None));
             crate::color::print_part(note);
         }
         if matches!(self.args.output_format, OutputFormat::Full) {
@@ -338,8 +336,9 @@ fn judged(report: &Report, ws: &Workspace, notices: &mut Notices) -> Result<Vec<
 /// The reports `ws` withholds that the watch would show beside those of `report` if it withheld
 /// none.
 fn withheld_shown(report: &Report, ws: &Workspace) -> FoldedCount {
-    let Some((_, baseline)) = ws.baseline() else {
-        return ws.withheld_heuristic();
+    let counted = ws.withheld_heuristic();
+    let Some((_, baseline)) = ws.baseline().filter(|_| counted.shown() > 0) else {
+        return counted;
     };
     let all: Vec<Diagnostic> = report.diags.values().flatten().cloned().collect();
     let withheld: Vec<Diagnostic> = ws.withheld_reports().cloned().collect();

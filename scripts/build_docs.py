@@ -10,9 +10,9 @@
 - `docs/recommend.md`: the report of `heki recommend` on the example project the page shows.
 - `docs/getting-started.md`: the list of the exact rules, between the markers of its generated
   part.
-- `docs/schemas/recommend-3.json`: the JSON Schema of `heki recommend --output-format json`
-  (`recommend-1.json` and `recommend-2.json` stay published, unchanged, for the objects of
-  versions 1 and 2).
+- `docs/schemas/recommend-4.json`: the JSON Schema of `heki recommend --output-format json`
+  (`recommend-1.json` to `recommend-3.json` stay published, unchanged, for the objects of
+  versions 1 to 3).
 - `docs/schemas/<name>.json`: the JSON Schema of every other JSON format heki writes
   (`heki check --output-format-json-schema <name>`), listed in `docs/output-formats.md`
   (`rule-1.json`, `rule-2.json`, `baseline-summary-1.json` and `summary-snapshot-1.json` stay published, unchanged, for the objects of the older versions).

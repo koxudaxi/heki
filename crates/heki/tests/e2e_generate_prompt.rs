@@ -272,7 +272,7 @@ fn the_json_object_holds_the_same_content_and_follows_its_schema() {
     let question = "Why is handler reported?";
     let object = prompt_json(&p, &["--generate-prompt", question]);
     let text = prompt(&p, &["--generate-prompt", question]);
-    assert_eq!(object["version"], 3);
+    assert_eq!(object["version"], 4);
     assert_eq!(object["question"], question);
     assert_eq!(
         object["configuration"],
@@ -616,6 +616,76 @@ fn a_baseline_withheld_heuristic_reports_and_files_heki_cannot_parse_are_said() 
                 .starts_with("broken.py:1:"),
         "{not_analyzed:?}"
     );
+}
+
+/// `MUT103` applies where the run compares the effects a snapshot recorded, in both formats.
+#[test]
+fn a_rule_without_the_snapshot_it_compares_with_does_not_apply() {
+    let p = Project::new("prompt_snapshot_rules");
+    p.write("api.py", "def add(items, x):\n    return items + [x]\n");
+    let saved = ".heki-summary-snapshot.json";
+    p.write("heki.toml", "[lint]\nselect = [\"MUT103\"]\n");
+    assert_eq!(p.heki(&["snapshot", "--write"]).0, 0);
+    let effects = p.read(saved);
+    let mut api: Value = serde_json::from_str(&effects).unwrap();
+    api.as_object_mut().unwrap().remove("functions").unwrap();
+    std::fs::remove_file(p.dir.join("heki.toml")).unwrap();
+    std::fs::remove_file(p.dir.join(saved)).unwrap();
+    for (snapshot, applies) in [
+        (None, false),
+        (Some(api.to_string()), false),
+        (Some(effects), true),
+    ] {
+        if let Some(text) = &snapshot {
+            p.write(saved, text);
+        }
+        for select in ["ALL", "MUT", "MUT103,MUT107"] {
+            let args = ["--select", select, "--generate-prompt"];
+            let rules = &prompt_json(&p, &args)["rules"];
+            let codes: Vec<&str> = (rules.as_array().unwrap().iter())
+                .map(|r| r["code"].as_str().unwrap())
+                .collect();
+            assert_eq!(codes.contains(&"MUT103"), applies, "{select}: {codes:?}");
+            assert!(codes.contains(&"MUT107"), "{select}: {codes:?}");
+            let text = prompt(&p, &args);
+            let listed = section(&text, "Rules that apply");
+            assert_eq!(listed.contains("MUT103"), applies, "{select}: {listed}");
+            let count = format!("runs these {} rule(s)", codes.len());
+            assert!(listed.contains(&count), "{select}: {listed}");
+        }
+    }
+}
+
+/// The count of withheld reports has those of the heuristic rules `ALL` runs in it, without
+/// those a baseline allows: version 4 of the object.
+#[test]
+fn the_count_of_withheld_reports_has_every_running_rule_and_no_allowed_report() {
+    let p = Project::new("prompt_withheld_count");
+    let key = "class Key:\n    def __init__(self, name):\n        self.name = name\n\n    def __hash__(self):\n        return hash(self.name)\n\n    def rename(self, name):\n        self.name = name\n";
+    p.write("key.py", key);
+    let record = [
+        "check",
+        "--select",
+        "ALL",
+        "--heuristic",
+        "--baseline",
+        "b.toml",
+    ];
+    let (code, _, err) = p.heki(&[&record[..], &["--update-baseline"]].concat());
+    assert_eq!(code, 0, "{err}");
+    p.write("other.py", key);
+    for (args, withheld) in [
+        (&[][..], 0),
+        (&["--select", "ALL"], 2),
+        (&["--select", "ALL", "--baseline", "b.toml"], 1),
+        (&["--select", "ALL", "--touched", "key.py"], 1),
+        (&["--select", "ALL", "--heuristic"], 0),
+    ] {
+        let object = prompt_json(&p, &[args, &["--generate-prompt"]].concat());
+        assert_eq!(object["version"], 4);
+        let found = &object["diagnostics"]["heuristic_reports_withheld"];
+        assert_eq!(found, withheld, "{args:?}");
+    }
 }
 
 #[test]

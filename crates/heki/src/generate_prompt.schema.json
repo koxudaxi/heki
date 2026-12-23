@@ -15,7 +15,7 @@
   "properties": {
     "version": {
       "description": "The version of this object.",
-      "const": 3
+      "const": 4
     },
     "question": {
       "description": "The question given to --generate-prompt, or null without one.",

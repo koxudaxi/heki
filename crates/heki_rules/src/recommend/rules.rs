@@ -36,6 +36,7 @@ pub enum RulePolicy {
 /// The reason of a rule the configuration ignores: `ignore` wins over `extend-select`, so naming
 /// it shows none of its reports.
 const IGNORED: &str = "the configuration ignores it";
+const NO_REPORTS: &str = "no reports here";
 
 /// The least share of real harm, in percent, a published measurement of a rule the block
 /// enables may show.
@@ -224,6 +225,11 @@ pub(super) fn recount(rules: &mut [RuleAdvice], inputs: &Inputs<'_>) {
             advice.exact = verified.exact;
             advice.heuristic = verified.heuristic;
             advice.baseline = verified.baseline;
+        } else {
+            // The rule runs already, and with the block it withholds nothing to name it for.
+            (advice.reports, advice.exact, advice.heuristic) = (Some(0), 0, 0);
+            advice.baseline = (inputs.baseline).map(|b| split(b, inputs.files, &[], &[]));
+            (advice.in_block, advice.reason) = (false, NO_REPORTS.to_owned());
         }
     }
     order(rules);
@@ -371,7 +377,7 @@ fn decide(
         return out("experimental");
     }
     if advice.reports == Some(0) {
-        return out("no reports here");
+        return out(NO_REPORTS);
     }
     if policy != RulePolicy::Enable {
         return match rule.consequence {

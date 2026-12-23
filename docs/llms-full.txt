@@ -9143,8 +9143,9 @@ every exact group, and `--focus types --diff` prints them as a patch
   at the end.
   A kind with nothing behind it has no line ([below](https://heki.koxudaxi.dev/recommend/#the-takeaways)).
 - **Reports now**: what `heki check` prints with the configuration, as exact and heuristic
-  reports (reports sharing a root cause count once, as `heki check` folds them), the heuristic
-  reports of exact rules that `lint.heuristic = false` withholds. With a baseline, the reports it allows and the regressions.
+  reports (reports sharing a root cause count once, as `heki check` folds them), and the
+  heuristic reports that `lint.heuristic = false` withholds (those of the rules that run and that
+  no selection names). With a baseline, the reports it allows and the regressions.
 - **Read-only parameters**: the [suggestions](https://heki.koxudaxi.dev/recommend/#suggestions), counted exact and
   heuristic, and whether heki found a type checker's configuration (without one, half of each
   guard is missing). The first 3 exact groups by rank are listed, each on one line with its
@@ -9836,12 +9837,15 @@ are counted in the text and in `suggestions.narrowed_out` (`exact`, `heuristic`)
 ## JSON output
 
 `--output-format json` prints one object, described by the JSON Schema at
-[schemas/recommend-3.json](https://heki.koxudaxi.dev/schemas/recommend-3.json), the URL its `$schema` field names, which
+[schemas/recommend-4.json](https://heki.koxudaxi.dev/schemas/recommend-4.json), the URL its `$schema` field names, which
 `heki recommend --output-format-json-schema` prints. Version 3 lists contracts as blocks, with
-`targets` in place of one `target`.
-Within a `version`, fields are only added; the `version` changes when a field is removed or
-changes meaning. A new value of an enumeration, such as a contract kind or a run, counts as an
-added field: read a value you do not know as unknown.
+`targets` in place of one `target`. In version 4, `reports_now.withheld_heuristic` counts the
+withheld reports of every rule that runs, not of the exact rules alone.
+
+The `version` changes when a field is removed, renamed, or changes meaning, and when a field whose
+values the schema lists can have a new one, such as the `form` of an import wall, the `kind` of a
+contract, or the name of a run. A new field does not change the `version`: ignore a field you do
+not know.
 
 | Field | Content |
 | ----- | ------- |
@@ -12053,7 +12057,7 @@ and coding agents can check what they read. The schemas are in
 | Assumption A1 hazards | `heki assumptions --json` | [assumptions-1](https://heki.koxudaxi.dev/schemas/assumptions-1.json) |
 | Failure of a command | any command, with `--output-format json` | [error-1](https://heki.koxudaxi.dev/schemas/error-1.json) |
 | Configuration | `heki.toml` and `[tool.heki]` | [config-1](https://heki.koxudaxi.dev/schemas/config-1.json) |
-| Configuration advice | `heki recommend --output-format json` | [recommend-3](https://heki.koxudaxi.dev/schemas/recommend-3.json), and [version 1](https://heki.koxudaxi.dev/schemas/recommend-1.json) and [2](https://heki.koxudaxi.dev/schemas/recommend-2.json) |
+| Configuration advice | `heki recommend --output-format json` | [recommend-4](https://heki.koxudaxi.dev/schemas/recommend-4.json), and [version 1](https://heki.koxudaxi.dev/schemas/recommend-1.json), [2](https://heki.koxudaxi.dev/schemas/recommend-2.json) and [3](https://heki.koxudaxi.dev/schemas/recommend-3.json) |
 | Prompt for a language model | `heki check --generate-prompt --output-format json` | `heki check --output-format-json-schema generate-prompt` |
 
 The baseline and the snapshot are files you commit. A baseline is TOML: its schema describes its

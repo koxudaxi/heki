@@ -29,7 +29,7 @@ and coding agents can check what they read. The schemas are in
 | Assumption A1 hazards | `heki assumptions --json` | [assumptions-1](schemas/assumptions-1.json) |
 | Failure of a command | any command, with `--output-format json` | [error-1](schemas/error-1.json) |
 | Configuration | `heki.toml` and `[tool.heki]` | [config-1](schemas/config-1.json) |
-| Configuration advice | `heki recommend --output-format json` | [recommend-3](schemas/recommend-3.json), and [version 1](schemas/recommend-1.json) and [2](schemas/recommend-2.json) |
+| Configuration advice | `heki recommend --output-format json` | [recommend-4](schemas/recommend-4.json), and [version 1](schemas/recommend-1.json), [2](schemas/recommend-2.json) and [3](schemas/recommend-3.json) |
 | Prompt for a language model | `heki check --generate-prompt --output-format json` | `heki check --output-format-json-schema generate-prompt` |
 
 The baseline and the snapshot are files you commit. A baseline is TOML: its schema describes its

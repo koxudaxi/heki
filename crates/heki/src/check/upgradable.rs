@@ -30,8 +30,8 @@ fn leaves_out(path: &Path, entries: &[&BaselineKey], cause: &str, help: &str) ->
 }
 
 /// The entries of `baseline` that a command line which narrows the rules keeps this run from
-/// judging: the configuration alone (no `--select`, `--ignore` or `--no-heuristic`) runs their
-/// rule on all their files, and `run` does not. The upgrade would remove them as matching no
+/// judging: the configuration alone (no `--select`, `--ignore`, `--no-heuristic` or
+/// `--snapshot`) runs their rule on all their files, and `run` does not. The upgrade would remove them as matching no
 /// report. An entry the configuration itself turns off (`select`, `per-file-ignores`,
 /// `lint.heuristic`) and one of a rule heki does not have are judged by no run: they go as
 /// before.
@@ -42,15 +42,16 @@ fn narrowed_out<'b, T, C>(
 ) -> Result<Vec<&'b BaselineKey>> {
     let configured = selection(&Selectors::default(), project)?;
     let path = project.env.root.join(SNAPSHOT_FILE);
-    let compares = SNAPSHOT_RULES
+    let compares = (SNAPSHOT_RULES
         .iter()
-        .any(|code| configured.is_enabled(code));
-    let saved = (run.snapshot.is_none() && compares && settings_files::is_file(&path))
+        .filter(|code| configured.is_enabled(code)))
+    .any(|code| baseline.counts.keys().any(|key| key.rule_code == *code));
+    let saved = (compares && settings_files::is_file(&path))
         .then(|| SummarySnapshot::load(&path))
         .transpose()?;
     let configured = RulesRun {
         selection: &configured,
-        snapshot: run.snapshot.or(saved.as_ref()),
+        snapshot: saved.as_ref(),
         lint: run.lint,
     };
     let scope = project.scope();
@@ -103,7 +104,7 @@ pub(super) fn upgradable<T, C>(
             path,
             &narrowed,
             "of rules this run leaves out",
-            "`heki baseline upgrade` rewrites every entry: run it with the rules the configuration runs, without a `--select`, `--ignore` or `--no-heuristic` that leaves out the rule of an entry",
+            "`heki baseline upgrade` rewrites every entry: run it with the rules the configuration runs, without a `--select`, `--ignore` or `--no-heuristic` that leaves out the rule of an entry, or a `--snapshot` without what the rule compares with",
         )
         .into());
     }
