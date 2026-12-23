@@ -255,7 +255,7 @@ impl<'m> ItemOrigins<'m> {
     /// The sources that bound how many items a loop over the value `v` of function `f` steps
     /// through, for a reader that asks which loops are no loop over the data. Items may be left
     /// out on the way, and [`ItemSource::Call`] is any instruction the walk does not follow: a
-    /// call, a load, or a `range` of no length ([`Self::is_batch_range`]).
+    /// call, a load, or a `range` of no length ([`Self::batch_step`]).
     pub fn bounds_of(
         &self,
         budget: &Budget,
@@ -265,15 +265,15 @@ impl<'m> ItemOrigins<'m> {
         self.origins_of(budget, (f, v, Steps::default().with(Steps::BOUND)))
     }
 
-    /// Whether `inst` of function `f` is a `range(...)` with another step than 1 or -1: each of
+    /// The step of `inst` of function `f`, a `range(...)` with another step than 1 or -1: each of
     /// its items stands for several of the data.
-    pub fn is_batch_range(&self, f: FunctionId, inst: &crate::Inst) -> bool {
+    pub fn batch_step(&self, f: FunctionId, inst: &crate::Inst) -> Option<VarId> {
         let ix = self.index(f);
-        match ix.item_step(inst) {
-            Some((ItemStep::Range(args), _)) => {
-                matches!(args[..], [_, _, step] if !matches!(ix.fixed_int(step), Some(1 | -1)))
+        match ix.item_step(inst)?.0 {
+            ItemStep::Range(args) => {
+                (args.get(2).copied()).filter(|step| !matches!(ix.fixed_int(*step), Some(1 | -1)))
             }
-            _ => false,
+            _ => None,
         }
     }
 

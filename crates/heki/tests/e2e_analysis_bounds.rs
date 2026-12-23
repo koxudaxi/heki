@@ -26571,3 +26571,34 @@ fn a_deep_chain_of_models_with_validators_stays_linear() {
     let found = check_linear(200, shape);
     assert!(found.iter().any(|d| d["rule_code"] == "EFF101"));
 }
+
+/// A generator of many `yield`s in nested loops over batches, near the size of a function heki
+/// reads: each is judged by its innermost loop.
+#[test]
+fn many_yields_of_batches_stay_linear() {
+    let shape = |n: usize| {
+        let mut lines = vec![
+            "from sqlalchemy import select".to_owned(),
+            "from sqlalchemy.orm import Session".to_owned(),
+            "def chunked(groups, size):".to_owned(),
+            "    for items in groups:".to_owned(),
+        ];
+        for _ in 0..n {
+            lines.push("        for i in range(0, len(items), size):".to_owned());
+            lines.push("            yield items[i : i + size]".to_owned());
+        }
+        lines.push("def run(db: Session, groups):".to_owned());
+        lines.push("    for x in chunked(groups, 500):".to_owned());
+        lines.push("        db.execute(select(x))".to_owned());
+        let p = Project::new(&format!("bounds_yielded_batches_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(1000, shape);
+    assert!(
+        found
+            .iter()
+            .any(|d| d["rule_code"] == "EFF103" && d["certainty"] == "heuristic"),
+        "{found:#?}"
+    );
+}

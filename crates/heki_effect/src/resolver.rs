@@ -57,6 +57,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
+mod batches;
+pub use batches::{BATCHING_CALLS, Batches};
 mod binding;
 mod chained_methods;
 mod class_access;

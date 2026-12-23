@@ -4,23 +4,13 @@
 
 use crate::mut_rules::CallInst;
 use crate::premises::{self, ConditionCause};
-use heki_effect::resolver::{Callee, Val};
+use heki_effect::resolver::{BATCHING_CALLS, Callee, Val};
 use heki_effect::{CallHop, TypeCtx};
 use heki_ir::walk::{Answer, Budget};
 use heki_ir::{FunctionId, ItemOrigin, ItemOrigins, ItemSource};
 
 /// The databases that run in the process: a statement costs no round trip.
 const IN_PROCESS: &[&str] = &["sqlite3.", "duckdb."];
-
-/// The library calls whose items are batches of the items they are passed.
-const BATCHING_CALLS: &[&str] = &[
-    "itertools.batched",
-    "more_itertools.batched",
-    "more_itertools.chunked",
-    "more_itertools.chunked_even",
-    "more_itertools.ichunked",
-    "more_itertools.sliced",
-];
 
 /// Why a loop is left out that sends a statement by one of `calls` on each iteration.
 pub(super) fn in_process(calls: &[&CallHop]) -> Option<&'static ConditionCause> {
@@ -64,9 +54,14 @@ fn cause_of(
         let class = tcx.project.canonical(class);
         return (tcx.project.is_enumeration(&class)).then_some(&premises::ROUND_TRIPS_FIXED);
     }
-    let batches = origins.is_batch_range(origin.function, inst)
-        || CallInst::of(&inst.kind).is_some_and(|call| {
-            matches!(call.callee(tcx, &types), Callee::External(s) if BATCHING_CALLS.contains(&s.as_str()))
+    let batches = origins.batch_step(origin.function, inst).is_some()
+        || CallInst::of(&inst.kind).is_some_and(|call| match call.callee(tcx, &types) {
+            Callee::External(symbol) => BATCHING_CALLS.contains(&symbol.as_str()),
+            Callee::Project(keys, binds_recv) => {
+                let ix = origins.index(origin.function);
+                tcx.gives_batches((&keys, binds_recv), inst, |v| ix.fixed_int(v))
+            }
+            Callee::TooMany(_) | Callee::Unresolved => false,
         });
     batches.then_some(&premises::BATCHES)
 }

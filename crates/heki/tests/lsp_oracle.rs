@@ -6786,6 +6786,36 @@ fn steps_validators_of_a_model() -> Vec<Step> {
     ]
 }
 
+/// Whether a function of another module gives batches (`ReturnFact::batches`).
+fn steps_helper_gives_batches() -> Vec<Step> {
+    const BATCHES: &str = "def chunked(items, size):\n    for i in range(0, len(items), size):\n        yield items[i : i + size]\n";
+    const USE: &str = "from sqlalchemy import select\nfrom sqlalchemy.orm import Session\n\nfrom pkg.batgiv_helper import chunked\n\n\ndef run(db: Session, ids: list[int]):\n    for x in chunked(ids, 500):\n        db.execute(select(x))\n";
+    let single = BATCHES.replace(
+        "        yield items[i : i + size]",
+        "        yield from items[i : i + size]",
+    );
+    vec![
+        Step::new(
+            "the helper yields slices",
+            vec![
+                Action::Create("pkg/batgiv_helper.py", BATCHES.to_owned()),
+                Action::Create("pkg/batgiv_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/batgiv_use.py", &[(9, "EFF103 [heuristic]")]),
+        Step::new(
+            "the helper yields the items of each slice",
+            vec![save("pkg/batgiv_helper.py", &single)],
+        )
+        .reported("pkg/batgiv_use.py", &[(9, "EFF103")]),
+        Step::new(
+            "the helper yields slices again",
+            vec![save("pkg/batgiv_helper.py", BATCHES)],
+        )
+        .reported("pkg/batgiv_use.py", &[(9, "EFF103 [heuristic]")]),
+    ]
+}
+
 /// What a class decorator of another module does to a session subclass
 /// (`FunctionDecl::returns_param`): one that returns a subclass overriding `request` leaves every
 /// session's claim open (any session may be an instance of the subclass, as for a subclass binding
@@ -20976,6 +21006,7 @@ sessions!(editing, Session::start, {
     library_state_unfollowed: steps_library_state_unfollowed,
     decorator_runs_the_function: steps_decorator_runs_the_function,
     validators_of_a_model: steps_validators_of_a_model,
+    helper_gives_batches: steps_helper_gives_batches,
     library_client_decorated: steps_library_client_decorated,
     library_client_mounted: steps_library_client_mounted,
     stored_constructed: steps_stored_constructed,
