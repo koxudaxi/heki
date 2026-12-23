@@ -1319,6 +1319,7 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
     drop(output);
     // The process ends here: freeing the index and the parsed files one allocation at a time
     // would only cost time.
+    drop(analyzed.since.take());
     std::mem::forget(analyzed);
     let refused: Vec<Problem> = refused.iter().map(Problem::new).collect();
     finish(args.output_format, &refused, code)

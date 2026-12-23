@@ -483,22 +483,28 @@ fn a_locked_run_ends_on_settings_git_cannot_read() {
         ("heki.toml", contract),
         ("pytest.ini", "[pytest]\n"),
         (".hekiignore", "old.py\n"),
+        ("other.py", "y = 1\n"),
     ];
     let r = Repo::new("unreadable", &files);
     r.edit(&[("app.py", "import time\n\n\ndef f():\n    time.sleep(1)\n")]);
     r.fails_on(LOCKED, &["app.py:5:5: EFF201"]);
 
     // Also settings a run can do without, and whichever the disk has.
-    for file in ["heki.toml", "pytest.ini", ".hekiignore"] {
+    for file in ["heki.toml", "pytest.ini", ".hekiignore", "other.py"] {
         let blob = r.git(&["rev-parse", &format!("HEAD:{file}")]);
         let (dir, name) = blob.trim_end().split_at(2);
         let object = r.0.dir.join(".git/objects").join(dir).join(name);
         let kept = std::fs::read(&object).unwrap();
         std::fs::remove_file(&object).unwrap();
-        let (code, _, stderr) = r.since(LOCKED);
-        assert_eq!(code, 2, "{file}: {stderr}");
-        let cause = format!("Git cannot read `{file}` of the commit `");
-        assert!(stderr.contains(&cause), "{stderr}");
+        // The run takes a source the change leaves alone from the disk.
+        if file == "other.py" {
+            r.fails_on(LOCKED, &["app.py:5:5: EFF201"]);
+        } else {
+            let (code, _, stderr) = r.since(LOCKED);
+            assert_eq!(code, 2, "{file}: {stderr}");
+            let cause = format!("Git cannot read `{file}` of the commit `");
+            assert!(stderr.contains(&cause), "{stderr}");
+        }
         std::fs::write(&object, kept).unwrap();
     }
 
@@ -534,6 +540,40 @@ fn a_locked_run_leaves_out_what_the_ignore_files_of_the_ref_do() {
     std::fs::remove_file(r.0.dir.join(".hekiignore")).unwrap();
     r.passes(&[]);
     r.fails_on(LOCKED, &["app.py:5:5: EFF101"]);
+}
+
+/// An ignore file the change adds hides nothing, also one that hides itself from Git.
+#[test]
+fn an_ignore_file_git_does_not_track_is_new_to_a_locked_run() {
+    let r = Repo::new("hides_itself", &[("app.py", "x = 1\n")]);
+    r.edit(&[("app.py", CALLS), (".gitignore", "*\n")]);
+    r.passes(&[]);
+    r.fails_on(LOCKED, &["app.py:5:5: EFF101"]);
+
+    let r = Repo::new("new_directory", &[("app.py", "x = 1\n")]);
+    r.edit(&[("new/made.py", CALLS), ("new/.hekiignore", "made.py\n")]);
+    r.passes(&[]);
+    // A tool hides its cache from Git this way.
+    r.edit(&[
+        ("cache/made.py", CALLS),
+        ("cache/.gitignore", "# By a tool.\n*\n"),
+    ]);
+    r.fails_on(LOCKED, &["new/made.py:5:5: EFF101"]);
+}
+
+#[test]
+fn a_locked_run_leaves_no_files_behind() {
+    let r = Repo::new("temporary", &[("app.py", "x = 1\n")]);
+    r.edit(&[("app.py", CALLS), (".hekiignore", "app.py\n")]);
+    let temporary = common::fresh_dir("since_regressions_temporary_files");
+    let out = (common::heki_command().current_dir(&r.0.dir))
+        .args(["check", "--since", "HEAD", "--locked-config"])
+        .envs(["TMPDIR", "TMP", "TEMP"].map(|name| (name, &temporary)))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let left: Vec<_> = std::fs::read_dir(&temporary).unwrap().collect();
+    assert!(left.is_empty(), "{left:?}");
 }
 
 #[test]
@@ -625,6 +665,33 @@ fn a_locked_run_takes_the_manifests_of_the_ref() {
     assert_eq!((code, locked), (1, stdout), "{stderr}");
 }
 
+#[test]
+fn a_locked_run_keeps_a_package_whose_manifest_the_change_deletes() {
+    let waits = "import time\n\n\ndef pause():\n    time.sleep(1)\n";
+    let r = Repo::new(
+        "locked_manifest",
+        &[
+            (
+                "pyproject.toml",
+                "[tool.uv.workspace]\nmembers = [\"packages/*\"]\n",
+            ),
+            (
+                "packages/a/pyproject.toml",
+                "[project]\nname = \"a\"\nversion = \"1\"\n",
+            ),
+            ("packages/a/src/util/__init__.py", waits),
+            ("app.py", "x = 1\n"),
+        ],
+    );
+    r.edit(&[(
+        "app.py",
+        "import util\n\n\nasync def handler():\n    util.pause()\n",
+    )]);
+    r.fails_on(LOCKED, &["app.py:5:5: EFF101"]);
+    std::fs::remove_file(r.0.dir.join("packages/a/pyproject.toml")).unwrap();
+    r.fails_on(LOCKED, &["app.py:5:5: EFF101"]);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_locked_run_finds_the_settings_by_the_paths_of_the_ref() {
@@ -680,6 +747,48 @@ fn a_locked_run_finds_the_settings_by_the_paths_of_the_ref() {
         (2, true),
         "{stderr}"
     );
+}
+
+/// Links the ref has already, to a directory and to a file by its whole path.
+#[cfg(unix)]
+#[test]
+fn a_locked_run_follows_links_as_any_run_does() {
+    use std::os::unix::fs::symlink;
+    let contract =
+        "[[effect-boundaries]]\nname = \"b\"\nscopes = [\"app.*\"]\nforbid = [\"sleep\"]\n";
+    let waits = "import time\n\n\ndef f():\n    time.sleep(1)\n";
+    let reports = ["app.py:5:5: EFF201"];
+
+    let r = Repo::new(
+        "parent_of_link",
+        &[
+            ("app.py", "x = 1\n"),
+            ("heki.toml", "include = [\"ci/../rules.toml\"]\n"),
+            ("rules.toml", ""),
+            ("dir/rules.toml", contract),
+            ("dir/ci/notes.md", ""),
+        ],
+    );
+    symlink("dir/ci", r.0.dir.join("ci")).unwrap();
+    r.commit("linked");
+    r.edit(&[("app.py", waits)]);
+    r.fails_on(&[], &reports);
+    r.fails_on(LOCKED, &reports);
+
+    let r = Repo::new(
+        "whole_path",
+        &[("app.py", "x = 1\n"), ("rules.toml", contract)],
+    );
+    symlink(r.0.dir.join("rules.toml"), r.0.dir.join("heki.toml")).unwrap();
+    r.commit("linked");
+    r.edit(&[("app.py", waits)]);
+    r.fails_on(LOCKED, &reports);
+    // The change edits the file the settings lead to.
+    r.edit(&[("rules.toml", "")]);
+    let stderr = r.passes(&[]);
+    let note = "note: this change edits `rules.toml`, and the run uses the edited settings";
+    assert!(stderr.contains(note), "{stderr}");
+    r.fails_on(LOCKED, &reports);
 }
 
 /// Every file that holds settings heki reads is named, and no edit of another part of

@@ -3,27 +3,33 @@
 //! snapshot. They are the files of the disk, or, in a run of `--locked-config`, those of a commit.
 
 use std::io::{self, ErrorKind};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-/// The text a commit has for a file, an error when it has none, and `None` for a file outside its
-/// repository.
-type AtCommit = dyn Fn(&Path) -> Option<io::Result<String>> + Send + Sync;
+/// The settings files of a commit.
+pub trait AtCommit: Send + Sync {
+    /// The text the commit has for the file at `path`, an error when it has none, and `None` for a
+    /// file outside its repository.
+    fn text(&self, path: &Path) -> Option<io::Result<String>>;
 
-static AT_COMMIT: OnceLock<Box<AtCommit>> = OnceLock::new();
+    /// Where `path` leads through the links of the commit.
+    fn place(&self, path: &Path) -> io::Result<PathBuf>;
+}
+
+static AT_COMMIT: OnceLock<Box<dyn AtCommit>> = OnceLock::new();
 
 /// Why the first file the commit has and nothing could read was not read.
 static UNREADABLE: OnceLock<String> = OnceLock::new();
 
 /// Read the settings files `at_commit` knows from there for the rest of the process. The first
 /// call decides: the settings of a run come from one place.
-pub fn lock(at_commit: Box<AtCommit>) {
+pub fn lock(at_commit: Box<dyn AtCommit>) {
     AT_COMMIT.get_or_init(|| at_commit);
 }
 
 /// What the commit has for `path`, `None` when the settings are those of the disk.
 pub fn locked(path: &Path) -> Option<io::Result<String>> {
-    let text = AT_COMMIT.get()?(path)?;
+    let text = AT_COMMIT.get()?.text(path)?;
     let known = [ErrorKind::NotFound, ErrorKind::InvalidData];
     Some(text.inspect_err(|e| {
         if !known.contains(&e.kind()) {
@@ -60,19 +66,13 @@ pub fn exists(path: &Path) -> bool {
     locked(path).map_or_else(|| path.exists(), |text| !is_missing(&text))
 }
 
-/// The one path of the settings file at `path`, through links. The links of the disk are not
-/// those of a commit, whose files are told apart by the paths they are written with.
+/// The one path of the settings file at `path`, through links.
 pub fn identity(path: &Path) -> PathBuf {
-    if AT_COMMIT.get().is_none() {
-        return std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    }
-    let mut place = PathBuf::new();
-    for part in path.components() {
-        if part != Component::ParentDir || !place.pop() {
-            place.push(part);
-        }
-    }
-    place
+    let place = match AT_COMMIT.get() {
+        Some(commit) => commit.place(path),
+        None => std::fs::canonicalize(path),
+    };
+    place.unwrap_or_else(|_| path.to_path_buf())
 }
 
 fn is_missing(text: &io::Result<String>) -> bool {

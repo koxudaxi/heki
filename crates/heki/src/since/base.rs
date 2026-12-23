@@ -159,9 +159,8 @@ impl Base {
             }
         }
         let untracked = untracked(&self.repo_root, self.ignore_files.as_ref())?;
-        let untracked = untracked.split_terminator('\0');
-        gone.extend(untracked.map(|path| own_path(&self.repo_root.join(path))));
-        let blobs = Blobs::of(&self.repo_root, &[])?;
+        gone.extend((untracked.iter()).map(|path| own_path(&self.repo_root.join(path))));
+        let blobs = Blobs::of(&self.repo_root)?;
         let contents = move |path: &Path| Some(blobs.read(texts.get(path)?));
         let top = &self.repo_root;
         let tree = ProjectTree::of_commit(top, gone, there, Box::new(contents));
@@ -197,7 +196,7 @@ impl Base {
 
 /// The modes by which `git diff --raw` tells what is at a path.
 const ABSENT: &str = "000000";
-const LINK: &str = "120000";
+pub(super) const LINK: &str = "120000";
 pub(super) const SUBMODULE: &str = "160000";
 
 /// What the files of the base and their modules are called now: a file keeps its reports when it
@@ -311,10 +310,9 @@ pub(super) fn judge_all(diags: &mut [Diagnostic], new: impl Fn(&Diagnostic) -> b
 pub(super) struct Blobs(Mutex<(Child, BufReader<ChildStdout>)>);
 
 impl Blobs {
-    pub(super) fn of(repo_root: &Path, options: &[&str]) -> Result<Self> {
+    pub(super) fn of(repo_root: &Path) -> Result<Self> {
         let mut git = Command::new("git")
             .args(["cat-file", "--batch"])
-            .args(options)
             .current_dir(repo_root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -324,27 +322,19 @@ impl Blobs {
         Ok(Self(Mutex::new((git, BufReader::new(answers)))))
     }
 
-    /// The contents of `blob`.
-    fn read(&self, blob: &str) -> std::io::Result<Vec<u8>> {
-        Ok(self.entry(blob)?.1)
-    }
-
-    /// What git has for `name`, with its kind: `blob`, or `symlink` for a link that leaves the
-    /// repository. git answers `<name> <kind> <size>` (`<kind> <size>` for a link), the contents
-    /// and a line end, or `<name> missing` (also in a partial clone without its remote).
-    pub(super) fn entry(&self, name: &str) -> std::io::Result<(String, Vec<u8>)> {
+    /// The contents of `blob`. git answers `<name> <kind> <size>`, the contents and a line end, or
+    /// `<name> missing` (also in a partial clone without its remote).
+    pub(super) fn read(&self, blob: &str) -> std::io::Result<Vec<u8>> {
         let mut git = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let (git, answers) = &mut *git;
-        writeln!(git.stdin.as_mut().expect("stdin is piped"), "{name}")?;
+        writeln!(git.stdin.as_mut().expect("stdin is piped"), "{blob}")?;
         let mut header = String::new();
         answers.read_line(&mut header)?;
-        let answer = header.trim_end().rsplit_once(' ');
-        let answer = answer.and_then(|(of, size)| Some((of, size.parse::<usize>().ok()?)));
-        let (of, size) = answer.ok_or(ErrorKind::NotFound)?;
+        let size = header.trim_end().rsplit(' ').next();
+        let size: usize = (size.and_then(|size| size.parse().ok())).ok_or(ErrorKind::NotFound)?;
         let mut contents = vec![0; size + 1];
         answers.read_exact(&mut contents)?;
         contents.truncate(size);
-        let kind = of.rsplit(' ').next().unwrap_or(of);
-        Ok((kind.to_owned(), contents))
+        Ok(contents)
     }
 }

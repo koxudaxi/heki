@@ -37,9 +37,10 @@ impl ProjectTree {
         }
     }
 
-    /// The disk with other `contents`.
-    pub fn reading(contents: Box<Contents>) -> Self {
+    /// The disk with the files `there` too, and with `contents`.
+    pub fn with(there: BTreeSet<PathBuf>, contents: Box<Contents>) -> Self {
         Self {
+            there,
             contents: Some(contents),
             ..Self::default()
         }

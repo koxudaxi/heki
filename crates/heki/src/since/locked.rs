@@ -7,10 +7,10 @@
 //! change is merged. Settings the commit does not have yet are left out: the run uses heki's
 //! defaults, which deny more than any configuration that loosens them.
 
-use super::base::Blobs;
-use super::{SinceDiff, is_ignore_file, own_place, run_git};
+use super::base::{Blobs, LINK};
+use super::{SinceDiff, is_ignore_file, run_git, settings_places};
 use crate::CheckArgs;
-use crate::check::{project_wide_files, shown_text};
+use crate::check::shown_text;
 use anyhow::{Context as _, Result, bail};
 use heki_diagnostics::path_text;
 use heki_effect::ProjectTree;
@@ -20,6 +20,7 @@ use heki_rules::project::{ProjectEnv, canonical, own_path};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{Error, ErrorKind, Result as IoResult};
+use std::ops::Bound;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
@@ -37,92 +38,120 @@ struct AtCommit {
     top: PathBuf,
     oid: String,
     blobs: Blobs,
+    files: BTreeSet<PathBuf>,
+    /// The symbolic links among [`Self::files`].
+    links: BTreeSet<PathBuf>,
 }
+
+/// As many links as Linux follows in one path.
+const MOST_LINKS: usize = 40;
 
 impl AtCommit {
     fn of(top: &Path, oid: &str) -> Result<Self> {
+        let (mut files, mut links) = (BTreeSet::new(), BTreeSet::new());
+        // `<mode> <kind> <blob>`, a tab and the path.
+        let listed = run_git(top, &["ls-tree", "-r", "-z", "--full-tree", oid])?;
+        for entry in listed.split_terminator('\0') {
+            let (mode, path) = entry.split_once('\t').unwrap_or_default();
+            if mode.starts_with(LINK) {
+                links.insert(PathBuf::from(path));
+            }
+            files.insert(PathBuf::from(path));
+        }
         Ok(Self {
             top: top.to_path_buf(),
             oid: oid.to_owned(),
-            blobs: Blobs::of(top, &["--follow-symlinks"])?,
+            blobs: Blobs::of(top)?,
+            files,
+            links,
         })
     }
 
-    /// The text the commit has for `path`, `None` for one outside the repository.
-    fn text(&self, path: &Path) -> Option<IoResult<String>> {
-        let place = place_at(&self.top, path)?;
-        Some(self.text_at(&place))
-    }
-
-    fn text_at(&self, place: &str) -> IoResult<String> {
-        let entry = self.blobs.entry(&format!("{}:{place}", self.oid));
-        let (kind, contents) = entry.map_err(|e| self.why_not(place, e))?;
-        let text =
-            String::from_utf8(contents).map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
-        match kind.as_str() {
-            "blob" => Ok(text),
-            // A link that leaves the repository, by an absolute path or one from its top. An
-            // absolute one that comes back names a file the change may have edited.
-            "symlink" if place_at(&self.top, &self.top.join(&text)).is_none() => {
-                std::fs::read_to_string(self.top.join(text))
-            }
-            _ => Err(ErrorKind::NotFound.into()),
+    /// The text of the file the commit has at `place`, from the top: of a link, where it leads.
+    fn blob(&self, place: &Path) -> IoResult<String> {
+        if !self.files.contains(place) {
+            return Err(ErrorKind::NotFound.into());
         }
+        let place = path_text(place);
+        let contents = self.blobs.read(&format!("{}:{place}", self.oid));
+        // As in a partial clone without its remote. Such a file is not one the commit does not
+        // have: the run cannot know what it sets.
+        let unread = |_| {
+            let oid = &self.oid;
+            Error::other(format!("Git cannot read `{place}` of the commit `{oid}`"))
+        };
+        String::from_utf8(contents.map_err(unread)?)
+            .map_err(|e| Error::new(ErrorKind::InvalidData, e))
     }
-}
 
-impl AtCommit {
-    /// Git says `missing` of a file the commit does not have and of one whose contents are not
-    /// here, as in a partial clone without its remote. Settings of the second kind are no
-    /// settings left out: the run cannot know them.
-    fn why_not(&self, place: &str, error: Error) -> Error {
-        let named = run_git(
-            &self.top,
-            &["ls-tree", "-z", "--full-tree", &self.oid, "--", place],
-        );
-        if error.kind() == ErrorKind::NotFound && named.is_ok_and(|named| named.is_empty()) {
-            return error;
+    /// `path` from the top of the repository as it is written, `None` for one outside it. The
+    /// outermost directory that is the top counts: one below may be a link back to it.
+    fn below_top(&self, path: &Path) -> Option<PathBuf> {
+        let is_top = |dir: &&Path| canonical(dir).is_ok_and(|dir| dir == self.top);
+        if let Some(top) = path.ancestors().filter(is_top).last() {
+            return Some(path.strip_prefix(top).ok()?.to_path_buf());
         }
-        Error::other(format!(
-            "Git cannot read `{place}` of the commit `{}`",
-            self.oid
-        ))
-    }
-}
-
-/// `path` from the top of the repository, the directories on the way as they are written: one may
-/// be a link that the change points elsewhere, also back to the top. `None` for a path outside it.
-fn place_at(top: &Path, path: &Path) -> Option<String> {
-    let path = std::path::absolute(path).ok()?;
-    let is_top = |dir: &&Path| canonical(dir).is_ok_and(|dir| dir == top);
-    let written = (path.ancestors().filter(is_top)).filter_map(|top| path.strip_prefix(top).ok());
-    let own = own_path(&path);
-    written
-        .filter_map(without_parents)
-        .last()
         // A link outside the repository leads into it.
-        .or_else(|| without_parents(own.strip_prefix(top).ok()?))
+        Some(own_path(path).strip_prefix(&self.top).ok()?.to_path_buf())
+    }
+
+    /// Where `path` leads through the links of the commit: a place from the top, or `Err` of the
+    /// path it has outside the repository.
+    fn resolve(&self, path: &Path) -> IoResult<Result<PathBuf, PathBuf>> {
+        let mut path = std::path::absolute(path)?;
+        for _ in 0..=MOST_LINKS {
+            let Some(below) = self.below_top(&path) else {
+                return Ok(Err(path));
+            };
+            let (mut parts, mut place) = (below.components(), PathBuf::new());
+            let elsewhere = loop {
+                match parts.next() {
+                    None => return Ok(Ok(place)),
+                    Some(Component::ParentDir) if place.pop() => {}
+                    Some(Component::ParentDir) => {
+                        break self.top.parent().unwrap_or(&self.top).to_path_buf();
+                    }
+                    Some(part) => {
+                        place.push(part);
+                        if self.links.contains(&place) {
+                            let target = self.blob(&place)?;
+                            place.pop();
+                            break self.top.join(place).join(target);
+                        }
+                    }
+                }
+            };
+            path = elsewhere.components().chain(parts).collect();
+        }
+        Err(ErrorKind::NotFound.into())
+    }
 }
 
-/// `path` with its `..` resolved as it is written, `None` when they lead above its start.
-fn without_parents(path: &Path) -> Option<String> {
-    let mut place = PathBuf::new();
-    for part in path.components() {
-        if part != Component::ParentDir {
-            place.push(part);
-        } else if !place.pop() {
-            return None;
+impl settings_files::AtCommit for AtCommit {
+    fn text(&self, path: &Path) -> Option<IoResult<String>> {
+        match self.resolve(path) {
+            Ok(Ok(place)) => Some(self.blob(&place)),
+            // The run reads a path outside by itself, as it may be a pipe, unless only the links
+            // of the commit lead there.
+            Ok(Err(outside)) => (canonical(path).ok() != canonical(&outside).ok())
+                .then(|| std::fs::read_to_string(outside)),
+            Err(e) => Some(Err(e)),
         }
     }
-    Some(path_text(&place))
+
+    fn place(&self, path: &Path) -> IoResult<PathBuf> {
+        let place = self.resolve(path)?;
+        Ok(place.map_or_else(|outside| outside, |place| self.top.join(place)))
+    }
 }
 
 /// Read the settings files as the commit `oid` of the repository at `top` has them, for the rest
-/// of the process.
-pub(super) fn lock_settings(top: &Path, oid: &str) -> Result<()> {
+/// of the process, and its ignore files.
+pub(super) fn lock_settings(top: &Path, oid: &str) -> Result<Option<IgnoreFiles>> {
     let commit = AtCommit::of(top, oid)?;
-    settings_files::lock(Box::new(move |path| commit.text(path)));
-    Ok(())
+    let ignore_files = IgnoreFiles::of(&commit)?;
+    settings_files::lock(Box::new(commit));
+    Ok(ignore_files)
 }
 
 /// A directory with the ignore files of a commit in their places and nothing else, for the walks
@@ -131,49 +160,57 @@ pub(super) fn lock_settings(top: &Path, oid: &str) -> Result<()> {
 pub(super) struct IgnoreFiles(PathBuf);
 
 impl IgnoreFiles {
-    /// The ignore files of the commit `oid`, `None` when the disk has the same. One that Git
-    /// ignores (`.venv/.gitignore`) is part of no change and stands for both.
-    pub(super) fn of(top: &Path, oid: &str) -> Result<Option<Self>> {
-        let named = |args: &[&str]| -> Result<Vec<PathBuf>> {
-            let names = run_git(top, args)?;
-            let names = names.split_terminator('\0').map(PathBuf::from);
-            Ok(names.filter(|path| is_ignore_file(path)).collect())
+    /// The ignore files of `commit`, `None` when the disk has the same.
+    fn of(commit: &AtCommit) -> Result<Option<Self>> {
+        let top = &commit.top;
+        let named = |path: &&Path| is_ignore_file(path);
+        let on_disk = |rel: &Path| {
+            let text = std::fs::read_to_string(top.join(rel)).ok()?;
+            Some((rel.to_path_buf(), text))
         };
-        let on_disk = |rel: PathBuf| {
-            let text = std::fs::read_to_string(top.join(&rel)).ok()?;
-            Some((rel, text))
-        };
-        let now = named(&["ls-files", "--cached", "--others", "-z"])?;
-        let now: BTreeMap<PathBuf, String> = now.into_iter().filter_map(on_disk).collect();
-        let ignored = [
-            "ls-files",
-            "--others",
-            "--ignored",
-            "--exclude-standard",
-            "-z",
-        ];
-        let ignored = named(&ignored)?.into_iter().filter_map(on_disk);
-        let mut before: BTreeMap<PathBuf, String> = ignored.collect();
-        let commit = AtCommit::of(top, oid)?;
-        for rel in named(&["ls-tree", "-r", "--name-only", "-z", "--full-tree", oid])? {
-            match commit.text_at(&path_text(&rel)) {
-                Ok(text) => _ = before.insert(rel, text),
-                Err(e) if e.kind() == ErrorKind::NotFound => {}
-                Err(e) => return Err(e.into()),
-            }
-        }
-        if before == now {
-            return Ok(None);
-        }
+        let tracked = run_git(top, &["ls-files", "--cached", "-z"])?;
+        let tracked: BTreeSet<&Path> = tracked.split_terminator('\0').map(Path::new).collect();
+        let others = run_git(top, &["ls-files", "--others", "-z"])?;
+        let others: BTreeSet<&Path> = (others.split_terminator('\0').map(Path::new))
+            .filter(named)
+            .collect();
         let files = Self::make()?;
-        for (rel, text) in &before {
-            files.write(rel, text)?;
-        }
         let exclude = run_git(top, &["rev-parse", "--git-path", "info/exclude"])?;
         if let Ok(text) = std::fs::read_to_string(top.join(exclude.trim_end())) {
             files.write(Path::new(".git/info/exclude"), &text)?;
         }
-        Ok(Some(files))
+        let mut before = BTreeMap::new();
+        for rel in commit.files.iter().filter(|path| is_ignore_file(path)) {
+            let text = settings_files::AtCommit::text(commit, &top.join(rel));
+            match text.unwrap_or_else(|| Err(ErrorKind::NotFound.into())) {
+                Ok(text) => {
+                    files.write(rel, &text)?;
+                    before.insert(rel.clone(), text);
+                }
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        // One Git ignored already is part of no change.
+        let ignored = files.ignored(top, others.iter().map(|path| path_text(path)))?;
+        for (rel, text) in others.iter().filter_map(|rel| on_disk(rel)) {
+            let dir = rel.parent().unwrap_or(&rel);
+            let after = (Bound::Excluded(dir), Bound::Unbounded);
+            let tracks =
+                (tracked.range::<Path, _>(after).next()).is_some_and(|path| path.starts_with(dir));
+            // As a tool writes it for its cache (`.ruff_cache/.gitignore`): Git sees nothing of
+            // the directory.
+            let hides_itself = !tracks
+                && rel.ends_with(".gitignore")
+                && text.lines().any(|line| line.trim_end() == "*");
+            if hides_itself || ignored.contains(&*path_text(&rel)) {
+                files.write(&rel, &text)?;
+                before.insert(rel, text);
+            }
+        }
+        let now = tracked.into_iter().filter(named).chain(others);
+        let now: BTreeMap<PathBuf, String> = now.filter_map(on_disk).collect();
+        Ok((before != now).then_some(files))
     }
 
     fn make() -> Result<Self> {
@@ -210,11 +247,11 @@ impl IgnoreFiles {
         tree.with_ignore_files(top, &self.0)
     }
 
-    /// The files of the working tree at `top` that Git neither tracks nor ignores by these.
-    fn untracked(&self, top: &Path) -> Result<String> {
-        let untracked = run_git(top, &["ls-files", "--others", "-z"])?;
-        let asked = self.0.join(".git/untracked");
-        std::fs::write(&asked, &untracked).with_context(|| path_text(&asked))?;
+    /// Those of `paths`, from the top of the repository, that Git ignores by these files.
+    fn ignored(&self, top: &Path, paths: impl Iterator<Item = String>) -> Result<BTreeSet<String>> {
+        let paths: String = paths.flat_map(|path| [path, "\0".to_owned()]).collect();
+        let asked = self.0.join(".git/asked");
+        std::fs::write(&asked, paths).with_context(|| path_text(&asked))?;
         let git_dir = run_git(top, &["rev-parse", "--absolute-git-dir"])?;
         let ignored = Command::new("git")
             .arg(format!("--git-dir={}", git_dir.trim_end()))
@@ -229,11 +266,7 @@ impl IgnoreFiles {
             bail!("`git check-ignore` failed for `--locked-config`: {stderr}");
         }
         let ignored = String::from_utf8_lossy(&ignored.stdout);
-        let ignored: BTreeSet<&str> = ignored.split_terminator('\0').collect();
-        let untracked = untracked.split_inclusive('\0');
-        Ok(untracked
-            .filter(|path| !ignored.contains(path.trim_end_matches('\0')))
-            .collect())
+        Ok(ignored.split_terminator('\0').map(str::to_owned).collect())
     }
 }
 
@@ -244,24 +277,33 @@ impl Drop for IgnoreFiles {
 }
 
 /// The files of the working tree at `top` that Git neither tracks nor ignores, by the ignore files
-/// of a locked run when they are not those of the disk: the new files of a change, each ended by a
-/// NUL.
-pub(super) fn untracked(top: &Path, ignore_files: Option<&IgnoreFiles>) -> Result<String> {
-    match ignore_files {
-        Some(files) => files.untracked(top),
-        None => run_git(top, &["ls-files", "--others", "--exclude-standard", "-z"]),
-    }
+/// of a locked run when they are not those of the disk: the new files of a change.
+pub(super) fn untracked(top: &Path, ignore_files: Option<&IgnoreFiles>) -> Result<Vec<String>> {
+    let listed = |args: &[&str]| -> Result<Vec<String>> {
+        let listed = run_git(top, args)?;
+        Ok(listed.split_terminator('\0').map(str::to_owned).collect())
+    };
+    let Some(files) = ignore_files else {
+        return listed(&["ls-files", "--others", "--exclude-standard", "-z"]);
+    };
+    let mut untracked = listed(&["ls-files", "--others", "-z"])?;
+    let ignored = files.ignored(top, untracked.iter().cloned())?;
+    untracked.retain(|path| !ignored.contains(path));
+    Ok(untracked)
 }
 
 /// The disk as a locked run reads it: the manifests and `setup.cfg` that say where packages are
-/// and what a build makes are those of the commit, where it has them.
-pub(super) fn disk() -> ProjectTree {
-    ProjectTree::reading(Box::new(|path| {
-        let is_manifest = path.ends_with("pyproject.toml") || path.ends_with("setup.cfg");
-        let text = settings_files::locked(path).filter(|_| is_manifest)?;
+/// and what a build makes are those of the commit, where it has them, also the ones of `changed`
+/// that are gone.
+pub(super) fn disk(changed: &BTreeSet<PathBuf>) -> ProjectTree {
+    let is_manifest = |path: &Path| path.ends_with("pyproject.toml") || path.ends_with("setup.cfg");
+    let gone = (changed.iter()).filter(|path| is_manifest(path) && !path.exists());
+    let contents = move |path: &Path| {
+        let text = is_manifest(path).then(|| settings_files::locked(path))??;
         let missing = (text.as_ref()).is_err_and(|e| e.kind() == ErrorKind::NotFound);
         (!missing).then(|| text.map(String::into_bytes))
-    }))
+    };
+    ProjectTree::with(gone.cloned().collect(), Box::new(contents))
 }
 
 impl SinceDiff {
@@ -273,10 +315,8 @@ impl SinceDiff {
         env: &ProjectEnv<C>,
         snapshot: bool,
     ) -> Vec<String> {
-        let mut files: BTreeSet<PathBuf> = (project_wide_files(&args.analysis, env).iter())
-            .filter(|path| snapshot || !path.ends_with(SNAPSHOT_FILE))
-            .map(|path| own_place(path))
-            .collect();
+        let mut files = settings_places(&args.analysis, env);
+        files.retain(|path| snapshot || !path.ends_with(SNAPSHOT_FILE));
         files.extend(self.changed.iter().filter(|p| is_ignore_file(p)).cloned());
         files.retain(|path| self.changed.contains(path) && self.changes_heki(path));
         let cwd = std::env::current_dir()
@@ -306,7 +346,7 @@ impl SinceDiff {
         let base = &self.base;
         let before = AtCommit::of(&base.repo_root, &base.oid)
             .ok()
-            .and_then(|commit| commit.text(path)?.ok());
+            .and_then(|commit| settings_files::AtCommit::text(&commit, path)?.ok());
         before.and_then(settings) != std::fs::read_to_string(path).ok().and_then(settings)
     }
 
@@ -341,15 +381,6 @@ impl SinceDiff {
 mod tests {
     use super::*;
     use heki_rules::project::IGNORE_FILES;
-
-    #[test]
-    fn a_path_is_placed_by_the_directories_it_is_written_with() {
-        let top = canonical(&std::env::temp_dir()).unwrap();
-        let place = |path: &str| place_at(&top, &top.join(path));
-        assert_eq!(place("a/heki.toml").as_deref(), Some("a/heki.toml"));
-        assert_eq!(place("a/../b/heki.toml").as_deref(), Some("b/heki.toml"));
-        assert_eq!(place_at(&top.join("a"), &top.join("b/heki.toml")), None);
-    }
 
     #[test]
     fn an_ignore_file_is_known_by_its_name() {

@@ -9,7 +9,7 @@ mod base;
 mod locked;
 
 use crate::check::project_wide_files;
-use crate::{CheckArgs, OutputFormat};
+use crate::{AnalysisArgs, CheckArgs, OutputFormat};
 use anyhow::{Result, bail};
 use base::Base;
 use heki_ast::LineIndex;
@@ -17,7 +17,7 @@ use heki_diagnostics::{Diagnostic, FileLines, RatchetBaseline, TextEdit};
 use heki_effect::ProjectTree;
 use heki_env::{
     Docs, HekiConfig, InlineSuppressionTable, InlineSuppressionWord, InlineSuppressions,
-    LintConfig, Problem,
+    LintConfig, Problem, settings_files,
 };
 use heki_rules::inline_policy::is_on_heki_comment;
 use heki_rules::project::{
@@ -165,9 +165,7 @@ impl SinceDiff {
         compares_snapshot: bool,
     ) -> bool {
         self.note_settings(args, env, compares_snapshot);
-        let settings: BTreeSet<PathBuf> = (project_wide_files(&args.analysis, env).iter())
-            .map(|path| own_place(path))
-            .collect();
+        let settings = settings_places(&args.analysis, env);
         let moves = |path: &PathBuf| {
             is_python_path(path) || is_ignore_file(path) || settings.contains(path) || path.is_dir()
         };
@@ -180,7 +178,7 @@ impl SinceDiff {
     /// The disk as the run reads it, a locked one by the settings of the base.
     pub(crate) fn tree(&self) -> ProjectTree {
         if self.base.locked {
-            self.base.as_shown(locked::disk())
+            self.base.as_shown(locked::disk(&self.changed))
         } else {
             ProjectTree::default()
         }
@@ -214,10 +212,17 @@ impl SinceDiff {
 
 /// An error when a locked run has not read a settings file the base has.
 pub(crate) fn settings_were_read() -> Result<()> {
-    match heki_env::settings_files::unreadable() {
+    match settings_files::unreadable() {
         Some(cause) => bail!("`--locked-config`: {cause}"),
         None => Ok(()),
     }
+}
+
+/// The files that hold settings of the run `analysis` of `env`, and those their links lead to.
+fn settings_places<C>(analysis: &AnalysisArgs, env: &ProjectEnv<C>) -> BTreeSet<PathBuf> {
+    (project_wide_files(analysis, env).iter())
+        .flat_map(|path| [own_place(path), settings_files::identity(path)])
+        .collect()
 }
 
 /// The one path of a file that may be gone, by which git's list of changed files knows it.
@@ -454,12 +459,11 @@ pub(crate) fn collect(
     let mut raw_files = parse_unified_zero_diff(&diff_out);
     let mut base = Base::new(repo_root.clone(), base_oid);
     if locked {
-        locked::lock_settings(&base.repo_root, &base.oid)?;
-        base.ignore_files = locked::IgnoreFiles::of(&base.repo_root, &base.oid)?;
+        base.ignore_files = locked::lock_settings(&base.repo_root, &base.oid)?;
         base.locked = true;
     }
     let untracked = locked::untracked(&repo_root, base.ignore_files.as_ref())?;
-    let untracked = untracked.split_terminator('\0').map(Path::new);
+    let untracked = untracked.iter().map(Path::new);
     raw_files.extend(
         (untracked.clone().filter(|rel| is_python_path(rel)))
             .map(|rel| (rel.to_path_buf(), LineSet::All)),
