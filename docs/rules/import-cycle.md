@@ -169,3 +169,6 @@ No automatic fix.
 ## Known limitations
 - Imports heki does not see (`exec`, `runpy`, a module loaded from a file path, a write to
   `sys.modules`) are no steps, and neither is a cycle through a module outside the project.
+- The import the help names may still run while the program starts: heki does not look for another
+  module that calls, while it loads, a function using the import. The import then runs at that
+  call. The help of `IMP102`, `IMP201` and `IMP302` has the same limit.
