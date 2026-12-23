@@ -4,9 +4,7 @@
 
 use super::{Key, MAX_NAMED, Missing, ProjectNames, Shape, TableOf, UnmatchedEntry};
 use crate::imp_rules::layers::{LAYERS_CONTEXT, Layers};
-use crate::{
-    CheckContext, NamePart, RuleConfigError, has_glob_syntax, names_module_literally,
-};
+use crate::{CheckContext, NamePart, RuleConfigError, has_glob_syntax, names_module_literally};
 use heki_effect::FileSummary;
 use heki_env::LayerTable;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -176,7 +174,7 @@ pub(super) fn packages_alone(
                 || listed.iter().any(|(_, other)| other.starts_with(&inside))
                 || (keys.iter().filter(of_contract))
                     .any(|k| patterns_of(k).iter().any(|(_, other)| *other == star))
-                || guards_nothing(cx, names, key.context, package)
+                || lacking_code(cx, names, key.context, package).is_some()
             {
                 continue;
             }
@@ -216,19 +214,24 @@ fn patterns_of(key: &Key<'_>) -> Vec<(Option<usize>, String)> {
     out
 }
 
-/// Whether the entry `package` of the key `context` is reported as one that names no code
-/// ([`ProjectNames::names_no_code_of_package`]). An import of such a package is one a contract may
-/// name.
-fn guards_nothing(
+/// What `package`, an entry of the key `context` naming it alone, names none of, when nothing in
+/// that key can name it ([`ProjectNames::names_no_code_of_package`]). A key of imported modules
+/// may name a package without code, and so may a layer, unless it has no module at all.
+pub(super) fn lacking_code(
     cx: &CheckContext<'_>,
     names: &ProjectNames<'_>,
     context: &str,
     package: &str,
-) -> bool {
-    !matches!(
-        context,
-        "import-boundaries.forbid-imports" | "import-boundaries.relative-imports"
-    ) && names.names_no_code_of_package(cx, package).is_some()
+) -> Option<Missing> {
+    let nameable = match context {
+        "import-boundaries.forbid-imports" | "import-boundaries.relative-imports" => true,
+        "import-boundaries.layers" => cx.decls.module(package).is_some(),
+        _ => false,
+    };
+    if nameable {
+        return None;
+    }
+    names.names_no_code_of_package(cx, package)
 }
 
 /// What an entry of `key` naming `package` alone leaves out, `count` modules, and the ways to

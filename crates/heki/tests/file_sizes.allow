@@ -41,6 +41,6 @@ crates/heki_rules/src/opt_rules.rs 2612
 crates/heki_rules/src/project.rs 2868
 crates/heki_rules/src/recommend/contracts.rs 3250
 crates/heki_rules/src/recommend/types.rs 2873
-crates/heki_rules/src/unmatched.rs 3187
+crates/heki_rules/src/unmatched.rs 3185
 crates/heki_semantic/src/lib.rs 2690
 crates/heki_soundness/src/opt_rules.rs 3795

@@ -13598,13 +13598,12 @@ fn the_importers_of_an_import_contract_share_their_walks() {
 
 /// The layers of a contract with `reach` walk a dense graph of layers once each: every module
 /// imports modules of its own layer, of lower ones, and of code in no layer, whose chain ends at
-/// the highest layer.
+/// the highest layer. The shape grows in the modules of a layer, and in the layers.
 #[test]
 fn the_layers_of_an_import_contract_share_their_walks() {
-    let (modules, layers) = (800, 20);
-    let shape = |n: usize| {
+    let modules = 800;
+    let shape = |layers: usize, each: usize| {
         let p = Project::new("bounds_import_layers");
-        let each = n / layers;
         let listed: Vec<String> = (0..layers).map(|l| format!("\"a.l{l}.*\"")).collect();
         p.write(
             "heki.toml",
@@ -13631,10 +13630,13 @@ fn the_layers_of_an_import_contract_share_their_walks() {
         }
         p
     };
-    let reported = check_linear(modules, shape);
-    let reported = import_reports_by_file(&reported);
-    assert_eq!(reported.len(), modules - modules / layers, "{reported:?}");
-    assert!(reported.values().all(|&n| n == 1), "{reported:?}");
+    let judged = |top: usize, reported: &[Value]| {
+        let reported = import_reports_by_file(reported);
+        assert_eq!(reported.len(), modules - top, "{reported:?}");
+        assert!(reported.values().all(|&n| n == 1), "{reported:?}");
+    };
+    judged(40, &check_linear(modules, |n| shape(20, n / 20)));
+    judged(4, &check_linear(modules, |n| shape(n / 4, 4)));
 }
 
 /// The walks that judge which allowance entries of a contract its importers use share one

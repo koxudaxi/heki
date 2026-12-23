@@ -399,7 +399,8 @@ error: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-cach
   package whose `__init__.py` holds no code (it is empty, or holds a docstring or comments:
   it binds, imports, and calls nothing) names nothing: `importers = ["plug.plugins"]` guards
   no import of `plug/plugins/a.py`, and the report says that `plug.plugins.*` names the package
-  and the modules below it. The same holds for a package without an `__init__.py`.
+  and the modules below it. The same holds for a package without an `__init__.py`. An empty
+  package can be imported, so it can be a layer (`"plug.plugins.__init__"` in `layers`).
 - An entry that names a package alone, and leaves out the modules below it, is a warning in the
   keys where that leaves reports out: `forbidden-writers`, `forbidden-readers`,
   `forbidden-callers`, `scopes`, `importers`, `layers`, `forbid-imports`, and `relative-imports`:

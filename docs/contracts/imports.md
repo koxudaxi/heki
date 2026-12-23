@@ -145,6 +145,7 @@ app/domain/order.py:1:8: IMP201 (import-boundary-violation) [error] `<module>` i
   reported when it leads through modules in no layer. A chain that enters another layer is judged
   at the module where it enters, so each import that breaks the order is reported once. The default
   `"statement"` judges each module's own imports.
+- A layer holds modules of the project only. A glob such as `"*.path"` does not name `os.path`.
 - A module in no layer is not judged. `heki inspect --contracts` prints the number of modules of
   each layer and of those in none, with three of their names.
 - A module that two layers name is an error

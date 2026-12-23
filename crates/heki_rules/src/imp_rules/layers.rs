@@ -5,7 +5,7 @@
 //! the break, and what lies past one of the same or a lower layer is found by the walk from that
 //! module. Only modules in no layer are walked through.
 
-use super::patterns::module_part;
+use super::patterns::{Imported, may_match_under, module_part};
 use crate::patterns::PartIndex;
 use crate::{NamePart, RuleConfigError};
 use heki_env::ImportBoundaryRule;
@@ -50,18 +50,20 @@ impl Layers {
         }))
     }
 
-    /// The patterns that `module` matches, in the order of the layers.
-    fn naming(&self, module: &str) -> Vec<&LayerPattern> {
-        let mut ids = Vec::new();
-        self.index.find(module, &mut ids);
-        ids.sort_unstable();
-        ids.into_iter().map(|i| &self.patterns[i]).collect()
+    /// The places of the patterns that `module`, a module of the project, matches, in the order
+    /// of the layers.
+    fn naming(&self, module: &str) -> Vec<usize> {
+        let mut places = Vec::new();
+        self.index.find(module, &mut places);
+        places.sort_unstable();
+        places
     }
 
     /// The layers `module` is in, each with the first of its patterns that names the module, the
     /// top one first.
     pub(crate) fn holding(&self, module: &str) -> Vec<(usize, &str)> {
         let mut holding: Vec<(usize, &str)> = (self.naming(module).into_iter())
+            .map(|place| &self.patterns[place])
             .map(|p| (p.layer, p.text.as_str()))
             .collect();
         holding.dedup_by_key(|(layer, _)| *layer);
@@ -99,42 +101,54 @@ impl LayerStep {
             .map(|p| &p.part)
     }
 
-    /// The patterns of the layers above, which the contract forbids, the top one first.
-    pub(super) fn forbidden(&self) -> impl Iterator<Item = &NamePart> {
+    /// The place of the pattern of a layer above that names `module`: its top layer decides.
+    pub(super) fn above(&self, module: Imported<'_>) -> Option<usize> {
+        if !module.project {
+            return None;
+        }
+        let top = *self.layers.naming(module.name).first()?;
+        self.is_above(top).then_some(top)
+    }
+
+    /// Whether a module of a layer above may have a name that starts with `head`.
+    pub(super) fn may_be_above(&self, head: &str) -> bool {
         (self.layers.patterns.iter())
             .take_while(|p| p.layer < self.layer)
-            .map(|p| &p.part)
+            .any(|p| may_match_under(&p.part, head))
     }
 
-    /// The place in the list of the layer of the forbidden pattern at `position`.
-    pub(super) fn entry(&self, position: usize) -> usize {
-        self.layers.patterns[position].layer
+    fn is_above(&self, place: usize) -> bool {
+        self.entry(place) < self.layer
     }
 
-    /// Whether a walk goes into `module`: one in no layer, or one of a layer above, which breaks
-    /// the contract.
+    /// The place in the list of the layer of the pattern at `place`.
+    pub(super) fn entry(&self, place: usize) -> usize {
+        self.layers.patterns[place].layer
+    }
+
+    /// Whether a walk goes into `module`, a module of the project: one in no layer, or one of a
+    /// layer above, which breaks the contract.
     pub(super) fn enters(&self, module: &str) -> bool {
-        (self.layers.naming(module).first()).is_none_or(|top| top.layer < self.layer)
+        (self.layers.naming(module).first()).is_none_or(|&top| self.is_above(top))
     }
 
-    /// Whether a walk ends at `module`: every layer it is in is above.
+    /// Whether a walk ends at `module`, a module of the project: every layer it is in is above.
     pub(super) fn ends_at(&self, module: &str) -> bool {
-        (self.layers.naming(module).last()).is_some_and(|lowest| lowest.layer < self.layer)
+        (self.layers.naming(module).last()).is_some_and(|&lowest| self.is_above(lowest))
     }
 
     /// The pattern of the layer that names `importer`, a module the contract judges.
     fn own(&self, importer: &str) -> &str {
         (self.layers.naming(importer).into_iter())
-            .find(|p| p.layer == self.layer)
-            .map_or("", |p| &p.text)
+            .find(|&place| self.entry(place) == self.layer)
+            .map_or("", |place| &self.layers.patterns[place].text)
     }
 
-    /// What a report of `importer` says of a module that the forbidden pattern at `position`
-    /// names.
-    pub(super) fn above_text(&self, position: usize, importer: &str) -> String {
+    /// What a report of `importer` says of a module that the pattern at `place` names.
+    pub(super) fn above_text(&self, place: usize, importer: &str) -> String {
         format!(
             ", in the layer `{}` above `{}`",
-            self.layers.patterns[position].text,
+            self.layers.patterns[place].text,
             self.own(importer)
         )
     }

@@ -101,7 +101,6 @@ impl Imports {
         let other = before.iter().position(|p| match p {
             ImportPattern::Group(_) | ImportPattern::Entry(_) => p.matches(module),
             ImportPattern::Name { .. } | ImportPattern::Module(_) => p.names(module),
-            ImportPattern::Layer(_) => false,
         });
         other.or(indexed)
     }
@@ -223,6 +222,35 @@ impl ImportContract<'_> {
         self.allowed.is_set() || self.relative.is_set()
     }
 
+    /// Whether the contract forbids some modules, by its layers or by a list.
+    fn forbids(&self) -> bool {
+        self.layer.is_some() || self.forbidden.is_set()
+    }
+
+    /// Why the contract forbids an import of `module`, with the entry that does: the first one
+    /// matching, of which `indexed` is the first module pattern the index finds.
+    fn forbidden_by(&self, module: Imported<'_>, indexed: Option<usize>) -> Option<Breach> {
+        let (why, list, position) = if let Some(layer) = &self.layer {
+            (Why::Above, LAYERS, layer.above(module)?)
+        } else {
+            let position = self.forbidden.first_matching(module, indexed)?;
+            let entered = || position - self.entries_from;
+            match self.forbidden.patterns[position] {
+                ImportPattern::Group(Group::Private) => (Why::Private, "forbid-imports", position),
+                ImportPattern::Entry(_) => (Why::Entry, "entry-packages", entered()),
+                _ => (Why::Forbidden, "forbid-imports", position),
+            }
+        };
+        let entry = Some((list, position));
+        Some(Breach { why, entry })
+    }
+
+    /// Whether an import by `by` of a module whose name starts with `head` may be forbidden.
+    fn may_forbid_under(&self, head: &str, by: Option<Importer<'_>>) -> bool {
+        (self.layer.as_ref()).is_some_and(|layer| layer.may_be_above(head))
+            || (self.forbidden.patterns.iter()).any(|p| !p.exempts(by) && p.may_match_under(head))
+    }
+
     /// Whether an import site of `timing` counts: every class that runs (and `type-checking`
     /// with the key); with `reach = "import-time"`, only what runs while the module loads.
     fn counts(&self, timing: Answer<Timing>) -> bool {
@@ -237,8 +265,10 @@ impl ImportContract<'_> {
     /// break the contract.
     /// `None` when the importer `by` is exempt from every forbidden pattern.
     fn open_why(&self, by: Option<Importer<'_>>) -> Option<Why> {
-        if self.forbidden.is_set() {
-            (!self.forbidden.patterns.iter().all(|p| p.exempts(by))).then_some(Why::Forbidden)
+        if self.forbids() {
+            let exempt = |p: &ImportPattern| p.exempts(by);
+            (self.layer.is_some() || !self.forbidden.patterns.iter().all(exempt))
+                .then_some(Why::Forbidden)
         } else if self.lists_allowed() {
             Some(Why::NotAllowed)
         } else {
@@ -492,9 +522,7 @@ impl<'c> ImportContracts<'c> {
                             part.glob().is_some()
                                 || part.text().contains('.') && !first(part.text())
                         }
-                        ImportPattern::Group(_)
-                        | ImportPattern::Entry(_)
-                        | ImportPattern::Layer(_) => false,
+                        ImportPattern::Group(_) | ImportPattern::Entry(_) => false,
                     };
                     sides[side as usize].patterns.push(pattern);
                 }
@@ -517,15 +545,6 @@ impl<'c> ImportContracts<'c> {
                 ));
             }
             let [allowed, mut forbidden, relative] = sides;
-            for (position, part) in layer.iter().flat_map(LayerStep::forbidden).enumerate() {
-                let matched = Matched {
-                    contract: c,
-                    side: Side::Forbidden,
-                    position,
-                };
-                imports.push((part.clone(), matched));
-                (forbidden.patterns).push(ImportPattern::Layer(part.clone()));
-            }
             let entries_from = forbidden.patterns.len();
             let entries = (rule.entry_packages.iter())
                 .map(|text| entry_package_part(text, "import-boundaries.entry-packages"))
@@ -652,27 +671,12 @@ impl<'c> ImportContracts<'c> {
     /// names it is judged apart ([`Self::judge`]).
     fn violates(&self, c: usize, module: Imported<'_>, matched: &[Matched]) -> Option<Breach> {
         let contract = &self.contracts[c];
-        let forbidden = &contract.forbidden;
-        match (contract.lists_allowed(), forbidden.is_set()) {
+        match (contract.lists_allowed(), contract.forbids()) {
             (false, false) => Some(Why::AllowsNone.into()),
             (_, true) => {
                 let indexed = first_matched(matched, c, Side::Forbidden);
-                let position = forbidden.first_matching(module, indexed)?;
-                let (why, entry) = match forbidden.patterns[position] {
-                    ImportPattern::Group(Group::Private) => {
-                        (Why::Private, ("forbid-imports", position))
-                    }
-                    ImportPattern::Entry(_) => (
-                        Why::Entry,
-                        ("entry-packages", position - contract.entries_from),
-                    ),
-                    ImportPattern::Layer(_) => (Why::Above, (LAYERS, position)),
-                    _ => (Why::Forbidden, ("forbid-imports", position)),
-                };
-                (!self.allows(c, module, matched)).then_some(Breach {
-                    why,
-                    entry: Some(entry),
-                })
+                let breach = contract.forbidden_by(module, indexed)?;
+                (!self.allows(c, module, matched)).then_some(breach)
             }
             (true, false) => (!self.allows(c, module, matched)).then_some(Why::NotAllowed.into()),
         }
@@ -771,9 +775,9 @@ impl<'c> ImportContracts<'c> {
         if first_matched(matched, c, Side::Relative).is_some() {
             return absolute;
         }
-        let forbidden = &self.contracts[c].forbidden;
+        let contract = &self.contracts[c];
         let indexed = first_matched(matched, c, Side::Forbidden);
-        !forbidden.is_set() || forbidden.first_matching(module, indexed).is_some()
+        !contract.forbids() || contract.forbidden_by(module, indexed).is_some()
     }
 
     /// Why an import of `module` written in `importer` breaks contract `c`, unless it accepts
@@ -839,31 +843,27 @@ impl<'c> ImportContracts<'c> {
         by: Option<Importer<'_>>,
     ) -> Vec<Why> {
         let contract = &self.contracts[c];
-        let (allowed, forbidden, relative) =
-            (&contract.allowed, &contract.forbidden, &contract.relative);
+        let (allowed, relative) = (&contract.allowed, &contract.relative);
         let spelled = absolute && (relative.patterns.iter()).any(|p| p.may_match_under(head));
         let covering: Vec<usize> = (allowed.patterns.iter().enumerate())
             .filter(|(_, p)| p.matches_all_under(head))
             .map(|(position, _)| position)
             .collect();
-        let loaded = if !contract.lists_allowed() && !forbidden.is_set() {
+        let loaded = if !contract.lists_allowed() && !contract.forbids() {
             Some(Why::AllowsNone)
         } else if relative.patterns.iter().any(|p| p.matches_all_under(head)) {
             None
         } else if !covering.is_empty() {
             // An open import is reported only with `unresolved = "report"`.
-            let may_break = !forbidden.is_set()
-                || (forbidden.patterns.iter()).any(|p| !p.exempts(by) && p.may_match_under(head));
+            let may_break = !contract.forbids() || contract.may_forbid_under(head, by);
             if contract.report_unresolved && may_break {
                 covering.iter().for_each(|&p| contract.marks.allowed.set(p));
             }
             None
-        } else if !forbidden.is_set() {
+        } else if !contract.forbids() {
             Some(Why::NotAllowed)
         } else {
-            (forbidden.patterns.iter())
-                .any(|p| !p.exempts(by) && p.may_match_under(head))
-                .then_some(Why::Forbidden)
+            (contract.may_forbid_under(head, by)).then_some(Why::Forbidden)
         };
         spelled
             .then_some(Why::Absolute)
@@ -1776,7 +1776,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
     /// Whether the layers of contract `c` let a walk into the module `w`.
     fn enters(&self, c: usize, w: ModuleRef) -> bool {
         let layer = self.contracts.contracts[c].layer.as_ref();
-        layer.is_none_or(|layer| layer.enters(self.graph.name(w)))
+        w.project().is_none() || layer.is_none_or(|layer| layer.enters(self.graph.name(w)))
     }
 
     /// The steps of a walk of contract `c` out of the module `k`: each module a counted import of

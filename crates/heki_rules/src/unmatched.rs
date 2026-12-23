@@ -29,8 +29,8 @@ use migration::{
 pub(crate) use migration::{ambiguous_setting, apply_ambiguous_nesting};
 pub(crate) use modules::holds_no_code;
 use modules::{
-    ModuleNames, PROJECT_MODULES_ONLY, judge_module, judge_package, modules_in_two_layers,
-    nearest_modules, packages_alone, unmatched_layer,
+    ModuleNames, PROJECT_MODULES_ONLY, judge_module, judge_package, lacking_code,
+    modules_in_two_layers, nearest_modules, packages_alone, unmatched_layer,
 };
 
 use crate::imp_rules::own_module;
@@ -2074,13 +2074,11 @@ fn judge<'a>(
         _ if names.names_outside(cx.kb, context, entry)? => {
             return names.only_called(cx.kb, context, entry);
         }
-        // An importer or a layer whose module imports nothing: a module of `relative-imports` is imported,
-        // which an empty package is too.
         Shape::Module
             if matches!(
                 context,
                 "import-boundaries.importers" | "import-boundaries.layers"
-            ) && let Some(missing) = names.names_no_code_of_package(cx, entry) =>
+            ) && let Some(missing) = lacking_code(cx, names, context, entry) =>
         {
             return Ok(Some(missing));
         }

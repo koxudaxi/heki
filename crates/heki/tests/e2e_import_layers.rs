@@ -689,6 +689,73 @@ fn an_import_that_may_enter_a_higher_layer() {
     );
 }
 
+/// A layer holds modules of the project: a glob of one names no module outside it, for an
+/// import, for a walk, and for the entries that would allow one.
+#[test]
+fn a_layer_holds_no_module_outside_the_project() {
+    let layers = "layers = [\"*.path\", \"low\"]";
+    let p = layered(
+        "layers_outside",
+        layers,
+        &[
+            ("app/path.py", ""),
+            ("free.py", "import os.path\n"),
+            ("low.py", "import os.path\nimport free\n"),
+        ],
+    );
+    for reach in ["statement", "all", "import-time"] {
+        contract(&p, &format!("{layers}\nreach = \"{reach}\""));
+        assert_eq!(reports(&p), BTreeSet::new(), "{reach}");
+        contract(
+            &p,
+            &format!(
+                "{layers}\nreach = \"{reach}\"\nallow-imports = [\"os.path\"]\n\
+                 unused-allowances = \"error\""
+            ),
+        );
+        let (code, _, err) = p.check(&[]);
+        assert_eq!(code, 1, "{reach}: {err}");
+        assert!(err.contains("entry `os.path`"), "{reach}: {err}");
+    }
+}
+
+/// An empty package can be imported, so it can be a layer. A namespace package is no module.
+#[test]
+fn an_empty_package_is_a_layer() {
+    let keys = "layers = [\"api.__init__\", \"low\"]";
+    let p = layered(
+        "layers_empty_package",
+        keys,
+        &[
+            ("api/__init__.py", ""),
+            ("api/views.py", "X = 1\n"),
+            ("ns/views.py", "X = 1\n"),
+            ("low.py", "Y = 1\n"),
+        ],
+    );
+    let (code, out, err) = p.check(&[]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(!err.contains("`layers` entry"), "{err}");
+    p.write("low.py", "import api\n");
+    assert_eq!(Vec::from_iter(reports(&p)), ["low.py:1 api"]);
+    let (_, _, err) = p.check(&[]);
+    assert!(!err.contains("`layers` entry"), "{err}");
+    for (layer, says) in [
+        (
+            "api",
+            "warning: `layers` entry `api` of import-boundaries `app-layers` (from heki.toml:3; contract at heki.toml:1) names only `api/__init__.py`, not the module below it",
+        ),
+        (
+            "ns",
+            "error: `layers` entry `ns` of import-boundaries `app-layers` (from heki.toml:3; contract at heki.toml:1) names only the package `ns`, which has no `__init__.py`",
+        ),
+    ] {
+        contract(&p, &format!("layers = [\"{layer}\", \"low\"]"));
+        let (_, _, err) = p.check(&[]);
+        assert!(err.contains(says), "{err}");
+    }
+}
+
 /// Walks that reach their budget are of one contract, whichever of its layers they start in: one
 /// warning counts the importers of all of them.
 #[test]
