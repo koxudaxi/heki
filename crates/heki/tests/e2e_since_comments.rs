@@ -79,10 +79,10 @@ fn a_directive_added_behind_an_old_one_is_the_new_one() {
     };
     let p = committed("behind", &guarded("# noqa: BLE001"));
     p.write("app.py", &guarded("# noqa: BLE001  # nosec B110"));
-    shows(&p, &[("app.py:4:39", "# nosec B110")], 1);
+    shows(&p, &[("app.py:4:40", "# nosec B110")], 1);
     // A code more in the list makes the comment another one.
     p.write("app.py", &guarded("# noqa: BLE001, S110"));
-    shows(&p, &[("app.py:4:23", "# noqa: BLE001, S110")], 0);
+    shows(&p, &[("app.py:4:24", "# noqa: BLE001, S110")], 0);
 }
 
 #[test]
