@@ -269,11 +269,13 @@ impl<'m> ItemOrigins<'m> {
     /// its items stands for several of the data.
     pub fn batch_step(&self, f: FunctionId, inst: &crate::Inst) -> Option<VarId> {
         let ix = self.index(f);
-        match ix.item_step(inst)?.0 {
-            ItemStep::Range(args) => {
-                (args.get(2).copied()).filter(|step| !matches!(ix.fixed_int(*step), Some(1 | -1)))
-            }
-            _ => None,
+        if let ItemStep::Range(args) = ix.item_step(inst)?.0
+            && let Some(step) = args.get(2)
+            && !matches!(ix.fixed_int(*step), Some(1 | -1))
+        {
+            Some(*step)
+        } else {
+            None
         }
     }
 

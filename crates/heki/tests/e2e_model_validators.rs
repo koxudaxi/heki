@@ -28,6 +28,11 @@ def ask(value):
     return requests.get("https://example.com/check", params={"q": value}, timeout=5)
 
 
+def logged(validator):
+    print(validator)
+    return validator
+
+
 class After(BaseModel):
     email: str = ""
 
@@ -296,6 +301,17 @@ class BesideAnother(OfField):
         return str(value)
 
 
+class Decorated(BaseModel):
+    email: str
+
+    @logged
+    @field_validator("email")
+    @classmethod
+    def check(cls, value):
+        ask(value)
+        return value
+
+
 class OnOnePath(BaseModel):
     email: str
 
@@ -400,6 +416,7 @@ async def perhaps_an_instance(value):
     Before.parse_obj(value)  # heuristic EFF101
     Mixed.model_validate(value)  # heuristic EFF101
     OfField.parse_raw(value, allow_pickle=True)  # heuristic EFF101
+    OfField.model_validate(**value)  # heuristic EFF101
 
 
 async def defaults(value):
@@ -420,6 +437,7 @@ async def unread(value):
     ComputedFieldMode(email=value)  # heuristic EFF101
     ComputedName(email=value)  # heuristic EFF101
     OnOnePath(email=value)  # heuristic EFF101
+    Decorated(email=value)  # heuristic EFF101
     Quoted(user=value)  # heuristic EFF101
 
 
@@ -522,6 +540,24 @@ async def handler(value, user: OfField):
         "validators_none",
         "EFF101",
         &[("app/models.py", MODELS), ("app/views.py", USES)],
+    );
+}
+
+/// Which class `super()` builds is the caller's: heki adds no validators of it.
+#[test]
+fn a_validation_through_super_is_not_followed() {
+    const ACCOUNT: &str = r#"from app.models import OfField
+
+
+class Account(OfField):
+    @classmethod
+    async def load(cls, value):
+        return super().model_validate_json(value)
+"#;
+    check(
+        "validators_super",
+        "EFF101",
+        &[("app/models.py", MODELS), ("app/account.py", ACCOUNT)],
     );
 }
 

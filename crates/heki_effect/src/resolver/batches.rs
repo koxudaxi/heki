@@ -170,11 +170,9 @@ impl TypeCtx<'_> {
         inst: &Inst,
         fixed_int: impl Fn(VarId) -> Option<i64>,
     ) -> bool {
-        let Some((_, args, kwargs, star_from)) = call_operands(&inst.kind) else {
-            return false;
-        };
-        let passed = Passed::new(args, kwargs, star_from);
         let several = |key: &FuncKey| {
+            let (_, args, kwargs, star_from) = call_operands(&inst.kind)?;
+            let passed = Passed::new(args, kwargs, star_from);
             let decl = self.project.function_decl(key)?;
             let batches = decl.returns.as_ref()?.batches?;
             let Some((param, defaults_to_one)) = batches.size else {
