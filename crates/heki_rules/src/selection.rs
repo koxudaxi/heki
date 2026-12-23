@@ -537,7 +537,7 @@ impl RuleSelection {
 }
 
 /// Whether a run ends with the lines that point past what it shows ([`heuristic_hint`],
-/// [`RECOMMEND_HINT`]): when nobody has set heki up in the project, which has no heki
+/// [`next_step`]): when nobody has set heki up in the project, which has no heki
 /// configuration (`cfg` is [`HekiConfig::configured`] when it has one) and is run without a
 /// `baseline`. Once the maintainers have configured heki, what a run shows is their choice, and
 /// `heki recommend` counts what it leaves out.
