@@ -59,8 +59,8 @@ themselves, by fully qualified name
 and special methods do not count. JSON output gives them with their files as `allowed_examples`
 (`fqn`, `path`).
 
-A write that may leave a `cached_property` stale is reported by the opt-in `MUT101` too, once per
-property.
+A method that writes its own object's attribute (`self.x = ...`) and may leave a `cached_property`
+stale is reported by the opt-in `MUT101` too, once per property.
 
 ## What a report states
 
