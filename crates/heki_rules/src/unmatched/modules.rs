@@ -3,19 +3,22 @@
 //! package alone: one without code of its own, or one whose modules they leave out.
 
 use super::{Key, MAX_NAMED, Missing, ProjectNames, Shape, TableOf, UnmatchedEntry};
+use crate::imp_rules::layers::{LAYERS_CONTEXT, Layers};
 use crate::{CheckContext, NamePart, RuleConfigError, has_glob_syntax};
 use heki_effect::FileSummary;
+use heki_env::LayerTable;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 /// The keys in which an entry naming a package alone, without the modules below it, leaves
 /// reports out: what a contract judges, and what it forbids. In a key that allows code or
 /// imports it leaves more to report.
-const RESTRICTING_KEYS: [&str; 7] = [
+const RESTRICTING_KEYS: [&str; 8] = [
     "write-owners.forbidden-writers",
     "read-owners.forbidden-readers",
     "call-owners.forbidden-callers",
     "effect-boundaries.scopes",
     "import-boundaries.importers",
+    "import-boundaries.layers",
     "import-boundaries.forbid-imports",
     "import-boundaries.relative-imports",
 ];
@@ -23,8 +26,9 @@ const RESTRICTING_KEYS: [&str; 7] = [
 /// The keys of module patterns that only modules of the project can match: a module outside it
 /// imports nothing heki judges, and a relative import stays in its package. An entry is judged
 /// whatever its first name, unless that is a glob, which may match a module to come.
-pub(super) const PROJECT_MODULES_ONLY: [&str; 2] = [
+pub(super) const PROJECT_MODULES_ONLY: [&str; 3] = [
     "import-boundaries.importers",
+    "import-boundaries.layers",
     "import-boundaries.relative-imports",
 ];
 
@@ -198,6 +202,9 @@ fn patterns_of(key: &Key<'_>) -> Vec<(Option<usize>, String)> {
         match table {
             None => add(Some(position), entry),
             Some(TableOf::Function(table)) => table.modules.iter().for_each(|m| add(None, m)),
+            Some(TableOf::Layer(layer)) => {
+                (layer.modules.iter()).for_each(|m| add(Some(position), m));
+            }
             Some(_) => {}
         }
     }
@@ -289,6 +296,74 @@ pub(super) fn judge_module<'a>(
     }
     let nearest = nearest_modules(names, entry, names_some)?;
     Ok(Some(Missing::new("module".to_owned(), nearest)))
+}
+
+/// The patterns of `layer`, the table of one layer, that name nothing, each with what it names
+/// none of.
+pub(super) fn unmatched_layer<'a>(
+    cx: &CheckContext<'a>,
+    names: &mut ProjectNames<'a>,
+    context: (&'static str, &'static str),
+    layer: &LayerTable,
+) -> Result<Vec<(Option<String>, Missing)>, RuleConfigError> {
+    let mut out = Vec::new();
+    let mut gone = 0;
+    for pattern in &layer.modules {
+        let unmatched = super::unmatched_names(cx, names, Shape::Module, context, pattern)?;
+        gone += usize::from(!unmatched.is_empty());
+        out.extend((unmatched.into_iter()).map(|(form, missing)| {
+            let form = form.unwrap_or_else(|| pattern.clone());
+            (Some(form), missing)
+        }));
+    }
+    if gone < layer.modules.len() {
+        (out.iter_mut()).for_each(|(_, missing)| missing.names_something = true);
+    }
+    Ok(out)
+}
+
+/// Add to `found` the layers that name a module a layer before them holds, one for each such pair
+/// of a table, with the first module: a module has one layer.
+pub(super) fn modules_in_two_layers(
+    cx: &CheckContext<'_>,
+    keys: &[Key<'_>],
+    names: &ProjectNames<'_>,
+    found: &mut Vec<UnmatchedEntry>,
+) -> Result<(), RuleConfigError> {
+    let mut modules: Vec<&str> = names.modules.iter().copied().collect();
+    modules.sort_unstable();
+    for key in keys.iter().filter(|k| k.context == LAYERS_CONTEXT) {
+        let Some(layers) = Layers::of(&cx.config.import_boundaries[key.index])? else {
+            continue;
+        };
+        let entries = key.entries.iter();
+        let mut told: FxHashSet<(usize, usize)> = FxHashSet::default();
+        for module in &modules {
+            let holding = layers.holding(module);
+            let Some((&(first, named), others)) = holding.split_first() else {
+                continue;
+            };
+            for &(layer, _) in others {
+                if !told.insert((first, layer)) {
+                    continue;
+                }
+                let missing = Missing {
+                    selection: Some(format!(
+                        "names `{module}`, which the layer `{named}` holds already: a module has \
+                         one layer"
+                    )),
+                    names_something: true,
+                    ..Missing::new("module".to_owned(), Vec::new())
+                };
+                let (entry, _) = entries[layer];
+                let unmatched = vec![(None, missing)];
+                for at in super::record(found, (key.kind(), key.key()), entry, unmatched) {
+                    found[at].held_by(cx, key, layer);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// An `entry-packages` entry naming no package of the analyzed files with a module below it.

@@ -1457,6 +1457,10 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
             .filter_map(|e| Some((e.text(), e.pattern()?, None)))
             .collect()
     }
+    fn layers(layers: &[heki_env::Layer]) -> Vec<Named<'_>> {
+        let patterns = layers.iter().flat_map(|layer| layer.patterns());
+        patterns.map(|p| (p.as_str(), p.as_str(), None)).collect()
+    }
     // A selector table gives no single name.
     fn patterns(entries: &[ClassEntry]) -> Vec<Named<'_>> {
         (entries.iter())
@@ -1527,6 +1531,7 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
                 "importers",
                 texts(r.importers.as_deref().unwrap_or_default()),
             ),
+            ("layers", layers(r.layers.as_deref().unwrap_or_default())),
             ("forbid-imports", texts(&r.forbid_imports)),
         ];
         add(&mut out, "import-boundaries", &r.name, &lists);

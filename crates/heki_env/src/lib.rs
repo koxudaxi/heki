@@ -9,6 +9,7 @@ pub mod flags;
 mod fold;
 pub mod glob;
 mod inline_suppressions;
+mod layers;
 mod markers;
 pub mod modes;
 pub mod problem;
@@ -34,6 +35,7 @@ pub use inline_suppressions::{
     AllowTable, DeniedTools, EveryTool, InlineSuppressionTable, InlineSuppressionWord,
     InlineSuppressions, SuppressionTool, SuppressionTools, ToolGroup, ToolSet,
 };
+pub use layers::{Layer, LayerTable, LayersFault};
 pub use problem::{Docs, Explain, Problem, RemovedEntry, Setting};
 pub use published::{SCHEMA_SITE, published_schema};
 pub use pytest_settings::{
@@ -557,6 +559,10 @@ pub struct ImportBoundaryRule {
     pub name: String,
     /// The modules judged; every module when unset.
     pub importers: Option<Vec<String>>,
+    /// Layers of modules, the top one first: a module of a layer may import its own layer and
+    /// the lower ones, not a higher one. It is written without `importers`, `forbid-imports`,
+    /// `entry-packages`, and `relative-imports`.
+    pub layers: Option<Vec<Layer>>,
     /// What the contract leaves out: a module pattern names modules of `importers` that are not
     /// judged, and an import pair table (`{ importer = "...", imported = "..." }`) the imports it
     /// accepts. An `@name` entry stands for the entries of a group.
@@ -1205,12 +1211,12 @@ fn derived_name(kind: &str, subject: &[String]) -> String {
 }
 
 /// The keys whose entries name a contract of `kind` without `name`: the first that is not
-/// empty. An import boundary without `importers` (every module) is named by its
+/// empty. An import boundary without `importers` (every module) is named by its `layers` or its
 /// `entry-packages`.
 pub(crate) fn subject_keys(kind: &str) -> &'static [&'static str] {
     match kind {
         "effect-boundaries" => &["scopes"],
-        "import-boundaries" => &["importers", "entry-packages"],
+        "import-boundaries" => &["importers", "layers", "entry-packages"],
         "readonly-returns" => &["producers"],
         _ => &["targets"],
     }
@@ -1455,6 +1461,9 @@ pub enum ConfigError {
         value: &'static str,
         now: &'static str,
     },
+    /// The `layers` of an import boundary, with a key they replace or too few of them.
+    #[error("{fault} in import-boundaries `{name}`")]
+    Layers { name: String, fault: LayersFault },
 }
 
 impl Explain for ConfigError {
@@ -1567,6 +1576,7 @@ impl Explain for ConfigError {
                     .docs(Docs::of_table(&setting.table))
                     .setting(setting)
             }
+            Self::Layers { name, fault } => fault.explain(name, problem),
             Self::SourceRoot { path, entry, .. } => problem
                 .help("list directories relative to the project root: `src = [\"src\"]`")
                 .docs(Docs::SourceRoots)
@@ -1673,6 +1683,7 @@ impl ConfigLayout {
             return Err(same.error(&config.sources, path));
         }
         modes::check(&config)?;
+        layers::check(&config)?;
         Ok(config)
     }
 

@@ -687,31 +687,41 @@ pub(crate) fn unjudged_importers(
         graph: &graph,
         out: &mut Vec::new(),
     };
-    let mut found = Vec::new();
+    let mut found: Vec<UnjudgedImporters> = Vec::new();
+    let mut table = None;
     for (c, contract) in contracts.contracts.iter().enumerate() {
         if contract.reach == Reach::Statement {
             continue;
         }
         let (judged, left) = run.judge_walks(c, end, &|_| false, false);
-        if left.is_empty() {
-            continue;
-        }
         let names = |ms: Vec<u32>| -> Vec<String> {
             ms.into_iter()
                 .map(|m| graph.name(ModuleRef::Project(m)).to_owned())
                 .collect()
         };
+        // The layers of a table are one contract to its reader.
+        if table.replace(contract.rule) == Some(contract.rule)
+            && let Some(before) = found.last_mut()
+        {
+            before.judged.extend(names(judged));
+            before.left.extend(names(left));
+            continue;
+        }
         found.push(UnjudgedImporters {
             contract: format!(
                 "the `import-boundaries` contract {}",
-                contract_label(&rules[c].name)
+                contract_label(&rules[contract.rule].name)
             ),
-            contract_at: (cx.config.sources.contract("import-boundaries", c))
-                .map(|at| at.place.clone()),
+            contract_at: (cx
+                .config
+                .sources
+                .contract("import-boundaries", contract.rule))
+            .map(|at| at.place.clone()),
             judged: names(judged),
             left: names(left),
         });
     }
+    found.retain(|contract| !contract.left.is_empty());
     Ok(found)
 }
 

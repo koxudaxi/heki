@@ -685,7 +685,7 @@ fn mark_group_named(
 
             if marked_by.is_none() {
                 'targets: for w in graph.parents(to).into_iter().chain([to]) {
-                    if is_blocked(w) {
+                    if is_blocked(w) || !bare.enters(c, w) {
                         continue;
                     }
                     let Some(witness_m) = reached_from.other_than(w) else {

@@ -76,9 +76,27 @@
           },
           "type": "array"
         },
+        "in_no_layer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InNoLayer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The modules of the project in none of `layers`, which the contract does not judge. Left\nout when there is none."
+        },
         "kind": {
           "description": "The contract's kind, the table it is written in (`write-owners`).",
           "type": "string"
+        },
+        "layers": {
+          "description": "The layers of an import boundary with `layers`, the top one first. Left out of the others.",
+          "items": {
+            "$ref": "#/$defs/LayerReport"
+          },
+          "type": "array"
         },
         "modules": {
           "description": "The entries naming a module or a package (`pkg.*`).",
@@ -337,6 +355,51 @@
           "type": "string"
         }
       ]
+    },
+    "InNoLayer": {
+      "additionalProperties": false,
+      "description": "The modules that no layer names.",
+      "properties": {
+        "examples": {
+          "description": "The first of them by name, at most three.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "modules": {
+          "description": "How many modules.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "modules",
+        "examples"
+      ],
+      "type": "object"
+    },
+    "LayerReport": {
+      "additionalProperties": false,
+      "description": "A layer of an import boundary.",
+      "properties": {
+        "entry": {
+          "description": "The entry of `layers`: a pattern, or a table in its inline form.",
+          "type": "string"
+        },
+        "modules": {
+          "description": "The modules of the project it names.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "entry",
+        "modules"
+      ],
+      "type": "object"
     },
     "ModuleNamed": {
       "additionalProperties": false,

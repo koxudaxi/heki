@@ -29,7 +29,8 @@ use migration::{
 pub(crate) use migration::{ambiguous_setting, apply_ambiguous_nesting};
 pub(crate) use modules::holds_no_code;
 use modules::{
-    ModuleNames, PROJECT_MODULES_ONLY, judge_module, judge_package, nearest_modules, packages_alone,
+    ModuleNames, PROJECT_MODULES_ONLY, judge_module, judge_package, modules_in_two_layers,
+    nearest_modules, packages_alone, unmatched_layer,
 };
 
 use crate::imp_rules::own_module;
@@ -49,8 +50,8 @@ use heki_effect::{
 };
 use heki_env::{
     AttributeEntry, AttributeTable, CallOwnerTarget, ClassEntry, ClassTable, EntryPlace,
-    FunctionEntry, FunctionTable, HekiConfig, ImportExclusion, NamesTable, PairTable, PassedTo,
-    RemovedEntry, ScopeEntry, Setting, UnmatchedEntries, WalkEntry,
+    FunctionEntry, FunctionTable, HekiConfig, ImportExclusion, Layer, LayerTable, NamesTable,
+    PairTable, PassedTo, RemovedEntry, ScopeEntry, Setting, UnmatchedEntries, WalkEntry,
 };
 use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -126,10 +127,11 @@ pub struct UnmatchedEntry {
 
 /// The keys of a contract's subject, what it guards or confines: an entry of one that names
 /// nothing leaves the contract guarding nothing there.
-const SUBJECT_KEYS: [&str; 5] = [
+const SUBJECT_KEYS: [&str; 6] = [
     "targets",
     "scopes",
     "importers",
+    "layers",
     "producers",
     "entry-packages",
 ];
@@ -358,6 +360,8 @@ enum Listed<'c> {
     Attributes(&'c [AttributeEntry]),
     /// The `exclude` of an import boundary: module patterns and import pair tables.
     ImportExclusions(&'c [ImportExclusion]),
+    /// The `layers` of an import boundary: module patterns and tables of them.
+    Layers(&'c [Layer]),
     Scopes(&'c [ScopeEntry]),
 }
 
@@ -372,6 +376,8 @@ enum TableOf<'c> {
     /// An attribute table of `call-owners` targets, which names methods, with its text.
     Methods(&'c str, &'c AttributeTable),
     Pair(&'c PairTable),
+    /// The module patterns of one layer.
+    Layer(&'c LayerTable),
     PassedTo(&'c PassedTo),
     /// A table of module names, judged as its pattern ([`heki_env::NamesTable::pattern`]).
     Names(&'c NamesTable),
@@ -408,6 +414,9 @@ impl<'c> TableOf<'c> {
                     .chain(classes(&table.classes))
                     .collect()
             }
+            Self::Layer(table) => (table.modules.iter())
+                .map(|m| (m.as_str(), None, shape, "modules", false))
+                .collect(),
             Self::Pair(_) | Self::PassedTo(_) | Self::Names(_) => Vec::new(),
         }
     }
@@ -470,6 +479,12 @@ impl<'c> Listed<'c> {
                 .map(|e| match e {
                     ImportExclusion::Importers(pattern) => (pattern.as_str(), None),
                     ImportExclusion::Pair(pair) => (e.text(), Some(TableOf::Pair(pair))),
+                })
+                .collect(),
+            Self::Layers(layers) => (layers.iter())
+                .map(|layer| match layer {
+                    Layer::Module(pattern) => (pattern.as_str(), None),
+                    Layer::Modules(table) => (layer.text(), Some(TableOf::Layer(table))),
                 })
                 .collect(),
             Self::Scopes(entries) => (entries.iter())
@@ -776,6 +791,11 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
             (
                 "import-boundaries.importers",
                 Listed::Texts(r.importers.as_deref().unwrap_or_default()),
+                Module,
+            ),
+            (
+                "import-boundaries.layers",
+                Listed::Layers(r.layers.as_deref().unwrap_or_default()),
                 Module,
             ),
             (
@@ -1464,6 +1484,9 @@ pub(crate) fn unmatched_entries(
                             let shape = Shape::ModulePair;
                             unmatched_names(cx, &mut names, shape, (kind, key.context), &pair)?
                         }
+                        Some(TableOf::Layer(layer)) => {
+                            unmatched_layer(cx, &mut names, (kind, key.context), layer)?
+                        }
                         None => {
                             unmatched_names(cx, &mut names, key.shape, (kind, key.context), entry)?
                         }
@@ -1477,6 +1500,7 @@ pub(crate) fn unmatched_entries(
         }
     }
     packages_alone(cx, &keys, &names, &mut found);
+    modules_in_two_layers(cx, &keys, &names, &mut found)?;
     // A `lambda-parameters` table types the lambdas its passed-to table selects, for every
     // contract: it is judged as that passed-to table, at its own place, whatever rules run.
     for (position, table) in lambda_tables.iter().enumerate() {
@@ -2050,11 +2074,13 @@ fn judge<'a>(
         _ if names.names_outside(cx.kb, context, entry)? => {
             return names.only_called(cx.kb, context, entry);
         }
-        // An importer whose module imports nothing: a module of `relative-imports` is imported,
+        // An importer or a layer whose module imports nothing: a module of `relative-imports` is imported,
         // which an empty package is too.
         Shape::Module
-            if matches!(context, "import-boundaries.importers")
-                && let Some(missing) = names.names_no_code_of_package(cx, entry) =>
+            if matches!(
+                context,
+                "import-boundaries.importers" | "import-boundaries.layers"
+            ) && let Some(missing) = names.names_no_code_of_package(cx, entry) =>
         {
             return Ok(Some(missing));
         }

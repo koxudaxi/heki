@@ -13596,6 +13596,47 @@ fn the_importers_of_an_import_contract_share_their_walks() {
     assert!(reported.values().all(|&n| n == 1), "{reported:?}");
 }
 
+/// The layers of a contract with `reach` walk a dense graph of layers once each: every module
+/// imports modules of its own layer, of lower ones, and of code in no layer, whose chain ends at
+/// the highest layer.
+#[test]
+fn the_layers_of_an_import_contract_share_their_walks() {
+    let (modules, layers) = (800, 20);
+    let shape = |n: usize| {
+        let p = Project::new("bounds_import_layers");
+        let each = n / layers;
+        let listed: Vec<String> = (0..layers).map(|l| format!("\"a.l{l}.*\"")).collect();
+        p.write(
+            "heki.toml",
+            &format!(
+                "[[import-boundaries]]\nname = \"layers\"\nlayers = [{}]\nreach = \"all\"\n",
+                listed.join(", ")
+            ),
+        );
+        for l in 0..layers {
+            for m in 0..each {
+                let mut text = format!("import free.f{m}\n");
+                for next in 1..=3 {
+                    text += &format!("import a.l{l}.m{}\n", (m + next) % each);
+                }
+                for low in (l + 1..layers).take(5) {
+                    text += &format!("import a.l{low}.m{m}\n");
+                }
+                p.write(&format!("a/l{l}/m{m}.py"), &text);
+            }
+        }
+        for m in 0..each {
+            p.write(&format!("free/f{m}.py"), &format!("import free.g{m}\n"));
+            p.write(&format!("free/g{m}.py"), &format!("import a.l0.m{m}\n"));
+        }
+        p
+    };
+    let reported = check_linear(modules, shape);
+    let reported = import_reports_by_file(&reported);
+    assert_eq!(reported.len(), modules - modules / layers, "{reported:?}");
+    assert!(reported.values().all(|&n| n == 1), "{reported:?}");
+}
+
 /// The walks that judge which allowance entries of a contract its importers use share one
 /// bounded multi-source walk per blocked parent-package group, staying linear on thousands of
 /// importers in a shared lattice.

@@ -192,8 +192,13 @@ pub(super) fn taken_name<'s>(site: &'s ImportSite, module: &str) -> Option<&'s s
 pub(super) enum ImportPattern {
     Module(NamePart),
     Group(Group),
-    Name { module: NamePart, name: NamePart },
+    Name {
+        module: NamePart,
+        name: NamePart,
+    },
     Entry(NamePart),
+    /// A pattern of a layer above, which names modules alone.
+    Layer(NamePart),
 }
 
 impl ImportPattern {
@@ -240,7 +245,7 @@ impl ImportPattern {
 
     pub(super) fn matches(&self, module: Imported<'_>) -> bool {
         match self {
-            Self::Module(part) => part.is_match(module.name),
+            Self::Module(part) | Self::Layer(part) => part.is_match(module.name),
             Self::Group(group) => group.matches(module),
             Self::Name { .. } => self.names(module),
             Self::Entry(part) => entered_package(part, module).is_some(),
@@ -259,14 +264,14 @@ impl ImportPattern {
                 (part.glob().is_some() || !module.project)
                     && part.is_match(&format!("{}.{taken}", module.name))
             }),
-            Self::Group(_) | Self::Entry(_) => false,
+            Self::Group(_) | Self::Entry(_) | Self::Layer(_) => false,
         }
     }
 
     /// Whether some module whose name starts with `head` may match.
     pub(super) fn may_match_under(&self, head: &str) -> bool {
         match self {
-            Self::Module(part) => match part.glob() {
+            Self::Module(part) | Self::Layer(part) => match part.glob() {
                 None => part.text().len() > head.len() && part.text().starts_with(head),
                 Some(_) => {
                     let literal = literal_prefix(part.text());
@@ -297,7 +302,7 @@ impl ImportPattern {
             Self::Entry(part) => {
                 by.is_none_or(|i| i.test || (part.glob().is_none() && !outside(i, part.text())))
             }
-            Self::Module(_) | Self::Group(_) | Self::Name { .. } => false,
+            Self::Module(_) | Self::Group(_) | Self::Name { .. } | Self::Layer(_) => false,
         }
     }
 
@@ -305,7 +310,7 @@ impl ImportPattern {
     /// `*` after a prefix of `head` (`pkg.plugins.*`, `pkg.*`, `*`).
     pub(super) fn matches_all_under(&self, head: &str) -> bool {
         match self {
-            Self::Module(part) => {
+            Self::Module(part) | Self::Layer(part) => {
                 let literal = literal_prefix(part.text());
                 part.text().len() == literal.len() + 1
                     && part.text().ends_with('*')

@@ -9,6 +9,7 @@ mod circular;
 mod cycles;
 mod dependencies;
 mod development;
+pub(crate) mod layers;
 mod lazy_listing;
 mod patterns;
 mod shared_walk;
@@ -41,6 +42,7 @@ use heki_effect::{AccessKind, DeclKeys, ProjectDecls};
 use heki_env::modes::{self, MODULE_READS, REACH, TYPE_CHECKING};
 use heki_env::{HekiConfig, ImportBoundaryRule};
 use heki_ir::walk::{Answer, Budget, ReadLog, Visit, reach_breadth_first};
+use layers::{LAYERS, LayerStep};
 use patterns::{
     Group, ImportPattern, Imported, Importer, entered_package, module_part, private_owner,
     taken_name,
@@ -99,6 +101,7 @@ impl Imports {
         let other = before.iter().position(|p| match p {
             ImportPattern::Group(_) | ImportPattern::Entry(_) => p.matches(module),
             ImportPattern::Name { .. } | ImportPattern::Module(_) => p.names(module),
+            ImportPattern::Layer(_) => false,
         });
         other.or(indexed)
     }
@@ -151,6 +154,8 @@ fn first_matched(matched: &[Matched], c: usize, side: Side) -> Option<usize> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Why {
     Forbidden,
+    /// A forbidden import by `layers`: a module of a layer above the importer's.
+    Above,
     /// A forbidden import by `<private>`: a private module of another package.
     Private,
     /// A forbidden import by `entry-packages`: a module below a package entered only through
@@ -166,6 +171,10 @@ enum Why {
 }
 
 struct ImportContract<'c> {
+    /// The table of the configuration it is of: `layers` make several of one.
+    rule: usize,
+    /// The layer it judges the modules of.
+    layer: Option<LayerStep>,
     /// How a report names the contract ([`heki_env::contract_label`]).
     label: String,
     note: Option<&'c str>,
@@ -247,6 +256,8 @@ impl ImportContract<'_> {
             let why = breach.why;
             let owner = match why {
                 Why::Private => private_owner(name).map(|o| format!(", private to `{o}`")),
+                Why::Above => (self.layer.as_ref().zip(breach.entry))
+                    .map(|(layer, (_, position))| layer.above_text(position, importer)),
                 Why::Entry => (self.entered(name, breach, importer))
                     .map(|p| format!(", inside `{p}`, which is entered through `{p}` only")),
                 _ => None,
@@ -295,6 +306,9 @@ impl ImportContract<'_> {
     /// module below a package that `allow-imports` names alone, the pattern naming both.
     fn help(&self, broken: &[(String, Breach)], importer: &str) -> Option<String> {
         let help = self.note.map(str::to_owned).or_else(|| {
+            if let Some(layer) = &self.layer {
+                return Some(layer.help(importer));
+            }
             let package = (broken.iter())
                 .filter(|(_, breach)| breach.why == Why::Entry)
                 .find_map(|(name, breach)| self.entered(name, breach, importer))?;
@@ -320,14 +334,26 @@ impl ImportContract<'_> {
         texts.join(", or ")
     }
 
+    /// The entry of the configuration that `breach` names.
+    fn entry(&self, breach: Breach) -> Option<ContractEntry> {
+        let (list, position) = breach.entry?;
+        let position = match &self.layer {
+            Some(layer) if list == LAYERS => layer.entry(position),
+            _ => position,
+        };
+        Some(ContractEntry::new(self.rule, list, position))
+    }
+
     /// The text of a report saying why the import breaks it.
     fn why_text(&self, why: Why, may: bool) -> String {
         let label = &self.label;
         match (why, may) {
-            (Why::Forbidden | Why::Private | Why::Entry, false) => {
+            (Why::Forbidden | Why::Above | Why::Private | Why::Entry, false) => {
                 format!("a forbidden import of {label}")
             }
-            (Why::Forbidden, true) => format!("which may be a forbidden import of {label}"),
+            (Why::Forbidden | Why::Above, true) => {
+                format!("which may be a forbidden import of {label}")
+            }
             (Why::Private, true) => format!(
                 "which may be a private module of another package, a forbidden import of {label}"
             ),
@@ -393,10 +419,17 @@ impl<'c> ImportContracts<'c> {
         let mut contracts = Vec::new();
         let (mut importers, mut every_module, mut exempt) = (Vec::new(), Vec::new(), Vec::new());
         let (mut imports, mut ignored) = (Vec::new(), Vec::new());
-        for (c, rule) in rules.iter().enumerate() {
-            match &rule.importers {
-                None => every_module.push(c),
-                Some(patterns) => {
+        let mut judged = Vec::new();
+        for (r, rule) in rules.iter().enumerate() {
+            judged.extend((LayerStep::all_of(rule)?.into_iter()).map(|layer| (r, rule, layer)));
+        }
+        for (c, (r, rule, layer)) in judged.into_iter().enumerate() {
+            match (&layer, &rule.importers) {
+                (Some(layer), _) => {
+                    importers.extend(layer.importers().map(|part| (part.clone(), c)));
+                }
+                (None, None) => every_module.push(c),
+                (None, Some(patterns)) => {
                     for text in patterns {
                         importers.push((module_part(text, "import-boundaries.importers")?, c));
                     }
@@ -459,7 +492,9 @@ impl<'c> ImportContracts<'c> {
                             part.glob().is_some()
                                 || part.text().contains('.') && !first(part.text())
                         }
-                        ImportPattern::Group(_) | ImportPattern::Entry(_) => false,
+                        ImportPattern::Group(_)
+                        | ImportPattern::Entry(_)
+                        | ImportPattern::Layer(_) => false,
                     };
                     sides[side as usize].patterns.push(pattern);
                 }
@@ -482,12 +517,23 @@ impl<'c> ImportContracts<'c> {
                 ));
             }
             let [allowed, mut forbidden, relative] = sides;
+            for (position, part) in layer.iter().flat_map(LayerStep::forbidden).enumerate() {
+                let matched = Matched {
+                    contract: c,
+                    side: Side::Forbidden,
+                    position,
+                };
+                imports.push((part.clone(), matched));
+                (forbidden.patterns).push(ImportPattern::Layer(part.clone()));
+            }
             let entries_from = forbidden.patterns.len();
             let entries = (rule.entry_packages.iter())
                 .map(|text| entry_package_part(text, "import-boundaries.entry-packages"))
                 .collect::<Result<Vec<_>, _>>()?;
             (forbidden.patterns).extend(entries.iter().cloned().map(ImportPattern::Entry));
             contracts.push(ImportContract {
+                rule: r,
+                layer,
                 label: heki_env::contract_label(&rule.name),
                 note: rule.message.as_deref(),
                 allowed,
@@ -505,7 +551,7 @@ impl<'c> ImportContracts<'c> {
                 },
                 report_unresolved: reports_unresolved(rule.unresolved.as_deref()),
                 module_reads: modes::value(rule.module_reads.as_deref(), MODULE_READS) == "report",
-                marks: ImportMarks::of(uses, c),
+                marks: ImportMarks::of(uses, r),
             });
         }
         Ok(Self {
@@ -582,9 +628,7 @@ impl<'c> ImportContracts<'c> {
         let contract = &self.contracts[c];
         let listed = (contract.allowed.patterns.iter().enumerate()).filter(|(_, p)| match p {
             ImportPattern::Group(g) => g.matches(module),
-            ImportPattern::Name { .. } | ImportPattern::Module(_) | ImportPattern::Entry(_) => {
-                p.names(module)
-            }
+            _ => p.names(module),
         });
         let indexed = (matched.iter()).filter(|m| m.contract == c && m.side == Side::Allowed);
         let mut allowing =
@@ -622,6 +666,7 @@ impl<'c> ImportContracts<'c> {
                         Why::Entry,
                         ("entry-packages", position - contract.entries_from),
                     ),
+                    ImportPattern::Layer(_) => (Why::Above, (LAYERS, position)),
                     _ => (Why::Forbidden, ("forbid-imports", position)),
                 };
                 (!self.allows(c, module, matched)).then_some(Breach {
@@ -1224,11 +1269,14 @@ fn mark_exempt_importers(
 }
 
 impl<'r, 'g> Run<'r, '_, 'g> {
-    /// The sites of module `m` that contract `c` counts.
+    /// The sites of module `m` that contract `c` counts: none past a layer above.
     fn counted(&self, c: usize, m: u32) -> Vec<(usize, &'g ImportSite, &'r Target)> {
         let contract = &self.contracts.contracts[c];
         let graph: &'r ImportGraph<'g> = self.graph;
+        let walked_past = (contract.layer.as_ref())
+            .is_some_and(|layer| layer.ends_at(graph.name(ModuleRef::Project(m))));
         (graph.sites(m).into_iter().flatten().enumerate())
+            .filter(|_| !walked_past)
             .filter(|(_, (site, _))| contract.counts(site.timing))
             .map(|(j, (site, target))| (j, *site, target))
             .collect()
@@ -1307,9 +1355,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 "`{qualname}` reads {}",
                 contract.breaks_text(&broken, importer, &how)
             );
-            let entries: Vec<ContractEntry> = (breach.entry.into_iter())
-                .map(|(list, position)| ContractEntry::new(c, list, position))
-                .collect();
+            let entries = contract.entry(breach).into_iter().collect();
             let help = contract.help(&broken, importer);
             if let Some(d) = self.cx.emit(
                 self.out,
@@ -1322,7 +1368,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 help,
                 &[],
             ) {
-                d.contracts = contract_places([c]);
+                d.contracts = contract_places([contract.rule]);
                 d.contract_entries = entries;
                 d.reached = reached_modules([read.name.clone()]);
                 leave_open(self.cx, d, &[&MODULE_READ]);
@@ -1727,9 +1773,16 @@ impl<'r, 'g> Run<'r, '_, 'g> {
             })
     }
 
+    /// Whether the layers of contract `c` let a walk into the module `w`.
+    fn enters(&self, c: usize, w: ModuleRef) -> bool {
+        let layer = self.contracts.contracts[c].layer.as_ref();
+        layer.is_none_or(|layer| layer.enters(self.graph.name(w)))
+    }
+
     /// The steps of a walk of contract `c` out of the module `k`: each module a counted import of
     /// `k` loads anew, after its parent packages, that `enters` takes (the walk from an importer
-    /// takes none holding it), with the hop into it. A module outside the project has no steps.
+    /// takes none holding it), with the hop into it. A module outside the project has no steps, nor
+    /// has one of a layer above.
     /// `named` gets the steps that `allow-imports` entries stop by the name their import takes.
     fn steps(
         &self,
@@ -1745,10 +1798,19 @@ impl<'r, 'g> Run<'r, '_, 'g> {
             return;
         };
         let from_name = graph.name(k);
+        if (contract.layer.as_ref()).is_some_and(|layer| layer.ends_at(from_name)) {
+            return;
+        }
         for (j, (site, target)) in graph.sites(from).into_iter().flatten().enumerate() {
             let Some(t) = target.certain().filter(|_| contract.counts(site.timing)) else {
                 continue;
             };
+            let mut loaded = graph.parents(t);
+            loaded.push(t);
+            loaded.retain(|&w| self.enters(c, w));
+            if loaded.is_empty() {
+                continue;
+            }
             let imported = Imported::of(graph, t).at(site);
             if let Some(taken) = contracts.cuts(c, from_name, t, imported, named.as_deref_mut()) {
                 if let Some(named) = named.as_deref_mut()
@@ -1758,7 +1820,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 }
                 continue;
             }
-            for w in graph.parents(t).into_iter().chain([t]) {
+            for w in loaded {
                 if enters(w) {
                     let hop = Hop {
                         from,
@@ -1841,7 +1903,9 @@ impl<'r, 'g> Run<'r, '_, 'g> {
             Verdict::Fine => return,
             Verdict::Breaks(mut broken) => {
                 open.extend(self.open_import((m, (site, target)), chain));
-                entry = broken.iter().find_map(|(_, breach)| breach.entry);
+                entry = broken
+                    .iter()
+                    .find_map(|(_, breach)| contract.entry(*breach));
                 // `from m import n` imports the name `n` of `m`: the report names it.
                 if let ([(module, _)], None) = (&mut broken[..], first)
                     && let Some(taken) = taken_name(site, module)
@@ -1888,9 +1952,6 @@ impl<'r, 'g> Run<'r, '_, 'g> {
             }
         };
         let related: Vec<RelatedLocation> = chain.iter().map(|step| self.related(step)).collect();
-        let entries: Vec<ContractEntry> = (entry.into_iter())
-            .map(|(list, position)| ContractEntry::new(c, list, position))
-            .collect();
         let help = crate::message_then_help(help.as_deref(), cut);
         let (span, qualname) = (site.span, site.qualname.as_str());
         let cx = self.cx;
@@ -1907,8 +1968,8 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         ) {
             leave_open(cx, d, &open);
             d.related = related;
-            d.contracts = contract_places([c]);
-            d.contract_entries = entries;
+            d.contracts = contract_places([contract.rule]);
+            d.contract_entries = entry.into_iter().collect();
             d.key_module = module_key;
             d.reached = reached;
         }

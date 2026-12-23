@@ -157,6 +157,7 @@ mod tests {
         "message",
         "guarded-by",
         "importers",
+        "layers",
         "python",
         "reason",
         "effects",

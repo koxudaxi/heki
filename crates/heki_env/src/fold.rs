@@ -776,14 +776,24 @@ fn group_of(
 }
 
 /// The keys of the contract or defaults table `value`, of the file at `file`, with the places
-/// of their entries in `edit`, the same table as the file writes it.
+/// of their entries in `edit`, the same table as the file writes it. An `@name` entry of `layers`
+/// is the table of one layer, still named as written.
 fn table_of(file: usize, value: &toml::Table, edit: Option<&dyn TableLike>) -> Table {
     value
         .iter()
         .map(|(key, v)| {
             // A list of tables in a key that takes no selector table is a value of its own.
+            let layers = key == selector::LAYERS.1;
             let listed = edit
                 .and_then(|t| entries(file, t.get(key)?, v))
+                .map(|mut listed| {
+                    for entry in listed.iter_mut().filter(|_| layers) {
+                        if let Meaning::Group(_) = entry.meaning() {
+                            entry.table = Some(crate::layers::of_group(&entry.text));
+                        }
+                    }
+                    listed
+                })
                 .filter(|listed| {
                     selector::takes_tables(key) || listed.iter().all(|e| e.table.is_none())
                 });

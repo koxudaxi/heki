@@ -273,6 +273,10 @@ const EXAMPLES: &[(&str, &str)] = &[
     ),
     ("import-boundaries.importers", r#"["pkg.model.*"]"#),
     (
+        "import-boundaries.layers",
+        r#"["pkg.cli.*", { modules = ["pkg.parser.*", "pkg.model.*"] }]"#,
+    ),
+    (
         "import-boundaries.exclude",
         r#"["pkg.model.testing", { importer = "pkg.model.legacy", imported = "pkg.backends.sql" }]"#,
     ),

@@ -1267,6 +1267,9 @@ allowed-writers = ["@store", "pkg.store.Store.*", "pkg.store.Store.pay", "pkg.go
 importers = ["pkg.store"]
 allow-imports = ["pkg.model"]
 
+[[tool.heki.import-boundaries]]
+layers = ["pkg.store", { modules = ["pkg.model"] }]
+
 [tool.heki.readonly-returns-defaults]
 deep = false
 
@@ -1326,6 +1329,8 @@ fn the_inspect_contracts_output_meets_its_schema() {
         "BaselineFile",
         "Total",
         "ContractReport",
+        "LayerReport",
+        "InNoLayer",
         "EntryReport",
         "ModuleNamed",
         "EntryPlace",
