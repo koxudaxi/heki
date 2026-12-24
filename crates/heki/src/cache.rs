@@ -36,6 +36,7 @@ use std::time::SystemTime;
 mod glance;
 mod packed;
 pub(crate) mod restore;
+mod stored_syntax_errors;
 
 use glance::{Glance, imports_digest, structure_digest};
 use packed::{decode_frame as decode, encode_frame as encode};
@@ -44,7 +45,7 @@ use packed::{decode_frame as decode, encode_frame as encode};
 /// them: raised whenever the header or a stored type changes. [`FORMATS`] lists every version
 /// with the layout of the types it stores, and a test fails until a changed layout comes with a
 /// new version.
-const FORMAT_VERSION: u32 = 27;
+const FORMAT_VERSION: u32 = 28;
 
 /// Every format version with the fingerprint of the serialized layout of the types it stores, one
 /// `<version> <fingerprint>` line each, the current one last.
@@ -79,7 +80,7 @@ const GITIGNORE: &str = "# Automatically created by heki.\n*\n";
 
 /// What the analysis of a project found, before the baseline, `--touched`, and the output options
 /// act on it.
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 pub(crate) struct Findings {
     /// The notes on the attribute hooks that dropped reports (`check::attr_hook_notes`).
     #[serde(default)]
@@ -131,76 +132,6 @@ impl<T> Pack<T> {
     }
 }
 
-/// Syntax errors stored with their file name as the bytes of the units the file system gave
-/// (bytes on Unix, UTF-16 units on Windows, little-endian), so a name that is not Unicode survives
-/// a hit (serde's path form refuses it) and the stored layout is one on every system.
-mod stored_syntax_errors {
-    use heki_rules::project::{FileError, FileErrorKind};
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
-    use std::ffi::{OsStr, OsString};
-
-    #[cfg(unix)]
-    fn units(name: &OsStr) -> Vec<u8> {
-        std::os::unix::ffi::OsStrExt::as_bytes(name).to_vec()
-    }
-    #[cfg(windows)]
-    fn units(name: &OsStr) -> Vec<u8> {
-        (std::os::windows::ffi::OsStrExt::encode_wide(name))
-            .flat_map(u16::to_le_bytes)
-            .collect()
-    }
-
-    #[cfg(unix)]
-    fn name(units: Vec<u8>) -> OsString {
-        std::os::unix::ffi::OsStringExt::from_vec(units)
-    }
-    #[cfg(windows)]
-    fn name(units: Vec<u8>) -> OsString {
-        let wide: Vec<u16> = (units.chunks_exact(2))
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-            .collect();
-        std::os::windows::ffi::OsStringExt::from_wide(&wide)
-    }
-
-    #[derive(Serialize, Deserialize)]
-    struct Stored {
-        path: Vec<u8>,
-        position: Option<(u32, u32)>,
-        span: Option<heki_ast::Span>,
-        message: String,
-    }
-
-    pub fn serialize<S: Serializer>(
-        errors: &[FileError],
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        let stored: Vec<Stored> = errors
-            .iter()
-            .map(|e| Stored {
-                path: units(e.path.as_os_str()),
-                position: e.position,
-                span: e.span,
-                message: e.message.clone(),
-            })
-            .collect();
-        stored.serialize(serializer)
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Vec<FileError>, D::Error> {
-        let stored = Vec::<Stored>::deserialize(deserializer)?;
-        Ok(stored
-            .into_iter()
-            .map(|s| FileError {
-                position: s.position,
-                span: s.span,
-                ..FileError::new(name(s.path).into(), FileErrorKind::Syntax, s.message)
-            })
-            .collect())
-    }
-}
-
 /// What `heki recommend` printed, byte for byte, after the warnings of loading the project.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Printed {
@@ -217,6 +148,8 @@ pub(crate) enum Command {
         judges_unmatched: bool,
         whole_project: bool,
     },
+    /// The findings of the base of `--since`, before any baseline ([`crate::since::kept`]).
+    Base,
     /// The report of `heki recommend`, with what changes it besides the analysis: its options,
     /// the baseline, and what it reads of the disk besides the project.
     Recommend { varies: String },
@@ -230,6 +163,7 @@ impl Command {
                 judges_unmatched,
                 whole_project,
             } => format!("check|{judges_unmatched}|{whole_project}"),
+            Self::Base => "base".to_owned(),
             Self::Recommend { varies } => format!("recommend|{varies}"),
         }
     }
@@ -239,6 +173,8 @@ impl Command {
 pub(crate) struct Key {
     /// Everything a run reads besides the files' text ([`run_inputs`]): the pack's name.
     run: blake3::Hash,
+    /// The part of it that the analysis reads.
+    analysis: blake3::Hash,
     /// Every analyzed file's path, module, and content, and the files heki could not decode or read.
     files: blake3::Hash,
     /// The digest of each analyzed file, by path, that [`Self::files`] hashes.
@@ -383,7 +319,8 @@ fn config_inputs(cfg: &HekiConfig) -> [Vec<u8>; 2] {
 /// file again.
 pub(crate) type BaselineInput<'a> = Option<(Option<blake3::Hash>, &'a Path)>;
 
-/// The parts of a run key, each a whole value: a field added to one of them is in the key.
+/// The parts of a run key, each a whole value: a field added to one of them is in the key. Those
+/// that the analysis reads come first, then those that only what the run makes of it does.
 fn run_inputs(
     project: &ProjectSources,
     selection: &RuleSelection,
@@ -392,7 +329,7 @@ fn run_inputs(
     command: &Command,
     analysis: &AnalysisArgs,
     selectors: &Selectors,
-) -> Vec<Vec<u8>> {
+) -> [Vec<Vec<u8>>; 2] {
     let env = &project.env;
     let settings = || {
         // Builds of one version (a local build, a branch's) differ: their executables tell them
@@ -408,15 +345,24 @@ fn run_inputs(
             format!("{:?}|{:?}|{:?}", env.runtime, env.layout, env.python),
             format!("{:?}|{}", env.catalogs, heki_kb::builtin_digest()),
             format!("{selection:?}|{selectors:?}|{analysis:?}"),
-            format!("{snapshot:?}|{baseline:?}|{:?}", project.data_directories),
-            command.key(),
+            format!("{snapshot:?}|{:?}", project.data_directories),
         ]
     };
     let (settings, config) = rayon::join(settings, || config_inputs(&env.cfg));
-    (settings.into_iter())
-        .map(String::into_bytes)
-        .chain(config)
-        .collect()
+    let settings = settings.into_iter().map(String::into_bytes);
+    let result = [format!("{baseline:?}"), command.key()].map(String::into_bytes);
+    [settings.chain(config).collect(), result.into()]
+}
+
+/// The digest of `parts`, each with its length, so that no two lists of parts give one text.
+fn digest_of(parts: &[Vec<u8>]) -> blake3::Hash {
+    let mut hasher = blake3::Hasher::new();
+    for part in parts {
+        hasher
+            .update(&(part.len() as u64).to_le_bytes())
+            .update(part);
+    }
+    hasher.finalize()
 }
 
 impl Key {
@@ -434,14 +380,12 @@ impl Key {
     ) -> Self {
         // The settings are hashed while the files are.
         let run = || {
-            let mut run = blake3::Hasher::new();
-            let parts = run_inputs(
+            let [of_analysis, mut parts] = run_inputs(
                 project, selection, snapshot, baseline, command, analysis, selectors,
             );
-            for part in parts {
-                run.update(&(part.len() as u64).to_le_bytes()).update(&part);
-            }
-            run.finalize()
+            let of_analysis = digest_of(&of_analysis);
+            parts.push(of_analysis.as_bytes().to_vec());
+            (digest_of(&parts), of_analysis)
         };
         // How the files' imports may name the root, the same for each of them.
         let root_package = format!("{:?}", project.env.layout.root_package);
@@ -464,7 +408,7 @@ impl Key {
                 })
                 .collect()
         };
-        let (run, digests) = rayon::join(run, digests);
+        let ((run, analysis), digests) = rayon::join(run, digests);
         let mut files = blake3::Hasher::new();
         for digest in &digests {
             files.update(digest.as_bytes());
@@ -473,9 +417,16 @@ impl Key {
         let paths = project.files.iter().map(|f| f.path.clone());
         Self {
             run,
+            analysis,
             files: files.finalize(),
             file_digests: paths.zip(digests).collect(),
         }
+    }
+
+    /// Whether the runs of both keys analyze a project by the same settings, whatever its files
+    /// are and whatever they make of the analysis.
+    pub(crate) fn analyzes_as(&self, other: &Self) -> bool {
+        self.analysis == other.analysis
     }
 }
 
@@ -808,6 +759,15 @@ pub(crate) struct Captured<'a> {
     /// The indexes the declarations derive from their modules ([`RunState::decls`]).
     decls: Kept<Cow<'a, DerivedPasses>>,
     state: RunState<'a>,
+}
+
+/// The analysis a pack goes with.
+pub(crate) enum Keeps<'a> {
+    /// What the run itself left of one, if anything.
+    Own(Option<Box<Captured<'a>>>),
+    /// The one in the pack of another run, which stays the last pack used: the pack written goes
+    /// first when both take more than the cache may.
+    AnalysisOf(&'a Key),
 }
 
 /// A file of [`Captured`]: its glance, its entry, and what its check found.
@@ -1160,14 +1120,14 @@ impl Cache {
     /// Write `result`, what the run made of the analysis of a project with the file `errors`,
     /// having read `library` of the Python environment for its library types, as the pack of
     /// `key`, with one warning when it cannot be written: the run's output and exit code stay as
-    /// they are. `captured`, what the analysis left for later runs, is written with it when
-    /// given. A state that cannot be written leaves the pack without one.
+    /// they are. `keeps` is the analysis it goes with. A state that cannot be written leaves the
+    /// pack without one.
     pub(crate) fn write<T: Serialize>(
         &self,
         key: &Key,
         errors: &[FileError],
         library: EnvironmentReads,
-        (result, captured): (T, Option<Captured<'_>>),
+        (result, keeps): (T, Keeps<'_>),
         format: OutputFormat,
     ) {
         let syntax_errors = (errors.iter())
@@ -1179,7 +1139,7 @@ impl Cache {
             result,
             library,
         };
-        if let Err(e) = self.try_write(key, &pack, captured) {
+        if let Err(e) = self.try_write(key, &pack, keeps) {
             log!(
                 format,
                 "warning: heki could not write its cache at `{}`: {e}",
@@ -1192,10 +1152,14 @@ impl Cache {
         &self,
         key: &Key,
         found: &impl Serialize,
-        captured: Option<Captured<'_>>,
+        keeps: Keeps<'_>,
     ) -> std::io::Result<()> {
         let folder = self.made_folder()?;
         let result = write_entry(&folder, &serde_json::to_vec(found)?)?;
+        let (captured, beside) = match keeps {
+            Keeps::Own(captured) => (captured, None),
+            Keeps::AnalysisOf(run) => (None, Some(self.pack(run))),
+        };
         // The entries go first: a pack names only entries that are on the disk.
         let state = captured.and_then(|captured| captured.write(&folder, MAX_BYTES));
         let mut entries = vec![result];
@@ -1212,6 +1176,9 @@ impl Cache {
         };
         let body = serde_json::to_vec(&manifest)?;
         write_aside_then_rename(&self.pack(key), &frame(Kind::Manifest, &body))?;
+        if let Some(beside) = beside {
+            used_now(&beside);
+        }
         prune(&folder, MAX_PACKS, MAX_BYTES);
         Ok(())
     }
@@ -1577,6 +1544,9 @@ mod tests {
         tracer.trace_simple_type::<RunState<'_>>().unwrap();
         // `Pack` is traced with one result: the generic container has one layout.
         tracer.trace_simple_type::<Printed>().unwrap();
+        tracer
+            .trace_simple_type::<crate::since::kept::Found>()
+            .unwrap();
         // Each enum the types hold is traced on its own, so that every variant is: an enum
         // missing here fails `registry` (`MissingVariants`) until it is added.
         tracer

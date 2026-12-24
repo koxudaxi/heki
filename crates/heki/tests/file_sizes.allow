@@ -3,8 +3,8 @@
 # This list only shrinks: do not add new entries or raise a ceiling, and tighten a ceiling
 # whenever a file shrinks.
 
-crates/heki/src/cache.rs 2466
-crates/heki/src/check.rs 2636
+crates/heki/src/cache.rs 2436
+crates/heki/src/check.rs 2634
 crates/heki_diagnostics/src/lib.rs 4124
 crates/heki_diagnostics/src/suppression/directives.rs 2042
 crates/heki_effect/src/attempts.rs 2039

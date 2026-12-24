@@ -5,7 +5,7 @@
 //! files is still printed). It changes no file of the project; a run over unchanged files prints
 //! the report kept in the cache ([`crate::cache`]).
 
-use crate::cache::{Cache, Command, Key, Printed};
+use crate::cache::{Cache, Command, Keeps, Key, Printed};
 use crate::check::{
     ReadBaseline, baseline_path, finish, read, selectors, shown_dir, shown_errors, shown_text,
     warn_files_not_analyzed,
@@ -89,7 +89,7 @@ pub(crate) fn run(args: &RecommendArgs) -> Result<ExitCode> {
                     key,
                     &errors,
                     crate::cache::library_reads(environment.as_deref()),
-                    (&printed, None),
+                    (&printed, Keeps::Own(None)),
                     OutputFormat::Full,
                 );
             }

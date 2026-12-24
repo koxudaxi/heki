@@ -4,14 +4,15 @@
 //! analysis of the whole project.
 
 use super::{
-    Cache, Captured, CapturedFile, FileAt, FileEntry, Findings, Glance, Kept, Key, Kind, Manifest,
-    Reads, RunState, SharedReports, StoredCheck, StoredDiags, StoredSummary, decode,
+    Cache, Captured, CapturedFile, FileAt, FileEntry, Findings, Glance, Keeps, Kept, Key, Kind,
+    Manifest, Reads, RunState, SharedReports, StoredCheck, StoredDiags, StoredSummary, decode,
     imports_digest, library_reads, read_entry, readers_of, structure_digest, unframe,
 };
 use crate::OutputFormat;
 use crate::check::shown_text;
 use heki_diagnostics::{Diagnostic, RatchetBaseline};
 use heki_effect::resolver::{DerivedPasses, ModuleDecls};
+use heki_kb::EnvironmentReads;
 use heki_lsp::engine::{RefreshLimit, Restored, RestoredCheck, RestoredFile, Source, Workspace};
 use heki_rules::allowance_uses::AllowanceUses;
 use heki_rules::project::{
@@ -186,6 +187,9 @@ fn refresh_limit(files: usize) -> Option<RefreshLimit> {
 pub(crate) struct WarmRun<'a> {
     pub cache: &'a Cache,
     pub key: &'a Key,
+    /// For the base of `--since`, the run whose analysis it starts from, of the same settings
+    /// ([`Key::analyzes_as`]). Such a run gives the reports of the files alone and writes nothing.
+    pub base_of: Option<&'a Key>,
     pub selection: &'a RuleSelection,
     pub snapshot: Option<&'a SummarySnapshot>,
     pub facts: Facts,
@@ -193,6 +197,14 @@ pub(crate) struct WarmRun<'a> {
     pub whole_project: bool,
     pub baseline: Option<&'a RatchetBaseline>,
     pub format: OutputFormat,
+}
+
+/// What a warm run found, and the engine it leaves.
+pub(crate) struct Warmed {
+    pub found: Findings,
+    pub ws: Workspace,
+    /// What the analysis read of the Python environment.
+    pub library: EnvironmentReads,
 }
 
 /// What a file's entry held besides its summary, as the warm run assembles its findings.
@@ -210,13 +222,40 @@ struct FileCheck {
     functions: usize,
 }
 
+/// What the cache gives a run over `sources`: the result of a run of the same files, else what
+/// [`warm`] finds, with the engine it leaves. None, with the reason traced, when the run analyzes
+/// the whole project. The passes of `--fix` and `--diff` do: with `applies`, whether such a run
+/// applies the fix of a report, it takes a result only when it has nothing to fix.
+pub(crate) fn taken(
+    run: &WarmRun<'_>,
+    sources: &mut ProjectSources,
+    applies: Option<&dyn Fn(&Diagnostic) -> bool>,
+) -> Option<(Findings, Option<Workspace>)> {
+    let same = run.cache.read::<Findings>(run.key);
+    let fixed = |found: &Findings| applies.is_some_and(|applies| found.diags.iter().any(applies));
+    if let Some(pack) = same.filter(|pack| !fixed(pack.result())) {
+        trace(|| "hit".to_owned());
+        return Some((pack.restore(sources), None));
+    }
+    let warmed = if applies.is_some() {
+        Err("fixes are asked for".to_owned())
+    } else {
+        let _warming = heki_ir::walk::phase("warm");
+        warm(run, sources)
+    };
+    let Warmed { found, ws, .. } = warmed
+        .inspect_err(|cause| trace(|| format!("cold ({cause})")))
+        .ok()?;
+    Some((found, Some(ws)))
+}
+
 /// The findings of `heki check` over `sources` from the analysis the run of `run.key`'s settings
 /// kept, with what changed since analyzed again, and the cache written for the next run.
 /// `Err` with the reason when the run analyzes the whole project instead; `sources` is then
 /// as it was.
-pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Findings, String> {
+pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Warmed, String> {
     let reading = heki_ir::walk::phase("read kept");
-    let state = run.cache.read_state(run.key)?;
+    let state = run.cache.read_state(run.base_of.unwrap_or(run.key))?;
     let texts: FxHashMap<&Path, &str> = (sources.files.iter())
         .map(|f| (f.path.as_path(), f.source.as_str()))
         .collect();
@@ -457,6 +496,37 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
     }
     let mut errors = sources.errors.clone();
     errors.extend(syntax_errors.iter().cloned());
+    // A path of the Python environment that changed since the run started: the kept summaries
+    // read what it held before, and the analysis of the whole project reads it again.
+    let library_now = || {
+        let read_now = library_reads(env.kb.environment.as_deref());
+        (library.agree(&read_now))
+            .then_some(())
+            .ok_or("the Python environment changed")?;
+        let mut library = library.clone();
+        library.extend(&read_now);
+        Ok::<_, &str>(library)
+    };
+    let traced = |of: &str| {
+        trace(|| {
+            format!(
+                "{of}warm ({} analyzed again, {} over the whole index)",
+                crate::progress::counted(analyzed.len(), "file"),
+                crate::progress::counted(ws.stats().shared_judgments, "judgment")
+            )
+        });
+    };
+    if run.base_of.is_some() {
+        let library = library_now()?;
+        traced("base ");
+        let mut found = Findings::default();
+        for check in checks.into_values() {
+            found.diags.extend(check.diags);
+            found.withheld.extend(check.withheld);
+        }
+        sources.restore_syntax_errors(&syntax_errors);
+        return Ok(Warmed { found, ws, library });
+    }
     let missed_roots = if imports_stand || !run.whole_project || env.cfg.src.is_some() {
         missed_roots
     } else {
@@ -546,20 +616,8 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
         missed_roots,
         functions,
     };
-    // A path of the Python environment that changed since the run started: the kept summaries
-    // read what it held before, and the analysis of the whole project reads it again.
-    let read_now = library_reads(env.kb.environment.as_deref());
-    (library.agree(&read_now))
-        .then_some(())
-        .ok_or("the Python environment changed")?;
-    let stats = ws.stats();
-    trace(|| {
-        format!(
-            "warm ({} analyzed again, {} over the whole index)",
-            crate::progress::counted(analyzed.len(), "file"),
-            crate::progress::counted(stats.shared_judgments, "judgment")
-        )
-    });
+    let library = library_now()?;
+    traced("");
 
     drop(assembling);
     let writing = heki_ir::walk::phase("write");
@@ -656,8 +714,6 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
             check,
         });
     }
-    let mut library = library;
-    library.extend(&read_now);
     let captured = ws.shared_reports().map(|reports| {
         let shared = (reports.into_iter())
             .map(|lists| {
@@ -688,12 +744,15 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
             },
         }
     });
-    run.cache
-        .write(run.key, &errors, library, (&found, captured), run.format);
+    let keeps = Keeps::Own(captured.map(Box::new));
+    (run.cache).write(
+        run.key,
+        &errors,
+        library.clone(),
+        (&found, keeps),
+        run.format,
+    );
     drop(writing);
     sources.restore_syntax_errors(&syntax_errors);
-    // The process ends after the report: freeing the workspace one allocation at a time would
-    // only cost time, as the cold run's analysis.
-    std::mem::forget(ws);
-    Ok(found)
+    Ok(Warmed { found, ws, library })
 }
