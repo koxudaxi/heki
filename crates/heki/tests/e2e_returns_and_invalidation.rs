@@ -3293,3 +3293,1380 @@ fn mut202_an_offloaded_getitem_gives_the_subscript_no_result() {
         .collect();
     assert_eq!(reported, ["direct"], "{diags:#?}");
 }
+
+/// An item whose totals a module keeps by object, and which functions announce the change of
+/// which one. Run, `another(a, b)` leaves the old total of `a` in `Item.totals`.
+const ITEMS: &str = r#"class Item:
+    totals: dict[int, int] = {}
+    current = None
+
+    def __init__(self, price: int) -> None:
+        self.price = price
+        self.parts: list["Item"] = []
+        self._shown = ""
+
+    def total(self) -> int:
+        return Item.totals.setdefault(id(self), self.price * 2)
+
+    def refresh(self) -> None:
+        self._shown = ""
+        Item.totals.pop(id(self), None)
+
+    def refresh_items(self) -> None:
+        for part in self.parts:
+            part._shown = ""
+
+    def refresh_all(self) -> None:
+        Item.totals.clear()
+
+    @classmethod
+    def clear(cls) -> None:
+        cls.totals.clear()
+
+    def set_price(self, price: int, other: "Item") -> None:
+        self.price = price
+        other.refresh()
+
+    @property
+    def renewed(self) -> "Item":
+        self.refresh()
+        return self
+
+
+class Special(Item):
+    pass
+
+
+class Shop:
+    def __init__(self, item: Item) -> None:
+        self.item = item
+
+    def announce(self) -> None:
+        self.item.refresh()
+
+
+def drop_all() -> None:
+    Item.totals = {}
+"#;
+
+const ITEM_USES: &str = r#"import typing
+
+from pkg.items import Item, Shop, Special, drop_all
+
+SHARED = Item(1)
+
+
+def another(a: Item, b: Item) -> None:
+    a.price = 1
+    b.refresh()
+
+
+def next_one(items: list[Item]) -> None:
+    previous = Item(0)
+    for a in items:
+        a.price = 1
+        previous.refresh()
+        previous = Item(0)
+
+
+def _announce(x: Item) -> None:
+    x.refresh()
+
+
+def helper_for_another(a: Item, b: Item) -> None:
+    a.price = 1
+    _announce(b)
+
+
+def _write(x: Item) -> None:
+    x.price = 1
+
+
+def written_by_a_helper(a: Item, b: Item) -> None:
+    _write(a)
+    b.refresh()
+
+
+def attribute_of_another(shop: Shop, b: Item) -> None:
+    shop.item.price = 1
+    b.refresh()
+
+
+def in_one_branch(a: Item, b: Item, first: bool) -> None:
+    a.price = 1
+    if first:
+        a.refresh()
+    else:
+        b.refresh()
+
+
+def of_a_subclass(a: Special, b: Special) -> None:
+    a.price = 1
+    b.refresh()
+
+
+def the_same(a: Item) -> None:
+    a.price = 1
+    a.refresh()
+
+
+def by_another_name(a: Item) -> None:
+    b = a
+    a.price = 1
+    typing.cast(Item, b).refresh()
+
+
+def every_object(a: Item, b: Item) -> None:
+    a.price = 1
+    Item.clear()
+    a.price = 2
+    drop_all()
+    a.price = 3
+    b.refresh_all()
+    a.price = 4
+    b.refresh_items()
+
+
+def by_the_helper(a: Item) -> None:
+    a.price = 1
+    _announce(a)
+
+
+def one_of_the_arguments(a: Item, b: Item) -> None:
+    a.price = 1
+    _announce_second(a, b)
+
+
+def _announce_second(x: Item, y: Item) -> None:
+    y.refresh()
+
+
+def of_the_list(items: list[Item]) -> None:
+    items[0].price = 1
+    items[0].refresh()
+
+
+def what_holds_it(a: Item) -> None:
+    shop = Shop(a)
+    a.price = 1
+    shop.announce()
+
+
+def stored_first(shop: Shop, a: Item) -> None:
+    shop.item = a
+    a.price = 1
+    shop.announce()
+
+
+def found(a: Item, find: typing.Callable[[], Item]) -> None:
+    a.price = 1
+    find().refresh()
+
+
+def one_of_two(a: Item, b: Item, first: bool) -> None:
+    a.price = 1
+    target = a if first else b
+    target.refresh()
+
+
+def shared() -> None:
+    SHARED.price = 1
+    SHARED.refresh()
+
+
+def unpacked(a: Item, more: list[Item]) -> None:
+    a.price = 1
+    _announce(*more)
+
+
+def nested(a: Item) -> None:
+    def announce() -> None:
+        a.refresh()
+
+    a.price = 1
+    announce()
+
+
+def written_and_announced(a: Item) -> None:
+    _write(a)
+    a.refresh()
+
+
+def by_a_property(a: Item) -> None:
+    a.price = 1
+    a.renewed
+
+
+def only_sometimes(a: Item, first: bool) -> None:
+    a.price = 1
+    if first:
+        a.refresh()
+
+
+def _announce_shared() -> None:
+    SHARED.refresh()
+
+
+def shared_by_a_helper() -> None:
+    SHARED.price = 1
+    _announce_shared()
+
+
+def shared_but_another(b: Item) -> None:
+    SHARED.price = 1
+    b.refresh()
+
+
+def _announce_in(box: dict[str, Item]) -> None:
+    box["a"].refresh()
+
+
+def in_a_dict(a: Item) -> None:
+    box = {}
+    box["a"] = a
+    a.price = 1
+    _announce_in(box)
+
+
+def another_in_a_dict(a: Item, b: Item) -> None:
+    box = {}
+    box["a"] = b
+    a.price = 1
+    _announce_in(box)
+"#;
+
+fn items_project(name: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "pkg"
+
+[[tool.heki.invalidation]]
+name = "price"
+targets = ["pkg.items.Item.price"]
+invalidators = ["Item.refresh", "Item.refresh_items", "Item.refresh_all", "Item.clear", "pkg.items.drop_all"]
+"#,
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/items.py", ITEMS);
+    p
+}
+
+/// A method of the written object's class that changes its own object only announces the change
+/// of its receiver.
+#[test]
+fn an_invalidator_called_on_another_object_announces_nothing() {
+    let p = items_project("mut208_objects");
+    p.write("pkg/uses.py", ITEM_USES);
+    let diags = diagnostics(&p, &["--select", "MUT208"]);
+    let s = "pkg/uses.py";
+    assert_eq!(
+        found(&diags),
+        vec![
+            d("pkg/items.py", 29, "MUT208", "Item.set_price"),
+            d(s, 9, "MUT208", "another"),
+            d(s, 16, "MUT208", "next_one"),
+            d(s, 26, "MUT208", "helper_for_another"),
+            d(s, 35, "MUT208", "written_by_a_helper"),
+            d(s, 40, "MUT208", "attribute_of_another"),
+            d(s, 45, "MUT208", "in_one_branch"),
+            d(s, 53, "MUT208", "of_a_subclass"),
+            d(s, 150, "MUT208", "only_sometimes"),
+            d(s, 165, "MUT208", "shared_but_another"),
+            d(s, 183, "MUT208", "another_in_a_dict"),
+        ],
+        "{diags:#?}"
+    );
+    let message = |q: &str| {
+        let found = diags.iter().find(|x| x["qualname"] == q).unwrap();
+        found["message"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(
+        message("another"),
+        "`another` writes `pkg.items.Item.price` (by attribute) and returns on some path without calling \
+         an invalidator of `price`: `Item.refresh` is called on another object"
+    );
+    assert!(
+        message("helper_for_another").ends_with(": `_announce` is called on another object"),
+        "{diags:#?}"
+    );
+    assert!(
+        message("only_sometimes").ends_with("an invalidator of `price`"),
+        "{diags:#?}"
+    );
+}
+
+/// A contract over the attributes of two unrelated classes says of no invalidator which object
+/// it is about.
+#[test]
+fn an_invalidator_of_a_contract_over_two_classes_announces_every_object() {
+    let p = items_project("mut208_two_classes");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"pkg\"\n\n[[tool.heki.invalidation]]\nname = \"price\"\ntargets = \
+         [\"pkg.items.Item.price\", \"pkg.items.Shop.item\"]\ninvalidators = \
+         [\"Item.refresh\"]\n",
+    )
+    .write(
+        "pkg/uses.py",
+        "from pkg.items import Item\n\n\ndef another(a: Item, b: Item) -> None:\n    a.price = 1\n    b.refresh()\n",
+    );
+    assert_eq!(found(&diagnostics(&p, &["--select", "MUT208"])), []);
+}
+
+/// Functions in which something between a change and its announcement may raise. Run with a
+/// text that is no number, each reported one returns and leaves the old total kept.
+const HANDLED: &str = r#"import contextlib
+import logging
+
+from pkg.items import Item
+
+logger = logging.getLogger(__name__)
+
+
+def swallowed(a: Item, text: str) -> None:
+    try:
+        a.price = 1
+        int(text)
+        a.refresh()
+    except Exception:
+        pass
+
+
+def suppressed(a: Item, text: str) -> None:
+    with contextlib.suppress(Exception):
+        a.price = 1
+        int(text)
+        a.refresh()
+
+
+def in_a_lock(a: Item, text: str, lock) -> None:
+    try:
+        with lock:
+            a.price = 1
+            int(text)
+            a.refresh()
+    except Exception:
+        logger.warning("bad")
+
+
+def handed_on(a: Item, text: str) -> None:
+    try:
+        try:
+            a.price = 1
+            int(text)
+        except Exception:
+            raise
+        a.refresh()
+    except Exception:
+        pass
+
+
+def raised_here(a: Item, wrong: bool) -> None:
+    try:
+        a.price = 1
+        if wrong:
+            raise ValueError
+        a.refresh()
+    except Exception:
+        pass
+
+
+def _announce(x: Item) -> None:
+    x.refresh()
+
+
+def before_a_helper(a: Item, text: str) -> None:
+    try:
+        a.price = 1
+        int(text)
+        _announce(a)
+    except Exception:
+        pass
+
+
+def _write(x: Item) -> None:
+    x.price = 1
+
+
+def after_a_helper(a: Item, text: str) -> None:
+    try:
+        _write(a)
+        int(text)
+        a.refresh()
+    except Exception:
+        pass
+
+
+def after_another_call(a: Item, text: str) -> None:
+    try:
+        a.price = 1
+        _show(a)
+        int(text)
+        a.refresh()
+    except Exception:
+        pass
+
+
+def _show(x: Item) -> None:
+    logger.info(x)
+
+
+def _announce_or_not(x: Item, text: str) -> None:
+    try:
+        int(text)
+        x.refresh()
+    except Exception:
+        pass
+
+
+def through_a_helper(a: Item, text: str) -> None:
+    a.price = 1
+    _announce_or_not(a, text)
+
+
+def refreshes_another(a: Item, b: Item, text: str) -> None:
+    try:
+        a.price = 1
+        int(text)
+        a.refresh()
+    except Exception:
+        b.refresh()
+
+
+def by_index(a: Item, sizes: dict[str, int], key: str) -> None:
+    try:
+        a.price = 1
+        sizes[key]
+        a.refresh()
+    except Exception:
+        return
+
+
+async def awaited(a: Item, wait) -> None:
+    try:
+        a.price = 1
+        await wait
+        a.refresh()
+    except Exception:
+        pass
+
+
+def only_the_invalidator(a: Item) -> bool:
+    try:
+        a.price = 1
+        a.refresh()
+    except Exception:
+        return False
+    return True
+
+
+def announced_in_the_handler(a: Item, text: str) -> None:
+    try:
+        a.price = 1
+        int(text)
+        a.refresh()
+    except Exception:
+        a.refresh()
+
+
+def announced_by_a_helper_there(a: Item, text: str) -> None:
+    try:
+        a.price = 1
+        int(text)
+        a.refresh()
+    except Exception:
+        _announce(a)
+
+
+def announced_after_the_handler(a: Item, text: str) -> None:
+    try:
+        a.price = 1
+        int(text)
+    except Exception:
+        pass
+    a.refresh()
+
+
+def announced_in_the_end(a: Item, text: str) -> None:
+    try:
+        a.price = 1
+        int(text)
+    except Exception:
+        pass
+    finally:
+        a.refresh()
+
+
+def raised_again(a: Item, text: str) -> None:
+    try:
+        a.price = 1
+        int(text)
+        a.refresh()
+    except Exception as e:
+        raise RuntimeError from e
+
+
+def raises_before(a: Item, text: str) -> None:
+    try:
+        price = int(text)
+        a.price = price
+        a.refresh()
+    except Exception:
+        pass
+
+
+def not_suppressed(a: Item, text: str, lock) -> None:
+    with lock:
+        a.price = 1
+        int(text)
+        a.refresh()
+
+
+def tried_again(a: Item, texts: list[str]) -> None:
+    for text in texts:
+        try:
+            a.price = 1
+            int(text)
+        except Exception:
+            continue
+        a.refresh()
+    a.refresh()
+
+
+def behind_a_flag(a: Item, text: str, wanted: bool) -> None:
+    changed = False
+    try:
+        if wanted:
+            a.price = 1
+            changed = True
+        if changed:
+            a.refresh()
+        int(text)
+    except Exception:
+        pass
+
+
+def announced_before(a: Item, text: str) -> None:
+    try:
+        a.price = 1
+        a.refresh()
+        _show(a)
+        int(text)
+        a.refresh()
+    except Exception:
+        pass
+
+
+def in_a_later_try(a: Item, text: str) -> None:
+    a.price = 1
+    _show(a)
+    _show(a)
+    try:
+        int(text)
+        a.refresh()
+    except Exception:
+        pass
+
+
+def announced_before_the_try(a: Item, text: str) -> None:
+    a.price = 1
+    _announce(a)
+    try:
+        int(text)
+        a.refresh()
+    except Exception:
+        pass
+
+
+def after_a_finally(a: Item, text: str) -> None:
+    try:
+        try:
+            a.price = 1
+        finally:
+            _show(a)
+        int(text)
+        a.refresh()
+    except Exception:
+        pass
+
+
+def another_class(a: Item, text: str) -> None:
+    try:
+        a.price = 1
+        int(text)
+        a.refresh()
+    except (KeyError, ValueError):
+        pass
+
+
+def another_class_suppressed(a: Item, text: str) -> None:
+    with contextlib.suppress(ValueError):
+        a.price = 1
+        int(text)
+        a.refresh()
+
+
+def after_another_class(a: Item, text: str) -> None:
+    try:
+        a.price = 1
+        int(text)
+        a.refresh()
+    except KeyError:
+        raise
+    except Exception:
+        pass
+
+
+async def _write_later(x: Item) -> None:
+    x.price = 1
+
+
+async def awaited_helper(a: Item) -> None:
+    try:
+        await _write_later(a)
+        a.refresh()
+    except Exception:
+        pass
+
+
+def _write_or_not(x: Item, text: str) -> bool:
+    try:
+        x.price = 1
+        int(text)
+        x.refresh()
+    except Exception:
+        return False
+    return True
+
+
+def told_of_it(a: Item, text: str) -> None:
+    if not _write_or_not(a, text):
+        a.refresh()
+
+
+def not_told(a: Item, text: str) -> None:
+    _write_or_not(a, text)
+
+
+async def _write_or_not_later(x: Item, text: str) -> bool:
+    return _write_or_not(x, text)
+
+
+async def awaited_and_told(a: Item, text: str) -> None:
+    if not await _write_or_not_later(a, text):
+        a.refresh()
+
+
+def past_an_inner_clause(a: Item, text: str) -> None:
+    try:
+        try:
+            a.price = 1
+            int(text)
+        except KeyError:
+            pass
+        a.refresh()
+    except Exception:
+        pass
+
+
+def _announce_or_tell(x: Item, text: str) -> bool:
+    try:
+        int(text)
+        x.refresh()
+    except Exception:
+        return False
+    return True
+
+
+def announces_when_told(a: Item, text: str) -> None:
+    a.price = 1
+    if not _announce_or_tell(a, text):
+        a.refresh()
+"#;
+
+/// A change is not announced where an exception raised after it, before the invalidator, is
+/// handled in the function by a clause that takes any. A caller that reads what the function
+/// returns may announce it then.
+#[test]
+fn an_exception_after_the_write_skips_the_invalidator() {
+    let p = items_project("mut208_handled");
+    p.write("pkg/uses.py", HANDLED);
+    let diags = diagnostics(&p, &["--select", "MUT208"]);
+    let reported: Vec<(u64, &str, Option<u64>)> = (diags.iter())
+        .filter(|d| d["path"] == "pkg/uses.py")
+        .map(|d| {
+            let message = d["message"].as_str().unwrap();
+            let handled = message.split_once("an exception after the write is handled at line ");
+            (
+                d["line"].as_u64().unwrap(),
+                d["qualname"].as_str().unwrap(),
+                handled.map(|(_, line)| line.parse().unwrap()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reported,
+        [
+            (11, "swallowed", Some(14)),
+            (20, "suppressed", Some(19)),
+            (28, "in_a_lock", Some(31)),
+            (38, "handed_on", Some(43)),
+            (49, "raised_here", Some(53)),
+            (63, "before_a_helper", Some(66)),
+            (76, "after_a_helper", Some(79)),
+            (85, "after_another_call", Some(89)),
+            (106, "through_a_helper", None),
+            (112, "refreshes_another", Some(115)),
+            (121, "by_index", Some(124)),
+            (130, "awaited", Some(133)),
+            (244, "in_a_later_try", Some(250)),
+            (267, "after_a_finally", Some(272)),
+            (294, "after_another_class", Some(299)),
+            (331, "not_told", Some(320)),
+            (346, "past_an_inner_clause", Some(351)),
+        ],
+        "{diags:#?}"
+    );
+}
+
+/// Two definitions of one function, each with a handler of its own.
+const TWICE: &str = r#"import sys
+
+from pkg.items import Item
+
+
+def _show(x: Item) -> None:
+    print(x.total())
+
+
+if sys.platform == "win32":
+
+    def silent_last(a: Item) -> None:
+        try:
+            a.price = 1
+            _show(a)
+            a.refresh()
+        except Exception:
+            pass
+
+    def silent_first(a: Item) -> None:
+        try:
+            a.price = 1
+            _show(a)
+            a.refresh()
+        except Exception:
+            a.refresh()
+
+else:
+
+    def silent_last(a: Item) -> None:
+        try:
+            a.price = 1
+            _show(a)
+            a.refresh()
+        except Exception:
+            a.refresh()
+
+    def silent_first(a: Item) -> None:
+        try:
+            a.price = 1
+            _show(a)
+            a.refresh()
+        except Exception:
+            pass
+"#;
+
+#[test]
+fn the_handlers_of_each_definition_of_a_function_are_its_own() {
+    let p = items_project("mut208_handled_twice");
+    p.write("pkg/uses.py", TWICE);
+    let diags = diagnostics(&p, &["--select", "MUT208"]);
+    assert_eq!(
+        found(&diags),
+        [
+            d("pkg/items.py", 29, "MUT208", "Item.set_price"),
+            d("pkg/uses.py", 14, "MUT208", "silent_last"),
+            d("pkg/uses.py", 40, "MUT208", "silent_first"),
+        ]
+    );
+}
+
+/// Handlers are told apart up to a number of them: an exception that goes to a later one is not
+/// followed.
+#[test]
+fn a_handler_past_the_first_ones_of_a_function_is_not_followed() {
+    let p = items_project("mut208_many_handlers");
+    let mut source =
+        "from pkg.items import Item\n\n\ndef many(a: Item, texts: list[str]) -> None:\n".to_owned();
+    for i in 0..64 {
+        source += &format!(
+            "    try:\n        a.price = {i}\n        int(texts[{i}])\n        a.refresh()\n    except Exception:\n        return\n"
+        );
+    }
+    p.write("pkg/uses.py", &source);
+    let diags = diagnostics(&p, &["--select", "MUT208"]);
+    let lines: Vec<u64> = (diags.iter())
+        .filter(|d| d["path"] == "pkg/uses.py")
+        .map(|d| d["line"].as_u64().unwrap())
+        .collect();
+    let followed: Vec<u64> = (0..63).map(|i| 6 + 6 * i).collect();
+    assert_eq!(lines, followed, "{diags:#?}");
+}
+
+/// Calls between a change and its announcement that are taken not to raise.
+const LOGGED: &str = r#"import logging
+
+from pkg.items import Item
+
+logger = logging.getLogger(__name__)
+
+
+def logged(a: Item, text: str) -> None:
+    try:
+        a.price = 1
+        logger.info("changed to %s", text, exc_info=True)
+        logging.warning("changed")
+        a.refresh()
+    except Exception:
+        logger.error("not a number")
+
+
+def asked(a: Item, x: object) -> None:
+    try:
+        a.price = 1
+        if isinstance(x, Item) and callable(x):
+            seen = (id(x), type(x), getattr(x, "name", None))
+        a.refresh()
+    except Exception:
+        pass
+"#;
+
+#[test]
+fn a_log_line_between_a_write_and_the_invalidator_does_not_raise() {
+    let p = items_project("mut208_logged");
+    p.write("pkg/uses.py", LOGGED);
+    assert_eq!(
+        found(&diagnostics(&p, &["--select", "MUT208"])),
+        [d("pkg/items.py", 29, "MUT208", "Item.set_price")]
+    );
+}
+
+/// Calls that raise on some runs, and calls heki does not know to raise.
+const MAY_RAISE: &str = r#"import json
+import logging
+
+from pkg.items import Item
+
+logger = logging.getLogger(__name__)
+
+
+def argument(a: Item, text: str) -> None:
+    try:
+        a.price = 1
+        logger.info(int(text))
+        a.refresh()
+    except Exception:
+        pass
+
+
+def loaded(a: Item, text: str) -> None:
+    try:
+        a.price = 1
+        json.loads(text)
+        a.refresh()
+    except Exception:
+        pass
+
+
+def opened(a: Item, path: str) -> None:
+    try:
+        a.price = 1
+        open(path).close()
+        a.refresh()
+    except Exception:
+        pass
+
+
+def not_known(a: Item, log, name: str) -> None:
+    try:
+        a.price = 1
+        log.info("changed")
+        names = dict(price=getattr(a, name))
+        print(names)
+        a.refresh()
+    except Exception:
+        pass
+"#;
+
+#[test]
+fn a_call_known_to_raise_on_some_runs_is_followed() {
+    let p = items_project("mut208_may_raise");
+    p.write("pkg/uses.py", MAY_RAISE);
+    let s = "pkg/uses.py";
+    assert_eq!(
+        found(&diagnostics(&p, &["--select", "MUT208"])),
+        [
+            d("pkg/items.py", 29, "MUT208", "Item.set_price"),
+            d(s, 11, "MUT208", "argument"),
+            d(s, 20, "MUT208", "loaded"),
+            d(s, 29, "MUT208", "opened"),
+        ]
+    );
+}
+
+/// Helpers an API runs with arguments the call does not show: they may be handed the changed
+/// object. `asyncio.to_thread(f, b)` shows them.
+const RUN_BY_OTHERS: &str = r#"import asyncio
+
+from asgiref.sync import sync_to_async
+
+from pkg.items import Item
+
+
+def _announce(x: Item) -> None:
+    x.refresh()
+
+
+async def offloaded(a: Item) -> None:
+    a.price = 1
+    await sync_to_async(_announce)(a)
+
+
+async def offloaded_by_name(a: Item) -> None:
+    a.price = 1
+    later = sync_to_async(_announce)
+    await later(a)
+
+
+def mapped(a: Item) -> None:
+    a.price = 1
+    list(map(_announce, [a]))
+
+
+def mapped_method(a: Item) -> None:
+    a.price = 1
+    list(map(Item.refresh, [a]))
+
+
+async def in_a_thread(a: Item) -> None:
+    a.price = 1
+    await asyncio.to_thread(_announce, a)
+
+
+async def another_in_a_thread(a: Item, b: Item) -> None:
+    a.price = 1
+    await asyncio.to_thread(_announce, b)
+
+
+@sync_to_async
+def _announce_aside(x: Item) -> None:
+    x.refresh()
+
+
+async def by_an_offloaded_helper(a: Item) -> None:
+    a.price = 1
+    await _announce_aside(a)
+"#;
+
+#[test]
+fn an_api_that_runs_a_helper_may_hand_it_the_changed_object() {
+    let p = items_project("mut208_run_by_others");
+    p.write("pkg/uses.py", RUN_BY_OTHERS);
+    assert_eq!(
+        found(&diagnostics(&p, &["--select", "MUT208"])),
+        [
+            d("pkg/items.py", 29, "MUT208", "Item.set_price"),
+            d("pkg/uses.py", 39, "MUT208", "another_in_a_thread"),
+        ]
+    );
+}
+
+/// Changes of one object among announcements of others, each unannounced one marked with the
+/// invalidator that is called on another object, or with `handled` where an exception skips the
+/// announcement.
+const VERY_OBJECT: &str = r#"import functools
+import sys
+
+import vendor
+from pkg.base import Titled
+
+
+class Item(Titled):
+    totals: dict[int, int] = {}
+    version = 0
+
+    def __init__(self, price: int) -> None:
+        self.price = price
+        self.parts: list["Item"] = []
+        self._shown = ""
+
+    def refresh(self) -> None:
+        self._shown = ""
+        Item.totals.pop(id(self), None)
+
+    def flush(self) -> None:
+        del self._shown
+
+    def renumber(self) -> None:
+        self.__class__.version += 1
+
+    def unlink(self, other: "Item") -> None:
+        setattr(other, "_shown", "")
+
+    def forget(self) -> None:
+        self._shown = ""
+        vendor.forget(self)
+
+    def hand_on(self) -> None:
+        self._shown = ""
+        Item.totals["last"] = self.price
+
+    @property
+    def shown(self) -> str:
+        return self._shown
+
+    @shown.setter
+    def shown(self, text: str) -> None:
+        self._shown = text
+        Item.totals.clear()
+
+    def blank(self) -> None:
+        self.shown = ""
+
+    def blank_by_name(self) -> None:
+        setattr(self, "shown", "")
+
+    def untitle(self) -> None:
+        del self.title
+
+    def relabel(self) -> None:
+        self.label = ""
+
+    @functools.lru_cache
+    def total(self) -> int:
+        return self.price
+
+    def recount(self) -> None:
+        self.total.cache_clear()
+
+    def drop_the_last(self) -> None:
+        Item.totals.pop(-1, self.price)
+
+    def empty_the_first(self) -> None:
+        self.parts[0]._shown = ""
+
+    def share(self) -> None:
+        Item.totals.update({0: self.price})
+
+
+class Sale(Item):
+    @property
+    def label(self) -> str:
+        return self._shown
+
+    @label.setter
+    def label(self, text: str) -> None:
+        self._shown = text
+        Item.totals.clear()
+
+
+class Shop:
+    def __init__(self, item: Item) -> None:
+        self.item = item
+
+    @property
+    def _shown(self) -> str:
+        return ""
+
+    @_shown.setter
+    def _shown(self, text: str) -> None:
+        Item.totals.clear()
+
+
+def _show(item: Item) -> None:
+    print(item)
+
+
+def _write(item: Item) -> None:
+    item.price = 1
+
+
+def past_another(a: Item, b: Item, text: str) -> None:
+    try:
+        a.price = 1  # handled
+        b.refresh()
+        int(text)
+        a.refresh()
+    except Exception:
+        pass
+
+
+def before_a_flag(a: Item, text: str, wanted: bool) -> None:
+    changed = False
+    try:
+        if wanted:
+            a.price = 1  # handled
+            changed = True
+        int(text)
+        if changed:
+            a.refresh()
+    except Exception:
+        pass
+
+
+def shown_as_a_part(a: Item, b: Item) -> None:
+    _write(a)  # Item.refresh
+    b.refresh()
+    _show([a])
+
+
+def through_the_class(a: Item, b: Item) -> None:
+    a.price = 1  # Item.refresh
+    Item.refresh(b)
+
+
+def through_the_class_itself(a: Item) -> None:
+    a.price = 1
+    Item.refresh(a)
+
+
+def every_version(a: Item, b: Item) -> None:
+    a.price = 1
+    b.renumber()
+
+
+def unlinked(a: Item, b: Item) -> None:
+    a.price = 1
+    b.unlink(a)
+
+
+def forgotten(a: Item, b: Item) -> None:
+    a.price = 1
+    b.forget()
+
+
+def handed_on(a: Item, b: Item) -> None:
+    a.price = 1
+    b.hand_on()
+
+
+def blanked(a: Item, b: Item) -> None:
+    a.price = 1
+    b.blank()
+
+
+def blanked_by_name(a: Item, b: Item) -> None:
+    a.price = 1
+    b.blank_by_name()
+
+
+def untitled(a: Item, b: Item) -> None:
+    a.price = 1
+    b.untitle()
+
+
+def relabeled(a: Item, b: Item) -> None:
+    a.price = 1  # Item.relabel
+    b.relabel()
+
+
+def relabeled_on_sale(a: Item, b: Sale) -> None:
+    a.price = 1
+    b.relabel()
+
+
+def recounted(a: Item, b: Item) -> None:
+    a.price = 1
+    b.recount()
+
+
+def dropped(a: Item, b: Item) -> None:
+    a.price = 1
+    b.drop_the_last()
+
+
+def emptied(a: Item, b: Item) -> None:
+    a.price = 1
+    b.empty_the_first()
+
+
+def shared(a: Item, b: Item) -> None:
+    a.price = 1
+    b.share()
+
+
+def witness(a: Item, b: Item) -> None:
+    a.refresh()
+    a.price = 1  # Item.flush
+    b.flush()
+
+
+def stored_before(shop: Shop, a: Item) -> None:
+    shop.item = a
+    a.price = 1
+    shop.item.refresh()
+
+
+def read_back(shop: Shop, a: Item) -> None:
+    shop.item = a
+    shop.item.price = 1
+    a.refresh()
+
+
+def in_a_list(a: Item) -> None:
+    items = [a]
+    a.price = 1
+    items[0].refresh()
+
+
+def in_a_list_in_a_dict(a: Item) -> None:
+    items = {"all": [a]}
+    a.price = 1
+    items["all"][0].refresh()
+
+
+def in_an_instance(a: Item) -> None:
+    shop = Shop(a)
+    a.price = 1
+    shop.item.refresh()
+
+
+def iterated(a: Item) -> None:
+    items = [a]
+    a.price = 1
+    for item in items:
+        item.refresh()
+        return
+    a.refresh()
+
+
+def in_a_list_of_others(a: Item, b: Item) -> None:
+    items = [b]
+    a.price = 1  # Item.refresh
+    items[0].refresh()
+
+
+def in_another_instance(a: Item, b: Item) -> None:
+    theirs = Shop(b)
+    a.price = 1  # Item.refresh
+    theirs.item.refresh()
+
+
+def among_unknown_ones(a: Item) -> None:
+    items: list[Item] = [vendor.load()]
+    a.price = 1
+    items[0].refresh()
+
+
+def a_part_added_later(a: Item, b: Item) -> None:
+    _write(a)  # Item.refresh
+    b.refresh()
+    a.parts.append(b)
+
+
+if sys.platform == "win32":
+
+    def twice(a: Item, b: Item, text: str) -> None:
+        try:
+            b.price = 1
+            int(text)
+            b.refresh()
+        except Exception:
+            b.refresh()
+
+else:
+
+    def twice(a: Item, b: Item, text: str) -> None:
+        try:
+            a.price = 1  # handled
+            int(text)
+            a.refresh()
+        except Exception:
+            b.refresh()
+"#;
+
+/// A base of [`VERY_OBJECT`]'s item in another module, with a property that has a deleter.
+const TITLED: &str = r#"titles: dict[int, str] = {}
+
+
+class Titled:
+    @property
+    def title(self) -> str:
+        return titles[id(self)]
+
+    @title.deleter
+    def title(self) -> None:
+        titles.clear()
+"#;
+
+#[test]
+fn a_change_is_announced_of_the_very_object_on_every_path() {
+    let p = Project::new("mut208_very_object");
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "pkg"
+
+[[tool.heki.invalidation]]
+name = "price"
+targets = ["pkg.items.Item.price"]
+invalidators = ["Item.refresh", "Item.flush", "Item.renumber", "Item.unlink", "Item.forget", "Item.hand_on", "Item.blank", "Item.blank_by_name", "Item.untitle", "Item.relabel", "Item.recount", "Item.drop_the_last", "Item.empty_the_first", "Item.share"]
+"#,
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/base.py", TITLED)
+    .write("pkg/items.py", VERY_OBJECT);
+    let diags = diagnostics(&p, &["--select", "MUT208"]);
+    let why = |message: &str| match message.split_once(": ").map(|(_, why)| why) {
+        Some(why) if why.starts_with("an exception after") => "handled".to_owned(),
+        why => why
+            .unwrap_or_default()
+            .split('`')
+            .nth(1)
+            .unwrap_or_default()
+            .to_owned(),
+    };
+    let reported: Vec<(u64, String)> = (diags.iter())
+        .map(|d| {
+            (
+                d["line"].as_u64().unwrap(),
+                why(d["message"].as_str().unwrap()),
+            )
+        })
+        .collect();
+    let marked: Vec<(u64, String)> = (VERY_OBJECT.lines().zip(1..))
+        .filter_map(|(line, n)| Some((n, line.split_once("  # ")?.1.to_owned())))
+        .collect();
+    assert_eq!(reported, marked, "{diags:#?}");
+}
+
+/// The handlers of two definitions of one function are told apart up to the most of each: here 40
+/// and 40.
+#[test]
+fn each_definition_of_a_function_has_handlers_of_its_own_up_to_the_most() {
+    let p = items_project("mut208_many_handlers_twice");
+    let body: String = (0..40)
+        .map(|i| {
+            format!(
+                "        try:\n            a.price = {i}\n            int(texts[{i}])\n            a.refresh()\n        except Exception:\n            pass\n"
+            )
+        })
+        .collect();
+    let definition = format!("    def many(a: Item, texts: list[str]) -> None:\n{body}");
+    p.write(
+        "pkg/uses.py",
+        &format!(
+            "import sys\n\nfrom pkg.items import Item\n\nif sys.platform == \"win32\":\n{definition}else:\n{definition}"
+        ),
+    );
+    let diags = diagnostics(&p, &["--select", "MUT208"]);
+    let lines: Vec<u64> = (diags.iter())
+        .filter(|d| d["path"] == "pkg/uses.py")
+        .map(|d| d["line"].as_u64().unwrap())
+        .collect();
+    let written = |first: u64| (0..40).map(move |i| first + 6 * i);
+    let expected: Vec<u64> = written(8).chain(written(8 + 6 * 40 + 2)).collect();
+    assert_eq!(lines, expected, "{diags:#?}");
+}

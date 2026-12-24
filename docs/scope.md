@@ -478,10 +478,15 @@ Missed findings close as heki learns more:
   call of a value declared `type[C]` wherever the value is held (a parameter, a local, or an
   attribute annotated in `__init__` or the class body, read in a subclass too), and, in a
   `finally` body, what the annotations say before the `try`.
-- Not typed: values declared `Any` or `types.ModuleType`, generics substituted through
-  unbounded `TypeVar`s and type parameters (a bounded or constrained one, `def f[T: C]` too,
-  gives its bound or constraints), names a module binds to a type expression more than once or
-  with type parameters (a type alias bound once names its value), calls of a subscripted class
+- A call that names its result by an argument gives one candidate (heuristic) of that class: an
+  instance of the class passed as `type[T]`, or an item of the `list[T]` passed, of a function
+  returning `T`, `T | None`, or a container of `T`; and what the catalog says so of a library's
+  call (`session.get(Order, 1)`, `contextlib.closing(x)`). The contracts read its class, and no
+  exact report rests on it.
+- Not typed: values declared `Any` or `types.ModuleType`, generics substituted otherwise through
+  unbounded `TypeVar`s and type parameters, also of a class (`class Repo(Generic[T])`; a bounded
+  or constrained one, `def f[T: C]` too, gives its bound or constraints), names a module binds to
+  a type expression more than once or with type parameters (a type alias bound once names its value), calls of a subscripted class
   other than a builtin or `collections` container (`Box[int]()`), and calls of a `type[A | B]`.
 - A module-level table of functions (`HANDLERS = {"create": create}`) gives the value of a key
   a string constant gives, and one of its values for any other key, only while no code changes

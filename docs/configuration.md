@@ -698,7 +698,7 @@ excluded = true               # never reported
 | `offloads-blocking-arg` | Index of the callable argument this function runs on another thread (the receiver is not counted). |
 | `excluded` | Never reported (logging and similar). Of its effects the call keeps only `output`. |
 | `copy-sanitizer` | Returns a copy of its first argument (or receiver), ending `MUT202` protection: `"deep"` copies everything below it too; `"shallow"` (or `true`) copies only the object itself, so the values below it stay protected. |
-| `return-type` | The class of the objects the call returns (a factory: `mypkg.db.open` returning `sqlite3.Connection`), whose methods are then looked up in the catalog. `"Self"`: an object of the receiver's class (a builder method such as `with_options`, also on a project subclass of the library class). |
+| `return-type` | The class of the objects the call returns (a factory: `mypkg.db.open` returning `sqlite3.Connection`), whose methods are then looked up in the catalog. `"Self"`: an object of the receiver's class (a builder method such as `with_options`, also on a project subclass of the library class). A value of the call can name the class ([Results named by an argument](#results-named-by-an-argument)). |
 | `attribute-type` | The class of what reading the attribute `symbol` names (`package.module.Client.chat`) on an instance of a library class gives, whose members are then looked up in the catalog: `client.chat.completions.create(...)` reaches the catalog's `create`. It takes no other key. The read is typed only where nothing in the project may change it: no project subclass of the class binds the name or defines `__getattribute__`, and no base heki knows nothing of comes before the library class. |
 | `sync-lock-or-tx` | A `with` over an instance of this class, or over the result of this call, holds a synchronous lock or a database transaction (`EFF106`); an instance of such a class is a thread lock for `EFF117`. |
 | `non-reentrant-lock` | An instance of this class is a lock its holder cannot take again: acquiring it while the same thread or task holds it waits forever (`EFF109`). |
@@ -728,6 +728,53 @@ For a project function:
 | `data-value` | its result is a data value; on an attribute of a project class (`mypkg.schema.Schema.default`), what reading it gives |
 | `data-key` | its result keeps a data value's kinds apart |
 | `copy-sanitizer`, `sync-lock-or-tx`, `non-reentrant-lock`, `one-at-a-time`, `writes-in-order`, `task-scope`, `wraps-generator`, `context-token`, `nondeterminism`, `attribute-type` | not read: library symbols only (the project's own declarations type its attributes) |
+
+### Results named by an argument
+
+`return-type` can say that the class of the result is an argument of the call:
+
+| Text | The result |
+| --- | --- |
+| `"$model()"` | an object of the class passed as the parameter `model` |
+| `"$rows~0"` | the first type argument of the value passed as `rows`: a `C` of a `mypkg.db.Rows[C]` or a `list[C]` |
+| `"$item"` | the value passed as `item` |
+| `"~0"` | the first type argument of the receiver of a method |
+| `"mypkg.db.Rows[$model()]"` | a `mypkg.db.Rows` that keeps the class as its type argument |
+| `"*$rows~0"` | the same as `"$rows~0"`, or of a tuple its first item: the first column of a `mypkg.db.Rows[tuple[C, int]]` |
+| `"typing.Awaitable[$model()]"` | a coroutine, and an object of the class once the code awaits it |
+
+A parameter goes by its name or its position, the receiver not counted: `$0` is the first. For a
+function of a library, heki does not know the position of a name, so `$model` reads the keyword
+`model=` and `$0` the first positional argument. A function of the project takes both, and
+`Repo.find(repo, Order)` passes the same `$0` as `repo.find(Order)`. The text of an `async def` of
+the project says what awaiting it gives.
+
+A session of an internal library, and a function of the project without annotations:
+
+```toml
+[[tool.heki.ecosystem]]
+symbol = "mypkg.db.Session.find"            # session.find(Order, 1)
+return-type = "$0()"
+
+[[tool.heki.ecosystem]]
+symbol = "mypkg.db.Session.select"          # session.select(Order)
+return-type = "mypkg.db.Rows[$0()]"
+
+[[tool.heki.ecosystem]]
+symbol = "mypkg.db.Rows.first"              # session.select(Order).first()
+return-type = "~0"
+
+[[tool.heki.ecosystem]]
+symbol = "shop.repository.load"             # load(1, model=Order)
+return-type = "$model()"
+```
+
+Only a class of the project counts for `$model()`. Contracts read the class of such an object,
+and no exact report rests on it. The object lookups of SQLAlchemy, SQLModel and Django need no
+entry, and neither does a function of the project whose annotations say the same
+(`def load(id: int, model: type[T]) -> T`). A type variable with constraints
+(`TypeVar("T", Order, Invoice)`), or one that the class of the method binds
+(`class Repo(Generic[T])`), does not name the result: the call has the declared type.
 
 ## Inline suppressions
 

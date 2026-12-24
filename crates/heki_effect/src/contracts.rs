@@ -90,6 +90,11 @@ pub trait Contracts: Debug + Send + Sync {
     /// invalidator: calling it announces a change of their targets.
     fn invalidator_of(&self, fqn: &str, qualname: &str) -> u64;
 
+    /// The contracts every target of which a class of the hierarchy of `class` names (`class`, its
+    /// bases and its subclasses in `project`): an invalidator that is a method of it and changes
+    /// its own object only announces the change of its receiver.
+    fn speaks_for_receiver(&self, class: &str, project: &ProjectDecls) -> u64;
+
     /// The contracts that name the function an exempt writer: its writes need no announcement.
     fn exempt_writer(&self, fqn: &str, qualname: &str) -> u64;
 
@@ -121,8 +126,14 @@ pub trait Contracts: Debug + Send + Sync {
 
     /// Whether a `read-owners` contract with `guarded-by` names the attribute or module name
     /// `name` among its targets: the summaries then keep the locks held at each read of it
-    /// (`guarded::GuardFacts::locked_reads`).
+    /// (`guarded::GuardFacts::accesses`).
     fn guarded_read(&self, name: &str) -> bool;
+
+    /// Whether `guarded-by` of a `write-owners` or `read-owners` contract names the attribute
+    /// `attr` of class `classes[0]` or of one of its bases (`classes` as for
+    /// [`Self::target_of`]): a value read from it is a lock where heki does not know its type
+    /// (`self._lock = lock or threading.Lock()`).
+    fn names_lock(&self, classes: &[ContractClass], attr: &str) -> bool;
 
     /// Whether an effect boundary with `unresolved = "report"` judges reads: the summaries then
     /// keep the reads under a name heki cannot read (`EffectSummary::computed_reads`).
@@ -231,7 +242,7 @@ pub trait Contracts: Debug + Send + Sync {
     /// and a `write-owners` contract judges at each call the writes of a callee that the call
     /// names the entry of (`reset(order, "options")` storing `order.data[key]`), public callees
     /// included. So every function with parameters tells the writes and call arguments that are
-    /// its parameters' objects nothing kept yet (`Construction::Param`, `NewArg::Param`), and
+    /// its parameters' objects nothing kept yet (`NewArg::Param`), and
     /// every function that allocates tells the call arguments that are new objects nothing kept
     /// yet (`NewArg::New`), not only the private helpers.
     fn judges_handed_objects(&self) -> bool;

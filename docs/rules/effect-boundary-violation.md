@@ -15,7 +15,9 @@ Checks the functions of a declared effect boundary (`[[tool.heki.effect-boundari
 must not reach a forbidden effect, directly or through the functions they call. Reading a
 `@property` or `functools.cached_property` attribute of a project class calls its getter. A
 property that also defines a setter or deleter is not followed, so its setter's writes never
-count for a read.
+count for a read. An assignment of the property writes what the setter's body stores on `self`,
+as for `MUT201`, unless the setter is a scope function itself, reported for the same entry, or
+`allow-calls` names it.
 
 - `scopes` select the checked functions. A pattern names a module (`pkg.domain`, its own
   code), a package with every module below it (`pkg.domain.*`), a class (`pkg.Renderer`), or a

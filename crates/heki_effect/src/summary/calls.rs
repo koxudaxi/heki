@@ -2,7 +2,7 @@
 //! checks around the call narrow them, as its call sites record it, and by the types of the
 //! variables alone, as a rule that infers the function again resolves it.
 
-use super::Extractor;
+use super::{Call, Extractor};
 use crate::readonly::{self, Derivation};
 use crate::resolver::Callee;
 use crate::{CallSite, FileSummary, FuncKey};
@@ -41,6 +41,20 @@ impl Extractor<'_> {
             };
             self.calls_beyond_sites |= !functions.iter().all(recorded);
         }
+    }
+
+    /// The value a contract declares shared that the call of the library function `name` returns
+    /// (`producers`), and the change of one it announces (`invalidators`).
+    pub(super) fn shared_library_values(&mut self, name: &str, call: &Call<'_>) {
+        let Some(c) = self.contracts else {
+            return;
+        };
+        if let Some(dst) = call.dst.filter(|d| self.may_return(*d))
+            && let Some(produced) = c.readonly_producer(name, name)
+        {
+            self.seed_protected(dst, name.to_owned(), produced, call.span);
+        }
+        self.announce(c.invalidator_of(name, name), None);
     }
 
     /// What the call instruction `kind` calls (`Unresolved` for any other instruction).

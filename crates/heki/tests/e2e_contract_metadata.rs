@@ -278,6 +278,58 @@ fn a_test_message_is_the_help_of_every_report_in_test_code() {
     }
 }
 
+/// The report of an access without the lock of its contract, and that of a change an exception
+/// leaves unannounced, have the texts of their contracts.
+#[test]
+fn a_lock_and_a_handled_exception_keep_the_texts_of_the_contract() {
+    let texts =
+        "rationale = \"threads\"\nowner = \"payments\"\ntest-message = \"use the fixture\"\n";
+    let config = format!(
+        "[[write-owners]]\nname = \"locked\"\ntargets = [\"shop.models.Order.status\"]\nguarded-by = \"shop.models.Order.lock\"\n{texts}\n[[invalidation]]\nname = \"announced\"\ntargets = [\"shop.models.Order.price\"]\ninvalidators = [\"shop.store.refresh\"]\n{texts}"
+    );
+    let models = format!("import threading\n\n\n{MODELS}        self.lock = threading.Lock()\n");
+    let code = "\
+from shop.models import Order
+from shop.store import refresh
+
+
+def cancel(order: Order, text: str) -> None:
+    order.status = \"cancelled\"
+    try:
+        order.price = 1
+        int(text)
+        refresh()
+    except Exception:
+        pass
+";
+    let p = shop("metadata_lock", &config, &[]);
+    p.write("shop/models.py", &models)
+        .write("shop/app.py", code)
+        .write("tests/test_app.py", code);
+    let diags = diagnostics(&p);
+    for (rule, name, says) in [
+        (
+            "MUT201",
+            "locked",
+            "holding no `shop.models.Order.lock`, the lock of `locked`",
+        ),
+        (
+            "MUT208",
+            "announced",
+            "an exception after the write is handled at line 11",
+        ),
+    ] {
+        for path in ["shop/app.py", "tests/test_app.py"] {
+            let d = of(&diags, rule, path);
+            assert!(d["message"].as_str().unwrap().ends_with(says), "{d:#}");
+            let contract = json!([{"kind": d["contracts"][0]["kind"], "name": name, "rationale": "threads", "owner": "payments"}]);
+            assert_eq!(d["contracts"], contract);
+            let in_test = path.starts_with("tests/");
+            assert_eq!(d["help"] == "use the fixture", in_test, "{d:#}");
+        }
+    }
+}
+
 #[test]
 fn a_file_of_no_test_and_a_contract_without_the_key_keep_the_help() {
     let config = tables(|_| String::new());

@@ -81,6 +81,8 @@ count as writes:
   hands it, reported at the call (`set_status(order)` with `def set_status(x): x.status = "paid"`).
 - a test's patch of the attribute (`monkeypatch.setattr(order, "status", v)`,
   `mock.patch.object(Order, "status")`, [Patch calls](#patch-calls)).
+- an assignment or a `del` of a property, which writes what its setter or deleter stores
+  (`account.balance = 5`, [Properties with a setter](#properties-with-a-setter)).
 - a write through a value typed with a project protocol, which writes the attribute of the
   classes implementing it, and a write of a module's name (`pkg.api.run = f`,
   [below](#names-of-a-modules-namespace)).
@@ -114,6 +116,16 @@ These are reported under `MUT205` by default (`unresolved = "unique"`):
   time (`setattr(order, name, v)`). `unresolved = "ignore"` leaves them out, and `"report"` also
   reports a write of a name other classes have ([below](#names-other-classes-have)).
 
+An object that a call finds by its class has that class, also as an item of a list or a query
+result: `session.get(Order, 1)`, `session.scalars(select(Order)).first()` and
+`session.query(Order)` of SQLAlchemy and SQLModel, `Order.objects.get(id=1)` of Django, and a
+function of the project that takes the class, `def load(cls: type[T], id: int) -> T`. A session
+needs a class heki knows (`session: Session`). A statement of columns or of several classes gives
+an object of unknown class. `with contextlib.closing(order) as o` gives `order`. For the calls of
+another library, or of a function without such a signature, `return-type` in
+[`[[tool.heki.ecosystem]]`](../configuration.md#ecosystem-knowledge-toolhekiecosystem) names the
+argument.
+
 A run without a report of the contract says that no function outside the allowed code assigns,
 deletes, or changes in place a target, in the code heki reads, on an object whose class heki
 knows, or on an object of unknown class when only the targets' classes have the name. With
@@ -129,6 +141,9 @@ These are not seen by default:
 - a container shared through the constructor a `@dataclass` generates, through an attribute bound
   to an entry of a parameter (`self.data = data[key]`), or handed on by a second construction
   (a processor handing its attribute on to a third class), which no setting reports.
+- what a [setter or deleter](#properties-with-a-setter) writes when the property is assigned or
+  deleted on an object of unknown class (`account.balance = 5` with `account` untyped, for the
+  target `Account._balance`), which no setting reports. `account._balance = 5` there is `MUT205`.
 - a store or deletion the class refuses, which raises and writes nothing: a field of a
   `NamedTuple`, of a class deriving from `namedtuple("Point", "x y")` with the names written
   out, or of a frozen dataclass (also through `setattr` and `delattr`), a field of a pydantic
@@ -183,19 +198,35 @@ guarded-by = "pkg.state._LOCK"
 ```
 
 - A `Class.attr` lock is the lock of the object the write goes through: `self._entries` needs
-  `self._lock`. A lock of another object does not count, and neither does another lock of the
-  same object.
+  `self._lock`, and `cache._entries` needs `cache._lock`. A lock of another object does not
+  count, and neither does another lock of the same object. Where the entry names `App.lock`, the
+  `lock` of a `Cache` does not count either, unless one of the two classes derives from the other.
+- heki tells the object by where the function read it: a parameter, a local, a loop variable, a
+  module global, an attribute of one of these (`self.cache`), or a second name for it. After
+  `with cache._lock: cache = other`, the name holds another object, and an attribute the
+  function stores in may do so too. A property holds one object when its getter returns an
+  attribute of `self`, or when it is a `cached_property`. Any other property may give another
+  object at each read, so bind it to a local once (`cache = app.cache`).
+- An attribute the contract names is taken for a lock where heki does not know its type
+  (`self._lock = lock or threading.Lock()`).
 - A write holds the lock when it is made inside `with self._lock:`, after `self._lock.acquire()`
   until the `release()`, under a helper that returns holding it, or under a
   `threading.Condition` made on it (`self._cond = threading.Condition(self._lock)`). Nested locks
   hold each. A `guarded-by` naming such a condition names the lock it is made on: `with
   self._lock:` holds it too.
+- An `acquire()` that may return without the lock (`blocking=False`, or a timeout) holds it only
+  where a test found its result true: inside `if self._lock.acquire(timeout=1):`, or after
+  `if not self._lock.acquire(timeout=1): return`. `is True`, `== True`, `is False` and
+  `== False` test it as well. A write after `self._lock.acquire(timeout=1)` whose result nothing
+  tests is reported.
 - A lock that is a global of a project module (`pkg.state._LOCK`) is held by a write through any object, a typed parameter too
   (`def reset(cache: Cache)` writing `cache._entries` inside `with _LOCK:`).
 - A private helper's write holds the lock when the call reaching it holds it, up the helpers the
-  write comes through, or when every project call of the helper holds it (two calls up). A
+  write comes through (`with cache._lock: _fill(cache)`, and `self._evict(self._entries)`
+  inside `with self._lock:`), or when every project call of the helper holds it (two calls up). A
   public function, and a function handed on as a value, have callers heki does not see: they
-  hold the lock themselves.
+  hold the lock themselves. After the helper releases a lock it does not take itself, no lock
+  its callers hold on the object counts.
 - A generator's write runs where the generator is iterated, and holds the locks held there: a
   generator a helper call iterates (`consume(self._count())` inside `with self._lock:`) holds
   the locks held at that call, and a generator a plain function returns
@@ -219,10 +250,11 @@ guarded-by = "pkg.state._LOCK"
   writes of that entry only: `EFF117` still judges the writes of other entries and of the whole
   container.
 - Open, reported as not holding the lock: a lock taken in a project context manager's
-  `__enter__`, a lock taken through a helper whose call heki sees only as a call, a receiver heki
-  cannot tie to the lock's object (two names bound to the same object), a chain of more than two
+  `__enter__`, a lock taken through a helper whose call heki sees only as a call, a lock a method
+  returns (`with cache.write_lock():`), a receiver heki cannot tie to the lock's object (one of
+  two objects, `cache = a if first else b`), a chain of more than two
   private helpers, a generator returned through two plain functions or relayed by another
-  generator (`return relay(self._count())`) before the call holding the lock. A timed `acquire()` that may fail counts as holding the lock.
+  generator (`return relay(self._count())`) before the call holding the lock.
 - A `guarded-by` entry that names no attribute of its class and no name of its module is an
   entry that matches nothing, reported with the others (`lint.unmatched-contract-entries`). heki
   does not check that the attribute holds a lock: a write never holds a name that is no lock, so
@@ -321,9 +353,7 @@ writes `data` inside an item, as `order.data["options"].append(1)` does, and mat
 test module that overrides the property changes nothing for production code. When heki cannot
 tell what the getter returns (an abstract getter, a generator property whose objects a helper
 changes in a loop), the change is a write it cannot tie to an
-attribute, which no table reports as a write of the property. Assigning a property with a
-setter runs the setter, whose own writes are judged where it runs, so a target naming such a
-property keeps judging its assignments. Other rules that judge properties, such as `MUT120`,
+attribute, which no table reports as a write of the property. Other rules that judge properties, such as `MUT120`,
 still see the change as one of the property. A write on `self` in a method of a class is a
 write of that class's attribute, also where a caller reaches the method through a parameter
 typed with a union of project classes or a constrained type variable and hands it an instance
@@ -350,6 +380,51 @@ With `unresolved = "report"`, `MUT205` reports:
   `api.__dict__.update(other)`, `setattr(api, name, v)`), where it may be any target naming a
   name of that module.
 
+### Properties with a setter
+
+An assignment of a property runs its setter. A contract that allows the setter therefore judges
+the code that assigns: with `targets = ["Account._balance"]`, it writes what the setter's body
+stores, deletes, or changes in place on `self`.
+
+```python
+class Account:
+    @property
+    def balance(self) -> int:
+        return self._balance
+
+    @balance.setter
+    def balance(self, value: int) -> None:
+        self._balance = value
+
+
+def refund(account: Account) -> None:
+    account.balance = 0  # MUT201 when `refund` is no allowed writer of `Account._balance`
+```
+
+`account.balance += 1`, `setattr(account, "balance", 0)`, and an assignment on an instance of a
+subclass count the same way, and `del account.balance` writes what the deleter stores. The report
+names the attribute and the setter: ``(by attribute, through the setter of `Account.balance`)``.
+Where the setter is the project's public way to write the attribute, name the modules that assign
+it in `allowed-writers`, or offer a method (`account.refund()`), whose write stays its own.
+
+- A setter that is no allowed writer is reported in its own body, once, and the assignments are
+  not. The body writes the attribute of the class that defines the setter, so for a target on a
+  subclass that inherits it (`Savings._balance`) the assignments are reported.
+- A target that names the property (`Account.balance`) judges its assignments by that name, with
+  one report each.
+- A contract with `guarded-by` asks the setter's body whether the lock is held, not the code that
+  assigns.
+- An entry the setter writes keeps its key (`self._data["limit"] = value`). For a key the setter
+  computes, a boundary with an entry target reports that it cannot tell the key.
+- A setter that changes a container in place changes the one the object holds: an assignment on
+  `copy.copy(account)` changes the list the original shares, and counts.
+- Only what the setter's body does itself counts. A store in a method or a helper function the
+  setter calls, in another property it assigns, or in a property made with `property(get, set)`
+  is judged where it is made. A setter that is an `async def` or has a `yield` writes nothing: an
+  assignment does not run its body. An assignment in a helper that does not see the class
+  (`def reset(x): x.balance = 0`) is a write of the property alone, and the setter is the one of
+  the class heki knows the object by, not of a subclass overriding it.
+
 ## `read-owners`
 
 ```toml
@@ -370,7 +445,9 @@ judged by the protocol, the type the code uses it through: `def f(h: Host): h._m
 `Host._m`, and a private method of an implementation called through the protocol keeps what it
 reads and calls. It is also an access of a target `C.m` when heki lists the project classes
 implementing the protocol, there is at least one, and every one of them is `C` or a subclass of
-`C`: with `Impl` the one class implementing `Host`, `h._m` reads `Impl._m`. A call through the
+`C`: with `Impl` the one class implementing `Host`, `h._m` reads `Impl._m`. For code outside
+test modules, the classes of test modules do not count: a `FakeHost` in `tests/` changes nothing
+for production code. Code in a test module may hold any of them, so there both count. A call through the
 protocol also needs every method it may run to be a target, as a call through a base class
 does. A protocol that a class outside the target's family implements too gives no report, as a
 value typed with a base class of the family gives none, and neither does a protocol no project
@@ -494,7 +571,8 @@ count as calls:
 - a call through a bound-method alias (`replace = dt.replace_reference`) or `getattr` with a
   constant name.
 - a call of a function outside the project, named by its full name
-  (`sqlite3.Connection.commit`, [below](#symbols-outside-the-project)).
+  (`sqlite3.Connection.commit`, [below](#symbols-outside-the-project)), whatever the object was
+  opened on (`sqlite3.connect(":memory:").commit()`).
 
 A call is reported only when every function it may run (each candidate in the class hierarchy)
 is a target, so `text.replace(...)` on a `str` is never a call of `DataType.replace_reference`. A
@@ -1042,9 +1120,20 @@ to the function's normal return, in one of these ways:
 - behind a boolean flag the path sets after the write.
 - through a helper that calls one on every path of its own.
 
+An invalidator that is a method of the written object's class and changes only its own object
+announces the change of the object it is called on. After `a.price = 1`, `b.refresh()` and
+`Item.refresh(b)` announce nothing for `a`. Any other invalidator announces the change of every
+object: a function, a class method, a method of another class, a method that changes a class
+attribute, a variable of the module or an attribute of another object, a method that assigns a
+property with a setter, and a method that calls anything but what changes a container (`clear`,
+`pop`) or a plain builtin such as `id`.
+
 These need no announcement:
 
-- a path that ends by raising. Only normal returns count.
+- a path that ends by raising. Only normal returns count. A path through `except Exception`, a
+  bare `except`, or `with contextlib.suppress(Exception)` that returns is one: a call between the
+  write and the invalidator may raise into it, and the report names its line. A handler of other
+  classes (`except ValueError`) is not followed.
 - writes to objects that did not exist before the call, which are an initializer's own `self`
   (not the objects reached through its attributes) and objects the function constructs or
   copies.

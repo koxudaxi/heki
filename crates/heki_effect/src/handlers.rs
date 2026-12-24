@@ -42,6 +42,9 @@ impl Takes {
     }
 }
 
+/// The builtin classes of every exception a program is meant to handle.
+pub const ANY_EXCEPTION: &[&str] = &["Exception", "BaseException"];
+
 /// One `except` clause of a `try`: the block testing its classes, the block its body starts in
 /// (with the `CatchException`), its classes (none for a bare `except`), the
 /// variable it binds the exception to, whether it is an `except*` clause, and its span.
@@ -94,6 +97,12 @@ impl<'f> Clause<'f> {
     pub fn names_any(&self, names: &[&str]) -> bool {
         self.written()
             .is_some_and(|classes| classes.iter().any(|c| written_as(c, names)))
+    }
+
+    /// Whether the clause takes whatever a call may raise, by the classes it is written with: a
+    /// bare `except`, or one naming [`ANY_EXCEPTION`].
+    pub fn takes_any(&self) -> bool {
+        self.types.is_none() || self.names_any(ANY_EXCEPTION)
     }
 
     /// Whether every class the clause is written with is one of the builtin exceptions `names`.

@@ -2131,6 +2131,14 @@ symbol = "contextlib.suppress"
 exit_suppresses = true
 opaque_to_layer3 = true
 
+# `with closing(connection) as c` gives the object it is handed, whatever its class is.
+[[entries]]
+symbol = "contextlib.closing"
+effects = []
+params = ["thing"]
+return_type = "contextlib.closing[$thing]"
+opaque_to_layer3 = true
+
 # --- Cancel scopes of the running task ---
 # A `with` over a task group or a timeout holds a scope of the task that enters it until it
 # exits (`task_scope`): a child task that fails, or a deadline that passes, cancels that task.

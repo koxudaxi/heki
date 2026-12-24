@@ -6,7 +6,6 @@
 
 use crate::FuncKey;
 use crate::resolver::{ArgSlot, ModuleDecls, ProjectDecls, TypeCtx, Val};
-use crate::types::Elem;
 use crate::types::Ty;
 use heki_ast::Span;
 use heki_env::PassedTo;
@@ -749,10 +748,7 @@ fn callback_contexts(
     types: &crate::infer::Inferred,
 ) -> Vec<(usize, Ty)> {
     let items = |v: VarId| match types.ty(v)? {
-        Ty::Inst(o) => match o.args.item() {
-            Elem::Of(t) => Some(t),
-            _ => None,
-        },
+        Ty::Inst(o) => o.args.item().ty(),
         _ => None,
     };
     let keyed = |kwargs: &[(Option<String>, VarId)]| {

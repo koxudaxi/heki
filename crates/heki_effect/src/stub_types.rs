@@ -5,13 +5,15 @@
 //! table answers what it leaves open. The overloads a call may run are chosen ([`Overloads`])
 //! by whether a subscript's index is a slice, or by how many arguments a method call passes by
 //! position; the result is the join of theirs, of no type when one of them says nothing (`Any`,
-//! a function's own type variable), when none may run, or past [`MAX_UNION`] classes.
+//! a function's own type variable), when none may run, or past [`MAX_UNION`] classes. A row of
+//! the hand catalog that names a type argument, or a value the call passes, is read here too
+//! ([`row_result`]).
 //!
 //! [`MAX_UNION`]: crate::types::MAX_UNION
 
 use crate::library_types::view::LibraryTypes;
-use crate::resolver::{split_top_level, subscript};
-use crate::types::{Args, Elem, Generic, Obj, Ty, generic, generic_args};
+use crate::types::{Args, Elem, Generic, Obj, Opening, Ty, generic, generic_args};
+use heki_kb::results::{TypeText, split_top_level, subscript};
 use heki_kb::{StubCall, StubKind, StubLayers, TypeOrigin};
 
 /// Whether a subscript's index is a slice, which chooses among the overloads of `__getitem__`.
@@ -54,44 +56,72 @@ impl Overloads {
     }
 }
 
+/// The value the call passes as a parameter, or an instance of the class it passes there.
+type PassedValue<'r> = dyn Fn(&str, bool) -> Option<Ty> + 'r;
+
 /// What a row's `Self` and type parameters stand for.
 struct Binding<'r> {
     self_ty: Option<&'r Ty>,
     params: Vec<Elem>,
+    /// What the call passes, for a row of the hand catalog ([`row_result`]).
+    argument: Option<&'r PassedValue<'r>>,
 }
 
 impl Binding<'_> {
+    /// `t`, one candidate where a row of the hand catalog gives it: a subclass of the row's class
+    /// may give another object, and the value of the call be one of a subclass.
+    fn given(&self, t: Ty) -> Ty {
+        t.opened_as(self.argument.map(|_| Opening::Candidate))
+    }
+
     fn decode(&self, text: &str) -> Option<Ty> {
-        let members = split_top_level(text, '|');
-        if members.len() > 1 {
-            let mut objs = Vec::new();
-            for member in members {
-                let t = self.decode(member)?;
-                if t.members().is_empty() {
-                    return None;
+        let (head, args) = match TypeText::of(text)? {
+            TypeText::Union(members) => {
+                let mut objs = Vec::new();
+                for member in members {
+                    let t = self.decode(member)?;
+                    if t.members().is_empty() {
+                        return None;
+                    }
+                    objs.extend(t.members().iter().cloned());
                 }
-                objs.extend(t.members().iter().cloned());
+                return Ty::of_members(objs);
             }
-            return Ty::of_members(objs);
-        }
-        match text {
-            "Self" => return self.self_ty.cloned(),
-            "?" | "..." | "()" => return None,
-            _ => {}
-        }
-        if let Some(n) = text.strip_prefix('~') {
-            return match self.params.get(n.parse::<usize>().ok()?)? {
-                Elem::Of(t) => Some(t.clone()),
-                Elem::Empty | Elem::Unknown => None,
-            };
-        }
-        let Some((head, inner)) = subscript(text) else {
-            return Some(Ty::inst(text));
+            TypeText::Awaitable(result) if self.argument.is_some() => {
+                return Some(Ty::Coroutine(Box::new(self.decode(result)?)));
+            }
+            TypeText::Awaitable(result) => ("typing.Awaitable", vec![result]),
+            TypeText::Passed(name, instance) => {
+                return (self.argument?)(name, instance).map(|t| self.given(t));
+            }
+            TypeText::TypeArgument(of, n) => {
+                let held = match of {
+                    None => self.params.get(n)?.clone(),
+                    Some(name) => {
+                        let value = (self.argument?)(name, false)?;
+                        params(value.obj()?).into_iter().nth(n)?
+                    }
+                };
+                return held.ty().map(|t| self.given(t));
+            }
+            TypeText::First(tuple) => {
+                let t = self.decode(tuple)?;
+                let tuple = t.obj().filter(|o| o.class == "builtins.tuple");
+                return match tuple.map(|o| &o.args) {
+                    None => Some(t),
+                    Some(Args::Tuple(items)) => items.first()?.clone().ty(),
+                    Some(_) => None,
+                };
+            }
+            TypeText::Class("?" | "..." | "()", _) => return None,
+            TypeText::Class("Self", _) => return Some(self.given(self.self_ty?.clone())),
+            TypeText::Class("type", args) => {
+                let t = self.decode(args.first()?)?;
+                return Some(Ty::Class(t.obj()?.class.clone()).opened_as(t.opening()));
+            }
+            TypeText::Class(class, args) if args.is_empty() => return Some(Ty::inst(class)),
+            TypeText::Class(class, args) => (class, args),
         };
-        if head == "type" {
-            return Some(Ty::Class(self.decode(inner)?.obj()?.class.clone()));
-        }
-        let args = split_top_level(inner, ',');
         let args = match generic(head) {
             Some(kind) => generic_args(
                 kind,
@@ -103,7 +133,13 @@ impl Binding<'_> {
             // an annotation (`ProjectDecls::declared_ty`): its rows' `~N`.
             None => Args::type_args(args.iter().map(|a| Elem::of(self.decode(a))).collect()),
         };
-        Some(Ty::container(head, args))
+        let t = Ty::container(head, args);
+        // What a rule says of a list must rest on more than the row. An object of the library's
+        // own keeps what a row without an argument says.
+        Some(match generic(head) {
+            Some(_) => self.given(t),
+            None => t,
+        })
     }
 
     /// The parameters of the MRO entry `base` (`builtins.dict[~0, builtins.int]`), in terms of
@@ -168,7 +204,8 @@ fn binding<'r>(
     view: Option<&Obj>,
     base: Option<&str>,
 ) -> Binding<'r> {
-    let of_class = |o: &Obj| stubs.canonical(&o.class) == stubs.canonical(class);
+    let class = stubs.canonical(stubs.catalog.listed_class(class));
+    let of_class = |o: &Obj| stubs.canonical(stubs.catalog.listed_class(&o.class)) == class;
     let own = match (recv, view) {
         (Ty::Inst(o), _) if of_class(o) => params(o),
         (_, Some(v)) if of_class(v) => params(v),
@@ -177,11 +214,12 @@ fn binding<'r>(
     let receiver = Binding {
         self_ty: Some(recv),
         params: own,
+        argument: None,
     };
     match base {
         Some(base) => Binding {
             params: receiver.of_base(base),
-            self_ty: Some(recv),
+            ..receiver
         },
         None => receiver,
     }
@@ -206,6 +244,7 @@ pub(crate) fn function_result(stubs: &LibraryTypes<'_>, fqn: &str) -> Option<Ty>
         let unbound = Binding {
             self_ty: None,
             params: Vec::new(),
+            argument: None,
         };
         return of_origin(
             result(call, &unbound, Overloads::Every),
@@ -255,6 +294,25 @@ pub(crate) fn method_result(
     )
 }
 
+/// What the text of a hand catalog row (`return_type`, `item_type`) of the library class `class`,
+/// or what a signature of the project says of its arguments, gives: `on` that
+/// class, a value of a type, for a call that passes what `argument` says of each `$` in the text.
+pub(crate) fn row_result(
+    stubs: &LibraryTypes<'_>,
+    text: &str,
+    on: Option<(&str, &Ty)>,
+    argument: &PassedValue<'_>,
+) -> Option<Ty> {
+    let receiver = on.map(|(class, recv)| binding(stubs, class, recv, None, None));
+    let (self_ty, params) = receiver.map_or((None, Vec::new()), |r| (r.self_ty, r.params));
+    Binding {
+        self_ty,
+        params,
+        argument: Some(argument),
+    }
+    .decode(text)
+}
+
 /// Whether the stubs declare what calling the library method `symbol` (`class.method`) returns.
 pub(crate) fn types_call(stubs: &LibraryTypes<'_>, symbol: &str) -> bool {
     symbol
@@ -271,6 +329,7 @@ pub(crate) fn module_variable(stubs: &LibraryTypes<'_>, fqn: &str) -> Option<Obj
     let unbound = Binding {
         self_ty: None,
         params: Vec::new(),
+        argument: None,
     };
     let declared = unbound.decode(stubs.variable(fqn)?);
     match of_origin(declared, stubs.origin_of(fqn))? {
@@ -300,6 +359,7 @@ mod tests {
         Binding {
             self_ty: None,
             params: Vec::new(),
+            argument: None,
         }
     }
 
@@ -336,6 +396,7 @@ mod tests {
         let pairs = Binding {
             self_ty: None,
             params: Vec::new(),
+            argument: None,
         }
         .decode("typing.ItemsView[builtins.str, builtins.int]")
         .unwrap();

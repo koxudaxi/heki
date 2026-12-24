@@ -6,10 +6,10 @@ use super::is_private;
 use crate::mut_rules::{ContractClasses, namespace_form};
 use crate::{CheckContext, DottedPattern, RuleConfigError};
 use heki_ast::Span;
-use heki_effect::guarded::{self, Conditions, LockKey, StateKey};
+use heki_effect::guarded::{self, Conditions, LockKey, LockedAccess, StateKey};
 use heki_effect::{
-    CallHop, CallSite, FuncKey, ProjectDecls, PropagatedFieldWrite, PropagatedLock, SiteRole,
-    TypedFieldWriteSite,
+    ArgOrigin, Asker, BoundCallee, CallHop, CallSite, FuncKey, ProjectDecls, PropagatedFieldWrite,
+    PropagatedLock, SiteRole, TypedFieldReadSite, TypedFieldWriteSite,
 };
 use heki_env::HekiConfig;
 use heki_ir::walk::Budget;
@@ -35,6 +35,8 @@ pub(crate) struct LockSpec {
     pub(crate) text: String,
     /// `Class.attr`: the attribute holding the lock on the object a write goes through.
     attr: Option<String>,
+    /// The classes `Class` names, their project bases and subclasses.
+    holders: FxHashSet<String>,
     /// The lock as a module global or a class attribute read through its class, fully qualified.
     globals: Vec<String>,
 }
@@ -62,6 +64,7 @@ impl LockSpec {
             return Ok(Self {
                 text: text.to_owned(),
                 attr: None,
+                holders: FxHashSet::default(),
                 globals: vec![text.to_owned()],
             });
         }
@@ -70,13 +73,16 @@ impl LockSpec {
             _ => "write-owners.guarded-by",
         };
         let pattern = DottedPattern::new(class, context)?;
-        let globals = (all.named_by(&pattern))
-            .map(|c| format!("{}.{attr}", c.fqn))
-            .collect();
+        let named: Vec<&String> = all.named_by(&pattern).map(|c| &c.fqn).collect();
+        let family = |c: &&String| {
+            let subclasses = decls.subclasses_of(c, Asker::Tests);
+            (decls.ancestors_of(c).into_iter()).chain(subclasses.into_iter().chain([(*c).clone()]))
+        };
         Ok(Self {
             text: text.to_owned(),
             attr: Some(attr.to_owned()),
-            globals,
+            holders: named.iter().flat_map(family).collect(),
+            globals: named.iter().map(|c| format!("{c}.{attr}")).collect(),
         })
     }
 
@@ -98,6 +104,22 @@ struct HeldCall<'k> {
     site: &'k CallSite,
     caller_is_method: bool,
     locks: Box<[LockKey]>,
+}
+
+impl HeldCall<'_> {
+    /// [`guarded::passes_own_self`], where the locks the caller's callers hold still count.
+    fn passes_self(&self, bc: &BoundCallee) -> bool {
+        let handed = bc.params.first().and_then(ArgOrigin::held_param);
+        self.caller_is_method && handed == Some(&(0, None))
+    }
+}
+
+/// The locks every one of `calls` holds; `None` without one.
+fn held_by_all<'c, 'k: 'c>(calls: impl Iterator<Item = &'c HeldCall<'k>>) -> Option<Vec<LockKey>> {
+    (calls.map(|call| call.locks.to_vec())).reduce(|mut all, locks| {
+        all.retain(|lock| locks.contains(lock));
+        all
+    })
 }
 
 /// The locks held at the project's writes and calls, as the `guarded-by` contracts compare them:
@@ -164,10 +186,61 @@ impl<'k> HeldLocks<'k> {
         (key, writer): (&'k FuncKey, Option<&FuncKey>),
         site: &TypedFieldWriteSite,
     ) -> bool {
+        let handed = site.indirect.as_deref().map_or(&[][..], |m| &m.held_locks);
+        let facts = writer.and_then(|w| cx.index.summary(w)?.guarded.as_deref());
+        let access = facts.and_then(|g| g.access(site.place.span));
+        let own_self = match access {
+            Some(access) if site.via_chain.is_empty() => access.param == Some(0),
+            _ => handed.contains(&PropagatedLock::Param(0)),
+        };
+        self.holds_written(cx, lock, &site.class_qualname, handed)
+            || access.is_some_and(|a| self.owns_held(cx, lock, &site.class_qualname, a))
+            || self.holds_on_path(
+                cx,
+                lock,
+                (key, writer),
+                (Some(site.place.span), own_self),
+                &site.via_chain,
+            )
+    }
+
+    /// Whether the propagated write `site` of `key`'s summary holds `lock`: every path to it
+    /// holds it, of the very object written, or every merged path held a lock matching `lock`
+    /// (`site.held_locks`) and the representative `via_chain` holds it, or `key` is a private
+    /// non-escaping function whose every caller holds `lock`.
+    pub(crate) fn holds_propagated(
+        &self,
+        cx: &CheckContext<'k>,
+        lock: &LockSpec,
+        (key, writer): (&'k FuncKey, Option<&FuncKey>),
+        site: &PropagatedFieldWrite,
+    ) -> bool {
+        let own_self = site.held_locks.contains(&PropagatedLock::Param(0));
+        let span = writer.map(FuncKey::fqn).and_then(|fqn| {
+            let origin = site.origins.iter().find(|o| o.writer == fqn)?;
+            Some(origin.place.span)
+        });
+        self.holds_written(cx, lock, &site.class_qualname, &site.held_locks)
+            || self.propagated_locks_hold(cx, lock, (key, writer), own_self, site)
+                && self.holds_on_path(cx, lock, (key, writer), (span, own_self), &site.via_chain)
+    }
+
+    /// Whether `writer` holds `lock` at its write at `span`, or a call of `chain`, from `key`
+    /// down to it, does ([`Self::held_along`]). `own_self`: the object written is the one `key`
+    /// has as its `self`.
+    fn holds_on_path(
+        &self,
+        cx: &CheckContext<'k>,
+        lock: &LockSpec,
+        (key, writer): (&FuncKey, Option<&FuncKey>),
+        (span, own_self): (Option<Span>, bool),
+        chain: &[std::sync::Arc<CallHop>],
+    ) -> bool {
         let class = writer.and_then(guarded::defining_class);
         let named = |l: &LockKey| self.conditions.lock_of(cx.decls, class.as_deref(), l);
-        let facts = writer.and_then(|w| cx.index.summary(w)?.guarded.as_deref());
-        let locked = facts.and_then(|g| g.locked_writes.iter().find(|w| w.span == site.place.span));
+        let at = writer.zip(span);
+        let facts = at.and_then(|(w, span)| Some((cx.index.summary(w)?.guarded.as_deref()?, span)));
+        let locked = facts.and_then(|(g, at)| g.locked_writes.iter().find(|w| w.span == at));
         // A write of the method's own state goes through its `self`; a write through another
         // object (a typed parameter) holds the locks held there, and the change a helper makes
         // to an object it is handed holds the locks of the call handing it.
@@ -177,78 +250,21 @@ impl<'k> HeldLocks<'k> {
                 w.locks.iter().map(named).collect(),
             ),
             None => {
-                let at_write = (facts.into_iter())
-                    .flat_map(|g| &g.locked_field_writes)
-                    .filter(|w| w.span == site.place.span)
-                    .flat_map(|w| w.locks.iter().map(named));
-                let at_call = (writer.into_iter())
-                    .flat_map(|w| self.at(w, site.place.span))
-                    .flat_map(|c| c.locks.iter().cloned());
-                (false, at_write.chain(at_call).collect())
+                let access = facts.and_then(|(g, at)| g.access(at)).into_iter();
+                let at_write = access.flat_map(|a| a.locks.iter().map(named));
+                let at_call = at.and_then(|(w, span)| held_by_all(self.at(w, span)));
+                (
+                    false,
+                    at_write.chain(at_call.into_iter().flatten()).collect(),
+                )
             }
         };
-        // The object written is the summary owner's own `self`: a lock of `self` held up the
-        // chain is the object's own along calls passing `self`.
-        let owner_self = site.obj_params & 1 != 0;
-        let at_write = through_self || site.via_chain.is_empty() && owner_self;
+        let at_write = through_self || chain.is_empty() && own_self;
         if (self.keys(cx, lock, class.as_deref(), at_write)).any(|w| held.contains(&w)) {
             return true;
         }
-        let wanted = self.keys(cx, lock, class.as_deref(), at_write || owner_self);
-        self.held_along(wanted.collect(), site.via_chain.iter().map(|h| &**h), key)
-    }
-
-    /// Whether the propagated write `site` of `key`'s summary holds `lock`: every merged path
-    /// held a lock matching `lock` (`site.held_locks`) and the representative `via_chain` holds
-    /// it, or `key` is a private non-escaping function whose every caller holds `lock`.
-    pub(crate) fn holds_propagated(
-        &self,
-        cx: &CheckContext<'k>,
-        lock: &LockSpec,
-        (key, writer): (&'k FuncKey, Option<&FuncKey>),
-        site: &PropagatedFieldWrite,
-    ) -> bool {
-        if !self.propagated_locks_hold(cx, lock, (key, writer), site) {
-            return false;
-        }
-        let class = writer.and_then(guarded::defining_class);
-        let named = |l: &LockKey| self.conditions.lock_of(cx.decls, class.as_deref(), l);
-        let facts = writer.and_then(|w| cx.index.summary(w)?.guarded.as_deref());
-        let writer_span = writer.and_then(|w| {
-            let fqn = w.fqn();
-            (site.origins.iter())
-                .find(|o| o.writer == fqn)
-                .map(|o| o.place.span)
-        });
-        let locked = writer_span
-            .and_then(|span| facts.and_then(|g| g.locked_writes.iter().find(|w| w.span == span)));
-        let (through_self, held): (bool, Vec<LockKey>) = match locked {
-            Some(w) => (
-                matches!(w.state, StateKey::Attr { .. }),
-                w.locks.iter().map(named).collect(),
-            ),
-            None => {
-                let at_write = writer_span.into_iter().flat_map(|span| {
-                    (facts.into_iter())
-                        .flat_map(|g| &g.locked_field_writes)
-                        .filter(move |w| w.span == span)
-                        .flat_map(|w| w.locks.iter().map(named))
-                });
-                let at_call = writer.into_iter().flat_map(|w| {
-                    writer_span
-                        .into_iter()
-                        .flat_map(|span| self.at(w, span))
-                        .flat_map(|c| c.locks.iter().cloned())
-                });
-                (false, at_write.chain(at_call).collect())
-            }
-        };
-        if (self.keys(cx, lock, class.as_deref(), through_self)).any(|w| held.contains(&w)) {
-            return true;
-        }
-        let owner_self = site.obj.may_be_own_self();
-        let wanted = self.keys(cx, lock, class.as_deref(), through_self || owner_self);
-        self.held_along(wanted.collect(), site.via_chain.iter().map(|h| &**h), key)
+        let wanted = self.keys(cx, lock, class.as_deref(), at_write || own_self);
+        self.held_along(wanted.collect(), chain.iter().map(|h| &**h), key)
     }
 
     fn propagated_locks_hold(
@@ -256,10 +272,12 @@ impl<'k> HeldLocks<'k> {
         cx: &CheckContext<'k>,
         lock: &LockSpec,
         (key, writer): (&FuncKey, Option<&FuncKey>),
+        own_self: bool,
         site: &PropagatedFieldWrite,
     ) -> bool {
         for held in site.held_locks.iter() {
             match held {
+                PropagatedLock::Written(_) | PropagatedLock::Param(_) => {}
                 PropagatedLock::SelfAttr {
                     defining_class,
                     attr,
@@ -284,12 +302,7 @@ impl<'k> HeldLocks<'k> {
                     let caller_class = guarded::defining_class(key);
                     if self
                         .keys(cx, lock, writer_class.as_deref(), writer_class.is_some())
-                        .chain(self.keys(
-                            cx,
-                            lock,
-                            caller_class.as_deref(),
-                            site.obj.may_be_own_self(),
-                        ))
+                        .chain(self.keys(cx, lock, caller_class.as_deref(), own_self))
                         .any(|w| w == actual)
                     {
                         return true;
@@ -300,12 +313,7 @@ impl<'k> HeldLocks<'k> {
         is_private(&key.qualname)
             && !self.escaping.contains(key)
             && self
-                .keys(
-                    cx,
-                    lock,
-                    guarded::defining_class(key).as_deref(),
-                    site.obj.may_be_own_self(),
-                )
+                .keys(cx, lock, guarded::defining_class(key).as_deref(), own_self)
                 .any(|w| self.every_call_holds(&w).contains(key))
     }
 
@@ -336,7 +344,8 @@ impl<'k> HeldLocks<'k> {
 
     /// The keys of `lock` ([`LockSpec::keys`]) in the names of a method of `class` (`None`
     /// outside a class), each as the lock it takes, as the held locks are named: a condition
-    /// the contract names is the lock it is made on ([`Conditions::lock_of`]).
+    /// the contract names is the lock it is made on ([`Conditions::lock_of`]). An attribute of
+    /// the same name in a project class the contract does not name is another lock.
     fn keys<'s>(
         &'s self,
         cx: &'s CheckContext<'k>,
@@ -344,27 +353,111 @@ impl<'k> HeldLocks<'k> {
         class: Option<&'s str>,
         through_self: bool,
     ) -> impl Iterator<Item = LockKey> + 's {
-        (lock.keys(through_self)).map(move |k| self.conditions.lock_of(cx.decls, class, &k))
+        // A function nested in a method has the method's `self`.
+        let method = class.and_then(|c| c.split_once(".<locals>"));
+        let around = method.and_then(|(method, _)| Some(method.rsplit_once('.')?.0));
+        let own = [class, around].into_iter().flatten();
+        let another = (own.filter(|c| cx.decls.is_project_class(c)).take(1))
+            .any(|c| !lock.holders.contains(c));
+        (lock.keys(through_self && !another))
+            .map(move |k| self.conditions.lock_of(cx.decls, class, &k))
     }
 
-    /// Whether `reader` holds `lock` at its read at `span`, of an object it reads through its
-    /// own `self` (`through_self`: the lock may be the attribute of `self`) or not.
+    /// Whether one of `held` is `lock` as an attribute of the object of `class` written.
+    fn holds_written(
+        &self,
+        cx: &CheckContext<'k>,
+        lock: &LockSpec,
+        class: &str,
+        held: &[PropagatedLock],
+    ) -> bool {
+        held.iter().any(|held| match held {
+            PropagatedLock::Written(attr) => self.own_is(cx, lock, class, attr),
+            _ => false,
+        })
+    }
+
+    /// Whether `access`, of an object of `class`, holds `lock` as one of the object itself.
+    fn owns_held(
+        &self,
+        cx: &CheckContext<'k>,
+        lock: &LockSpec,
+        class: &str,
+        access: &LockedAccess,
+    ) -> bool {
+        (access.own.iter()).any(|own| self.own_is(cx, lock, class, own))
+    }
+
+    /// Whether a call of `chain` holds the lock of the very object `read` reads, which each
+    /// function of it hands on as its parameter: `param` of the reader
+    /// ([`heki_effect::RareOrigin::own_locks`]).
+    fn own_held_along(
+        &self,
+        cx: &CheckContext<'k>,
+        lock: &LockSpec,
+        (read, mut param): (&TypedFieldReadSite, Option<u8>),
+        chain: &[CallHop],
+    ) -> bool {
+        for hop in chain.iter().rev() {
+            let Some(p) = param else { return false };
+            let args: Vec<&ArgOrigin> = (self.at(&hop.caller, hop.span))
+                .flat_map(|c| c.site.project_callees())
+                .filter(|bc| bc.callee.fqn() == hop.callee)
+                .filter_map(|bc| bc.params.get(usize::from(p)))
+                .collect();
+            let holds = |arg: &&ArgOrigin| {
+                let mut own = arg
+                    .rare()
+                    .own_locks
+                    .iter()
+                    .filter(|(field, _)| field.is_none());
+                own.any(|(_, own)| self.own_is(cx, lock, &read.class_qualname, own))
+            };
+            if !args.is_empty() && args.iter().all(holds) {
+                return true;
+            }
+            let handed = args.first().and_then(|arg| arg.held_param());
+            param = handed
+                .filter(|of| args.iter().all(|arg| arg.held_param() == Some(of)))
+                .and_then(|(q, field)| field.is_none().then_some(*q));
+        }
+        false
+    }
+
+    /// Whether `lock` is the one the attribute `own` of an object of `class` holds: the object
+    /// accessed is then guarded by its own lock, whoever's `self` it is.
+    fn own_is(&self, cx: &CheckContext<'k>, lock: &LockSpec, class: &str, own: &str) -> bool {
+        let own = LockKey::SelfAttr(own.to_owned());
+        let held = self.conditions.lock_of(cx.decls, Some(class), &own);
+        self.keys(cx, lock, Some(class), true).any(|w| w == held)
+    }
+
+    /// Whether `reader` holds `lock` at its read at `span`: of an attribute (`read`: the lock may
+    /// be one of the object read, as the reader's own `self` is) or of another name (`None`).
     pub(crate) fn holds_at_read(
         &self,
         cx: &CheckContext<'k>,
         lock: &LockSpec,
         (reader, span): (&FuncKey, Span),
-        through_self: bool,
+        read: Option<&TypedFieldReadSite>,
     ) -> bool {
         let class = guarded::defining_class(reader);
-        let facts = cx.index.summary(reader).and_then(|s| s.guarded.as_deref());
-        let locked = facts.and_then(|g| g.locked_reads.iter().find(|r| r.span == span));
-        locked.is_some_and(|r| {
-            let held: Vec<LockKey> = (r.locks.iter())
+        self.access_of(cx, (reader, span)).is_some_and(|access| {
+            let held: Vec<LockKey> = (access.locks.iter())
                 .map(|l| self.conditions.lock_of(cx.decls, class.as_deref(), l))
                 .collect();
-            (self.keys(cx, lock, class.as_deref(), through_self)).any(|w| held.contains(&w))
+            let through_self = read.is_some() && access.param == Some(0);
+            read.is_some_and(|r| self.owns_held(cx, lock, &r.class_qualname, access))
+                || (self.keys(cx, lock, class.as_deref(), through_self)).any(|w| held.contains(&w))
         })
+    }
+
+    fn access_of(
+        &self,
+        cx: &CheckContext<'k>,
+        (function, span): (&FuncKey, Span),
+    ) -> Option<&'k LockedAccess> {
+        cx.index.summary(function)?.guarded.as_deref()?.access(span)
     }
 
     /// Whether a read of `reader` that does not hold `lock` itself holds it through the calls
@@ -373,11 +466,15 @@ impl<'k> HeldLocks<'k> {
         &self,
         cx: &CheckContext<'k>,
         lock: &LockSpec,
-        (reader, through_self): (&FuncKey, bool),
+        (reader, read): (&FuncKey, Option<&TypedFieldReadSite>),
         (top, chain): (&FuncKey, &[CallHop]),
     ) -> bool {
+        let param = read.and_then(|r| self.access_of(cx, (reader, r.span))?.param);
+        if read.is_some_and(|read| self.own_held_along(cx, lock, (read, param), chain)) {
+            return true;
+        }
         let class = guarded::defining_class(reader);
-        let wanted = self.keys(cx, lock, class.as_deref(), through_self);
+        let wanted = self.keys(cx, lock, class.as_deref(), param == Some(0));
         self.held_along(wanted.collect(), chain.iter(), top)
     }
 
@@ -432,15 +529,16 @@ impl<'k> HeldLocks<'k> {
     /// call there holds the same locks and passes no `self`. The generators one helper call
     /// iterates (`drain(self._count(), peer._count())`) each give a call at the helper call's
     /// span that the hop names alike: calls disagreeing leave the hop ambiguous, which claims
-    /// no missing lock. The hop holds the locks held at any of them, and binds the caller's
-    /// `self` when one of them does. A write through another object (`peer`) asks for no lock
-    /// of `self` (`obj_params`), so it is judged without the binding.
+    /// no missing binding. The hop binds the caller's `self` when one of them does, and holds
+    /// what each of them holds: they differ where the call is one of a `finally` body, built
+    /// once per way out of its `try`. A write through another object (`peer`) asks for no lock
+    /// of `self`, so it is judged without the binding.
     fn call_of(&self, caller: &FuncKey, hop: &CallHop) -> Option<(Vec<LockKey>, bool)> {
         let calls: Vec<&HeldCall<'k>> = self.at(caller, hop.span).collect();
         let binding = |call: &HeldCall<'k>, returned: bool| {
             call.site.project_callees().iter().find_map(|bc| {
                 let callee = bc.callee.fqn() == hop.callee;
-                let passes = guarded::passes_own_self(call.caller_is_method, bc);
+                let passes = call.passes_self(bc);
                 if returned {
                     (self.returning(&bc.callee, &hop.callee)).map(|own| passes && own)
                 } else {
@@ -449,23 +547,13 @@ impl<'k> HeldLocks<'k> {
             })
         };
         let found = [false, true].into_iter().find_map(|returned| {
-            let bound = (calls.iter()).filter_map(|call| Some((call, binding(call, returned)?)));
-            bound.fold(
-                None,
-                |found: Option<(Vec<LockKey>, bool)>, (call, passes)| {
-                    Some(match found {
-                        None => (call.locks.to_vec(), passes),
-                        Some((mut locks, any)) => {
-                            let more = call.locks.iter().filter(|l| !locks.contains(l));
-                            let more: Vec<LockKey> = more.cloned().collect();
-                            locks.extend(more);
-                            (locks, any || passes)
-                        }
-                    })
-                },
-            )
+            let bound: Vec<(&HeldCall<'k>, bool)> = (calls.iter())
+                .filter_map(|call| Some((*call, binding(call, returned)?)))
+                .collect();
+            let locks = held_by_all(bound.iter().map(|(call, _)| *call))?;
+            Some((locks, bound.iter().any(|(_, passes)| *passes)))
         });
-        found.or_else(|| Some((calls.first()?.locks.to_vec(), false)))
+        found.or_else(|| Some((held_by_all(calls.into_iter())?, false)))
     }
 
     /// Whether `function` returns the result of a call of `callee`, and if so whether each
@@ -476,7 +564,7 @@ impl<'k> HeldLocks<'k> {
         for call in calls {
             for bc in call.site.project_callees() {
                 if bc.callee.fqn() == callee {
-                    let own = guarded::passes_own_self(call.caller_is_method, bc);
+                    let own = call.passes_self(bc);
                     found = Some(found.unwrap_or(true) && own);
                 }
             }
@@ -506,7 +594,7 @@ impl<'k> HeldLocks<'k> {
                         caller: &call.site.caller,
                         held: !call.locks.is_empty(),
                         locks: &call.locks,
-                        passes_self: guarded::passes_own_self(call.caller_is_method, bc),
+                        passes_self: call.passes_self(bc),
                     });
                 }
             }

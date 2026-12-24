@@ -9,8 +9,8 @@
 use super::{Through, bound_params, extend_chain, indirect_writes, is_fqn_of, may_keep_at_call};
 use crate::guarded::{self, LockKey, StateKey};
 use crate::{
-    BoundCallee, CallHop, CallSite, Construction, EffectSummary, EntryKey, Facts, FuncKey,
-    ProjectIndex, SharedChain, TypedFieldWrite, TypedFieldWriteSite, WriteKind, zero_hop_spans,
+    BoundCallee, CallHop, CallSite, EffectSummary, EntryKey, Facts, FuncKey, NewArg, ProjectIndex,
+    SharedChain, SiteRole, TypedFieldWrite, TypedFieldWriteSite, WriteKind, zero_hop_spans,
 };
 use heki_ast::{Place, Span};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -58,7 +58,7 @@ impl TypedFieldWriteSite {
         obj_params: u64,
         fresh: bool,
         key: Option<String>,
-        construction: Construction,
+        construction: NewArg,
         through_protocol: bool,
         key_from: EntryKey,
     ) -> Self {
@@ -77,6 +77,7 @@ impl TypedFieldWriteSite {
             key_from,
             passed: false,
             indirect: None,
+            accessor: None,
         }
     }
 }
@@ -273,7 +274,8 @@ impl ObjectTarget {
     }
 }
 
-/// A named thread lock carried on a propagated write (`OptInFacts::guards_writes`).
+/// What every path to a propagated write has: a named thread lock held, or the parameter that
+/// the written object is (`OptInFacts::guards_writes`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PropagatedLock {
@@ -284,6 +286,11 @@ pub enum PropagatedLock {
     },
     /// Module global or class attribute lock, fully qualified.
     Global(String),
+    /// The attribute of the written object that holds the lock, in the class written
+    /// (`cache.lock` for a write of `cache.data`).
+    Written(String),
+    /// The written object is this parameter of the function carrying the write, as itself.
+    Param(u8),
 }
 
 fn no_locks(locks: &Arc<[PropagatedLock]>) -> bool {
@@ -311,7 +318,7 @@ pub struct PropagatedFieldWrite {
     pub fresh: bool,
     pub contexts: u64,
     pub obj: ObjectTarget,
-    pub construction: Construction,
+    pub construction: NewArg,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub via_escaping: bool,
     #[serde(default, skip_serializing_if = "is_zero_binding")]
@@ -415,7 +422,7 @@ pub(crate) struct OwnTemplate {
     fresh: bool,
     contexts: u64,
     obj_params: u64,
-    construction: Construction,
+    construction: NewArg,
     writer: String,
     writer_host: Option<String>,
     indirect_binding: (u64, u64),
@@ -539,7 +546,7 @@ struct OwnTemplateKey {
     fresh: bool,
     contexts: u64,
     obj_params: u64,
-    construction: Construction,
+    construction: NewArg,
     writer: String,
     writer_host: Option<String>,
     indirect_binding: (u64, u64),
@@ -559,19 +566,13 @@ fn build_own_templates(
         .flatten();
 
     let mut locked_writes_by_span: FxHashMap<Span, (bool, &[LockKey])> = FxHashMap::default();
-    let mut locked_fields_by_span: FxHashMap<Span, Vec<&LockKey>> = FxHashMap::default();
-    if guards_writes && let Some(g) = callee_summary.guarded.as_deref() {
+    let guard_facts = (callee_summary.guarded.as_deref()).filter(|_| guards_writes);
+    if let Some(g) = guard_facts {
         for lw in &g.locked_writes {
             let through_self = matches!(lw.state, StateKey::Attr { .. });
             locked_writes_by_span
                 .entry(lw.span)
                 .or_insert((through_self, lw.locks.as_slice()));
-        }
-        for lfw in &g.locked_field_writes {
-            locked_fields_by_span
-                .entry(lfw.span)
-                .or_default()
-                .extend(lfw.locks.iter());
         }
     }
 
@@ -588,7 +589,7 @@ fn build_own_templates(
                 w,
                 defining_class.as_deref(),
                 &locked_writes_by_span,
-                &locked_fields_by_span,
+                guard_facts.and_then(|g| g.access(w.place.span)),
             )
         } else {
             empty_locks()
@@ -699,19 +700,21 @@ fn seed_locks_for_own(
     w: &TypedFieldWriteSite,
     defining_class: Option<&str>,
     locked_writes: &FxHashMap<Span, (bool, &[LockKey])>,
-    locked_fields: &FxHashMap<Span, Vec<&LockKey>>,
+    access: Option<&guarded::LockedAccess>,
 ) -> Arc<[PropagatedLock]> {
     let mut out = Vec::new();
+    if let Some(access) = access {
+        out.extend(access.own.iter().cloned().map(PropagatedLock::Written));
+        out.extend(access.param.map(PropagatedLock::Param));
+    }
     if let Some(&(through_self, locks)) = locked_writes.get(&w.place.span) {
         for lock in locks {
             push_lock(&mut out, lock, defining_class, through_self);
         }
         return finalize_locks(out);
     }
-    if let Some(locks) = locked_fields.get(&w.place.span) {
-        for lock in locks {
-            push_lock(&mut out, lock, defining_class, false);
-        }
+    for lock in access.iter().flat_map(|a| &a.locks) {
+        push_lock(&mut out, lock, defining_class, false);
     }
     if let Some(meta) = w.indirect.as_deref() {
         out.extend(meta.held_locks.iter().cloned());
@@ -719,33 +722,60 @@ fn seed_locks_for_own(
     finalize_locks(out)
 }
 
+/// What the call `site` tells of the object it binds to parameter `param` of the callee, or
+/// whose attribute `field` it binds: the locks of the object it holds, and the parameter of the
+/// caller the object is.
+fn object_in_caller<'g>(
+    (site, bc): (&'g CallSite, &'g BoundCallee),
+    param: u8,
+    field: Option<&'g str>,
+) -> impl Iterator<Item = PropagatedLock> + use<'g> {
+    let direct = site.role == SiteRole::Call;
+    let arg = bc.params.get(usize::from(param)).into_iter();
+    arg.flat_map(move |arg| {
+        let own =
+            (arg.rare().own_locks.iter()).filter(move |(f, _)| direct && f.as_deref() == field);
+        let param =
+            (arg.held_param().into_iter()).filter(move |(_, attr)| attr.as_deref() == field);
+        own.map(|(_, lock)| PropagatedLock::Written(lock.clone()))
+            .chain(param.map(|(p, _)| PropagatedLock::Param(*p)))
+    })
+}
+
+/// What every path to a write has, `base` in the callee, in the caller's names, with the locks
+/// the caller holds at the call.
 fn locks_in_caller(
     guards_writes: bool,
     base: &Arc<[PropagatedLock]>,
-    site: &CallSite,
-    bc: &BoundCallee,
+    (site, bc): (&CallSite, &BoundCallee),
     caller_is_method: bool,
     caller_class: Option<&str>,
-    caller_obj: ObjectTarget,
 ) -> Arc<[PropagatedLock]> {
     if !guards_writes {
         return empty_locks();
     }
-    let Some(held) = site.held_locks.as_deref().filter(|h| !h.is_empty()) else {
-        return Arc::clone(base);
-    };
-    let allow_self = caller_obj.may_be_own_self() && guarded::passes_own_self(caller_is_method, bc);
-    let mut extra = Vec::new();
-    for lock in held {
-        push_lock(&mut extra, lock, caller_class, allow_self);
+    let param = base.iter().find_map(|l| match l {
+        PropagatedLock::Param(p) => Some(*p),
+        _ => None,
+    });
+    let object = param
+        .into_iter()
+        .flat_map(|p| object_in_caller((site, bc), p, None));
+    let mut here: Vec<PropagatedLock> = object.collect();
+    let allow_self = caller_is_method && here.contains(&PropagatedLock::Param(0));
+    for lock in site.held_locks.iter().flatten() {
+        push_lock(&mut here, lock, caller_class, allow_self);
     }
-    if extra.is_empty() || extra.iter().all(|l| base.binary_search(l).is_ok()) {
+    here.extend(
+        (base.iter())
+            .filter(|l| !matches!(l, PropagatedLock::Param(_)))
+            .cloned(),
+    );
+    let locks = finalize_locks(here);
+    if locks == *base {
         return Arc::clone(base);
     }
-    let mut merged = Vec::with_capacity(base.len() + extra.len());
-    merged.extend(base.iter().cloned());
-    merged.extend(extra);
-    finalize_locks(merged)
+    locks
 }
 
 fn binding_for_callee(bc: &BoundCallee, class_qualname: &str, attr: &str) -> (u64, u64) {
@@ -861,7 +891,7 @@ impl OriginAcc {
 
 struct BucketEntry {
     held_locks: Arc<[PropagatedLock]>,
-    construction: Construction,
+    construction: NewArg,
     via_chain: SharedChain,
     origins: OriginAcc,
 }
@@ -875,7 +905,7 @@ struct ObjGroup {
 
 impl ObjGroup {
     fn insert(&mut self, incoming: BucketEntry, merge_same_state: bool) {
-        let is_fresh = incoming.construction == Construction::Yes;
+        let is_fresh = incoming.construction.is_new();
         let already_widened = if is_fresh {
             self.widened_fresh
         } else {
@@ -885,7 +915,7 @@ impl ObjGroup {
             && let Some(existing) = self
                 .entries
                 .iter_mut()
-                .find(|e| (e.construction == Construction::Yes) == is_fresh)
+                .find(|e| e.construction.is_new() == is_fresh)
         {
             existing.held_locks = intersect_locks(&existing.held_locks, &incoming.held_locks);
             merge_into(existing, incoming);
@@ -1173,8 +1203,13 @@ fn propagated_order(a: &PropagatedFieldWrite, b: &PropagatedFieldWrite) -> Order
         .then_with(|| chain_cmp(&a.via_chain, &b.via_chain))
 }
 
-fn join_construction(a: &Construction, b: &Construction) -> Construction {
-    if a == b { a.clone() } else { Construction::No }
+fn join_construction(a: &NewArg, b: &NewArg) -> NewArg {
+    match (a, b) {
+        _ if a == b => a.clone(),
+        // The least kind.
+        _ if a.is_new() && b.is_new() => a.min(b).clone(),
+        _ => NewArg::Old,
+    }
 }
 
 /// Earliest source-order chain comparison: `(path, span, callee, caller)` per hop.
@@ -1238,9 +1273,9 @@ struct PartitionedLocks {
 }
 
 /// Reduce entries sharing one `(BucketKey, obj)`: merge identical `(held_locks, origins)` first
-/// (joining `Construction::Yes` + `No` on the exact same origins), then reduce `Construction::Yes`
-/// and non-`Yes` partitions independently so widening locks on fresh calls never strips a lock
-/// from non-fresh calls.
+/// (joining the constructions on the exact same origins), then reduce the writes of new objects
+/// and the others independently so widening locks on fresh calls never strips a lock from
+/// non-fresh calls.
 fn reduce_locks_partitioned(
     entries: Vec<BucketEntry>,
     (prior_fresh, prior_non_fresh): (Option<&LockSet>, Option<&LockSet>),
@@ -1259,9 +1294,8 @@ fn reduce_locks_partitioned(
             merged.push(incoming);
         }
     }
-    let (fresh_part, non_fresh_part): (Vec<BucketEntry>, Vec<BucketEntry>) = merged
-        .into_iter()
-        .partition(|e| e.construction == Construction::Yes);
+    let (fresh_part, non_fresh_part): (Vec<BucketEntry>, Vec<BucketEntry>) =
+        merged.into_iter().partition(|e| e.construction.is_new());
     let (mut out, fresh) = reduce_locks_part(fresh_part, prior_fresh, force_fresh);
     let (non_fresh_out, non_fresh) =
         reduce_locks_part(non_fresh_part, prior_non_fresh, force_non_fresh);
@@ -1315,18 +1349,19 @@ fn reduce_locks_part(
     (vec![combined], Some(locks))
 }
 
+/// What the object of a callee's write of `kind` is in the caller.
 fn map_construction(
-    construction: &Construction,
+    (construction, kind): (&NewArg, WriteKind),
     here: Option<&super::Resolver<'_>>,
     site: &CallSite,
     bc: &BoundCallee,
-) -> Construction {
+) -> NewArg {
     match (construction, here) {
-        (Construction::Yes, Some(_)) => Construction::Yes,
-        (Construction::Param { param, own, cond }, Some(r)) => {
-            r.through_param((site, bc), *param, *own, cond, false)
+        (NewArg::Param { param, cond }, Some(r)) => {
+            (r.through_param((site, bc), *param, cond, false)).of_write(kind)
         }
-        _ => Construction::No,
+        (made, Some(_)) if made.is_new() => made.clone(),
+        _ => NewArg::Old,
     }
 }
 
@@ -1360,9 +1395,9 @@ pub(super) fn transfer_typed_writes(
             (Through::Instance | Through::Items, Some(r))
                 if !may_keep_at_call(facts, w.param, site, bc) =>
             {
-                r.through_arg(Some(w.origin), true)
+                r.through_arg(Some(w.origin)).of_write(w.kind)
             }
-            _ => Construction::No,
+            _ => NewArg::Old,
         };
         let via_chain = w.via_chain(lead);
         let binding = if w.kind.through_helper() {
@@ -1371,9 +1406,10 @@ pub(super) fn transfer_typed_writes(
             (0, 0)
         };
         let held_locks = if guards_writes {
-            let allow_self =
-                w.obj_params & 1 != 0 && guarded::passes_own_self(caller_is_method, bc);
-            let mut locks = Vec::new();
+            let field = (w.through == Through::Field).then_some(w.attr);
+            let mut locks: Vec<PropagatedLock> =
+                object_in_caller((site, bc), w.param, field).collect();
+            let allow_self = caller_is_method && locks.contains(&PropagatedLock::Param(0));
             for lock in site.held_locks.iter().flatten() {
                 push_lock(&mut locks, lock, caller_class.as_deref(), allow_self);
             }
@@ -1402,6 +1438,7 @@ pub(super) fn transfer_typed_writes(
             key_from: EntryKey::Written,
             passed: false,
             indirect,
+            accessor: None,
         };
         match w.keys {
             Some(keys) => {
@@ -1428,15 +1465,13 @@ pub(super) fn transfer_typed_writes(
             continue;
         }
         let caller_obj = ObjectTarget::May(bound_params(tmpl.obj_params, bc));
-        let construction = map_construction(&tmpl.construction, here, site, bc);
+        let construction = map_construction((&tmpl.construction, tmpl.kind), here, site, bc);
         let held_locks = locks_in_caller(
             guards_writes,
             &tmpl.seed_locks,
-            site,
-            bc,
+            (site, bc),
             caller_is_method,
             caller_class.as_deref(),
-            caller_obj,
         );
         let via_chain = extend_chain(lead, &tmpl.via_chain, rewrite);
         let via_escaping = own_templates.via_chain_escapes(&via_chain, via_chain.len(), tmpl.kind);
@@ -1515,15 +1550,13 @@ pub(super) fn transfer_typed_writes(
             continue;
         }
         let caller_obj = w.obj.in_caller(bc);
-        let construction = map_construction(&w.construction, here, site, bc);
+        let construction = map_construction((&w.construction, w.kind), here, site, bc);
         let held_locks = locks_in_caller(
             guards_writes,
             &w.held_locks,
-            site,
-            bc,
+            (site, bc),
             caller_is_method,
             caller_class.as_deref(),
-            caller_obj,
         );
         let via_chain = extend_chain(lead, &w.via_chain, rewrite);
         let via_escaping =
@@ -1614,22 +1647,18 @@ pub(crate) fn insert_own_site(s: &mut EffectSummary, owner: &FuncKey, site: Type
     if origin.is_some_and(|o| is_fqn_of(o, owner)) {
         return;
     }
-    let first = TypedFieldWriteSite {
-        class_qualname: site.class_qualname.clone(),
-        attr: site.attr.clone(),
-        kind: site.kind,
-        place: site.place.clone(),
-        via_chain: Vec::new(),
-        obj_params: 0,
-        fresh: false,
-        key: None,
-        construction: Construction::No,
-        contexts: 0,
-        through_protocol: false,
-        key_from: EntryKey::Written,
-        passed: false,
-        indirect: None,
-    };
+    let first = TypedFieldWriteSite::direct(
+        site.class_qualname.clone(),
+        site.attr.clone(),
+        site.kind,
+        site.place.clone(),
+        0,
+        false,
+        None,
+        NewArg::Old,
+        false,
+        EntryKey::Written,
+    );
     let existing = s
         .typed_field_write_sites
         .own

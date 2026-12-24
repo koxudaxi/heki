@@ -462,7 +462,11 @@ fn digest_of<'a>(
             }
         }
         let flows = file.flows.get(key).filter(|_| owners.invalidation);
-        let writes: Vec<_> = flows.into_iter().flat_map(|f| &f.writes).collect();
+        let writes: Vec<_> = flows
+            .into_iter()
+            .flatten()
+            .flat_map(|f| &f.writes)
+            .collect();
         for w in &writes {
             facts.insert(fingerprint((
                 key,

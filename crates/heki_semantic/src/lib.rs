@@ -112,9 +112,8 @@ pub struct ClassInfo {
     /// `Base[int]`), or `None` for another expression (`with_metaclass(Meta)`, `*bases`), whose
     /// class heki cannot name.
     pub bases: Vec<Option<String>>,
-    /// The bases a subscript passes names only (`Generic[K, T]`): the index of the base among
-    /// `bases`, and the dotted names in order. A subscript holding another expression
-    /// (`Generic[*Ts]`, `Base[list[T]]`) is left out.
+    /// The bases with a subscript (`Generic[K, T]`): the index of the base among `bases`, and the
+    /// dotted names in order, none where it holds another expression (`Base[list[T]]`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub base_type_args: Vec<(usize, Vec<String>)>,
 
@@ -2086,15 +2085,16 @@ fn expr_dotted_name(expr: &Expr) -> Option<String> {
     }
 }
 
-/// The dotted names a subscript passes (`Generic[K, T]`), when it passes names only.
+/// The dotted names a subscript passes (`Generic[K, T]`), none when it passes more than names.
 fn subscript_names(expr: &Expr) -> Option<Vec<String>> {
-    let Expr::Subscript(s) = expr else {
-        return None;
+    let passed = &*expr.as_subscript_expr()?.slice;
+    // The dotted name of `list[T]` is the one of `list`.
+    let name = |e: &Expr| expr_dotted_name(e).filter(|_| !e.is_subscript_expr());
+    let names = match passed {
+        Expr::Tuple(t) => t.elts.iter().map(name).collect(),
+        one => name(one).map(|name| vec![name]),
     };
-    match &*s.slice {
-        Expr::Tuple(t) => t.elts.iter().map(expr_dotted_name).collect(),
-        one => Some(vec![expr_dotted_name(one)?]),
-    }
+    names.or_else(|| Some(Vec::new()))
 }
 
 /// The names of a type parameter list, by position ([`ClassInfo::type_params`]): those before

@@ -378,3 +378,90 @@ fn a_symbol_outside_the_project_read_holding_a_module_lock_is_allowed() {
         "{diags:#?}"
     );
 }
+
+/// Reads of an object under its own lock, and under the lock of another object.
+const OWN_LOCK: &str = r#"import threading
+
+
+class Cache:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.data: list[int] = []
+
+
+class App:
+    def __init__(self, cache: Cache) -> None:
+        self.cache = cache
+
+    def count(self) -> int:
+        with self.cache.lock:
+            return len(self.cache.data)
+
+
+def parameter(cache: Cache) -> int:
+    with cache.lock:
+        return len(cache.data)
+
+
+def loop(caches: list[Cache]) -> int:
+    total = 0
+    for cache in caches:
+        with cache.lock:
+            total += len(cache.data)
+    return total
+
+
+def another(a: Cache, b: Cache) -> int:
+    with b.lock:
+        return len(a.data)
+
+
+def rebound(cache: Cache, other: Cache) -> int:
+    with cache.lock:
+        cache = other
+        return len(cache.data)
+
+
+def _count(cache: Cache) -> int:
+    return len(cache.data)
+
+
+def _count_twice(first: int, cache: Cache) -> int:
+    return first + _count(cache)
+
+
+def helped(cache: Cache) -> int:
+    with cache.lock:
+        return _count(cache) + _count_twice(1, cache)
+
+
+def helped_by_another(cache: Cache, other: Cache) -> int:
+    with other.lock:
+        return _count_twice(1, cache)
+"#;
+
+#[test]
+fn the_lock_of_the_object_read_guards_it() {
+    let p = Project::new("ro_guard_own");
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "pkg"
+
+[[tool.heki.read-owners]]
+name = "data"
+targets = ["pkg.cache.Cache.data"]
+guarded-by = "pkg.cache.Cache.lock"
+"#,
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/cache.py", OWN_LOCK);
+    assert_eq!(
+        found(&diagnostics(&p, &["--select", "MUT203"])),
+        [
+            d("MUT203", "pkg/cache.py", 34, "another"),
+            d("MUT203", "pkg/cache.py", 40, "rebound"),
+            d("MUT203", "pkg/cache.py", 58, "helped_by_another"),
+        ]
+    );
+}

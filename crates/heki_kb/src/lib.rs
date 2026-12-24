@@ -26,10 +26,14 @@ use thiserror::Error;
 #[cfg(test)]
 mod ecosystem_mirror;
 pub mod environment_rows;
+mod raising;
+pub mod results;
 pub mod sqlite;
+mod state_classes;
 pub mod stubs;
 mod waits;
 pub use environment_rows::{EnvironmentReads, EnvironmentRows, Seen};
+pub use results::{RowItems, SELF_ITEMS_SUFFIX, SELF_RETURN_TYPE, depends_on_call, split_items};
 pub use stubs::{
     OwnedStubTable, StubCall, StubKind, StubLayers, StubMember, StubRows, StubSource, StubTable,
     TypeOrigin,
@@ -100,6 +104,8 @@ pub enum KbError {
         "invalid nondeterminism `{0}` in user ecosystem override (`\"clock\"`, `\"random\"`, or `false`)"
     )]
     InvalidNondeterminism(String),
+    #[error("invalid return-type `{0}` in user ecosystem override")]
+    InvalidReturnType(String),
 }
 
 impl Explain for KbError {
@@ -148,6 +154,9 @@ impl Explain for KbError {
                     value: (value != "true").then(|| value.clone()),
                     ..entry("nondeterminism", value)
                 }),
+            Self::InvalidReturnType(text) => problem
+                .help("name a class (`sqlite3.Connection`), `Self`, a type argument of the receiver (`~0`), a value the call passes (`$cls()`: an instance of the class passed as `cls`), or a class holding them (`mypkg.db.Rows[$cls()]`)")
+                .setting(entry("return-type", text)),
             Self::AttributeTypeWithCallKeys(symbol) => problem
                 .help("describe reading the attribute and calling what it gives in two entries: one with `attribute-type`, one with the call's keys for the class it names")
                 .setting(entry("symbol", symbol)),
@@ -741,7 +750,8 @@ pub struct EcosystemEntry {
     pub sets_receiver_state: Option<Vec<ArgCase>>,
     /// The method's parameters after the receiver, in order (`prefix`, `adapter` of
     /// `requests.Session.mount`): a call whose receiver heki cannot type is taken for one of the
-    /// method's [`Self::sets_receiver_state`] only when its arguments bind to them.
+    /// method's [`Self::sets_receiver_state`] only when its arguments bind to them, and a
+    /// [`Self::return_type`] naming one reads it at its position.
     pub params: Vec<String>,
     /// Other names an import gives the class by (a re-export: `django.db.models.QuerySet` of
     /// `django.db.models.query.QuerySet`): a project class deriving from one derives from this
@@ -769,8 +779,12 @@ pub struct EcosystemEntry {
     pub opaque_to_layer3: bool,
     /// Optional instance class returned by a factory function or method
     /// (e.g. `sqlite3.connect` -> `sqlite3.Connection`, `sqlite3.Connection.cursor` -> `sqlite3.Cursor`),
-    /// or [`SELF_RETURN_TYPE`] for a method returning an instance of its receiver's class.
+    /// or [`SELF_RETURN_TYPE`] for a method returning an instance of its receiver's class. It may
+    /// name what the call decides ([`depends_on_call`]).
     pub return_type: Option<String>,
+    /// What an instance of the class holds, in the words of [`Self::return_type`] (`~0`): what
+    /// iterating it gives, and what a subscript by one position gives.
+    pub item_type: Option<String>,
     /// `EFF106`: a `with` block over an instance of this class (a synchronous `threading` lock)
     /// or over the result of this call (a DB transaction starter such as
     /// `sqlalchemy.orm.Session.begin`) holds a lock or a transaction. Async locks are never
@@ -1737,90 +1751,6 @@ impl EcosystemEntry {
     pub fn emits_in(&self, case: Option<&ArgCase>) -> Emits {
         case.and_then(|c| c.emits).unwrap_or(self.emits)
     }
-
-    /// The call returns the coroutine of an `async def` that hands back what the callable it is
-    /// handed returns ([`Self::result_of`] without a future's `return_type`): what it does with
-    /// that callable happens once the coroutine runs (`asyncio.to_thread(f)`), not at the call.
-    pub fn returns_coroutine(&self) -> bool {
-        self.result_of.is_some() && self.return_type.is_none()
-    }
-
-    /// The class of what the call returns, when the catalog names one.
-    pub fn return_type_in<'e>(&'e self, case: Option<&'e ArgCase>) -> Option<&'e str> {
-        self.declared_return_in(case)
-            .filter(|t| *t != SELF_RETURN_TYPE)
-            .map(|t| split_items(t).0)
-    }
-
-    /// The class of what a call passing `arg` (as for [`Self::case_for`]) returns: its
-    /// case's or its own, or that of the file object a call opening a file returns.
-    pub fn result_class(
-        &self,
-        mut arg: impl FnMut(Option<u8>, Option<&str>) -> Option<ArgFact>,
-    ) -> Option<&str> {
-        self.return_type_in(self.case_for(&mut arg))
-            .or_else(|| Some(self.file_object.as_ref()?.class(arg)))
-    }
-
-    /// Whether the items of what the call returns are instances of its receiver's class
-    /// ([`SELF_ITEMS_SUFFIX`]).
-    pub fn returns_receiver_items_in(&self, case: Option<&ArgCase>) -> bool {
-        self.declared_return_in(case)
-            .is_some_and(|t| split_items(t).1 == RowItems::Receiver)
-    }
-
-    /// Whether the method returns an instance of its receiver's class ([`SELF_RETURN_TYPE`]).
-    pub fn returns_receiver_in(&self, case: Option<&ArgCase>) -> bool {
-        self.declared_return_in(case) == Some(SELF_RETURN_TYPE)
-    }
-
-    fn declared_return_in<'e>(&'e self, case: Option<&'e ArgCase>) -> Option<&'e str> {
-        case.and_then(|c| c.return_type.as_deref())
-            .or(self.return_type.as_deref())
-    }
-}
-
-/// The `return_type` of a method returning an instance of its receiver's class: a fluent
-/// builder (`openai.OpenAI.with_options`) called on an instance of a project subclass returns
-/// one of that subclass.
-pub const SELF_RETURN_TYPE: &str = "Self";
-
-/// What a `return_type` or an `[[attributes]]` `type` ends with when the items of the value are
-/// instances of the receiver's class: `typing.Iterator[Self]` (`Path.iterdir`),
-/// `typing.Sequence[Self]` (`Path.parents`).
-pub const SELF_ITEMS_SUFFIX: &str = "[Self]";
-
-/// What the items of the value a `return_type` or an attribute `type` names are.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RowItems<'a> {
-    /// The row does not say.
-    Untracked,
-    /// Instances of the receiver's class ([`SELF_ITEMS_SUFFIX`]).
-    Receiver,
-    /// Instances of the class in the brackets (`builtins.tuple[builtins.str]`); only an
-    /// attribute `type` names one.
-    Of(&'a str),
-}
-
-impl<'a> RowItems<'a> {
-    /// The class the row names for the items ([`RowItems::Of`]).
-    pub fn named(self) -> Option<&'a str> {
-        match self {
-            Self::Of(class) => Some(class),
-            Self::Untracked | Self::Receiver => None,
-        }
-    }
-}
-
-/// The class a `return_type` or an attribute `type` names, and what its items are.
-pub fn split_items(class: &str) -> (&str, RowItems<'_>) {
-    if let Some(container) = class.strip_suffix(SELF_ITEMS_SUFFIX) {
-        return (container, RowItems::Receiver);
-    }
-    match class.strip_suffix(']').and_then(|c| c.split_once('[')) {
-        Some((container, item)) => (container, RowItems::Of(item)),
-        None => (class, RowItems::Untracked),
-    }
 }
 
 /// A validated `[[tool.heki.ecosystem]]` entry: the keys it sets on the entry for `symbol`
@@ -1962,6 +1892,9 @@ impl TryFrom<&EcosystemOverride> for EcosystemPatch {
                 })?))
             }
         };
+        if let Some(text) = (value.return_type.as_ref()).filter(|t| !results::is_well_formed(t)) {
+            return Err(KbError::InvalidReturnType(text.clone()));
+        }
         let patch = Self {
             symbol: value.symbol.clone(),
             effects,
@@ -2861,7 +2794,7 @@ impl EffectiveEcosystemKb {
         for end in ends.filter(a_class) {
             let (class, member) = name.split_at(end);
             let mut names = self.stubs().class_names(class);
-            let listed = (self.class_aliases.get(class)).map_or(class, String::as_str);
+            let listed = self.listed_class(class);
             let aliases = (self.class_aliases.iter()).filter(|(_, of)| *of == listed);
             names.extend(aliases.flat_map(|(alias, of)| [alias.clone(), of.clone()]));
             names.sort_unstable();
@@ -3068,22 +3001,6 @@ impl EffectiveEcosystemKb {
         self.loads_module_names.contains(name)
     }
 
-    /// The library class whose methods the catalog class `class` has
-    /// (`sqlite3.connect(file).cursor()` -> `sqlite3.Cursor`): an instance of `class` is an
-    /// instance of that class in a state the catalog knows (on a file, in memory).
-    pub fn api_class(&self, class: &str) -> Option<&str> {
-        self.api_classes.get(class).map(String::as_str)
-    }
-
-    /// The catalog classes of the library class `library`: its instances in the states the
-    /// catalog knows ([`Self::api_class`]).
-    pub fn states_of<'k>(&'k self, library: &'k str) -> impl Iterator<Item = &'k str> + 'k {
-        self.api_classes
-            .iter()
-            .filter(move |(_, l)| *l == library)
-            .map(|(class, _)| class.as_str())
-    }
-
     /// The catalog classes the library class `class` may be: itself when it has rows, else those
     /// of its package and its name, as it may be one of them under another import path
     /// (`requests.sessions.Session` is `requests.Session`, never `requests.Response`).
@@ -3269,7 +3186,7 @@ impl EffectiveEcosystemKb {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use ExecEffectKind::*;
     use SoundnessParamEffect::*;
@@ -4567,6 +4484,7 @@ mod tests {
             container_abcs(),
             ecosystem_mirror::llm_requests(),
             ecosystem_mirror::event_loop_sdks(),
+            results::mirror::rows(),
             file_process_and_network_rows(),
             cancellation_rows(),
             generator_wrappers(),
@@ -6271,48 +6189,19 @@ mod tests {
                 ),
             ),
             (
-                [
-                    with_prefix(
-                        "logging.Logger",
-                        &[
-                            "debug",
-                            "info",
-                            "warning",
-                            "warn",
-                            "error",
-                            "critical",
-                            "exception",
-                            "log",
-                        ],
-                    ),
-                    with_prefix(
-                        "logging.LoggerAdapter",
-                        &[
-                            "debug",
-                            "info",
-                            "warning",
-                            "warn",
-                            "error",
-                            "critical",
-                            "exception",
-                            "log",
-                        ],
-                    ),
-                    with_prefix(
-                        "logging",
-                        &[
-                            "debug",
-                            "info",
-                            "warning",
-                            "warn",
-                            "error",
-                            "critical",
-                            "exception",
-                            "log",
-                        ],
-                    ),
-                ]
-                .concat(),
+                with_prefix_all(
+                    &["logging.Logger", "logging.LoggerAdapter", "logging"],
+                    &[
+                        "debug",
+                        "info",
+                        "warning",
+                        "warn",
+                        "error",
+                        "critical",
+                        "exception",
+                        "log",
+                    ],
+                ),
                 EcosystemEntry {
                     effects: vec![Output],
                     ..excluded
@@ -9285,6 +9174,7 @@ mod tests {
                     raises,
                     ..expected.clone()
                 };
+                let expected = results::mirror::typed(expected);
                 assert_eq!(kb.lookup(&symbol), Some(&expected), "{symbol}");
                 required.insert(symbol);
             }
@@ -9470,7 +9360,7 @@ mod tests {
 
     /// Whether a result of `class` is typed: the class has catalogued members (methods, or
     /// attributes it types), is itself the fact, or is a builtin type.
-    fn types_a_result(kb: &EffectiveEcosystemKb, class: &str) -> bool {
+    pub(crate) fn types_a_result(kb: &EffectiveEcosystemKb, class: &str) -> bool {
         let members = format!("{class}.");
         kb.entries.keys().any(|k| k.starts_with(&members))
             || kb.attributes.keys().any(|k| k.starts_with(&members))
@@ -9480,6 +9370,8 @@ mod tests {
             // Any module: the class says nothing of the names a value binds, and a call on one
             // is unresolved by design (`resolver::is_any_module`).
             || class == "types.ModuleType"
+            // Its row holds the type of what it closes, which the stub of `__enter__` gives.
+            || class == "contextlib.closing"
     }
 
     /// A `return_type` naming a class without catalogued members (methods, or attributes it
@@ -9499,7 +9391,7 @@ mod tests {
             }
             // Only an attribute `type` names the class of its items: no call reads one.
             let cases = e.cases.iter().flat_map(|c| &c.return_type);
-            for t in e.return_type.iter().chain(cases) {
+            for t in (e.return_type.iter().chain(cases)).filter(|t| !depends_on_call(t)) {
                 assert_eq!(split_items(t).1.named(), None, "{symbol} -> {t}");
             }
         }
@@ -9605,7 +9497,7 @@ mod tests {
                     case.effects.is_some() || case.return_type.is_some() || case.emits.is_some(),
                     "{symbol}"
                 );
-                if let Some(class) = &case.return_type {
+                if let Some(class) = case.return_type.as_ref().filter(|t| !depends_on_call(t)) {
                     assert!(types_a_result(&kb, class), "{symbol} -> {class}");
                 }
             }

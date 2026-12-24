@@ -187,10 +187,10 @@ fn typing_call<'f>(
     Some((name.to_owned(), args, kwargs))
 }
 
-/// The type variables of the module: the names its body binds once to a `TypeVar`, `ParamSpec`,
-/// or `TypeVarTuple` call, and the type parameters its definitions declare (`def f[T](...)`).
+/// The type variables of the module that stand for any type: the names its body binds once to a
+/// `TypeVar` call without constraints, or to a `ParamSpec` or `TypeVarTuple` call.
 pub(super) fn type_variables(input: &ModuleInput<'_>, decls: &ModuleDecls) -> FxHashSet<String> {
-    let mut out: FxHashSet<String> = input.ir.type_param_names.iter().cloned().collect();
+    let mut out = FxHashSet::default();
     // A star import, `exec`, or `globals()` may bind the names again.
     let rebound = input.ir.constants.dynamic || input.ir.has_star_import;
     let body = input.ir.function(input.ir.module_fn);
@@ -200,8 +200,9 @@ pub(super) fn type_variables(input: &ModuleInput<'_>, decls: &ModuleDecls) -> Fx
         if let InstKind::StoreGlobal { name, value } = &inst.kind
             && !rebound
             && stores.once(name)
-            && typing_call(&shape, decls, *value).is_some_and(|(callee, _, _)| {
+            && typing_call(&shape, decls, *value).is_some_and(|(callee, args, _)| {
                 matches!(callee.as_str(), "TypeVar" | "ParamSpec" | "TypeVarTuple")
+                    && args.len() < 2
             })
         {
             out.insert(name.clone());

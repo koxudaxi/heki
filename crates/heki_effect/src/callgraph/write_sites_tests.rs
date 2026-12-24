@@ -2,6 +2,13 @@ use super::*;
 use crate::positions;
 use std::path::PathBuf;
 
+fn new_object() -> NewArg {
+    NewArg::New {
+        kind: crate::NewKind::Own,
+        cond: crate::NewCond::default(),
+    }
+}
+
 fn origin(writer: &str, path: &str, start: u32) -> OriginSite {
     OriginSite {
         writer: writer.to_owned(),
@@ -107,13 +114,11 @@ fn lock_sets_partition_fresh_and_non_fresh_and_widen_eagerly_and_monotonically()
     let bk = bucket_key("x");
     let common = global_lock("COMMON");
     let mk_entry =
-        |locks: Vec<PropagatedLock>, construction: Construction, span: u32, orig: u32| {
-            BucketEntry {
-                held_locks: finalize_locks(locks),
-                construction,
-                via_chain: vec![hop("f", "m._h", "m.py", span)],
-                origins: OriginAcc::from_arc(Arc::new(vec![origin("m._h", "m.py", orig)])),
-            }
+        |locks: Vec<PropagatedLock>, construction: NewArg, span: u32, orig: u32| BucketEntry {
+            held_locks: finalize_locks(locks),
+            construction,
+            via_chain: vec![hop("f", "m._h", "m.py", span)],
+            origins: OriginAcc::from_arc(Arc::new(vec![origin("m._h", "m.py", orig)])),
         };
 
     // Guarded, unguarded, and fresh entries stay separate; fresh widening never strips COMMON
@@ -122,7 +127,7 @@ fn lock_sets_partition_fresh_and_non_fresh_and_widen_eagerly_and_monotonically()
     c1.insert(
         bk.clone(),
         ObjectTarget::May(1),
-        mk_entry(vec![common.clone()], Construction::No, 10, 1),
+        mk_entry(vec![common.clone()], NewArg::Old, 10, 1),
     );
     for i in 0..10u32 {
         c1.insert(
@@ -130,7 +135,7 @@ fn lock_sets_partition_fresh_and_non_fresh_and_widen_eagerly_and_monotonically()
             ObjectTarget::May(1),
             mk_entry(
                 vec![global_lock(&format!("FL{i}"))],
-                Construction::Yes,
+                new_object(),
                 20 + i,
                 100 + i,
             ),
@@ -143,11 +148,11 @@ fn lock_sets_partition_fresh_and_non_fresh_and_widen_eagerly_and_monotonically()
     assert_eq!(z_only.as_ref(), &[global_lock("Z")]);
     let non_fresh = partitioned
         .iter()
-        .find(|w| w.construction == Construction::No)
+        .find(|w| w.construction == NewArg::Old)
         .unwrap();
     let fresh = partitioned
         .iter()
-        .find(|w| w.construction == Construction::Yes)
+        .find(|w| w.construction == new_object())
         .unwrap();
     assert_eq!(non_fresh.held_locks.as_ref(), std::slice::from_ref(&common));
     assert!(fresh.held_locks.is_empty());
@@ -162,7 +167,7 @@ fn lock_sets_partition_fresh_and_non_fresh_and_widen_eagerly_and_monotonically()
             ObjectTarget::May(1),
             mk_entry(
                 vec![common.clone(), global_lock(&format!("L{i}"))],
-                Construction::No,
+                NewArg::Old,
                 10 + i,
                 i,
             ),
@@ -177,7 +182,7 @@ fn lock_sets_partition_fresh_and_non_fresh_and_widen_eagerly_and_monotonically()
     c3.insert(
         bk.clone(),
         ObjectTarget::May(1),
-        mk_entry(vec![global_lock("OTHER")], Construction::No, 50, 99),
+        mk_entry(vec![global_lock("OTHER")], NewArg::Old, 50, 99),
     );
     let pass2 = c3.finish(Facts::Body, Some(&mut widened));
     assert_eq!(pass2.len(), 1);
@@ -201,7 +206,7 @@ fn multi_bit_reduction_prunes_redundant_supersets_widens_past_eight_and_preserve
             ObjectTarget::May(mask),
             BucketEntry {
                 held_locks: empty_locks(),
-                construction: Construction::No,
+                construction: NewArg::Old,
                 via_chain: vec![hop("f", "m._h", "m.py", k)],
                 origins: OriginAcc::from_arc(Arc::clone(&shared_origin)),
             },
@@ -219,7 +224,7 @@ fn multi_bit_reduction_prunes_redundant_supersets_widens_past_eight_and_preserve
             ObjectTarget::May(1u64 << bit),
             BucketEntry {
                 held_locks: empty_locks(),
-                construction: Construction::No,
+                construction: NewArg::Old,
                 via_chain: vec![hop("f", "m._h", "m.py", bit)],
                 origins: OriginAcc::from_arc(Arc::new(vec![origin("m._h", "m.py", bit)])),
             },
@@ -236,7 +241,7 @@ fn multi_bit_reduction_prunes_redundant_supersets_widens_past_eight_and_preserve
                 ObjectTarget::May(m),
                 BucketEntry {
                     held_locks: empty_locks(),
-                    construction: Construction::No,
+                    construction: NewArg::Old,
                     via_chain: vec![hop("f", "m._h", "m.py", idx)],
                     origins: OriginAcc::from_arc(Arc::new(vec![origin("m._h", "m.py", idx)])),
                 },
@@ -261,7 +266,7 @@ fn multi_bit_reduction_prunes_redundant_supersets_widens_past_eight_and_preserve
         ObjectTarget::May((1 << 10) | (1 << 11)),
         BucketEntry {
             held_locks: empty_locks(),
-            construction: Construction::No,
+            construction: NewArg::Old,
             via_chain: vec![hop("f", "m._h", "m.py", 500)],
             origins: OriginAcc::from_arc(Arc::new(vec![origin("m._h", "m.py", 500)])),
         },
@@ -289,7 +294,7 @@ fn without_locations_preserves_origin_count_and_relocation_shifts_cross_file_ori
             fresh: false,
             contexts: 0,
             obj: ObjectTarget::May(1),
-            construction: Construction::No,
+            construction: NewArg::Old,
             via_escaping: false,
             indirect_binding: (0, 0),
             held_locks: empty_locks(),
@@ -371,7 +376,7 @@ fn own_site_insert_and_template_chain_selection_cover_merge_paths() {
         qualname: "_w".to_owned(),
     };
     let mut s = EffectSummary::default();
-    let mk = |chain: SharedChain, start: u32, construction: Construction| TypedFieldWriteSite {
+    let mk = |chain: SharedChain, start: u32, construction: NewArg| TypedFieldWriteSite {
         via_chain: chain,
         ..TypedFieldWriteSite::direct(
             "m.Model".to_owned(),
@@ -396,7 +401,7 @@ fn own_site_insert_and_template_chain_selection_cover_merge_paths() {
     insert_own_site(
         &mut s,
         &owner,
-        mk(vec![hop("_w", "m._w", "m.py", 1)], 1, Construction::No),
+        mk(vec![hop("_w", "m._w", "m.py", 1)], 1, NewArg::Old),
     );
     assert!(s.typed_field_write_sites.own.is_empty());
     // Same span with longer chain then shorter chain and differing construction replaces & joins.
@@ -405,8 +410,8 @@ fn own_site_insert_and_template_chain_selection_cover_merge_paths() {
         hop("_w", "m._mut", "m.py", 10),
     ];
     let short = vec![hop("_w", "m._mut", "m.py", 10)];
-    insert_own_site(&mut s, &owner, mk(long.clone(), 10, Construction::Yes));
-    insert_own_site(&mut s, &owner, mk(short.clone(), 10, Construction::No));
+    insert_own_site(&mut s, &owner, mk(long.clone(), 10, new_object()));
+    insert_own_site(&mut s, &owner, mk(short.clone(), 10, NewArg::Old));
     assert_eq!(s.typed_field_write_sites.own.len(), 1);
     assert_eq!(
         s.typed_field_write_sites
@@ -420,8 +425,8 @@ fn own_site_insert_and_template_chain_selection_cover_merge_paths() {
     );
     // Same span with shorter chain then longer chain updates construction in place.
     let mut s2 = EffectSummary::default();
-    insert_own_site(&mut s2, &owner, mk(short.clone(), 10, Construction::Yes));
-    insert_own_site(&mut s2, &owner, mk(long.clone(), 10, Construction::No));
+    insert_own_site(&mut s2, &owner, mk(short.clone(), 10, new_object()));
+    insert_own_site(&mut s2, &owner, mk(long.clone(), 10, NewArg::Old));
     assert_eq!(
         s2.typed_field_write_sites
             .own
@@ -429,12 +434,12 @@ fn own_site_insert_and_template_chain_selection_cover_merge_paths() {
             .next()
             .unwrap()
             .construction,
-        Construction::No
+        NewArg::Old
     );
     // Template grouping picks the shorter chain even when it appears at a later span.
     let mut s3 = EffectSummary::default();
-    insert_own_site(&mut s3, &owner, mk(long, 10, Construction::No));
-    insert_own_site(&mut s3, &owner, mk(short, 20, Construction::No));
+    insert_own_site(&mut s3, &owner, mk(long, 10, NewArg::Old));
+    insert_own_site(&mut s3, &owner, mk(short, 20, NewArg::Old));
     let tmpls = build_own_templates(false, false, &owner, &s3, &s3);
     assert_eq!(tmpls.len(), 1);
     assert_eq!(tmpls[0].via_chain.len(), 1);

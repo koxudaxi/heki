@@ -557,12 +557,14 @@ Modules named one function at a time:
   `effect-boundaries` they are the calls in the code the scopes reach, of project functions and of
   functions heki knows an effect of, with the calls, writes, and reads there that the boundary
   names. For `invalidation` they are the writes it would report if no code announced them either.
-  For `readonly-returns` they are the calls of its producers, with the changes it reports. A place
-  in a private helper counts there, not at the callers. A class's own initialization is not counted,
-  nor is a write to an object being built that `fresh-objects` allows: no contract judges them. An
-  import of a module below a package of the project that no analyzed file defines is counted when
-  the contract forbids imports, and not when it only lists the modules it allows, since it does not
-  judge that one.
+  For `readonly-returns` they are the calls of its producers, with the changes it reports. An
+  assignment of a property whose setter writes a target of `write-owners` counts beside the write
+  in the setter. With `guarded-by`, an access that holds the lock counts in Checked alone, and one
+  without it in Violations too. A place in a private helper counts there, not at the callers. A
+  class's own initialization is not counted, nor is a write to an object being built that
+  `fresh-objects` allows: no contract judges them. An import of a module below a package of the
+  project that no analyzed file defines is counted when the contract forbids imports, and not when
+  it only lists the modules it allows, since it does not judge that one.
 - Unresolved counts the places that may be of the contract, where heki cannot tell the type of the
   object, or the module an import loads, and what an effect boundary cannot judge in the code its
   scopes reach. They are the places it would report with

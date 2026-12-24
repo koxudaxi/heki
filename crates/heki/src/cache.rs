@@ -44,7 +44,7 @@ use packed::{decode_frame as decode, encode_frame as encode};
 /// them: raised whenever the header or a stored type changes. [`FORMATS`] lists every version
 /// with the layout of the types it stores, and a test fails until a changed layout comes with a
 /// new version.
-const FORMAT_VERSION: u32 = 24;
+const FORMAT_VERSION: u32 = 25;
 
 /// Every format version with the fingerprint of the serialized layout of the types it stores, one
 /// `<version> <fingerprint>` line each, the current one last.
@@ -642,7 +642,7 @@ pub(crate) struct StoredSummary<'a> {
     reference_sites: Cow<'a, [CallSite]>,
     decls: Cow<'a, ModuleDecls>,
     decl_reads: Cow<'a, DeclKeys>,
-    flows: Cow<'a, FxHashMap<FuncKey, FuncFlow>>,
+    flows: Cow<'a, FxHashMap<FuncKey, Vec<FuncFlow>>>,
     cache_flows: Cow<'a, FxHashMap<FuncKey, Vec<CacheFlow>>>,
     external_accesses: Cow<'a, FxHashMap<FuncKey, Vec<ExternalAccess>>>,
     named_capacities: Cow<'a, BTreeMap<CapacityName, CapacityOf>>,

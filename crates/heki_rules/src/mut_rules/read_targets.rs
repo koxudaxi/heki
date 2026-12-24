@@ -1,7 +1,7 @@
 //! The targets of the `read-owners` contracts by class (`MUT203`).
 
 use super::ReadOwnerRule;
-use heki_effect::{ProjectDecls, TypedFieldReadSite};
+use heki_effect::{Asker, ProjectDecls, TypedFieldReadSite};
 use rustc_hash::FxHashMap;
 
 /// The targets of every `read-owners` contract, `(contract, target)`, by the classes of their
@@ -31,6 +31,7 @@ impl ReadTargets {
         &self,
         rules: &[ReadOwnerRule<'_>],
         decls: &ProjectDecls,
+        asker: Asker,
         read: &TypedFieldReadSite,
     ) -> Vec<(usize, usize)> {
         let (class, attr) = (read.class_qualname.as_str(), read.attr.as_str());
@@ -51,7 +52,9 @@ impl ReadTargets {
         let through = std::cell::OnceCell::from(true);
         (rules.iter().enumerate())
             .flat_map(|(c, rule)| (0..rule.targets.len()).map(move |k| (c, k)))
-            .filter(|&(c, k)| rules[c].targets[k].matches_read_through(decls, read, &through))
+            .filter(|&(c, k)| {
+                rules[c].targets[k].matches_read_through(decls, asker, read, &through)
+            })
             .collect()
     }
 }

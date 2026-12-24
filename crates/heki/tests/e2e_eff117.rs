@@ -4512,3 +4512,172 @@ fn state_and_a_lock_also_stored_through_an_untyped_receiver_are_read() {
         "{diags:#?}"
     );
 }
+
+/// A write under a timed `acquire()` whose result nothing tests, beside one that tests it: the
+/// tested one guards the state, the other is reported.
+const TIMED: &str = r#"import threading
+
+
+class Stats:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.received = 0
+
+    def start(self) -> None:
+        threading.Thread(target=self._read).start()
+
+    def _read(self) -> None:
+        if self._lock.acquire(timeout=1):
+            self.received += 1
+            self._lock.release()
+
+    def reset(self) -> None:
+        self._lock.acquire(timeout=1)
+        self.received = 0
+        self._lock.release()
+
+    def tested(self) -> None:
+        if not self._lock.acquire(blocking=False):
+            return
+        self.received = 0
+        self._lock.release()
+"#;
+
+#[test]
+fn a_timed_acquire_guards_a_write_only_where_it_succeeded() {
+    let p = Project::new("eff117_timed");
+    p.write("pkg/__init__.py", "").write("pkg/stats.py", TIMED);
+    assert_eq!(
+        found(&diagnostics(&p, SELECT)),
+        [d(
+            "pkg/stats.py",
+            19,
+            "Stats.reset",
+            "self.received->self._lock"
+        )]
+    );
+}
+
+/// A lock heki does not know the type of, in a class with a `guarded-by` contract and in one
+/// without.
+const UNTYPED_LOCK: &str = r#"import threading
+
+
+class Cache:
+    def __init__(self, lock=None) -> None:
+        self.lock = lock or threading.Lock()
+        self.data: list[int] = []
+        self.size = 0
+
+    def start(self) -> None:
+        threading.Thread(target=self._run).start()
+
+    def _run(self) -> None:
+        with self.lock:
+            self.data = []
+            self.size = 1
+
+    def reset(self) -> None:
+        with self.lock:
+            self.size = 0
+
+    def bare(self) -> None:
+        self.size = 0
+
+    def _take(self) -> None:
+        self.lock.acquire()
+
+    def after(self) -> None:
+        self._take()
+        self.size = 0
+        self.lock.release()
+        self.size = 0
+
+
+class Stats:
+    def __init__(self, lock=None) -> None:
+        self.lock = lock or threading.Lock()
+        self.received = 0
+
+    def start(self) -> None:
+        threading.Thread(target=self._read).start()
+
+    def _read(self) -> None:
+        with self.lock:
+            self.received = 1
+
+    def reset(self) -> None:
+        self.received = 0
+"#;
+
+/// The attribute a contract names is a lock at the locked write and at the other one alike, and
+/// that says nothing of an attribute of the same name in another class.
+#[test]
+fn a_lock_a_contract_names_is_one_in_its_class_only() {
+    let p = Project::new("eff117_untyped_lock");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"pkg\"\n\n[[tool.heki.write-owners]]\nname = \"data\"\ntargets = [\"pkg.stats.Cache.data\"]\nguarded-by = \"pkg.stats.Cache.lock\"\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/stats.py", UNTYPED_LOCK);
+    assert_eq!(
+        found(&diagnostics(&p, SELECT)),
+        [
+            d("pkg/stats.py", 23, "Cache.bare", "self.size->self.lock"),
+            d("pkg/stats.py", 32, "Cache.after", "self.size->self.lock"),
+        ]
+    );
+}
+
+/// A write in a `finally`, whose body runs once per way out of the `try`, and one under a lock of
+/// a class the configuration declares.
+const DRAIN: &str = r#"import threading
+
+import vendor.locks
+
+
+class Drain:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._gate = vendor.locks.Gate()
+        self.left = 0
+        self.passed = 0
+
+    def start(self) -> None:
+        threading.Thread(target=self._run).start()
+
+    def _run(self) -> None:
+        try:
+            if self.left:
+                return
+            print("run")
+        finally:
+            with self._lock:
+                self.left = 1
+        self._gate.acquire(5)
+        self.passed = 1
+        self._gate.release()
+
+    def reset(self) -> None:
+        self.left = 0
+        self.passed = 0
+"#;
+
+#[test]
+fn a_write_in_a_finally_and_one_under_a_declared_lock_are_guarded() {
+    let p = Project::new("eff117_drain");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"pkg\"\n\n[[tool.heki.ecosystem]]\nsymbol = \"vendor.locks.Gate\"\nsync-lock-or-tx = true\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/stats.py", DRAIN);
+    assert_eq!(
+        found(&diagnostics(&p, SELECT)),
+        [
+            d("pkg/stats.py", 29, "Drain.reset", "self.left->self._lock"),
+            d("pkg/stats.py", 30, "Drain.reset", "self.passed->self._gate"),
+        ]
+    );
+}

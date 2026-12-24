@@ -8,7 +8,7 @@
 use super::{
     KeyKind, ModuleDecls, ProjectDecls, TypeCtx, decorator_parts, module_prefix, split_top_level,
 };
-use crate::types::{Elem, Ty};
+use crate::types::Ty;
 use crate::{FuncKey, ModuleInput};
 use heki_ast::Span;
 use heki_ir::walk::{self, Budget, FnShape, Visit};
@@ -2853,9 +2853,6 @@ impl TypeCtx<'_> {
         let iterator = returned
             .obj()
             .filter(|o| ITERATORS.contains(&o.class.as_str()))?;
-        match iterator.args.item() {
-            Elem::Of(t) => Some(t),
-            _ => None,
-        }
+        iterator.args.item().ty()
     }
 }

@@ -11,9 +11,9 @@
 
 use super::batches::{Batches, Batching};
 use super::{
-    Asker, Callee, ClassBinding, FunctionDecl, KeyKind, LookupOn, MADE, ModuleDecls, ProjectDecls,
-    Ty, TypeCtx, Val, complete_decls, is_generator_function, is_overload, is_summarized_function,
-    keeps_body_result, reads_body_result,
+    Argument, Asker, Callee, ClassBinding, FunctionDecl, KeyKind, LookupOn, MADE, ModuleDecls,
+    ProjectDecls, Ty, TypeCtx, Val, complete_decls, is_generator_function, is_overload,
+    is_summarized_function, keeps_body_result, reads_body_result,
 };
 use crate::infer::{Called, HandedArgs, Inferred, MAX_HANDED_CALLS};
 use crate::partial::Partial;
@@ -24,7 +24,7 @@ use heki_ir::{
     BuiltinKind, FnIndex, FunctionKind, Inst, InstKind, IrFunction, ItemOrigins, ItemSource,
     Terminator, VarId,
 };
-use heki_kb::{ArgFact, EffectiveEcosystemKb, LiteralValue, ResultItems};
+use heki_kb::{EffectiveEcosystemKb, LiteralValue, ResultItems};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -600,7 +600,7 @@ impl TypeCtx<'_> {
         method: &str,
         found: &FunctionDecl,
         self_ty: &Ty,
-        mut arg: impl FnMut(Option<u8>, Option<&str>) -> Option<ArgFact>,
+        mut arg: impl FnMut(Option<u8>, Option<&str>) -> Option<Argument>,
     ) -> Option<Ty> {
         let handed = matches!(found.returns_param, Some((_, None)));
         let facts =

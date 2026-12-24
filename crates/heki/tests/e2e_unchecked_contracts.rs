@@ -868,6 +868,8 @@ fn a_contract_is_not_named_for_passing_over_what_it_need_not_judge() {
     for (at, (view, more, named)) in [
         // One access heki ties to a contract, allowed or not, says that it checks something.
         (format!("{typed}def show(order: Order) -> None:\n{ACCESSES}\n\ndef late(order) -> None:\n{ACCESSES}"), "", &names[..0]),
+        // So does one on an object found by its class.
+        (format!("{typed}def find[T](kind: type[T]) -> T: ...\n\n\ndef show() -> None:\n    order = find(Order)\n{ACCESSES}\n\ndef late(order) -> None:\n{ACCESSES}"), "", &[]),
         // Nobody touches the members, or only functions named like them.
         ("def show(order) -> None:\n    print(order.name)\n".to_owned(), "", &[]),
         // The object is of the class where it is built.

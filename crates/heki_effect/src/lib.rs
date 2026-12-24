@@ -100,9 +100,9 @@ pub use environment::{AccessKind, ExternalAccess};
 pub use index_files::{IndexFiles, analyze_declared_project};
 pub use infer::{KeptTypes, NarrowedVals};
 pub use invalidation::{
-    CoveredAfter, FlowWrite, FuncFlow, INITIALIZERS, Reach, SiteFlow, UnmetWrite, body_runs_at,
-    builds_written_object, delegates_to_callers, initializes_own_self, is_initializer,
-    reach_across,
+    CallFlow, CoveredAfter, FlowWrite, FuncFlow, INITIALIZERS, Reach, Unannounced, UnmetWrite,
+    body_runs_at, builds_written_object, delegates_to_callers, initializes_own_self,
+    is_initializer, known_by, reach_across,
 };
 pub use invokes::items_run_no_project_code;
 pub use iterations::{
@@ -121,8 +121,8 @@ pub use readonly::{
 pub use readonly::{container_call_receiver, container_mutator};
 pub use report::{BoundaryReport, boundary_reports, boundary_reports_in};
 pub use resolver::{
-    ATTR_HOOKS, Asker, CalledFixture, Callee, CapturedParams, ClassDecl, CollectedTest, CopyMade,
-    DeclKeys, DeclPasses, FamilyMembers, FamilyOpen, FixtureCaller, FixtureCallers,
+    ATTR_HOOKS, Accessor, Asker, CalledFixture, Callee, CapturedParams, ClassDecl, CollectedTest,
+    CopyMade, DeclKeys, DeclPasses, FamilyMembers, FamilyOpen, FixtureCaller, FixtureCallers,
     ForwardedReturn, ForwardingCall, FunctionDecl, HeldSentinel, HookSite, ImportFinds, KeyKind,
     LazyListing, LazyModule, ModuleDecls, ModuleFound, ModuleLayout, NamedAttr, ParamGlobal,
     ProjectDecls, ProjectTree, PublicMembers, PublicModule, ReadOnlyAttr, ReadOnlyKind,
@@ -142,7 +142,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 /// Canonical function key across files (stable across line movements).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -778,8 +778,9 @@ pub struct TypedFieldWriteSite {
     /// the first key below the attribute, a string literal or a module-level `Final` string
     /// constant. `None` for every other write (rebinding, a computed key, `clear()`, ...).
     pub key: Option<String>,
-    /// Whether the write is part of constructing the object it writes (`fresh-objects`).
-    pub construction: Construction,
+    /// What the written object is ([`NewArg::is_new`]: the write is part of constructing it,
+    /// `fresh-objects`).
+    pub construction: NewArg,
     /// How the ownership contracts treat the functions of `via_chain`
     /// ([`Contracts::writer_contexts`], joined over its hops): the chains of one write that
     /// differ in it are kept apart, so a path through an allowed writer does not stand for one
@@ -806,6 +807,10 @@ pub struct TypedFieldWriteSite {
     /// Helper argument binding and held locks for own `IndirectHelper` / `IndirectItemMut` calls.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub indirect: Option<Box<IndirectCallMeta>>,
+    /// The definition of a property making the write in its own body: the getter, the setter and
+    /// the deleter share one summary. `None` for the getter, and in any other function.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accessor: Option<Accessor>,
 }
 
 impl TypedFieldWriteSite {
@@ -1118,42 +1123,39 @@ impl NewCond {
     }
 }
 
-/// Whether a write is part of constructing the object it writes: the object was allocated in the
-/// same call chain (a constructor call, a copy, a project function returning a new object) and
-/// nothing else holds it yet. A shallow copy's containers are the original's, so only rebinding
-/// its attributes constructs it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Construction {
-    #[default]
-    No,
-    Yes,
-    /// Construction when `cond` holds; `own`: the object must own its containers (an in-place
-    /// change). Local summaries only.
-    Pending {
-        cond: NewCond,
-        own: bool,
-    },
-    /// The object is the summary owner's parameter `param`, kept by nobody before the write
-    /// when `cond` holds. The final summary keeps earlier stores of other parameters for a
-    /// call handing the same object to more than one of them.
-    Param {
-        param: u8,
-        own: bool,
-        cond: NewCond,
-    },
-}
-
-/// What a call argument is for the construction of the objects its callee writes.
+/// What an object a function writes or hands on is for its construction: a write is part of
+/// constructing an object allocated in the same call chain (a constructor call, a copy, a project
+/// function returning a new object) that nothing else holds yet.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NewArg {
     #[default]
     Old,
-    /// A new object of the caller, kept by nobody before the call when `cond` holds.
+    /// A new object of the function, kept by nobody before when `cond` holds.
     New { kind: NewKind, cond: NewCond },
-    /// The caller's parameter `param`, kept by nobody before the call when `cond` holds.
+    /// The function's parameter `param`, kept by nobody before when `cond` holds. The final fact
+    /// of a write keeps earlier stores of other parameters for a call handing the same object to
+    /// more than one of them.
     Param { param: u8, cond: NewCond },
+}
+
+impl NewArg {
+    /// The same object for a write of `kind`: the containers of a shallow copy are the
+    /// original's, so only rebinding its attributes constructs it.
+    pub fn of_write(self, kind: WriteKind) -> Self {
+        match self {
+            Self::New {
+                kind: NewKind::Copy,
+                ..
+            } if !kind.rebinds() => Self::Old,
+            object => object,
+        }
+    }
+
+    /// Whether the object is a new one that nobody else holds.
+    pub fn is_new(&self) -> bool {
+        matches!(self, Self::New { cond, .. } if cond.is_empty())
+    }
 }
 
 /// Whether a function returns a new object nobody else holds (`New` with a condition only in
@@ -1231,8 +1233,8 @@ pub struct UnresolvedWriteSite {
     /// Parameters of the writing function the written object may be (bit 0: `self`).
     pub obj_params: u64,
     /// Whether the write constructs the object it writes (`fresh-objects`; a parameter is left
-    /// to the callers, `Construction::No`).
-    pub construction: Construction,
+    /// to the callers, `NewArg::Old`).
+    pub construction: NewArg,
     /// The item written below an untyped receiver's attribute. An effect boundary can tie
     /// the receiver to a class at a call. Its indirect write names the attribute alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1964,9 +1966,10 @@ pub struct EffectSummary {
     /// `MUT202` return flow). Never propagated. Boxed: few functions have one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_tests: Option<Box<ExitTests>>,
-    /// `invalidation` contracts (bits) whose invalidators every normal path of the function
-    /// reaches, directly or through calls (`MUT208`; propagated).
-    pub must_invalidate: u64,
+    /// `invalidation` contracts whose invalidators every normal path of the function reaches,
+    /// directly or through calls, for a caller that reads the result (which may tell of a handled
+    /// exception), and for one that drops it (`MUT208`; propagated).
+    pub must_invalidate: [invalidation::Announces; 2],
     /// Writes to `invalidation` targets that some normal path leaves unannounced: the function's
     /// own, and those the private helpers it calls pass up (`MUT208`; propagated).
     pub unmet_invalidation: BTreeSet<UnmetWrite>,
@@ -3608,6 +3611,14 @@ pub struct RareOrigin {
     /// copies and phis): `p` for `p.attr`, both for `(p if flag else q).attr`.
     #[serde(default, skip_serializing_if = "no_params")]
     pub typed_field_holder: u64,
+    /// The attributes holding a lock held at the call, whose callee's body runs there, of the
+    /// object the argument is (`None`: `_fill(cache)` inside `with cache.lock:`) or whose
+    /// attribute it is (`self._evict(self._files)` inside `with self._lock:`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub own_locks: Vec<(Option<String>, String)>,
+    /// The call runs after the function gave back a lock its callers hold.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lock_given_back: bool,
     /// The project class holding items ([`ITEMS_ATTR`]) the argument is an instance of: a callee
     /// changing the argument in place changes its items (`fill(imports)`), also when the
     /// argument is the attribute [`Self::typed_field`] (`fill(model.imports)`).
@@ -3640,24 +3651,7 @@ pub struct RareOrigin {
 }
 
 /// The facts of an argument that has none of them.
-static NO_RARE_ORIGIN: RareOrigin = RareOrigin {
-    param_slot: None,
-    param_elements: Vec::new(),
-    param_entries: 0,
-    param_copy: None,
-    self_attr: None,
-    typed_field: None,
-    typed_field_holder: 0,
-    typed_items: None,
-    implementers: None,
-    held: Vec::new(),
-    reach: Reach {
-        params: 0,
-        globals: false,
-    },
-    targets: None,
-    origins: None,
-};
+static NO_RARE_ORIGIN: LazyLock<RareOrigin> = LazyLock::new(RareOrigin::default);
 
 /// [`RareOrigin::targets`]: what the argument's class and field are to the `invalidation`
 /// contracts, which propagation cannot look up (it has no class hierarchy).
@@ -3684,7 +3678,7 @@ impl ArgOrigin {
 
     /// Set [`Self::rare`] to `rare`, boxed only when it holds a fact.
     pub fn set_rare(&mut self, rare: RareOrigin) {
-        self.rare = (rare != NO_RARE_ORIGIN).then(|| Box::new(rare));
+        self.rare = (rare != *NO_RARE_ORIGIN).then(|| Box::new(rare));
     }
 
     /// Change [`Self::rare`] with `change`.
@@ -3904,7 +3898,7 @@ pub struct CallSite {
     pub gives: Option<ReturnStep>,
     /// What follows the call on every normal path of the caller (`MUT208`; only computed when
     /// an `invalidation` contract is configured).
-    pub flow: Option<SiteFlow>,
+    pub flow: Option<Box<CallFlow>>,
     /// Tests of the caller's inputs that hold whenever the call runs (`guards`).
     pub guards: Vec<InputGuard>,
     /// The call runs inside a lazy initialization of the caller (`EffectGuards::once_per`).
@@ -4466,9 +4460,9 @@ pub struct FileSummary {
     /// for the language server's index only (`summarize_project_with_reads`, the incremental
     /// updates); empty otherwise.
     pub decl_reads: DeclKeys,
-    /// The `MUT208` flow facts of the file's functions (local, IR-free; empty unless an
-    /// `invalidation` contract is configured).
-    pub flows: FxHashMap<FuncKey, FuncFlow>,
+    /// The `MUT208` flow facts of the file's functions, one per definition of the name (local,
+    /// IR-free; empty unless an `invalidation` contract is configured).
+    pub flows: FxHashMap<FuncKey, Vec<FuncFlow>>,
     /// The `MUT101` facts of the file's methods that write a `self` attribute themselves, remove
     /// or store an entry of their instance's `__dict__`, or make a `self` call, one per definition
     /// of the name. A definition that does none of these, beside one that does, keeps every entry
@@ -4953,7 +4947,7 @@ pub struct ProjectIndex {
     /// Defining file of every summarized function.
     pub(crate) func_files: Metered<FxHashMap<FuncKey, PathBuf>, tables::FuncFiles>,
     /// The declared contracts the summaries depend on (`None`: no contract facts).
-    pub(crate) contracts: Option<Arc<dyn Contracts>>,
+    pub contracts: Option<Arc<dyn Contracts>>,
     /// Propagation leaves typed writes where they are made: callers get neither the write sites
     /// of their callees, nor their write facts, nor `IndirectHelper` sites. Set when no
     /// enabled rule reads them; every function keeps its own.
@@ -5603,18 +5597,16 @@ impl ProjectIndex {
     }
 
     /// The construction, in the caller, of a write the callee `bc.callee` makes to the object
-    /// bound to its parameter `param` (`Construction::Param`; `own`: an in-place change), at the
-    /// call `site` delivering its facts `d`: `Yes` when the call hands it a new object nothing
-    /// kept, `Param` when the caller's own parameter, as propagation decides it for the writes a
-    /// callee hands its callers.
+    /// bound to its parameter `param` (`NewArg::Param`), at the call `site` delivering its facts
+    /// `d`: `New` when the call hands it a new object nothing kept, `Param` when the caller's own
+    /// parameter, as propagation decides it for the writes a callee hands its callers.
     pub fn construction_at_call(
         &self,
         call: (&CallSite, &BoundCallee, &Delivery<'_>),
         param: u8,
-        own: bool,
         prior: &NewCond,
-    ) -> Construction {
-        callgraph::construction_at_call(self, call, param, own, prior)
+    ) -> NewArg {
+        callgraph::construction_at_call(self, call, param, prior)
     }
 
     /// Final summary of `func`, if known.

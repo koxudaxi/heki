@@ -45,7 +45,8 @@ pub enum Opening {
     /// Only a name this project's own statements may bind to another object stands before the
     /// class: an annotation names the class through it, or a lookup passes a base a class statement
     /// read through it (`resolver::ProjectDecls::passes_rebound_base`); or the value was read out of
-    /// a table handed to code heki does not follow ([`Ty::item_handed_on`]). Whether a call or a read
+    /// a table handed to code heki does not follow ([`Ty::item_handed_on`]); or an argument of the
+    /// call names the class (`session.get(Order, 1)`, `infer::passed`). Whether a call or a read
     /// finds every target asks for it; the contracts tie the value to the class
     /// (`resolver::Val::tied`), and any other question reads the classes heki knows.
     Candidate,
@@ -1322,6 +1323,14 @@ impl Elem {
     /// A tracked type, or unknown items.
     pub(crate) fn of(ty: Option<Ty>) -> Self {
         ty.map_or(Elem::Unknown, Elem::Of)
+    }
+
+    /// The type of an item, when it is known.
+    pub(crate) fn ty(self) -> Option<Ty> {
+        match self {
+            Elem::Of(t) => Some(t),
+            Elem::Empty | Elem::Unknown => None,
+        }
     }
 
     pub(crate) fn join(&self, other: &Elem) -> Elem {

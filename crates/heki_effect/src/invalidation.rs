@@ -3,39 +3,86 @@
 //! announces the change.
 //!
 //! The control flow is read once, when a function is summarized: each point that matters (the
-//! entry, every project call, every write to a target) gets a [`SiteFlow`], namely the contracts
-//! whose invalidators the function itself calls on every normal path from that point (a backward
-//! dataflow over the normal edges, so a different invalidator in each branch counts), and the
-//! nearest project call on every such path (from the post-dominator tree). Chaining those calls
-//! with the callees' `must_invalidate` bits answers "is this write announced, directly or through
-//! calls" during propagation and in the rule, with no IR. Exception edges are not followed and a
-//! path that ends in `raise` carries no obligation: only normal returns count. A branch on a
+//! entry, every project call, every write to a target, every handler) gets a [`Point`], namely the
+//! contracts whose invalidators the function itself calls on every normal path from that point (a
+//! backward dataflow over the normal edges, so a different invalidator in each branch counts), and
+//! the nearest project call on every such path (from the post-dominator tree). An invalidator that
+//! speaks for its receiver only counts for the objects that may be the receiver: a point holds one
+//! answer for each set of invalidators that speaks for some object of the function. Chaining the
+//! calls with the callees' `must_invalidate` bits answers "is this write announced, directly or
+//! through calls" during propagation and in the rule, with no IR ([`CoveredAfter`]). A path that
+//! ends in `raise` carries no obligation: only normal returns count, also those past a handler of
+//! an exception raised after the point (see [`handled`]). A branch on a
 //! constant (`while True:`) takes its one feasible edge, and one on a boolean flag the path sets
 //! after the point (`changed = True ... if changed: notify()`) too (see [`Flags`]).
 
 use crate::callgraph::Through;
+use crate::guarded::origin::Root;
+use crate::handlers::{Clause, WithExit};
 use crate::{
     CallSite, Delivery, EffectSummary, Facts, FuncKey, ProjectIndex, SharedChain, WriteKind,
 };
 use heki_ast::{Place, Span};
-use heki_ir::walk::{self, And, Answer, Budget, FnShape, Sparse, Visit, fixpoint, reach};
+use heki_ir::walk::{self, And, Answer, Budget, FnShape, Join, Sparse, Visit, fixpoint, reach};
 use heki_ir::{BlockId, ConstLiteral, InstKind, IrFunction, Terminator, VarId};
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
-use std::cell::RefCell;
 use std::collections::BTreeSet;
-use std::path::Path;
+
+mod covered;
+mod handled;
+pub use covered::CoveredAfter;
+use covered::Owner;
+use handled::{Exits, Taken};
 
 /// What follows one point of a function on every normal path to a return (`MUT208`).
-#[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
-pub struct SiteFlow {
-    /// Contracts (bits) one of whose invalidators the function itself calls on every such path.
-    pub invalidated: u64,
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Point {
     /// The nearest project call on every such path, as an index into the file's `call_sites`;
-    /// that call's own flow continues the chain.
+    /// that call's own point continues the chain.
     pub next_call: Option<u32>,
+    /// By solution of the function's flow ([`FuncFlow::after`]).
+    after: Vec<After>,
+}
+
+/// What the invalidators a function calls itself announce after one point, those counted that
+/// speak for the object asked about.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct After {
+    /// The contracts (bits) announced on every normal path.
+    announced: u64,
+    /// The handlers an exception may reach before that.
+    #[serde(default, skip_serializing_if = "Taken::is_empty")]
+    taken: Taken,
+}
+
+/// The flow after a project call of a function, and the objects of the function it is handed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallFlow {
+    /// The definition of the calling function, in the flows of its name.
+    pub definition: u32,
+    pub point: Point,
+    /// The contracts the callee is an invalidator of.
+    announces: u64,
+    /// The callee's parameters (bits) that each hold one object ([`FuncFlow::objects`]) itself.
+    binds: Vec<(u64, u16)>,
+    /// The objects (bits) the callee may be handed, themselves or as a part.
+    holds: u16,
+    /// Nothing reads what the call gives, which might tell of an exception the callee handled.
+    dropped: bool,
+}
+
+impl CallFlow {
+    /// The objects the callee knows by its parameters `params` (bits).
+    fn asked(&self, params: u64) -> Vec<Asked> {
+        let bound = self.binds.iter().filter(|(at, _)| at & params != 0);
+        let told: Vec<Asked> = bound.map(|(_, k)| Asked::Object(*k)).collect();
+        if told.is_empty() {
+            vec![Asked::Some]
+        } else {
+            told
+        }
+    }
 }
 
 /// Where an object a function holds may come from, among the objects that existed before the
@@ -67,6 +114,47 @@ impl Reach {
     }
 }
 
+/// The object one point of a function is about, by the places the function gets it from
+/// (`crate::guarded::origin::Root`): two sets with a root in common may be one object. `None`:
+/// it may be any object.
+pub(crate) type Holders = Option<BTreeSet<Root>>;
+
+/// Whether the object `on` may be the one of `other`.
+fn may_be(on: &Holders, other: &BTreeSet<Root>) -> bool {
+    on.as_ref().is_none_or(|on| !on.is_disjoint(other))
+}
+
+/// The most places an object is told by.
+pub(crate) const MAX_HOLDERS: usize = 32;
+
+/// The most objects a function's calls and writes are told apart by; past them an invalidator
+/// speaks for every object.
+const MAX_OBJECTS: usize = 16;
+
+/// The most sets of invalidators the flow of a function is solved for, one per set of its
+/// objects that the same ones speak for.
+const MAX_SOLVED: usize = 8;
+
+/// One object of a function, told apart from the others by where the function gets it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ObjectFlow {
+    /// The solution whose invalidators speak for the object.
+    solution: u8,
+    /// Whether other functions may know the object by themselves: a variable of the module or of
+    /// an enclosing function holds it.
+    shared: bool,
+}
+
+/// The object an announcement is asked of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Asked {
+    /// Some object: which one is not known.
+    Some,
+    Every,
+    /// The object of [`FuncFlow::objects`] at this place.
+    Object(u16),
+}
+
 /// One write to a contract target in a function's own body (`MUT208`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FlowWrite {
@@ -85,17 +173,71 @@ pub struct FlowWrite {
     pub reach: Reach,
     /// The parameters the written object may be, as itself (`TypedFieldWriteSite::obj_params`).
     pub obj_params: u64,
-    pub flow: SiteFlow,
+    /// The written object, in [`FuncFlow::objects`]; `None` when it may be any.
+    pub(crate) object: Option<u16>,
+    /// The point after the write.
+    pub point: Point,
 }
 
-/// The `MUT208` facts of one function that propagation reads: the flow from its entry and its
-/// own target writes. Kept in `FileSummary::flows` (local facts, no IR); only computed when an
-/// `invalidation` contract is configured.
+impl FlowWrite {
+    /// The object an announcement of the write is asked of.
+    fn asked(&self) -> Asked {
+        self.object.map_or(Asked::Some, Asked::Object)
+    }
+}
+
+/// The `MUT208` facts of one definition of a function that propagation reads: the flow from its
+/// entry and its own target writes. Kept in `FileSummary::flows` (local facts, no IR); only
+/// computed when an `invalidation` contract is configured.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FuncFlow {
-    /// The flow from the entry of each definition (a qualname defined twice has two).
-    pub entries: Vec<SiteFlow>,
+    entry: Point,
     pub writes: Vec<FlowWrite>,
+    /// The objects the writes and the calls of the function are about.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    objects: Vec<ObjectFlow>,
+    /// The solution in which only the invalidators that speak for every object count; the first
+    /// one counts them all.
+    every: u8,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    handlers: Vec<Handler>,
+}
+
+/// Where a handler of a function starts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Handler {
+    point: Point,
+    /// The `except` clause, or the `with` statement that suppresses the exception.
+    span: Span,
+}
+
+impl FuncFlow {
+    /// What follows `point` for the object asked about.
+    fn after<'p>(&self, point: &'p Point, asked: Asked) -> &'p After {
+        let solution = match asked {
+            Asked::Some => 0,
+            Asked::Every => self.every,
+            Asked::Object(k) => self.objects[usize::from(k)].solution,
+        };
+        &point.after[usize::from(solution)]
+    }
+
+    /// Every point of the function but those of its calls, which `FileSummary::call_sites` lists.
+    pub(crate) fn points_mut(&mut self) -> impl Iterator<Item = &mut Point> {
+        (std::iter::once(&mut self.entry))
+            .chain(self.writes.iter_mut().map(|w| &mut w.point))
+            .chain(self.handlers.iter_mut().map(|h| &mut h.point))
+    }
+}
+
+/// The contracts whose change every normal path of a function announces, directly or through
+/// calls (`EffectSummary::must_invalidate`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Announces {
+    /// For one object at least, which the function does not say.
+    pub some: u64,
+    /// For every object (bits of `some`).
+    pub every: u64,
 }
 
 /// A write to a contract target that some normal path of the summary owner leaves unannounced
@@ -122,18 +264,84 @@ pub struct UnmetWrite {
     /// The owner's parameters the written object may be, as itself: `self` (bit 0) in an
     /// initializer is the class's own initialization.
     pub obj_params: u64,
+    /// What keeps the announcement after the write from counting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<Unannounced>,
+}
+
+/// Why a change some call after it announces goes unannounced.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Unannounced {
+    /// The function called (`Item.refresh`) announces the change of another object.
+    OnAnother(Box<str>),
+    /// An exception before the announcement is handled there, and the function returns.
+    Handled(Place),
+}
+
+/// A call of an invalidator.
+#[derive(Debug)]
+pub(crate) struct Invalidator {
+    pub at: (BlockId, usize),
+    pub contracts: u64,
+    /// The receiver, for an invalidator that announces the change of it only.
+    pub on: Option<Holders>,
+}
+
+/// An argument of a call.
+#[derive(Debug)]
+pub(crate) struct Handed {
+    /// The callee's parameters that hold it (bits).
+    pub params: u64,
+    pub object: Holders,
+    /// The object, with those it may hold as a part.
+    pub reaches: Holders,
+}
+
+/// Any object, handed as any parameter: the call does not say which.
+pub(crate) const ANY_HANDED: Handed = Handed {
+    params: u64::MAX,
+    object: None,
+    reaches: None,
+};
+
+/// A project call of a function: its place in the function's site list, and the objects it hands
+/// the callee.
+#[derive(Debug)]
+pub(crate) struct FollowedCall {
+    pub at: (BlockId, usize),
+    pub site: usize,
+    pub handed: Vec<Handed>,
+    /// [`CallFlow::dropped`].
+    pub dropped: bool,
 }
 
 /// The points of one function the flow analysis describes, by position (`block`, instruction
 /// index).
 #[derive(Debug, Default)]
 pub(crate) struct Events {
-    /// Calls that announce a change themselves: the contracts their callee is an invalidator of.
-    pub invalidators: Vec<(BlockId, usize, u64)>,
-    /// The function's project call sites, with their index in its site list.
-    pub calls: Vec<(BlockId, usize, usize)>,
-    /// Writes to contract targets (their `flow` is filled in by [`analyze`]).
-    pub writes: Vec<(BlockId, usize, FlowWrite)>,
+    pub invalidators: Vec<Invalidator>,
+    pub calls: Vec<FollowedCall>,
+    /// Writes to contract targets, with the object written ([`analyze`] fills in their `object`
+    /// and `point`).
+    pub writes: Vec<((BlockId, usize), FlowWrite, Holders)>,
+}
+
+impl Events {
+    /// Add the project call at `at`, handed the objects `handed`.
+    pub(crate) fn follow(
+        &mut self,
+        at: (BlockId, usize),
+        site: usize,
+        handed: Vec<Handed>,
+        dropped: bool,
+    ) {
+        self.calls.push(FollowedCall {
+            at,
+            site,
+            handed,
+            dropped,
+        });
+    }
 }
 
 /// The mask of the first `n` contracts (`n` in `1..=64`).
@@ -158,6 +366,8 @@ struct Flags<'f> {
     defs: FxHashMap<VarId, &'f InstKind>,
     /// Flag phis by block.
     phis: Vec<Vec<FlagPhi<'f>>>,
+    /// By block: whether its branch tests a flag.
+    tested: Vec<bool>,
 }
 
 /// A flag phi: its variable and its `(predecessor, input)` pairs.
@@ -167,14 +377,16 @@ type FlagPhi<'f> = (VarId, &'f [(BlockId, VarId)]);
 type FlagEnv = Vec<(VarId, bool)>;
 
 impl<'f> Flags<'f> {
-    /// The conditions of `f`, and whether a branch tests a flag.
-    fn of(shape: &FnShape<'f>, consts: &'f FxHashMap<VarId, bool>) -> (Self, bool) {
+    fn of(shape: &FnShape<'f>, consts: &'f FxHashMap<VarId, bool>) -> Self {
         let f = shape.f;
         // Without a boolean constant no condition is known and no phi is a flag.
         if consts.is_empty() {
-            let phis = vec![Vec::new(); f.blocks.len()];
-            let defs = FxHashMap::default();
-            return (Self { consts, defs, phis }, false);
+            return Self {
+                consts,
+                defs: FxHashMap::default(),
+                phis: vec![Vec::new(); f.blocks.len()],
+                tested: vec![false; f.blocks.len()],
+            };
         }
         let mut defs = FxHashMap::default();
         for inst in f.blocks.iter().flat_map(|b| &b.insts) {
@@ -220,15 +432,21 @@ impl<'f> Flags<'f> {
                     .collect()
             })
             .collect();
-        let out = Self { consts, defs, phis };
+        let mut out = Self {
+            consts,
+            defs,
+            phis,
+            tested: Vec::new(),
+        };
         // The operands of comparisons may share values (`b = a == a`): each value is decided
         // once.
         let mut decided = FxHashMap::default();
-        let tested = f.blocks.iter().any(|b| match b.terminator {
+        let tested = f.blocks.iter().map(|b| match b.terminator {
             Terminator::Branch { cond, .. } => out.depends_on_flag(cond, &flags, &mut decided),
             _ => false,
         });
-        (out, tested)
+        out.tested = tested.collect();
+        out
     }
 
     fn depends_on_flag(
@@ -330,20 +548,213 @@ impl<'f> Flags<'f> {
     }
 }
 
-/// The flows of a function's events: `(entry, flow of each project call by site index, writes)`.
-/// `next_call` indices are site-list indices of the function (the caller rebases them onto the
-/// file's call sites).
+/// The normal flow of a function: its blocks' successors, the conditions its constants decide,
+/// and the contracts there are. An `except` clause that names other classes than
+/// [`crate::handlers::ANY_EXCEPTION`] has no way in: whether a call raises one of them is not
+/// known.
+struct NormalFlow<'s, 'f> {
+    shape: &'s FnShape<'f>,
+    conds: Flags<'f>,
+    /// Normal successors (a constant branch keeps its feasible edge); `None`: a normal return.
+    succ: Vec<Option<Vec<usize>>>,
+    all: u64,
+    budget: Budget,
+    searches: Budget,
+}
+
+/// What the calls of some invalidators announce after each point of a function.
+struct Announced<'n, 's, 'f> {
+    normal: &'n NormalFlow<'s, 'f>,
+    /// Each block's invalidators by position, each with the contracts it and every later one
+    /// announce: the contracts announced after a point are one lookup, whatever the block holds.
+    inv_at: Vec<Vec<(usize, u64)>>,
+    /// The contracts announced from the start of each block; past the budget every one, as no
+    /// path is known to leave a write unannounced.
+    cov_in: Vec<u64>,
+}
+
+impl<'s, 'f> NormalFlow<'s, 'f> {
+    fn of(shape: &'s FnShape<'f>, consts: &'f FxHashMap<VarId, bool>, contracts: usize) -> Self {
+        let f = shape.f;
+        let conds = Flags::of(shape, consts);
+        let mut succ: Vec<Option<Vec<usize>>> = Vec::with_capacity(f.blocks.len());
+        for bb in &f.blocks {
+            let open = |body: BlockId| {
+                Clause::at(f, bb.id, body).is_some_and(|clause| !clause.takes_any())
+            };
+            succ.push(match &bb.terminator {
+                Terminator::Branch {
+                    then_bb, else_bb, ..
+                } if open(*then_bb) => Some(vec![else_bb.0 as usize]),
+                Terminator::Jump(t) => Some(vec![t.0 as usize]),
+                Terminator::Branch {
+                    cond,
+                    then_bb,
+                    else_bb,
+                } => Some(match conds.value(*cond, &Vec::new()) {
+                    Some(true) => vec![then_bb.0 as usize],
+                    Some(false) => vec![else_bb.0 as usize],
+                    None => vec![then_bb.0 as usize, else_bb.0 as usize],
+                }),
+                Terminator::Return(_) => None,
+                Terminator::Raise(_) | Terminator::Unreachable => Some(Vec::new()),
+            });
+        }
+        Self {
+            shape,
+            conds,
+            succ,
+            all: contracts_mask(contracts),
+            budget: Budget::of_function("invalidation::analyze", f),
+            searches: Budget::unmetered("invalidation::flag_covered"),
+        }
+    }
+
+    /// What `invalidators` (by position) announce.
+    fn announced(
+        &self,
+        invalidators: impl Iterator<Item = (BlockId, usize, u64)>,
+    ) -> Announced<'_, 's, 'f> {
+        let n = self.succ.len();
+        let mut block_inv = vec![0u64; n];
+        let mut inv_at: Vec<Vec<(usize, u64)>> = vec![Vec::new(); n];
+        for (b, i, mask) in invalidators {
+            block_inv[b.0 as usize] |= mask;
+            inv_at[b.0 as usize].push((i, mask));
+        }
+        for v in &mut inv_at {
+            v.sort_unstable_by_key(|(i, _)| *i);
+            let mut later = 0;
+            for (_, mask) in v.iter_mut().rev() {
+                later |= *mask;
+                *mask = later;
+            }
+        }
+        let solved = covered_in(self, &block_inv);
+        Announced {
+            normal: self,
+            inv_at,
+            cov_in: solved.open_means(vec![self.all; n]),
+        }
+    }
+}
+
+impl Announced<'_, '_, '_> {
+    /// The contracts announced on every path after instruction `after` of block `b` (`None`:
+    /// from the block's start).
+    fn after(&self, b: usize, after: Option<usize>) -> u64 {
+        let NormalFlow { succ, all, .. } = self.normal;
+        let all = *all;
+        let inv_after = |b: usize, after: Option<usize>| -> u64 {
+            let first = after.map_or(0, |a| self.inv_at[b].partition_point(|(i, _)| *i <= a));
+            self.inv_at[b].get(first).map_or(0, |(_, later)| *later)
+        };
+        let cov_out = match &succ[b] {
+            None => 0,
+            Some(s) => s.iter().fold(all, |acc, t| acc & self.cov_in[*t]),
+        };
+        let announced = inv_after(b, after) | cov_out;
+        if announced == all || !self.normal.conds.tested.contains(&true) {
+            return announced;
+        }
+        let (f, conds, searches) = (
+            self.normal.shape.f,
+            &self.normal.conds,
+            &self.normal.searches,
+        );
+        announced | flag_covered(f, conds, succ, &inv_after, all, (b, after), searches)
+    }
+}
+
+/// The nearest project call on every path from each point of a function, by its post-dominator
+/// tree.
+struct NextCalls {
+    /// The calls of each block, by position, with their index in the site list.
+    at: Vec<Vec<(usize, usize)>>,
+    ipdom: Vec<Option<usize>>,
+    /// The first call from the start of each block on.
+    from: Vec<Option<usize>>,
+}
+
+impl NextCalls {
+    /// `None` past the budget.
+    fn of(normal: &NormalFlow<'_, '_>, calls: &[FollowedCall]) -> Option<Self> {
+        let n = normal.succ.len();
+        // Without calls there is none to find.
+        let ipdom = if calls.is_empty() {
+            Answer::Known(vec![None; n])
+        } else {
+            post_dominators(&normal.succ, &normal.budget)
+        };
+        let ipdom = ipdom.map(Some).open_means(None)?;
+        let mut at: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
+        for call in calls {
+            at[call.at.0.0 as usize].push((call.at.1, call.site));
+        }
+        for v in &mut at {
+            v.sort_unstable();
+        }
+        // The first call on the post-dominator chain from the start of each block, answered once
+        // per block (a chain is followed until a block already answered), so the next call of
+        // every site is found in time linear in the function.
+        let mut next_from: Vec<Option<Option<usize>>> = vec![None; n];
+        let mut chain = Vec::new();
+        for start in 0..n {
+            let mut found = None;
+            let mut x = Some(start);
+            while let Some(b) = x.filter(|b| *b != n) {
+                if let Some(known) = next_from[b] {
+                    found = known;
+                    break;
+                }
+                if let Some(first) = at[b].first() {
+                    next_from[b] = Some(Some(first.1));
+                    found = Some(first.1);
+                    break;
+                }
+                chain.push(b);
+                x = ipdom[b];
+            }
+            for b in chain.drain(..) {
+                next_from[b] = Some(found);
+            }
+        }
+        Some(Self {
+            at,
+            ipdom,
+            from: next_from.into_iter().map(Option::flatten).collect(),
+        })
+    }
+
+    fn after(&self, b: usize, after: Option<usize>) -> Option<u32> {
+        let first = after.map_or(0, |a| self.at[b].partition_point(|(i, _)| *i <= a));
+        let next = self.at[b].get(first).map(|c| c.1).or_else(|| {
+            let next = self.ipdom[b].filter(|x| *x != self.at.len())?;
+            self.from[next]
+        });
+        next.map(|s| u32::try_from(s).unwrap_or(u32::MAX))
+    }
+}
+
+/// What the catalog knows of the exceptions of a function.
+#[derive(Clone, Copy)]
+pub(crate) struct Exceptions<'k> {
+    /// Whether a manager of a `with` suppresses whatever a call may raise.
+    pub suppresses: &'k dyn Fn(&WithExit<'_>) -> bool,
+    /// Whether an instruction is a call outside the project known to raise on some runs.
+    pub may_raise: &'k dyn Fn(&InstKind) -> bool,
+}
+
+/// The flow of a function's events, and that of each project call by site index. The `next_call`
+/// indices are site-list indices of the function (the caller rebases them onto the file's call
+/// sites).
 pub(crate) fn analyze(
     shape: &FnShape<'_>,
-    mut events: Events,
+    events: Events,
     contracts: usize,
-) -> (SiteFlow, Vec<(usize, SiteFlow)>, Vec<FlowWrite>) {
-    let f = shape.f;
-    let all = contracts_mask(contracts);
-    let n = f.blocks.len();
-    let consts: FxHashMap<VarId, bool> = f
-        .blocks
-        .iter()
+    known: Exceptions<'_>,
+) -> (FuncFlow, Vec<(usize, CallFlow)>) {
+    let consts: FxHashMap<VarId, bool> = (shape.f.blocks.iter())
         .flat_map(|b| &b.insts)
         .filter_map(|i| match &i.kind {
             InstKind::Const {
@@ -353,182 +764,165 @@ pub(crate) fn analyze(
             _ => None,
         })
         .collect();
-    let (conds, has_flags) = Flags::of(shape, &consts);
-    // Normal successors (a constant branch keeps its feasible edge); `None`: a normal return.
-    let mut succ: Vec<Option<Vec<usize>>> = Vec::with_capacity(n);
-    for bb in &f.blocks {
-        succ.push(match &bb.terminator {
-            Terminator::Jump(t) => Some(vec![t.0 as usize]),
-            Terminator::Branch {
-                cond,
-                then_bb,
-                else_bb,
-            } => Some(match conds.value(*cond, &Vec::new()) {
-                Some(true) => vec![then_bb.0 as usize],
-                Some(false) => vec![else_bb.0 as usize],
-                None => vec![then_bb.0 as usize, else_bb.0 as usize],
-            }),
-            Terminator::Return(_) => None,
-            Terminator::Raise(_) | Terminator::Unreachable => Some(Vec::new()),
+    let normal = NormalFlow::of(shape, &consts, contracts);
+    let next = NextCalls::of(&normal, &events.calls);
+    let objects = objects(&events);
+    let place = |on: &Holders| {
+        let k = objects.iter().position(|o| Some(*o) == on.as_ref())?;
+        u16::try_from(k).ok()
+    };
+    // By solution: the invalidators that count in it. The first one counts them all, also for an
+    // object past the most solutions.
+    let mut counted = vec![vec![true; events.invalidators.len()]];
+    let mut solution = |speaks: &dyn Fn(&Holders) -> bool| {
+        let theirs: Vec<bool> = (events.invalidators.iter())
+            .map(|i| i.on.as_ref().is_none_or(speaks))
+            .collect();
+        let known = counted.iter().position(|c| *c == theirs);
+        let solution = known.unwrap_or_else(|| {
+            if counted.len() == MAX_SOLVED {
+                return 0;
+            }
+            counted.push(theirs);
+            counted.len() - 1
         });
-    }
-
-    let mut block_inv = vec![0u64; n];
-    let mut inv_at: Vec<Vec<(usize, u64)>> = vec![Vec::new(); n];
-    for (b, i, mask) in &events.invalidators {
-        block_inv[b.0 as usize] |= mask;
-        inv_at[b.0 as usize].push((*i, *mask));
-    }
-    // Each block's invalidators by position, each with the contracts it and every later one
-    // announce: the contracts announced after a point are one lookup, whatever the block holds.
-    for v in &mut inv_at {
-        v.sort_unstable_by_key(|(i, _)| *i);
-        let mut later = 0;
-        for (_, mask) in v.iter_mut().rev() {
-            later |= *mask;
-            *mask = later;
+        u8::try_from(solution).unwrap_or(0)
+    };
+    let every = solution(&|_| false);
+    let shared = |root: &Root| matches!(root, Root::Global(_) | Root::Captured(_));
+    let of_objects: Vec<ObjectFlow> = (objects.iter())
+        .map(|on| ObjectFlow {
+            solution: solution(&|by| may_be(by, on)),
+            shared: on.iter().any(shared),
+        })
+        .collect();
+    let announced: Vec<Announced<'_, '_, '_>> = (counted.iter())
+        .map(|counts| {
+            let theirs = events.invalidators.iter().zip(counts).filter(|(_, c)| **c);
+            normal.announced(theirs.map(|(i, _)| (i.at.0, i.at.1, i.contracts)))
+        })
+        .collect();
+    let exits = (next.as_ref()).and_then(|_| Exits::of(&normal, &events, &counted, known));
+    let point = |b: BlockId, after: Option<usize>| {
+        let b = b.0 as usize;
+        let solved = announced.iter().enumerate().map(|(s, announced)| After {
+            announced: (next.as_ref()).map_or(normal.all, |_| announced.after(b, after)),
+            taken: (exits.as_ref()).map_or_else(Taken::default, |e| e.after(s, b, after)),
+        });
+        Point {
+            next_call: next.as_ref().and_then(|n| n.after(b, after)),
+            after: solved.collect(),
         }
+    };
+    let mut announces: FxHashMap<(BlockId, usize), u64> = FxHashMap::default();
+    for i in &events.invalidators {
+        *announces.entry(i.at).or_default() |= i.contracts;
     }
-    let budget = Budget::of_function("invalidation::analyze", f);
-    let solved = covered_in(shape, &succ, &block_inv, all, &budget).and_then(|cov_in| {
-        // Post-dominators only find the next call; without calls there is none to find.
-        let ipdom = if events.calls.is_empty() {
-            Answer::Known(vec![None; n])
-        } else {
-            post_dominators(&succ, &budget)
+    let calls = (events.calls.iter()).map(|call| {
+        let bound = call.handed.iter().filter(|h| h.params != 0);
+        let handed = |on| call.handed.iter().any(|h| may_be(&h.reaches, on));
+        let held = objects.iter().zip(0..).filter(|(on, _)| handed(on));
+        let flow = CallFlow {
+            definition: 0,
+            point: point(call.at.0, Some(call.at.1)),
+            announces: announces.get(&call.at).copied().unwrap_or(0),
+            binds: (bound.filter_map(|h| Some((h.params, place(&h.object)?)))).collect(),
+            holds: held.fold(0, |all, (_, k)| all | 1 << k),
+            dropped: call.dropped,
         };
-        ipdom.map(|ipdom| (cov_in, ipdom))
+        (call.site, flow)
     });
-    // Past the budget no write is known to go unannounced: every point announces every contract.
-    let unknown = if solved.is_open() { all } else { 0 };
-    let (cov_in, ipdom) = solved.open_means((vec![all; n], vec![None; n]));
-    let cov_out = |b: usize| -> u64 {
-        match &succ[b] {
-            None => 0,
-            Some(s) => s.iter().fold(all, |acc, t| acc & cov_in[*t]),
-        }
+    let writes = events.writes.iter().map(|((b, i), write, on)| FlowWrite {
+        object: place(on),
+        point: point(*b, Some(*i)),
+        ..write.clone()
+    });
+    let handlers = exits.iter().flat_map(|e| &e.starts).map(|start| Handler {
+        point: point(*start, None),
+        span: handled::handler_span(shape, *start),
+    });
+    let flow = FuncFlow {
+        entry: point(BlockId(0), None),
+        writes: writes.collect(),
+        every,
+        handlers: handlers.collect(),
+        objects: of_objects,
     };
+    (flow, calls.collect())
+}
 
-    let mut calls_at: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
-    for (b, i, site) in &events.calls {
-        calls_at[b.0 as usize].push((*i, *site));
-    }
-    for v in &mut calls_at {
-        v.sort_unstable();
-    }
-    let inv_after = |b: usize, after: Option<usize>| -> u64 {
-        let first = after.map_or(0, |a| inv_at[b].partition_point(|(i, _)| *i <= a));
-        inv_at[b].get(first).map_or(0, |(_, later)| *later)
-    };
-    // The first call on the post-dominator chain from the start of each block, answered once
-    // per block (a chain is followed until a block already answered), so the next call of every
-    // site is found in time linear in the function.
-    let mut next_from: Vec<Option<Option<usize>>> = vec![None; n];
-    let mut chain = Vec::new();
-    for start in 0..n {
-        let mut found = None;
-        let mut x = Some(start);
-        while let Some(b) = x.filter(|b| *b != n) {
-            if let Some(known) = next_from[b] {
-                found = known;
-                break;
-            }
-            if let Some(first) = calls_at[b].first() {
-                next_from[b] = Some(Some(first.1));
-                found = Some(first.1);
-                break;
-            }
-            chain.push(b);
-            x = ipdom[b];
-        }
-        for b in chain.drain(..) {
-            next_from[b] = Some(found);
-        }
-    }
-    let searches = Budget::unmetered("invalidation::flag_covered");
-    // The flow after instruction `after` of block `b` (`None`: from the block's start).
-    let flow_at = |b: usize, after: Option<usize>| -> SiteFlow {
-        let mut invalidated = unknown | inv_after(b, after) | cov_out(b);
-        if has_flags && invalidated != all {
-            let point = (b, after);
-            invalidated |= flag_covered(f, &conds, &succ, &inv_after, all, point, &searches);
-        }
-        let first = after.map_or(0, |a| calls_at[b].partition_point(|(i, _)| *i <= a));
-        let next = calls_at[b].get(first).map(|c| c.1).or_else(|| {
-            ipdom[b]
-                .filter(|x| *x != n)
-                .and_then(|x| next_from[x].flatten())
-        });
-        SiteFlow {
-            invalidated,
-            next_call: next.map(|s| u32::try_from(s).unwrap_or(u32::MAX)),
-        }
-    };
-    let entry = flow_at(0, None);
-    let calls = events
+/// The objects of a function told apart, the written ones first.
+fn objects(events: &Events) -> Vec<&BTreeSet<Root>> {
+    let written = events.writes.iter().map(|(_, _, on)| on);
+    let handed = events
         .calls
         .iter()
-        .map(|(b, i, site)| (*site, flow_at(b.0 as usize, Some(*i))))
-        .collect();
-    for (b, i, w) in &mut events.writes {
-        w.flow = flow_at(b.0 as usize, Some(*i));
+        .flat_map(|c| &c.handed)
+        .map(|h| &h.object);
+    let mut objects = Vec::new();
+    for on in written.chain(handed).flatten() {
+        if objects.len() < MAX_OBJECTS && !objects.contains(&on) {
+            objects.push(on);
+        }
     }
-    let writes = events.writes.into_iter().map(|(_, _, w)| w).collect();
-    (entry, calls, writes)
+    objects
 }
 
 /// The contracts covered from the start of each block (`block_inv`: those each block announces
 /// itself): a greatest fixpoint over the normal edges `succ`, each block starting from `all`,
 /// so that paths that never return (and loops before a return) add no obligation. A block the
 /// entry does not reach keeps `all`. Open past the budget.
-fn covered_in(
-    shape: &FnShape<'_>,
-    succ: &[Option<Vec<usize>>],
-    block_inv: &[u64],
-    all: u64,
-    budget: &Budget,
-) -> Answer<Vec<u64>> {
-    let n = succ.len();
+fn covered_in(normal: &NormalFlow<'_, '_>, block_inv: &[u64]) -> Answer<Vec<u64>> {
+    let all = normal.all;
+    let covered = backward(normal, |b, from| {
+        let rest = match &normal.succ[b] {
+            None => 0,
+            Some(s) => (s.iter()).fold(all, |acc, t| acc & from(*t).map_or(all, |c: &And| c.0)),
+        };
+        And(block_inv[b] | rest)
+    });
+    covered.map(|c| c.into_iter().map(|c| c.map_or(all, |c| c.0)).collect())
+}
+
+/// A mask for the start of each block from those of the blocks it goes on to normally
+/// (`at_start`): the fixpoint of a backward data flow, `None` for a block the entry does not
+/// reach. Open past the budget.
+fn backward<L: Join>(
+    normal: &NormalFlow<'_, '_>,
+    at_start: impl for<'a> Fn(usize, &dyn Fn(usize) -> Option<&'a L>) -> L,
+) -> Answer<Vec<Option<L>>> {
+    let n = normal.succ.len();
     // The blocks in postorder, so that a block is first visited after its successors.
-    let order: Vec<usize> = shape.rpo().iter().rev().map(|b| b.0 as usize).collect();
+    let order: Vec<usize> = (normal.shape.rpo().iter().rev())
+        .map(|b| b.0 as usize)
+        .collect();
     let mut node = vec![usize::MAX; n];
     for (i, b) in order.iter().enumerate() {
         node[*b] = i;
     }
     let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for (b, s) in succ.iter().enumerate() {
+    for (b, s) in normal.succ.iter().enumerate() {
         for t in s.iter().flatten() {
             preds[*t].push(b);
         }
     }
     let readers = |i: usize, out: &mut Vec<usize>| {
-        out.extend(
-            preds[order[i]]
-                .iter()
-                .map(|p| node[*p])
-                .filter(|j| *j != usize::MAX),
-        );
+        let nodes = preds[order[i]].iter().map(|p| node[*p]);
+        out.extend(nodes.filter(|j| *j != usize::MAX));
     };
-    let transfer = |i: usize, covered: &walk::Facts<And>| {
-        let b = order[i];
-        let rest = match &succ[b] {
-            None => 0,
-            Some(s) => s.iter().fold(all, |acc, t| {
-                acc & covered.get(node[*t]).map_or(all, |c| c.0)
-            }),
-        };
-        Some(And(block_inv[b] | rest))
-    };
-    // A block is visited once, then once per fact a successor gets or bit it loses.
+    // A block is visited once, then once per fact a successor gets or bit it loses or gains.
     let spec = Sparse {
         nodes: order.len(),
         readers: &readers,
         max_visits: 1 + 2 * (1 + 64),
     };
-    fixpoint(budget, spec, transfer).map(|covered| {
-        (0..n)
-            .map(|b| covered.get(node[b]).map_or(all, |c| c.0))
-            .collect()
+    let solved = fixpoint(&normal.budget, spec, |i, facts: &walk::Facts<L>| {
+        Some(at_start(order[i], &|b| facts.get(node[b])))
+    });
+    solved.map(|facts| {
+        let mut facts = facts.into_vec();
+        let at = |b: usize| facts.get_mut(node[b]).and_then(Option::take);
+        (0..n).map(at).collect()
     })
 }
 
@@ -727,88 +1121,6 @@ fn flag_covered(
     covered.open_means(0)
 }
 
-/// The contracts announced after points of the project's functions ([`Self::after`]). What the
-/// call sites from one on announce does not depend on the point the chain is entered from, so
-/// it is kept per site while the summaries it reads stay the same: for the propagation of one
-/// function, or one check of the rules.
-pub struct CoveredAfter<'i> {
-    index: &'i ProjectIndex,
-    /// By file and call site: the contracts the calls from the site to the end of its chain
-    /// announce.
-    from: RefCell<FxHashMap<(&'i Path, u32), u64>>,
-    steps: Budget,
-}
-
-impl<'i> CoveredAfter<'i> {
-    pub fn new(index: &'i ProjectIndex) -> Self {
-        Self {
-            index,
-            from: RefCell::default(),
-            steps: Budget::unmetered("invalidation::CoveredAfter"),
-        }
-    }
-
-    /// The contracts of `mask` announced after a point with `flow` in a function of `path`:
-    /// by the function's own invalidator calls on every normal path, or by a project call on
-    /// every such path whose callees announce them on every path of their own
-    /// (`must_invalidate`): every function the call may run, an abstract method aside. A
-    /// different helper in each branch is not combined.
-    pub fn after(&self, path: &'i Path, flow: &SiteFlow, mask: u64) -> u64 {
-        let later = flow.next_call.map_or(0, |site| self.from(path, site));
-        (flow.invalidated | later) & mask
-    }
-
-    /// What the calls from `site` on announce. The chain is followed to the end or to a site
-    /// already answered, then answered back to `site`.
-    fn from(&self, path: &'i Path, site: u32) -> u64 {
-        let file = &self.index.files[path];
-        let mut chain = Vec::new();
-        let mut next = Some(site);
-        let mut known = 0;
-        // `next_call` follows the post-dominator tree, so the chain is finite; the bound only
-        // guards an index from another version of the file.
-        for _ in 0..file.call_sites.len() {
-            let Some(i) = next.filter(|i| (*i as usize) < file.call_sites.len()) else {
-                break;
-            };
-            if let Some(&from) = self.from.borrow().get(&(path, i)) {
-                known = from;
-                break;
-            }
-            self.steps.take(1);
-            chain.push(i);
-            next = file.call_sites[i as usize].flow.and_then(|f| f.next_call);
-        }
-        let mut from = self.from.borrow_mut();
-        for i in chain.into_iter().rev() {
-            known |= self.announced_at(&file.call_sites[i as usize]);
-            from.insert((path, i), known);
-        }
-        known
-    }
-
-    /// The contracts every function the call at `site` may run announces on every path. Only a
-    /// body that runs at its call is known to run to its end: a generator may be iterated in
-    /// part.
-    fn announced_at(&self, site: &CallSite) -> u64 {
-        let mut announced: Option<u64> = None;
-        for bc in site.project_callees() {
-            let here = match self.index.summary(&bc.callee) {
-                Some(cs) if cs.is_abstract() => continue,
-                Some(cs)
-                    if body_runs_at(self.index, site, cs)
-                        .is_some_and(|d| d.from == Facts::Body) =>
-                {
-                    cs.must_invalidate
-                }
-                _ => 0,
-            };
-            announced = Some(announced.map_or(here, |a| a & here));
-        }
-        announced.unwrap_or(0)
-    }
-}
-
 /// Where the body of `callee` (where its `MUT208` writes and announcements are) runs at `site`
 /// inside the body of the site's caller ([`ProjectIndex::delivery`]): a plain function, or a
 /// coroutine awaited or driven, at its call; a generator where its result is iterated or handed
@@ -876,22 +1188,29 @@ pub(crate) fn propagate_facts(
     }
     let all = contracts_mask(n);
     let path = &index.func_files[func];
-    let flows = index.files[path].flows.get(func);
     let covers = CoveredAfter::new(index);
     // Every function summarized with a contract has a flow for each of its definitions.
-    s.must_invalidate = flows.map_or(0, |fl| {
-        fl.entries
-            .iter()
-            .fold(all, |acc, e| acc & covers.after(path, e, all))
+    let definitions = index.files[path].flows.get(func);
+    let owners = (definitions.into_iter().flatten()).map(|flow| Owner { path, flow });
+    let every_path = |asked: Asked, handled: bool| {
+        let of_each = owners
+            .clone()
+            .map(|o| covers.after(o, &o.flow.entry, asked, handled));
+        of_each.reduce(|a, b| a & b).unwrap_or(0) & all
+    };
+    s.must_invalidate = [false, true].map(|handled| Announces {
+        some: every_path(Asked::Some, handled),
+        every: every_path(Asked::Every, handled),
     });
     let mut unmet: BTreeSet<UnmetWrite> = BTreeSet::new();
     // The contracts whose writes the function's exemption leaves unannounced.
     let mut exempt_unannounced = 0;
     // The function's own writes leave out the contracts it is an exempt writer of already.
-    for w in flows.into_iter().flat_map(|fl| &fl.writes) {
-        exempt_unannounced |= w.exempt & !covers.after(path, &w.flow, w.exempt);
+    let writes = owners.flat_map(|o| o.flow.writes.iter().map(move |w| (o, w)));
+    for (owner, w) in writes {
+        exempt_unannounced |= w.exempt & !covers.after_write(owner, w, w.exempt);
         let mask = w.contracts;
-        let open = mask & !covers.after(path, &w.flow, mask);
+        let open = mask & !covers.after_write(owner, w, mask);
         for k in bits(open) {
             unmet.insert(UnmetWrite {
                 contract: k,
@@ -903,6 +1222,7 @@ pub(crate) fn propagate_facts(
                 via_chain: Vec::new(),
                 reach: w.reach,
                 obj_params: w.obj_params,
+                why: covers.why(owner, &w.point, &[w.asked()], 1 << k),
             });
         }
     }
@@ -917,9 +1237,10 @@ pub(crate) fn propagate_facts(
     };
     for (site_path, i) in sites {
         let site = &index.files[site_path].call_sites[*i];
-        let Some(flow) = site.flow else {
+        let Some((owner, call)) = covers.caller(site_path, site) else {
             continue;
         };
+        let why = |params: u64, bit| covers.why(owner, &call.point, &call.asked(params), bit);
         // Targets a callee writes through the arguments, which only this binding ties to a
         // class: the function's own writes, at the call.
         for bc in site.project_callees() {
@@ -952,9 +1273,11 @@ pub(crate) fn propagate_facts(
                     continue;
                 }
                 let exempted = mask & exempt_of();
-                exempt_unannounced |= exempted & !covers.after(site_path, &flow, exempted);
+                let param = 1u64.checked_shl(u32::from(w.param)).unwrap_or(0);
+                let announced = |mask| covers.after_call(site_path, site, param, mask);
+                exempt_unannounced |= exempted & !announced(exempted);
                 let mask = mask & !exempted;
-                let open = mask & !covers.after(site_path, &flow, mask);
+                let open = mask & !announced(mask);
                 for k in bits(open) {
                     unmet.insert(UnmetWrite {
                         contract: k,
@@ -966,6 +1289,7 @@ pub(crate) fn propagate_facts(
                         via_chain: w.via_chain(&lead),
                         reach,
                         obj_params: w.obj_params,
+                        why: why(param, 1 << k),
                     });
                 }
             }
@@ -985,12 +1309,15 @@ pub(crate) fn propagate_facts(
                 if u.via_chain.last().is_some_and(|h| h.callee == func.fqn()) {
                     continue;
                 }
+                if !call.dropped && matches!(u.why, Some(Unannounced::Handled(_))) {
+                    continue;
+                }
                 let reach = reach_across(u.reach, bc);
                 let obj_params = bc.caller_params_of(u.obj_params);
                 if builds_written_object(initializer, reach, obj_params) {
                     continue;
                 }
-                if covers.after(site_path, &flow, bit) & bit != 0 {
+                if covers.after_call(site_path, site, known_by(u.reach), bit) != 0 {
                     continue;
                 }
                 if exempt_of() & bit != 0 {
@@ -1009,6 +1336,7 @@ pub(crate) fn propagate_facts(
                     via_chain,
                     reach,
                     obj_params,
+                    why: (u.why.clone()).or_else(|| why(known_by(u.reach), bit)),
                 });
             }
         }
@@ -1023,6 +1351,12 @@ pub(crate) fn propagate_facts(
 /// its attributes).
 pub fn builds_written_object(initializer: bool, reach: Reach, obj_params: u64) -> bool {
     !reach.any() || initializer && obj_params & 1 != 0
+}
+
+/// The parameters (bits) a function alone knows the object of `reach` by: none for one it may
+/// also reach from the module, whose announcement any function may make.
+pub fn known_by(reach: Reach) -> u64 {
+    if reach.globals { 0 } else { reach.params }
 }
 
 /// Where an object a callee reaches from its parameters (and module state) comes from in the

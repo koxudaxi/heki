@@ -180,16 +180,6 @@ pub fn lazy_setup_files(index: &ProjectIndex, names: &BTreeSet<&str>) -> Vec<Pat
         .collect()
 }
 
-/// The code `function` is in ([`Asker`]): a getter a writer leaves stale is read by that code,
-/// and a class's methods run on the instances that code builds.
-pub(super) fn asker_of(decls: &ProjectDecls, function: &FuncKey) -> Asker {
-    Asker::of(
-        decls
-            .module(&function.module)
-            .is_some_and(|m| m.test_module),
-    )
-}
-
 /// Whether an instance of `class` may hold a value under the property's name `prop`: a class
 /// along its MRO names it (in its body, or as an attribute its methods set), or a base heki does
 /// not know may. An instance of any other class holds no value of the property, so the claim

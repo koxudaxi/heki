@@ -2,7 +2,7 @@
 //! holding a thread lock, changed here holding none, in code a thread heki resolves can run.
 //!
 //! The state and the locks are those of [`heki_effect::guarded`]. A write counts as made holding
-//! a lock where the function holds one ([`LockPoints::held_at`], with the locks its callees
+//! a lock where the function holds one ([`LockPoints::named_at`], with the locks its callees
 //! return holding), and where every call of the function is made holding one, up to
 //! [`CALLER_DEPTH`] calls above it ([`GuardedView::entry_held`]): a generator expression made, or
 //! a lambda called, inside `with lock:` runs holding the lock. A method of a base class also
@@ -30,6 +30,7 @@ use crate::mut_rules::{CALLER_DEPTH, HeldLock, LockedCall, MethodsRun, every_cal
 use crate::{CheckContext, ModuleUnit, SitesBySpan, project};
 use heki_diagnostics::Diagnostic;
 use heki_effect::Runner;
+use heki_effect::guarded::origin::Origins;
 use heki_effect::guarded::{
     self, After, AfterStarts, Conditions, FoundDead, LockKey, LockPoints, OneThread, SelfBinding,
     StateKey, StateWrite, WriteKind, Written,
@@ -1313,11 +1314,13 @@ pub(super) fn run(
         }
         let sites: &SitesBySpan<'_> = sites.get_or_insert_with(|| cx.sites_by_span(unit));
         let taken = |_, _, inst: &Inst| taken_by_call(cx, sites, &key, f, inst);
-        let points = LockPoints::of(&tcx, &shape, &types, &live, &taken);
+        let (none, bound) = (FxHashMap::default(), std::cell::OnceCell::new());
+        let origins = Origins::new(&tcx, &shape, &types, &none, &bound);
+        let points = LockPoints::of(&origins, &live, cx.index.contracts.as_deref(), &taken);
         let mut reported: FxHashSet<&StateKey> = FxHashSet::default();
         for (w, guards) in &writes {
             let (b, i) = w.at;
-            if !points.held_at(b, i).is_empty() {
+            if points.holds_at(b, i) {
                 continue;
             }
             // Where every call that may meet the guarding write holds a lock, the function holds
