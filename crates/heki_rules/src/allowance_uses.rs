@@ -466,11 +466,6 @@ impl AllowanceUses {
         }
     }
 
-    /// Whether there is an entry to mark.
-    pub(crate) fn has_entries(&self) -> bool {
-        !self.keys.is_empty()
-    }
-
     pub(crate) fn site_notes(&self) -> Option<&SiteNotes> {
         self.sites.as_ref()
     }

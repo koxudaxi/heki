@@ -6540,8 +6540,9 @@ impl<'a> Mut202Fn<'a> {
             Callee::Project(keys, _) => keys
                 .iter()
                 .find_map(|k| self.project_producer(k, span, None)),
-            Callee::External(sym) => (self.returns.producers.protecting(sym, sym))
-                .and_then(|c| Ro::produced(sym.clone(), c, vec![])),
+            Callee::External(sym) => {
+                (self.declared((sym, sym), span)).and_then(|c| Ro::produced(sym.clone(), c, vec![]))
+            }
             Callee::TooMany(_) | Callee::Unresolved => None,
         }
     }
@@ -6570,7 +6571,7 @@ impl<'a> Mut202Fn<'a> {
         bound: Option<(&CallSite, &BoundCallee)>,
     ) -> Option<Ro> {
         let fqn = k.fqn();
-        let declared = || self.returns.producers.protecting(&fqn, &k.qualname);
+        let declared = || self.declared((&fqn, &k.qualname), span);
         let (r, _) = readonly::call_result(self.cx.index.summary(k), &fqn, declared);
         let r = r?.at_site(bound.or_else(|| self.bound_at(k, span)))?;
         Ro::returned(&self.call_hop(k, span), &r)
@@ -6805,7 +6806,7 @@ impl<'a> Mut202Fn<'a> {
                 if let Some(Val::Inst(class, _)) = self.types.get(obj) {
                     let class = ContractClass::with_qualname(self.cx.decls, class.clone());
                     let (fqn, qualname) = class.member(attr);
-                    if let Some(c) = self.returns.producers.protecting(&fqn, &qualname) {
+                    if let Some(c) = self.declared((&fqn, &qualname), inst.span) {
                         return Ro::produced(fqn, c, vec![]);
                     }
                 }
@@ -7126,8 +7127,7 @@ impl<'a> Mut202Fn<'a> {
                 &related,
             );
             // `declared` is only set where `MUT202` runs on this unit, so `emit` builds the report.
-            let d = d.expect("MUT202 is enabled on this unit");
-            d.contracts.clone_from(contracts);
+            self.of_contracts(d.expect("MUT202 is enabled on this unit"), contracts);
         }
     }
 

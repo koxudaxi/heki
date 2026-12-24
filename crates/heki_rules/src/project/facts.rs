@@ -12,8 +12,8 @@ use std::sync::Arc;
 pub enum Facts {
     /// None: `heki check` and its `--watch` engine.
     Check,
-    /// Those of [`Self::Check`], with the places no owner contract can tie, also under
-    /// `unresolved = "ignore"`: `heki inspect --contracts`.
+    /// Those of [`Self::Check`], with the places no contract can tie, whatever its `unresolved`
+    /// says: `heki inspect --contracts`.
     Contracts,
     /// Also what `heki inspect` shows ([`crate::inspect_facts`]): `heki inspect` and the language
     /// server.
@@ -48,6 +48,8 @@ impl IndexFacts {
         selection: &RuleSelection,
         snapshot: Option<&SummarySnapshot>,
     ) -> Result<Self, RuleConfigError> {
+        let reporting = (facts == Facts::Contracts).then(|| reporting_unresolved(config));
+        let config = reporting.as_ref().unwrap_or(config);
         let mut opt_in = match facts {
             Facts::Check | Facts::Contracts | Facts::Project => crate::opt_in_facts(selection),
             Facts::Inspect => crate::inspect_facts(selection),
@@ -85,7 +87,6 @@ impl IndexFacts {
         };
         let contracts = match facts {
             Facts::Project => Some(crate::contracts::observing_contracts(config, kb)?),
-            Facts::Contracts => crate::summary_contracts(&reporting_unresolved(config), kb)?,
             _ => crate::summary_contracts(config, kb)?,
         };
         Ok(Self {

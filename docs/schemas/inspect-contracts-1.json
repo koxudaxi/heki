@@ -61,7 +61,7 @@
           ]
         },
         "checked_sites": {
-          "description": "The places heki tied to the contract and judged, allowed ones too: the writes, reads, and\ncalls of its targets, and the import statements it came to a verdict on. A write\nconstructing its object that `fresh-objects` allows, a class's own initialization, and an\nimport of a module the project does not have by a contract that forbids none are not\ncounted, nor is a place in a file whose per-file ignores name the rule. None as\n`matched_definitions`, and for a contract whose rule (`MUT201`, `MUT203`, `MUT204`,\n`IMP201`) does not run.",
+          "description": "The places heki tied to the contract and judged, allowed ones too: the writes, reads, and\ncalls of its targets, the import statements it came to a verdict on, the calls and the\nchanges it reports of what a `readonly-returns` producer returns, and in the code an effect\nboundary reaches the calls of project functions and of those heki knows an effect of, with\nthe calls, writes, and reads the boundary names. A write constructing its object that\n`fresh-objects` allows, a class's own initialization, and an import of a module the project\ndoes not have by a contract that forbids none are not counted, nor is a place in a file\nwhose per-file ignores name the rule. None in a run over part of the project, and for a\ncontract whose rule (`MUT201`, `MUT202`, `MUT203`, `MUT204`, `MUT208`, `EFF201`, `IMP201`)\ndoes not run.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -179,7 +179,7 @@
           "type": "integer"
         },
         "unresolved_sites": {
-          "description": "The places that may be of the contract, where heki cannot tell the type of the object, or\nthe module an import loads, with `reach` also further along the chain: those of code the\ncontract does not allow, whatever its `unresolved` says. None as `matched_definitions`, and\nfor a contract whose rule (`MUT205`, `MUT206`, `MUT207`, `IMP202`) does not run.",
+          "description": "The places that may be of the contract, where heki cannot tell the type of the object, or\nthe module an import loads, with `reach` also further along the chain, or what an effect\nboundary cannot judge: those of code the contract does not allow, whatever its `unresolved`\nsays. None in a run over part of the project, for a contract whose rule (`MUT205`,\n`MUT206`, `MUT207`, `IMP202`, `EFF201`) does not run, and for `invalidation` and\n`readonly-returns`.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -559,7 +559,7 @@
           ]
         },
         "checked_sites": {
-          "description": "The places heki tied to the contract and judged, allowed ones too: the writes, reads, and\ncalls of its targets, and the import statements it came to a verdict on. A write\nconstructing its object that `fresh-objects` allows, a class's own initialization, and an\nimport of a module the project does not have by a contract that forbids none are not\ncounted, nor is a place in a file whose per-file ignores name the rule. None as\n`matched_definitions`, and for a contract whose rule (`MUT201`, `MUT203`, `MUT204`,\n`IMP201`) does not run.",
+          "description": "The places heki tied to the contract and judged, allowed ones too: the writes, reads, and\ncalls of its targets, the import statements it came to a verdict on, the calls and the\nchanges it reports of what a `readonly-returns` producer returns, and in the code an effect\nboundary reaches the calls of project functions and of those heki knows an effect of, with\nthe calls, writes, and reads the boundary names. A write constructing its object that\n`fresh-objects` allows, a class's own initialization, and an import of a module the project\ndoes not have by a contract that forbids none are not counted, nor is a place in a file\nwhose per-file ignores name the rule. None in a run over part of the project, and for a\ncontract whose rule (`MUT201`, `MUT202`, `MUT203`, `MUT204`, `MUT208`, `EFF201`, `IMP201`)\ndoes not run.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -619,7 +619,7 @@
           "type": "integer"
         },
         "unresolved_sites": {
-          "description": "The places that may be of the contract, where heki cannot tell the type of the object, or\nthe module an import loads, with `reach` also further along the chain: those of code the\ncontract does not allow, whatever its `unresolved` says. None as `matched_definitions`, and\nfor a contract whose rule (`MUT205`, `MUT206`, `MUT207`, `IMP202`) does not run.",
+          "description": "The places that may be of the contract, where heki cannot tell the type of the object, or\nthe module an import loads, with `reach` also further along the chain, or what an effect\nboundary cannot judge: those of code the contract does not allow, whatever its `unresolved`\nsays. None in a run over part of the project, for a contract whose rule (`MUT205`,\n`MUT206`, `MUT207`, `IMP202`, `EFF201`) does not run, and for `invalidation` and\n`readonly-returns`.",
           "format": "uint64",
           "minimum": 0,
           "type": [

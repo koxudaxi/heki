@@ -163,7 +163,7 @@ call-owners   `commit`                  1        3           0           2      
 
 Definitions: what the contract guards or judges in the analyzed files.
 Checked: the places heki tied to the contract and judged, allowed ones too.
-Unresolved: places that may be of the contract, where heki cannot tell the type of the object or the module.
+Unresolved: places that may be of the contract, where heki cannot tell the type of the object, the function called, or the module.
 Violations: the checked places the contract reports now, those of the baseline too.
 Baseline sites: the old violations of the contract that the baseline records.
 
@@ -503,12 +503,22 @@ fn every_allowing_key_is_counted_by_what_its_entries_name() {
     // No list of the code an access is judged in: nothing covered.
     assert_eq!(counts("layers")[6], Value::Null);
     assert_eq!(counts("pure")[6], Value::Null);
+    let checked = |name: &str| {
+        let contracts = report["contracts"].as_array().unwrap();
+        let contract = contracts.iter().find(|c| c["name"] == json!(name)).unwrap();
+        contract["checked_sites"].clone()
+    };
+    // Its targets are written only in the model that `build` makes: nothing to announce.
+    assert_eq!(checked("cache"), json!(0));
+    // The four calls of `build`, and its read of `os.environ`.
+    assert_eq!(checked("pure"), json!(5));
+    assert_eq!(checked("pkg.store.build"), json!(0));
     assert_eq!(
         report["total"],
         json!({
             "tables": 7, "allowing": 35, "modules": 9, "named": 15, "patterns": 11,
             "allow_nothing": 20, "name_nothing": 1, "covered": 11, "matched_definitions": 4,
-            "checked_sites": 7, "unresolved_sites": 0, "violations": 0, "baseline_sites": null,
+            "checked_sites": 12, "unresolved_sites": 0, "violations": 0, "baseline_sites": null,
         })
     );
     let (code, out, err) = p.heki(&["inspect", "--contracts"]);

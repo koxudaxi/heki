@@ -511,7 +511,7 @@ call-owners   `commit`                  1        3           0           2      
 
 Definitions: what the contract guards or judges in the analyzed files.
 Checked: the places heki tied to the contract and judged, allowed ones too.
-Unresolved: places that may be of the contract, where heki cannot tell the type of the object or the module.
+Unresolved: places that may be of the contract, where heki cannot tell the type of the object, the function called, or the module.
 Violations: the checked places the contract reports now, those of the baseline too.
 Baseline sites: the old violations of the contract that the baseline records.
 
@@ -544,31 +544,38 @@ Modules named one function at a time:
 
 - Checked counts the places heki tied to the contract, whether it allows them or not: the writes,
   reads, and calls of its targets, and the import statements of the modules an import boundary
-  judges. They are the places the contract would report if it allowed nobody. A place in a private
-  helper counts there, not at the callers. A class's own initialization is not counted, nor is a
-  write to an object being built that `fresh-objects` allows: no contract judges them. An import of
-  a module below a package of the project that no analyzed file defines is counted when the contract
-  forbids imports, and not when it only lists the modules it allows, since it does not judge that one.
+  judges. They are the places such a contract would report if it allowed nobody. For
+  `effect-boundaries` they are the calls in the code the scopes reach, of project functions and of
+  functions heki knows an effect of, with the calls, writes, and reads there that the boundary
+  names. For `invalidation` they are the writes it would report if no code announced them either.
+  For `readonly-returns` they are the calls of its producers, with the changes it reports. A place
+  in a private helper counts there, not at the callers. A class's own initialization is not counted,
+  nor is a write to an object being built that `fresh-objects` allows: no contract judges them. An
+  import of a module below a package of the project that no analyzed file defines is counted when
+  the contract forbids imports, and not when it only lists the modules it allows, since it does not
+  judge that one.
 - Unresolved counts the places that may be of the contract, where heki cannot tell the type of the
-  object, or the module an import loads. They are the places it would report with
+  object, or the module an import loads, and what an effect boundary cannot judge in the code its
+  scopes reach. They are the places it would report with
   `unresolved = "report"`, whatever its `unresolved` says, so the number is an upper bound: such an
   object may be of another class. Annotations move places from Unresolved to Checked. A place in a
   helper that one caller hands a typed object and another an untyped one is in both. So is, with
-  `reach`, an import of a known module that leads to an import heki cannot name.
+  `reach`, an import of a known module that leads to an import heki cannot name. `invalidation`
+  and `readonly-returns` have no such report, so they show `-`.
 - Violations counts the checked places the contract reports in this run, those of the baseline
   too, and leaves out those a comment suppresses.
 - Definitions counts what the targets name in the analyzed files: attributes, module names,
   functions, and classes, with the names outside the project that the files use. An attribute or a
   function counts once, also when the targets name it through subclasses that inherit it or a
   module that imports it. For an import boundary it counts the modules whose imports the contract
-  judges: not those `exclude` names, nor the highest layer.
+  judges: not those `exclude` names, nor the highest layer. `effect-boundaries`, `invalidation`,
+  and `readonly-returns` contracts show `-`.
 - When the walks of an import boundary with `reach` reach their budget, a warning says how many
   modules they left. The other columns may then leave out imports of those modules. Counting
   Unresolved takes more steps than `heki check` does, so the warning may come without one there.
 - A contract with Checked 0 guards nothing in this run: no checked place uses its targets, with the
   rules and the per-file ignores of the run, or heki does not know the type of the objects. The
-  list "Contracts that checked nothing" says which. `invalidation`, `effect-boundaries`, and
-  `readonly-returns` contracts show `-` in these columns.
+  list "Contracts that checked nothing" says which.
 - Every entry of an allowing key (`allowed-writers`, `allowed-readers`, `allowed-callers`,
   `allowed-protocols`, `allow-imports`, the `exclude` of `import-boundaries`, `allow-calls`,
   `allow-writes`, `allow-reads`) counts once in each contract that holds it, with groups,

@@ -601,15 +601,263 @@ fn a_run_that_cannot_count_gives_no_number() {
     );
     let neither = inspected(&p, &["--ignore", "MUT201,MUT205"]);
     assert_eq!(numbers(&neither["contracts"][0]), nothing);
-    // The other kinds are not counted.
+    // No rule says of these kinds how many definitions they name, nor of the last two what heki
+    // cannot tie to them.
+    let [zero, two] = [json!(0), json!(2)];
+    for (kind, rule, keys, numbers_of, why) in [
+        (
+            "effect-boundaries",
+            "EFF201",
+            "scopes = [\"shop.web.*\"]\nforbid = [\"sleep\"]\nforbid-writes = [\"shop.model.Order.*\"]",
+            [&none, &zero, &json!(1), &zero],
+            "heki cannot judge 1 place(s) in the code its scopes reach",
+        ),
+        (
+            "effect-boundaries",
+            "EFF201",
+            "scopes = [\"shop.model.*\"]\nforbid = [\"sleep\"]",
+            [&none, &zero, &zero, &zero],
+            "the code its scopes reach makes no call heki knows, with the rules and the per-file ignores of this run",
+        ),
+        (
+            "invalidation",
+            "MUT208",
+            "targets = [\"shop.model.Order.status\"]\ninvalidators = [\"shop.web.api.save\"]\nallowed-writers = [\"shop.web.*\"]",
+            [&none, &zero, &none, &zero],
+            "no checked place uses the targets, with the rules and the per-file ignores of this run",
+        ),
+        (
+            "readonly-returns",
+            "MUT202",
+            "producers = [\"shop.web.api.save\"]",
+            [&none, &zero, &none, &zero],
+            "no checked code calls its producers, with the rules and the per-file ignores of this run",
+        ),
+    ] {
+        let table = format!("[[{kind}]]\nname = \"c\"\n{keys}\n");
+        p.write("heki.toml", &table);
+        assert_eq!(counted(&p).each_ref(), numbers_of, "{kind}");
+        let told = format!("\n  {kind} `c` (heki.toml:1): {why}\n");
+        assert!(text_of(&p).contains(&told), "{told}\n{}", text_of(&p));
+        let ignored = inspected(&p, &["--ignore", rule]);
+        assert_eq!(numbers(&ignored["contracts"][0]), nothing, "{kind}");
+    }
+    // A file whose per-file ignores name the rule is not counted.
+    let api = "import time\n\nfrom shop.model import Order\n\n\ndef save(order: Order) -> dict[str, int]:\n    order.status = 'saved'\n    time.sleep(1)\n    return {}\n\n\ndef load(order: Order) -> dict[str, int]:\n    return save(order)\n";
+    p.write("shop/web/api.py", api);
+    for (table, rule, checked) in [
+        (
+            "[[effect-boundaries]]\nscopes = [\"shop.web.api.load\"]\nforbid = [\"sleep\"]\n",
+            "EFF201",
+            two,
+        ),
+        (
+            "[[invalidation]]\ntargets = [\"shop.model.Order.status\"]\ninvalidators = [\"shop.web.api.load\"]\n",
+            "MUT208",
+            json!(1),
+        ),
+        (
+            "[[readonly-returns]]\nproducers = [\"shop.web.api.save\"]\n",
+            "MUT202",
+            json!(1),
+        ),
+    ] {
+        p.write("heki.toml", table);
+        assert_eq!(counted(&p)[1], checked, "{rule}");
+        let ignores = format!("{table}\n[lint.per-file-ignores]\n\"shop/web/*\" = [\"{rule}\"]\n");
+        p.write("heki.toml", &ignores);
+        assert_eq!(counted(&p)[1], zero, "{rule}");
+    }
+}
+
+/// Bodies of functions a scope reaches: calls of the project and of others, writes and reads the
+/// boundary names, and what heki cannot judge.
+const REACHED: [&str; 12] = [
+    "    time.sleep(1)\n",
+    "    leaf()\n",
+    "    order.status = 'x'\n",
+    "    print(order.status)\n",
+    "    order.close()\n    order.reset()\n",
+    "    other.status = 'x'\n",
+    "    other.run()\n    other.status = 'y'\n",
+    "    made = Order()\n    made.status = 'x'\n",
+    "    os.getenv('HOME')\n    leaf()\n    leaf()\n",
+    "    for _ in range(3):\n        time.sleep(1)\n        print(other.status)\n",
+    "    def inner() -> None:\n        order.status = 'x'\n        leaf()\n\n    inner()\n",
+    "    with other:\n        order.finish()\n",
+];
+
+/// The checked places of an effect boundary are the calls its search meets, and the writes and
+/// reads it names: those it reports when it forbids every call and allows none. A call of a
+/// function without an effect heki knows (`os.getenv`) is one only where the boundary names it.
+/// What it leaves open is what `unresolved = "report"` lists, and one place that several scopes
+/// reach is one.
+#[test]
+fn the_places_of_an_effect_boundary_are_those_its_search_meets() {
+    let mut all = [0, 0, 0];
+    for seed in 0..10 {
+        let p = Project::new("coverage_effects");
+        p.write("app/__init__.py", "").write("app/model.py", MODEL);
+        let mut next = Drawn(seed);
+        let mut text =
+            "import os\nimport time\n\nfrom app.model import Order\n\n\ndef leaf() -> None:\n    pass\n".to_owned();
+        for f in (0..6).rev() {
+            let bodies: Vec<&str> = (0..2).map(|_| REACHED[next.below(REACHED.len())]).collect();
+            let calls = match next.below(3) {
+                _ if f == 5 => String::new(),
+                0 => format!("    f{}(order, other)\n", f + 1),
+                _ => format!("    f{0}(order, other)\n    f{1}(order, other)\n", f + 1, 5),
+            };
+            text += &format!(
+                "\n\ndef f{f}(order: Order, other) -> None:\n{}{calls}",
+                bodies.concat()
+            );
+        }
+        p.write("app/api.py", &text);
+        let config = |scopes: &str, keys: &str| {
+            p.write(
+                "heki.toml",
+                &format!("[[effect-boundaries]]\nname = \"guard\"\nscopes = [{scopes}]\nforbid-writes = [\"app.model.Order.*\"]\nforbid-reads = [\"app.model.Order.*\"]\n{keys}\n"),
+            );
+        };
+        // One scope, so that the sites of its reports are distinct places.
+        let one = "\"app.api.f0\"";
+        config(one, "forbid-calls = [\"app.*\", \"time.sleep\"]");
+        let checked = reported(&p, "EFF201");
+        let keys = "forbid = [\"sleep\"]\nallow-calls = [\"app.api.leaf\"]\nallow-writes = [\"app.model.Order.status\"]";
+        config(one, &format!("{keys}\nunresolved = \"report\""));
+        let mut open = BTreeSet::new();
+        for d in reports(&p, "EFF201") {
+            for site in d["unresolved_sites"].as_array().into_iter().flatten() {
+                open.insert(format!(
+                    "{}:{}:{}",
+                    site["path"], site["line"], site["column"]
+                ));
+            }
+        }
+        let told = counted(&p);
+        config(one, keys);
+        let broken = reported(&p, "EFF201");
+        let expected = [
+            Value::Null,
+            json!(checked),
+            json!(open.len()),
+            json!(broken),
+        ];
+        assert_eq!(counted(&p), expected, "seed {seed}\n{text}");
+        assert_eq!(told, expected, "seed {seed}\n{text}");
+        // Another scope that reaches the same code adds its call alone.
+        p.write("app/other.py", "from app import api\nfrom app.model import Order\n\n\ndef run(order: Order, other) -> None:\n    api.f1(order, other)\n    api.f0(order, other)\n");
+        config("\"app.other.run\"", keys);
+        let mut more = expected;
+        more[1] = json!(checked + 2);
+        assert_eq!(counted(&p), more, "seed {seed}\n{text}");
+        for (sum, count) in all.iter_mut().zip([checked, open.len() as u64, broken]) {
+            *sum += count;
+        }
+    }
+    assert!(all.iter().all(|&sum| sum > 10), "{all:?}");
+}
+
+/// The checked places of an `invalidation` contract are the writes it reports when no code calls
+/// an invalidator and nobody is exempt.
+#[test]
+fn the_places_of_an_invalidation_contract_are_the_writes_of_its_targets() {
+    let mut all = [0, 0];
+    for seed in 0..6 {
+        let p = drawn("coverage_invalidation", seed);
+        let config = |keys: &str| {
+            p.write(
+                "heki.toml",
+                &format!("[[invalidation]]\nname = \"guard\"\ntargets = [\"app.model.Order.status\"]\n{keys}\n"),
+            );
+        };
+        // Nothing calls it.
+        config("invalidators = [\"app.model.Order.finish\"]");
+        let checked = reported(&p, "MUT208");
+        config("invalidators = [\"app.model.Order.close\"]\nallowed-writers = [\"app.m0.*\"]");
+        let broken = reported(&p, "MUT208");
+        let expected = [Value::Null, json!(checked), Value::Null, json!(broken)];
+        assert_eq!(counted(&p), expected, "seed {seed}");
+        for (sum, count) in all.iter_mut().zip([checked - broken, broken]) {
+            *sum += count;
+        }
+    }
+    assert!(all.iter().all(|&sum| sum > 10), "{all:?}");
+    // Nothing judges the writes of a private helper nothing calls.
+    let p = orders(
+        "coverage_uncalled",
+        "",
+        &[(
+            "shop/api.py",
+            "from shop.model import Order\n\n\ndef _save(order: Order) -> None:\n    order.status = 'saved'\n",
+        )],
+    );
     p.write(
         "heki.toml",
-        "[[invalidation]]\nname = \"i\"\ntargets = [\"shop.model.Order.status\"]\ninvalidators = [\"shop.web.api.save\"]\nallowed-writers = [\"shop.web.*\"]\n",
+        "[[invalidation]]\ntargets = [\"shop.model.Order.status\"]\ninvalidators = [\"shop.model.Order.sync\"]\n",
     );
-    assert_eq!(counted(&p), nothing);
-    let entry = inspected(&p, &[])["contracts"][0]["entries"][0].clone();
-    assert_eq!(entry["used"], json!(false));
-    assert!(!text_of(&p).contains("Checked:"));
+    assert_eq!(counted(&p)[1], json!(0));
+}
+
+/// The checked places of a `readonly-returns` contract are the calls of its producers, as many
+/// as it reports where each result is changed, and the changes it reports.
+#[test]
+fn the_places_of_a_readonly_contract_are_the_calls_of_its_producers() {
+    // `@` is the change of the result.
+    let functions = [
+        "def f() -> None:\n    x = load()\n    print(x)@\n",
+        "def f(flag: bool) -> dict[str, int]:\n    x = load()\n    if flag:\n        print(flag)@\n    return x\n",
+        "def f(s: Settings) -> None:\n    x = s.table@\n",
+        "def f() -> None:\n    x = load()@\n    y = load()\n    x = y@\n",
+        "def f() -> None:\n    x = kept()@\n",
+        "def f() -> None:\n    x = {'k': 1}@\n",
+    ];
+    let p = Project::new("coverage_readonly");
+    p.write("app/__init__.py", "").write(
+        "app/model.py",
+        "TABLE = {'a': 1}\n\n\ndef load() -> dict[str, int]:\n    return TABLE\n\n\ndef kept() -> dict[str, int]:\n    return TABLE\n\n\nclass Settings:\n    @property\n    def table(self) -> dict[str, int]:\n        return TABLE\n",
+    );
+    p.write(
+        "heki.toml",
+        "[[readonly-returns]]\nname = \"guard\"\nproducers = [\"app.model.load\", \"app.model.Settings.table\"]\n",
+    );
+    for seed in 0..4 {
+        let mut next = Drawn(seed);
+        let drawn: Vec<(usize, usize)> = (0..12)
+            .map(|_| (next.below(functions.len()), next.below(2)))
+            .collect();
+        let write = |changed: &dyn Fn(usize) -> bool| {
+            for (m, &(f, change)) in drawn.iter().enumerate() {
+                let change = if changed(change) {
+                    "\n    x['k'] = 1"
+                } else {
+                    ""
+                };
+                let body = functions[f].replace('@', change);
+                p.write(
+                    &format!("app/m{m}.py"),
+                    &format!("from app.model import Settings, kept, load\n\n\n{body}"),
+                );
+            }
+        };
+        write(&|_| true);
+        let calls = reported(&p, "MUT202");
+        assert!(calls > 4, "{calls}");
+        write(&|_| false);
+        let none = Value::Null;
+        assert_eq!(
+            counted(&p),
+            [none.clone(), json!(calls), none.clone(), json!(0)]
+        );
+        write(&|change| change == 1);
+        let broken = reported(&p, "MUT202");
+        assert_eq!(
+            counted(&p),
+            [none.clone(), json!(calls + broken), none, json!(broken)],
+            "seed {seed}"
+        );
+    }
 }
 
 #[test]

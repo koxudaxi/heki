@@ -2,19 +2,22 @@
 //! to it, those it could not tie, and those the contract reports.
 //!
 //! No rule counts apart from its reports. A place is one an owner contract reports when it allows
-//! nobody, and one heki cannot tie is one it reports with `unresolved = "report"`: the rules run
-//! again with the contracts changed so, and note the sites each report stands for. An import
-//! boundary notes each import as it comes to a verdict on it ([`JudgedImports`]).
+//! nobody, one an `invalidation` contract reports when nothing announces it either, and one heki
+//! cannot tie is one a contract reports with `unresolved = "report"`: the rules run again with the
+//! contracts changed so, and note the sites each report stands for. An import boundary notes each
+//! import as it comes to a verdict on it ([`JudgedImports`]), an effect boundary the calls it
+//! searches, and `readonly-returns` the calls of a producer.
 //!
 //! The contracts of a table with a name count as the table: a place two of them check is one.
 
-use crate::allowance_uses::AllowanceUses;
+use crate::allowance_uses::{AllowanceUses, contracts};
 use crate::imp_rules::{UnjudgedImporters, unjudged_importers};
 use crate::mut_rules::SiteId;
-use crate::project::Indexed;
+use crate::project::{Facts, IndexFacts, Indexed};
 use crate::{CheckContext, RuleConfigError, contract_table_of_rule};
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
+use heki_effect::ProjectIndex;
 use heki_env::{ConfigSources, HekiConfig};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeSet;
@@ -22,19 +25,26 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// The rules reporting the places of each kind counted, with those reporting what heki cannot
-/// tie to its contracts.
-const RULES: [(&str, &str); 4] = [
-    ("MUT201", "MUT205"),
-    ("MUT203", "MUT206"),
-    ("MUT204", "MUT207"),
-    ("IMP201", "IMP202"),
+/// tie to its contracts, where a rule does: `EFF201` reports both.
+const RULES: [(&str, Option<&str>); 7] = [
+    ("MUT201", Some("MUT205")),
+    ("MUT203", Some("MUT206")),
+    ("MUT204", Some("MUT207")),
+    ("IMP201", Some("IMP202")),
+    ("EFF201", Some("EFF201")),
+    ("MUT208", None),
+    ("MUT202", None),
 ];
+
+/// The places noted without a report, by rule, table, and whether heki cannot tell what they do.
+type NotedPlaces = FxHashMap<(&'static str, u32, bool), FxHashSet<SiteId>>;
 
 /// The sites the reports of a run stand for, by report, and what each `import-boundaries` table
 /// judged, by its position among those written.
 #[derive(Debug, Default)]
 pub(crate) struct SiteNotes {
     reports: Mutex<Vec<Noted>>,
+    places: Mutex<NotedPlaces>,
     imports: Mutex<FxHashMap<usize, JudgedImports>>,
 }
 
@@ -79,9 +89,11 @@ impl SiteNotes {
             .collect()
     }
 
-    /// The number of distinct sites of the reports `counts` takes, by rule and table.
-    fn by_table(&self, counts: impl Fn(&Noted) -> bool) -> Counted {
+    /// The number of distinct sites of the reports `counts` takes, by rule and table, with the
+    /// places noted without one that are `open` or not (`None`: neither).
+    fn by_table(&self, counts: impl Fn(&Noted) -> bool, open: Option<bool>) -> Counted {
         let all = self.reports.lock().unwrap_or_else(PoisonError::into_inner);
+        let places = self.places.lock().unwrap_or_else(PoisonError::into_inner);
         let mut sites: FxHashMap<(&str, u32), FxHashSet<&SiteId>> = FxHashMap::default();
         // The reports standing for one set of sites share it.
         let mut counted = FxHashSet::default();
@@ -92,6 +104,9 @@ impl SiteNotes {
                     sites.entry(key).or_default().extend(&*noted.sites);
                 }
             }
+        }
+        for (&(rule, table, _), noted) in places.iter().filter(|(k, _)| Some(k.2) == open) {
+            sites.entry((rule, table)).or_default().extend(noted);
         }
         (sites.into_iter())
             .map(|((rule, table), sites)| ((rule.to_owned(), table), sites.len() as u64))
@@ -133,13 +148,33 @@ impl<'n> Noting<'n> {
         sites: impl FnOnce() -> BTreeSet<SiteId>,
     ) {
         let sites = self.sets.entry(set).or_insert_with(|| Arc::new(sites()));
+        let sites = Arc::clone(sites);
+        self.note_report(d, sites);
+    }
+
+    /// Note that `d` stands for `sites`.
+    pub(crate) fn note_report(&self, d: &Diagnostic, sites: Arc<BTreeSet<SiteId>>) {
         self.notes.add(Noted {
             rule: d.rule_code.clone(),
             path: d.path.clone(),
             span: d.span,
             tables: tables(self.sources, d).collect(),
-            sites: Arc::clone(sites),
+            sites,
         });
+    }
+
+    /// Note the places `sites` that `rule` judges for its contract at `contract`, whatever it
+    /// reports, or, when `open`, those it cannot judge.
+    pub(crate) fn note_places(
+        &self,
+        (rule, contract): (&'static str, usize),
+        open: bool,
+        sites: impl IntoIterator<Item = SiteId>,
+    ) {
+        let kind = contract_table_of_rule(rule).unwrap_or_default();
+        let table = self.sources.written(kind, contract) as u32;
+        let mut all = (self.notes.places.lock()).unwrap_or_else(PoisonError::into_inner);
+        all.entry((rule, table, open)).or_default().extend(sites);
     }
 }
 
@@ -185,8 +220,9 @@ impl ContractSites {
     }
 }
 
-/// `config` with owner contracts that allow nobody, and judge whom they judge: such a contract
-/// reports every place it checks.
+/// `config` with contracts that allow nobody, and judge whom they judge: such an owner contract
+/// reports every place it checks, and an `invalidation` contract without an invalidator does. An
+/// effect boundary keeps its `allow-calls`, which its search does not enter.
 fn allowing_nobody(config: &HekiConfig) -> HekiConfig {
     let mut config = config.clone();
     for r in &mut config.write_owners {
@@ -207,6 +243,14 @@ fn allowing_nobody(config: &HekiConfig) -> HekiConfig {
         r.allowed_protocols.clear();
         r.own_receiver = None;
     }
+    for r in &mut config.effect_boundaries {
+        r.allow_writes.clear();
+        r.allow_reads.clear();
+    }
+    for r in &mut config.invalidation {
+        r.invalidators.clear();
+        r.allowed_writers.clear();
+    }
     config
 }
 
@@ -217,7 +261,8 @@ pub(crate) fn reporting_unresolved(config: &HekiConfig) -> HekiConfig {
     let reads = config.read_owners.iter_mut().map(|r| &mut r.unresolved);
     let calls = config.call_owners.iter_mut().map(|r| &mut r.unresolved);
     let imports = (config.import_boundaries.iter_mut()).map(|r| &mut r.unresolved);
-    for unresolved in writes.chain(reads).chain(calls).chain(imports) {
+    let effects = (config.effect_boundaries.iter_mut()).map(|r| &mut r.unresolved);
+    for unresolved in (writes.chain(reads).chain(calls)).chain(imports.chain(effects)) {
         *unresolved = Some("report".to_owned());
     }
     config
@@ -235,20 +280,13 @@ impl Indexed {
             let runs = |rule: &str| self.selection.is_enabled(rule).then_some(0);
             let none = Places {
                 checked: runs(tied),
-                unresolved: runs(untied),
+                unresolved: untied.and_then(runs),
                 violations: runs(tied),
-                importers: (runs(tied).or(runs(untied))).filter(|_| tied == "IMP201"),
+                importers: (runs(tied).or(untied.and_then(runs))).filter(|_| tied == "IMP201"),
             };
             out.none_noted.insert(kind, none);
         }
-        let counted = !(config.write_owners.is_empty()
-            && config.read_owners.is_empty()
-            && config.call_owners.is_empty()
-            && config.import_boundaries.is_empty());
-        if !counted {
-            if (self.allowance_uses.as_ref()).is_some_and(AllowanceUses::has_entries) {
-                self.diagnose()?;
-            }
+        if contracts(config).is_empty() {
             return Ok(out);
         }
         let (reported, _) = self.diagnose()?;
@@ -258,10 +296,21 @@ impl Indexed {
             out.write(judged(|j| j.importers.len()), |p| &mut p.importers);
             out.write(judged(|j| j.checked.len()), |p| &mut p.checked);
         }
-        let tied = self.noted(&allowing_nobody(config), &["MUT201", "MUT203", "MUT204"])?;
+        let nobody = allowing_nobody(config);
+        let tied = ["MUT201", "MUT203", "MUT204", "EFF201", "MUT202"];
+        let tied = self.noted((&nobody, &self.index), &tied, false)?;
         out.write(tied, |p| &mut p.checked);
-        let untied = RULES.map(|(_, untied)| untied);
-        let untied = self.noted(&reporting_unresolved(config), &untied)?;
+        if !config.invalidation.is_empty() && self.selection.is_enabled("MUT208") {
+            // The summaries hold which writes are announced.
+            let (kb, selection) = (&self.project.env.kb, self.selection.only(&["MUT208"]));
+            let facts = IndexFacts::of(Facts::Check, &nobody, kb, &selection, None)?;
+            let index = self.project.index(facts);
+            let writes = self.noted((&nobody, &index), &["MUT208"], false)?;
+            out.write(writes, |p| &mut p.checked);
+        }
+        let untied: Vec<&str> = RULES.iter().filter_map(|(_, untied)| *untied).collect();
+        let reporting = reporting_unresolved(config);
+        let untied = self.noted((&reporting, &self.index), &untied, true)?;
         out.write(untied, |p| &mut p.unresolved);
         Ok(out)
     }
@@ -286,7 +335,8 @@ impl Indexed {
             .collect();
         let notes = self.allowance_uses.as_ref().and_then(|u| u.site_notes());
         let mut out = notes.map_or_else(FxHashMap::default, |notes| {
-            notes.by_table(|n| left.contains(&(n.rule.as_str(), n.path.as_path(), n.span)))
+            let of = |n: &Noted| left.contains(&(n.rule.as_str(), n.path.as_path(), n.span));
+            notes.by_table(of, None)
         });
         let sources = &self.project.env.cfg.sources;
         let imports = reported.iter().filter(|d| d.rule_code == "IMP201");
@@ -300,15 +350,21 @@ impl Indexed {
         out
     }
 
-    /// The sites the reports of those of `rules` this run selects stand for, with the contracts
-    /// of `config`.
-    fn noted(&self, config: &HekiConfig, rules: &[&str]) -> Result<Counted, RuleConfigError> {
+    /// The sites those of `rules` this run selects note over `index` with the contracts of
+    /// `config`: the ones they judge, or, when `open`, the ones heki cannot tie to a contract.
+    fn noted(
+        &self,
+        (config, index): (&HekiConfig, &ProjectIndex),
+        rules: &[&str],
+        open: bool,
+    ) -> Result<Counted, RuleConfigError> {
         let uses = AllowanceUses::noting_sites();
         let run = (config, &self.selection.only(rules));
         let units = self.project.units();
-        self.reports_with(run, &self.index, (Some(&uses), None), &units, false)?;
+        self.reports_with(run, index, (Some(&uses), None), &units, false)?;
         let notes = uses.site_notes().expect("the run notes its sites");
-        let mut out = notes.by_table(|_| true);
+        // `EFF201` notes what it cannot judge apart from its reports.
+        let mut out = notes.by_table(|n| !(open && n.rule == "EFF201"), Some(open));
         out.extend(notes.imports("IMP202", |j| j.unresolved.len()));
         Ok(out)
     }

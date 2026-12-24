@@ -13,7 +13,7 @@ const MAX_LISTED: usize = 10;
 const LEGEND: [&str; 5] = [
     "Definitions: what the contract guards or judges in the analyzed files.",
     "Checked: the places heki tied to the contract and judged, allowed ones too.",
-    "Unresolved: places that may be of the contract, where heki cannot tell the type of the object or the module.",
+    "Unresolved: places that may be of the contract, where heki cannot tell the type of the object, the function called, or the module.",
     "Violations: the checked places the contract reports now, those of the baseline too.",
     "Baseline sites: the old violations of the contract that the baseline records.",
 ];
@@ -85,21 +85,24 @@ pub(super) fn coverage(out: &mut String, styles: &Stylesheet, contracts: &[Contr
 
 /// Why `contract` checked nothing.
 fn why_nothing(contract: &ContractReport) -> String {
-    let counts = &contract.counts;
-    let imports = contract.kind == "import-boundaries";
+    let (kind, counts) = (contract.kind, &contract.counts);
     let open = counts.unresolved_sites.unwrap_or_default();
     if open > 0 {
-        return if imports {
-            format!("{open} import(s) load a module heki cannot name")
-        } else {
-            format!("{open} place(s) are on objects of unknown type")
+        return match kind {
+            "import-boundaries" => format!("{open} import(s) load a module heki cannot name"),
+            "effect-boundaries" => {
+                format!("heki cannot judge {open} place(s) in the code its scopes reach")
+            }
+            _ => format!("{open} place(s) are on objects of unknown type"),
         };
     }
     let of_run = |what| format!("{what}, with the rules and the per-file ignores of this run");
-    match (imports, counts.matched_definitions == Some(0)) {
-        (true, true) => "it judges no module of the analyzed files".to_owned(),
-        (true, false) => of_run("the modules it judges have no checked import"),
-        (false, true) => "its targets name nothing in the analyzed files".to_owned(),
-        (false, false) => of_run("no checked place uses the targets"),
+    match (kind, counts.matched_definitions == Some(0)) {
+        ("import-boundaries", true) => "it judges no module of the analyzed files".to_owned(),
+        (_, true) => "its targets name nothing in the analyzed files".to_owned(),
+        ("import-boundaries", _) => of_run("the modules it judges have no checked import"),
+        ("effect-boundaries", _) => of_run("the code its scopes reach makes no call heki knows"),
+        ("readonly-returns", _) => of_run("no checked code calls its producers"),
+        _ => of_run("no checked place uses the targets"),
     }
 }

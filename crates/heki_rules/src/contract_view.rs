@@ -177,17 +177,22 @@ pub struct Counts {
     /// whose rules do not run, and for the other kinds.
     pub matched_definitions: Option<u64>,
     /// The places heki tied to the contract and judged, allowed ones too: the writes, reads, and
-    /// calls of its targets, and the import statements it came to a verdict on. A write
-    /// constructing its object that `fresh-objects` allows, a class's own initialization, and an
-    /// import of a module the project does not have by a contract that forbids none are not
-    /// counted, nor is a place in a file whose per-file ignores name the rule. None as
-    /// `matched_definitions`, and for a contract whose rule (`MUT201`, `MUT203`, `MUT204`,
-    /// `IMP201`) does not run.
+    /// calls of its targets, the import statements it came to a verdict on, the calls and the
+    /// changes it reports of what a `readonly-returns` producer returns, and in the code an effect
+    /// boundary reaches the calls of project functions and of those heki knows an effect of, with
+    /// the calls, writes, and reads the boundary names. A write constructing its object that
+    /// `fresh-objects` allows, a class's own initialization, and an import of a module the project
+    /// does not have by a contract that forbids none are not counted, nor is a place in a file
+    /// whose per-file ignores name the rule. None in a run over part of the project, and for a
+    /// contract whose rule (`MUT201`, `MUT202`, `MUT203`, `MUT204`, `MUT208`, `EFF201`, `IMP201`)
+    /// does not run.
     pub checked_sites: Option<u64>,
     /// The places that may be of the contract, where heki cannot tell the type of the object, or
-    /// the module an import loads, with `reach` also further along the chain: those of code the
-    /// contract does not allow, whatever its `unresolved` says. None as `matched_definitions`, and
-    /// for a contract whose rule (`MUT205`, `MUT206`, `MUT207`, `IMP202`) does not run.
+    /// the module an import loads, with `reach` also further along the chain, or what an effect
+    /// boundary cannot judge: those of code the contract does not allow, whatever its `unresolved`
+    /// says. None in a run over part of the project, for a contract whose rule (`MUT205`,
+    /// `MUT206`, `MUT207`, `IMP202`, `EFF201`) does not run, and for `invalidation` and
+    /// `readonly-returns`.
     pub unresolved_sites: Option<u64>,
     /// The checked places the contract reports, those of the baseline too, without those a comment
     /// suppresses. None as `checked_sites`.
