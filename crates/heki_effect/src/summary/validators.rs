@@ -11,7 +11,7 @@ use heki_ir::{InstKind, VarId};
 /// The call `site` as one of a validator, which pydantic makes.
 pub(super) fn run(site: CallSite) -> CallSite {
     CallSite {
-        runner: Runner::Validation,
+        runner: Runner::Validation { on_worker: false },
         ..site
     }
 }

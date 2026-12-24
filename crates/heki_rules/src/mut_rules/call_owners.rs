@@ -26,7 +26,7 @@ use heki_diagnostics::Diagnostic;
 use heki_effect::Asker;
 use heki_effect::{
     AccessKind, BoundCallee, CallHop, CallSite, ContractClass, ExternalAccess, FuncKey,
-    ProjectDecls, Runner, SiteRole,
+    ProjectDecls, SiteRole,
 };
 use heki_env::{CallOwnerTarget, FunctionEntry, flags};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -337,7 +337,7 @@ fn receiver_classes(bc: &BoundCallee) -> impl Iterator<Item = &str> {
 /// Whether `site` is a call the code makes. Pydantic runs the validators of a model that is built,
 /// as Python runs an `__init__`: the code calls the class.
 fn calls(site: &CallSite) -> bool {
-    site.role == SiteRole::Call && site.runner != Runner::Validation
+    site.role == SiteRole::Call && !site.runner.validates()
 }
 
 /// The functions a call contract judges `site` by: the method the protocol typing the

@@ -42,7 +42,7 @@ use crate::names_module_literally;
 use crate::project::Indexed;
 use crate::selection::RuleSelection;
 use heki_diagnostics::{Diagnostic, Stylesheet};
-use heki_effect::{Asker, FuncKey, ProjectDecls, ProjectIndex, Runner, delegates_to_callers};
+use heki_effect::{Asker, FuncKey, ProjectDecls, ProjectIndex, delegates_to_callers};
 use heki_env::modes::{self, UNRESOLVED_OWNERS};
 use heki_env::{
     AttributeEntry, CallOwnerRule, CallOwnerTarget, EffectBoundaryRule, FunctionEntry, HekiConfig,
@@ -1399,7 +1399,7 @@ impl<'a> Calls<'a> {
         // Each method's calls, one per call site, by the function making it.
         let mut calls: FxHashMap<&'a FuncKey, Vec<Accesses<'a>>> = FxHashMap::default();
         for file in self.index.files.values() {
-            for site in (file.call_sites.iter()).filter(|s| s.runner != Runner::Validation) {
+            for site in (file.call_sites.iter()).filter(|s| !s.runner.validates()) {
                 for callee in site.project_callees() {
                     let Some((&method, _)) = class_of.get_key_value(&callee.callee) else {
                         continue;

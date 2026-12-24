@@ -375,6 +375,73 @@ fn building_a_model_is_no_call_of_its_validators() {
     }
 }
 
+/// A worker that builds a model runs its validators, which blocks no caller, and is no call of them.
+#[test]
+fn a_worker_that_builds_a_model_runs_its_validators() {
+    let models = r#"import requests
+from pydantic import BaseModel, field_validator
+
+
+class User(BaseModel):
+    email: str = ""
+
+    def __init__(self, email: str) -> None:
+        super().__init__(email=email)
+
+    @field_validator("email")
+    @classmethod
+    def _check(cls, value: str) -> str:
+        requests.get("https://example.com/" + value)
+        return value
+"#;
+    let core = r#"import asyncio
+from concurrent.futures import ThreadPoolExecutor
+
+from app.models import User
+
+
+def mapped(pool: ThreadPoolExecutor, rows):
+    return list(pool.map(User, rows))
+
+
+def submitted(pool: ThreadPoolExecutor, row):
+    return pool.submit(User, row)
+
+
+async def on_a_thread(row):
+    return await asyncio.to_thread(User, row)
+
+
+async def on_the_loop(row):
+    return User(row)
+
+
+def named(pool: ThreadPoolExecutor, rows):
+    return list(pool.map(User._check, rows))
+"#;
+    let p = Project::new("validators_on_a_worker");
+    p.write("app/__init__.py", "")
+        .write("app/models.py", models)
+        .write("app/core.py", core)
+        .write(
+            "heki.toml",
+            "[lint]\nselect = [\"EFF101\"]\n\n[[call-owners]]\nname = \"private\"\ntargets = [\"app.models.User._check\"]\nallowed-callers = [\"app.models.*\"]\n\n[[effect-boundaries]]\nname = \"core\"\nscopes = [\"app.core\"]\nforbid-calls = [\"app.models.User._check\"]\n",
+        );
+    let (_, stdout, stderr) = p.check(&["--output-format", "concise"]);
+    let mut reports: Vec<(&str, &str)> = (stdout.lines())
+        .filter_map(|line| {
+            let (at, rest) = line.strip_prefix("app/core.py:")?.split_once(':')?;
+            Some((at, rest.split(' ').nth(1)?))
+        })
+        .collect();
+    reports.sort_unstable();
+    assert_eq!(
+        reports,
+        [("20", "EFF101"), ("24", "EFF201"), ("24", "MUT204")],
+        "{stdout}{stderr}"
+    );
+}
+
 /// A contract on the callers of the class covers building the model from a text, with or without a
 /// validator.
 #[test]

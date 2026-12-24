@@ -29,7 +29,6 @@
 use crate::mut_rules::{CALLER_DEPTH, HeldLock, LockedCall, MethodsRun, every_call_holds};
 use crate::{CheckContext, ModuleUnit, SitesBySpan, project};
 use heki_diagnostics::Diagnostic;
-use heki_effect::Runner;
 use heki_effect::guarded::origin::Origins;
 use heki_effect::guarded::{
     self, After, AfterStarts, Conditions, FoundDead, LockKey, LockPoints, OneThread, SelfBinding,
@@ -223,7 +222,7 @@ impl Lineage {
 /// copies of the caller's state, not where the caller runs: its handoff makes them functions of
 /// that process ([`Off::Child`]).
 fn in_another_process(site: &CallSite) -> bool {
-    site.runner == Runner::Worker && site.offloads_to == OffloadsTo::Process
+    site.runner.on_worker() && site.offloads_to == OffloadsTo::Process
 }
 
 /// Whether handing the function to a thread runs its body: a coroutine function or a generator
@@ -1472,7 +1471,7 @@ fn taken_by_call(
     let mut out = Vec::new();
     for site in sites.at(&key.qualname, inst.span) {
         // A worker thread takes what the offloaded callee returns holding, not this one.
-        if site.runner == Runner::Worker {
+        if site.runner.on_worker() {
             continue;
         }
         // The locks every target of the call returns holding, in the order of the first.

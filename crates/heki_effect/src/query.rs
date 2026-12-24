@@ -4,7 +4,7 @@
 use crate::resolver::{FixtureCaller, FixtureCallers};
 use crate::{
     AttrKeyPath, BlindSpotReach, BoundCallee, CallHop, CallSite, CellChange, ELEMENTS_PATH,
-    EffectSummary, Facts, FuncKey, ProjectIndex, Runner, SharedState, SiteRole, Slot,
+    EffectSummary, Facts, FuncKey, ProjectIndex, SharedState, SiteRole, Slot,
 };
 use heki_ir::walk::{Answer, Budget, Closure, Visit, reach, reach_breadth_first};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -214,8 +214,7 @@ impl ProjectIndex {
             }
         }
         BlindSpotReach {
-            on_event_loop: self
-                .run_from(&mut calls, async_defs, |site| site.runner != Runner::Worker),
+            on_event_loop: self.run_from(&mut calls, async_defs, |site| !site.runner.on_worker()),
             below_loop: self.run_from(&mut calls, in_loops, |_| true),
         }
     }

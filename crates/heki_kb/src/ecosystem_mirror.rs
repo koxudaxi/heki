@@ -1135,41 +1135,25 @@ pub(super) fn pydantic_models() -> Vec<(Vec<String>, EcosystemEntry)> {
             },
         ),
         (
-            s(&["pydantic.BaseModel.parse_obj"]),
-            EcosystemEntry {
-                builds_receiver: Some(FieldValues {
-                    arg: Some(0),
-                    param: Some("obj".into()),
-                    only_from_dict: true,
-                    ..FieldValues::default()
-                }),
-                ..returning(SELF_RETURN_TYPE, entry(&[]))
-            },
-        ),
-        (
-            s(&["pydantic.v1.BaseModel.parse_obj"]),
-            EcosystemEntry {
-                builds_receiver: Some(FieldValues {
-                    arg: Some(0),
-                    param: Some("obj".into()),
-                    ..FieldValues::default()
-                }),
-                ..returning(SELF_RETURN_TYPE, entry(&[]))
-            },
-        ),
-        (
             s(&[
                 "pydantic.BaseModel.model_validate_json",
                 "pydantic.BaseModel.model_validate_strings",
-                "pydantic.BaseModel.parse_raw",
-                "pydantic.BaseModel.parse_file",
-                "pydantic.v1.BaseModel.parse_raw",
-                "pydantic.v1.BaseModel.parse_file",
             ]),
             EcosystemEntry {
                 builds_receiver: Some(FieldValues::default()),
                 ..returning(SELF_RETURN_TYPE, entry(&[]))
             },
+        ),
+        (
+            s(&[
+                "pydantic.BaseModel.parse_obj",
+                "pydantic.BaseModel.parse_raw",
+                "pydantic.BaseModel.parse_file",
+                "pydantic.v1.BaseModel.parse_obj",
+                "pydantic.v1.BaseModel.parse_raw",
+                "pydantic.v1.BaseModel.parse_file",
+            ]),
+            returning(SELF_RETURN_TYPE, entry(&[])),
         ),
     ]
 }

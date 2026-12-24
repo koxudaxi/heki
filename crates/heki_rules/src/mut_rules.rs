@@ -5567,9 +5567,8 @@ fn site_calls<'s, 'i: 's>(
     inst: &'i Inst,
     worker: bool,
 ) -> impl Iterator<Item = CallParts<'i>> + 's {
-    let on_worker = |s: &CallSite| {
-        s.role == SiteRole::Call && s.runner == heki_effect::Runner::Worker && s.per_item.is_none()
-    };
+    let on_worker =
+        |s: &CallSite| s.role == SiteRole::Call && s.runner.on_worker() && s.per_item.is_none();
     sites
         .at(inst.span)
         .iter()

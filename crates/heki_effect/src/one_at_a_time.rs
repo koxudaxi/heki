@@ -11,7 +11,7 @@
 use crate::callgraph;
 use crate::locks::ObjRef;
 use crate::resolver::{TypeCtx, Val};
-use crate::{BoundCallee, CallHop, CallSite, FuncKey, Runner, SharedChain};
+use crate::{BoundCallee, CallHop, CallSite, FuncKey, SharedChain};
 use heki_ast::Span;
 use heki_ir::{InstKind, VarId};
 use heki_kb::OneAtATime;
@@ -92,7 +92,7 @@ pub(crate) fn through_call(
     lead: &[Arc<CallHop>],
     rewrite: bool,
 ) -> Option<(ObjRef, ExclusiveUse)> {
-    if site.locks.exclusive() || site.runner == Runner::Worker {
+    if site.locks.exclusive() || site.runner.on_worker() {
         return None;
     }
     let mapped = obj.through(bc)?;

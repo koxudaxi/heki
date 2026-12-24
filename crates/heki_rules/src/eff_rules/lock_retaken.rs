@@ -32,7 +32,7 @@ use heki_effect::ProjectDecls;
 use heki_effect::held::{self, Change, HeldSet};
 use heki_effect::locks::{self, ANY_LOCK, LockSteps, ObjRef, SiteLock, Taken};
 use heki_effect::ownership;
-use heki_effect::{EffectSummary, FuncKey, Runner, TypeCtx, Val, anchors_call_site};
+use heki_effect::{EffectSummary, FuncKey, TypeCtx, Val, anchors_call_site};
 
 use heki_ir::walk::{Answer, FnShape};
 use heki_ir::{BlockId, FunctionKind, Inst, InstKind, IrFunction, VarId};
@@ -103,7 +103,7 @@ fn handoffs(
     let tasks = sites.all().flat_map(|site| {
         let callees = (site.project_callees().iter()).filter_map(|bc| cx.index.summary(&bc.callee));
         let task = |f: &EffectSummary| f.is_async && !f.is_generator && !f.makes_context_manager;
-        callees.filter(move |f| site.runner == Runner::Worker || !site.is_awaited && task(f))
+        callees.filter(move |f| site.runner.on_worker() || !site.is_awaited && task(f))
     });
     if handed.chain(tasks).any(gives_back_handed) {
         return None;

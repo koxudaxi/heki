@@ -699,7 +699,7 @@ impl Join for Arrival<()> {
 /// coroutine only created, nor a generator only made), or a generator iterated there, never on a
 /// worker thread.
 fn body_runs_on_stack(site: &CallSite, callee: &EffectSummary) -> bool {
-    site.runner != Runner::Worker
+    !site.runner.on_worker()
         && match site.role {
             SiteRole::Call => runs_at_call(callee, site),
             SiteRole::Iterate => callee.is_generator,
@@ -3211,7 +3211,7 @@ fn transfer(
     let origin = |k: usize| bc.params.get(k);
 
     // A recursion raises on the stack it runs on: a worker thread's is not the caller's.
-    if facts.call_cycle.is_some() && site.runner != Runner::Worker {
+    if facts.call_cycle.is_some() && !site.runner.on_worker() {
         let fact = WayFact::CallCycle;
         let arrival = plain_arrival(facts, callee, fact, site, bc);
         let had = t.call_cycle.is_some();
