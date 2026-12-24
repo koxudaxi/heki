@@ -1219,10 +1219,293 @@ fn at_most_three_walls_the_uncrossed_first() {
     for name in names("tests.test_", 3) {
         tree.module(&name, &[]);
     }
+    let three = [form("role", 0), form("private", 0), form("tests", 0)];
+    assert_eq!(tree.walls("walls_four"), three);
+    // With three walls there is no place for a state field.
+    let p = tree.write("walls_three_and_a_field");
+    let reader = "from app.job import Job\n\n\ndef show(job: Job) -> str:\n    return job.state\n";
+    p.write(
+        "app/job.py",
+        "class Job:\n    def __init__(self) -> None:\n        self.state = \"\"\n\n\n\
+         def close(job: Job) -> None:\n    job.state = \"closed\"\n",
+    )
+    .write("app/show.py", reader)
+    .write("app/feed.py", reader);
+    let config = enabled(&p);
     assert_eq!(
-        tree.walls("walls_four"),
-        [form("role", 0), form("private", 0), form("tests", 0)]
+        config.matches("\n[[import-boundaries]]\n").count(),
+        3,
+        "{config}"
     );
+    assert!(!config.contains("write-owners"), "{config}");
+}
+
+/// `backend/app` of relative imports, beside tests that name none of its modules: the names heki
+/// gives the modules are of no import. Once a test imports `backend.app`, they are the code's.
+#[test]
+fn a_wall_whose_names_no_import_writes_is_written_commented_out() {
+    let p = Project::new("walls_unconfirmed");
+    p.write("backend/app/__init__.py", "");
+    for i in 0..5 {
+        p.write(&format!("backend/app/m{i}.py"), "from . import m0\n");
+    }
+    for i in 0..3 {
+        p.write(&format!("tests/test_{i}.py"), "import os\n");
+    }
+    let config = enabled(&p);
+    let table = "[[import-boundaries]]\nname = \"imports of tests.*\"\n\
+                 importers = [\"backend.app.*\"]\n";
+    assert!(
+        config.contains(&format!(
+            "\n# No import names these modules `backend.*`, so heki may not see an absolute import that crosses this wall. If the\n\
+             # code runs from `backend/`, set `src = [\"backend\"]`, name the modules that way, and remove the `#`.\n\
+             # {}",
+            table.trim_end().replace('\n', "\n# ")
+        )),
+        "{config}"
+    );
+    let report = recommended(&p);
+    let wall = &report["import_walls"]["walls"][0];
+    assert_eq!(
+        (&wall["form"], &wall["unconfirmed"]),
+        (&"tests".into(), &"backend".into())
+    );
+    // The text says why, and only the block of `--all` has the table.
+    let why = "    `heki init` does not enable it: no import writes the name of `backend/`, so heki \
+               may not see an absolute import that crosses it\n";
+    let (_, screen, _) = p.heki(&["recommend"]);
+    let (_, all, _) = p.heki(&["recommend", "--all"]);
+    assert!(screen.contains(why) && all.contains(why), "{screen}{all}");
+    let declared = "[[import-boundaries]]";
+    assert!(
+        !screen.contains(declared) && all.contains(declared),
+        "{screen}{all}"
+    );
+    // A module of the directory's name is no package that holds it.
+    p.write("backend.py", "");
+    let wall = &recommended(&p)["import_walls"]["walls"][0];
+    assert_eq!(wall["unconfirmed"], "backend", "{wall}");
+    std::fs::remove_file(p.dir.join("backend.py")).unwrap();
+    p.write("tests/test_0.py", "from backend.app import *\n");
+    std::fs::remove_file(p.dir.join("heki.toml")).unwrap();
+    let config = enabled(&p);
+    assert!(config.contains(&format!("\n{table}")), "{config}");
+
+    // Below a source root, the directory is named with it.
+    let q = Project::new("walls_unconfirmed_below_src");
+    q.write("heki.toml", "src = [\"src\"]\n")
+        .write("src/acme/app/__init__.py", "");
+    for i in 0..5 {
+        q.write(&format!("src/acme/app/m{i}.py"), "from . import m0\n");
+    }
+    for i in 0..3 {
+        q.write(&format!("tests/test_{i}.py"), "import os\n");
+    }
+    let wall = &recommended(&q)["import_walls"]["walls"][0];
+    assert_eq!(wall["unconfirmed"], "src/acme", "{wall}");
+}
+
+/// The program that sets `Job.state` in `writers`, functions of `app.runner` or of `app.job`
+/// itself, and reads it in two other modules.
+fn job(name: &str, own: usize, foreign: usize, attribute: &str) -> Project {
+    let p = Project::new(name);
+    let step =
+        |i: usize| format!("\n\ndef step{i}(job: Job) -> None:\n    job.{attribute} = \"{i}\"\n");
+    let own: String = (0..own).map(step).collect();
+    let foreign: String = (0..foreign).map(step).collect();
+    let import = "from app.job import Job\n";
+    let reader = format!("{import}\n\ndef show(job: Job) -> str:\n    return job.{attribute}\n");
+    p.write("app/__init__.py", "")
+        .write(
+            "app/job.py",
+            &format!(
+                "class Job:\n    def __init__(self) -> None:\n        self.{attribute} = \"\"\n{own}"
+            ),
+        )
+        .write("app/runner.py", &format!("{import}{foreign}"))
+        .write("app/show.py", &reader)
+        .write("app/feed.py", &reader);
+    p
+}
+
+#[test]
+fn high_enables_one_state_field() {
+    let table = "\n[[write-owners]]\n";
+    // Its own module writes it once, or another module in two functions.
+    for (name, own, foreign, owner) in [
+        ("state_field_own", 1, 0, "app.job"),
+        ("state_field_foreign", 0, 2, "app.runner"),
+    ] {
+        let p = job(name, own, foreign, "state");
+        let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high"]);
+        assert_eq!(code, 0, "{stderr}");
+        let config = p.read("heki.toml");
+        assert!(
+            config.contains(table)
+                && config.contains(&format!("allowed-writers = [\"{owner}\"]\n")),
+            "{config}"
+        );
+        assert!(stderr.contains("(1 write-owners)"), "{stderr}");
+        assert!(!stderr.contains("fine-grained"), "{stderr}");
+        assert_eq!(concise(&p), (0, String::new()));
+        p.write(
+            "app/later.py",
+            "from app.job import Job\n\n\ndef reset(job: Job) -> None:\n    job.state = \"\"\n",
+        );
+        let (code, stdout) = concise(&p);
+        assert_eq!(code, 1, "{stdout}");
+        assert!(stdout.starts_with("app/later.py:5:"), "{stdout}");
+    }
+    // A name only the constructor sets, one function of another module, or a private name is no
+    // state of the project.
+    for (name, foreign, attribute) in [
+        ("state_field_constructed", 0, "state"),
+        ("state_field_one_foreign", 1, "state"),
+        ("state_field_private", 2, "_state"),
+    ] {
+        let p = job(name, 0, foreign, attribute);
+        let (_, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high"]);
+        assert!(!p.read("heki.toml").contains("write-owners"), "{stderr}");
+        assert!(
+            stderr.contains(
+                "heki recommend found 1 fine-grained contract candidate(s): run `heki recommend --all` to inspect them.\n"
+            ),
+            "{stderr}"
+        );
+    }
+    // The class changes `count`, which no other module reads, and never `state`, which two do.
+    let p = job("state_field_beside_data", 0, 0, "state");
+    p.write(
+        "app/job.py",
+        "class Job:\n    def __init__(self) -> None:\n        self.state = \"\"\n        \
+         self.count = 0\n\n    def step(self) -> None:\n        self.count += 1\n",
+    )
+    .write(
+        "app/tally.py",
+        "from app.job import Job\n\n\ndef tally(job: Job) -> int:\n    return job.count\n",
+    );
+    let (_, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high"]);
+    assert!(!p.read("heki.toml").contains("write-owners"), "{stderr}");
+    // Of two fields, the one more modules read; the other is counted.
+    let p = job("state_field_two", 1, 0, "state");
+    p.write(
+        "app/cart.py",
+        "class Cart:\n    def __init__(self) -> None:\n        self.total = 0\n\n\n\
+         def add(cart: Cart) -> None:\n    cart.total += 1\n",
+    );
+    for name in ["a", "b", "c"] {
+        p.write(
+            &format!("app/{name}.py"),
+            "from app.cart import Cart\n\n\ndef total(cart: Cart) -> int:\n    return cart.total\n",
+        );
+    }
+    let config = enabled(&p);
+    assert!(
+        config.contains("targets = [\"app.cart.Cart.*\"]") && !config.contains("app.job"),
+        "{config}"
+    );
+}
+
+/// Each field of the enabled table is state by itself, and by what the program writes.
+#[test]
+fn a_state_field_is_judged_alone_and_by_the_program() {
+    let written_by = |fields: &[&str]| {
+        let options = "from app.options import Options\n";
+        let p = job("state_field_beside_options", 0, 2, "state");
+        let sets: String = (fields.iter())
+            .map(|f| format!("\n\ndef set_{f}(o: Options) -> None:\n    o.{f} = 1\n"))
+            .collect();
+        p.write(
+            "app/options.py",
+            "class Options:\n    def __init__(self) -> None:\n        self.priority = 0\n        \
+             self._seen = 0\n",
+        )
+        .write(
+            "app/runner.py",
+            &format!("{options}{}{sets}", p.read("app/runner.py")),
+        );
+        for name in ["show", "feed"] {
+            let shows = "\n\ndef options(o: Options) -> int:\n    return o.priority + o._seen\n";
+            let path = format!("app/{name}.py");
+            p.write(&path, &format!("{options}{}{shows}", p.read(&path)));
+        }
+        p
+    };
+    // One function of another module sets `priority`, and `_seen` is private.
+    let p = written_by(&["priority", "_seen"]);
+    let config = enabled(&p);
+    assert!(
+        config
+            .contains("\ntargets = [\"app.job.Job.state\"]\nallowed-writers = [\"app.runner\"]\n"),
+        "{config}"
+    );
+    // The advice has the others in a table of their own.
+    std::fs::remove_file(p.dir.join("heki.toml")).unwrap();
+    let report = recommended(&p);
+    let targets: Vec<&serde_json::Value> = (report["contracts"].as_array().unwrap().iter())
+        .map(|contract| &contract["entry"]["targets"])
+        .collect();
+    assert_eq!(
+        targets,
+        [
+            &serde_json::json!(["app.options.Options._seen", "app.options.Options.priority"]),
+            &serde_json::json!(["app.job.Job.state"])
+        ],
+        "{report}"
+    );
+
+    // Two fields of one class, only `state` set by two functions: no pattern of the class names
+    // both, whichever comes first.
+    for other in ["priority", "zone"] {
+        let p = job("state_field_of_one_class", 0, 2, "state");
+        let both = p
+            .read("app/job.py")
+            .replace("self.state", &format!("self.{other} = self.state"));
+        let sets = format!("\n\ndef choose(job: Job) -> None:\n    job.{other} = \"x\"\n");
+        p.write("app/job.py", &both).write(
+            "app/runner.py",
+            &format!("{}{sets}", p.read("app/runner.py")),
+        );
+        for name in ["app/show.py", "app/feed.py"] {
+            let reads = p
+                .read(name)
+                .replace("job.state", &format!("job.state + job.{other}"));
+            p.write(name, &reads);
+        }
+        let config = enabled(&p);
+        assert!(
+            config.contains("\ntargets = [\"app.job.Job.state\"]\n") && !config.contains(other),
+            "{config}"
+        );
+    }
+
+    // Only the methods of a test set `state` after the constructor.
+    let p = job("state_field_of_a_fake", 0, 0, "state");
+    p.write(
+        "tests/test_job.py",
+        "from app.job import Job\n\n\nclass Fake(Job):\n    def on(self) -> None:\n        \
+         self.state = \"on\"\n\n    def off(self) -> None:\n        self.state = \"off\"\n",
+    );
+    let config = enabled(&p);
+    assert!(!config.contains("write-owners"), "{config}");
+    std::fs::remove_file(p.dir.join("heki.toml")).unwrap();
+    let evidence = &recommended(&p)["contracts"][0]["evidence"];
+    assert_eq!(evidence["functions"]["count"], 0, "{evidence}");
+}
+
+/// A wall that a file leaves by its new name needs `src` as one that a file enters by it does.
+#[test]
+fn a_wall_that_holds_without_a_renamed_module_is_enabled_with_its_source_root() {
+    let p = tested("tests", 6, 3).write("walls_renamed_out_of_scope");
+    p.write("app/extra/helper.py", "")
+        .write("app/extra/use.py", "import helper\nimport tests.test_0\n");
+    let config = enabled(&p);
+    assert!(
+        config.contains("\nsrc = [\"app/extra\"]\n")
+            && config.contains("\nforbid-imports = [\"tests.*\"]\n"),
+        "{config}"
+    );
+    assert_eq!(concise(&p), (0, String::new()));
 }
 
 /// A wall drawn from part of the project may be crossed in the rest, which the screen says.

@@ -66,6 +66,8 @@ version, run `heki baseline upgrade` once
 - `heki check` warns about a defaults table (`[tool.heki.write-owners-defaults]`) that no contract takes a key from, and about an entry of an import or effect boundary whose first name is a misspelled module of the project (`forbid-imports = ["shpo.web.*"]` where `shop.web.*` names something). In `producers` such an entry is an error. Before, heki took the entry for a library ([Entries that match nothing](docs/contracts/governance.md#entries-that-match-nothing)).
 - `heki check --update-baseline --record-contract <name>` records only the violations of a contract the baseline has no entry of. An entry that names no contract may be of any of its kind. Before, running it again recorded new violations of the contract too. It prints a `recorded:` line for each entry it adds.
 - The note of `heki check --since REF --locked-config` names the contracts the change adds, which that run does not check.
+- `heki recommend` proposes no contract on private names their own module owns, and counts the attributes and methods it leaves out (`private_left_out` in the JSON object). It learns no owner from docs, examples, benchmarks or scripts. A `read-owners` contract is no longer proposed: write one by hand ([Which contracts the block declares](docs/recommend.md#which-contracts-the-block-declares)).
+- `heki init --contracts high` enables, with fewer than three import walls, one `write-owners` contract on the public attribute that one module writes and most modules read. It leaves a wall commented out when no import writes the names of its modules, with the `src` it may need, and writes only `effect-boundaries` tables of at most three scopes. The JSON object of `heki recommend` names the directory of such a wall (`unconfirmed`).
 
 ### Fixed
 
@@ -80,6 +82,10 @@ version, run `heki baseline upgrade` once
 - With a summary snapshot that holds no effect summaries, `heki check --fix` no longer removes a `# heki: ignore[MUT103]` comment as unused, and the baseline entries of `MUT103` stay as they are.
 - `heki check`, `heki recommend` and `heki init` proposed a `src` key that heki does not accept for a directory whose path has a character of a glob (`app[0]/`). They now say why they propose none.
 - With `unused-allowances`, a contract with `reach` counted an import pair of `exclude` as used when the imported module is a package of the importer, which no walk from the importer enters. Such a pair is now reported unless it hides a name the import may not take.
+- `heki recommend` and `heki init` proposed a `src` that took modules out of the `importers`, `forbid-imports`, `exclude` or table entries of a contract. They now propose none that renames a module an entry can name. Set such a `src` by hand and compare `heki inspect --contracts` before and after ([Code heki cannot see into](docs/recommend.md#code-heki-cannot-see-into)).
+- In a class table, `decorated-with` took the decorators of every file with the module's name, so one in a stub (`job.pyi`), or in a `job.py` beside `job/__init__.py`, marked the class that runs. Only the declarations of the module Python imports count now.
+- The library a repository is named after got no `src` when it is in `lib/` and heki's catalog covers it. A directory that holds the project's own package is now a candidate without an import that names it.
+- `heki check` and `heki recommend` left `from m import *` out of the imports that a missing source root hides. They now count it like any other import.
 
 ## [0.37.0] - 2026-12-23
 

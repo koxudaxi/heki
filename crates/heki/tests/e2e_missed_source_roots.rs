@@ -270,8 +270,8 @@ fn a_warm_run_prints_the_line_a_cold_run_prints() {
     run("warm", NEXT);
 }
 
-/// A contract that names a definition by the directory's name: an edit of a file that imports
-/// nothing new may decide whether the directory enters `src`.
+/// A contract that names a definition by the directory's name keeps the directory out in a warm
+/// run too, whether the definition is there or not.
 #[test]
 fn a_warm_run_judges_the_names_of_contracts_again() {
     let p = shop("missed_roots_warm_contract", 10);
@@ -496,7 +496,7 @@ fn a_directory_src_cannot_name_stays_out() {
     );
 }
 
-/// A directory that as a source root would take a module out of a layer, or into one, stays out.
+/// A directory whose files a layer can name, by the old name or by the new one, stays out.
 #[test]
 fn a_directory_that_moves_a_module_between_layers_stays_out() {
     let p = Project::new("missed_roots_layers");
@@ -504,37 +504,27 @@ fn a_directory_that_moves_a_module_between_layers_stays_out() {
         .write("backend/helper.py", "")
         .write("frontend.py", "")
         .write("other/worker.py", "");
-    for (key, layer, change) in [
-        (
-            "\"*.worker\"",
-            Some("names module `backend.worker`, and would not name it as module `worker`"),
-        ),
-        (
-            "{ modules = [\"backend.w*\", \"other.*\"] }",
-            Some("names module `backend.worker`, and would not name it as module `worker`"),
-        ),
-        (
-            "{ modules = [\"other.*\", \"worker\"] }",
-            Some(
-                "would name module `backend.worker` as module `worker`, which it does not name now",
-            ),
-        ),
-        ("{ modules = [\"backend.worker\", \"worker\"] }", None),
+    for (key, layer, stays_out) in [
+        ("\"*.worker\"", true),
+        ("{ modules = [\"backend.w*\", \"other.*\"] }", true),
+        ("{ modules = [\"other.*\", \"worker\"] }", true),
+        ("{ modules = [\"backend.worker\", \"worker\"] }", true),
+        ("{ modules = [\"other.*\", \"works\"] }", false),
     ]
     .into_iter()
-    .flat_map(|(layer, change)| ["layers", "independent"].map(|key| (key, layer, change)))
+    .flat_map(|(layer, stays_out)| ["layers", "independent"].map(|key| (key, layer, stays_out)))
     {
         p.write(
             "heki.toml",
-            &format!("[[import-boundaries]]\nname = \"app\"\n{key} = [\"frontend\", {layer}]\n"),
+            &format!("[[import-boundaries]]\nname = \"c\"\n{key} = [\"frontend\", {layer}]\n"),
         );
         let (_, _, err) = p.heki(&["check"]);
-        let says = change.map_or("so heki did not follow them: set `src = [\"backend\"]`".to_owned(), |change| {
-            format!(
-                "`heki recommend` keeps `backend` out of `src`: `{}` ({key}) of the import-boundaries contract `app` {change}\n",
-                layer.trim_matches('"')
-            )
-        });
+        let entry = format!("`{}` ({key})", layer.trim_matches('"'));
+        let says = if stays_out {
+            kept_out(&entry, "import-boundaries")
+        } else {
+            "so heki did not follow them: set `src = [\"backend\"]`".to_owned()
+        };
         assert!(err.contains(&says), "{key} {layer}: {err}");
     }
 }
@@ -567,4 +557,503 @@ fn followed_star_imports_are_kept() {
     // The advice on one directory reads the files outside it too.
     let (_, advice, err) = p.heki(&["recommend", "backend", "--all"]);
     assert!(advice.contains(reason), "{advice}{err}");
+}
+
+/// `backend` with modules `jobs` has too.
+fn backend_beside_jobs(name: &str) -> Project {
+    let p = Project::new(name);
+    p.write("backend/main.py", "from helper import h\n\nh()\n")
+        .write("backend/helper.py", "def h(doc=None):\n    return 1\n")
+        .write("backend/worker.py", "")
+        .write("backend/app/__init__.py", "")
+        .write("backend/app/db.py", "def q():\n    return 1\n")
+        .write("backend/core/store.py", "")
+        .write("jobs/worker.py", "def run(doc):\n    return 1\n")
+        .write("jobs/app/__init__.py", "")
+        .write(
+            "jobs/app/model.py",
+            "class Order:\n    def __init__(self) -> None:\n        self.status = \"new\"\n",
+        );
+    p
+}
+
+/// What `heki check` says of `backend` where `entry` of the `kind` contract `c` can name code of it.
+fn kept_out(entry: &str, kind: &str) -> String {
+    format!(
+        "`heki recommend` keeps `backend` out of `src`: {entry} of the {kind} contract `c` may \
+         name other code with it. To add it all the same, set `src = [\"backend\"]` and compare \
+         `heki inspect --contracts` before and after\n"
+    )
+}
+
+/// A directory stays out where an entry of a contract can name code of a file it renames, by the
+/// old name or by the new one: the text before the first wildcard decides, whatever the key.
+#[test]
+fn an_entry_that_reaches_a_renamed_module_keeps_a_directory_out() {
+    let p = backend_beside_jobs("missed_roots_reached");
+    let checked = |kind: &str, keys: &str| {
+        p.write("heki.toml", &format!("[[{kind}]]\nname = \"c\"\n{keys}\n"));
+        p.heki(&["check"]).2
+    };
+    for (kind, before, entry, after) in [
+        (
+            "import-boundaries",
+            "importers = [",
+            "\"*.jobs\"",
+            "]\nforbid-imports = [\"os\"]",
+        ),
+        (
+            "import-boundaries",
+            "importers = [",
+            "\"backend.app.__init__\"",
+            "]\nforbid-imports = [\"os\"]",
+        ),
+        (
+            "import-boundaries",
+            "forbid-imports = [",
+            "\"backend.app.db.q\"",
+            "]",
+        ),
+        ("import-boundaries", "allow-imports = [", "\"app.*\"", "]"),
+        (
+            "import-boundaries",
+            "exclude = [",
+            "\"work*\"",
+            "]\nforbid-imports = [\"os\"]",
+        ),
+        (
+            "import-boundaries",
+            "exclude = [",
+            "{ importer = \"worker\", imported = \"os\" }",
+            "]\nforbid-imports = [\"os\"]",
+        ),
+        (
+            "import-boundaries",
+            "exclude = [",
+            "{ importer = \"jobs.*\", imported = \"app.db\" }",
+            "]\nforbid-imports = [\"os\"]",
+        ),
+        (
+            "import-boundaries",
+            "relative-imports = [",
+            "\"backend\"",
+            "]",
+        ),
+        ("import-boundaries", "entry-packages = [", "\"app\"", "]"),
+        // The name has no value now, and would have `db`.
+        (
+            "import-boundaries",
+            "importers = [",
+            "\"app.{part}.*\"",
+            "]\nforbid-imports = [\"os\"]",
+        ),
+        // The modules below a package without an `__init__.py` belong to the entry.
+        (
+            "import-boundaries",
+            "entry-packages = [",
+            "\"backend.core.__init__\"",
+            "]",
+        ),
+        (
+            "write-owners",
+            "targets = [",
+            "{ modules = [\"app.*\"], names = [\"q\"] }",
+            "]",
+        ),
+        (
+            "write-owners",
+            "targets = [",
+            "{ classes = { modules = [\"backend.*\"] }, attributes = \"status\" }",
+            "]",
+        ),
+        (
+            "write-owners",
+            "targets = [",
+            "{ classes = \"jobs.app.model.Order\", attributes = \"*\", exclude = [\"app.model.Order.status\"] }",
+            "]",
+        ),
+        (
+            "write-owners",
+            "targets = [\"Order.status\"]\nguarded-by = ",
+            "\"backend.app.db.LOCK\"",
+            "",
+        ),
+        (
+            "write-owners",
+            "targets = [\"Order.status\"]\nallowed-protocols = [",
+            "{ modules = [\"jobs.*\"], subclasses-of = [\"helper.Base\"] }",
+            "]",
+        ),
+        (
+            "write-owners",
+            "targets = [\"Order.status\"]\nallowed-writers = [",
+            "{ modules = [\"jobs.*\"], decorated-with = [\"helper.h\"] }",
+            "]",
+        ),
+        // A table without `modules` selects code of every module.
+        ("call-owners", "targets = [", "{ names = [\"run\"] }", "]"),
+        (
+            "effect-boundaries",
+            "forbid = [\"blocking\"]\nscopes = [",
+            "{ passed-to = \"backend.helper.h\", parameter = \"run\" }",
+            "]",
+        ),
+        (
+            "walk-mirrors",
+            "mirrors = [\"jobs.worker.run\"]\nhome = ",
+            "\"backend.helper.h\"",
+            "",
+        ),
+    ] {
+        let keys = format!("{before}{entry}{after}");
+        let key = before
+            .rsplit('\n')
+            .next()
+            .unwrap()
+            .split(' ')
+            .next()
+            .unwrap();
+        let why = kept_out(&format!("`{}` ({key})", entry.trim_matches('"')), kind);
+        let err = checked(kind, &keys);
+        assert!(err.contains(&why), "{keys}: {err}");
+    }
+    // Code of another package, a name without a module, and what goes by no name of a module.
+    for (kind, keys) in [
+        (
+            "import-boundaries",
+            "importers = [\"jobs.*\"]\nforbid-imports = [\"requests.*\", \"<private>\"]",
+        ),
+        (
+            "write-owners",
+            "targets = [\"Order.status\"]\nallowed-writers = [{ modules = [\"jobs.*\"] }, \"<tests>\"]",
+        ),
+    ] {
+        let err = checked(kind, keys);
+        assert!(err.contains("set `src = [\"backend\"]`"), "{keys}: {err}");
+    }
+    for (keys, entry) in [
+        (
+            "passed-to = \"backend.helper.h\"\nparameter = \"doc\"\nclasses = [\"jobs.app.model.Order\"]",
+            "`backend.helper.h` (passed-to)",
+        ),
+        (
+            "passed-to = \"jobs.worker.run\"\nparameter = \"doc\"\nclasses = [\"app.Order\"]",
+            "`app.Order` (classes)",
+        ),
+    ] {
+        p.write("heki.toml", &format!("[[lambda-parameters]]\n{keys}\n"));
+        let (_, _, err) = p.heki(&["check"]);
+        let why = format!("keeps `backend` out of `src`: {entry} of the lambda-parameters table `");
+        assert!(err.contains(&why), "{keys}: {err}");
+    }
+}
+
+/// Entries that name code by more than the name of its module: a module filter beside a base class,
+/// a call by a name another module hands on, and a name a star import hands on. The report each
+/// gives goes with the source root set by hand.
+#[test]
+fn a_directory_whose_source_root_takes_reports_away_stays_out() {
+    let p = Project::new("missed_roots_filtered_subclass");
+    p.write("base.py", "class Base:\n    pass\n")
+        .write(
+            "model.py",
+            "class Order:\n    def __init__(self) -> None:\n        self.status = \"new\"\n",
+        )
+        .write("backend/helper.py", "def h():\n    return 1\n")
+        .write("backend/start.py", "from helper import h\n\nh()\n")
+        .write(
+            "backend/worker.py",
+            "from base import Base\nfrom model import Order\n\n\nclass Job(Base):\n    \
+             def run(self, o: Order) -> None:\n        o.status = \"done\"\n",
+        );
+    let writers = "{ modules = [\"worker\", \"other\"], subclasses-of = [\"base.Base\"] }";
+    let write_owners = format!("targets = [\"model.Order.status\"]\nallowed-writers = [{writers}]");
+
+    let q = backend_beside_jobs("missed_roots_handed_on");
+    q.write("backend/app/entry.py", "from .db import q as command\n")
+        .write(
+            "backend/app/use.py",
+            "from . import entry\n\n\ndef go():\n    entry.command()\n",
+        )
+        .write("jobs/app/entry.py", "def command():\n    return 1\n");
+
+    let r = Project::new("missed_roots_star_handed_on");
+    r.write("pyproject.toml", "[project]\nname = \"app\"\n")
+        .write("backend/app/__init__.py", "")
+        .write("backend/app/constants.py", "status = 1\n")
+        .write("backend/app/db.py", "from .constants import *\n")
+        .write("backend/app/web.py", "from .db import status\n")
+        .write("jobs/start.py", "from app.web import status\n");
+
+    for (p, kind, keys, entry, rule) in [
+        (
+            &p,
+            "write-owners",
+            &*write_owners,
+            format!("`{writers}` (allowed-writers)"),
+            "MUT201",
+        ),
+        (
+            &q,
+            "call-owners",
+            "targets = [\"*.app.entry.command\"]\nallowed-callers = []",
+            "`*.app.entry.command` (targets)".to_owned(),
+            "MUT204",
+        ),
+        (
+            &r,
+            "import-boundaries",
+            "forbid-imports = [\"*.app.db.status\"]",
+            "`*.app.db.status` (forbid-imports)".to_owned(),
+            "IMP201",
+        ),
+    ] {
+        let table = format!("[[{kind}]]\nname = \"c\"\n{keys}\n");
+        p.write("heki.toml", &table);
+        let (_, _, err) = p.heki(&["check"]);
+        assert!(err.contains(&kept_out(&entry, kind)), "{err}");
+        let reports = || {
+            let (_, out, _) = p.heki(&["check", "--select", rule, "--output-format", "concise"]);
+            out.matches(rule).count()
+        };
+        assert_eq!(reports(), 1, "{keys}");
+        p.write("heki.toml", &format!("src = [\"backend\"]\n{table}"));
+        assert_eq!(reports(), 0, "{keys}");
+    }
+}
+
+/// The source-root candidates of `heki recommend`, and the `src` it proposes.
+fn proposed(p: &Project) -> (serde_json::Value, serde_json::Value) {
+    let (code, out, err) = p.heki(&["recommend", "--output-format", "json"]);
+    assert_eq!(code, 0, "{err}");
+    let report: serde_json::Value = serde_json::from_str(&out).unwrap();
+    (
+        report["blind_spots"]["source_roots"].clone(),
+        report["config"]["src"].clone(),
+    )
+}
+
+/// The catalog covers `sqlalchemy`. In the repository of that library, the name is its own code.
+#[test]
+fn a_library_in_lib_is_named_as_it_is_imported() {
+    let p = Project::new("missed_roots_library");
+    p.write("pyproject.toml", "[project]\nname = \"SQLAlchemy\"\n")
+        .write("lib/sqlalchemy/__init__.py", "")
+        .write(
+            "lib/sqlalchemy/engine.py",
+            "def connect():\n    return None\n",
+        )
+        .write(
+            "tests/test_engine.py",
+            "from sqlalchemy.engine import connect\n\n\ndef test_connect():\n    connect()\n",
+        );
+    let (roots, src) = proposed(&p);
+    assert_eq!(src, serde_json::json!(["lib"]), "{roots}");
+    assert_eq!(
+        (&roots[0]["imports"], &roots[0]["holds"]),
+        (&1.into(), &"sqlalchemy".into())
+    );
+    let (_, _, err) = p.heki(&["check"]);
+    assert!(
+        err.contains("1 import(s) name files below `lib`, which is no source root"),
+        "{err}"
+    );
+    // In another project, the name is the library's.
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n");
+    assert_eq!(
+        proposed(&p),
+        (serde_json::json!([]), serde_json::Value::Null)
+    );
+
+    // Only relative imports: the build settings say where the package is.
+    let p = Project::new("missed_roots_build");
+    let build = "[project]\nname = \"t\"\n\n[tool.setuptools.packages.find]\nwhere = [\"lib\"]\n";
+    p.write("pyproject.toml", build)
+        .write("lib/acme/__init__.py", "")
+        .write("lib/acme/core/__init__.py", "")
+        .write("lib/acme/core/a.py", "from ..web.m1 import f1\n")
+        .write("lib/acme/core/b.py", "from acme.web.m1 import f1\n")
+        .write("lib/acme/web/__init__.py", "")
+        .write("lib/acme/web/m1.py", "def f1():\n    return 1\n");
+    p.write("lib/acme/core/b.py", "");
+    let (roots, src) = proposed(&p);
+    assert_eq!(src, serde_json::json!(["lib"]), "{roots}");
+    assert_eq!(
+        roots,
+        serde_json::json!([{
+            "directory": "lib", "imports": 0, "examples": [], "holds": "acme", "in_block": true,
+            "reason": "it holds the project's own package, and no import, contract, or baseline \
+                       entry loses its module",
+        }])
+    );
+    let (_, out, _) = p.heki(&["recommend", "--all"]);
+    assert!(
+        out.contains(
+            "  source root `lib`: the project's own package `acme` is below it: in the block\n"
+        ),
+        "{out}"
+    );
+    // No import is missed, so `heki check` has nothing to say.
+    let (_, _, err) = p.heki(&["check"]);
+    assert!(!err.contains("source root"), "{err}");
+    // With the key, the relative import and the absolute one both cross the wall.
+    p.write("lib/acme/core/b.py", "from acme.web.m1 import f1\n")
+        .write(
+            "pyproject.toml",
+            &format!(
+                "{build}\n[tool.heki]\nsrc = [\"lib\"]\n\n[[tool.heki.import-boundaries]]\n\
+             name = \"core\"\nimporters = [\"acme.core.*\"]\nforbid-imports = [\"acme.web.*\"]\n"
+            ),
+        );
+    let (_, out, _) = p.heki(&["check", "--output-format", "concise"]);
+    assert_eq!(out.matches("IMP201").count(), 2, "{out}");
+    // A `src` the configuration sets is a decision.
+    p.write("lib/acme/core/b.py", "").write(
+        "pyproject.toml",
+        &format!("{build}\n[tool.heki]\nsrc = [\".\"]\n"),
+    );
+    assert_eq!(proposed(&p).0, serde_json::json!([]));
+}
+
+/// `from m import *` loads a module as any import does.
+#[test]
+fn star_imports_are_followed_as_the_others() {
+    // The name of a standard library module, in a directory that holds the project's package.
+    let p = Project::new("missed_roots_star_stdlib");
+    p.write("pyproject.toml", "[project]\nname = \"app\"\n")
+        .write("lib/app/__init__.py", "")
+        .write("lib/typing.py", "def block():\n    return 1\n")
+        .write("main.py", "from typing import *\n");
+    let (roots, src) = proposed(&p);
+    assert_eq!(src, serde_json::Value::Null, "{roots}");
+    assert_eq!(
+        roots[0]["reason"],
+        "`typing` in main.py would name lib/typing.py below source root `lib`, not the one of \
+         main.py: heki cannot tell it is the file meant"
+    );
+    // The name of the project's package, from another directory.
+    let p = shop("missed_roots_star_package", 1);
+    p.write("scripts/load.py", "import json\nfrom shop.rates import *\n");
+    let (roots, src) = proposed(&p);
+    assert_eq!(src, serde_json::json!(["backend"]), "{roots}");
+    assert_eq!(
+        roots[0]["examples"],
+        serde_json::json!([
+            {"path": "backend/shop/route_0.py", "line": 1, "name": "shop.rates.fetch_rate"},
+            {"path": "scripts/load.py", "line": 2, "name": "shop.rates"},
+        ])
+    );
+}
+
+/// The build settings say under which name a package is installed; the project's name only
+/// guesses it.
+#[test]
+fn a_directory_is_named_by_the_name_its_package_is_installed_under() {
+    for (name, settings) in [
+        (
+            "found",
+            "[tool.setuptools.packages.find]\nwhere = [\"src\"]\ninclude = [\"acme*\"]\n",
+        ),
+        (
+            "listed",
+            "[tool.setuptools]\npackages = [\"acme.core\"]\npackage-dir = { \"\" = \"src\" }\n",
+        ),
+        (
+            "moved",
+            "[tool.setuptools]\npackage-dir = { \"acme.core\" = \"src/acme/core\" }\n",
+        ),
+    ] {
+        let p = Project::new(&format!("missed_roots_installed_{name}"));
+        p.write(
+            "pyproject.toml",
+            &format!("[project]\nname = \"core\"\n\n{settings}"),
+        )
+        .write("src/acme/core/__init__.py", "")
+        .write("src/acme/core/job.py", "def run():\n    return 1\n");
+        assert_eq!(
+            proposed(&p),
+            (serde_json::json!([]), serde_json::Value::Null),
+            "{name}"
+        );
+    }
+
+    // `package-dir` says which of two directories of the name it is.
+    let p = Project::new("missed_roots_installed_from");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"app\"\n\n[tool.setuptools]\npackages = [\"app\", \"app.db\"]\n\
+         package-dir = { app = \"./lib/app\" }\n",
+    )
+    .write("archive/app/__init__.py", "")
+    .write("archive/app/db/__init__.py", "")
+    .write("lib/app/__init__.py", "")
+    .write("lib/app/db/__init__.py", "");
+    let (roots, src) = proposed(&p);
+    assert_eq!(src, serde_json::json!(["lib"]), "{roots}");
+    assert_eq!(roots.as_array().unwrap().len(), 1, "{roots}");
+
+    // The package of a fork has the name of a library, not of the distribution.
+    let p = Project::new("missed_roots_installed_fork");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"my-fork\"\n\n[tool.setuptools.packages.find]\nwhere = [\"lib\"]\n\
+         include = [\"sqlalchemy*\"]\n",
+    )
+    .write("lib/sqlalchemy/__init__.py", "")
+    .write(
+        "lib/sqlalchemy/engine.py",
+        "def connect():\n    return None\n",
+    )
+    .write(
+        "tests/test_engine.py",
+        "from sqlalchemy.engine import connect\n\n\ndef test_connect():\n    connect()\n",
+    );
+    let (roots, src) = proposed(&p);
+    assert_eq!(src, serde_json::json!(["lib"]), "{roots}");
+    assert_eq!(
+        (&roots[0]["imports"], &roots[0]["holds"]),
+        (&1.into(), &"sqlalchemy".into())
+    );
+}
+
+/// More directories that hold the project's package than heki lists, and one that imports name.
+#[test]
+fn a_missed_import_is_told_past_the_directories_of_the_package() {
+    let p = shop("missed_roots_crowded", 1);
+    p.write("pyproject.toml", "[project]\nname = \"pkg\"\n");
+    for i in 0..50 {
+        p.write(&format!("d{i:02}/pkg/__init__.py"), "");
+    }
+    let (code, _, err) = p.heki(&["check"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        err.contains("1 import(s) name files below `backend`"),
+        "{err}"
+    );
+}
+
+/// The share of the imports heki does not follow counts those of every directory, not only those
+/// of the directories the advice lists.
+#[test]
+fn the_share_of_missed_imports_counts_every_directory() {
+    let p = Project::new("missed_roots_share");
+    for i in 0..60 {
+        p.write(&format!("d{i:02}/part{i:02}/x.py"), "V = 1\n")
+            .write(
+                &format!("d{i:02}/use{i:02}.py"),
+                &format!("from part{i:02}.x import V\n"),
+            );
+    }
+    p.write("own/v.py", "V = 1\n");
+    for i in 0..51 {
+        p.write(
+            &format!("own/m{i:02}.py"),
+            &"from own.v import V\n".repeat(100),
+        );
+    }
+    let (_, _, err) = p.heki(&["check"]);
+    assert!(
+        err.contains("8 import(s) name files below `d00`, `d01`, `d02`, ..."),
+        "{err}"
+    );
 }

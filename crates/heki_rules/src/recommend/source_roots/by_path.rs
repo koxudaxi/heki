@@ -28,10 +28,10 @@ pub struct ImportsByPath {
 impl ImportsByPath {
     /// The imports of the analyzed files of `project`, `None` without one and when the project
     /// configures its source roots. `names` are the module names of `tree`, the files of the
-    /// project. The modules named go into `named`.
+    /// project, and `own` the names of its packages. The modules named go into `named`.
     pub(super) fn of(
         project: Searched<'_>,
-        (tree, names): (&[TreeFile<'_>], &Names),
+        (tree, names, own): (&[TreeFile<'_>], &Names, &FxHashSet<String>),
         named: &mut FxHashSet<String>,
     ) -> Option<Self> {
         if project.env.cfg.src.is_some() {
@@ -60,7 +60,7 @@ impl ImportsByPath {
                 let Some((module, (i, root))) = spelled.find_map(|m| files.get_key_value(m)) else {
                     continue;
                 };
-                if names.target(module).is_some() || outside(project.env, module) {
+                if names.target(module).is_some() || outside(project.env, own, module) {
                     continue;
                 }
                 named.insert(module.clone());

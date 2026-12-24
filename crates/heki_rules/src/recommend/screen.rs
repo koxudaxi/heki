@@ -40,8 +40,8 @@ pub(super) fn render(out: &mut String, report: &RecommendReport, styles: &Styles
         report.contracts_not_shown.is_empty(),
     ) {
         (0, true) => String::new(),
-        (n, true) => format!("{n} contract(s) on who may write, read or call what, "),
-        (_, false) => "every contract on who may write, read or call what, ".to_owned(),
+        (n, true) => format!("{n} contract(s) on who may write or call what, "),
+        (_, false) => "every contract on who may write or call what, ".to_owned(),
     };
     let _ = writeln!(
         out,
@@ -188,6 +188,8 @@ fn render_walls(out: &mut String, walls: &ImportWalls, all: &str, styles: &Style
                 wall.crossings.len(),
                 styles.path_line(&first.path, first.line)
             );
+        } else if let Some(why) = wall.not_seen() {
+            let _ = writeln!(out, "    {why}");
         }
     }
 }

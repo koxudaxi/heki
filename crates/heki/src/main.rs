@@ -782,12 +782,14 @@ struct InitArgs {
     no_recommend: bool,
     /// Experimental: `high` writes the `import-boundaries` contracts the package structure shows
     /// and no import crosses, at most 3, enabled with their `message`, so that `heki check` fails
-    /// on a change that breaks one, and leaves ownership contracts out (inspect them with `heki
-    /// recommend`). `all` enables the ownership contracts (`write-owners`, `read-owners`,
-    /// `call-owners`) the code keeps with high confidence too. When an enabled contract needs the
-    /// source roots `heki recommend` proposes, `src` is enabled with them, and the baseline is of
-    /// what `heki check` reports with the configuration written. `commented` (the default answer)
-    /// comments them out. `effect-boundaries` candidates, up to 3, are always commented out.
+    /// on a change that breaks one. With fewer than 3, it also enables one `write-owners` contract,
+    /// on the public attribute most modules read and one module writes. It leaves the other
+    /// ownership contracts out (inspect them with `heki recommend`). `all` enables the ownership
+    /// contracts (`write-owners`, `call-owners`) the code keeps with high confidence too. When an
+    /// enabled contract needs the source roots `heki recommend` proposes, `src` is enabled with
+    /// them, and the baseline is of what `heki check` reports with the configuration written.
+    /// `commented` (the default answer) comments them out. `effect-boundaries` candidates of at
+    /// most 3 scopes, up to 3, are always commented out.
     /// Without it, `heki init` asks when there are contracts to enable. With `high`, `all`, or yes
     /// to that question, a new suppression comment of any tool (`# noqa`, `# type: ignore`) fails
     /// `heki check` (`inline-suppressions = { deny = "all" }`), and the baseline records those the

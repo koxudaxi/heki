@@ -3041,32 +3041,16 @@ impl DottedPattern {
     /// A class member is named either way it is spelled ([`def_spellings`]): as written in its
     /// class (`Parser.__run`) or as the class holds it (`Parser._Parser__run`).
     pub fn matches_def(&self, fqn: &str, qualname: &str) -> bool {
-        self.names_def(fqn, qualname, false)
-    }
-
-    /// [`Self::matches_def`], with a name without a module part read as a full name when `whole`
-    /// is set. A project definition is named by its whole name or a suffix of its qualname
-    /// ([`NamePart::matches_suffix_of`]), an external symbol by any dotted suffix.
-    fn names_def(&self, fqn: &str, qualname: &str, whole: bool) -> bool {
         def_spellings(fqn, qualname).any(|(fqn, qualname)| match &self.module {
             None => match module_of(&fqn, &qualname) {
-                Some(module) if !whole => self.name.matches_suffix_of(module, &qualname),
-                _ => self.names_name(&fqn, whole),
+                Some(module) => self.name.matches_suffix_of(module, &qualname),
+                None => self.name.matches_suffix(&fqn),
             },
             Some(module) => {
                 module_of(&fqn, &qualname).is_some_and(|m| module.is_match(m))
                     && self.name.is_match(&qualname)
             }
         })
-    }
-
-    /// Whether the name part names all of `name` (`whole`) or one of its dotted suffixes.
-    fn names_name(&self, name: &str, whole: bool) -> bool {
-        if whole {
-            self.name.is_match(name)
-        } else {
-            self.name.matches_suffix(name)
-        }
     }
 
     /// [`Self::matches_def`] of the project definition `qualname` of `module`, without joining
@@ -3087,13 +3071,13 @@ impl DottedPattern {
     /// function containing it. A module names its own code, not that of its submodules: of a
     /// project definition, only the prefixes at or below its module are tried.
     pub fn names_within(&self, fqn: &str, qualname: &str) -> bool {
-        self.within(fqn, qualname, true, false)
+        self.within(fqn, qualname, true)
     }
 
     /// Whether the pattern names the definition or a package, module, class, or function holding
     /// it, a package holding the definitions of its submodules too.
     pub fn holds(&self, fqn: &str, qualname: &str) -> bool {
-        self.within(fqn, qualname, false, false)
+        self.within(fqn, qualname, false)
     }
 
     /// Whether the name part names `scope`, which holds a definition of the project module
@@ -3110,26 +3094,15 @@ impl DottedPattern {
         }
     }
 
-    /// [`Self::matches_def`] and [`Self::names_within`], with a name without a module part read
-    /// as a full name, as Python imports it, not as a dotted suffix.
-    pub fn names_as_imported(&self, fqn: &str, qualname: &str) -> (bool, bool) {
-        (
-            self.names_def(fqn, qualname, true),
-            self.within(fqn, qualname, true, true),
-        )
-    }
-
-    /// [`Self::names_within`], or with `own_code` false [`Self::holds`], with a name without a
-    /// module part read as a full name when `whole` is set.
-    fn within(&self, fqn: &str, qualname: &str, own_code: bool, whole: bool) -> bool {
+    /// [`Self::names_within`], or with `own_code` false [`Self::holds`].
+    fn within(&self, fqn: &str, qualname: &str, own_code: bool) -> bool {
         def_spellings(fqn, qualname).any(|(fqn, qualname)| match &self.module {
             None => {
                 let module = module_of(&fqn, &qualname);
                 let floor = (module.filter(|_| own_code)).map_or(0, str::len);
                 let named = |n: &str| match module {
-                    Some(m) if !whole => self.names_scope(m, n),
-                    Some(_) => self.name.is_match(n),
-                    None => self.names_name(n, whole),
+                    Some(m) => self.names_scope(m, n),
+                    None => self.name.matches_suffix(n),
                 };
                 with_prefixes(&fqn).filter(|n| n.len() >= floor).any(named)
             }

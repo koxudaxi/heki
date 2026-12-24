@@ -354,11 +354,11 @@ Three layers carry the checks, and only the last one is written by hand:
 3. A dedicated `heki.toml` holds the core boundaries the team wants enforced, and nothing else.
 
 A contract list nobody can review stops protecting anything. Keep a wall when breaking it is a
-decision for the maintainers. `heki init --contracts high` enables at most three
-[import walls](recommend.md#import-walls) that no import crosses today (and sets
+decision for the maintainers. `heki init --contracts high` enables at most three contracts the code
+keeps today, [import walls](recommend.md#import-walls) first (and sets
 `inline-suppressions = { deny = "all" }`, so that a new suppression comment of any tool fails
-`heki check`), leaving fine-grained
-ownership candidates to `heki recommend --all` (or `--contracts all`). Look over `heki.toml` before the
+`heki check`), leaving the other
+candidates to `heki recommend --all` (or `--contracts all`). Look over `heki.toml` before the
 commit, and delete a table that guards nothing the maintainers want kept.
 
 ### Draft walls over legacy code
@@ -371,9 +371,9 @@ the architecture. Declare the wall the team wants, and record what already cross
 a new one fails at once.
 
 [`heki init --contracts high`](getting-started.md#set-up-a-repository-heki-init) (experimental)
-enables at most three import walls that no import crosses today,
-and only when someone chooses it with the option or a `y` at its last question. `--yes` leaves them
-commented out. Fine-grained ownership contracts (`write-owners`, `read-owners`, `call-owners`)
+enables at most three contracts the code keeps today, import walls first, then one on who
+writes a shared attribute, and only when someone chooses it with the option or a `y` at its last question. `--yes` leaves them
+commented out. The other ownership contracts (`write-owners`, `call-owners`)
 stay out of `heki.toml` by default so the file stays reviewable; inspect them with `heki recommend --all`
 or opt in with `--contracts all`. Each enabled table is a decision once it is kept, moved in a
 reviewed change like any other. A test that needs the state a contract keeps to its owners reads it

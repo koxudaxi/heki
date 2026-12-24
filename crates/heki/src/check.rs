@@ -426,8 +426,8 @@ fn analyze(
     let judged = rayon::in_place_scope(|scope| {
         if whole_project {
             scope.spawn(|_| {
-                let (project, decls) = (Searched::of(&indexed.project), &indexed.decls);
-                missed_roots = missed_line(project, decls, baseline.recorded.as_ref(), &shown_text);
+                let project = Searched::of(&indexed.project);
+                missed_roots = missed_line(project, baseline.recorded.as_ref(), &shown_text);
             });
         }
         if let Some((cache, key)) = keeps {

@@ -60,8 +60,8 @@ $ heki check app/api.py
 ## Set up a repository: `heki init`
 
 `heki check` needs no configuration. In the second step, `heki init --contracts high` sets heki
-up in a repository. It writes `heki.toml` with the import walls the package structure already keeps,
-and a [Ratchet baseline](adoption.md#ratchet-baselines) of what `heki check` reports
+up in a repository. It writes `heki.toml` with at most three contracts the code already keeps, import
+walls first, and a [Ratchet baseline](adoption.md#ratchet-baselines) of what `heki check` reports
 now, so that only new reports fail. Run it in the project root after `heki check`:
 
 ```console
@@ -78,7 +78,7 @@ handler.py:4:5: EFF101 [error] `handler` runs the waiting call `time.sleep` on t
 `heki check --no-baseline` shows them.
 
 No wall is enabled: the imports of sample-service show no package that only the top of the project uses, none that the rest builds on, no private modules that stay inside their packages, and no test package the program leaves alone. Declare the walls you intend: https://heki.koxudaxi.dev/adoption/#a-layered-application
-heki recommend found 1 fine-grained ownership candidate(s): run `heki recommend --all` to inspect them.
+heki recommend found 1 fine-grained contract candidate(s): run `heki recommend --all` to inspect them.
 heki recommend found 1 exact type suggestion group(s): `heki recommend --focus types --diff | git apply` adds the annotations (heki init changes no Python file).
 Give heki.toml and heki-baseline.toml an owner in CODEOWNERS (.github/CODEOWNERS), so that a maintainer reviews every change to them.
 
@@ -115,12 +115,16 @@ when that takes more than a second), and writes:
   `"report"`, which looks only at the comments that suppress heki rules (`# heki: ignore[...]`, a
   bare `# noqa`, a `# noqa` list naming a heki rule).
 - With `--contracts high` (experimental), the [import walls](recommend.md#import-walls) of the
-  package structure that no import crosses, at most three, enabled with their `message`. A wall
+  package structure that no import crosses, enabled with their `message`: at most three contracts
+  in all. A wall
   crossed in up to three files is written commented out, below the imports crossing it and how to
-  remove them. Fine-grained ownership candidates
-  (`write-owners`, `read-owners`, `call-owners`) are left out of `heki.toml` by default; the
-  summary points to `heki recommend --all` to inspect them, and `--contracts all` enables the ready ones
-  too. `effect-boundaries` candidates are never enabled: heki sees not every call they are about.
+  remove them, and one whose names no import of the project writes with the `src` it may need. With
+  fewer than three walls, it also enables the `write-owners` contract on the public attribute most
+  modules read and one module writes ([Import walls](recommend.md#import-walls)). The other
+  candidates (`write-owners`, `call-owners`, and `effect-boundaries` with more than three scopes) are
+  left out of `heki.toml` by default; the
+  summary counts them and points to `heki recommend --all` to inspect them, and `--contracts all`
+  enables the ready ones too. `effect-boundaries` candidates are never enabled: heki sees not every call they are about.
   When an enabled contract needs the source roots `heki recommend` proposes, `src` is enabled with
   them. Otherwise `src`
   stays commented out with the other keys. The baseline holds what `heki check` reports with the
@@ -145,18 +149,18 @@ when that takes more than a second), and writes:
   that a second run does not add it again. A `CLAUDE.md` with an `@AGENTS.md` line reads the
   section there.
 
-Without `--contracts`, the last question asks whether to enable those import walls, and Enter keeps
+Without `--contracts`, the last question asks whether to enable those contracts, and Enter keeps
 them commented out:
 
 ```text
 Enable the 1 contract(s) the code keeps with high confidence (1 import-boundaries), so that heki check fails on a change that breaks one? [y/N]
 ```
 
-It is asked only when `heki recommend` found such a wall. When one of them needs the `src`
+It is asked only when `heki recommend` found such a contract. When one of them needs the `src`
 it proposes, the question names it, as `src` is enabled with them. `--contracts high` answers it with yes,
 `--contracts all` enables the ready ownership contracts too, and
 `--contracts commented` answers it with no. After a no, the summary names `heki init --force --contracts high`,
-which writes the walls enabled. When there is none, `--contracts high` enables nothing, and the summary
+which writes them enabled. When there is none, `--contracts high` enables nothing, and the summary
 says what heki looked for.
 
 `heki init` runs and imports no project code and changes no Python file: when `heki recommend` finds
@@ -217,12 +221,13 @@ Read-only parameters
   1 group(s) of parameters the code never changes: heki recommend --focus types --diff | git apply
     app/report.py:8  total(prices)  list[float] -> Sequence[float]
 
-heki recommend --all shows the evidence, 1 contract(s) on who may write, read or call what, and the code heki cannot see into.
+heki recommend --all shows the evidence, 1 contract(s) on who may write or call what, and the code heki cannot see into.
 ```
 
 `total` only reads `prices`, so its annotation can say so. `heki recommend --all` adds the rest: only
 `app.store` writes `Order.items`, with the keys that make that a contract, which
-`heki init --contracts all` enables (`--contracts high` leaves ownership contracts out). It also
+`heki init --contracts all` enables (`--contracts high` enables at most one such contract, on state
+more modules share). It also
 says that heki's catalog doesn't know what `stripe.Charge.create` does, so heki reports nothing
 through it. If the call waits on the network, `EFF101` would report it in `async def checkout`.
 

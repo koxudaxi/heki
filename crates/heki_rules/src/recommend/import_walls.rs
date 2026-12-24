@@ -9,18 +9,20 @@
 
 mod structure;
 
-use super::block::{ProposedContract, set_keys};
-use super::{blind_spots::Code, contracts::unique_name, source_roots::Renamed};
+use super::block::{ProposedContract, array, set_keys};
+use super::source_roots::{Renamed, installed_name};
+use super::{blind_spots::Code, contracts::unique_name};
 use crate::project::{Indexed, ParsedFile, Project, rel_posix};
 use crate::selection::RuleSelection;
 use heki_diagnostics::{Diagnostic, Stylesheet};
+use heki_effect::code_kind::is_tooling;
 use heki_effect::imports::{ImportGraph, ModuleRef, Timing};
 use heki_env::{Docs, HekiConfig, ImportBoundaryRule};
 use heki_ir::walk::Answer;
 use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
 use serde::Serialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 use structure::{MAX_CROSSINGS, Module, Shown, Structure};
@@ -30,7 +32,7 @@ pub const KIND: &str = "import-boundaries";
 pub(super) const RULE: &str = "IMP201";
 
 /// The most walls proposed: a maintainer decides on each.
-const MAX_WALLS: usize = 3;
+pub(super) const MAX_WALLS: usize = 3;
 
 /// What a wall separates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
@@ -86,9 +88,17 @@ pub struct ImportWall {
     /// The imports going the way it allows; of a foundation, the modules using it; of the test
     /// package, its modules.
     pub evidence: usize,
-    /// The imports crossing it now, those an inline suppression hides too. Without any, `config_toml` holds the table, and
-    /// `heki init --contracts high` enables it.
+    /// The imports crossing it now, those an inline suppression hides too. Without any,
+    /// `config_toml` holds the table, and `heki init --contracts high` enables it unless
+    /// `unconfirmed` is set.
     pub crossings: Vec<Crossing>,
+    /// The directory without an `__init__.py` that one of its patterns starts with, when no
+    /// import of the project writes that name: heki may give the modules another name than the
+    /// code does, and then sees no absolute import that crosses the wall.
+    pub unconfirmed: Option<String>,
+    /// The source roots with that directory among them.
+    #[serde(skip)]
+    roots_with_it: Vec<String>,
     /// Whether it needs the source roots the block sets: it judges or forbids a module they name
     /// anew. Without them, its table judges the same imports.
     #[serde(skip)]
@@ -187,11 +197,13 @@ impl ImportWalls {
         let (mut modules, mut tests) = (Vec::new(), Vec::new());
         for id in 0..graph.module_count() {
             let (name, path) = (graph.name(ModuleRef::Project(id)), graph.path(id));
-            let code = Code::of(&rel_posix(path, &env.root), &env.cfg.test_files);
+            let rel = rel_posix(path, &env.root);
+            let code = Code::of(&rel, &env.cfg.test_files);
             if !crate::names_module_literally(name) {
                 continue;
             }
             match code {
+                Code::Own if is_tooling(name, installed_name(env, &rel).as_deref()) => continue,
                 Code::Own => {}
                 Code::Test => {
                     tests.push(name.to_owned());
@@ -213,6 +225,7 @@ impl ImportWalls {
                     .collect(),
             });
         }
+        let names = WrittenNames::of(&graph, discovery);
         let structure = Structure::of(&modules, &tests);
         let named = env.cfg.project_name.clone();
         let mut out = Self {
@@ -249,6 +262,9 @@ impl ImportWalls {
                 out.rejected.push(format!("{keeps}: {why}"));
                 continue;
             }
+            let unconfirmed = names.unconfirmed(shown.form, &rule);
+            let mut roots_with_it = env.layout.source_roots.clone();
+            roots_with_it.extend(unconfirmed.clone());
             out.walls.push(ImportWall {
                 form: shown.form,
                 keeps,
@@ -257,6 +273,8 @@ impl ImportWalls {
                 modules: shown.modules,
                 evidence: shown.evidence,
                 crossings: Vec::new(),
+                unconfirmed,
+                roots_with_it,
                 needs_src: false,
                 instead,
                 rule,
@@ -274,7 +292,7 @@ impl ImportWalls {
     /// Give each wall its crossings, what a run of `cfg` with them declared reported (`kept`) and
     /// what inline suppressions hid of it (`suppressed`), and reject one crossed in more than
     /// [`MAX_CROSSINGS`] files, by samples or by imports its structure leaves out. Of more than
-    /// [`MAX_WALLS`], those nothing crosses stay first.
+    /// [`MAX_WALLS`], those that can be enabled stay first.
     pub(super) fn judge(
         &mut self,
         cfg: &HekiConfig,
@@ -307,7 +325,7 @@ impl ImportWalls {
             }
         }
         if self.walls.len() > MAX_WALLS {
-            self.walls.sort_by_key(|wall| !wall.crossings.is_empty());
+            self.walls.sort_by_key(|wall| !wall.is_ready());
             self.walls.truncate(MAX_WALLS);
         }
     }
@@ -333,9 +351,98 @@ impl ImportWalls {
     }
 }
 
+/// The names the project's absolute imports write, against the names heki gives its modules.
+struct WrittenNames {
+    /// The top-level directories without an `__init__.py` that hold modules, by the name heki
+    /// gives them: only an import that writes the name shows that the code does too.
+    directories: BTreeMap<String, String>,
+}
+
+impl WrittenNames {
+    fn of(graph: &ImportGraph<'_>, discovery: &Indexed) -> Self {
+        let env = &discovery.project.env;
+        let mut directories: BTreeMap<String, String> = BTreeMap::new();
+        for id in 0..graph.module_count() {
+            let name = graph.name(ModuleRef::Project(id));
+            let Some((top, _)) = name.split_once('.') else {
+                continue;
+            };
+            let is_package = (discovery.decls.module(top)).is_some_and(|top| top.is_package);
+            if !is_package && !directories.contains_key(top) {
+                let rel = rel_posix(graph.path(id), &env.root);
+                let directory = match env.layout.source_root_of(Path::new(&rel)) {
+                    Some(root) => format!("{root}/{top}"),
+                    None => top.to_owned(),
+                };
+                directories.insert(top.to_owned(), directory);
+            }
+        }
+        for file in &discovery.project.files {
+            let imports = (file.semantic.imports.iter())
+                .filter(|imp| imp.level == 0)
+                .map(|imp| imp.module.as_deref().unwrap_or(&imp.imported_name));
+            let stars = (file.semantic.star_imports.iter())
+                .filter(|star| star.level == 0)
+                .filter_map(|star| star.module.as_deref());
+            for name in imports.chain(stars) {
+                directories.remove(name.split('.').next().unwrap_or(name));
+            }
+        }
+        Self { directories }
+    }
+
+    /// The directory a pattern of `rule` starts with that no import confirms. The test package of
+    /// a wall around the tests is left aside: that no import names it is what the wall says.
+    fn unconfirmed(&self, form: WallForm, rule: &ImportBoundaryRule) -> Option<String> {
+        let imported = (rule.forbid_imports.iter()).filter(|_| form != WallForm::Tests);
+        let mut patterns = rule.importers.iter().flatten().chain(imported);
+        patterns.find_map(|pattern| {
+            let top = pattern.split('.').next().unwrap_or(pattern);
+            self.directories.get(top).cloned()
+        })
+    }
+}
+
 impl ImportWall {
-    /// The table of the wall, ready when no import crosses it, where the source roots the block
-    /// sets name the files `renamed` anew.
+    /// Whether it can be enabled as it is: no import crosses it, and an absolute import that did
+    /// would be seen.
+    pub fn is_ready(&self) -> bool {
+        self.crossings.is_empty() && self.unconfirmed.is_none()
+    }
+
+    /// Why a wall that cannot be enabled as it is stays commented out, and what makes it one that
+    /// can, as lines. None for the others.
+    pub fn held_back(&self) -> Vec<String> {
+        if !self.crossings.is_empty() {
+            return self.keeping();
+        }
+        let Some(directory) = &self.unconfirmed else {
+            return Vec::new();
+        };
+        let name = directory.rsplit('/').next().unwrap_or(directory);
+        let src = array(&self.roots_with_it);
+        vec![
+            format!(
+                "No import names these modules `{name}.*`, so heki may not see an absolute import \
+                 that crosses this wall. If the"
+            ),
+            format!(
+                "code runs from `{directory}/`, set `src = {src}`, name the modules that way, and \
+                 remove the `#`."
+            ),
+        ]
+    }
+
+    /// Of a wall nothing crosses, why `heki init` does not enable it.
+    pub(super) fn not_seen(&self) -> Option<String> {
+        let directory = (self.unconfirmed.as_ref()).filter(|_| self.crossings.is_empty())?;
+        Some(format!(
+            "`heki init` does not enable it: no import writes the name of `{directory}/`, so heki \
+             may not see an absolute import that crosses it"
+        ))
+    }
+
+    /// The table of the wall, where the source roots the block sets name the files `renamed` anew.
     pub(super) fn proposed(&mut self, renamed: &Renamed) -> ProposedContract {
         let rule = &self.rule;
         self.needs_src = match &rule.importers {
@@ -345,7 +452,9 @@ impl ImportWall {
             }
             None => !renamed.files.is_empty(),
         };
-        ProposedContract::of(KIND, rule, self.crossings.is_empty(), self.needs_src)
+        let mut table = ProposedContract::of(KIND, rule, self.is_ready(), self.needs_src);
+        table.is_wall = true;
+        table
     }
 
     /// For a wall imports cross, those imports and how to keep it, as lines.
@@ -393,6 +502,8 @@ pub(super) fn render(out: &mut String, walls: &ImportWalls, styles: &Stylesheet)
             {
                 let _ = writeln!(out, "    {line}");
             }
+        } else if let Some(why) = wall.not_seen() {
+            let _ = writeln!(out, "    {why}");
         }
     }
     for wall in &walls.rejected {

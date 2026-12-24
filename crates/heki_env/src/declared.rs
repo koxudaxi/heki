@@ -29,11 +29,14 @@ pub struct Declared {
     /// `[project.scripts]`, `[project.gui-scripts]`, `[project.entry-points.<group>]`, and
     /// `[tool.poetry.scripts]`.
     pub entry_points: Vec<EntryPoint>,
-    /// The import packages the build backend's settings name: `[tool.setuptools] packages`,
+    /// The import packages the build backend's settings name: `[tool.setuptools] packages` and
+    /// those `package-dir` gives a directory,
     /// `[tool.hatch.build.targets.wheel] packages` or else `[tool.hatch.build] packages`
     /// (directories: the last component), `[tool.uv.build-backend] module-name`, and
     /// `[tool.flit.module] name`.
     pub packages: BTreeSet<String>,
+    /// The project-relative directory `[tool.setuptools] package-dir` gives a package.
+    pub package_dirs: BTreeMap<String, String>,
     /// `[tool.setuptools.packages.find]`: the packages setuptools finds and ships.
     pub packages_find: Option<PackagesFind>,
     /// `[tool.setuptools] py-modules`: the modules setuptools ships outside its packages, by
@@ -337,6 +340,12 @@ impl Declared {
         declared
             .packages
             .extend(strings(packages).map(str::to_owned));
+        let moved = setuptools.and_then(|s| s.get("package-dir")?.as_table());
+        declared.package_dirs = (moved.into_iter().flatten())
+            .filter(|(package, _)| !package.is_empty())
+            .filter_map(|(package, dir)| Some((package.clone(), project_directory(dir.as_str()?))))
+            .collect();
+        (declared.packages).extend(declared.package_dirs.keys().cloned());
         declared.packages_find =
             (packages.and_then(|p| p.get("find")?.as_table())).map(PackagesFind::of);
         declared.py_modules = strings(setuptools.and_then(|s| s.get("py-modules")))

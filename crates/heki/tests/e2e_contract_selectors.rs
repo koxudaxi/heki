@@ -1597,6 +1597,35 @@ fn jobs_project(name: &str, writers: &str, rest: &str) -> Project {
     p
 }
 
+/// Of two files that define one module, the class decorators are those of the file that runs: the
+/// implementation beside its stub, the package beside a module of its name.
+#[test]
+fn a_class_decorator_counts_in_the_file_that_runs() {
+    let plain = "class Job:\n    def __init__(self) -> None:\n        self.status = \"\"\n";
+    let marked = &*format!("from registry import mark\n\n\n@mark\n{plain}");
+    for (name, runs, beside) in [
+        ("selector_decorator_in_a_stub", "job.py", "job.pyi"),
+        ("selector_decorator_shadowed", "job/__init__.py", "job.py"),
+    ] {
+        let p = Project::new(name);
+        p.write("registry.py", "def mark(c):\n    return c\n")
+            .write(
+                "use.py",
+                "from job import Job\n\n\ndef start(job: Job) -> None:\n    job.status = \"on\"\n",
+            )
+            .write(
+                "heki.toml",
+                "[[write-owners]]\nname = \"status\"\nallowed-writers = []\ntargets = [{ classes = \
+                 { decorated-with = [\"registry.mark\"] }, attributes = \"status\" }]\n",
+            );
+        for (text, other, reports) in [(marked, plain, 1), (plain, marked, 0)] {
+            p.write(runs, text).write(beside, other);
+            let lines = reports_lines(&p, "MUT201");
+            assert_eq!(lines.len(), reports, "{runs}: {lines:?}");
+        }
+    }
+}
+
 /// `decorated-with` in a function table selects the functions a decorator marks and the
 /// methods of the classes it marks, each by the object the decorator is bound to: an alias of
 /// it and a call returning it count, a marked nested class counts, a subclass of a marked class

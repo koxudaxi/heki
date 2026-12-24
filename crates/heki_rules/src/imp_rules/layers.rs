@@ -6,15 +6,13 @@
 //! is the break, and what lies past any other is found by the walk from that module. Only modules
 //! that the list does not name are walked through.
 
-use super::patterns::{Imported, module_part, own_module};
+use super::patterns::{Imported, module_part};
 use super::{ImportContract, SECTION};
 use crate::allowance_uses::EntryMarks;
-use crate::contracts::ConfiguredName;
 use crate::patterns::{PartIndex, ProjectModules};
-use crate::selector::FunctionSelector;
 use crate::{CheckContext, NamePart, RuleConfigError};
 use heki_effect::ProjectIndex;
-use heki_env::{FunctionTable, HekiConfig, Layer};
+use heki_env::{HekiConfig, Layer};
 use std::sync::{Arc, OnceLock};
 
 const LAYERS: &str = "layers";
@@ -148,29 +146,6 @@ impl Layers {
             .map(|p| (p.place, p.text.as_str()))
             .collect()
     }
-}
-
-/// The layers and independent entries of `config`, each as the selector table of its modules.
-pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
-    let lists = (config.import_boundaries.iter()).filter_map(|rule| Some((rule, rule.apart()?)));
-    let layers = lists
-        .flat_map(|(rule, (key, entries))| (entries.iter()).map(move |layer| (rule, key, layer)));
-    let named = layers.filter_map(|(rule, key, layer)| {
-        let modules = layer.patterns().iter();
-        let mut table = FunctionTable::default();
-        table.modules = modules
-            .map(|m| own_module(m).unwrap_or(m).to_owned())
-            .collect();
-        Some(ConfiguredName {
-            kind: "import-boundaries",
-            contract: &rule.name,
-            key,
-            text: layer.text(),
-            patterns: Vec::new(),
-            selector: Some(FunctionSelector::new(&table, context_of(key)).ok()?),
-        })
-    });
-    named.collect()
 }
 
 /// The contract of one entry of a list: its modules import none of those the relation of the list

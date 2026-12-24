@@ -1311,7 +1311,7 @@ fn all_prints_every_section() {
     }
     assert!(
         screen.ends_with(
-            "\nheki recommend --all shows the evidence, 1 contract(s) on who may write, read or \
+            "\nheki recommend --all shows the evidence, 1 contract(s) on who may write or \
              call what, and the code heki cannot see into.\n"
         ),
         "{screen}"
@@ -1356,8 +1356,8 @@ fn the_default_text_is_one_screen_of_what_to_do() {
          \x20 [tool.heki.lint]\n\
          \x20 extend-select = [\"EFF101\"]  # adds the heuristic reports of EFF101 (on already)\n\
          \n\
-         heki recommend --ignore OPT101 --all shows the evidence, 1 contract(s) on who may write, \
-         read or call what, and the code heki cannot see into.\n"
+         heki recommend --ignore OPT101 --all shows the evidence, 1 contract(s) on who may write \
+         or call what, and the code heki cannot see into.\n"
     );
 }
 
@@ -1586,7 +1586,9 @@ fn the_default_text_names_no_ownership_contract() {
     let contracts = report["contracts"].as_array().unwrap().len();
     let out = screen(&p, &args);
     assert!(
-        out.contains(&format!(", {contracts} contract(s) on who may write, ")),
+        out.contains(&format!(
+            ", {contracts} contract(s) on who may write or call what, "
+        )),
         "{out}"
     );
     for word in ["owners", "MUT201", "keys to add", "Order"] {
@@ -2788,7 +2790,7 @@ fn a_directory_whose_files_imports_name_becomes_a_source_root_after_its_trial() 
     let blind = &report["blind_spots"];
     assert_eq!(
         blind["source_roots"],
-        json!([{"directory": "backend", "imports": 2, "in_block": true,
+        json!([{"directory": "backend", "imports": 2, "holds": null, "in_block": true,
                 "reason": "its imports resolve, and no import, contract, or baseline entry loses its module",
                 "examples": [
                     {"path": "backend/main.py", "line": 1, "name": "config.env.load"},
@@ -2844,9 +2846,14 @@ fn a_source_root_stays_out_when_a_name_the_configuration_uses_would_change() {
         reason(&p, &["--baseline", "b.toml"]),
         "the baseline names `backend.config.env.load`, which heki would write `config.env.load`"
     );
-    // A contract whose rule names a definition there, by the matchers the rules use: a glob
-    // in the module part, a class in it, or a pattern that would name a definition it does not
-    // name now.
+    // A contract that can name code there, by the text of an entry before its first wildcard.
+    let kept_out = |entry: &str| {
+        format!(
+            "{entry} of the effect-boundaries contract `config` may name other code with it. To \
+             add it all the same, set `src = [\"backend\"]` and compare `heki inspect --contracts` \
+             before and after"
+        )
+    };
     let contract = |scope: &str| {
         p.write(
             "pyproject.toml",
@@ -2859,13 +2866,11 @@ fn a_source_root_stays_out_when_a_name_the_configuration_uses_would_change() {
     };
     assert_eq!(
         contract("backen[d].config.env"),
-        "`backen[d].config.env` (scopes) of the effect-boundaries contract `config` names \
-         module `backend.config.env`, and would not name it as module `config.env`"
+        kept_out("`backen[d].config.env` (scopes)")
     );
     assert_eq!(
         contract("backend.config.env.load"),
-        "`backend.config.env.load` (scopes) of the effect-boundaries contract `config` names \
-         `backend.config.env.load`, and would not name it as `config.env.load`"
+        kept_out("`backend.config.env.load` (scopes)")
     );
     // A dotted name is anchored at its top-level module, so `config.env.load` names the
     // definition only under the new name; `handler` names the same function under both.
@@ -2876,11 +2881,10 @@ fn a_source_root_stays_out_when_a_name_the_configuration_uses_would_change() {
     );
     assert_eq!(
         reason(&p, &[]),
-        "`config.env.load` (forbid-calls) of the effect-boundaries contract `config` would name \
-         `backend.config.env.load` as `config.env.load`, which it does not name now"
+        kept_out("`config.env.load` (forbid-calls)")
     );
-    // Patterns that name the same definitions under both names let the directory in; the
-    // definitions of files left out, read or not, are judged too.
+    // Patterns that name no module of the directory let it in; the files left out, read or not,
+    // are judged too.
     p.write(
         "pyproject.toml",
         r#"[project]
@@ -2888,7 +2892,7 @@ name = "t"
 
 [[tool.heki.effect-boundaries]]
 name = "config"
-scopes = ["*.env"]
+scopes = ["handler"]
 forbid = ["blocking"]
 
 [[tool.heki.write-owners]]

@@ -5,18 +5,18 @@
 
 mod by_path;
 
-use super::{MAX_EXAMPLES, MAX_LISTED, block};
-use crate::DottedPattern;
-use crate::contracts::{ConfiguredName, configured_names, first_name_change};
+use super::{MAX_EXAMPLES, MAX_LISTED, blind_spots::Code, block};
 use crate::project::{
     FileError, ParsedFile, Project, ProjectEnv, display_path, module_of, parse_source, rel_posix,
 };
+use crate::unmatched::reached::{first_reaching, reaches};
 pub use by_path::ImportsByPath;
-use heki_ast::LineIndex;
+use heki_ast::{LineIndex, Span};
 use heki_diagnostics::RatchetBaseline;
+use heki_effect::code_kind;
 use heki_effect::{
-    ModuleFound, ModuleLayout, ProjectDeclarations, ProjectDecls, ProjectTree, is_source_dir,
-    is_stub, module_name_for_path, module_precedence, module_prefix,
+    ModuleFound, ModuleLayout, ProjectTree, is_source_dir, is_stub, module_name_for_path,
+    module_precedence, module_prefix,
 };
 use heki_env::HekiConfig;
 use heki_semantic::{ModuleImport, StarImport};
@@ -24,8 +24,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
 use serde::Serialize;
 use std::borrow::Cow;
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
-use std::ops::Bound;
 use std::path::{Path, PathBuf};
 
 /// The share of the project's own imports (one in a hundred) that those heki does not follow are
@@ -38,7 +38,8 @@ const SETTINGS_PLACE: &str = " in `heki.toml`, or under `[tool.heki]` in `pyproj
 /// The most directories the source-root trial tries, those resolving the most imports first.
 pub const MAX_SOURCE_ROOT_TRIALS: usize = 8;
 
-/// A directory that, made a source root, resolves imports that name no project module now.
+/// A directory that, made a source root, resolves imports that name no project module now, or
+/// names the project's own package as it is installed.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct SourceRoot {
@@ -48,6 +49,9 @@ pub struct SourceRoot {
     pub imports: usize,
     /// The first 50 of them.
     pub examples: Vec<ImportAt>,
+    /// The package directly below it that the project is named after or its build settings
+    /// install from it.
+    pub holds: Option<String>,
     /// Whether the block adds it to `src`.
     pub in_block: bool,
     /// Why it is in the block or not.
@@ -91,7 +95,6 @@ impl<'p> Searched<'p> {
 /// ([`MISSED_SHARE`]) are left out, and the trial does not run for few.
 pub fn missed_line(
     project: Searched<'_>,
-    decls: &ProjectDecls,
     baseline: Option<&RatchetBaseline>,
     shown: &dyn Fn(&Path) -> String,
 ) -> Option<String> {
@@ -109,21 +112,20 @@ pub fn missed_line(
     let tells = |count: usize| count > 0 && count * MISSED_SHARE >= followed + count;
     let by_path = (missed.by_path.iter().filter(|b| tells(b.imports))).map(|b| b.line(place));
     let mut lines: Vec<String> = by_path.collect();
-    if tells(missed.ranked.iter().map(|(_, imports)| imports.len()).sum()) {
-        lines.insert(0, below_line(&missed.tried(decls, baseline, shown), place));
+    if tells(missed.imports) {
+        lines.insert(0, below_line(&missed.tried(baseline, shown), place));
     }
     (!lines.is_empty()).then(|| lines.join(". "))
 }
 
 /// What [`missed_line`] says of the directories that are no source root, of which `roots` has one.
 fn below_line(roots: &SourceRoots, place: &str) -> String {
-    let (proposed, refused): (Vec<&SourceRoot>, Vec<&SourceRoot>) =
-        roots.candidates.iter().partition(|root| root.in_block);
-    let told = if roots.src.is_some() {
-        &proposed
-    } else {
-        &refused
-    };
+    // A directory that only holds the project's package has no import to tell of.
+    let (proposed, refused): (Vec<&SourceRoot>, Vec<&SourceRoot>) = (roots.candidates.iter())
+        .filter(|root| root.imports > 0)
+        .partition(|root| root.in_block);
+    let src = roots.src.as_ref().filter(|_| !proposed.is_empty());
+    let told = if src.is_some() { &proposed } else { &refused };
     let are = if told.len() == 1 {
         "is no source root"
     } else {
@@ -133,7 +135,7 @@ fn below_line(roots: &SourceRoots, place: &str) -> String {
     let mut line = format!(
         "{imports} import(s) name files below {below}, which {are}, so heki did not follow them"
     );
-    if let Some(src) = &roots.src {
+    if let Some(src) = src {
         line += &format!(": set `src = {}`{place}", block::array(src));
         if !refused.is_empty() {
             let (more, below) = imports_below(&refused);
@@ -197,123 +199,28 @@ impl SourceRoots {
     }
 }
 
-/// The files a module layout names otherwise than the layout now, each with its module name now
-/// and then, and the qualnames of what it defines ([`TreeFile::definitions`]).
+/// The module names, without `src` and with it, of the files `src` renames; none without a `src`
+/// to set. A file leaves what a pattern names by the one, and enters it by the other.
 #[derive(Debug, Default)]
 pub(super) struct Renamed {
-    pub(super) files: Vec<RenamedFile<String>>,
-    /// Where each module name, now and then, is among the files.
-    by_module: BTreeMap<String, Vec<usize>>,
+    pub(super) files: Vec<String>,
 }
 
 impl Renamed {
-    fn of(files: Vec<RenamedFile<String>>) -> Self {
-        let mut by_module: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-        for (i, f) in files.iter().enumerate() {
-            for name in [&f.now, &f.then] {
-                by_module.entry(name.clone()).or_default().push(i);
-            }
-        }
-        Self { files, by_module }
+    fn names(&self) -> BTreeSet<&str> {
+        self.files.iter().map(String::as_str).collect()
     }
 
-    /// The files `pattern`, read as Python imports it, may name a definition of now or then: a
-    /// name it matches starts with its literal head, and so does the module's name, or it is a
-    /// prefix of the head.
-    fn may_name(&self, pattern: &DottedPattern) -> Vec<usize> {
-        let head = literal_head(pattern);
-        let below = (self
-            .by_module
-            .range::<str, _>((Bound::Included(head), Bound::Unbounded)))
-        .take_while(|(module, _)| module.starts_with(head))
-        .filter(|(module, _)| {
-            head.is_empty() || matches!(module.as_bytes().get(head.len()), None | Some(b'.'))
-        })
-        .map(|(_, files)| files);
-        let above = (head.match_indices('.')).filter_map(|(i, _)| self.by_module.get(&head[..i]));
-        let mut files: Vec<usize> = below.chain(above).flatten().copied().collect();
-        files.sort_unstable();
-        files.dedup();
-        files
+    /// Whether an entry of a contract of `config` can name code of one of them.
+    pub(super) fn is_named_by(&self, config: &HekiConfig) -> bool {
+        first_reaching(config, &self.names()).is_some()
     }
 
-    /// Whether a name the contracts of `cfg` give definitions by would name a definition of one
-    /// of the files otherwise ([`name_change`]): the contracts name it under the new layout, so
-    /// they need it.
-    /// The names are the full names `heki recommend` writes, read as Python imports them: a
-    /// name written under the source roots does not name the module without them.
-    pub(super) fn changes_names_of(
-        &self,
-        cfg: &HekiConfig,
-        decls_now: &ProjectDecls,
-        decls_then: &ProjectDecls,
-    ) -> bool {
-        configured_names(cfg).iter().any(|name| {
-            // A selector table reads the declarations of any of the files.
-            let files = match &name.selector {
-                Some(_) => (0..self.files.len()).collect(),
-                None => (name.patterns.iter())
-                    .flat_map(|p| self.may_name(p))
-                    .collect::<BTreeSet<usize>>(),
-            };
-            let rows: Vec<_> = (files.into_iter())
-                .map(|i| &self.files[i])
-                .map(|f| (f.now.as_str(), f.then.as_str(), f.definitions.as_slice()))
-                .collect();
-            first_name_change(
-                std::slice::from_ref(name),
-                &rows,
-                (decls_now, Some(decls_then)),
-                DottedPattern::names_as_imported,
-            )
-            .is_some()
-        })
-    }
-
-    /// Whether the name of a file, now or then, is one of `pattern`, which names modules.
+    /// Whether `pattern`, which names modules, can name one of them; a group (`<project>`) names
+    /// every module of the project.
     pub(super) fn has_module_of(&self, pattern: &str) -> bool {
-        let part = crate::NamePart::new(pattern, pattern, "import-boundaries.importers");
-        let named = |name: &str| part.as_ref().is_ok_and(|part| part.is_match(name));
-        // A group (`<project>`) names every module of the project.
-        (self.files.iter()).any(|f| pattern.starts_with('<') || named(&f.now) || named(&f.then))
+        !self.files.is_empty() && (pattern.starts_with('<') || reaches(pattern, &self.names()))
     }
-}
-
-/// The dotted names every full name `pattern` matches starts with: its module part, or its text
-/// without one, up to the first name with a character of the glob syntax.
-fn literal_head(pattern: &DottedPattern) -> &str {
-    let text = pattern.module().unwrap_or(pattern.name()).text();
-    match text.find(crate::GLOB_CHARACTERS) {
-        Some(glob) => text[..glob].rfind('.').map_or("", |dot| &text[..dot]),
-        None => text,
-    }
-}
-
-/// A file a module layout names otherwise: its module name now and then, and the qualnames of
-/// what it defines.
-#[derive(Debug)]
-pub(super) struct RenamedFile<S> {
-    now: S,
-    pub(super) then: S,
-    definitions: Vec<S>,
-}
-
-/// The files of `tree` that `prev` and `next` name apart, each with its name under `now` and
-/// under `next`.
-fn renamed_files<'n>(
-    tree: &'n [TreeFile<'_>],
-    now: &'n Names,
-    prev: &Names,
-    next: &'n Names,
-) -> Vec<RenamedFile<&'n str>> {
-    (tree.iter().enumerate())
-        .filter(|&(i, _)| prev.files[i].0 != next.files[i].0)
-        .map(|(i, f)| RenamedFile {
-            now: now.files[i].0.as_str(),
-            then: next.files[i].0.as_str(),
-            definitions: f.definitions(),
-        })
-        .collect()
 }
 
 /// A Python file below the project root, as the source-root trial reads it.
@@ -349,26 +256,31 @@ impl TreeFile<'_> {
         }
     }
 
-    /// The qualnames of its functions (its body, `<module>`, included) and classes.
-    fn definitions(&self) -> Vec<&str> {
-        match &self.read {
-            Read::Analyzed(f) => file_definitions(f).collect(),
-            Read::LeftOut(facts) => facts.names.iter().map(String::as_str).collect(),
-            Read::Unread => Vec::new(),
+    /// How many imports it has, the star imports included.
+    fn import_count(&self) -> usize {
+        self.imports().len() + self.star_imports().len()
+    }
+
+    /// The level and the place of its import `k`, the star imports counted after the others.
+    fn import(&self, k: usize) -> (u32, Span) {
+        let imports = self.imports();
+        match imports.get(k) {
+            Some(import) => (import.level, import.span),
+            None => {
+                let star = &self.star_imports()[k - imports.len()];
+                (star.level, star.span)
+            }
         }
     }
 }
 
-/// What the advice uses of a file the paths given leave out: its imports, and the qualnames of
-/// its definitions.
+/// What the advice uses of a file the paths given leave out.
 #[derive(Debug)]
 pub struct LeftOutFacts {
     pub(super) path: PathBuf,
     pub(super) rel: String,
-    pub(super) source: String,
     imports: Vec<ModuleImport>,
     star_imports: Vec<StarImport>,
-    names: Vec<String>,
 }
 
 /// A file the paths given leave out, read once: `None` when heki cannot read or parse it.
@@ -385,19 +297,17 @@ impl LeftOutFile {
             let f = parse_source(
                 &path,
                 &env.root,
-                source.clone(),
+                source,
                 &env.layout,
                 env.runtime,
                 &env.cfg.test_files,
             )
             .ok()?;
             Some(LeftOutFacts {
-                names: file_definitions(&f).map(str::to_owned).collect(),
                 imports: f.analysis.semantic.imports,
                 star_imports: f.analysis.semantic.star_imports,
                 path: f.path,
                 rel: f.rel,
-                source,
             })
         });
         Self { path, read }
@@ -549,19 +459,37 @@ fn holds_fixture_data(dir: &str) -> bool {
     dir.split('/').any(|part| FIXTURE_DATA_DIRS.contains(&part))
 }
 
+/// The module name the project file `rel` is installed under ([`code_kind::installed_name`]).
+pub(super) fn installed_name(env: &ProjectEnv, rel: &str) -> Option<String> {
+    let holds_init = |dir: &str| env.root.join(dir).join("__init__.py").is_file();
+    code_kind::installed_name(&env.cfg, rel, &holds_init)
+}
+
 /// Whether an import of `module`, which no file of the project has as its name, is one of the
-/// standard library or of a package the catalog covers.
-fn outside(env: &ProjectEnv, module: &str) -> bool {
+/// standard library or of a package the catalog covers. The project's own packages (`own`, the
+/// top-level names its files are installed under) may be among those the catalog covers: in the
+/// repository of a library, its name is the project's code.
+fn outside(env: &ProjectEnv, own: &FxHashSet<String>, module: &str) -> bool {
     let top = module.split('.').next().unwrap_or(module);
-    heki_env::is_stdlib_module(top) || env.kb.is_opaque_to_layer3(top)
+    let covered = heki_env::is_stdlib_module(top) || env.kb.is_opaque_to_layer3(top);
+    covered && !own.contains(top)
 }
 
 /// One import of a file that names no project module now.
 struct Unresolved {
     file: usize,
-    /// Its index among the file's imports.
+    /// Its index among the file's imports ([`TreeFile::import`]).
     import: usize,
     name: String,
+}
+
+/// A candidate directory of the search.
+struct Candidate {
+    directory: String,
+    /// [`SourceRoot::holds`].
+    holds: Option<String>,
+    /// The imports that name its files and no project module now.
+    imports: Vec<Unresolved>,
 }
 
 /// The imports of a project the search looked at.
@@ -572,9 +500,12 @@ pub(super) struct Missed<'p> {
     /// Every Python file below the project root, and its module name now.
     tree: Vec<TreeFile<'p>>,
     current: Names,
-    /// The candidate directories with the imports that name their files and no project module
-    /// now, the most imports first.
-    ranked: Vec<(String, Vec<Unresolved>)>,
+    /// How many candidate directories there are, and how many imports name files below them.
+    total: usize,
+    imports: usize,
+    /// The first of them, which are counted, tried and listed: those that hold the project's own
+    /// package, then the others, the most imports first.
+    listed: Vec<Candidate>,
     /// The imports that name a project module now, by file, then index ([`Names::imported`]).
     resolved_now: Vec<(usize, usize)>,
     by_path: Option<ImportsByPath>,
@@ -595,8 +526,16 @@ impl<'p> Missed<'p> {
         let mut source_dirs: FxHashMap<String, bool> = FxHashMap::default();
         let mut pairs: FxHashSet<(String, String)> = FxHashSet::default();
         let mut below: FxHashMap<String, (usize, String)> = FxHashMap::default();
+        // A `src` the configuration sets is a decision on where the project's package is.
+        let detected = env.cfg.src.is_none();
+        let mut holding: BTreeMap<String, String> = BTreeMap::new();
+        let mut own: FxHashSet<String> = FxHashSet::default();
         for f in project.files {
+            let is_own = Code::of(&f.rel, &env.cfg.test_files) == Code::Own;
             let parts: Vec<&str> = f.rel.split('/').collect();
+            let installed = installed_name(env, &f.rel);
+            let package = installed.as_ref().and_then(|name| name.split('.').next());
+            own.extend(package.map(str::to_owned));
             for i in 1..parts.len() {
                 let dir = parts[..i].join("/");
                 let is_source_dir = !roots.contains(&dir)
@@ -607,9 +546,19 @@ impl<'p> Missed<'p> {
                 let dotted = is_source_dir
                     .then(|| module_name_for_path(Path::new(&parts[i..].join("/"))))
                     .flatten();
-                if let Some((dotted, _)) = dotted
-                    && pairs.insert((dotted.clone(), dir.clone()))
+                let Some((dotted, _)) = dotted else {
+                    continue;
+                };
+                // A file of `dir` itself is in no package below it.
+                if detected
+                    && is_own
+                    && i + 1 < parts.len()
+                    && let Some(package) = package.filter(|_| installed.as_ref() == Some(&dotted))
+                    && !current.owners.contains_key(package)
                 {
+                    holding.insert(dir.clone(), package.to_owned());
+                }
+                if pairs.insert((dotted.clone(), dir.clone())) {
                     below.entry(dotted).or_insert((0, dir)).0 += 1;
                 }
             }
@@ -618,7 +567,7 @@ impl<'p> Missed<'p> {
         let mut by_dir: BTreeMap<String, Vec<Unresolved>> = BTreeMap::new();
         let mut resolved_now: Vec<(usize, usize)> = Vec::new();
         for (i, f) in tree.iter().enumerate() {
-            for (k, imp) in f.imports().iter().enumerate() {
+            for k in 0..f.import_count() {
                 let Some(name) = current.imported(&tree, i, k) else {
                     continue;
                 };
@@ -627,7 +576,9 @@ impl<'p> Missed<'p> {
                     continue;
                 }
                 // Only the files analyzed make candidates; the others are checked.
-                if !matches!(f.read, Read::Analyzed(_)) || imp.level > 0 || outside(env, &name) {
+                let is_relative = f.import(k).0 > 0;
+                if !matches!(f.read, Read::Analyzed(_)) || is_relative || outside(env, &own, &name)
+                {
                     continue;
                 }
                 let Some(dotted) = module_prefix(&name, |p| below.contains_key(p)) else {
@@ -654,24 +605,34 @@ impl<'p> Missed<'p> {
                     });
                 }
             }
-            let stars = (0..f.star_imports().len()).map(|star| f.imports().len() + star);
-            let followed = |k: &usize| {
-                let name = current.imported(&tree, i, *k);
-                name.is_some_and(|name| current.target(&name).is_some())
-            };
-            resolved_now.extend(stars.filter(followed).map(|k| (i, k)));
         }
-        let mut ranked: Vec<(String, Vec<Unresolved>)> = by_dir.into_iter().collect();
-        ranked.sort_by(|a, b| {
-            (std::cmp::Reverse(a.1.len()), &a.0).cmp(&(std::cmp::Reverse(b.1.len()), &b.0))
-        });
-        let by_path = ImportsByPath::of(project, (&tree, &current), &mut named_below);
+        for directory in holding.keys() {
+            by_dir.entry(directory.clone()).or_default();
+        }
+        let total = by_dir.len();
+        let imports = by_dir.values().map(Vec::len).sum();
+        let mut listed: Vec<Candidate> = (by_dir.into_iter())
+            .map(|(directory, imports)| Candidate {
+                holds: holding.remove(&directory),
+                directory,
+                imports,
+            })
+            .collect();
+        // By name among equals, as the map gave them. A directory with imports to tell of stays in
+        // the list whatever the number of those that only hold a package.
+        let rank = |root: &Candidate| (root.holds.is_none(), Reverse(root.imports.len()));
+        listed.sort_by_key(|root| (root.imports.is_empty(), rank(root)));
+        listed.truncate(MAX_LISTED);
+        listed.sort_by_key(rank);
+        let by_path = ImportsByPath::of(project, (&tree, &current, &own), &mut named_below);
         Self {
             project,
             left_out,
             tree,
             current,
-            ranked,
+            total,
+            imports,
+            listed,
             resolved_now,
             by_path,
             below: named_below,
@@ -682,36 +643,33 @@ impl<'p> Missed<'p> {
     /// files with `src` set, and resolves the imports by them as heki's index does). A candidate is
     /// a directory below the project root, neither a source root nor a regular package, below which
     /// the dotted path of an import that names no project module now is a file
-    /// (`backend/config/env.py` for `import config.env`). An import of the standard library or of a
-    /// package the catalog covers is no candidate's, and neither is one whose path is below several
-    /// directories none of which holds the importing file. The candidates resolving the most imports
-    /// are tried first, each with the ones already taken, over every Python file below the project
+    /// (`backend/config/env.py` for `import config.env`), or directly below which the project's own
+    /// package is ([`installed_name`]). An import of the standard library or of a package the catalog
+    /// covers, the project's own left aside, is no candidate's, and neither is one whose path is
+    /// below several directories none of which holds the importing file. The candidates holding the
+    /// project's package, then those resolving the most imports are tried first, each with the ones already taken, over every Python file below the project
     /// root (those [`Self::left_out`] holds, the files the paths given leave out, included; when it is
     /// `None`, there are more than heki reads, and none is tried): one enters the block when its
     /// imports resolve into its own files, no two files of one kind define one module that did not
     /// before, every import that resolves now and every import of a candidate taken still names the
-    /// same module of the same file, and the configuration's contracts and `baseline`'s entries name
-    /// what they name now, by the matchers the rules use. The block is then judged whole: a
+    /// same module of the same file, no entry of a contract can name code of a file it renames, and
+    /// `baseline`'s entries name what they name now. The block is then judged whole: a
     /// candidate under which an import no candidate taken was taken for would name a file below
     /// another root than the importing file's stays out, and the others are tried again.
     pub(super) fn tried(
         mut self,
-        decls: &ProjectDecls,
         baseline: Option<&RatchetBaseline>,
         shown: &dyn Fn(&Path) -> String,
     ) -> SourceRoots {
         let mut out = SourceRoots {
-            total: self.ranked.len(),
+            total: self.total,
             by_path: self.by_path.take(),
             below: std::mem::take(&mut self.below),
             ..SourceRoots::default()
         };
-        self.ranked.truncate(MAX_LISTED);
-        let (tree, current, ranked) = (&self.tree, &self.current, &self.ranked);
+        let (tree, listed) = (&self.tree, &self.listed);
         let trial = SourceRootTrial {
             missed: &self,
-            decls,
-            configured: &configured_names(&self.project.env.cfg),
             baseline,
             shown,
         };
@@ -719,7 +677,7 @@ impl<'p> Missed<'p> {
         // taken for resolve into a file below another root than the importing file's is left out,
         // and the others are tried again without it.
         let block = if self.left_out.is_none() {
-            Block::unverifiable(ranked.len())
+            Block::unverifiable(listed.len())
         } else {
             let mut kept_out: BTreeMap<usize, String> = BTreeMap::new();
             loop {
@@ -732,14 +690,15 @@ impl<'p> Missed<'p> {
                 }
             }
         };
-        for (n, (dir, imports)) in ranked.iter().enumerate() {
+        for (n, root) in listed.iter().enumerate() {
+            let imports = &root.imports;
             let examples = imports
                 .iter()
                 .take(MAX_LISTED)
                 .map(|u| ImportAt {
                     path: shown(&tree[u.file].path),
                     line: LineIndex::from_source(&self.project.files[u.file].source)
-                        .line(self.tree[u.file].imports()[u.import].span.start),
+                        .line(tree[u.file].import(u.import).1.start),
                     name: u.name.clone(),
                 })
                 .collect();
@@ -749,41 +708,44 @@ impl<'p> Missed<'p> {
                 ))
             });
             out.candidates.push(SourceRoot {
-                directory: dir.clone(),
+                directory: root.directory.clone(),
                 imports: imports.len(),
                 examples,
+                holds: root.holds.clone(),
                 in_block: verdict.is_none(),
                 reason: verdict.unwrap_or_else(|| {
-                    "its imports resolve, and no import, contract, or baseline entry loses its \
-                 module"
-                        .to_owned()
+                    let why = if imports.is_empty() {
+                        "it holds the project's own package"
+                    } else {
+                        "its imports resolve"
+                    };
+                    format!("{why}, and no import, contract, or baseline entry loses its module")
                 }),
             });
         }
         if let Some(names) = &block.names {
-            let renamed = renamed_files(tree, current, current, names).into_iter();
-            out.renamed = Renamed::of(
-                renamed
-                    .map(|f| RenamedFile {
-                        now: f.now.to_owned(),
-                        then: f.then.to_owned(),
-                        definitions: f.definitions.into_iter().map(str::to_owned).collect(),
-                    })
-                    .collect(),
-            );
+            let renamed = self.renamed(names);
+            out.renamed.files = renamed.map(str::to_owned).collect();
         }
         out.src = block.src;
         out
+    }
+
+    /// The module names, now and under `next`, of the files `next` renames.
+    fn renamed<'n>(&'n self, next: &'n Names) -> impl Iterator<Item = &'n str> {
+        let names = self.current.files.iter().zip(&next.files);
+        names
+            .map(|((now, _), (then, _))| [now.as_str(), then.as_str()])
+            .filter(|[now, then]| now != then)
+            .flatten()
     }
 }
 
 /// What the source-root trial reads: the project and every Python file below its root, their
 /// module names now, the candidates by rank with their imports, the imports that resolve now,
-/// and the names the configuration and the baseline use.
+/// and the baseline.
 struct SourceRootTrial<'t> {
     missed: &'t Missed<'t>,
-    decls: &'t ProjectDecls,
-    configured: &'t [ConfiguredName<'t>],
     baseline: Option<&'t RatchetBaseline>,
     shown: &'t dyn Fn(&Path) -> String,
 }
@@ -814,7 +776,8 @@ impl SourceRootTrial<'_> {
             kept: FxHashSet::default(),
         };
         let mut accepted: Vec<&str> = Vec::new();
-        for (n, (dir, imports)) in self.missed.ranked.iter().enumerate() {
+        for (n, root) in self.missed.listed.iter().enumerate() {
+            let (dir, imports) = (&root.directory, &root.imports);
             if n >= MAX_SOURCE_ROOT_TRIALS {
                 break;
             }
@@ -910,29 +873,20 @@ impl SourceRootTrial<'_> {
             })
         });
         moved
-            .or_else(|| self.contract_change(prev, next, layout))
+            .or_else(|| self.contract_change(next, layout))
             .or_else(|| self.baseline_change(next))
     }
 
-    fn contract_change(&self, prev: &Names, next: &Names, layout: &ModuleLayout) -> Option<String> {
-        let uses_decls =
-            !self.configured.is_empty() && crate::contracts::uses_declarations(self.configured);
-        let picked = (0..self.missed.tree.len())
-            .filter(|&i| uses_decls || prev.files[i].0 != next.files[i].0);
-        let defs: Vec<_> = picked
-            .clone()
-            .map(|i| self.missed.tree[i].definitions())
-            .collect();
-        let rows: Vec<_> = picked
-            .zip(&defs)
-            .map(|(i, d)| (&*self.missed.current.files[i].0, &*next.files[i].0, &d[..]))
-            .collect();
-        let ctx = uses_decls.then_some((
-            self.missed.project,
-            self.missed.left_out.unwrap_or_default(),
-            layout,
-        ));
-        contract_change_text(self.configured, &rows, self.decls, ctx)
+    /// The first entry of a contract that can name code of a file `next` renames, by its old name
+    /// or its new one: a contract that loses code loses its reports without a word.
+    fn contract_change(&self, next: &Names, layout: &ModuleLayout) -> Option<String> {
+        let names = self.missed.renamed(next).collect();
+        let entry = first_reaching(&self.missed.project.env.cfg, &names)?;
+        Some(format!(
+            "{entry} may name other code with it. To add it all the same, set `src = {}` and \
+             compare `heki inspect --contracts` before and after",
+            block::array(&layout.source_roots)
+        ))
     }
 
     /// The first dotted name in an entry of the baseline that names a module `next` names
@@ -983,17 +937,14 @@ impl Block {
         let tree = &trial.missed.tree;
         tree.iter().enumerate().find_map(|(i, f)| {
             let own = names.root_of(tree, i);
-            (0..f.imports().len())
+            (0..f.import_count())
                 .filter(|&k| !self.kept.contains(&(i, k)))
                 .find_map(|k| {
                     let name = names.imported(tree, i, k)?;
                     let target = names.target(&name)?;
                     let other = (names.root_of(tree, target.file)).filter(|r| Some(*r) != own)?;
-                    let n = trial
-                        .missed
-                        .ranked
-                        .iter()
-                        .position(|(dir, _)| dir == other)?;
+                    let mut tried = trial.missed.listed.iter();
+                    let n = tried.position(|root| root.directory == other)?;
                     let importer = (trial.shown)(&f.path);
                     Some((
                         n,
@@ -1006,100 +957,4 @@ impl Block {
                 })
         })
     }
-}
-
-/// Declarations of `project` (plus `left_out` files, if any) under `layout`, reusing already
-/// parsed project files whose module identity is unchanged.
-fn declarations_with_layout(
-    project: Searched<'_>,
-    left_out: &[LeftOutFile],
-    layout: &ModuleLayout,
-) -> ProjectDeclarations {
-    let env = project.env;
-    let reparsed_project: Vec<ParsedFile> = crate::par::each(
-        project
-            .files
-            .iter()
-            .filter(|f| {
-                let (name, is_pkg) = crate::project::module_of(&f.rel, &f.path, layout);
-                name != f.module_name
-                    || is_pkg != f.is_package
-                    || layout.root_package.is_some() != f.root_package.is_some()
-            })
-            .collect::<Vec<_>>(),
-        |f| {
-            crate::project::ProjectFile::new(
-                &f.path,
-                f.rel.clone(),
-                f.source.clone(),
-                layout,
-                &env.cfg.test_files,
-            )
-            .parse(env.runtime)
-        },
-    )
-    .into_iter()
-    .filter_map(Result::ok)
-    .collect();
-    let reparsed_left_out: Vec<ParsedFile> = crate::par::each(
-        left_out
-            .iter()
-            .filter_map(|file| file.read.as_ref())
-            .collect::<Vec<_>>(),
-        |facts| {
-            crate::project::ProjectFile::new(
-                &facts.path,
-                facts.rel.clone(),
-                facts.source.clone(),
-                layout,
-                &env.cfg.test_files,
-            )
-            .parse(env.runtime)
-        },
-    )
-    .into_iter()
-    .filter_map(Result::ok)
-    .collect();
-    let changed_paths: FxHashSet<&Path> =
-        reparsed_project.iter().map(|f| f.path.as_path()).collect();
-    let mut inputs: Vec<heki_effect::ModuleInput<'_>> = project
-        .files
-        .iter()
-        .filter(|f| !changed_paths.contains(f.path.as_path()))
-        .map(ParsedFile::input)
-        .collect();
-    inputs.extend(reparsed_project.iter().map(ParsedFile::input));
-    inputs.extend(reparsed_left_out.iter().map(ParsedFile::input));
-    let unread: Vec<_> = (project.errors.iter())
-        .map(|e| crate::project::unread_module(&e.path, &env.root, layout))
-        .collect();
-    heki_effect::project_declarations(&inputs, &unread, &env.kb)
-        .with_data_directories(project.data_directories.clone())
-}
-
-fn contract_change_text(
-    configured: &[crate::contracts::ConfiguredName<'_>],
-    rows: &[(&str, &str, &[&str])],
-    decls: &ProjectDecls,
-    trial: Option<(Searched<'_>, &[LeftOutFile], &ModuleLayout)>,
-) -> Option<String> {
-    let read = |p: &crate::DottedPattern, fqn: &str, q: &str| {
-        (p.matches_def(fqn, q), p.names_within(fqn, q))
-    };
-    let (decls_now, decls_then) = match trial {
-        Some((project, left_out, layout)) => (
-            (!left_out.is_empty())
-                .then(|| declarations_with_layout(project, left_out, &project.env.layout)),
-            Some(declarations_with_layout(project, left_out, layout)),
-        ),
-        None => (None, None),
-    };
-    let now = decls_now.as_ref().map_or(decls, |d| &**d.decls());
-    let then = decls_then.as_ref().map(|d| &**d.decls());
-    crate::contracts::first_name_change(configured, rows, (now, then), read)
-        .map(|change| change.describe())
-}
-
-fn file_definitions(f: &ParsedFile) -> impl Iterator<Item = &str> {
-    f.ir.functions.iter().map(|g| g.qualname.as_str())
 }

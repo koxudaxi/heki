@@ -41,7 +41,8 @@
 //! read, the modules a function imports through many calls or down a long chain of helpers, the
 //! places a `walk-mirrors` home hands down a chain of helpers doubling them, the files a run
 //! restoring a kept analysis analyzes again, the `str` enums whose special methods as many string
-//! additions may run, and the classes that may implement thousands of protocols.
+//! additions may run, the classes that may implement thousands of protocols, and the contract
+//! entries the trial of a source root matches against thousands of files.
 //!
 //! A shape's cost is counted, not timed: `heki check --walk-steps` writes the steps of each
 //! owner's walks (as `scripts/check_walk_shapes.py` reads them, and `heki baseline upgrade
@@ -27099,4 +27100,30 @@ fn the_functions_many_contracts_guard_are_counted_in_linear_time() {
         time_of_counts(&format!("bounds_count_functions_{n}"), &config, files)
     };
     assert_eq!(timed_linear(1_000, 10_000, timed), (true, true));
+}
+
+/// The trial of a source root looks each of the 500 entries of a contract up among the names of
+/// the files it renames.
+#[test]
+fn a_source_root_trial_with_many_entries_takes_time_linear_in_the_files() {
+    let entries: Vec<String> = (0..500).map(|i| format!("\"other{i}.*\"")).collect();
+    let config = format!(
+        "[[import-boundaries]]\nname = \"others\"\nforbid-imports = [{}]\n",
+        entries.join(", ")
+    );
+    let proposed = |files: usize| {
+        let p = Project::new(&format!("bounds_source_root_trial_{files}"));
+        p.write("heki.toml", &config);
+        for i in 0..files {
+            p.write(
+                &format!("backend/app/m{i}.py"),
+                "from app.m0 import f\n\n\ndef g():\n    return f()\n",
+            );
+        }
+        let start = std::time::Instant::now();
+        let (_, _, stderr) = p.heki(&["check"]);
+        let taken = start.elapsed();
+        (stderr.contains("set `src = [\"backend\"]`"), taken)
+    };
+    assert_eq!(timed_linear(500, 5_000, proposed), (true, true));
 }

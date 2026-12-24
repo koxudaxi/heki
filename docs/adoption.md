@@ -9,12 +9,12 @@ commands, run in the project root, then show today's findings, record them and a
 2. `uvx heki init --contracts high` writes `heki.toml` with
    `inline-suppressions = { deny = "all" }` (so a new `# noqa`, `# type: ignore`, or
    `# heki: ignore[...]` fails the run while existing ones enter the baseline) and at most three
-   [import walls](recommend.md#import-walls) that no import crosses today, plus a
+   contracts the code keeps today, [import walls](recommend.md#import-walls) first, plus a
    [Ratchet baseline](#ratchet-baselines) of today's findings, so that heki fails only on new ones.
-   Run `heki recommend --all` to inspect fine-grained ownership candidates (or pass `--contracts all` to
+   Run `heki recommend --all` to inspect the other candidates (or pass `--contracts all` to
    enable the ready ones too).
 
-Look over `heki.toml` before you commit it. Each wall is a decision once you keep it, and a change
+Look over `heki.toml` before you commit it. Each contract is a decision once you keep it, and a change
 that breaks one fails the run. The [starter recipes](#starter-recipes) below are the common setups
 as blocks to copy. The rest of this page goes further:
 
@@ -154,7 +154,8 @@ keeps apart, name them in its `exclude` (`"app.tests.*"`).
 `heki init --contracts high` enables the import walls the package structure already keeps, at most
 three ([Import walls](recommend.md#import-walls)): a package only the top of the program imports, a
 layer the rest builds on, private modules that stay inside their packages, or test code the program
-never imports. Declare the rest of the
+never imports. With fewer than three, it adds one contract that keeps the writes of a shared public
+attribute in the module that writes it today. Declare the rest of the
 architecture as contracts, whose reports fail the run, and give the file an owner, so that a wall
 moves only in a reviewed change. To give the denied comments a message of your own, replace the
 `inline-suppressions` line that `heki init` wrote under `[lint]` with `[lint.inline-suppressions]`
