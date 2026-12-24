@@ -4,24 +4,21 @@
 //! that decide it ([`CallArguments`]) and, of each project function, whether it hands the
 //! arguments on as a decorator ([`HandsCallOn`]). [`ProjectDecls::binds_call_arguments`] reads
 //! the two through the project, wherever the decorator is defined. Whether a call through the
-//! decorators runs the definition at all is a fact of its own ([`RunsDecorated`],
-//! [`TypeCtx::through_decorators`]): a retry hands on the arguments and may return another
-//! object, and a wrapper adding an argument still runs the function. It records the decorators
-//! of each definition of a name too ([`decorator_objects`]).
+//! decorators runs the definition at all is a fact of its own ([`TypeCtx::through_decorators`]).
+//! It records the decorators of each definition of a name too ([`decorator_objects`]).
 
-use super::forwarded::{Cells, decl_of};
+use super::forwarded::Cells;
 use super::{
-    Asker, FunctionDecl, ModuleDecls, ProjectDecls, Symbol, TypeCtx, decorator_parts,
+    FunctionDecl, ModuleDecls, ProjectDecls, Symbol, TypeCtx, decorator_parts,
     is_called_as_defined, is_overload, is_summarized_function,
 };
-use crate::decorators::{self, BodyRuns, Decorator};
+use crate::ThroughDecorators;
+use crate::decorators;
 use crate::types::Ty;
-use crate::{FuncKey, ThroughDecorators};
-use heki_ast::Branches;
 use heki_ir::walk::{Budget, FnShape, Use};
 use heki_ir::{
-    BlockId, FnIndex, FunctionId, FunctionKind, InstKind, IrFunction, ModuleIr, PathReader, Paths,
-    Progress, Terminator, VarId,
+    BlockId, FnIndex, FunctionId, FunctionKind, GlobalStores, InstKind, IrFunction, ModuleIr,
+    PathReader, Paths, Progress, Terminator, VarId,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
@@ -55,9 +52,7 @@ pub(super) fn decorator_objects<'i>(
     for f in ir.functions.iter().filter(|f| is_summarized_function(f)) {
         let objects: DecoratorObjects = (f.decorators.iter())
             .filter(|d| !decorators::is(d, decls, |k| k.keeps_call))
-            .map(|d| decorator_parts(d).0)
-            .filter(|head| !decls.shadows_decorator(head, Some(f)))
-            .filter_map(|head| decls.resolve_dotted(head, false))
+            .filter_map(|d| decls.resolve_dotted(decorator_parts(d).0, false))
             .map(Box::from)
             .collect();
         let definitions = out.entry(&f.qualname).or_default();
@@ -114,6 +109,9 @@ impl CallArguments {
     /// What the decorators of `f`, one definition of the module `decls` describes, make of the
     /// arguments.
     pub(super) fn of(f: &IrFunction, decls: &ModuleDecls) -> Self {
+        if decls.rebinds_decorator(f) {
+            return Self::Unknown;
+        }
         let mut uses = Vec::new();
         for d in (f.decorators.iter()).filter(|d| !decorators::keeps_arguments(d, decls)) {
             // The expression's own structure: only a call binds arguments through the called
@@ -134,12 +132,7 @@ impl CallArguments {
                     (decls.unknown_globals.contains(first_name(&head)))
                         .then(|| format!("{}.{head}", decls.module_name))
                 };
-                // The table was asked for no function, so what it says of the text may be missing.
-                let on = |object: &String| decorators::of_symbol(object).is_none().then_some(f);
-                let named = (decls.resolve_dotted(&head, false))
-                    .or_else(own_global)
-                    .filter(|object| !decls.shadows_decorator(&head, on(object)));
-                let Some(object) = named else {
+                let Some(object) = decls.resolve_dotted(&head, false).or_else(own_global) else {
                     return Self::Unknown;
                 };
                 uses.push(DecoratorUse {
@@ -173,12 +166,16 @@ impl CallArguments {
     }
 }
 
-/// Records [`super::SparseDecls::shadowed_decorators`], which every lookup of a decorator reads
-/// ([`ModuleDecls::shadows_decorator`]). The scope holding a `def` evaluates its decorators: it
-/// reads the module's binding of a name only where it loads the global, so a class body or a
-/// function around it that binds the name gives another object. So may a second binding of an
-/// import ([`ModuleDecls::rebound_imports`]).
-pub(super) fn record_shadowed_decorators(ir: &ModuleIr, decls: &mut ModuleDecls) {
+/// Records [`super::SparseDecls::rebound_decorators`]: the functions of `ir`, whose module
+/// stores `stores`, one of whose decorators names something the module binds more than once, or
+/// not the module's binding. The scope holding a `def` evaluates its decorators: it reads the
+/// module's binding of a name only where it loads the global, so a class body or a function around
+/// it that binds the name gives another object.
+pub(super) fn record_rebound_decorators(
+    ir: &ModuleIr,
+    stores: &GlobalStores<'_>,
+    decls: &mut ModuleDecls,
+) {
     let decorated = || ir.functions.iter().filter(|f| !f.decorators.is_empty());
     let around: FxHashSet<FunctionId> = decorated().filter_map(|f| f.enclosing).collect();
     let mut loads: BTreeSet<(FunctionId, &str, u32)> = BTreeSet::new();
@@ -189,27 +186,35 @@ pub(super) fn record_shadowed_decorators(ir: &ModuleIr, decls: &mut ModuleDecls)
             }
         }
     }
-    let again = (decls.rebound_imports.as_deref()).filter(|_| !ir.constants.dynamic);
-    let mut shadowed: BTreeSet<(Box<str>, Box<str>)> = BTreeSet::new();
-    for f in decorated() {
+    let rebound = |f: &&IrFunction| {
         let scope = f.enclosing.filter(|id| !ir.function(*id).is_module_body);
-        for (d, span) in f.decorators.iter().zip(&f.decorator_spans) {
-            for (head, ..) in heki_ast::decorator_uses(d).into_iter().flatten() {
-                let name = first_name(&head);
-                let reads_module = scope.is_none_or(|s| {
+        let mut written = f.decorators.iter().zip(&f.decorator_spans);
+        written.any(|(text, span)| {
+            // Each name before a `.`, without the keywords and the words of a string.
+            let is_end = |c: char| !c.is_alphanumeric() && c != '_' && c != '.';
+            let names = (text.split_inclusive(is_end))
+                .filter(|word| !word.ends_with(['=', '"', '\'']))
+                .map(|word| first_name(word.trim_end_matches(is_end)))
+                .filter(|name| !name.is_empty());
+            let reads_module = |name| {
+                scope.is_none_or(|s| {
                     let inside = (s, name, span.start)..(s, name, span.end);
                     loads.range(inside).next().is_some()
-                });
-                let rebound = again.is_some_and(|names| names.contains(name));
-                if (rebound || !reads_module) && !is_own_accessor(f, d) {
-                    shadowed.insert((name.into(), f.qualname.as_str().into()));
-                }
-            }
-        }
-    }
-    if !shadowed.is_empty() {
+                })
+            };
+            !is_own_accessor(f, text)
+                && names.enumerate().any(|(at, name)| {
+                    let bound = stores.binds(name);
+                    bound && !stores.once(name) || (bound || at == 0) && !reads_module(name)
+                })
+        })
+    };
+    let found: BTreeSet<&str> = (decorated().filter(rebound))
+        .map(|f| f.qualname.as_str())
+        .collect();
+    if !found.is_empty() {
         let sparse = decls.sparse.get_or_insert_with(Box::default);
-        sparse.shadowed_decorators = shadowed.into_iter().collect();
+        sparse.rebound_decorators = found.into_iter().map(Box::from).collect();
     }
 }
 
@@ -219,19 +224,11 @@ fn first_name(head: &str) -> &str {
 }
 
 impl ModuleDecls {
-    /// The symbol the decorator `text` reads ([`Self::module_decorator`]): none where any
-    /// decorator of the module reads the name elsewhere, for the caller names no function.
-    pub fn decorator_symbol(&self, text: &str) -> Option<String> {
-        let read = !self.shadows_decorator(decorator_parts(text).0, None);
-        read.then(|| self.module_decorator(text)).flatten()
-    }
-
-    /// Whether a decorator of `on`, or of any function without one, reads the first name of
-    /// `head` from another binding than the module's.
-    fn shadows_decorator(&self, head: &str, on: Option<&IrFunction>) -> bool {
-        (self.sparse.iter().flat_map(|s| &s.shadowed_decorators)).any(|(name, function)| {
-            **name == *first_name(head) && on.is_none_or(|f| **function == *f.qualname)
-        })
+    /// Whether a decorator of `f` may be another object than the one binding the module has for
+    /// its name ([`record_rebound_decorators`]).
+    fn rebinds_decorator(&self, f: &IrFunction) -> bool {
+        let found = self.sparse.as_deref().map(|s| &s.rebound_decorators);
+        found.is_some_and(|all| all.binary_search_by(|q| (**q).cmp(&f.qualname)).is_ok())
     }
 }
 
@@ -242,9 +239,14 @@ pub struct AsDecorator {
     /// How it hands the function it decorates the arguments of every call.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hands_on: Option<HandsCallOn>,
-    /// Which functions run whenever a call through it returns.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub runs: Option<RunsDecorated>,
+    /// It gives one wrapper, a call of which that ends normally has run a plain function to its
+    /// normal end, during the call and on its thread.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub runs_plain: bool,
+    /// The same for a coroutine function: the call gives an awaitable, and once awaiting that
+    /// ends normally the coroutine was awaited to its normal end, in the same task.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub runs_coroutine: bool,
 }
 
 impl AsDecorator {
@@ -259,160 +261,85 @@ impl AsDecorator {
         decls: &ModuleDecls,
         cells: &mut Cells<'i>,
     ) -> Self {
-        // The first parameter of a class method is the class, not the function it decorates.
-        let binds_class = |d: &String| decls.decorator_is(d, &["classmethod"], Branches::Any);
-        if f.decorators.iter().any(binds_class) {
-            return Self::default();
-        }
+        let (runs_plain, runs_coroutine) = wrapper_of(f, ir, cells)
+            .map_or((false, false), |(w, name)| runs_wrapped(w, name, ir, decls));
         Self {
             hands_on: HandsCallOn::of(f, ir, decls),
-            runs: RunsDecorated::of(f, ir, decls, cells),
+            runs_plain,
+            runs_coroutine,
         }
     }
 
     /// What two definitions of one name do alike.
     pub(super) fn joined(self, other: Self) -> Self {
-        let runs = self.runs.zip(other.runs);
         Self {
             hands_on: self.hands_on.filter(|h| Some(*h) == other.hands_on),
-            runs: runs.and_then(|(a, b)| (a.called == b.called).then(|| a.both(b))?),
+            runs_plain: self.runs_plain && other.runs_plain,
+            runs_coroutine: self.runs_coroutine && other.runs_coroutine,
         }
     }
 }
 
-/// The functions a project decorator runs whenever a call of what it returns ends normally.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RunsDecorated {
-    /// `@d(...)` decorates with what `d` returns, not `@d`.
-    pub called: bool,
-    /// A plain function: it has returned, during the call and on its thread.
-    pub plain: bool,
-    /// A coroutine function: the call returns an awaitable, and once awaiting that ends normally
-    /// the coroutine was awaited to its normal end, in the same task.
-    pub coroutine: bool,
-}
-
-impl RunsDecorated {
-    const EITHER: Self = Self {
-        called: false,
-        plain: true,
-        coroutine: true,
+/// The one function the module's function `f` gives, one it defines, and the name under which
+/// that reads the function `f` decorates.
+fn wrapper_of<'i>(
+    f: &'i IrFunction,
+    ir: &'i ModuleIr,
+    cells: &mut Cells<'i>,
+) -> Option<(&'i IrFunction, &'i str)> {
+    let (decorated, all) = returned(f, ir).filter(|_| f.owner_class_qualname.is_none())?;
+    let ([Returned::Defined(w)], Some(decorated)) = (&all[..], decorated) else {
+        return None;
     };
+    let (object, _) = cells.binding(w, &decorated.name)?;
+    (object == decorated.var).then_some((w, &decorated.name))
+}
 
-    fn both(self, other: Self) -> Option<Self> {
-        let joined = Self {
-            called: self.called,
-            plain: self.plain && other.plain,
-            coroutine: self.coroutine && other.coroutine,
-        };
-        (joined.plain || joined.coroutine).then_some(joined)
+/// Whether the wrapper `w`, whose cell `name` holds the function it wraps, runs a plain one, and
+/// a coroutine function: a plain `def` that has called it on every path to a `return` runs a
+/// plain function, one each `return` of which gives what the call returns a coroutine function,
+/// and an `async def` that has awaited what the call returns on every path a coroutine function.
+/// Another callable `w` hands the function to (`executor.submit(fn)`) may run it on another
+/// thread or not at all, and so may a call past the budget.
+fn runs_wrapped(w: &IrFunction, name: &str, ir: &ModuleIr, decls: &ModuleDecls) -> (bool, bool) {
+    if !is_called_as_defined(w, decls) {
+        return (false, false);
     }
-
-    /// Which functions `f`, a function of `ir` in the module `decls` describes, runs as a
-    /// decorator, or as a factory each `return` of which gives such a decorator.
-    fn of<'i>(
-        f: &'i IrFunction,
-        ir: &'i ModuleIr,
-        decls: &ModuleDecls,
-        cells: &mut Cells<'i>,
-    ) -> Option<Self> {
-        if let Some(runs) = Self::as_applied(f, ir, decls, cells) {
-            return Some(runs);
+    let ix = FnIndex::new(w, &ir.constants);
+    let shape = &ix.shape;
+    let is_call = |v: VarId| {
+        matches!(shape.inst(shape.copy_root(v)).map(|i| &i.kind), Some(InstKind::Call {
+            callee_var: Some(callee), ..
+        }) if matches!(shape.inst(shape.copy_root(*callee)).map(|i| &i.kind),
+            Some(InstKind::LoadDeref { name: n, .. }) if n == name))
+    };
+    let on_every_return = |runs: &dyn Fn(&InstKind) -> bool| {
+        let at = |b: &heki_ir::BasicBlock| {
+            let found = (0..b.insts.len()).filter(|i| runs(&b.insts[*i].kind));
+            found.map(|i| (b.id, i)).collect::<Vec<_>>()
+        };
+        let points: Vec<(BlockId, usize)> = w.blocks.iter().flat_map(at).collect();
+        let budget = Budget::of_function("resolver::decorated", w);
+        !points.is_empty()
+            && Paths::new(&ix, &PathReader::ir(), &budget)
+                .on_every_return_passes_one_of(&points, Progress::Returned)
+                .open_means(false)
+    };
+    match w.kind {
+        FunctionKind::Sync => {
+            let gives_call = |b: &heki_ir::BasicBlock| match b.terminator {
+                Terminator::Return(value) => value.is_some_and(is_call),
+                _ => true,
+            };
+            let plain =
+                on_every_return(&|k| matches!(k, InstKind::Call { dst, .. } if is_call(*dst)));
+            (plain, plain && w.blocks.iter().all(gives_call))
         }
-        let factory = returned(f, ir)?
-            .1
-            .into_iter()
-            .try_fold(Self::EITHER, |all, r| {
-                let Returned::Defined(g) = r else {
-                    return None;
-                };
-                all.both(
-                    Self::as_applied(g, ir, decls, cells)
-                        .filter(|_| is_called_as_defined(g, decls))?,
-                )
-            })?;
-        Some(Self {
-            called: true,
-            ..factory
-        })
-    }
-
-    /// Which functions `f` runs when it is applied to them itself: each `return` gives its first
-    /// parameter, or a function defined in `f` that runs it ([`Self::by_wrapper`]).
-    fn as_applied<'i>(
-        f: &'i IrFunction,
-        ir: &'i ModuleIr,
-        decls: &ModuleDecls,
-        cells: &mut Cells<'i>,
-    ) -> Option<Self> {
-        let (decorated, all) = returned(f, ir)?;
-        all.into_iter().try_fold(Self::EITHER, |all, r| match r {
-            Returned::Decorated => Some(all),
-            Returned::Defined(w) => {
-                let bound = decorated.filter(|p| {
-                    (cells.binding(w, &p.name)).is_some_and(|(object, _)| object == p.var)
-                })?;
-                all.both(Self::by_wrapper(w, &bound.name, ir, decls)?)
-            }
-        })
-    }
-
-    /// Which functions the wrapper `w` runs, whose cell `name` holds the function it wraps: a
-    /// plain `def` that has called it on every path to a `return` runs a plain function, one
-    /// each `return` of which gives what the call returns a coroutine function, and an `async
-    /// def` that has awaited what the call returns on every path a coroutine function. Another
-    /// callable `w` hands the function to (`executor.submit(fn)`) may run it on another thread
-    /// or not at all, and so may a call past the budget.
-    fn by_wrapper(w: &IrFunction, name: &str, ir: &ModuleIr, decls: &ModuleDecls) -> Option<Self> {
-        if !is_called_as_defined(w, decls) {
-            return None;
-        }
-        let ix = FnIndex::new(w, &ir.constants);
-        let shape = &ix.shape;
-        let is_call = |v: VarId| {
-            matches!(shape.inst(shape.copy_root(v)).map(|i| &i.kind), Some(InstKind::Call {
-                callee_var: Some(callee), ..
-            }) if matches!(shape.inst(shape.copy_root(*callee)).map(|i| &i.kind),
-                Some(InstKind::LoadDeref { name: n, .. }) if n == name))
-        };
-        let on_every_return = |runs: &dyn Fn(&InstKind) -> bool| {
-            let points: Vec<(BlockId, usize)> = (w.blocks.iter())
-                .flat_map(|b| {
-                    b.insts
-                        .iter()
-                        .enumerate()
-                        .map(move |(i, inst)| (b.id, i, inst))
-                })
-                .filter(|(_, _, inst)| runs(&inst.kind))
-                .map(|(b, i, _)| (b, i))
-                .collect();
-            let budget = Budget::of_function("resolver::decorated", w);
-            !points.is_empty()
-                && Paths::new(&ix, &PathReader::ir(), &budget)
-                    .on_every_return_passes_one_of(&points, Progress::Returned)
-                    .open_means(false)
-        };
-        let (plain, coroutine) = match w.kind {
-            FunctionKind::Sync => {
-                let gives_call = |b: &heki_ir::BasicBlock| match b.terminator {
-                    Terminator::Return(value) => value.is_some_and(is_call),
-                    _ => true,
-                };
-                let calls = |k: &InstKind| matches!(k, InstKind::Call { dst, .. } if is_call(*dst));
-                let plain = on_every_return(&calls);
-                (plain, plain && w.blocks.iter().all(gives_call))
-            }
-            FunctionKind::Async => (
-                false,
-                on_every_return(&|k| matches!(k, InstKind::Await { value, .. } if is_call(*value))),
-            ),
-            FunctionKind::Generator | FunctionKind::AsyncGenerator => (false, false),
-        };
-        (plain || coroutine).then_some(Self {
-            called: false,
-            plain,
-            coroutine,
-        })
+        FunctionKind::Async => (
+            false,
+            on_every_return(&|k| matches!(k, InstKind::Await { value, .. } if is_call(*value))),
+        ),
+        FunctionKind::Generator | FunctionKind::AsyncGenerator => (false, false),
     }
 }
 
@@ -603,37 +530,55 @@ fn passing_parameters(g: &IrFunction) -> Option<(Vec<VarId>, Option<VarId>, Opti
 }
 
 impl TypeCtx<'_> {
-    /// What the decorators of `f`, the function `key` of the module, leave of a call of it. Each
-    /// decorator that runs the body keeps the claim of those under it, so a stack runs the body
-    /// when each does. Calling a generator function runs none of its body.
-    pub(crate) fn through_decorators(&self, f: &IrFunction, key: &FuncKey) -> ThroughDecorators {
+    /// What the decorators of `f`, a function of the module, leave of a call of it. A call that
+    /// returns has run the body when every decorator is a row of the table that says so or a
+    /// wrapper the project defines, named by an import, a `def` or a builtin the module binds
+    /// nowhere else, and none is written above one that gives a descriptor. Calling a generator
+    /// function runs none of its body.
+    pub(crate) fn through_decorators(&self, f: &IrFunction) -> ThroughDecorators {
         let module = self.module;
+        if module.rebinds_decorator(f) {
+            return ThroughDecorators::MayReplace;
+        }
         if decorators::keeps_returned_value(&f.decorators, module) {
             return ThroughDecorators::AsWritten;
         }
         let coroutine = f.kind == FunctionKind::Async;
-        // The table's word for a decorator, or the project's ([`CallArguments`], which skips the
-        // branches of a conditional decorator that keep the arguments: a cache is one).
-        let known = |d: &String| {
-            heki_ast::decorator_is_plain(d)
-                && decorators::runs_body(d, module)
-                    .unwrap_or_else(|| !decorators::is_functools_cache(d, module))
+        let runs = |(at, text): (usize, &String)| {
+            let aliased = (module.aliases).contains_key(first_name(decorator_parts(text).0));
+            !aliased
+                && match decorators::entry(text, module) {
+                    Some(row) => {
+                        (at == 0 || !row.gives_descriptor()) && row.runs_body(text, module)
+                    }
+                    None => self.wrapper_runs(text, coroutine),
+                }
         };
-        let through = |decl: &FunctionDecl| match &decl.call_arguments {
-            CallArguments::AsWritten => true,
-            CallArguments::Unknown => false,
-            CallArguments::Through(uses) => {
-                (uses.iter()).all(|u| (self.project).use_runs_body(u, coroutine, self.asker()))
-            }
-        };
-        let runs = (coroutine || f.kind == FunctionKind::Sync)
-            && f.decorators.iter().all(known)
-            && decl_of(module, self.project, key).is_some_and(through);
-        if runs {
+        if (coroutine || f.kind == FunctionKind::Sync) && f.decorators.iter().enumerate().all(runs)
+        {
             ThroughDecorators::RunsBody
         } else {
             ThroughDecorators::MayReplace
         }
+    }
+
+    /// Whether `decorator` is the name of a project function a call through which runs a
+    /// `coroutine` function, or a plain one ([`AsDecorator`]).
+    fn wrapper_runs(&self, decorator: &str, coroutine: bool) -> bool {
+        let Some(object) = self.module.resolve_dotted(decorator, false) else {
+            return false;
+        };
+        let Symbol::Function(_, d) = self.project.symbol(&self.project.canonical(&object)) else {
+            return false;
+        };
+        let runs = if coroutine {
+            d.as_decorator.runs_coroutine
+        } else {
+            d.as_decorator.runs_plain
+        };
+        runs && d.called_as_defined
+            && !d.definitions_differ
+            && !self.project.call_rebound(&object, self.asker())
     }
 }
 
@@ -659,10 +604,7 @@ impl ProjectDecls {
                 Symbol::Function(_, d) => d,
                 // `@traced()`: the instance a call of the class makes.
                 Symbol::Class(_) => return u.called && self.is_context_decorator(&object),
-                _ => {
-                    let held = self.held_method(&object, u.called);
-                    return offloads || held.is_some_and(|d| d.keeps_arguments);
-                }
+                _ => return offloads || self.held_method_keeps_arguments(&object, u.called),
             };
             let hands_on = match d.as_decorator.hands_on {
                 Some(HandsCallOn::Decorator) => !u.called && d.called_as_defined,
@@ -673,30 +615,6 @@ impl ProjectDecls {
             };
             hands_on && !d.definitions_differ
         })
-    }
-
-    /// Whether a call through the decorator `u` that ends normally has run the body of a
-    /// `coroutine` function, or of a plain one. For a call in the code `asker` names.
-    fn use_runs_body(&self, u: &DecoratorUse, coroutine: bool, asker: Asker) -> bool {
-        let object = self.canonical(&u.object);
-        if let Symbol::Function(_, d) = self.symbol(&object) {
-            return d.called_as_defined
-                && !d.definitions_differ
-                && !self.call_rebound(&u.object, asker)
-                && (d.as_decorator.runs).is_some_and(|runs| {
-                    runs.called == u.called
-                        && if coroutine {
-                            runs.coroutine
-                        } else {
-                            runs.plain
-                        }
-                });
-        }
-        // A row that keeps no arguments is among the uses (a validator, a retry with a hook), and
-        // its text has said whether it runs the body ([`decorators::runs_body`]).
-        (decorators::of_symbol(&u.object).filter(|d| d.applies(u.called)))
-            .or_else(|| self.held_method(&object, u.called))
-            .is_some_and(|d| d.runs != BodyRuns::May)
     }
 
     /// Whether an instance of the project class `class` decorates as a
@@ -714,19 +632,19 @@ impl ProjectDecls {
         })
     }
 
-    /// The decorator of the table `method`, a method of the object a module global holds
-    /// (`app.tracer.start_as_current_span`), is when applied as written (`called`): the global
-    /// holds an instance of a library class.
-    fn held_method(&self, method: &str, called: bool) -> Option<&'static Decorator> {
+    /// Whether `method`, a method of the object the module global `object` names holds
+    /// (`app.tracer.start_as_current_span`), is a decorator of the table that keeps the
+    /// arguments, applied as written (`called`): the global holds an instance of a library class.
+    fn held_method_keeps_arguments(&self, method: &str, called: bool) -> bool {
         // `method` is a dotted name under a module, so it always has a head.
         let (global, name) = method.rsplit_once('.').unwrap_or((method, ""));
         let Symbol::Global(Ty::Inst(obj)) = self.symbol(global) else {
-            return None;
+            return false;
         };
         let row = (!self.is_project_class(&obj.class))
             .then(|| decorators::of_symbol(&format!("{}.{name}", obj.class)))
             .flatten();
-        row.filter(|d| d.applies(called))
+        row.is_some_and(|d| d.keeps_arguments && (!called || d.takes_arguments))
     }
 }
 
