@@ -29,7 +29,7 @@ version, run `heki baseline upgrade` once
 
 ### Changed
 
-- `EFF101`, `EFF105`, `EFF102`, and `EFF103` follow a function through a project decorator that returns one wrapper calling it on every path to a return, and through `tenacity.retry` and `transaction.atomic` with options of their own library. Such reports were heuristic and are now exact, so `heki check` can fail on them.
+- `EFF101`, `EFF105`, `EFF102`, and `EFF103` follow a function through a project decorator that returns one wrapper calling it on every path to a return, and through `tenacity.retry`, `backoff.on_exception`, `backoff.on_predicate`, `stamina.retry` and `transaction.atomic`. An option such a library uses before it calls the function (`max_time=`, `before=`) is a literal or comes from the library itself. Such reports were heuristic and are now exact, so `heki check` can fail on them.
 - Constructing a pydantic model, and `model_validate`, `model_validate_json`, `model_validate_strings`, `parse_obj`, and `parse_raw`, may run the validators of the model. Rules report what a validator does as heuristic, and contracts see it. A snapshot (`MUT103`) may show new effects once.
 - `EFF103` no longer reports by default a loop over the slices a project function cuts (`for batch in chunked(ids, 500)`), or over the lists it takes with `islice` until one is empty. It reports a loop over `itertools.batched(ids, 1)`, whose batches hold one item each.
 - A bare `@computed_field` of pydantic makes a property of the function. Reading the attribute runs it, which rules report as heuristic.
@@ -44,7 +44,7 @@ version, run `heki baseline upgrade` once
 
 ### Fixed
 
-- A decorator is resolved like the callee of any other call, in the scope that holds the `def`. One whose name a second statement or the class body binds, or that stands beside a star import, or that comes from a project module named like the library, is no longer taken for the library's: no exact report goes through it. `@functools.wraps` without a call is not followed either.
+- A decorator is resolved like the callee of any other call, in the scope that holds the `def`. One whose name a second statement or the class body binds, or that stands beside a star import, or that comes from a project module named like the library, is no longer taken for the library's: no exact report goes through it. `@functools.wraps` without a call is not followed either. A name bound once to the call of a decorator (`audited = retry(times=1)`, then `@audited`) is read as that call, so an effect boundary names the class of the object a function under it reads.
 - `heki check --since REF` no longer stops at "No changed Python files" when the change only deletes or moves Python files, or edits only the configuration, an included file, the baseline or an ignore file.
 - `heki check --update-baseline` keeps an entry that a heuristic report matches when the run does not show the report. Before, the update removed the entry, and the next run with `--heuristic` reported the code as a regression. A run without `--update-baseline` no longer notes that such an entry can shrink.
 - With a summary snapshot that holds no effect summaries, `heki check --fix` no longer removes a `# heki: ignore[MUT103]` comment as unused, and the baseline entries of `MUT103` stay as they are.
