@@ -28,9 +28,11 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, OnceLock};
 
-/// What heki takes for a setting in a `pyproject.toml`; the rest of it says what the project is.
-const SETTINGS_IN_PYPROJECT: [&[&str]; 15] = [
+/// What a run reads in a `pyproject.toml` to decide what it judges and how. By its name a project
+/// has the source root `<name>` for the package `<name>/<name>`.
+const SETTINGS_IN_PYPROJECT: [&[&str]; 16] = [
     &["build-system"],
+    &["project", "name"],
     &["project", "requires-python"],
     &["tool", "flit", "module"],
     &["tool", "hatch", "build"],

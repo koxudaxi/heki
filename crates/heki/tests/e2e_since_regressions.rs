@@ -468,18 +468,20 @@ fn a_locked_run_follows_the_links_of_the_ref() {
 
 #[test]
 fn a_locked_run_needs_a_ref_and_a_settings_change_of_heki_to_say_so() {
-    let project = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"EFF105\"]\n";
+    let project = "[project]\nname = \"t\"\nversion = \"1\"\n\n[tool.heki.lint]\nextend-select = [\"EFF105\"]\n";
     let files = [("app.py", "x = 1\n"), ("pyproject.toml", project)];
     let r = Repo::new("notes", &files);
     let (code, _, stderr) = r.0.heki(&["check", "--locked-config"]);
     assert_eq!(code, 2, "{stderr}");
     assert!(stderr.contains("--since <REF>"), "{stderr}");
-    // Another table of `pyproject.toml` is no setting of heki.
-    let renamed = project.replace("name = \"t\"", "name = \"u\"");
-    r.edit(&[("pyproject.toml", &renamed)]);
-    for args in [&[][..], LOCKED] {
-        let stderr = r.passes(args);
-        assert!(!stderr.contains("settings"), "{stderr}");
+    // The project's name can make a directory a source root, its version changes no report.
+    for (old, new, says_so) in [("\"1\"", "\"2\"", false), ("\"t\"", "\"u\"", true)] {
+        r.edit(&[("pyproject.toml", &project.replace(old, new))]);
+        for args in [&[][..], LOCKED] {
+            let stderr = r.passes(args);
+            let note = stderr.contains("settings") && stderr.contains("`pyproject.toml`");
+            assert_eq!(note, says_so, "{new}: {stderr}");
+        }
     }
 }
 
