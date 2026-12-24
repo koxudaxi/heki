@@ -385,15 +385,43 @@ fn importers_left_by_a_count_alone_are_told() {
     );
 }
 
-/// An import of a module the project does not have is judged by nothing.
+/// An import of a module the project does not have is checked by a contract that forbids imports,
+/// and not by one that only lists what it allows. So is an import by one of several names.
 #[test]
-fn an_import_of_a_missing_module_is_not_checked() {
-    let files = [("a.py", "import pkg.missing\n"), ("pkg/__init__.py", "")];
+fn an_import_of_a_missing_module_is_checked_where_the_contract_judges_it() {
+    let by_name = "LOADERS = {'one': 'pkg.one', 'two': 'pkg.two'}\n\n\ndef load(key):\n    __import__(LOADERS[key])\n";
+    let twice = "import pkg.missing\nimport pkg.missing\n";
     for reach in ["statement", "all"] {
-        let keys = format!("importers = [\"a\"]\nreach = \"{reach}\"");
-        let p = guarded("coverage_missing", ("import-boundaries", &keys), &files);
-        assert_eq!(p.check(&[]).0, 0);
-        assert_eq!(counted(&p), [json!(1), json!(0), json!(0), json!(0)]);
+        for (importer, more, checked, violations) in [
+            ("import pkg.missing\n", "allow-imports = [\"pkg\"]\n", 0, 0),
+            (by_name, "allow-imports = [\"pkg\"]\n", 0, 0),
+            (
+                "import pkg.missing\n",
+                "forbid-imports = [\"json\"]\n",
+                1,
+                0,
+            ),
+            (by_name, "forbid-imports = [\"json\"]\n", 1, 0),
+            (by_name, "forbid-imports = [\"pkg.*\"]\n", 1, 1),
+            // A walk tells of a missing module once, and the count holds both imports.
+            (
+                twice,
+                "forbid-imports = [\"pkg.missing\"]\n",
+                2,
+                if reach == "all" { 1 } else { 2 },
+            ),
+        ] {
+            let files = [("a.py", importer), ("pkg/__init__.py", "")];
+            let keys = format!("importers = [\"a\"]\n{more}reach = \"{reach}\"");
+            let p = guarded("coverage_missing", ("import-boundaries", &keys), &files);
+            assert_eq!(
+                p.check(&[]).0,
+                i32::from(violations > 0),
+                "{keys}{importer}"
+            );
+            let counts = [1, checked, 0, violations].map(Value::from);
+            assert_eq!(counted(&p), counts, "{keys}\n{importer}");
+        }
     }
 }
 

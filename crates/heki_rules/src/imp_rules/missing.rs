@@ -5,23 +5,28 @@ use super::{
     Breach, ImportContracts, Imported, Importer, Part, Side, Verdict, first_matched, taken_name,
 };
 use heki_effect::imports::{ImportSite, Target};
+use heki_ir::walk::Answer;
 use rustc_hash::FxHashSet;
 
 impl ImportContracts<'_> {
     /// Why contract `c` forbids importing the missing module `name`: the contract names it as
-    /// forbidden, or allows it only through a relative import. That it is not among the allowed
-    /// modules says nothing of a module heki does not see.
+    /// forbidden, or allows it only through a relative import. A contract that does neither does
+    /// not judge the import: that the module is not among the allowed ones says nothing of one
+    /// heki does not see.
     pub(super) fn forbids_missing(
         &self,
         c: usize,
         importer: &str,
         (name, site, by): (&str, &ImportSite, Option<Importer<'_>>),
         absolute: bool,
-    ) -> Option<Breach> {
+    ) -> Answer<Option<Breach>> {
         let module = Imported::named(name, true).at(site).by(by);
         let relative = || first_matched(&self.matched(name), c, Side::Relative).is_some();
-        (self.contracts[c].forbids() || relative())
-            .then(|| self.judge(c, importer, module, absolute, true))?
+        if self.contracts[c].forbids() || relative() {
+            Answer::Known(self.judge(c, importer, module, absolute, true))
+        } else {
+            Answer::Open
+        }
     }
 }
 

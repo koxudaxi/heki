@@ -70,16 +70,16 @@ module body of the importer that runs it.
   with or without an `ImportError` handler around it. `importlib.import_module` and
   `__import__` with a constant name count as imports of that module.
 - `import a.b.c` imports `a.b.c`, not `a` or `a.b`, which it loads first. `from a.b import c`
-  imports the submodule `a.b.c` when the package has one and binds no `c` before importing it,
-  and `a.b` otherwise. A module below a package of the project that no analyzed file defines is
-  left out of the run or missing. Its import breaks a contract that forbids that module, or a name
-  the import takes of it, by `forbid-imports`, `layers`, `entry-packages`, or `relative-imports`,
-  and none that only lists the modules it allows. `from a.b import c` of a name `a.b` binds nowhere
-  still imports `a.b`, and may import a module `a.b.c` outside the project's files (a compiled
-  extension module). A contract that forbids `a.b.c` reports the import either way. When the
-  package binds `c` to an object of its submodule after importing it (`from .c import c`),
-  `from a.b import c` imports `a.b`, and also `a.b.c` while the package has not run that binding
-  yet.
+  imports the submodule `a.b.c` when the package has one and binds no `c` before importing it, and
+  `a.b` otherwise. A module below a package of the project that no analyzed file defines is left
+  out of the run or missing. Its import breaks a contract that forbids that module, or a name the
+  import takes of it, by `forbid-imports`, `layers`, `independent`, `entry-packages`, or
+  `relative-imports`, and none that only lists the modules it allows. `from a.b import c` of a name
+  `a.b` binds nowhere still imports `a.b`, and may import a module `a.b.c` outside the project's
+  files (a compiled extension module). A contract that forbids `a.b.c` reports the import either
+  way. When the package binds `c` to an object of its submodule after importing it
+  (`from .c import c`), `from a.b import c` imports `a.b`, and also `a.b.c` while the package has
+  not run that binding yet.
 - One report per import and module. A report's target, which a
   [baseline](../adoption.md#ratchet-baselines) counts it by, is the module imported.
 - With `reach = "import-time"` or `"all"`, each module reached is reported once per importer, at

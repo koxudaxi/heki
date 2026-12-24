@@ -178,9 +178,10 @@ pub struct Counts {
     /// The places heki tied to the contract and judged, allowed ones too: the writes, reads, and
     /// calls of its targets, and the import statements it came to a verdict on. A write
     /// constructing its object that `fresh-objects` allows, a class's own initialization, and an
-    /// import of a module the project does not have are not counted, nor is a place in a file
-    /// whose per-file ignores name the rule. None as `matched_definitions`, and for a contract
-    /// whose rule (`MUT201`, `MUT203`, `MUT204`, `IMP201`) does not run.
+    /// import of a module the project does not have by a contract that forbids none are not
+    /// counted, nor is a place in a file whose per-file ignores name the rule. None as
+    /// `matched_definitions`, and for a contract whose rule (`MUT201`, `MUT203`, `MUT204`,
+    /// `IMP201`) does not run.
     pub checked_sites: Option<u64>,
     /// The places that may be of the contract, where heki cannot tell the type of the object, or
     /// the module an import loads, with `reach` also further along the chain: those of code the

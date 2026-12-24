@@ -757,6 +757,63 @@ fn three_contracts_added_at_once_pass_with_the_entries_they_record() {
     ]);
 }
 
+/// A table with a name is one contract: a package that comes gives it no edit, and an edit is told
+/// once, whatever packages there are.
+#[test]
+fn a_table_with_a_name_is_compared_as_it_is_written() {
+    let domains = "[[write-owners]]\nname = \"domain-state\"\ntargets = [\"org.{domain}.model.State.*\"]\nallowed-writers = [\"org.{domain}.store.*\"]\n";
+    let state = "class State:\n    value = 0\n";
+    let run = |name: &str| {
+        format!(
+            "from org.{name}.model import State\n\n\ndef run(state: State) -> None:\n    state.value = 1\n"
+        )
+    };
+    let empty = "version = 8\nentries = []\n";
+    let r = Repo::new(
+        "domains",
+        &[
+            ("heki.toml", &format!("{RECORDED}{STATUS}")),
+            ("b.toml", empty),
+            ("org/billing/model.py", state),
+            ("org/orders/model.py", state),
+            ("cli/orders.py", &run("orders")),
+        ],
+    );
+    // The table and the entries of its contracts are added together.
+    r.edit(&[("heki.toml", &format!("{RECORDED}{STATUS}\n{domains}"))]);
+    let recorded = r.records(&["--record-contract", "domain-state"]);
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    let (code, _, stderr) = r.denied(&[]);
+    assert_eq!(code, 0, "{stderr}");
+    r.commit("one contract for each package");
+
+    let before = r.0.read("heki.toml");
+    r.edit(&[("org/stock/model.py", state), ("README.md", "A shop.\n")]);
+    r.passes();
+    r.edit(&[(
+        "heki.toml",
+        &before.replace("{domain}.store.*", "{domain}.*"),
+    )]);
+    r.refuses(&["this change edits the write-owners contract `domain-state` (`allowed-writers`), which `HEAD` checks"]);
+    r.edit(&[("heki.toml", &format!("{RECORDED}{STATUS}"))]);
+    r.refuses(&[
+        "this change removes the write-owners contract `domain-state`, which `HEAD` checks",
+    ]);
+    // The contract of a new package is one of the table, which the ref has.
+    r.edit(&[
+        ("org/stock/model.py", state),
+        ("cli/stock.py", &run("stock")),
+    ]);
+    let entry = |name: &str| {
+        format!(
+            "  {{ rule_code = \"MUT201\", path = \"cli/{name}.py\", qualname = \"run\", target = \"org.{name}.model.State.value\", count = 1, heuristic = 1, contracts = [\"domain-state\"] }},\n"
+        )
+    };
+    let both = [entry("orders"), entry("stock")].concat();
+    r.edit(&[("b.toml", &format!("version = 8\nentries = [\n{both}]\n"))]);
+    r.refuses(&["this change adds the baseline entry cli/stock.py::run MUT201 `org.stock.model.State.value`"]);
+}
+
 /// An entry says of which contracts it is, and the reports of the run say whether that is so.
 #[test]
 fn an_entry_is_of_an_added_contract_only_as_the_run_finds_it() {

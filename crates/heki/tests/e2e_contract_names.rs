@@ -549,7 +549,8 @@ fn independent_entries_hold_a_name() {
     assert!(said.contains("only one entry in `independent`"), "{said}");
 }
 
-/// A new domain is guarded by itself: its reports are new, and the recorded ones stay.
+/// A new domain is guarded by itself: its reports are new, also where the table is recorded, and
+/// the recorded ones stay.
 #[test]
 fn a_new_domain_has_its_own_contract() {
     let p = two_domains("names_new_domain");
@@ -565,7 +566,7 @@ fn a_new_domain_has_its_own_contract() {
     let message = found[0]["message"].as_str().unwrap();
     assert!(message.contains("`domain-state[d00]`"), "{message}");
     assert_eq!(found[0]["path"], "org/d02/store.py");
-    // The table's name records it, and the entries there were stay as they are.
+    // The baseline knows the table, so its name records nothing of a new domain.
     let (code, out, err) = p.check(&[
         "--baseline",
         "b.toml",
@@ -573,10 +574,12 @@ fn a_new_domain_has_its_own_contract() {
         "--record-contract",
         "domain-state",
     ]);
-    assert_eq!(code, 0, "{out}\n{err}");
-    let now = p.read("b.toml");
-    assert!(recorded.lines().all(|line| now.contains(line)), "{now}");
-    assert_eq!(diagnostics(&p, &baseline).len(), 0);
+    assert_eq!(code, 1, "{out}\n{err}");
+    assert!(
+        err.contains("entries that are or may be of `domain-state` already"),
+        "{err}"
+    );
+    assert_eq!(p.read("b.toml"), recorded);
     // Nobody may write the state of a domain without a store, which is no warning.
     p.write("org/d03/model.py", "class State:\n    value = 0\n")
         .write(
@@ -584,7 +587,7 @@ fn a_new_domain_has_its_own_contract() {
             "from org.d03.model import State\n\n\ndef own(state: State) -> None:\n    state.value = 1\n",
         );
     let found = diagnostics(&p, &baseline);
-    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found.len(), 2, "{found:?}");
     assert_eq!(warnings(&p), [""; 0]);
 }
 
@@ -698,6 +701,53 @@ fn a_run_over_a_part_has_the_domains_of_its_files() {
         let expected = comparable(diagnostics(&p, part));
         p.write("heki.toml", DOMAIN_STATE);
         assert_eq!(comparable(diagnostics(&p, part)), expected, "{part:?}");
+    }
+}
+
+/// A run over part of the project fails for no entry whose name has no value there, as for the
+/// contracts written by hand. A run over the project fails for the entry that names nothing yet,
+/// and for no other of its table.
+#[test]
+fn an_entry_without_a_value_fails_a_run_over_the_project_alone() {
+    let p = Project::new("names_no_value_yet");
+    p.write("org/__init__.py", "").write("tools/run.py", "");
+    domain(&p, "d00", "d00");
+    domain(&p, "d01", "d01");
+    let later = DOMAIN_STATE.replace(
+        "targets = [",
+        "targets = [\"later.{domain}.model.State.*\", ",
+    );
+    let by_hand = |table: &str| {
+        let of = |domain: &str| {
+            (table.replace("{domain}", domain))
+                .replace("domain-state", &format!("domain-state-{domain}"))
+        };
+        [of("d00"), of("d01")].concat()
+    };
+    for table in [DOMAIN_STATE, &later] {
+        for text in [table, &by_hand(table)] {
+            p.write("heki.toml", text);
+            for part in [&["tools"][..], &["org/d00"], &["org/d00/store.py", "tools"]] {
+                let (code, out, err) = p.check(part);
+                assert_eq!((code, out.as_str()), (0, ""), "{part:?}\n{text}\n{err}");
+                assert!(!err.contains(" entry `"), "{part:?}\n{text}\n{err}");
+            }
+        }
+    }
+    p.write("heki.toml", DOMAIN_STATE);
+    assert_eq!((told(&p), warnings(&p)), (Vec::new(), Vec::new()));
+    for (text, entries) in [
+        (&later, &["later.{domain}"][..]),
+        (&by_hand(&later), &["later.d00", "later.d01"]),
+    ] {
+        p.write("heki.toml", text);
+        // Each is an error, and no other entry is told.
+        let (found, lines) = (told(&p), warnings(&p));
+        assert_eq!([found.len(), lines.len()], [entries.len(); 2], "{lines:?}");
+        for (entry, told) in entries.iter().zip(&found) {
+            let named = format!("`targets` entry `{entry}.model.State.*`");
+            assert!(told.contains(&named), "{found:?}");
+        }
     }
 }
 
@@ -867,13 +917,13 @@ fn a_value_is_a_name_an_import_can_write() {
     assert!(found[0].contains("(for `a`: names no "), "{found:?}");
     p.write(
         "heki.toml",
-        "[[import-boundaries]]\nname = \"no-os\"\nimporters = [\"org.{part}\"]\nexclude = [\"org.{part}\"]\nforbid-imports = [\"os\"]\n",
+        "[[import-boundaries]]\nname = \"no-os\"\nimporters = [\"org.{part}.*\"]\nexclude = [\"org.{part}\"]\nforbid-imports = [\"os\"]\n",
     );
     assert_eq!(diagnostics(&p, &[]).len(), 0);
 }
 
 /// A table whose names have no value is no contract: its text is no glob that code may match. Its
-/// entries are told, and it stays a row of the summary.
+/// entries are told, as an error where they say what it guards, and it stays a row of the summary.
 #[test]
 fn a_table_without_values_is_no_contract() {
     let p = Project::new("names_without_values");
@@ -885,10 +935,10 @@ fn a_table_without_values_is_no_contract() {
         "heki.toml",
         "[[effect-boundaries]]\nname = \"quiet\"\nscopes = [\"org.{domain}.run\"]\nforbid = [\"sleep\"]\nallow-calls = [\"org.{domain}.run\", \"org.gone\"]\n",
     );
-    assert_eq!(told(&p), [""; 0]);
-    let found = warnings(&p);
+    let (errors, found) = (told(&p), warnings(&p));
     let why = "holds `{domain}`, which has no value in the analyzed files";
-    assert_eq!(found.len(), 2, "{found:?}");
+    assert_eq!((errors.len(), found.len()), (1, 2), "{errors:?}{found:?}");
+    assert!(errors[0].contains("`scopes` entry"), "{errors:?}");
     for (key, told) in ["scopes", "allow-calls"].iter().zip(&found) {
         assert!(
             told.contains(&format!("`{key}` entry `org.{{domain}}.run`")),

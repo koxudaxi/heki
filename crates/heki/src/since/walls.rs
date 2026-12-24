@@ -3,7 +3,7 @@
 //! allowing keys and the reach of a contract act on each other, and an edit taken for a harmless
 //! one by mistake would pass in silence.
 
-use super::contracts::{added, by_contract, listed, named, ordinals, paired};
+use super::contracts::{added, by_contract, each, listed, named, paired};
 use super::{ResolvedSince, SinceDiff, SinceRun};
 use crate::check::{
     Notices, RunBaseline, log_line, output_base, shown_path_from, shown_text, tallies,
@@ -34,7 +34,7 @@ const UNORDERED_KEYS: &str = "allow-calls allow-imports allow-reads allow-writes
     allowed-protocols allowed-readers allowed-writers attributes decorated-with ends-at \
     entry-packages exclude extend-exclude extend-select fail forbid forbid-calls forbid-imports \
     forbid-reads forbid-writes forbidden-callers forbidden-readers forbidden-writers ignore \
-    importers invalidators mirrors module-distributions modules names per-file-ignores producers \
+    importers independent invalidators mirrors module-distributions modules names per-file-ignores producers \
     relative-imports scopes select subclasses-of targets unfixable";
 
 /// What a change does to the walls of the ref.
@@ -239,7 +239,7 @@ impl SinceDiff {
     ) -> Result<()> {
         let (git_ref, root) = (&self.git_ref, &project.env.root);
         let mut edits = Edits::of(args.output_format);
-        let mut now = project.env.cfg.clone();
+        let mut now = project.env.cfg.as_written().clone();
         now.lint.inline_suppressions = self.inline_suppressions.get().cloned().flatten();
         match self.base.configuration.get() {
             Some(Ok(old)) => {
@@ -380,7 +380,7 @@ impl ResolvedSince {
         let new = then.map(|then| added(then, cfg)).unwrap_or_default();
         let same_place =
             |a: &Diagnostic, b: &Diagnostic| a.path == b.path && a.span.start == b.span.start;
-        let ordinals = ordinals(cfg);
+        let contracts = each(cfg);
         let mut of_added: BTreeMap<BaselineKey, Tally> = BTreeMap::new();
         for place in (reports.into_iter()).flat_map(|reports| reports.chunk_by(same_place)) {
             // The sites the contracts of the ref find under each key, and those of added ones. Two
@@ -388,8 +388,8 @@ impl ResolvedSince {
             // that may refuse an entry, and lets none of theirs pass.
             let mut sum: BTreeMap<BaselineKey, [Tally; 2]> = BTreeMap::new();
             let diags = place.iter().enumerate();
-            for (of, (counts, _)) in by_contract(cfg, &ordinals, diags, |_| &edit.new, &key_path) {
-                let is_added = of.is_some_and(|(_, contract)| new.contains(&contract));
+            for (of, (counts, _)) in by_contract(&contracts, diags, |_| &edit.new, &key_path) {
+                let is_added = of.is_some_and(|of| new.contains(&of.table));
                 for (key, found) in counts {
                     let sum = &mut sum.entry(key).or_default()[usize::from(is_added)];
                     *sum = *sum + found;

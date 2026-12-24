@@ -61,7 +61,7 @@
           ]
         },
         "checked_sites": {
-          "description": "The places heki tied to the contract and judged, allowed ones too: the writes, reads, and\ncalls of its targets, and the import statements it came to a verdict on. A write\nconstructing its object that `fresh-objects` allows, a class's own initialization, and an\nimport of a module the project does not have are not counted, nor is a place in a file\nwhose per-file ignores name the rule. None as `matched_definitions`, and for a contract\nwhose rule (`MUT201`, `MUT203`, `MUT204`, `IMP201`) does not run.",
+          "description": "The places heki tied to the contract and judged, allowed ones too: the writes, reads, and\ncalls of its targets, and the import statements it came to a verdict on. A write\nconstructing its object that `fresh-objects` allows, a class's own initialization, and an\nimport of a module the project does not have by a contract that forbids none are not\ncounted, nor is a place in a file whose per-file ignores name the rule. None as\n`matched_definitions`, and for a contract whose rule (`MUT201`, `MUT203`, `MUT204`,\n`IMP201`) does not run.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -525,7 +525,7 @@
           ]
         },
         "checked_sites": {
-          "description": "The places heki tied to the contract and judged, allowed ones too: the writes, reads, and\ncalls of its targets, and the import statements it came to a verdict on. A write\nconstructing its object that `fresh-objects` allows, a class's own initialization, and an\nimport of a module the project does not have are not counted, nor is a place in a file\nwhose per-file ignores name the rule. None as `matched_definitions`, and for a contract\nwhose rule (`MUT201`, `MUT203`, `MUT204`, `IMP201`) does not run.",
+          "description": "The places heki tied to the contract and judged, allowed ones too: the writes, reads, and\ncalls of its targets, and the import statements it came to a verdict on. A write\nconstructing its object that `fresh-objects` allows, a class's own initialization, and an\nimport of a module the project does not have by a contract that forbids none are not\ncounted, nor is a place in a file whose per-file ignores name the rule. None as\n`matched_definitions`, and for a contract whose rule (`MUT201`, `MUT203`, `MUT204`,\n`IMP201`) does not run.",
           "format": "uint64",
           "minimum": 0,
           "type": [

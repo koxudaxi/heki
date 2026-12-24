@@ -7,6 +7,7 @@ use super::{
     ignore_scope, is_excluded, relative_path,
 };
 use heki_effect::{ModuleLayout, ProjectTree};
+use heki_env::HekiConfig;
 use rustc_hash::FxHashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -27,13 +28,18 @@ impl<C> ProjectEnv<C> {
 }
 
 impl ProjectSources {
-    /// The project of the run `run` as `tree` has it. The configuration is the one the run
-    /// read: its file may be a pipe, which can be read only once.
-    pub fn read_in(tree: &ProjectTree, run: &ProjectSources<()>) -> Result<Self, ProjectError> {
-        let (root, cfg) = (&run.env.root, &run.env.cfg);
-        let layout = ModuleLayout::detect_in(root, cfg, tree);
-        let mut env = run.env.with(layout, CatalogInputs::new(root, cfg)?);
-        env.cfg = cfg.as_written().clone();
+    /// The project of the run `run` as `tree` has it, with the settings `cfg` as they are
+    /// written: the tables that hold names stand for the packages of `tree`. The caller has read
+    /// them, as their file may be a pipe, which can be read only once.
+    pub fn read_in(
+        tree: &ProjectTree,
+        run: &ProjectSources<()>,
+        cfg: HekiConfig,
+    ) -> Result<Self, ProjectError> {
+        let root = &run.env.root;
+        let layout = ModuleLayout::detect_in(root, &cfg, tree);
+        let mut env = run.env.with(layout, CatalogInputs::new(root, &cfg)?);
+        env.cfg = cfg;
         let opts = ProjectOptions {
             paths: &run.paths,
             tree: Some(tree),

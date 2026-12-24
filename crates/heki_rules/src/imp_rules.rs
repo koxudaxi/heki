@@ -918,7 +918,7 @@ fn quoted(names: &[String], word: &str) -> String {
 /// What a contract says about one import site.
 enum Verdict {
     Fine,
-    /// The project has no module of the name: the import loads nothing to judge.
+    /// The project has no module of the name, and the contract does not judge such an import.
     Missing,
     /// The site imports these modules (several for a by-name import of one of them), each
     /// breaking the contract for its reason.
@@ -931,6 +931,8 @@ enum Verdict {
 enum Part {
     Breaks(String, Breach),
     Fine,
+    /// As [`Verdict::Missing`].
+    Missing,
     /// It may break the contract, for one of these reasons.
     Open(Vec<Why>),
 }
@@ -1394,7 +1396,10 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                         Target::Module(module) => {
                             Part::of(graph.name(*module), one(*module, i, true))
                         }
-                        Target::Missing(name) => Part::of(name, missing(name, i)),
+                        Target::Missing(name) => match missing(name, i) {
+                            Answer::Known(why) => Part::of(name, why),
+                            Answer::Open => Part::Missing,
+                        },
                         Target::Under(head) => {
                             let whys = under(head, i);
                             if whys.is_empty() {
@@ -1423,7 +1428,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                     let given = match part {
                         Part::Breaks(_, breach) => std::slice::from_ref(&breach.why),
                         Part::Open(whys) => whys.as_slice(),
-                        Part::Fine => &[],
+                        Part::Fine | Part::Missing => &[],
                     };
                     for why in given {
                         if !whys.contains(why) {
@@ -1432,7 +1437,12 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                     }
                 }
                 if whys.is_empty() {
-                    return Verdict::Fine;
+                    let judged = parts.iter().any(|part| !matches!(part, Part::Missing));
+                    return if judged {
+                        Verdict::Fine
+                    } else {
+                        Verdict::Missing
+                    };
                 }
                 let names = (targets.iter())
                     .map(|t| match t {
@@ -1475,9 +1485,10 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                     Verdict::Open(OpenImport::BeyondTop, vec![why])
                 })
             }
-            Target::Missing(name) => {
-                missing(name, 0).map_or(Verdict::Missing, |why| Verdict::of(name, Some(why)))
-            }
+            Target::Missing(name) => match missing(name, 0) {
+                Answer::Known(why) => Verdict::of(name, why),
+                Answer::Open => Verdict::Missing,
+            },
         }
     }
 

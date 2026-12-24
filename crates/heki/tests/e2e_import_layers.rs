@@ -887,8 +887,8 @@ fn a_name_that_is_no_module_is_in_no_layer() {
     }
 }
 
-/// A module that no analyzed file defines is in the layer its name says where a statement names it
-/// whole. In `from pkg import api` it may be a name of the package.
+/// A module that no analyzed file defines is in the layer, or in the independent entry, its name
+/// says where a statement names it whole. In `from pkg import api` it may be a name of the package.
 #[test]
 fn a_module_left_out_is_in_the_layer_of_its_name() {
     let p = layered(
@@ -900,10 +900,15 @@ fn a_module_left_out_is_in_the_layer_of_its_name() {
             (".hekiignore", "api.py\n"),
         ],
     );
-    for reach in ["statement", "all"] {
+    for (list, reach) in [
+        ("layers", "statement"),
+        ("layers", "all"),
+        ("independent", "statement"),
+        ("independent", "all"),
+    ] {
         contract(
             &p,
-            &format!("layers = [\"*.api\", \"low\"]\nreach = \"{reach}\""),
+            &format!("{list} = [\"*.api\", \"low\"]\nreach = \"{reach}\""),
         );
         for (import, found) in [
             ("import pkg.api", Some("low.py:1 pkg.api")),
@@ -912,7 +917,7 @@ fn a_module_left_out_is_in_the_layer_of_its_name() {
         ] {
             p.write("low.py", &format!("{import}\n"));
             let found = found.map(str::to_owned).into_iter().collect();
-            assert_eq!(reports(&p), found, "{reach}: {import}");
+            assert_eq!(reports(&p), found, "{list}, {reach}: {import}");
         }
     }
 }

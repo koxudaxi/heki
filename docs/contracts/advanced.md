@@ -404,11 +404,11 @@ contract with its value:
 - **`independent`.** `independent = ["org.{domain}.api.*", "org.{domain}.jobs.*"]` keeps the two
   parts of each package apart. To keep the packages apart, list them without a name
   ([Independent packages](imports.md#independent-packages)).
-- **One table.** In a baseline, in `--record-contract`, and in `heki inspect --contracts` the table
-  is one contract under its own name, and a place that two of its values share counts once. An
-  entry that matches nothing, or that allows nothing (`unused-allowances`), is told once, when it
-  does so for every value, with the reason of one of them. A package without a `store` gives no
-  warning.
+- **One table.** In a baseline, in `--record-contract`, in the number of declared contracts, and in
+  `heki inspect --contracts` the table is one contract under its own name, and a place that two of
+  its values share counts once. An entry that matches nothing, or that allows nothing
+  (`unused-allowances`), is told once, when it does so for every value, with the reason of one of
+  them. A package without a `store` gives no warning.
 - **Groups, `include`, and defaults.** They are written out first, so an entry with a name may come
   from any of them.
 

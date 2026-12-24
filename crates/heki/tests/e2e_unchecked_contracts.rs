@@ -179,6 +179,31 @@ fn an_ignored_contract_rule_is_named_and_counted() {
     );
 }
 
+/// A table with a name is one of the declared contracts, whatever packages it stands for.
+#[test]
+fn a_table_with_a_name_is_told_and_counted_once() {
+    let state = "class State:\n    value = 0\n";
+    let p = shop("contracts_ignored_names", "");
+    p.write("shop/domain.py", "")
+        .write("org/billing/model.py", state)
+        .write("org/orders/model.py", state);
+    let table = |targets: &str| {
+        format!(
+            "[[write-owners]]\nname = \"domain-state\"\ntargets = [\"{targets}\"]\nallowed-writers = [\"org.*\"]\n\n[[import-boundaries]]\nname = \"no-json\"\nimporters = [\"org.*\"]\nforbid-imports = [\"json\"]\n"
+        )
+    };
+    p.write("heki.toml", &table("org.{domain}.model.State.*"));
+    let (code, _, err) = p.heki(&["check", "--ignore", "MUT2"]);
+    let expected = "warning: `--ignore` turns off `MUT201`, so the write-owners contract \
+                    `domain-state` is not checked: take `MUT2` out of `--ignore`, or remove the \
+                    contract";
+    assert_eq!((code, warnings(&err)), (0, vec![expected]));
+    assert!(
+        err.contains(" and 1 of the 2 declared contracts for "),
+        "{err}"
+    );
+}
+
 /// `unresolved` asks for the reports of a second rule, which a contract without the key does not.
 #[test]
 fn a_contract_whose_unresolved_mode_reports_nothing_is_named() {

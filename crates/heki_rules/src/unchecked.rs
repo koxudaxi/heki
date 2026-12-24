@@ -97,13 +97,14 @@ pub(crate) fn runs(config: &HekiConfig, kind: &str, i: usize, selection: &RuleSe
     (rules_of(config, kind, i).iter()).any(|rule| selection.is_enabled(rule))
 }
 
-/// The contracts of `config` that `selection` does not check, or not in full: `ignore` names each
-/// rule they report through, or one of the two that a contract with a strict `unresolved` mode has.
+/// The contracts of `config`, as it is written, that `selection` does not check, or not in full:
+/// `ignore` names each rule they report through, or one of the two that a contract with a strict
+/// `unresolved` mode has.
 pub fn contracts_off<'c>(
     config: &'c HekiConfig,
     selection: &RuleSelection,
 ) -> Vec<ContractOff<'c>> {
-    let mut off = Vec::new();
+    let (config, mut off) = (config.as_written(), Vec::new());
     for (kind, names) in declared(config) {
         let main = main_rule(kind).unwrap_or_default();
         for (i, name) in names.into_iter().enumerate() {
@@ -152,9 +153,9 @@ pub struct ContractsRun {
 }
 
 impl ContractsRun {
-    /// The contracts of `config` a run of the rules `selection` checks.
+    /// The contracts of `config`, as it is written, a run of the rules `selection` checks.
     pub fn of(config: &HekiConfig, selection: &RuleSelection) -> Self {
-        let mut run = Self::default();
+        let (config, mut run) = (config.as_written(), Self::default());
         for (kind, names) in declared(config) {
             run.declared += names.len();
             for i in 0..names.len() {

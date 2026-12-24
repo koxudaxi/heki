@@ -547,7 +547,8 @@ Modules named one function at a time:
   judges. They are the places the contract would report if it allowed nobody. A place in a private
   helper counts there, not at the callers. A class's own initialization is not counted, nor is a
   write to an object being built that `fresh-objects` allows: no contract judges them. An import of
-  a module the project does not have is not counted either.
+  a module below a package of the project that no analyzed file defines is counted when the contract
+  forbids imports, and not when it only lists the modules it allows, since it does not judge that one.
 - Unresolved counts the places that may be of the contract, where heki cannot tell the type of the
   object, or the module an import loads. They are the places it would report with
   `unresolved = "report"`, whatever its `unresolved` says, so the number is an upper bound: such an

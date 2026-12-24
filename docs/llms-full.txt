@@ -1738,10 +1738,13 @@ as renamed keeps its findings, unless it moves out of the
 in its new place, so its findings are new.
 
 A finding of a contract is an old one only when `<ref>` had it under the same contract: one of the
-same kind and `name`. Contracts of a kind that share a name are compared in their order, so give each
-a name of its own. A contract the change adds, or edits so that it forbids more, shows what it finds in
-the old code too, and a file that moves behind another wall shows what it breaks there. A note names
-each contract `<ref>` does not have:
+same kind and `name`. Contracts of a kind that share a name are compared in their order, so give
+each a name of its own. A table that stands for
+[one contract for each package](https://heki.koxudaxi.dev/contracts/advanced/#one-contract-for-each-package) is compared
+package by package, and a package that `<ref>` has under another name keeps its old findings. A
+contract the change adds, or edits so that it forbids more, shows what it finds in the old code too,
+and a file that moves behind another wall shows what it breaks there. A note names each contract
+`<ref>` does not have:
 
 ```text
 note: `origin/main` has no contract `order-status`, so its reports in code this change does not touch are shown too
@@ -1825,7 +1828,7 @@ error: this change adds the baseline entry shop/web/admin.py::reopen MUT201 `sho
 
 | The change touches | Fails the run | Passes |
 | --- | --- | --- |
-| A contract | One of `<ref>` is removed or has another value in a key, once defaults and groups are written out | One it adds. One that moves to another file, or whose list has the same entries in another order, where the order means nothing (it does in `layers`) |
+| A contract | One of `<ref>` is removed or has another value in a key, once defaults and groups are written out | One it adds. A new package below a table with a `{name}`. One that moves to another file, or whose list has the same entries in another order, where the order means nothing (it does in `layers`) |
 | Another setting | Any key of the configuration with another value, or with its entries in another order where the order means something, as in `[[ecosystem]]` and `src`. The excludes of Ruff that heki takes over, the test files of pytest's settings, and `project.requires-python` where it selects another Python version. The metadata that decides how modules are named and which files a build ships: `project.name`, the members of a workspace, and the packages and modules in the build settings | Other metadata in `pyproject.toml`, such as the version or the dependencies |
 | The baseline | An entry it adds, also one of another rule for the same code, or one that allows more sites. A file written in an older version | An entry it removes, one that allows fewer sites, one that goes with a file Git shows as renamed, and those of the contracts it adds, for the violations the run finds of these contracts alone |
 | An ignore file | A pattern it adds, edits or moves, or a `!` pattern it removes, whatever files it matches | Any other pattern it removes, comments and blank lines |
@@ -7045,16 +7048,16 @@ module body of the importer that runs it.
   with or without an `ImportError` handler around it. `importlib.import_module` and
   `__import__` with a constant name count as imports of that module.
 - `import a.b.c` imports `a.b.c`, not `a` or `a.b`, which it loads first. `from a.b import c`
-  imports the submodule `a.b.c` when the package has one and binds no `c` before importing it,
-  and `a.b` otherwise. A module below a package of the project that no analyzed file defines is
-  left out of the run or missing. Its import breaks a contract that forbids that module, or a name
-  the import takes of it, by `forbid-imports`, `layers`, `entry-packages`, or `relative-imports`,
-  and none that only lists the modules it allows. `from a.b import c` of a name `a.b` binds nowhere
-  still imports `a.b`, and may import a module `a.b.c` outside the project's files (a compiled
-  extension module). A contract that forbids `a.b.c` reports the import either way. When the
-  package binds `c` to an object of its submodule after importing it (`from .c import c`),
-  `from a.b import c` imports `a.b`, and also `a.b.c` while the package has not run that binding
-  yet.
+  imports the submodule `a.b.c` when the package has one and binds no `c` before importing it, and
+  `a.b` otherwise. A module below a package of the project that no analyzed file defines is left
+  out of the run or missing. Its import breaks a contract that forbids that module, or a name the
+  import takes of it, by `forbid-imports`, `layers`, `independent`, `entry-packages`, or
+  `relative-imports`, and none that only lists the modules it allows. `from a.b import c` of a name
+  `a.b` binds nowhere still imports `a.b`, and may import a module `a.b.c` outside the project's
+  files (a compiled extension module). A contract that forbids `a.b.c` reports the import either
+  way. When the package binds `c` to an object of its submodule after importing it
+  (`from .c import c`), `from a.b import c` imports `a.b`, and also `a.b.c` while the package has
+  not run that binding yet.
 - One report per import and module. A report's target, which a
   [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) counts it by, is the module imported.
 - With `reach = "import-time"` or `"all"`, each module reached is reported once per importer, at
@@ -8192,7 +8195,8 @@ Modules named one function at a time:
   judges. They are the places the contract would report if it allowed nobody. A place in a private
   helper counts there, not at the callers. A class's own initialization is not counted, nor is a
   write to an object being built that `fresh-objects` allows: no contract judges them. An import of
-  a module the project does not have is not counted either.
+  a module below a package of the project that no analyzed file defines is counted when the contract
+  forbids imports, and not when it only lists the modules it allows, since it does not judge that one.
 - Unresolved counts the places that may be of the contract, where heki cannot tell the type of the
   object, or the module an import loads. They are the places it would report with
   `unresolved = "report"`, whatever its `unresolved` says, so the number is an upper bound: such an
@@ -8687,11 +8691,11 @@ contract with its value:
 - **`independent`.** `independent = ["org.{domain}.api.*", "org.{domain}.jobs.*"]` keeps the two
   parts of each package apart. To keep the packages apart, list them without a name
   ([Independent packages](https://heki.koxudaxi.dev/contracts/imports/#independent-packages)).
-- **One table.** In a baseline, in `--record-contract`, and in `heki inspect --contracts` the table
-  is one contract under its own name, and a place that two of its values share counts once. An
-  entry that matches nothing, or that allows nothing (`unused-allowances`), is told once, when it
-  does so for every value, with the reason of one of them. A package without a `store` gives no
-  warning.
+- **One table.** In a baseline, in `--record-contract`, in the number of declared contracts, and in
+  `heki inspect --contracts` the table is one contract under its own name, and a place that two of
+  its values share counts once. An entry that matches nothing, or that allows nothing
+  (`unused-allowances`), is told once, when it does so for every value, with the reason of one of
+  them. A package without a `store` gives no warning.
 - **Groups, `include`, and defaults.** They are written out first, so an entry with a name may come
   from any of them.
 
