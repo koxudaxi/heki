@@ -759,6 +759,22 @@ fn the_places_of_an_effect_boundary_are_those_its_search_meets() {
     assert!(all.iter().all(|&sum| sum > 10), "{all:?}");
 }
 
+/// The one report on a function that changes its parameters counts each place that does.
+#[test]
+fn a_changed_parameter_counts_where_it_is_changed() {
+    let p = Project::new("coverage_parameters");
+    p.write(
+        "app.py",
+        "import time\n\n\ndef run(xs: list[int]) -> None:\n    xs.append(1)\n    xs.clear()\n    time.sleep(1)\n",
+    )
+    .write(
+        "heki.toml",
+        "[[effect-boundaries]]\nname = \"pure\"\nscopes = [\"app.run\"]\nforbid = [\"mutates-params\"]\n",
+    );
+    assert_eq!(reports(&p, "EFF201").len(), 1);
+    assert_eq!(counted(&p), [Value::Null, json!(3), json!(0), json!(2)]);
+}
+
 /// The checked places of an `invalidation` contract are the writes it reports when no code calls
 /// an invalidator and nobody is exempt.
 #[test]
