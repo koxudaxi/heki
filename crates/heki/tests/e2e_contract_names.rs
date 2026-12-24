@@ -1459,6 +1459,15 @@ fn a_value_is_a_name_an_import_can_write() {
         "[[import-boundaries]]\nname = \"no-os\"\nimporters = [\"org.{part}.*\"]\nexclude = [\"org.{part}\"]\nforbid-imports = [\"os\"]\n",
     );
     assert_eq!(diagnostics(&p, &[]).len(), 0);
+    // A sign that joins two letters is no letter itself.
+    let joined = "\u{915}\u{94d}\u{937}";
+    packages(&p, &[joined], &[("api.py", "import os\n")]);
+    let found = told(&p);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].contains(&format!("`no-os[{joined}]`")),
+        "{found:?}"
+    );
 }
 
 /// A table whose names have no value is no contract: its text is no glob that code may match. Its

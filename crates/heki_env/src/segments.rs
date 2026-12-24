@@ -299,9 +299,11 @@ pub fn first_name(text: &str) -> Option<&str> {
     })
 }
 
+/// Whether `text` may be a Python identifier: any character that is not ASCII counts as a part of
+/// one, so that no package an import can name goes without its contract.
 fn is_identifier(text: &str) -> bool {
-    text.starts_with(|c: char| c == '_' || c.is_alphabetic())
-        && text.chars().all(|c| c == '_' || c.is_alphanumeric())
+    text.starts_with(|c: char| !c.is_ascii_digit())
+        && (text.chars()).all(|c| c == '_' || c.is_ascii_alphanumeric() || !c.is_ascii())
 }
 
 /// Whether `text` holds a character of the glob syntax.
