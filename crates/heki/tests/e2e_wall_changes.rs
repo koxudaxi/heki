@@ -240,6 +240,19 @@ fn an_edited_or_removed_contract_is_refused() {
     r.refuses(&[&removes("order-status"), &removes("order-total")]);
 }
 
+/// The reason of a contract is part of it, as its message is.
+#[test]
+fn an_edit_of_what_a_contract_says_of_itself_is_refused() {
+    for key in ["message", "rationale"] {
+        let says = |text: &str| format!("{STATUS}{key} = \"{text}\"\n");
+        let r = Repo::new(&format!("says_{key}"), &[("heki.toml", &says("One flow."))]);
+        r.edit(&[("heki.toml", &says("Any flow."))]);
+        r.refuses(&[&format!(
+            "this change edits the write-owners contract `order-status` (`{key}`), which `HEAD` checks"
+        )]);
+    }
+}
+
 #[test]
 fn one_of_two_contracts_with_one_name_is_no_cover_for_the_other() {
     let twice = format!("{STATUS}\n{}", TOTAL.replace("order-total", "order-status"));
