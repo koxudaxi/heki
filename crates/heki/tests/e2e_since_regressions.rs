@@ -1184,3 +1184,38 @@ fn a_run_names_every_settings_file_the_change_edits() {
     let stderr = r.fails_on(&[], &["app.py:5:5: EFF101"]);
     assert!(stderr.contains("edits `pyproject.toml`"), "{stderr}");
 }
+
+/// The workspace and build tables decide the names of modules and which files are shipped.
+#[test]
+fn a_run_names_an_edit_of_each_workspace_and_build_table() {
+    let project = "[project]\nname = \"t\"\n";
+    let r = Repo::new(
+        "tables",
+        &[("app.py", "x = 1\n"), ("pyproject.toml", project)],
+    );
+    for (table, is_named) in [
+        ("[tool.uv.workspace]\nmembers = [\"packages/*\"]", true),
+        ("[tool.pdm.workspace]\nmembers = [\"packages/*\"]", true),
+        ("[tool.hatch.envs.dev]\nworkspace.members = [\"lib\"]", true),
+        (
+            "[tool.hatch.build.targets.wheel]\nsources = [\"lib\"]",
+            true,
+        ),
+        ("[tool.setuptools.package-dir]\n\"\" = \"lib\"", true),
+        ("[tool.uv.build-backend.data]\npurelib = \"lib\"", true),
+        ("[tool.hatch.version]\npath = \"app.py\"", false),
+        ("[tool.pdm.scripts]\nstart = \"app.py\"", false),
+        ("[tool.uv.sources]\nlib = { path = \"lib\" }", false),
+    ] {
+        r.edit(&[
+            ("app.py", "x = 2\n"),
+            ("pyproject.toml", &format!("{project}\n{table}\n")),
+        ]);
+        let stderr = r.passes(&[]);
+        assert_eq!(
+            stderr.contains("this change edits `pyproject.toml`"),
+            is_named,
+            "{table}: {stderr}"
+        );
+    }
+}
