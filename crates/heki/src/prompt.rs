@@ -408,11 +408,43 @@ fn selection_flags(selectors: &Selectors) -> String {
         ("--extend-select", &selectors.extend_select),
         ("--ignore", &selectors.ignore),
     ] {
-        if !list.is_empty() {
-            let _ = write!(out, " {flag} {}", list.join(","));
+        if let Some(value) = shell_safe_selector(list) {
+            let _ = write!(out, " {flag} {value}");
         }
     }
     out
+}
+
+/// The characters a shell reads specially outside quotes, so a value holding one is quoted.
+const SHELL_METACHARACTERS: &str = "|&;<>()$`\\\"'*?[]{}!#~";
+
+/// One selector list as the value its option takes: each entry splits on `,`, each part is trimmed
+/// of ASCII whitespace, empty parts drop, and the parts join with `,`. The joined value is wrapped
+/// in double quotes when it still holds whitespace or a shell metacharacter, escaping `\` and `"`.
+/// `None` when the list names no rule, so the flag is left out.
+fn shell_safe_selector(list: &[String]) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    for entry in list {
+        for part in entry.split(',') {
+            let part = part.trim_matches(|c: char| c.is_ascii_whitespace());
+            if !part.is_empty() {
+                parts.push(part.to_owned());
+            }
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let joined = parts.join(",");
+    if joined
+        .chars()
+        .any(|c| c.is_ascii_whitespace() || SHELL_METACHARACTERS.contains(c))
+    {
+        let escaped = joined.replace('\\', "\\\\").replace('"', "\\\"");
+        Some(format!("\"{escaped}\""))
+    } else {
+        Some(joined)
+    }
 }
 
 impl Prompt {
@@ -428,7 +460,7 @@ impl Prompt {
         write_rules(&mut out, &self.rules);
         write_diagnostics(&mut out, &self.diagnostics, &self.configuration);
         out.push_str("\n## How to answer\n\n");
-        for line in self.guidance {
+        for line in &self.guidance {
             let _ = writeln!(out, "- {line}");
         }
         Ok(out)

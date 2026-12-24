@@ -312,6 +312,14 @@ fn the_guidance_of_a_cli_selection_names_the_fix_command_with_it() {
         "{guidance}"
     );
 
+    // A selector list with spaces inside an entry joins to one argument the shell keeps whole.
+    let spaced = prompt(&p, &["--generate-prompt", "--select", "OPT101, EFF101"]);
+    let spaced_guidance = section(&spaced, "How to answer");
+    assert!(
+        spaced_guidance.contains("`heki check --fix --select OPT101,EFF101`"),
+        "{spaced_guidance}"
+    );
+
     let plain = prompt(&p, &["--generate-prompt"]);
     let plain_guidance = section(&plain, "How to answer");
     assert!(
