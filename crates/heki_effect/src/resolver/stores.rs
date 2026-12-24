@@ -31,6 +31,7 @@ use crate::library_types::view::LibraryTypes;
 use crate::types::{Added, Change, Container, Obj, Opening, Ty};
 use crate::{ModuleInput, NameEnds};
 
+use heki_ir::small::{SmallMap, SmallSet};
 use heki_ir::walk::{
     Answer, Budget, Closure, Def, Facts, FnShape, Join, KeySet, Metered, Sparse, Tallied, Use,
     Visit, fixpoint, reach,
@@ -43,7 +44,6 @@ use heki_kb::{EffectiveEcosystemKb, FieldItems, StubLayers};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::{Borrow, Cow};
 use std::cell::{OnceCell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
@@ -393,28 +393,28 @@ enum Named {
 /// into.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Joins {
-    every: BTreeMap<StoreTarget, Stored>,
+    every: SmallMap<StoreTarget, Stored>,
     /// The stores that establish a type: the module body's of a global, `__init__`'s or
     /// `__post_init__`'s through `self` of an attribute.
-    establishing: BTreeMap<StoreTarget, Stored>,
+    establishing: SmallMap<StoreTarget, Stored>,
     /// The classes, by qualname, whose instances get attributes heki cannot name.
-    any: BTreeSet<String>,
+    any: SmallSet<String>,
     /// The classes of `any` whose instances may get an attribute they did not have: a store
     /// under a name heki cannot read, not one under a key of an instance's namespace.
-    adding: BTreeSet<String>,
+    adding: SmallSet<String>,
     /// The classes whose `__setstate__` restores attributes heki cannot name from its state.
-    restoring: BTreeSet<String>,
+    restoring: SmallSet<String>,
     /// A store binds a global of the module heki cannot name.
     any_global: bool,
     /// The names a store rebinds to what an in-place operator gives on their own value.
-    in_place: BTreeSet<StoreTarget>,
+    in_place: SmallSet<StoreTarget>,
     /// The attributes a store binds otherwise than through `self` in a method of their class,
     /// or to a value that may be `None` ([`ClassDecl::unowned_attrs`]).
-    unowned: BTreeSet<StoreTarget>,
+    unowned: SmallSet<StoreTarget>,
     /// What changes in place add to the objects of names the code changes through a load
     /// typed by the name alone (a global read through the module's own object): joined into
     /// their type once it is established.
-    added: BTreeMap<StoreTarget, Added>,
+    added: SmallMap<StoreTarget, Added>,
 }
 
 impl Join for Joins {
@@ -605,21 +605,21 @@ impl Joins {
 /// them.
 #[derive(Debug, Default, PartialEq)]
 struct Decided {
-    globals: BTreeMap<String, Ty>,
+    globals: SmallMap<String, Ty>,
     /// [`SparseDecls::late_globals`].
-    late_globals: BTreeMap<String, Option<Ty>>,
-    attrs: BTreeMap<String, BTreeMap<String, AttrStore>>,
-    any: BTreeSet<String>,
-    adding: BTreeSet<String>,
+    late_globals: SmallMap<String, Option<Ty>>,
+    attrs: SmallMap<String, SmallMap<String, AttrStore>>,
+    any: SmallSet<String>,
+    adding: SmallSet<String>,
     /// The classes whose `__setstate__` restores its state and whose instances get no other
     /// attribute heki cannot name ([`ClassDecl::restores_state`]).
-    restoring: BTreeSet<String>,
+    restoring: SmallSet<String>,
     /// The classes whose `__setstate__` restores its state, whatever else their instances get
     /// ([`RestoreStores::whole_state`]).
-    whole_state: BTreeSet<String>,
-    in_place: BTreeMap<String, BTreeSet<String>>,
-    unowned: BTreeMap<String, BTreeSet<String>>,
-    annotated: BTreeMap<String, BTreeSet<String>>,
+    whole_state: SmallSet<String>,
+    in_place: SmallMap<String, SmallSet<String>>,
+    unowned: SmallMap<String, SmallSet<String>>,
+    annotated: SmallMap<String, SmallSet<String>>,
 }
 
 /// Whether the module's stores into `attr` of `class` decide nothing of the attribute's type:
@@ -696,8 +696,8 @@ impl Decided {
                 out.globals.insert(name.clone(), t.cloned());
             }
         }
-        let classes: BTreeSet<&String> = self.attrs.keys().chain(fallback.attrs.keys()).collect();
-        let none = BTreeMap::new();
+        let classes: SmallSet<&String> = self.attrs.keys().chain(fallback.attrs.keys()).collect();
+        let none = SmallMap::new();
         for class in classes {
             let (own, other) = (
                 self.attrs.get(class).unwrap_or(&none),
@@ -863,33 +863,33 @@ struct AllByName<'f> {
 /// What the stores of a function bind in other modules, by name.
 #[derive(Default)]
 struct Foreign {
-    globals: BTreeMap<String, ForeignStore>,
-    attrs: BTreeMap<String, BTreeMap<String, ForeignStore>>,
-    unnamed: BTreeSet<String>,
-    untyped: BTreeSet<String>,
-    untyped_on_instances: BTreeSet<String>,
-    untyped_on: BTreeMap<String, BTreeMap<String, bool>>,
-    through_loads: BTreeMap<String, BTreeSet<(String, String)>>,
-    unfollowed: BTreeSet<String>,
-    untyped_callables: BTreeSet<String>,
-    param_callables: BTreeSet<(String, u8, String)>,
-    param_globals: BTreeMap<(String, u8, String), ForeignStore>,
-    tied_stores: BTreeSet<(StoreTie, TiedName, bool)>,
-    untyped_past_guard: BTreeSet<String>,
+    globals: SmallMap<String, ForeignStore>,
+    attrs: SmallMap<String, SmallMap<String, ForeignStore>>,
+    unnamed: SmallSet<String>,
+    untyped: SmallSet<String>,
+    untyped_on_instances: SmallSet<String>,
+    untyped_on: SmallMap<String, SmallMap<String, bool>>,
+    through_loads: SmallMap<String, SmallSet<(String, String)>>,
+    unfollowed: SmallSet<String>,
+    untyped_callables: SmallSet<String>,
+    param_callables: SmallSet<(String, u8, String)>,
+    param_globals: SmallMap<(String, u8, String), ForeignStore>,
+    tied_stores: SmallSet<(StoreTie, TiedName, bool)>,
+    untyped_past_guard: SmallSet<String>,
     untyped_unnamed: bool,
     untyped_unnamed_past_guard: bool,
-    untyped_deleted: BTreeSet<String>,
-    deleted_attrs: BTreeMap<String, BTreeSet<String>>,
-    any_module_globals: BTreeSet<String>,
-    on_classes: BTreeSet<StoredName>,
-    unnamed_on_classes: BTreeSet<(String, bool)>,
-    thawed_configs: BTreeSet<String>,
-    handed_on: BTreeSet<String>,
+    untyped_deleted: SmallSet<String>,
+    deleted_attrs: SmallMap<String, SmallSet<String>>,
+    any_module_globals: SmallSet<String>,
+    on_classes: SmallSet<StoredName>,
+    unnamed_on_classes: SmallSet<(String, bool)>,
+    thawed_configs: SmallSet<String>,
+    handed_on: SmallSet<String>,
     hook_sites: Vec<HookSite>,
-    handed_classes: BTreeSet<(String, u8, String)>,
-    handed_instances: BTreeSet<(String, u8, String)>,
-    state_set_through: BTreeSet<(String, String)>,
-    state_set_on: BTreeSet<String>,
+    handed_classes: SmallSet<(String, u8, String)>,
+    handed_instances: SmallSet<(String, u8, String)>,
+    state_set_through: SmallSet<(String, String)>,
+    state_set_on: SmallSet<String>,
     unnamed_stores: UnnamedStores,
     /// The module binds a global through its own module object that its declarations do not name
     /// ([`ModuleDecls::binds_unnamed`]).
@@ -960,7 +960,7 @@ impl Foreign {
                     let attrs = attrs
                         .into_iter()
                         .filter_map(|(attr, s)| Some((attr, stored(s)?)));
-                    (class, attrs.collect::<BTreeMap<_, _>>())
+                    (class, attrs.collect::<SmallMap<_, _>>())
                 })
                 .filter(|(_, attrs)| !attrs.is_empty())
                 .collect(),
@@ -973,8 +973,8 @@ impl Foreign {
             untyped_callables: self.untyped_callables,
             param_callables: self.param_callables,
             tied_stores: self.tied_stores,
-            handed_unknown: BTreeSet::new(),
-            escaped: BTreeSet::new(),
+            handed_unknown: SmallSet::new(),
+            escaped: SmallSet::new(),
             untyped_past_guard: self.untyped_past_guard,
             untyped_unnamed: self.untyped_unnamed,
             untyped_unnamed_past_guard: self.untyped_unnamed_past_guard,
@@ -989,7 +989,7 @@ impl Foreign {
             handed_classes: self.handed_classes,
             handed_instances: self.handed_instances,
             state_set_through: self.state_set_through,
-            handed_modules: BTreeSet::new(),
+            handed_modules: SmallSet::new(),
             param_globals: (self.param_globals.into_iter())
                 .filter_map(|((function, param, name), s)| {
                     Some(ParamGlobal {
@@ -1000,7 +1000,7 @@ impl Foreign {
                     })
                 })
                 .collect(),
-            handed_params: BTreeSet::new(),
+            handed_params: SmallSet::new(),
             state_set_on: self.state_set_on,
             unnamed_stores: self.unnamed_stores,
         };
@@ -1154,7 +1154,7 @@ fn record_stores(
             });
         }
         // The globals bound to a container, and those of them whose object the module hands on.
-        let containers: BTreeSet<String> = (first.iter().flat_map(|f| &f.own.every))
+        let containers: SmallSet<String> = (first.iter().flat_map(|f| &f.own.every))
             .filter_map(|(target, stored)| match (target, stored) {
                 (StoreTarget::Global(name), Stored::Of(t)) if t.holds_container() => {
                     Some(name.clone())
@@ -1208,7 +1208,7 @@ fn record_stores(
         // its body binds: the tables hold for what the hook serves (`ModuleDecls::lazy_listing`).
         let constants = &input.ir.constants;
         let hook_cache_tables = (body.filter(|_| constants.dynamic && constants.getattr_rebinds))
-            .map_or_else(BTreeMap::new, |body| {
+            .map_or_else(SmallMap::new, |body| {
                 let fixed = Unfixed {
                     dynamic: false,
                     ..unfixed.clone()
@@ -1223,7 +1223,7 @@ fn record_stores(
                 ));
                 whole.into_iter().chain(keys).collect()
             });
-        let (tables, key_tables) = split_tables(body.map_or_else(BTreeMap::new, |body| {
+        let (tables, key_tables) = split_tables(body.map_or_else(SmallMap::new, |body| {
             tables(
                 decls,
                 body,
@@ -1233,7 +1233,7 @@ fn record_stores(
                 &constants.tables,
             )
         }));
-        let declaring: BTreeMap<String, Ty> = decided
+        let declaring: SmallMap<String, Ty> = decided
             .globals
             .keys()
             .filter_map(|name| {
@@ -1318,16 +1318,16 @@ fn module_member(cx: &TypeCtx<'_>, module: Ty, name: &str) -> Option<Ty> {
 #[derive(Default)]
 struct Handed {
     /// [`StoresElsewhere::handed_params`].
-    params: BTreeSet<(String, u8, String, u8)>,
+    params: SmallSet<(String, u8, String, u8)>,
     /// [`StoresElsewhere::handed_unknown`].
-    unknown: BTreeSet<(String, u8)>,
+    unknown: SmallSet<(String, u8)>,
     /// The project classes a call hands by name to a parameter a function stores an attribute
     /// of ([`StoresElsewhere::handed_classes`]).
-    classes: BTreeSet<(String, u8, String)>,
+    classes: SmallSet<(String, u8, String)>,
     /// [`StoresElsewhere::handed_modules`].
-    modules: BTreeSet<(String, u8, String)>,
+    modules: SmallSet<(String, u8, String)>,
     /// [`StoresElsewhere::escaped`].
-    escaped: BTreeSet<String>,
+    escaped: SmallSet<String>,
     /// The module puts another object in its place (`sys.modules[__name__] = Api()`).
     replaces_module: bool,
 }
@@ -1853,9 +1853,9 @@ const TABLE_ENTRIES: usize = crate::types::MAX_NAMED;
 /// ([`tables`]): a table one of whose values is a named object ([`holds_named`]) keeps the types
 /// of its values, any other only its keys, each with an unknown value.
 fn split_tables(
-    all: BTreeMap<String, Table>,
-) -> (BTreeMap<String, Table>, BTreeMap<String, Table>) {
-    let (whole, keys): (BTreeMap<_, _>, BTreeMap<_, _>) =
+    all: SmallMap<String, Table>,
+) -> (SmallMap<String, Table>, SmallMap<String, Table>) {
+    let (whole, keys): (SmallMap<_, _>, SmallMap<_, _>) =
         (all.into_iter()).partition(|(_, table)| table.iter().any(|(_, t)| holds_named(t)));
     let keys = (keys.into_iter())
         .map(|(name, table)| {
@@ -1893,9 +1893,9 @@ fn tables(
     types: &Inferred,
     unfixed: &Unfixed<'_>,
     changed: &FxHashSet<&str>,
-    fixed: &BTreeSet<String>,
-) -> BTreeMap<String, Table> {
-    let mut out = BTreeMap::new();
+    fixed: &std::collections::BTreeSet<String>,
+) -> SmallMap<String, Table> {
+    let mut out = SmallMap::new();
     let mut known = Known::default();
     let stores = heki_ir::GlobalStores::of(std::slice::from_ref(body.f));
     let shape = &body.shape;
@@ -2011,7 +2011,7 @@ fn literal_keys(shape: &FnShape<'_>, value: VarId) -> Option<Vec<(Box<str>, Opti
 /// display it was built from.
 #[derive(Default)]
 struct Known {
-    by_name: BTreeMap<String, Table>,
+    by_name: SmallMap<String, Table>,
     by_display: FxHashMap<VarId, Table>,
 }
 
@@ -3745,7 +3745,7 @@ impl<'i> Iterated<'_, 'i> {
     fn declared_keys(&self, var: VarId) -> Option<Vec<String>> {
         let project = self.cx.project;
         let classes = Some(self.types.get(&var)?.instance_classes()).filter(|c| !c.is_empty())?;
-        let mut keys = BTreeSet::new();
+        let mut keys = SmallSet::new();
         for class in classes {
             keys.extend(project.typed_dict_keys(&project.canonical(class))?);
         }
@@ -7312,8 +7312,8 @@ pub(super) fn calls_setstate(input: &ModuleInput<'_>) -> bool {
 /// `__setstate__`. The methods defined under one name (on both branches of an `if`, or defined
 /// again) share a declaration, so their facts join.
 fn record_restore_facts(input: &ModuleInput<'_>, cx: &TypeCtx<'_>, decls: &mut ModuleDecls) {
-    let mut keys: BTreeMap<&str, StateKeys> = BTreeMap::new();
-    let mut restores: BTreeMap<&str, RestoreStores> = BTreeMap::new();
+    let mut keys: SmallMap<&str, StateKeys> = SmallMap::new();
+    let mut restores: SmallMap<&str, RestoreStores> = SmallMap::new();
     for f in &input.ir.functions {
         let Some(class) = f.owner_class_qualname.as_deref() else {
             continue;
@@ -7348,7 +7348,7 @@ fn record_restore_facts(input: &ModuleInput<'_>, cx: &TypeCtx<'_>, decls: &mut M
 
 /// The sorted names of `a` and `b`.
 fn sorted_union(a: &[Box<str>], b: &[Box<str>]) -> Box<[Box<str>]> {
-    let names: BTreeSet<&Box<str>> = a.iter().chain(b).collect();
+    let names: SmallSet<&Box<str>> = a.iter().chain(b).collect();
     names.into_iter().cloned().collect()
 }
 
@@ -7411,7 +7411,7 @@ fn state_keys_from(cx: &TypeCtx<'_>, f: &IrFunction, this: VarId) -> StateKeys {
                 keys(DictBase::Namespace).unwrap_or(StateKeys::Open)
             }
             Some(InstKind::DictLiteral { entries, .. }) => {
-                let mut listed = Some(BTreeSet::new());
+                let mut listed = Some(SmallSet::new());
                 for entry in entries {
                     let heki_ir::DictEntry::KeyValue { key, value } = entry else {
                         return StateKeys::Open;
@@ -7432,7 +7432,7 @@ fn state_keys_from(cx: &TypeCtx<'_>, f: &IrFunction, this: VarId) -> StateKeys {
                 elems,
                 ..
             }) if elems.is_empty() => {
-                keys(DictBase::Only(BTreeSet::new())).unwrap_or(StateKeys::Open)
+                keys(DictBase::Only(SmallSet::new())).unwrap_or(StateKeys::Open)
             }
             // A comprehension with a frame of its own (before Python 3.12), called with the
             // iterator of its first `for` clause: the only call without a callee value.
@@ -7516,7 +7516,7 @@ fn frame_keys(
             budget,
             &flow,
             *dst,
-            DictBase::Only(BTreeSet::new()),
+            DictBase::Only(SmallSet::new()),
             &|v| own_value(&shape, &types, &selfs, v),
             &items,
         )
@@ -7530,7 +7530,7 @@ enum DictBase {
     /// A copy of the instance's namespace.
     Namespace,
     /// The keys listed: a display of string keys, or an empty dict.
-    Only(BTreeSet<Box<str>>),
+    Only(SmallSet<Box<str>>),
     /// A display with a key heki cannot read.
     Unlisted,
 }
@@ -7555,16 +7555,16 @@ fn dict_keys(
 ) -> Option<StateKeys> {
     let f = shape.f;
     let (copies_namespace, mut listed, mut unlisted) = match base {
-        DictBase::Namespace => (true, BTreeSet::new(), false),
+        DictBase::Namespace => (true, SmallSet::new(), false),
         DictBase::Only(keys) => (false, keys, false),
-        DictBase::Unlisted => (false, BTreeSet::new(), true),
+        DictBase::Unlisted => (false, SmallSet::new(), true),
     };
     let flow = || flow.get_or_init(|| StateFlow::of(shape));
-    let mut added = BTreeSet::<Box<str>>::new();
+    let mut added = SmallSet::<Box<str>>::new();
     // Each key deleted, with the block and the place in it of the deletion.
     let mut deleted: Vec<(Box<str>, BlockId, u32)> = Vec::new();
     let mut returns: Vec<BlockId> = Vec::new();
-    let mut entries_left_out: Option<BTreeSet<Box<str>>> = None;
+    let mut entries_left_out: Option<SmallSet<Box<str>>> = None;
     let mut held: Vec<VarId> = Vec::new();
     // The blocks of the stores of namespace entries.
     let mut entry_stores: Vec<BlockId> = Vec::new();
@@ -7672,7 +7672,7 @@ fn dict_keys(
     deleted
         .retain(|&(_, at, i)| !back.is_open() && !copying.contains(&at) && !raises_before(at, i));
     let removed = if deleted.is_empty() {
-        BTreeSet::new()
+        SmallSet::new()
     } else {
         let deleted = deleted.into_iter().map(|(k, at, _)| (k, at)).collect();
         flow().deleted_on_return(deleted, returns)
@@ -7828,7 +7828,7 @@ impl StateFlow {
 
     /// The keys the filters leave out of the store in block `store` of an entry of `item`: those
     /// of each filter through whose `then` edge every path to the store runs.
-    fn left_out(&self, store: BlockId, item: VarId) -> BTreeSet<Box<str>> {
+    fn left_out(&self, store: BlockId, item: VarId) -> SmallSet<Box<str>> {
         self.filters
             .iter()
             .filter(|(of, kept, _)| *of == item && self.dom.dominates(*kept, store))
@@ -7843,7 +7843,7 @@ impl StateFlow {
         &self,
         deleted: Vec<(Box<str>, BlockId)>,
         returns: Vec<BlockId>,
-    ) -> BTreeSet<Box<str>> {
+    ) -> SmallSet<Box<str>> {
         // The deletions that dominate the nearest common dominator of the returns dominate
         // each return. A return the entry does not reach never runs.
         let exit = returns
@@ -7862,8 +7862,8 @@ impl StateFlow {
 /// through the one recognition of attribute stores ([`attr_op`], [`namespace_op`]).
 /// [`RestoreStores::whole_state`] is the store walk's decision ([`Joins::restoring`]).
 fn restore_stores(cx: &TypeCtx<'_>, f: &IrFunction) -> RestoreStores {
-    let mut named: BTreeSet<Box<str>> = BTreeSet::new();
-    let mut defaults: BTreeSet<Box<str>> = BTreeSet::new();
+    let mut named: SmallSet<Box<str>> = SmallSet::new();
+    let mut defaults: SmallSet<Box<str>> = SmallSet::new();
     let mut calls_init = false;
     if let Some(this) = f.params.first() {
         let selfs = self_aliases(f, this.var);
@@ -8344,9 +8344,9 @@ fn modules_handed_to<'g>(
     key: &'g (String, u8),
     (got, handovers): (&'g HandedClasses, &'g Handovers),
     only: Option<Asker>,
-) -> BTreeSet<&'g str> {
+) -> SmallSet<&'g str> {
     let by = |by: &Asker| only.is_none_or(|o| *by == o);
-    let mut modules = BTreeSet::new();
+    let mut modules = SmallSet::new();
     // An unmetered budget is never spent: the walk ends with every parameter visited.
     let _ = reach::<_, ()>(
         budget,
@@ -8445,8 +8445,8 @@ impl StoreFallbacks {
 impl Elsewhere {
     /// The `KeyKind::GrownGlobal` keys whose answers differ in `after`: the globals, the
     /// classes, and the modules.
-    pub(super) fn changes(&self, after: &Self) -> BTreeSet<String> {
-        let mut out = BTreeSet::new();
+    pub(super) fn changes(&self, after: &Self) -> SmallSet<String> {
+        let mut out = SmallSet::new();
         out.extend(
             changed_keys(&self.globals, &after.globals)
                 .into_iter()
@@ -10804,7 +10804,7 @@ impl ProjectDecls {
                     .and_then(|(m, qualname)| Some((m.construction.as_deref()?, qualname)))
             })
             .collect();
-        let init: BTreeSet<&str> = (facts.iter().flatten())
+        let init: SmallSet<&str> = (facts.iter().flatten())
             .filter_map(|(f, qualname)| f.init.get(*qualname))
             .flatten()
             .map(String::as_str)
@@ -10932,8 +10932,8 @@ pub(crate) fn slot_stores(
     let line = |start: u32| {
         (lines.get_or_init(|| heki_ast::LineIndex::from_source(input.source))).line(start)
     };
-    let mut out: BTreeMap<(String, String, SlotPart), SlotValue> = BTreeMap::new();
-    let mut other_keys: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut out: SmallMap<(String, String, SlotPart), SlotValue> = SmallMap::new();
+    let mut other_keys: SmallSet<(String, String)> = SmallSet::new();
     let mut add = |class: &str, attr: &str, part: SlotPart, value: SlotValue| {
         let key = (class.to_owned(), attr.to_owned(), part);
         match out.get_mut(&key) {
@@ -11029,9 +11029,9 @@ pub(crate) fn slot_stores(
             if classes.is_empty() || classes.iter().any(|c| c == "typing.Any") {
                 return Some(SlotValue::Open);
             }
-            let lines = BTreeSet::from([at]);
+            let lines = SmallSet::from([at]);
             let classes = classes.into_iter().map(|c| (c, lines.clone()));
-            let mut value = SlotValue::Classes(BTreeMap::new());
+            let mut value = SlotValue::Classes(SmallMap::new());
             value.join(&SlotValue::Classes(classes.collect()));
             Some(value)
         };

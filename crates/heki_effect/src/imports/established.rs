@@ -6,11 +6,11 @@ use super::{ImportForm, ImportGraph, ImportSite, ModuleRef, Named, Spelling, Tar
 use crate::resolver::{ProjectDecls, dotted_prefixes};
 use crate::{FileSummary, ModuleInput, is_stub};
 use heki_ast::Span;
+use heki_ir::small::SmallSet;
 use heki_ir::walk::Answer;
 use heki_semantic::{RootPackage, mangling::is_private};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::{OnceCell, RefCell};
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// Why heki does not establish that an import loads the project file it resolves to.
@@ -102,9 +102,9 @@ pub(super) fn namespace_submodule(
 
 /// [`super::ModuleImports::guarded_names`] of `input`: a name that a package binds under a guard
 /// only may be a directory or a file below it otherwise.
-pub(super) fn guarded_names(input: &ModuleInput<'_>) -> BTreeSet<String> {
+pub(super) fn guarded_names(input: &ModuleInput<'_>) -> SmallSet<String> {
     if !input.is_package {
-        return BTreeSet::new();
+        return SmallSet::new();
     }
     let declared = (input.semantic.scopes.iter()).flat_map(|scope| &scope.global_decls);
     let bound = (input.semantic.scopes[0].bindings.iter()).map(|binding| &binding.name);

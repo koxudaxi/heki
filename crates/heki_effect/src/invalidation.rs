@@ -23,11 +23,11 @@ use crate::{
     CallSite, Delivery, EffectSummary, Facts, FuncKey, ProjectIndex, SharedChain, WriteKind,
 };
 use heki_ast::{Place, Span};
+use heki_ir::small::SmallSet;
 use heki_ir::walk::{self, And, Answer, Budget, FnShape, Join, Sparse, Visit, fixpoint, reach};
 use heki_ir::{BlockId, ConstLiteral, InstKind, IrFunction, Terminator, VarId};
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
 
 mod covered;
 mod handled;
@@ -117,10 +117,10 @@ impl Reach {
 /// The object one point of a function is about, by the places the function gets it from
 /// (`crate::guarded::origin::Root`): two sets with a root in common may be one object. `None`:
 /// it may be any object.
-pub(crate) type Holders = Option<BTreeSet<Root>>;
+pub(crate) type Holders = Option<SmallSet<Root>>;
 
 /// Whether the object `on` may be the one of `other`.
-fn may_be(on: &Holders, other: &BTreeSet<Root>) -> bool {
+fn may_be(on: &Holders, other: &SmallSet<Root>) -> bool {
     on.as_ref().is_none_or(|on| !on.is_disjoint(other))
 }
 
@@ -852,7 +852,7 @@ pub(crate) fn analyze(
 }
 
 /// The objects of a function told apart, the written ones first.
-fn objects(events: &Events) -> Vec<&BTreeSet<Root>> {
+fn objects(events: &Events) -> Vec<&SmallSet<Root>> {
     let written = events.writes.iter().map(|(_, _, on)| on);
     let handed = events
         .calls
@@ -1202,7 +1202,7 @@ pub(crate) fn propagate_facts(
         some: every_path(Asked::Some, handled),
         every: every_path(Asked::Every, handled),
     });
-    let mut unmet: BTreeSet<UnmetWrite> = BTreeSet::new();
+    let mut unmet: SmallSet<UnmetWrite> = SmallSet::new();
     // The contracts whose writes the function's exemption leaves unannounced.
     let mut exempt_unannounced = 0;
     // The function's own writes leave out the contracts it is an exempt writer of already.
@@ -1375,7 +1375,7 @@ pub fn reach_across(reach: Reach, bc: &crate::BoundCallee) -> Reach {
 
 /// One unmet write per original write, call, and written object: the shortest chain of the
 /// ones that reach it (diamonds of private helpers would otherwise multiply them).
-fn shortest_chains(set: BTreeSet<UnmetWrite>) -> BTreeSet<UnmetWrite> {
+fn shortest_chains(set: SmallSet<UnmetWrite>) -> SmallSet<UnmetWrite> {
     let key = |w: &UnmetWrite| {
         (
             w.contract,

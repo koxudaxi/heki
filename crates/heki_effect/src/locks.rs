@@ -34,6 +34,7 @@ use crate::{
 };
 use crate::{callgraph, owned_chain};
 use heki_ast::Span;
+use heki_ir::small::{SmallMap, SmallSet};
 use heki_ir::walk::{Answer, FnShape};
 use heki_ir::{
     BlockId, ConstLiteral, DominatorTree, Inst, InstKind, IrFunction, Terminator, UnaryOpKind,
@@ -42,10 +43,8 @@ use heki_ir::{
 use heki_kb::ExecEffectKind;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
-use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 /// In [`LockFacts::gives_back`]: a lock handed on that no name reaches. It may be any lock.
 pub const ANY_LOCK: ObjRef = ObjRef::Global(String::new());
@@ -133,15 +132,15 @@ pub struct LockAcquire {
 pub struct OwnerTests {
     /// For a lock held by a parameter (`self._lock`): the attributes of that object tested
     /// (`if self._closed: return`).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub attrs: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub attrs: SmallSet<String>,
     /// For a lock held by a parameter: the project methods called on that object whose result
     /// is tested (`if self._owns_lock(): return`); what they read counts as tested.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub calls: BTreeSet<FuncKey>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub calls: SmallSet<FuncKey>,
     /// The module globals (fully qualified) tested (`if _LIB is not None: return _LIB`).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub globals: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub globals: SmallSet<String>,
 }
 
 impl LockAcquire {
@@ -159,27 +158,23 @@ impl LockAcquire {
 pub struct LockFacts {
     /// The locks the function takes when its body runs, itself or through the calls that run
     /// there on its thread or task, in its own names.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub acquires: BTreeMap<ObjRef, LockAcquire>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub acquires: SmallMap<ObjRef, LockAcquire>,
     /// The module globals and closure variables the function may bind or delete, itself or
     /// through its calls. The attributes of parameters it may bind are in
     /// `EffectSummary::mutated_param_paths`.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub rebinds: BTreeSet<ObjRef>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub rebinds: SmallSet<ObjRef>,
     /// The locks the function may give back where it has not taken them, itself or through the
     /// calls it makes and the threads and tasks it starts, in its own names or as [`ANY_LOCK`]
     /// ([`unheld_releases`]): a helper releasing its caller's lock, or a signal to another thread.
     /// A caller holding one no longer certainly holds it after the call, and the function takes
     /// none of them on every return.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub gives_back: BTreeSet<ObjRef>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub gives_back: SmallSet<ObjRef>,
 }
 
-pub(crate) static NO_LOCK_FACTS: LockFacts = LockFacts {
-    acquires: BTreeMap::new(),
-    rebinds: BTreeSet::new(),
-    gives_back: BTreeSet::new(),
-};
+pub(crate) static NO_LOCK_FACTS: LazyLock<LockFacts> = LazyLock::new(LockFacts::default);
 
 impl LockFacts {
     /// The function may give back `lock`, which it then takes on no return.
@@ -289,16 +284,15 @@ pub fn unheld_releases(shape: &FnShape<'_>, steps: &LockSteps) -> Vec<ObjRef> {
 /// Add one more acquisition of `lock`: the guards, tests, and calls every acquisition needs,
 /// whether one is attempted on every return, and the shortest chain of those that are, if any.
 pub(crate) fn add_acquisition(
-    acquires: &mut BTreeMap<ObjRef, LockAcquire>,
+    acquires: &mut SmallMap<ObjRef, LockAcquire>,
     lock: ObjRef,
     acq: LockAcquire,
 ) {
-    match acquires.entry(lock) {
-        Entry::Vacant(e) => {
-            e.insert(acq);
+    match acquires.get_mut(&lock) {
+        None => {
+            acquires.insert(lock, acq);
         }
-        Entry::Occupied(mut e) => {
-            let cur = e.get_mut();
+        Some(cur) => {
             cur.guards.inputs.retain(|g| acq.guards.inputs.contains(g));
             // The tests on the way to every acquisition: an open answer stands for every test,
             // so the other acquisition's tests are the common ones.
@@ -334,7 +328,7 @@ pub(crate) fn through_call(
     acq: &LockAcquire,
     lead: &[Arc<CallHop>],
     rewrite: bool,
-    own_writes: &BTreeMap<u8, BTreeSet<String>>,
+    own_writes: &SmallMap<u8, SmallSet<String>>,
     capacities: &crate::capacity::ParamCapacities,
 ) -> Option<(ObjRef, LockAcquire)> {
     if site.runner.on_worker() {
@@ -364,7 +358,7 @@ pub(crate) fn through_call(
 /// Add to the caller's facts `t` the names `rebinds` a callee may bind, in the caller's names
 /// ([`ObjRef::through`]). The functions of a large call cycle hold the same thousands of names:
 /// one the caller has is not copied to find that out.
-pub(crate) fn add_rebinds(t: &mut EffectSummary, rebinds: &BTreeSet<ObjRef>, bc: &BoundCallee) {
+pub(crate) fn add_rebinds(t: &mut EffectSummary, rebinds: &SmallSet<ObjRef>, bc: &BoundCallee) {
     for name in rebinds {
         let held = (t.locks.as_deref()).is_some_and(|facts| facts.rebinds.contains(name));
         if held && !matches!(name, ObjRef::Param { .. }) {
@@ -384,7 +378,7 @@ pub(crate) fn add_given_back(t: &mut EffectSummary, facts: &EffectSummary, bc: &
 }
 
 /// A guard on an attribute the function assigns itself.
-fn assigned(g: &InputGuard, own_writes: &BTreeMap<u8, BTreeSet<String>>) -> bool {
+fn assigned(g: &InputGuard, own_writes: &SmallMap<u8, SmallSet<String>>) -> bool {
     g.subject.attr.as_ref().is_some_and(|a| {
         own_writes
             .get(&g.subject.param)
@@ -432,7 +426,7 @@ impl crate::ProjectIndex {
                     acq,
                     &lead,
                     rewrite,
-                    &BTreeMap::new(),
+                    &SmallMap::new(),
                     &self.param_capacities,
                 ) else {
                     continue;
@@ -478,7 +472,7 @@ impl crate::ProjectIndex {
                 })
                 .find_map(|(name, acq)| {
                     let caps = &self.param_capacities;
-                    through_call(site, bc, name, acq, &lead, rewrite, &BTreeMap::new(), caps)
+                    through_call(site, bc, name, acq, &lead, rewrite, &SmallMap::new(), caps)
                         .filter(|(mapped, _)| mapped == lock)
                 })?;
             first.get_or_insert(taken.1);
@@ -965,13 +959,13 @@ const MAX_OWNER_TESTS: usize = 16;
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StateTests {
     /// `(parameter, attribute)`.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub attrs: BTreeSet<(u8, String)>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub attrs: SmallSet<(u8, String)>,
     /// `(parameter, method)`.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub calls: BTreeSet<(u8, FuncKey)>,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub globals: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub calls: SmallSet<(u8, FuncKey)>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub globals: SmallSet<String>,
 }
 
 impl StateTests {
@@ -1038,7 +1032,7 @@ impl BlockTests {
 
     /// The tests on every path to every block of `blocks` (blocks a run reaches): those of
     /// their nearest common dominator, and its branch when it is not one of them.
-    pub fn common(&self, blocks: &BTreeSet<BlockId>) -> Option<&Answer<StateTests>> {
+    pub fn common(&self, blocks: &SmallSet<BlockId>) -> Option<&Answer<StateTests>> {
         let by_number = |b: &&BlockId| self.dom.number(**b);
         let lo = blocks.iter().min_by_key(by_number)?;
         let hi = blocks.iter().max_by_key(by_number)?;

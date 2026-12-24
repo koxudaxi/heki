@@ -11,11 +11,11 @@ use crate::invalidation::{
 };
 use crate::resolver::{Callee, FunctionDecl};
 use crate::{FuncKey, guarded};
+use heki_ir::small::SmallSet;
 use heki_ir::walk::{Budget, Closure, Def, Join, Visit, reach};
 use heki_ir::{InstKind, IrFunction, VarId};
 use rustc_hash::FxHashMap;
 use std::cell::{OnceCell, RefCell};
-use std::collections::BTreeSet;
 
 /// What telling the objects of a function apart keeps.
 pub(super) struct Kept {
@@ -50,7 +50,7 @@ struct Roots {
 impl Default for Roots {
     fn default() -> Self {
         Self {
-            on: Some(BTreeSet::new()),
+            on: Some(SmallSet::new()),
             read: false,
         }
     }
@@ -58,7 +58,7 @@ impl Default for Roots {
 
 impl Join for Roots {
     fn join(&mut self, other: &Self) -> bool {
-        let before = (self.on.as_ref().map(BTreeSet::len), self.read);
+        let before = (self.on.as_ref().map(SmallSet::len), self.read);
         let all = self.on.take().zip(other.on.as_ref());
         let all = all.map(|(mut all, more)| {
             all.extend(more.iter().cloned());
@@ -66,7 +66,7 @@ impl Join for Roots {
         });
         self.on = all.filter(|all| all.len() <= MAX_HOLDERS);
         self.read |= other.read;
-        before != (self.on.as_ref().map(BTreeSet::len), self.read)
+        before != (self.on.as_ref().map(SmallSet::len), self.read)
     }
 
     fn weight(&self) -> usize {
@@ -218,9 +218,9 @@ impl Extractor<'_> {
     }
 
     /// The objects `on` with those they hold, and what these hold.
-    fn with_contents(&self, on: BTreeSet<Root>) -> Holders {
+    fn with_contents(&self, on: SmallSet<Root>) -> Holders {
         let contents = self.objects.contents.get_or_init(|| self.contents());
-        let mut all: BTreeSet<&Root> = BTreeSet::new();
+        let mut all: SmallSet<&Root> = SmallSet::new();
         let held = |root, out: &mut Vec<_>| {
             out.extend(contents.get(root).into_iter().flatten().flatten());
         };
@@ -257,7 +257,7 @@ impl Extractor<'_> {
             let values: Option<Vec<_>> = values.map(|v| Some(self.roots_of(v)?.0)).collect();
             let values: Holders = values.map(|each| each.into_iter().flatten().collect());
             for root in self.roots_of(into).into_iter().flat_map(|(on, _)| on) {
-                let held = out.entry(root).or_insert_with(|| Some(BTreeSet::new()));
+                let held = out.entry(root).or_insert_with(|| Some(SmallSet::new()));
                 let all = held.take().zip(values.clone()).map(|(mut all, more)| {
                     all.extend(more);
                     all
@@ -271,7 +271,7 @@ impl Extractor<'_> {
     /// The roots `var` is read from, and whether an attribute, an item or an iteration of one is
     /// read; `None` when one is the result of another call, which may be any object, or past the
     /// budget.
-    fn roots_of(&self, var: VarId) -> Option<(BTreeSet<Root>, bool)> {
+    fn roots_of(&self, var: VarId) -> Option<(SmallSet<Root>, bool)> {
         let shape = self.shape;
         let through = |v: VarId| {
             let inst = shape
@@ -281,9 +281,9 @@ impl Extractor<'_> {
         };
         let own = |v: VarId| Roots {
             on: match self.root(v) {
-                Found::Root(root) => Some(BTreeSet::from([root])),
+                Found::Root(root) => Some(SmallSet::from([root])),
                 Found::Any => None,
-                Found::Through | Found::NoObject => Some(BTreeSet::new()),
+                Found::Through | Found::NoObject => Some(SmallSet::new()),
             },
             read: through(v).is_some_and(|(kind, _)| !matches!(kind, InstKind::Copy { .. })),
         };

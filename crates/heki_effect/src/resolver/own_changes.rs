@@ -8,6 +8,7 @@ use super::{Asker, ModuleDecls, ProjectDecls, is_summarized_function};
 use crate::FuncKey;
 use crate::guards::CHANGING_METHODS;
 use crate::invalidation::INITIALIZERS;
+use heki_ir::small::SmallMap;
 use heki_ir::{InstKind, IrFunction, ModuleIr, VarId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
@@ -56,7 +57,7 @@ pub(super) fn record(ir: &ModuleIr, decls: &mut ModuleDecls) {
         *all = all.take().zip(own_changes(f)).map(|(all, of)| &all | &of);
     }
     let boxed = |attrs: BTreeSet<&str>| attrs.into_iter().map(Box::from).collect();
-    let only_self: BTreeMap<_, _> = (found.into_iter())
+    let only_self: SmallMap<_, _> = (found.into_iter())
         .filter_map(|(name, attrs)| Some((Box::from(name), boxed(attrs?))))
         .collect();
     if !only_self.is_empty() {

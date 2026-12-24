@@ -9,8 +9,8 @@ use crate::{
     BoundCallee, CallHop, CallSite, EffectSummary, GuardTest, InputGuard, PROVIDED_CHAIN_LIMIT,
     SharedChain, WITNESS_LIMIT, WayFact, WitnessWay, WitnessWays,
 };
+use heki_ir::small::SmallMap;
 use heki_kb::ExecEffectKind;
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// The tests among `guards` a way is behind: `isinstance` tests of parameters themselves.
@@ -41,7 +41,7 @@ fn dominates(a: &WitnessWay, b: &WitnessWay, b_wins_ties: bool) -> bool {
 
 /// The ways to `e` of a summary with the kept chains `chains` and the ways `ways`.
 fn ways_in(
-    chains: &BTreeMap<ExecEffectKind, SharedChain>,
+    chains: &SmallMap<ExecEffectKind, SharedChain>,
     ways: Option<&WitnessWays>,
     e: ExecEffectKind,
 ) -> Vec<WitnessWay> {
@@ -139,7 +139,7 @@ impl EffectSummary {
     /// to each effect, from its kept chains and ways.
     pub(crate) fn add_ways_of(
         &mut self,
-        chains: &BTreeMap<ExecEffectKind, SharedChain>,
+        chains: &SmallMap<ExecEffectKind, SharedChain>,
         ways: Option<&WitnessWays>,
     ) {
         for &e in chains.keys() {

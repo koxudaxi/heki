@@ -82,7 +82,7 @@ fn chain_callees(s: &EffectSummary, e: ExecEffectKind) -> Vec<String> {
         .collect()
 }
 
-fn set<T: Ord + Clone>(items: &[T]) -> BTreeSet<T> {
+fn set<T: Ord + Clone>(items: &[T]) -> SmallSet<T> {
     items.iter().cloned().collect()
 }
 
@@ -359,7 +359,7 @@ fn awaited_filter_keeps_loop_effects_and_sync_driven_only_relaxes() {
             .contains(&Sleep)
     );
 
-    let funcs: BTreeSet<String> = boundary_reports(&index)
+    let funcs: SmallSet<String> = boundary_reports(&index)
         .into_iter()
         .map(|r| r.function.qualname)
         .collect();
@@ -415,7 +415,7 @@ fn gate_4_mutated_param_paths_cross_function_container_mutation() {
     let helper = summary(&index, "pkg.model", "_sneaky_helper");
     assert_eq!(
         helper.mutated_param_paths,
-        BTreeMap::from([(0, set(&[String::new()]))])
+        SmallMap::from([(0, set(&[String::new()]))])
     );
     assert_eq!(helper.mutates_params, 0b1);
     assert_eq!(helper.escapes_params, 0b10);
@@ -423,7 +423,7 @@ fn gate_4_mutated_param_paths_cross_function_container_mutation() {
     let forward = summary(&index, "pkg.model", "forward");
     assert_eq!(
         forward.mutated_param_paths,
-        BTreeMap::from([(0, set(&[String::new()]))])
+        SmallMap::from([(0, set(&[String::new()]))])
     );
     assert_eq!(forward.mutates_params, 0b1);
     assert_eq!(forward.escapes_params, 0b10);
@@ -431,7 +431,7 @@ fn gate_4_mutated_param_paths_cross_function_container_mutation() {
     let attr_helper = summary(&index, "pkg.model", "_attr_helper");
     assert_eq!(
         attr_helper.mutated_param_paths,
-        BTreeMap::from([(0, set(&["fields".to_owned()]))])
+        SmallMap::from([(0, set(&["fields".to_owned()]))])
     );
 
     let indirect = |s: &EffectSummary| -> Vec<(String, String, Vec<String>)> {
@@ -459,7 +459,7 @@ fn gate_4_mutated_param_paths_cross_function_container_mutation() {
     assert_eq!(indirect(outer), expected("_sneaky_helper"));
     assert_eq!(
         outer.mutated_param_paths,
-        BTreeMap::from([(0, set(&["fields".to_owned()]))])
+        SmallMap::from([(0, set(&["fields".to_owned()]))])
     );
     assert_eq!(
         indirect(summary(&index, "pkg.use", "outer2")),
@@ -474,7 +474,7 @@ fn gate_4_mutated_param_paths_cross_function_container_mutation() {
     let outer3 = summary(&index, "pkg.use", "outer3");
     assert_eq!(
         outer3.mutated_param_paths,
-        BTreeMap::from([(0, set(&["fields".to_owned()]))])
+        SmallMap::from([(0, set(&["fields".to_owned()]))])
     );
     assert!(outer3.typed_field_write_sites.is_empty());
 
@@ -1201,7 +1201,7 @@ fn self_attr_reads_mutations_and_cache_invalidations() {
 fn typed_field_write_kinds() {
     let index = project(&[("state.py", STATE_PY)]);
     let writes = summary(&index, "state", "writes");
-    let kinds: BTreeSet<WriteKind> = writes
+    let kinds: SmallSet<WriteKind> = writes
         .typed_field_write_sites
         .own
         .iter()
@@ -1510,14 +1510,14 @@ fn relative_imports_resolve_in_src_layout_projects() {
 fn annotation_normalization() {
     let decls = ModuleDecls {
         module_name: "m".into(),
-        imports: BTreeMap::from([
+        imports: SmallMap::from([
             ("httpx".into(), "httpx".into()),
             ("Client".into(), "httpx.Client".into()),
             ("t".into(), "typing".into()),
             ("List".into(), "typing.List".into()),
         ]),
-        type_checking_imports: BTreeMap::from([("Repo".into(), "pkg.repo.Repo".into())]),
-        classes: BTreeMap::from([("Local".into(), Box::default())]),
+        type_checking_imports: SmallMap::from([("Repo".into(), "pkg.repo.Repo".into())]),
+        classes: SmallMap::from([("Local".into(), Box::default())]),
         ..ModuleDecls::default()
     };
     let r = |a: &str| {
@@ -2629,7 +2629,7 @@ class Loop:
 #[test]
 fn reads_on_every_path_are_the_loads_and_self_calls_every_normal_return_passes() {
     let index = project(&[("kept.py", KEPT_READS_PY)]);
-    let must = |q: &str| -> BTreeSet<(String, Option<String>)> {
+    let must = |q: &str| -> SmallSet<(String, Option<String>)> {
         summary(&index, "kept", q)
             .must_read_self_attrs()
             .iter()
@@ -2865,7 +2865,7 @@ def factory(h: Holder):
 fn removals_of_kept_values_by_name_and_by_unknown_code() {
     let index = project(&[("rm.py", KEPT_REMOVALS_PY)]);
     let removes = |q: &str| summary(&index, "rm", q).removes_kept().clone();
-    let named = |n: &str| KeptRemoval::Named(Box::new(set(&[n.to_owned()])));
+    let named = |n: &str| KeptRemoval::Named(Box::new([n.to_owned()].into()));
     assert_eq!(removes("drop"), named("size"));
     assert_eq!(removes("pop"), named("size"));
     assert_eq!(removes("clear"), KeptRemoval::Any);
@@ -3743,7 +3743,7 @@ fn exception_classes_are_placed_through_the_project_and_the_class_rows() {
     let worse = classes.mro("errors.Worse").unwrap();
     assert_eq!(worse[0], "errors.Worse");
     assert_eq!(
-        worse.iter().map(String::as_str).collect::<BTreeSet<_>>(),
+        worse.iter().map(String::as_str).collect::<SmallSet<_>>(),
         set(&[
             "errors.Worse",
             "errors.Bad",

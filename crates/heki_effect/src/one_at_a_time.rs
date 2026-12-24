@@ -13,14 +13,13 @@ use crate::locks::ObjRef;
 use crate::resolver::{TypeCtx, Val};
 use crate::{BoundCallee, CallHop, CallSite, FuncKey, SharedChain};
 use heki_ast::Span;
+use heki_ir::small::SmallMap;
 use heki_ir::{InstKind, VarId};
 use heki_kb::OneAtATime;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
-use std::collections::btree_map::Entry;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 /// One object a function uses one operation at a time (`EffectSummary::exclusive`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,12 +42,13 @@ impl ExclusiveUse {
     }
 }
 
-pub(crate) static NO_EXCLUSIVE_USES: BTreeMap<ObjRef, ExclusiveUse> = BTreeMap::new();
+pub(crate) static NO_EXCLUSIVE_USES: LazyLock<SmallMap<ObjRef, ExclusiveUse>> =
+    LazyLock::new(SmallMap::new);
 
 /// The uses with every source location zeroed (Early Cutoff).
 pub(crate) fn without_locations(
-    uses: &BTreeMap<ObjRef, ExclusiveUse>,
-) -> BTreeMap<ObjRef, ExclusiveUse> {
+    uses: &SmallMap<ObjRef, ExclusiveUse>,
+) -> SmallMap<ObjRef, ExclusiveUse> {
     (uses.iter())
         .map(|(obj, u)| (obj.clone(), u.without_locations()))
         .collect()
@@ -65,13 +65,12 @@ fn stronger(a: OneAtATime, b: OneAtATime) -> OneAtATime {
 }
 
 /// Add one more use of `obj`: the stronger kind, and the shortest chain.
-pub(crate) fn add_use(uses: &mut BTreeMap<ObjRef, ExclusiveUse>, obj: ObjRef, u: ExclusiveUse) {
-    match uses.entry(obj) {
-        Entry::Vacant(e) => {
-            e.insert(u);
+pub(crate) fn add_use(uses: &mut SmallMap<ObjRef, ExclusiveUse>, obj: ObjRef, u: ExclusiveUse) {
+    match uses.get_mut(&obj) {
+        None => {
+            uses.insert(obj, u);
         }
-        Entry::Occupied(mut e) => {
-            let cur = e.get_mut();
+        Some(cur) => {
             cur.kind = stronger(cur.kind, u.kind);
             if u.chain.len() < cur.chain.len() {
                 cur.chain = u.chain;

@@ -192,7 +192,7 @@ impl Extractor<'_> {
         &self,
         symbol: &str,
         args: &[VarId],
-        effects: &std::collections::BTreeSet<heki_kb::ExecEffectKind>,
+        effects: &heki_ir::small::SmallSet<heki_kb::ExecEffectKind>,
     ) -> Option<u8> {
         if !effects.contains(&heki_kb::ExecEffectKind::DbQuery) || !is_sql_executor(symbol) {
             return None;

@@ -30,6 +30,7 @@ use crate::types::{
 use crate::{FuncKey, ModuleInput};
 use heki_ast::Span;
 use heki_env::HekiConfig;
+use heki_ir::small::{SmallMap, SmallSet};
 use heki_ir::walk::{
     Answer, Budget, FnShape, Metered, ReadLog, SharedMemo, Tallied, Use, Visit, reach,
 };
@@ -51,12 +52,12 @@ use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::cell::{OnceCell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::hash::BuildHasher;
 use std::ops::Bound;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 mod applied;
 mod batches;
@@ -1086,26 +1087,26 @@ pub enum AttrStore {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoresElsewhere {
     /// By the global's fqn.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub globals: BTreeMap<String, StoredElsewhere>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub globals: SmallMap<String, StoredElsewhere>,
     /// By the class's fqn, then the attribute.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub attrs: BTreeMap<String, BTreeMap<String, StoredElsewhere>>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub attrs: SmallMap<String, SmallMap<String, StoredElsewhere>>,
     /// The modules and classes, by fqn, it stores into or deletes from under a name heki cannot
     /// read (`setattr(cfg, name, v)`, `vars(obj).update(other)`, `delattr(obj, name)`).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub unnamed: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub unnamed: SmallSet<String>,
     /// The attributes, by name, it stores through a receiver heki types as no project class and
     /// no project module (`app.db = v` with `app` a parameter without an annotation, `C.db = v`
     /// on a class object), here or in its own module: such a store may bind the attribute of an
     /// instance of any class ([`ProjectDecls::held_attr`]). Not those of [`Self::untyped_on`].
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub untyped_attrs: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub untyped_attrs: SmallSet<String>,
     /// Those of them it stores through a receiver that is neither a project class object nor a
     /// global of a project module ([`StoreTie::Global`]): any instance may hold one of its
     /// own ([`ProjectDecls::held_on_instances`]).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub untyped_on_instances: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub untyped_on_instances: SmallSet<String>,
     /// The attributes, by name, it stores through a receiver heki types as an instance of classes
     /// outside the project and nothing else (`local.conn = v` with `local = threading.local()`,
     /// `args.db = v` with `args` an `argparse.Namespace`), here or in its own module, with those
@@ -1114,37 +1115,37 @@ pub struct StoresElsewhere {
     /// not ask about a class take them as [`Self::untyped_attrs`]. With each class, whether such
     /// a value may be a callable, as [`Self::untyped_values`] says of one stored through any other
     /// receiver, those read from an attribute or a global among them.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub untyped_on: BTreeMap<String, BTreeMap<String, bool>>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub untyped_on: SmallMap<String, SmallMap<String, bool>>,
     /// The attributes, by name, it stores through a receiver of a class heki types that is read
     /// from one attribute of an instance of a project class (`self.target.client = v`) or from a
     /// global of the module (`TARGET.client = v`), here or in its own module, with that class
     /// (canonical) or the module, and the name read: where code may have stored another object
     /// there, the store binds as one through a receiver of no class
     /// ([`ProjectDecls::reads_only_stored`]).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub through_loads: BTreeMap<String, BTreeSet<(String, String)>>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub through_loads: SmallMap<String, SmallSet<(String, String)>>,
     /// The attributes and globals, by name, it stores otherwise than through the `self` of a
     /// constructor of a class of its own, or in its own global, also by a call naming them
     /// (`setattr`, a patch), or binds to a value heki types by where it is read from (`self.target =
     /// other.target`, `self.target = make()`): the types of the name's stores then do not say
     /// which objects it holds. Those of [`Self::untyped_attrs`] and [`Self::untyped_on`], and
     /// those only a value of no type is stored in through such an instance, may be left out.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub unfollowed: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub unfollowed: SmallSet<String>,
     /// Those of them but special methods it stores a function, a class or another object heki
     /// names to through a receiver of no class at all (`cls.get = quiet` in a class decorator,
     /// `obj.save = lambda: None` with `obj` a parameter without an annotation): the lookup of the
     /// name on any class or instance may find it ([`ProjectDecls::callable_stored_untyped`]).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub untyped_callables: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub untyped_callables: SmallSet<String>,
     /// Those of them a function of its own that is no method stores through its own parameter
     /// instead, as `(function, position, name)`: such a store binds on the classes the project's
     /// class decorators and calls of the function hand the parameter by name
     /// ([`ProjectDecls::hooked_class`]), and on any class where those are not all its uses
     /// ([`ProjectDecls::callable_stored_untyped`]).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub param_callables: BTreeSet<(String, u8, String)>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub param_callables: SmallSet<(String, u8, String)>,
     /// What it stores by name on an object its declarations do not name the project class of, as
     /// `(what the receiver may be, name, whether the value may be a callable)`: a name code
     /// reading or calling it may find instead of what the class binds. For any object and for a
@@ -1156,26 +1157,26 @@ pub struct StoresElsewhere {
     /// between constant ends, both empty for one heki cannot read
     /// ([`ProjectDecls::bound_on_library_class`]); for project classes `__new__` alone
     /// ([`ProjectDecls::new_stored_along`]), as their other stores are filed by class.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub tied_stores: BTreeSet<(StoreTie, TiedName, bool)>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub tied_stores: SmallSet<(StoreTie, TiedName, bool)>,
     /// The parameters a function that is no method stores an attribute of
     /// ([`FunctionDecl::stores_on_params`]) that a call of its code hands anything but a
     /// class by its name, or leaves their default or binds through an unpacking, as
     /// `(function, position)`.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub handed_unknown: BTreeSet<(String, u8)>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub handed_unknown: SmallSet<(String, u8)>,
     /// The project functions that are no methods and store through a parameter
     /// ([`FunctionDecl::stores_on_params`]) its code reads otherwise than as the callee of a
     /// call (`partial(install, cls)`, `patch = staticmethod(install)`) or decorates, and the
     /// project modules it reads otherwise than for a member (`setup(hooks)`): code heki does not
     /// follow may call such a function, or one of such a module, with anything.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub escaped: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub escaped: SmallSet<String>,
     /// Those of them it stores past the `__setattr__` of the instance's class
     /// (`object.__setattr__(obj, "db", v)`, `vars(obj)["db"] = v`), which a frozen dataclass
     /// does not reject ([`ProjectDecls::field_holds_given`]).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub untyped_past_guard: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub untyped_past_guard: SmallSet<String>,
     /// It stores or deletes under a name heki cannot read through a receiver heki types as no
     /// project class and no project module (`setattr(obj, name, v)`, `delattr(obj, name)` with
     /// `obj` a parameter without an annotation): such a store may bind any attribute of an
@@ -1191,15 +1192,15 @@ pub struct StoresElsewhere {
     /// and no project module (`del app.db` with `app` a parameter without an annotation): a
     /// read of the attribute on an instance of any class may then find what the class binds
     /// ([`ProjectDecls::class_binding`]).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub untyped_deleted: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub untyped_deleted: SmallSet<String>,
     /// The attributes, by the fqn of the class, it deletes by name through a receiver heki
     /// types as a project class, of its own module too (`del self.conn`,
     /// `self.__dict__.pop("conn", None)`, `delattr(other, "conn")` with `other: Pool`), whatever
     /// the classes bind at class level: an instance may lack them afterwards
     /// ([`ProjectDecls::held_once_built`]).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub deleted_attrs: BTreeMap<String, BTreeSet<String>>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub deleted_attrs: SmallMap<String, SmallSet<String>>,
     /// The names it stores by name through a value that may be any module (`m.stdout = x`,
     /// `setattr(m, "modules", x)` with `m` a `types.ModuleType` or `sys.modules[name]`): a
     /// global of a module heki does not name, which may rebind that variable of a module outside
@@ -1208,8 +1209,8 @@ pub struct StoresElsewhere {
     /// store files as a store through an instance of the class, so class attribute facts do not
     /// read these. A store under a name heki cannot read through such a value is not kept: no
     /// real code rebinds a library module's variable so.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub any_module_globals: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub any_module_globals: SmallSet<String>,
     /// The names it stores under, here or in its own module, through a receiver that may be a
     /// class object: one heki does not establish as an instance (`Child.__setattr__ = hook`,
     /// `setattr(cls, "__setattr__", hook)` in a class method, `target.__setattr__ = hook` with
@@ -1217,30 +1218,30 @@ pub struct StoresElsewhere {
     /// the instances of a class ([`ProjectDecls::bound_after_body`]); one through an instance does
     /// not, as Python looks special methods up on the type. A store under a name of unknown value
     /// is not listed (R1: a special method is installed under its own name).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub on_classes: BTreeSet<StoredName>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub on_classes: SmallSet<StoredName>,
     /// The project classes, by fqn, whose class object it stores into or deletes from under a
     /// name heki cannot read, here or in its own module (`setattr(Stream, name, v)`,
     /// `setattr(cls, key, v)` in a class method): such a store may bind any attribute the class
     /// object holds ([`ProjectDecls::bound_on_class`]). With each class, whether the name may be
     /// new to it: none of a function the class has (`for name, f in inspect.getmembers(Stream,
     /// inspect.isfunction): setattr(Stream, name, f)`).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub unnamed_on_classes: BTreeSet<(String, bool)>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub unnamed_on_classes: SmallSet<(String, bool)>,
     /// The classes whose pydantic configuration it may change in place under the key `frozen`
     /// (`Settings.model_config["frozen"] = False`, `cls.model_config.pop(key)`) or replace, its
     /// own classes included, by fqn: the project class the receiver is the class object or an
     /// instance of, or `pydantic.BaseModel` where it may be any model
     /// ([`ProjectDecls::model_frozen`]).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub thawed_configs: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub thawed_configs: SmallSet<String>,
     /// The globals of other project modules, by fqn, whose object it hands to code that may
     /// change it without changing it itself (`register(ROWS)`, `holder.rows = ROWS`,
     /// `return ROWS` after `from pkg.facts import ROWS`): the table such a global holds is
     /// fixed no longer, and what is read out of it is one candidate
     /// ([`ProjectDecls::handed_on`]).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub handed_on: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub handed_on: SmallSet<String>,
     /// Where it binds a special method under a constant name, or an attribute hook
     /// ([`ATTR_HOOKS`]) under a name built at run time, through a receiver that may be a class
     /// object, here or in its own module, and any constant name through its own parameter
@@ -1253,20 +1254,20 @@ pub struct StoresElsewhere {
     /// The classes, project and library ones, by fqn, its calls hand as class objects to a parameter of a project
     /// function, with the function's fqn and the parameter's position: a hook the function
     /// stores through that parameter ([`HookSite::through_param`]) binds on those classes.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub handed_classes: BTreeSet<(String, u8, String)>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub handed_classes: SmallSet<(String, u8, String)>,
     /// The classes, project and library ones, whose instances its calls hand to a parameter a
     /// project function stores through, as [`Self::handed_classes`]: what a store through a
     /// parameter annotated with another class lands on ([`StoreTie::Handed`]).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub handed_instances: BTreeSet<(String, u8, String)>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub handed_instances: SmallSet<(String, u8, String)>,
     /// The project modules, by fqn, its calls hand by a name to a parameter of a project
     /// function (`install(api)`, `api.install(api, remote)`), with the function's fqn and the
     /// parameter's position: a name the function stores through that parameter
     /// ([`Self::param_globals`]) binds an import name of those modules
     /// (`ProjectDecls::join_param_modules`).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub handed_modules: BTreeSet<(String, u8, String)>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub handed_modules: SmallSet<(String, u8, String)>,
     /// What its functions that are no methods store by name through a parameter of no class
     /// heki knows, or one typed as any module (`def install(module): module.backend = remote`):
     /// an import name of each project module a call hands the parameter
@@ -1278,8 +1279,8 @@ pub struct StoresElsewhere {
     /// decorator or a call hands the function go on to that parameter
     /// (`def quiet(cls): install(cls)`, `def register(mode, cls): install(cls)`), whose stores
     /// bind on them ([`HookSite::through_param`]).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub handed_params: BTreeSet<(String, u8, String, u8)>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub handed_params: SmallSet<(String, u8, String, u8)>,
     /// The classes, by fqn, whose instances its code may give a state the catalog rows of their
     /// library base do not describe, which heki does not read: project classes, and the library
     /// class whose row sets the state for a value of the library class itself, which may be any
@@ -1288,14 +1289,14 @@ pub struct StoresElsewhere {
     /// (`Offline(transport=...)` of a subclass of `httpx.Client`), or unpacking arguments that
     /// may, or calls a catalog method setting the state on one
     /// (`heki_kb::EcosystemEntry::sets_receiver_state`: `session.mount(prefix, adapter)`).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub state_set_on: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub state_set_on: SmallSet<String>,
     /// The globals of project modules, by fqn, on whose object it calls a catalog method that
     /// gives an instance such a state (`shared.session.mount(prefix, adapter)`): what a global
     /// holds is decided after the stores ([`StoreTie::Global`]). With the library classes whose
     /// rows set the state, which an object of no class heki knows may be of.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub state_set_through: BTreeSet<(String, String)>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub state_set_through: SmallSet<(String, String)>,
     /// What it binds through a module object or a namespace ([`stores::UnnamedStores`]).
     #[serde(default, skip_serializing_if = "stores::UnnamedStores::is_empty")]
     pub unnamed_stores: stores::UnnamedStores,
@@ -1472,15 +1473,15 @@ impl StoredElsewhere {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoreFallbacks {
     /// By global: its type, `None` for none.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub globals: BTreeMap<String, Option<Ty>>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub globals: SmallMap<String, Option<Ty>>,
     /// By class qualname, then attribute.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub attrs: BTreeMap<String, BTreeMap<String, AttrStore>>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub attrs: SmallMap<String, SmallMap<String, AttrStore>>,
     /// The classes that store attributes heki cannot name, once another module stores into
     /// the module.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub any_attr: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub any_attr: SmallSet<String>,
     /// Each function whose stores read names being decided, once: what it stores and reads.
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub dependencies: Box<[StoreDependency]>,
@@ -1625,7 +1626,7 @@ pub struct ClassDecl {
     /// on `self` in a method, which type every store of the attribute. A bare container
     /// annotation (`list`, `dict`) types only the class: the stores give the items
     /// ([`Self::attr_stores`], [`ProjectDecls::member_type`]).
-    pub attr_types: BTreeMap<String, Ty>,
+    pub attr_types: SmallMap<String, Ty>,
     /// The attributes annotated with one of the class's type parameters (`obj: T` in `class
     /// Site(Generic[T])` or `class Site[T]:`), sorted, each with the parameter's position: an
     /// instance an annotation gives arguments (`Site[Schema]`, [`Args::TypeArgs`]) holds the
@@ -1698,13 +1699,13 @@ pub struct ClassDecl {
     /// `Annotated` / `Final`), other than `ClassVar` / `InitVar` and `field(compare=False)`
     /// fields (state outside the value, such as a cache). Attributes a frozen class sets
     /// otherwise (`object.__setattr__(self, "_cache", {})`) are no fields.
-    pub container_fields: BTreeSet<String>,
+    pub container_fields: SmallSet<String>,
     /// Attributes holding a container whose binding is read-only: class-body `ReadOnly[...]`
     /// names (PEP 705, `TypedDict` keys included), `Final[...]` fields of a dataclass or
     /// `NamedTuple`, and instance attributes annotated `self.x: Final[...]` in `__init__`, each
     /// with a container type inside (`MUT108`). Class variables and class-level constants of
     /// other classes are not.
-    pub readonly_attrs: BTreeSet<String>,
+    pub readonly_attrs: SmallSet<String>,
     /// The class's decorators: a decorator function carrying a `dataclass_transform` builds the
     /// class.
     pub decorators: Vec<ClassDecorator>,
@@ -1796,8 +1797,8 @@ pub struct ClassDecl {
     /// none of them grows (`heki_ir::FnIndex::stored_display`), `None` when an attribute is
     /// stored anything else, deleted, or grown through `self` (`OPT112` / `OPT113` read the
     /// attributes of a class family through [`ProjectDecls::small_attr`]).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub attr_displays: BTreeMap<String, Option<SmallDisplay>>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub attr_displays: SmallMap<String, Option<SmallDisplay>>,
     /// The attributes whose length a pydantic `Field(max_length=N)` the class body binds caps
     /// (`tags: list[str] = Field(max_length=3)`), each with `N` (`CheckedLen::Unread` when heki
     /// does not read it) and whether the field has a default pydantic does not validate
@@ -1837,8 +1838,8 @@ pub struct ClassDecl {
     /// name the module reads as a queue's `maxsize`, an integer constant: the join of every store
     /// (`crate::capacity`). An attribute the class defines without an entry has an unknown
     /// capacity ([`ProjectDecls::attr_capacity`]).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub attr_capacities: BTreeMap<String, CapacityOf>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub attr_capacities: SmallMap<String, CapacityOf>,
     /// What the class's own `__init__` does with the instance when all it does is store
     /// attributes on it and call the next `__init__` along the MRO ([`PlainInit`]); `None` for
     /// any other `__init__`, and without one.
@@ -1846,7 +1847,7 @@ pub struct ClassDecl {
     pub plain_init: Option<Box<PlainInit>>,
     /// The names the class defines: class-body names (methods, annotations, assignments) and
     /// the attributes its methods set or annotate on `self` (structural typing, `Protocol`).
-    pub members: BTreeSet<String>,
+    pub members: SmallSet<String>,
     /// The member names [`Self::members`] leaves out, which only contract targets read
     /// ([`ProjectDecls::declared_names`]): the slots its `__slots__` lists, each a descriptor the
     /// class makes whether or not code stores it, and the class-body names and slots of the
@@ -1854,20 +1855,20 @@ pub struct ClassDecl {
     /// which may have made the class. What reading or calling a name runs is a question of the
     /// last statement's body alone, which `members` keeps, and a slot no code stores holds no
     /// value.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub extra_members: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub extra_members: SmallSet<String>,
     /// The class-body names bound to a `property` (`@property`, `@x.setter`, `@x.deleter`,
     /// `x = property(...)`): storing or deleting the attribute on an instance runs the
     /// property's setter or deleter, or raises without one, instead of changing the instance's
     /// own attribute ([`ProjectDecls::attr_write_runs_code`]).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub properties: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub properties: SmallSet<String>,
     /// The `@property` getters whose return annotation is a container type, as for
     /// `container_fields`, with the access the type promises: reading the attribute gives a
     /// container, which a type checker stops changing in place when the type is read-only
     /// (`Sequence`, `Mapping`, `AbstractSet`) (`MUT120`).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub container_properties: BTreeMap<String, ParamAccess>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub container_properties: SmallMap<String, ParamAccess>,
     /// Every name the class defines (`members`), at least one, is a property without a setter
     /// or deleter: a `properties` name whose getter is a `FunctionDecl::is_property`
     /// ([`ProjectDecls::is_readonly_view`]).
@@ -1879,31 +1880,31 @@ pub struct ClassDecl {
     /// the store. [`Self::rebinds`] joins them with [`Self::class_stores`]. With each, whether a
     /// method other than `__init__` does, which code may run on an object of another class
     /// (`plugin.configure(client)`).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub rebound_attrs: BTreeMap<String, bool>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub rebound_attrs: SmallMap<String, bool>,
     /// The attributes its module stores on the class object or deletes from it outside the
     /// class body (`Keys.KEY = "x"` in the module body or a function, `cls.KEY = "x"` in a class
     /// method, `setattr(Keys, "KEY", "x")`, [`class_attrs_rebound`]), each with what the stores
     /// tell ([`ClassStore`]): the class's own value of the name from then on, which no binding
     /// of the class body or its bases fixes.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub class_stores: BTreeMap<String, ClassStore>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub class_stores: SmallMap<String, ClassStore>,
     /// The methods of its body named in some catalog class's `effect_methods`, and its
     /// `__call__`, that call the next definition along the MRO (`super().save(...)`) on every
     /// path to a return, each the only binding of its name in the body (`chained_methods`).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub chains_to_next: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub chains_to_next: SmallSet<String>,
     /// The methods of its body that may call the next definition of their name along the MRO of
     /// the instance (`super().m(...)`, `super(Owner, obj).m(...)`) on some path
     /// (`chained_methods`). An instance running such a method may run the next definition too,
     /// whichever class its own MRO puts after this one (a mixin's `super()`).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub may_chain_to_next: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub may_chain_to_next: SmallSet<String>,
     /// The class-body names bound to something other than a constant, a display, or a field
     /// specifier (`dataclasses.field(...)`, `attrs.field(...)`): methods, properties, and any
     /// call, which may make a descriptor. Reading such a name on an instance may run code.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub code_attrs: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub code_attrs: SmallSet<String>,
     /// The names the class body binds, to any value (an assignment, a `def`, a nested class,
     /// an import; not an annotation without a value), sorted: what reading the name on an
     /// instance whose own attribute is deleted finds ([`ProjectDecls::class_binding`]).
@@ -1946,8 +1947,8 @@ pub struct ClassDecl {
     /// The attributes the class's own code binds to a module-level name that may be an
     /// `object()` sentinel: one of its module's [`ModuleDecls::object_sentinels`], or a name an
     /// import binds, whose module decides ([`ProjectDecls::held_sentinels`]).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub named_attrs: BTreeMap<String, NamedAttr>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub named_attrs: SmallMap<String, NamedAttr>,
 }
 
 /// What the code of a class binds one attribute to among the module-level names
@@ -2007,8 +2008,8 @@ pub struct NamedAttr {
     /// The names an instance holds in the attribute from the class's own code: the default of a
     /// field that the `__init__` a stdlib `@dataclass` generates stores (`init` left on, no
     /// `__init__` in the class body), and the names its methods store with `self.attr = NAME`.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub held: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub held: SmallSet<String>,
 }
 
 /// What reading an attribute on an instance finds once the instance's own attribute is
@@ -2018,7 +2019,7 @@ pub(crate) enum ClassBinding {
     /// No class binds the name: the read raises.
     None,
     /// The objects the class-level binding holds, by fqn.
-    Objects(BTreeSet<Box<str>>),
+    Objects(SmallSet<Box<str>>),
     /// A binding of objects heki does not name, or one heki may not see.
     Unknown,
 }
@@ -2232,7 +2233,7 @@ impl StateKeys {
         match (self, other) {
             (Self::Open, _) => Self::Open,
             (Self::Only(a), Self::Only(b)) => {
-                let keys: std::collections::BTreeSet<Box<str>> = a.into_iter().chain(b).collect();
+                let keys: SmallSet<Box<str>> = a.into_iter().chain(b).collect();
                 Self::Only(keys.into_iter().collect())
             }
             _ => Self::Unlisted,
@@ -2261,20 +2262,20 @@ pub struct ConstructionFacts {
     pub sites: Box<[ConstructionSite]>,
     /// By class qualname, the attributes its `__init__` or `__post_init__` stores through
     /// `self` (`*` for a name heki cannot read).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub init: BTreeMap<String, BTreeSet<String>>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub init: SmallMap<String, SmallSet<String>>,
     /// The attributes the module's code stores otherwise, by the canonical fqn of the class of
     /// the receiver (`*` for a receiver of no class heki knows): through `self` in a method other
     /// than `__init__`, `__post_init__` and `__setstate__` (whose stores the restore facts hold),
     /// or through another receiver. `*` as an attribute: a store under a name heki cannot read.
     /// A store into the object of a construction site is the site's own ([`ConstructionSite`]).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub later: BTreeMap<String, BTreeSet<String>>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub later: SmallMap<String, SmallSet<String>>,
     /// By the qualname of an `__init__` or `__post_init__` (`Pool.__init__`), the attributes
     /// it stores through `self` under their own name on every path to a `return`: the
     /// instance holds them when it returns ([`ProjectDecls::held_once_built`]).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub init_always: BTreeMap<String, BTreeSet<String>>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub init_always: SmallMap<String, SmallSet<String>>,
 }
 
 /// A call making an instance of a project class without its `__init__`, and what the function
@@ -3062,27 +3063,27 @@ pub struct ModuleDecls {
     pub module_name: String,
     pub is_package: bool,
     /// Module-scope runtime imports: `bound name -> fqn`.
-    pub imports: BTreeMap<String, String>,
+    pub imports: SmallMap<String, String>,
     /// `if TYPE_CHECKING:` imports: for annotation resolution, and for another module's name of
     /// a type the module binds no other way ([`Self::type_checking_binding`]).
-    pub type_checking_imports: BTreeMap<String, String>,
+    pub type_checking_imports: SmallMap<String, String>,
     /// The names of [`Self::type_checking_imports`] that no other statement of the module
     /// stores or deletes: at run time the module does not bind them.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub type_checking_only: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub type_checking_only: SmallSet<String>,
     /// Class qualname -> declaration. Boxed, like `functions`: a map node has room for eleven
     /// entries and most modules define a few, so a declaration kept in the node would cost
     /// eleven times its size.
-    pub classes: BTreeMap<String, Box<ClassDecl>>,
+    pub classes: SmallMap<String, Box<ClassDecl>>,
     /// Function qualname -> declaration (module body excluded).
-    pub functions: BTreeMap<String, Box<FunctionDecl>>,
+    pub functions: SmallMap<String, Box<FunctionDecl>>,
     /// The module-level functions of [`Self::functions`] every `def` statement of which stands
     /// where no run goes (`if TYPE_CHECKING:`, the clauses after `if not TYPE_CHECKING:`): no
     /// statement that runs binds the name to them, which a type checker alone reads (`def
     /// register(name) -> Callable[...]: ...` there, beside a class `register` the module runs)
     /// ([`ProjectDecls::decorator_result`]).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub type_checking_functions: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub type_checking_functions: SmallSet<String>,
     /// Whether a class or function here is a member written with a private name (`def __run`
     /// in class `Parser`, held as `_Parser__run`): only then may a path name a definition by
     /// another spelling ([`Self::definition_path`]).
@@ -3091,7 +3092,7 @@ pub struct ModuleDecls {
     /// Module global `name -> type` of the instance or the `functools.partial` object it holds
     /// (`client = httpx.Client()`, `MARK = partial(mark, deep=True)`): the join of every store
     /// of the module (`stores::record`, [`kept_in_declarations`]).
-    pub global_types: BTreeMap<String, Ty>,
+    pub global_types: SmallMap<String, Ty>,
     /// Module globals bound once, by the module body, to a dict display whose keys are string
     /// literals (or `**` of another table) and some of whose values are functions, classes, or
     /// instances whose fields hold them, or to a `MappingProxyType` of such a display, that
@@ -3099,15 +3100,15 @@ pub struct ModuleDecls {
     /// place (`HANDLERS = {"create": create, "drop": drop}`): each key with its value's type
     /// (`None`: unknown), in order (`stores::record`). `HANDLERS["create"]` is that value
     /// ([`ProjectDecls::table`]).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub tables: BTreeMap<String, Table>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub tables: SmallMap<String, Table>,
     /// The other tables the module body binds as it binds [`Self::tables`], whose values are no
     /// named objects (`_LAZY = {"Engine": "pkg._impl"}`): their keys alone, each with an unknown
     /// value, in order (`stores::record`). Only a reader of the key set reads them
     /// ([`ProjectDecls::table_or_keys`], [`Self::table_or_keys`]): the names a module's
     /// `__getattr__` serves.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub key_tables: BTreeMap<String, Table>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub key_tables: SmallMap<String, Table>,
     /// The tables whose object, or the display they copy, other globals of the module hold
     /// ([`heki_ir::ModuleConstants::copied_tables`]).
     #[serde(default, skip_serializing_if = "heki_ir::SharedNames::is_empty")]
@@ -3115,21 +3116,21 @@ pub struct ModuleDecls {
     /// The globals holding a container whose object the module hands to code heki does not follow
     /// ([`heki_ir::handed_on`]): what is read out of one is one candidate
     /// ([`ProjectDecls::handed_on`]).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub handed_on: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub handed_on: SmallSet<String>,
     /// The annotations of the module globals that declare their items (`SLOTS: dict[str, Slot]`,
     /// `HANDLERS: dict[str, Callable]`), by name: what another module changing the object in
     /// place leaves of the type, whose items the values stored may refine
     /// (`ProjectDecls::refine`).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub declared_items: BTreeMap<String, Ty>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub declared_items: SmallMap<String, Ty>,
     /// Module-level names bound once to another object by name (`_set = object.__setattr__`,
     /// `run = helpers.run`), or so after imports of the name that binding always replaces, by
     /// the fqn of that object ([`module_aliases`]): as a value or in
     /// an annotation, in the module or imported from it, the name is that object, unless
     /// another module rebinds it ([`ProjectDecls::object_named`]).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub aliases: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub aliases: SmallMap<String, String>,
     /// Module-level classes, functions, and imported names the module body binds last to
     /// different objects on different paths (`def fetch(...)`, then `if flag: fetch = _quiet`;
     /// `from functools import lru_cache`, then `if flag: def lru_cache(...)`), with the fqn of
@@ -3137,15 +3138,15 @@ pub struct ModuleDecls {
     /// ([`module_aliases`]). A definition the body binds last to one other object on every path
     /// is an alias ([`Self::aliases`]). Such a name is one of the objects, not the import alone
     /// ([`Self::lookup`], [`TypeCtx::global`]).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub alias_paths: BTreeMap<String, Vec<String>>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub alias_paths: SmallMap<String, Vec<String>>,
     /// The import names of the module each alias of [`Self::aliases`] reads its object through,
     /// by the alias's name (`Chosen = backend.Backend` after `import pkg.models as backend`:
     /// `backend`; one per binding that may be the last of a name bound again), sorted. Another
     /// module storing into such a name may bind the alias to what it stored
     /// ([`ProjectDecls::import_name_stored`]).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub alias_imports: BTreeMap<String, Vec<String>>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub alias_imports: SmallMap<String, Vec<String>>,
     /// Module-level names an annotation reads as a type they name, though they are no class, by
     /// name, with that type ([`type_names`]): a type alias (`Operation: TypeAlias = Added |
     /// Removed`, `type Operation = Added | Removed`, or an assignment of a subscript or a union
@@ -3153,66 +3154,66 @@ pub struct ModuleDecls {
     /// a bound or constraints (`C = TypeVar("C", bound=View)`), the bound or the union of the
     /// constraints, which a value of the variable's type is one of. They are so in the module
     /// and where an import names them ([`ProjectDecls::declared_ty`]).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub type_names: BTreeMap<String, Ty>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub type_names: SmallMap<String, Ty>,
     /// The [`Self::type_names`] whose type may also be `None`, which their type leaves out
     /// (`MaybeModel = Optional[Model]`, a `TypeVar` bound to `Model | None`): calling a
     /// `Callable[..., MaybeModel]` gives no known class ([`Self::admits_none`]).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub nullable_type_names: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub nullable_type_names: SmallSet<String>,
     /// The [`Self::type_names`] whose type an `Annotated[...]` gives with metadata other than
     /// strings, `None`, and `...` (`Tags = Annotated[list[str], Field(max_length=3)]`): a
     /// validator there may cap a list, at a length heki does not read
     /// ([`CheckedLen::Unread`] of a field annotated with the name, [`len_caps`] and
     /// [`ProjectDecls::metadata_type_name`]).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub metadata_type_names: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub metadata_type_names: SmallSet<String>,
     /// The type aliases of the module that allow only strings, a `Literal` of them (`Kind =
     /// Literal["a", "b"]`), by name, with the strings ([`type_names`]): what a parameter
     /// annotated with the name holds.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub literal_type_names: BTreeMap<String, Box<[String]>>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub literal_type_names: SmallMap<String, Box<[String]>>,
     /// The module globals the module stores or deletes (in its body, or in a function after
     /// `global name`) that are no runtime import, class, or function of it: its own objects,
     /// of a value heki may not know ([`Symbol::Unknown`]), never a builtin of the same name.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub unknown_globals: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub unknown_globals: SmallSet<String>,
     /// The runtime imports the module binds again (another module-level store, a store or
     /// `del` in a function declaring the name `global`), and all of them when `exec` or
     /// `globals()` may rebind its names: such a name may hold another object than the import
     /// ([`ProjectDecls::import_rebound`]). A star import may bind them too
     /// ([`Self::late_stars`], [`Self::fixed_import`]). Boxed: few modules bind an import again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rebound_imports: Option<Box<BTreeSet<String>>>,
+    pub rebound_imports: Option<Box<SmallSet<String>>>,
     /// The names the module body binds and then deletes: its last binding on every path is a
     /// `del` (`from json import loads as parse`, `del parse`), and no function stores
     /// them. A star import or code binding names behind the IR leaves the set empty. Such a name
     /// is unbound once the module has loaded ([`Self::binds_at_end`]).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub deleted_names: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub deleted_names: SmallSet<String>,
     /// The [`Self::rebound_imports`] a statement binds to what may be another class or module:
     /// neither a deletion, `None`, nor `exec` or `globals()` alone makes a name one. An
     /// annotation naming a class through one names one candidate
     /// ([`Self::resolve_annotation_ty_in`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub import_candidates: Option<Box<BTreeSet<String>>>,
+    pub import_candidates: Option<Box<SmallSet<String>>>,
     /// Module globals bound to a small display that no function of the module grows
     /// (`heki_ir::ModuleConstants::displays`): other modules read them through
     /// [`ProjectDecls::small_global`].
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub small_globals: BTreeMap<String, SmallDisplay>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub small_globals: SmallMap<String, SmallDisplay>,
     /// Globals of other modules, by the fqn this module's imports give them, whose object a
     /// function of this module may grow or that it rebinds (`cfg.QUEUE.extend(more)`,
     /// `cfg.QUEUE = []`): no longer a display their own module fixes
     /// ([`ProjectDecls::grown_elsewhere`]).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub grown_globals: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub grown_globals: SmallSet<String>,
     /// The `grown_globals` this module rebinds or deletes (`cfg.QUEUE = []`, `del
     /// cfg.QUEUE`, `setattr(cfg, "QUEUE", [])`): bound to another object, so not even a tuple
     /// keeps its display, and no longer the string constant their own module binds
     /// ([`ProjectDecls::rebound_elsewhere`]).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub rebound_globals: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub rebound_globals: SmallSet<String>,
     /// Whether the module is a test module ([`crate::code_kind::is_test_module`]): its
     /// `rebound_globals` rebind the names for test code alone, since production code never runs
     /// a test's store or patch (`ProjectDecls::rebound_in_tests`).
@@ -3221,8 +3222,8 @@ pub struct ModuleDecls {
     /// The `__getattr__` of other modules this module loads, by the fqn its imports give it
     /// (`keys.__getattr__`, `from keys import __getattr__`): it may call the hook for a name
     /// the hook's module binds ([`ProjectDecls::rebound_by_getattr`]).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub getattr_loads: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub getattr_loads: SmallSet<String>,
     /// The names the module binds stay fixed past its `__getattr__` only while Python alone
     /// calls it (`heki_ir::ModuleConstants::getattr_rebinds`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -3235,21 +3236,21 @@ pub struct ModuleDecls {
     /// that object instead ([`ProjectDecls::call_rebound`]). A module global the module body
     /// binds again to named objects only is none: the name holds them ([`Self::aliases`],
     /// [`Self::alias_paths`]).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub rebound_definitions: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub rebound_definitions: SmallSet<String>,
     /// Those of [`Self::rebound_definitions`] a statement of the module binds again, where that
     /// also holds every definition because code may bind any global behind the IR
     /// ([`heki_ir::ModuleConstants::dynamic`]); `None` where it holds these alone
     /// ([`Self::binds_again`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rebound_by_statement: Option<Box<BTreeSet<String>>>,
+    pub rebound_by_statement: Option<Box<SmallSet<String>>>,
     /// The module's classes and functions whose `class` or `def` statement a function or a
     /// class body runs under a `global` declaration of the name (`global Config`, then
     /// `class Config: ...` in `_define`), by qualname, with the qualname of that scope
     /// ([`made_in`]). CPython names them as module-level definitions, which they are once that
     /// scope has run; the code written in them is that scope's. Boxed: few modules have one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub made_in: Option<Box<BTreeMap<String, String>>>,
+    pub made_in: Option<Box<SmallMap<String, String>>>,
     /// What the module's code stores into the globals of other project modules and into the
     /// instances of their classes (`stores::record`). Boxed: most modules store into none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3286,8 +3287,8 @@ pub struct ModuleDecls {
     /// The names the module's runtime imports bind in the forms the typing specification makes
     /// a re-export (`import X as X`, `from m import X as X`, `from . import X`), among
     /// [`Self::imports`]: the module offers them to its importers ([`public::exported`]).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub reexports: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub reexports: SmallSet<String>,
     /// The module's `__all__` when the module body adds other modules' `__all__` to it
     /// (`__all__ += _core.__all__`, `__all__.extend(_sub.__all__)`), which the typing
     /// specification lists: the names it lists itself, and the modules it adds those of. The
@@ -3324,7 +3325,7 @@ pub struct ModuleDecls {
     /// module body, or the first of all when the body does not bind the name on every path
     /// ([`ProjectDecls::late_star_binding`]). Boxed: few modules star-import after a definition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub late_stars: Option<Box<BTreeMap<String, u32>>>,
+    pub late_stars: Option<Box<SmallMap<String, u32>>>,
     /// What pytest reads of the module: the fixtures it defines, the names its parametrize
     /// marks name, its `pytest_plugins` ([`fixtures::PytestDecls`]). Boxed: most modules have
     /// none.
@@ -3341,7 +3342,7 @@ pub struct ModuleDecls {
     /// what each such hook serves for the arguments of the call making it
     /// ([`getattr_exports::hook_factories`]). Boxed: few modules have one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hook_factories: Option<Box<BTreeMap<String, Box<[MadeHook]>>>>,
+    pub hook_factories: Option<Box<SmallMap<String, Box<[MadeHook]>>>>,
     /// How the module lists the names its own `__getattr__` serves: the names, whether the hook
     /// binds each in the module, its `__dir__` and the module functions returning a list
     /// joining the namespace with a table ([`getattr_exports::lazy_listing`],
@@ -3351,8 +3352,8 @@ pub struct ModuleDecls {
     /// The tables of a module whose only binding behind the IR is its `__getattr__` caching
     /// what it serves (`globals()[name] = value`), which binds no name the module body binds:
     /// [`Self::tables`] as they hold for that hook, read only by [`Self::lazy_listing`].
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub hook_cache_tables: BTreeMap<String, Table>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub hook_cache_tables: SmallMap<String, Table>,
     /// The packages whose `__path__` the module changes, by the fqn its imports give them
     /// (`plugins.__path__.append(d)`), or by its own name when it is a package changing its own
     /// (`__path__ = extend_path(__path__, __name__)`), and how
@@ -3366,41 +3367,41 @@ pub struct ModuleDecls {
     /// `obj.attr[KEY]`, as its literal would. A module-level name bound once to a tuple display
     /// of string constants (`RECORDS = (ORIGIN_KEY, "_number")`) is one too: a loop over it
     /// takes the names of its items, as a loop over the display would.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub str_constants: BTreeMap<String, StrConstant>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub str_constants: SmallMap<String, StrConstant>,
     /// Module-level names bound once to a number or boolean literal (`PAUSE = 0`, `DELAY = 0.5`,
     /// `STRICT = False`), as [`Self::str_constants`] holds the strings.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub literal_constants: BTreeMap<String, LiteralConstant>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub literal_constants: SmallMap<String, LiteralConstant>,
     /// Module-level names the module body binds once, outside a loop, to a value that names a
     /// file ([`names_a_file`]: `DB_PATH = Path(__file__).parent / "app.db"`), with the
     /// conditions of a type variable: neither `exec` / `globals()` nor a star import may rebind
     /// them ([`ProjectDecls::file_constant`]).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub file_constants: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub file_constants: SmallSet<String>,
     /// Module-level names bound once, outside a loop, to a new object of the builtin `object`
     /// (`MISSING = object()`), with the conditions of a string constant: no import binds the
     /// name, and neither `exec` / `globals()` nor a star import may rebind it. Such an object
     /// is equal only to itself, and `copy.deepcopy` makes a new one
     /// ([`ProjectDecls::object_sentinel`]).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub object_sentinels: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub object_sentinels: SmallSet<String>,
     /// The classes the module registers with `copyreg` (`copyreg.pickle(C, reduce)`,
     /// `copyreg.dispatch_table[C] = reduce`), which `copy.deepcopy` then copies by the
     /// registered function, by the fqn the module's names give them; `*` for a class heki
     /// cannot name ([`ProjectDecls::copy_registered`]).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub copy_registrations: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub copy_registrations: SmallSet<String>,
     /// The classes the module registers with another class's `register` (`Mapping.register(C)`,
     /// `@Mapping.register`), by the fqn the module's names give the class registered with; `*`
     /// for a class heki cannot name ([`ProjectDecls::implementers`]).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub abc_registrations: BTreeMap<String, BTreeSet<String>>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub abc_registrations: SmallMap<String, SmallSet<String>>,
     /// What the module binds its globals to (in its body, and in functions declaring them
     /// `global`), for the globals one binding of which is a queue: the join of every binding
     /// (`crate::capacity`). Any other global has an unknown capacity.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub global_capacities: BTreeMap<String, CapacityOf>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub global_capacities: SmallMap<String, CapacityOf>,
     /// A file of the project that heki could not read or parse: the module exists, and heki
     /// knows nothing it defines ([`Self::unread_module`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -3446,8 +3447,8 @@ pub struct SparseDecls {
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub default_globals: Box<[DefaultGlobals]>,
     /// The methods [`own_changes`] finds, each with the attributes it assigns or deletes.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub changes_only_self: BTreeMap<Box<str>, Box<[Box<str>]>>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub changes_only_self: SmallMap<Box<str>, Box<[Box<str>]>>,
     /// The members the module's code reads off an object it names to run them on an object of
     /// its choice ([`sentinels::taken_reads`]), sorted, each once: what
     /// [`ProjectDecls::taken_members`] files.
@@ -3470,8 +3471,8 @@ pub struct SparseDecls {
     /// [`ModuleDecls::global_types`] and whose values heki knows: the type of every store but
     /// those of `None` (`client = None` in the body, `client = Client()` in a function), `None`
     /// where every store binds `None`.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub late_globals: BTreeMap<String, Option<Ty>>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub late_globals: SmallMap<String, Option<Ty>>,
     /// Module aliases or runtime imports bound by a conflicting earlier store in the module
     /// (such as replacing an earlier runtime import), sorted.
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
@@ -3496,8 +3497,8 @@ pub struct SparseDecls {
     pub validators: Box<[Validator]>,
     /// Where the properties of the module's classes have their setter and their deleter from, by
     /// qualname ([`ProjectDecls::accessor`]).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub accessors: BTreeMap<String, [Installed; 2]>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub accessors: SmallMap<String, [Installed; 2]>,
 }
 
 /// A member the code of a module reads off an object it names (`Store.export`), to bind it in a
@@ -3579,7 +3580,7 @@ pub struct GetattrExports {
     /// By name, what the hook serves: a named object (`Ty::Ref`: what an import binds, a class
     /// a function the hook calls defines in its body), or a class object that may be a
     /// subclass of the class (`Ty::Class`: what a function annotated `-> type[C]` returns).
-    pub served: BTreeMap<String, Ty>,
+    pub served: SmallMap<String, Ty>,
     /// The module's own globals the hook reads (fqns), the hook's own name among them, and
     /// those the return facts of the functions it calls were inferred from
     /// (`ReturnFact::ty_globals`): another module rebinding one, or storing into one, may make
@@ -3740,8 +3741,8 @@ pub struct MadeHook {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table: Option<(HookParam, KeyServes)>,
     /// What the hook serves under the literal names its code decides.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub served: BTreeMap<String, Ty>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub served: SmallMap<String, Ty>,
     /// The literal names the hook's tests or its own tables name: the hook may treat a key of
     /// the factory's table among them otherwise than the other keys, so such a key gets nothing.
     #[serde(default, skip_serializing_if = "<[String]>::is_empty")]
@@ -3855,8 +3856,8 @@ impl StrValue {
 impl ModuleDecls {
     /// [`Self::rebound_globals`] when the module is a test module as `test_module` says, and
     /// none otherwise.
-    fn rebound_globals_if(&self, test_module: bool) -> &BTreeSet<String> {
-        static NONE: BTreeSet<String> = BTreeSet::new();
+    fn rebound_globals_if(&self, test_module: bool) -> &SmallSet<String> {
+        static NONE: LazyLock<SmallSet<String>> = LazyLock::new(SmallSet::new);
         if self.test_module == test_module {
             &self.rebound_globals
         } else {
@@ -6591,7 +6592,7 @@ type AliasBinders = (usize, Arc<[String]>);
 type AliasFamily = Option<Option<Arc<[String]>>>;
 
 /// The classes of [`ProjectDecls::binds_before`] by the names they bind.
-type Binders = FxHashMap<String, BTreeSet<String>>;
+type Binders = FxHashMap<String, SmallSet<String>>;
 
 /// The parts of MROs past a class ([`ProjectDecls::super_tails`]), each `None` for an MRO without
 /// it; `None` past [`SUPER_TAIL_LIMIT`] of them.
@@ -7253,7 +7254,7 @@ impl ProjectDecls {
                     self.read(|k| k.note(KeyKind::ClassFact, c));
                     let names = self
                         .class(c)
-                        .map(|d| d.members.union(&d.extra_members).cloned());
+                        .map(|d| d.members.iter().chain(&d.extra_members).cloned());
                     let names = names.map_or_else(|| vec![String::new()], Iterator::collect);
                     for name in names {
                         found.entry(name).or_default().insert(c.clone());
@@ -7421,7 +7422,7 @@ impl ProjectDecls {
     /// `changed` (`ModuleDecls::grown_globals`, `ModuleDecls::getattr_loads`).
     fn globals_changed_elsewhere(
         &self,
-        changed: impl Fn(&ModuleDecls) -> &BTreeSet<String>,
+        changed: impl Fn(&ModuleDecls) -> &SmallSet<String>,
     ) -> FxHashSet<String> {
         self.globals_listed(changed, |owner, m| owner.module_name != m.module_name)
     }
@@ -7433,7 +7434,7 @@ impl ProjectDecls {
     /// ([`ModuleDecls::rebound_definitions`]) do not show.
     fn globals_rebound(
         &self,
-        changed: impl Fn(&ModuleDecls) -> &BTreeSet<String>,
+        changed: impl Fn(&ModuleDecls) -> &SmallSet<String>,
     ) -> FxHashSet<String> {
         self.globals_listed(changed, |_, _| true)
     }
@@ -7445,7 +7446,7 @@ impl ProjectDecls {
     /// binds ([`StoresElsewhere::globals`], which [`Self::stores_elsewhere`] files).
     fn globals_listed(
         &self,
-        changed: impl Fn(&ModuleDecls) -> &BTreeSet<String>,
+        changed: impl Fn(&ModuleDecls) -> &SmallSet<String>,
         counts: impl Fn(&ModuleDecls, &ModuleDecls) -> bool,
     ) -> FxHashSet<String> {
         let mut out = FxHashSet::default();
@@ -9678,7 +9679,7 @@ impl ProjectDecls {
     pub fn attr_capacity(&self, class: &str, attr: &str) -> Arc<CapacityOf> {
         let class = self.canonical(class);
         self.capacity(CapacityOf {
-            attrs: BTreeSet::from([(class, attr.to_owned())]),
+            attrs: SmallSet::from([(class, attr.to_owned())]),
             ..CapacityOf::default()
         })
     }
@@ -9687,7 +9688,7 @@ impl ProjectDecls {
     pub fn global_capacity(&self, fqn: &str) -> Arc<CapacityOf> {
         let fqn = self.canonical(fqn);
         self.capacity(CapacityOf {
-            globals: BTreeSet::from([fqn]),
+            globals: SmallSet::from([fqn]),
             ..CapacityOf::default()
         })
     }
@@ -9753,7 +9754,7 @@ impl ProjectDecls {
         let class = self.canonical(class);
         let mut instances = self.subclasses_of(&class, Asker::Tests);
         instances.push(class);
-        let family: BTreeSet<String> = instances
+        let family: SmallSet<String> = instances
             .iter()
             .flat_map(|c| self.mro(c).to_vec())
             .filter(|c| self.is_project_class(c))
@@ -9988,7 +9989,7 @@ impl ProjectDecls {
     fn definition<'s, T>(
         &'s self,
         fqn: &str,
-        of: impl FnOnce(&'s ModuleDecls) -> &'s BTreeMap<String, Box<T>>,
+        of: impl FnOnce(&'s ModuleDecls) -> &'s SmallMap<String, Box<T>>,
     ) -> Option<&'s T> {
         let (m, rest) = self.split_module(fqn)?;
         (!m.unread)
@@ -10240,7 +10241,7 @@ impl ProjectDecls {
         if !closed.unwrap_or(false) {
             return None;
         }
-        let mut keys = BTreeSet::new();
+        let mut keys = SmallSet::new();
         for c in mro.iter() {
             if TYPED_DICT_KEYLESS_BASES.contains(&c.as_str()) {
                 continue;
@@ -10340,7 +10341,7 @@ impl ProjectDecls {
             .filter(SmallDisplay::is_immutable)?;
         let mut family = self.subclasses_of(&class, asker);
         family.push(class);
-        let mut along = BTreeSet::new();
+        let mut along = SmallSet::new();
         // A base outside the project may define the name, or store it on the instance wherever
         // it stands along the MRO (`argparse.Namespace(TABLES=rows)`).
         let outside = |m: &String| !self.is_project_class(m) && !PLAIN_BASES.contains(&m.as_str());
@@ -11412,7 +11413,7 @@ impl ProjectDecls {
     fn family_members(&self) -> FxHashMap<(ContainerKind, FamilyLevel, Asker), FamilyMembers> {
         // What each class is registered with: the receivers named by a class of the table or
         // of the project (a `register` of another object is no ABC's).
-        let mut registered: FxHashMap<String, BTreeSet<String>> = FxHashMap::default();
+        let mut registered: FxHashMap<String, SmallSet<String>> = FxHashMap::default();
         for m in self.modules.values() {
             for (receiver, classes) in &m.abc_registrations {
                 let receiver = self.canonical(receiver);
@@ -11455,7 +11456,7 @@ impl ProjectDecls {
     fn members_from(
         &self,
         roots: impl Iterator<Item = String>,
-        registered: Option<&FxHashMap<String, BTreeSet<String>>>,
+        registered: Option<&FxHashMap<String, SmallSet<String>>>,
         asker: Asker,
     ) -> FamilyMembers {
         let budget = Budget::unmetered("heki_effect::resolver::ProjectDecls::members_from");
@@ -14714,7 +14715,7 @@ impl ProjectDecls {
             // `body` and `body_paths` do not both name objects.
             let body = (named.body.iter()).map(|body| (body, named.body_static));
             let paths = (named.body_paths.iter()).map(|(name, is_static)| (name, *is_static));
-            let mut objects = BTreeSet::new();
+            let mut objects = SmallSet::new();
             for (name, is_static) in body.chain(paths) {
                 let object = self.object_named(name, Asker::Production);
                 if !is_static && !self.is_project_class(&object) {
@@ -14735,13 +14736,13 @@ impl ProjectDecls {
     /// ([`ClassDecl::members`]) or bind on the class object in their modules, which are all the
     /// attributes whose value heki decides. Each class is read once, however many instances
     /// share it. `None` past a base outside the project or a metaclass heki does not know.
-    pub(crate) fn deletable_names(&self, instances: &[String]) -> Option<BTreeSet<&str>> {
-        let mut classes: BTreeSet<String> = BTreeSet::new();
+    pub(crate) fn deletable_names(&self, instances: &[String]) -> Option<SmallSet<&str>> {
+        let mut classes: SmallSet<String> = SmallSet::new();
         for class in instances {
             let mro = self.mro(&self.canonical(class));
             classes.extend(mro.iter().filter(|c| *c != "builtins.object").cloned());
         }
-        let mut out = BTreeSet::new();
+        let mut out = SmallSet::new();
         for c in &classes {
             self.read(|k| k.note(KeyKind::ClassFact, c));
             let decl = self.class(c).filter(|d| !d.custom_metaclass)?;
@@ -16634,7 +16635,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     // Before the type names: a module global shadows the builtin of its name.
     decls.unknown_globals = unknown_globals(&stores, &decls);
     decls.type_checking_only = type_checking_only(semantic, &stores, &decls);
-    let candidates: BTreeSet<String> = (decls.imports.keys())
+    let candidates: SmallSet<String> = (decls.imports.keys())
         .filter(|name| !decls.alias_paths.contains_key(*name))
         .filter(|name| bindings.import_candidate(name, None))
         .cloned()
@@ -16848,7 +16849,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         if in_module_body && let Some(params) = class_type_params(class, &bases) {
             type_params.insert(&class.qualname, params);
         }
-        let mut members: BTreeSet<String> = class.methods.iter().cloned().collect();
+        let mut members: SmallSet<String> = class.methods.iter().cloned().collect();
         // A name the body declares `global` / `nonlocal` is no member, even when assigned.
         let body = semantic
             .scopes
@@ -16909,7 +16910,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         c.members = members;
     }
     // Class-body annotations without a value, and what methods set or annotate on `self`.
-    let mut param_attrs: FxHashMap<&str, BTreeMap<Box<str>, Option<u8>>> = FxHashMap::default();
+    let mut param_attrs: FxHashMap<&str, SmallMap<Box<str>, Option<u8>>> = FxHashMap::default();
     let mut note_param = |class: &str, attr: &str, annotation: &str| {
         let Some((class, params)) = type_params.get_key_value(class) else {
             return;
@@ -17050,16 +17051,16 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         .map(|f| f.qualname.as_str())
         .collect();
     // The `Callable[[A, B], R]` parameters of the last definition of each name, as its decl.
-    let mut callable_params: BTreeMap<&str, Vec<CallableAnnotation>> = BTreeMap::new();
+    let mut callable_params: SmallMap<&str, Vec<CallableAnnotation>> = SmallMap::new();
     let type_variables = std::cell::OnceCell::new();
     // What the signature of the last definition of each name says of its arguments, as its decl.
-    let mut by_argument: BTreeMap<&str, Option<ResultByArgument>> = BTreeMap::new();
+    let mut by_argument: SmallMap<&str, Option<ResultByArgument>> = SmallMap::new();
     // The defaults of each name that name module globals, as its decl. `None` once two
     // definitions differ: the summary joins what every definition changes, so a default of one
     // definition handed for the change of another would name a global neither changes.
-    let mut default_globals: BTreeMap<&str, Option<DefaultParams>> = BTreeMap::new();
+    let mut default_globals: SmallMap<&str, Option<DefaultParams>> = SmallMap::new();
     // The classes the annotations of each method name, `None` once two definitions differ.
-    let mut signature_classes: BTreeMap<&str, Option<SignatureClasses>> = BTreeMap::new();
+    let mut signature_classes: SmallMap<&str, Option<SignatureClasses>> = SmallMap::new();
     // The literal defaults every definition of each name past the `typing.overload` signatures
     // gives alike, as its decl: the summary joins what every definition does, so a default only
     // one definition gives, bound for a call that may run another, would name what neither does
@@ -17224,7 +17225,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     }
     handed::record(input.ir, &mut decls, &captured_params);
     readonly_metadata(input, &mut decls);
-    decls.small_globals = input.ir.constants.displays.clone();
+    decls.small_globals = input.ir.constants.displays.clone().into_iter().collect();
     decls.calls_setstate = stores::calls_setstate(input);
     let ir = input.ir;
     decls.dir_is_new = heki_ir::dir_is_new(&ir.functions, ir.module_fn, &ir.constants);
@@ -17309,15 +17310,15 @@ fn foreign_grown_globals(
     module: &ModuleDecls,
     kb: &EffectiveEcosystemKb,
 ) -> (
-    BTreeSet<String>,
-    BTreeSet<String>,
-    BTreeSet<String>,
-    BTreeSet<String>,
+    SmallSet<String>,
+    SmallSet<String>,
+    SmallSet<String>,
+    SmallSet<String>,
 ) {
-    let mut out = BTreeSet::new();
-    let mut by_calls = BTreeSet::new();
-    let mut rebound = BTreeSet::new();
-    let mut getattr_loads = BTreeSet::new();
+    let mut out = SmallSet::new();
+    let mut by_calls = SmallSet::new();
+    let mut rebound = SmallSet::new();
+    let mut getattr_loads = SmallSet::new();
     for f in &input.ir.functions {
         let ix = FnIndex::new(f, &input.ir.constants);
         let mut loads: Vec<(VarId, String)> = Vec::new();
@@ -17583,7 +17584,7 @@ fn patch_receiver(
 /// What a module's runtime imports bind, for [`imported_fqn`].
 struct ImportNames<'d> {
     /// The module-level names they bind once the module has run ([`ModuleDecls::imports`]).
-    globals: &'d BTreeMap<String, String>,
+    globals: &'d SmallMap<String, String>,
     /// What each import statement binds, by its span: those of a function too, whose names are
     /// the function's own.
     statements: &'d FxHashMap<Span, String>,
@@ -17848,7 +17849,7 @@ fn class_body_facts(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
     for f in input.ir.functions.iter().filter(|f| f.is_class_body) {
         let names = class_body_names(input, decls, f);
         let resolve = |name: &str| decls.resolve_dotted(name, true);
-        let class_vars: BTreeSet<&str> = (f.local_annotations.iter())
+        let class_vars: SmallSet<&str> = (f.local_annotations.iter())
             .filter(|a| !a.target.contains('.'))
             .filter(|a| qualifiers(&a.annotation, &resolve).0.class_var)
             .map(|a| a.target.as_str())
@@ -17872,9 +17873,9 @@ fn class_body_facts(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
 /// What [`class_body_names`] finds of a class body.
 struct BodyNames {
     /// The names it binds or loads that may run code when read on an instance.
-    code_attrs: BTreeSet<String>,
+    code_attrs: SmallSet<String>,
     /// The names it binds.
-    bound: BTreeSet<String>,
+    bound: SmallSet<String>,
     possible_replacements: Box<[Box<str>]>,
     bound_definitions: BoundDefinitions,
     unsure_definitions: Box<[(Box<str>, DefinedOn)]>,
@@ -17887,9 +17888,9 @@ struct BodyNames {
 /// Collect possible bindings for namespace lookup and definite values for method lookup in
 /// the same pass over the class body.
 fn class_body_names(input: &ModuleInput<'_>, decls: &ModuleDecls, f: &IrFunction) -> BodyNames {
-    let mut code_attrs = BTreeSet::new();
-    let mut bound = BTreeSet::new();
-    let mut points: BTreeMap<&str, Vec<(BlockId, usize)>> = BTreeMap::new();
+    let mut code_attrs = SmallSet::new();
+    let mut bound = SmallSet::new();
+    let mut points: SmallMap<&str, Vec<(BlockId, usize)>> = SmallMap::new();
     let mut kinds = Vec::new();
     // `vars()`, `exec` and the other frame introspection may bind any name of the namespace.
     let mut kinds_known = f.a1_hazards.is_empty();
@@ -17897,12 +17898,12 @@ fn class_body_names(input: &ModuleInput<'_>, decls: &ModuleDecls, f: &IrFunction
     let shape = &ix.shape;
     // Keep names even after a method overwrites the assignment. A later
     // conditional definition of the same name can make the writer uncertain.
-    let mut possible_replacements = BTreeMap::new();
+    let mut possible_replacements = SmallMap::new();
     // The live definitions of each method name, in order, each with its statement.
-    let mut definitions: BTreeMap<&str, Vec<(BlockId, usize, Span)>> = BTreeMap::new();
+    let mut definitions: SmallMap<&str, Vec<(BlockId, usize, Span)>> = SmallMap::new();
     // The method names the body defines in blocks that never run (`if TYPE_CHECKING:`).
-    let mut unrun = BTreeSet::new();
-    let mut discarded_fields = BTreeSet::new();
+    let mut unrun = SmallSet::new();
+    let mut discarded_fields = SmallSet::new();
     let dataclass = decls.classes.get(&f.qualname).and_then(|c| c.dataclass);
     let insts = f
         .blocks
@@ -18137,7 +18138,7 @@ enum DefinedOn {
 /// ones some path finishes the body without.
 fn bound_on_every_path(
     ix: &FnIndex<'_>,
-    points: BTreeMap<&str, Vec<(BlockId, usize)>>,
+    points: SmallMap<&str, Vec<(BlockId, usize)>>,
     defs: Vec<(&str, Vec<(BlockId, usize)>)>,
 ) -> BodyValues {
     let budget = Budget::of_function("heki_effect::resolver::bound_on_every_path", ix.f);
@@ -18287,7 +18288,7 @@ fn note_function_attrs(
     input: &ModuleInput<'_>,
     f: &IrFunction,
     selfs: &FxHashSet<VarId>,
-    map: &mut BTreeMap<String, Option<SmallDisplay>>,
+    map: &mut SmallMap<String, Option<SmallDisplay>>,
 ) {
     let ix = FnIndex::new(f, &input.ir.constants);
     let grown = ix.grown_vars();
@@ -18319,7 +18320,7 @@ fn note_function_attrs(
 
 /// Record one store (`Some`: of a small display) or change (`None`) of `attr`.
 fn note_attr(
-    map: &mut BTreeMap<String, Option<SmallDisplay>>,
+    map: &mut SmallMap<String, Option<SmallDisplay>>,
     attr: &str,
     event: Option<SmallDisplay>,
 ) {
@@ -18362,7 +18363,7 @@ fn str_constants(
     input: &ModuleInput<'_>,
     decls: &ModuleDecls,
     module_stores: &GlobalStores<'_>,
-) -> BTreeMap<String, StrConstant> {
+) -> SmallMap<String, StrConstant> {
     let resolve = |name: &str| decls.resolve_dotted(name, true);
     // A module body reads an imported name as a copy of its `Import`.
     let imports: FxHashMap<Span, String> = input
@@ -18372,7 +18373,7 @@ fn str_constants(
         .filter_map(|imp| Some((imp.span, import_target(imp, input)?)))
         .collect();
     let fixed_import = |name: &str| input.ir.constants.imported.contains(name);
-    let mut out = BTreeMap::new();
+    let mut out = SmallMap::new();
     for f in input
         .ir
         .functions
@@ -18465,7 +18466,7 @@ fn str_constants(
 fn literal_constants(
     input: &ModuleInput<'_>,
     decls: &ModuleDecls,
-) -> BTreeMap<String, LiteralConstant> {
+) -> SmallMap<String, LiteralConstant> {
     let resolve = |name: &str| decls.resolve_dotted(name, true);
     let finals: FxHashSet<&str> = input
         .ir
@@ -18679,7 +18680,7 @@ fn handed_back<'i>(
         u8::try_from(i).ok()
     };
     let mut returned = None;
-    let mut calls = BTreeSet::new();
+    let mut calls = SmallSet::new();
     // The values a return gives that may be an attribute (an attribute's load, a call's result),
     // with the block of the return.
     let mut attr_reads: Vec<(VarId, BlockId)> = Vec::new();
@@ -18968,9 +18969,9 @@ fn type_checking_only(
     semantic: &SemanticModel,
     stores: &GlobalStores<'_>,
     decls: &ModuleDecls,
-) -> BTreeSet<String> {
+) -> SmallSet<String> {
     let module_scope = module_scope(semantic);
-    let mut imported: BTreeMap<&str, u32> = BTreeMap::new();
+    let mut imported: SmallMap<&str, u32> = SmallMap::new();
     for imp in &semantic.imports {
         if imp.in_type_checking && Some(imp.scope) == module_scope {
             *imported.entry(&imp.bound_name).or_default() += 1;
@@ -18985,7 +18986,7 @@ fn type_checking_only(
         .collect()
 }
 
-fn unknown_globals(stores: &GlobalStores<'_>, decls: &ModuleDecls) -> BTreeSet<String> {
+fn unknown_globals(stores: &GlobalStores<'_>, decls: &ModuleDecls) -> SmallSet<String> {
     stores
         .names()
         .filter(|name| {
@@ -19003,8 +19004,8 @@ fn file_constants(
     input: &ModuleInput<'_>,
     decls: &ModuleDecls,
     stores: &GlobalStores<'_>,
-) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
+) -> SmallSet<String> {
+    let mut out = SmallSet::new();
     if input.ir.constants.dynamic || input.ir.has_star_import {
         return out;
     }
@@ -19060,7 +19061,7 @@ fn rebound_imports(
     stores: &GlobalStores<'_>,
     decls: &ModuleDecls,
     bindings: &BodyBindings<'_>,
-) -> BTreeSet<String> {
+) -> SmallSet<String> {
     let dynamic = input.ir.constants.dynamic;
     let rebound = |name: &str| {
         let (at, body_stores) = (bindings.by_name.get(name))
@@ -19087,8 +19088,8 @@ fn rebound_imports(
 
 /// [`ModuleDecls::deleted_names`]: the names whose bindings in the module body, stores and
 /// deletions, end in a `del` on every path ([`LastBindings::last_of`]).
-fn deleted_names(input: &ModuleInput<'_>, bindings: &BodyBindings<'_>) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
+fn deleted_names(input: &ModuleInput<'_>, bindings: &BodyBindings<'_>) -> SmallSet<String> {
+    let mut out = SmallSet::new();
     if input.ir.constants.dynamic || input.ir.has_star_import {
         return out;
     }
@@ -19132,9 +19133,9 @@ fn deleted_names(input: &ModuleInput<'_>, bindings: &BodyBindings<'_>) -> BTreeS
 /// What [`module_aliases`] finds: [`ModuleDecls::aliases`], [`ModuleDecls::alias_paths`] and
 /// [`ModuleDecls::alias_imports`].
 type ModuleAliases = (
-    BTreeMap<String, String>,
-    BTreeMap<String, Vec<String>>,
-    BTreeMap<String, Vec<String>>,
+    SmallMap<String, String>,
+    SmallMap<String, Vec<String>>,
+    SmallMap<String, Vec<String>>,
 );
 
 /// [`ModuleDecls::aliases`]: the module-level names bound exactly once besides the imports
@@ -19208,8 +19209,8 @@ fn module_aliases(
         builtins: &builtins,
     };
     let mut known = FxHashMap::default();
-    let mut out = BTreeMap::new();
-    let mut through = BTreeMap::new();
+    let mut out = SmallMap::new();
+    let mut through = SmallMap::new();
     for inst in insts() {
         let InstKind::StoreGlobal { name, value } = &inst.kind else {
             continue;
@@ -19235,7 +19236,7 @@ fn module_aliases(
             out.insert(name.clone(), target);
         }
     }
-    let mut paths = BTreeMap::new();
+    let mut paths = SmallMap::new();
     for (name, objects, read_through) in
         definitions_bound_again(input, decls, bindings, stores, &named, &mut known)
     {
@@ -19650,8 +19651,8 @@ fn global_binders<'i>(
 
 /// [`ModuleDecls::made_in`]: the definitions named as module-level ones (a `class` or a named
 /// `def`) whose scope is made by a function or a class body, with its qualname.
-fn made_in(input: &ModuleInput<'_>) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
+fn made_in(input: &ModuleInput<'_>) -> SmallMap<String, String> {
+    let mut out = SmallMap::new();
     for f in &input.ir.functions {
         let Some(maker) = f.enclosing.map(|id| input.ir.function(id)) else {
             continue;
@@ -19787,9 +19788,9 @@ fn late_stars(
     decls: &ModuleDecls,
     bindings: &BodyBindings<'_>,
     stars: &[(Span, String)],
-) -> BTreeMap<String, u32> {
+) -> SmallMap<String, u32> {
     if stars.is_empty() {
-        return BTreeMap::new();
+        return SmallMap::new();
     }
     (decls.classes.keys())
         .chain(decls.functions.keys())
@@ -19820,8 +19821,8 @@ fn rebound_definitions(
     stores: &GlobalStores<'_>,
     decls: &ModuleDecls,
     bindings: &BodyBindings<'_>,
-) -> (BTreeSet<String>, Option<BTreeSet<String>>) {
-    let mut out = BTreeSet::new();
+) -> (SmallSet<String>, Option<SmallSet<String>>) {
+    let mut out = SmallSet::new();
     let mut by_statement: FxHashMap<&str, u32> = FxHashMap::default();
     let defines = |qualname: &str| decls.functions.contains_key(qualname);
     for f in &input.ir.functions {
@@ -20694,8 +20695,8 @@ fn readonly_metadata(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
         qualname: String,
         is_frozen: bool,
         dataclass: Option<Dataclass>,
-        fields: BTreeSet<String>,
-        readonly: BTreeSet<String>,
+        fields: SmallSet<String>,
+        readonly: SmallSet<String>,
         decorators: Vec<ClassDecorator>,
         unresolved_decorator: bool,
         dynamic_body: bool,
@@ -20713,7 +20714,7 @@ fn readonly_metadata(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
                 .iter()
                 .any(|b| NAMED_TUPLE_BASES.contains(&b.as_str()))
         });
-        let (mut fields, mut readonly) = (BTreeSet::new(), BTreeSet::new());
+        let (mut fields, mut readonly) = (SmallSet::new(), SmallSet::new());
         let shape = FnShape::new(body);
         for ann in &body.local_annotations {
             let (q, container) = container_annotation(&ann.annotation, &resolve);
@@ -20790,7 +20791,7 @@ fn readonly_metadata(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
                 qualname: owner.clone(),
                 is_frozen: false,
                 dataclass: None,
-                fields: BTreeSet::new(),
+                fields: SmallSet::new(),
                 readonly,
                 decorators: Vec::new(),
                 unresolved_decorator: false,
@@ -20847,7 +20848,7 @@ fn class_properties(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
     let resolve = |name: &str| decls.resolve_dotted(name, true);
     let mut found: Vec<(String, String)> = Vec::new();
     let mut containers: Vec<(String, String, ParamAccess)> = Vec::new();
-    let mut accessors = BTreeMap::new();
+    let mut accessors = SmallMap::new();
     for f in &input.ir.functions {
         if f.is_class_body {
             let calls: FxHashSet<VarId> = f
@@ -21090,8 +21091,8 @@ fn complete_decls(
     for f in &input.ir.functions {
         if f.is_class_body {
             // Class-body annotations (`fields: list[Field]`, dataclass / pydantic fields).
-            let mut marks: BTreeMap<&str, bool> = BTreeMap::new();
-            let mut seen: BTreeSet<&str> = BTreeSet::new();
+            let mut marks: SmallMap<&str, bool> = SmallMap::new();
+            let mut seen: SmallSet<&str> = SmallSet::new();
             let binds = OnceCell::new();
             for ann in &f.local_annotations {
                 if ann.target.contains('.') {
@@ -22843,73 +22844,7 @@ pub(crate) enum GlobalRead<'i> {
     Other(String),
 }
 
-static EMPTY_DECLS: ModuleDecls = ModuleDecls {
-    module_name: String::new(),
-    is_package: false,
-    imports: BTreeMap::new(),
-    type_checking_imports: BTreeMap::new(),
-    type_checking_only: BTreeSet::new(),
-    classes: BTreeMap::new(),
-    functions: BTreeMap::new(),
-    type_checking_functions: BTreeSet::new(),
-    private_members: false,
-    global_types: BTreeMap::new(),
-    tables: BTreeMap::new(),
-    declared_items: BTreeMap::new(),
-    aliases: BTreeMap::new(),
-    alias_paths: BTreeMap::new(),
-    alias_imports: BTreeMap::new(),
-    type_names: BTreeMap::new(),
-    nullable_type_names: BTreeSet::new(),
-    metadata_type_names: BTreeSet::new(),
-    literal_type_names: BTreeMap::new(),
-    unknown_globals: BTreeSet::new(),
-    rebound_imports: None,
-    deleted_names: BTreeSet::new(),
-    import_candidates: None,
-    small_globals: BTreeMap::new(),
-    grown_globals: BTreeSet::new(),
-    rebound_globals: BTreeSet::new(),
-    test_module: false,
-    getattr_loads: BTreeSet::new(),
-    getattr_rebinds: false,
-    rebound_definitions: BTreeSet::new(),
-    rebound_by_statement: None,
-    made_in: None,
-    stores_elsewhere: None,
-    field_values: None,
-    store_fallbacks: None,
-    calls_setstate: false,
-    completed: false,
-    construction: None,
-    exports: None,
-    reexports: BTreeSet::new(),
-    all_from: None,
-    dir_is_new: false,
-    namespace_all: false,
-    hook_all: false,
-    binds_unnamed: false,
-    star_imports: None,
-    late_stars: None,
-    pytest: None,
-    getattr_exports: None,
-    hook_factories: None,
-    lazy_listing: None,
-    hook_cache_tables: BTreeMap::new(),
-    key_tables: BTreeMap::new(),
-    copied_tables: heki_ir::SharedNames::new(),
-    handed_on: BTreeSet::new(),
-    path_changes: None,
-    str_constants: BTreeMap::new(),
-    literal_constants: BTreeMap::new(),
-    file_constants: BTreeSet::new(),
-    object_sentinels: BTreeSet::new(),
-    copy_registrations: BTreeSet::new(),
-    abc_registrations: BTreeMap::new(),
-    global_capacities: BTreeMap::new(),
-    unread: false,
-    sparse: None,
-};
+static EMPTY_DECLS: LazyLock<ModuleDecls> = LazyLock::new(ModuleDecls::default);
 
 impl<'a> TypeCtx<'a> {
     /// The code the module's calls are in, for R1 ([`Asker`]).

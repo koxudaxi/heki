@@ -17,10 +17,11 @@ use crate::readonly::resizing_mutator;
 use crate::resolver::{Callee, TypeCtx, Val};
 use crate::{BoundCallee, CallSite, EffectSummary, Facts, FuncKey, ProjectIndex};
 use heki_ast::Span;
+use heki_ir::small::{SmallMap, SmallSet};
 use heki_ir::{BlockId, Inst, InstKind, IrFunction, PhiNode, Terminator, VarId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
 
 /// A function's `MUT113` facts (`EffectSummary::iterations`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,17 +30,17 @@ pub struct IterationFacts {
     /// function changes in place (rebinding one changes no container), directly, through local
     /// copies, through the methods and properties it calls on `self`, and through the helpers it
     /// hands them to, with the strongest change. Propagated to callers.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub changes_self_containers: BTreeMap<String, ContainerChange>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub changes_self_containers: SmallMap<String, ContainerChange>,
     /// The parameters (by position) whose own container the function changes in place, with the
     /// strongest change, counted as for `changes_self_containers` (whatever the parameter's
     /// class: its callers' arguments decide whether their iterators check): directly, through
     /// local copies, and through the helpers it hands them to. Propagated to callers.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub changes_param_containers: BTreeMap<u8, ContainerChange>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub changes_param_containers: SmallMap<u8, ContainerChange>,
     /// The spans of the function's own changes of the containers in `changes_self_containers`.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub self_container_change_sites: BTreeMap<String, BTreeSet<Span>>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub self_container_change_sites: SmallMap<String, SmallSet<Span>>,
     /// A method's iterations over the containers of its own instance that a generator suspends
     /// in or whose body makes calls.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -52,20 +53,15 @@ pub struct IterationFacts {
 }
 
 /// The facts of a function with none.
-pub(crate) static NO_ITERATION_FACTS: IterationFacts = IterationFacts {
-    changes_self_containers: BTreeMap::new(),
-    changes_param_containers: BTreeMap::new(),
-    self_container_change_sites: BTreeMap::new(),
-    container_iterations: Vec::new(),
-    result_iterations: Vec::new(),
-};
+pub(crate) static NO_ITERATION_FACTS: LazyLock<IterationFacts> =
+    LazyLock::new(IterationFacts::default);
 
 impl IterationFacts {
     /// The facts without source positions (Early Cutoff).
     pub(crate) fn without_locations(&self) -> Self {
         let zero = Span { start: 0, end: 0 };
         let mut out = Self {
-            self_container_change_sites: BTreeMap::new(),
+            self_container_change_sites: SmallMap::new(),
             ..self.clone()
         };
         for it in &mut out.container_iterations {
@@ -190,7 +186,7 @@ pub enum ContainerChange {
 
 /// Merge the changes `from` into `into`, keeping the stronger one per container.
 pub(crate) fn merge_changes<K: Ord>(
-    into: &mut BTreeMap<K, ContainerChange>,
+    into: &mut SmallMap<K, ContainerChange>,
     from: impl IntoIterator<Item = (K, ContainerChange)>,
 ) {
     for (container, change) in from {
@@ -654,7 +650,7 @@ pub(crate) fn container_iterations(
 }
 
 /// The checked containers of `self` (attribute and class) a value may step an iterator over.
-type Live = FxHashMap<VarId, BTreeSet<(String, IteratedContainer)>>;
+type Live = FxHashMap<VarId, SmallSet<(String, IteratedContainer)>>;
 
 /// The passes [`live_containers`] takes at most: a container a loop passes back through a chain
 /// of copies takes one pass per link, and real code takes a few.
@@ -696,7 +692,7 @@ fn live_containers(
         return live;
     }
     let budget = live_facts_budget(f);
-    let mut facts: usize = live.values().map(BTreeSet::len).sum();
+    let mut facts: usize = live.values().map(SmallSet::len).sum();
     for _ in 0..MAX_LIVE_PASSES {
         let before = facts;
         for bb in &f.blocks {
@@ -731,8 +727,8 @@ fn flows(
     types: &FxHashMap<VarId, Val>,
     live: &Live,
     link: Link<'_>,
-) -> Option<(VarId, BTreeSet<(String, IteratedContainer)>)> {
-    let union = |sources: &[VarId]| -> BTreeSet<(String, IteratedContainer)> {
+) -> Option<(VarId, SmallSet<(String, IteratedContainer)>)> {
+    let union = |sources: &[VarId]| -> SmallSet<(String, IteratedContainer)> {
         sources
             .iter()
             .filter_map(|v| live.get(v))
@@ -782,7 +778,7 @@ fn flows(
 }
 
 /// Add the containers `found` to those `dst` may iterate; the number of new facts.
-fn join(live: &mut Live, dst: VarId, found: BTreeSet<(String, IteratedContainer)>) -> usize {
+fn join(live: &mut Live, dst: VarId, found: SmallSet<(String, IteratedContainer)>) -> usize {
     if found.is_empty() {
         return 0;
     }

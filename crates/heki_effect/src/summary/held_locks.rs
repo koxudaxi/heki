@@ -6,10 +6,9 @@ use crate::ArgOrigin;
 use crate::guarded::origin::Origins;
 use crate::guarded::{self, LockPoints, LockedAccess};
 use heki_ast::Span;
+use heki_ir::small::SmallMap;
 use heki_ir::{InstKind, VarId};
 use rustc_hash::FxHashSet;
-use std::collections::BTreeMap;
-use std::collections::btree_map::Entry;
 
 impl<'f> Extractor<'f> {
     /// The thread locks the function holds, by its own acquisitions and releases: the facts of
@@ -37,25 +36,21 @@ impl<'f> Extractor<'f> {
         let self_stores = self.self_stores();
         let conditions = guarded::condition_bindings(self.cx, self.shape, &self.types);
         let points = self.thread_lock_points();
-        let mut locked_writes: BTreeMap<_, guarded::LockedWrite> = BTreeMap::new();
+        let mut locked_writes: SmallMap<_, guarded::LockedWrite> = SmallMap::new();
         if !points.is_empty() {
             for w in guarded::state_writes(self.cx, self.shape, &self.types, &self.live) {
                 let locks = points.named_at(w.at.0, w.at.1);
-                match locked_writes.entry((w.span, w.state.clone(), w.kind, w.written.clone())) {
-                    Entry::Vacant(first) => {
-                        first.insert(guarded::LockedWrite {
-                            state: w.state,
-                            locks,
-                            kind: w.kind,
-                            written: w.written,
-                            span: w.span,
-                        });
-                    }
+                let of = (w.span, w.state.clone(), w.kind, w.written.clone());
+                (locked_writes.entry(of))
                     // Another copy of the write, in a `finally` body.
-                    Entry::Occupied(mut same) => {
-                        same.get_mut().locks.retain(|lock| locks.contains(lock));
-                    }
-                }
+                    .and_modify(|same| same.locks.retain(|lock| locks.contains(lock)))
+                    .or_insert_with(|| guarded::LockedWrite {
+                        state: w.state,
+                        locks,
+                        kind: w.kind,
+                        written: w.written,
+                        span: w.span,
+                    });
             }
         }
         locked_writes.retain(|_, w| !w.locks.is_empty());
@@ -118,8 +113,8 @@ impl<'f> Extractor<'f> {
     }
 
     /// [`guarded::GuardFacts::self_stores`] of a method.
-    fn self_stores(&self) -> BTreeMap<String, guarded::SelfBinding> {
-        let mut out: BTreeMap<String, guarded::SelfBinding> = BTreeMap::new();
+    fn self_stores(&self) -> SmallMap<String, guarded::SelfBinding> {
+        let mut out: SmallMap<String, guarded::SelfBinding> = SmallMap::new();
         if self.self_vars.is_empty() {
             return out;
         }
@@ -151,7 +146,7 @@ impl<'f> Extractor<'f> {
         });
         let of_modules = insts.filter(|(span, ..)| named.contains(span));
         let origins = self.origins();
-        let mut out: BTreeMap<Span, LockedAccess> = BTreeMap::new();
+        let mut out: SmallMap<Span, LockedAccess> = SmallMap::new();
         for (span, at, var) in self.accessed_at.iter().copied().chain(of_modules) {
             let object = var.and_then(|v| origins.of(v));
             let here = LockedAccess {
@@ -161,12 +156,9 @@ impl<'f> Extractor<'f> {
                 param: (object.and_then(|o| o.param(self.shape)))
                     .filter(|_| !points.released_entry_at(at.0, at.1)),
             };
-            match out.entry(span) {
-                Entry::Vacant(first) => {
-                    first.insert(here);
-                }
-                Entry::Occupied(mut same) => same.get_mut().meet(&here),
-            }
+            (out.entry(span))
+                .and_modify(|same| same.meet(&here))
+                .or_insert(here);
         }
         (out.into_values())
             .filter(|a| !a.locks.is_empty() || !a.own.is_empty() || a.param.is_some())

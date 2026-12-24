@@ -21,6 +21,7 @@ use crate::ModuleInput;
 use crate::infer::Inferred;
 use crate::readonly::ContainerFamily;
 use crate::types::Ty;
+use heki_ir::small::{SmallMap, SmallSet};
 use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
 use heki_ir::{
     ConstLiteral, GlobalStores, InstKind, IrFunction, LastBindings, ModuleConstants, VarId,
@@ -30,8 +31,6 @@ use names_read::{GETATTR, MayRecord, NamesRead};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
-use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet};
 
 /// The owner of the budget of resolving the parameters the join names
 /// ([`ProjectDecls::resolve_passed`]).
@@ -162,7 +161,7 @@ pub(super) fn init_fields(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
         })
         .collect();
     // The `Callable[[A, B], R]` fields of the definition whose fields the class keeps.
-    let mut callable_fields = BTreeMap::new();
+    let mut callable_fields = SmallMap::new();
     for (qualname, fields, callable) in found {
         if let Some(c) = decls.classes.get_mut(&qualname) {
             c.init_fields = Some(Box::new(fields));
@@ -178,7 +177,7 @@ pub(super) fn init_fields(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
 /// that returns and binds a parameter's value as passed. The stores of other code join in
 /// where the construction join reads it ([`field_values`]).
 fn init_params(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
-    let mut found: BTreeMap<&str, BTreeMap<&str, Option<u8>>> = BTreeMap::new();
+    let mut found: SmallMap<&str, SmallMap<&str, Option<u8>>> = SmallMap::new();
     // Every attribute name the module stores (or deletes) through some receiver, with the
     // count of such stores: an `__init__` store of a parameter is the only one when its name
     // counts once.
@@ -216,14 +215,9 @@ fn init_params(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
                 .flatten()
                 .filter(|&i| !f.params[i + 1].is_vararg && !f.params[i + 1].is_kwarg);
             let at = param.and_then(|i| u8::try_from(i + 1).ok());
-            match stores.entry(attr.as_str()) {
-                Entry::Vacant(e) => {
-                    e.insert(at);
-                }
-                Entry::Occupied(mut e) => {
-                    e.insert(None);
-                }
-            }
+            (stores.entry(attr.as_str()))
+                .and_modify(|at| *at = None)
+                .or_insert(at);
         }
     }
     for (class, stores) in found {
@@ -790,21 +784,21 @@ enum OtherStores {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FieldValues {
     /// Of a read-only container field: whether a value bound there may be changed in place.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub bound: BTreeMap<String, BTreeMap<Box<str>, Changeable>>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub bound: SmallMap<String, SmallMap<Box<str>, Changeable>>,
     /// Of an attribute of a private class that its constructor binds to an argument
     /// ([`HeldParam`]): the objects the module's constructions and other stores bind there
     /// ([`Values::other_stores`]); [`ANY_FIELD`] `Open` for a class a public name of the module
     /// binds ([`reached_outside`]).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub held: BTreeMap<String, BTreeMap<Box<str>, BoundObjects>>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub held: SmallMap<String, SmallMap<Box<str>, BoundObjects>>,
     /// What the module's calls pass for the parameters of project functions whose calls the
     /// join reads ([`ProjectDecls::bound_params`]), by the function's fqn, then the position;
     /// [`ANY_PARAM`] `Open` for a function the module may call where heki does not see it (a
     /// reference other than a call's callee, a public name of a public module bound to it, a
     /// call through a receiver of unknown class, `getattr` with a computed name).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub passed: BTreeMap<String, BTreeMap<u8, BoundObjects>>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub passed: SmallMap<String, SmallMap<u8, BoundObjects>>,
 }
 
 /// The objects the calls of the project bind to one attribute, as far as calling it runs them.
@@ -815,8 +809,8 @@ pub enum BoundObjects {
     /// every call passes there ([`ProjectDecls::joined_field_values`]); `None`, which a call
     /// cannot run, adds none.
     Named {
-        names: BTreeSet<Box<str>>,
-        #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+        names: SmallSet<Box<str>>,
+        #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
         params: Params,
     },
     /// A value of no named object, or one heki does not see.
@@ -826,13 +820,13 @@ pub enum BoundObjects {
 impl BoundObjects {
     /// No object: what `None` or a call raising `TypeError` binds.
     fn nothing() -> Self {
-        Self::of(BTreeSet::new())
+        Self::of(SmallSet::new())
     }
 
-    fn of(names: BTreeSet<Box<str>>) -> Self {
+    fn of(names: SmallSet<Box<str>>) -> Self {
         Self::Named {
             names,
-            params: BTreeSet::new(),
+            params: SmallSet::new(),
         }
     }
 
@@ -881,21 +875,21 @@ impl FieldValues {
 
     fn hold(&mut self, class: &str, attr: &str, value: BoundObjects) {
         let attrs = self.held.entry(class.to_owned()).or_default();
-        match attrs.entry(attr.into()) {
-            Entry::Vacant(e) => {
-                e.insert(value);
+        match attrs.get_mut(attr) {
+            None => {
+                attrs.insert(attr.into(), value);
             }
-            Entry::Occupied(mut e) => e.get_mut().join(value),
+            Some(held) => held.join(value),
         }
     }
 
     fn pass(&mut self, function: &str, param: u8, value: BoundObjects) {
         let params = self.passed.entry(function.to_owned()).or_default();
-        match params.entry(param) {
-            Entry::Vacant(e) => {
-                e.insert(value);
+        match params.get_mut(&param) {
+            None => {
+                params.insert(param, value);
             }
-            Entry::Occupied(mut e) => e.get_mut().join(value),
+            Some(passed) => passed.join(value),
         }
     }
 
@@ -1037,8 +1031,8 @@ fn held_names_stored_elsewhere<'d>(
     cx: &TypeCtx<'_>,
     decls: &'d ModuleDecls,
     tracked: &mut FxHashMap<String, Tracked>,
-) -> BTreeSet<&'d str> {
-    let mut out = BTreeSet::new();
+) -> SmallSet<&'d str> {
+    let mut out = SmallSet::new();
     let module = cx.module_name();
     for (qualname, class) in &decls.classes {
         let fqn = format!("{module}.{qualname}");
@@ -1082,7 +1076,7 @@ struct StoreScope<'f> {
     init_params: Vec<&'f str>,
     /// The attributes a store through another receiver may bind
     /// ([`held_names_stored_elsewhere`], with those `self` may hold).
-    names: BTreeSet<&'f str>,
+    names: SmallSet<&'f str>,
 }
 
 impl<'f> StoreScope<'f> {
@@ -1092,7 +1086,7 @@ impl<'f> StoreScope<'f> {
     fn of(
         f: &'f IrFunction,
         cx: &'f TypeCtx<'_>,
-        held_names: &BTreeSet<&'f str>,
+        held_names: &SmallSet<&'f str>,
         tracked: &mut FxHashMap<String, Tracked>,
     ) -> Option<Self> {
         let selfs = (super::is_summarized_function(f))
@@ -1337,7 +1331,7 @@ fn unbound_field(project: &ProjectDecls, default: &FieldDefault) -> BoundObjects
     match default {
         // The call raises `TypeError`, or the field holds `None`.
         FieldDefault::Required | FieldDefault::None => BoundObjects::nothing(),
-        FieldDefault::Named(name) => BoundObjects::of(BTreeSet::from([project
+        FieldDefault::Named(name) => BoundObjects::of(SmallSet::from([project
             .object_named(name, super::Asker::Production)
             .into()])),
         FieldDefault::Value | FieldDefault::Other => BoundObjects::Open,
@@ -1419,7 +1413,7 @@ fn star_reached_outside(project: &ProjectDecls, decls: &ModuleDecls, out: &mut F
     if decls.star_imports.is_none() || private_module(module) {
         return;
     }
-    let mut names: BTreeSet<&str> = BTreeSet::new();
+    let mut names: SmallSet<&str> = SmallSet::new();
     let mut sources: Vec<&ModuleDecls> = Vec::new();
     // What a public module's namespace holds under a public name, which is all a star import
     // of it binds here, that module's own scan records: only private ones are read through.
@@ -1783,8 +1777,8 @@ impl Values<'_, '_> {
             _ => {
                 return match self.param_of(v) {
                     Some(i) => BoundObjects::Named {
-                        names: BTreeSet::new(),
-                        params: BTreeSet::from([(Box::from(self.fqn.as_str()), i)]),
+                        names: SmallSet::new(),
+                        params: SmallSet::from([(Box::from(self.fqn.as_str()), i)]),
                     },
                     None => BoundObjects::Open,
                 };
@@ -2500,7 +2494,7 @@ impl ProjectDecls {
             return held;
         }
         let edges: usize = (passed.values())
-            .map(|v| v.params().map_or(0, BTreeSet::len))
+            .map(|v| v.params().map_or(0, SmallSet::len))
             .sum();
         let budget = Budget::of_graph(OWNER, passed.len() + edges);
         let unseen = |function: &str, param: u8| {
@@ -2520,12 +2514,12 @@ impl ProjectDecls {
             !recorded || open(function) || open(&any_named(&last)) || open(&any_named(ANY_FIELD))
         };
         // Attributes the same parameters bind share their answer.
-        let mut kept: FxHashMap<Params, Option<BTreeSet<Box<str>>>> = FxHashMap::default();
-        let mut passed_to = |params: Params| -> Option<BTreeSet<Box<str>>> {
+        let mut kept: FxHashMap<Params, Option<SmallSet<Box<str>>>> = FxHashMap::default();
+        let mut passed_to = |params: Params| -> Option<SmallSet<Box<str>>> {
             if let Some(answer) = kept.get(&params) {
                 return answer.clone();
             }
-            let mut names = BTreeSet::new();
+            let mut names = SmallSet::new();
             let mut start: Vec<(&str, u8)> = Vec::new();
             let mut open = false;
             for (f, k) in &params {
@@ -2631,7 +2625,7 @@ impl ProjectDecls {
             if !closed {
                 return None;
             }
-            let mut named: BTreeSet<Box<str>> = BTreeSet::new();
+            let mut named: SmallSet<Box<str>> = SmallSet::new();
             let mut made = false;
             let classes = family.iter().map(|c| (c.as_str(), attr));
             // A store under a name heki cannot read binds no named object.
@@ -2786,7 +2780,7 @@ pub(super) type JoinedBound = FxHashMap<(String, String), Changeable>;
 
 /// Parameters of project functions, by the function's fqn and the position
 /// ([`BoundObjects::Named`]).
-type Params = BTreeSet<(Box<str>, u8)>;
+type Params = SmallSet<(Box<str>, u8)>;
 
 /// [`ProjectDecls::held_values`], by class and attribute.
 pub(super) type JoinedHeld = FxHashMap<(String, String), BoundObjects>;

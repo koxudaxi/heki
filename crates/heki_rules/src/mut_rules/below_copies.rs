@@ -14,6 +14,7 @@ use heki_diagnostics::{Diagnostic, RelatedLocation};
 use heki_effect::readonly::{self, ContainerKind, Derivation, ReturnStep};
 use heki_effect::{Callee, FuncKey, Val};
 use heki_ir::BinOpKind;
+use heki_ir::small::SmallSet;
 use heki_ir::walk::{Budget, Closure, Def, Facts, Join, Sparse, Use, Visit, fixpoint, reach};
 use heki_ir::{BlockId, DictEntry, Inst, InstKind, Terminator, VarId};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -1420,7 +1421,7 @@ impl<'a> Mut202Fn<'a> {
                         f.changed_param_attrs.get(&p).is_some_and(|attrs| {
                             // The elements the helper changes as it iterates the copy are those
                             // a loop over the copy changes on purpose ([`Self::copies_below`]).
-                            let shared: BTreeSet<String> = (attrs.iter())
+                            let shared: SmallSet<String> = (attrs.iter())
                                 .filter(|a| match a.as_str() {
                                     heki_effect::ELEMENTS_PATH => {
                                         !f.changes_only_iterated_elements(p)

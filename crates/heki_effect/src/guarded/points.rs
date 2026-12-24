@@ -7,10 +7,10 @@ use crate::held::{self, Acquisitions, Change, HeldSet};
 use crate::locks::{Acquisition, acquisition};
 use crate::resolver::{Symbol, Val};
 use crate::{ContractClass, Contracts};
+use heki_ir::small::SmallSet;
 use heki_ir::walk::{And, Budget, Facts, FnShape, Sparse, Visit, fixpoint, reach};
 use heki_ir::{BlockId, Inst, InstKind, Terminator, VarId};
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::collections::BTreeSet;
 use std::rc::Rc;
 
 /// An instruction, by its block and its index there.
@@ -128,7 +128,7 @@ pub struct LockPoints {
     /// The locks held while each instruction runs, the outermost first, where one is.
     held: FxHashMap<At, Vec<Rc<Held>>>,
     /// The named locks the function took itself and holds on every normal return.
-    returns_holding: BTreeSet<LockKey>,
+    returns_holding: SmallSet<LockKey>,
     /// The instructions that run after a `release()` of a lock the function does not take
     /// itself on every path (one its callers hold), where one is.
     released_entry: FxHashSet<At>,
@@ -222,7 +222,7 @@ impl LockPoints {
             let steps = Budget::unmetered("heki_effect::guarded::released_later");
             released_later(shape, &taken, &changes, &releases, &steps)
         };
-        let mut returns_holding: Option<BTreeSet<LockKey>> = None;
+        let mut returns_holding: Option<SmallSet<LockKey>> = None;
         if !taken.is_empty() {
             let entry = held::at_entry_by_edges(
                 shape,
@@ -251,7 +251,7 @@ impl LockPoints {
                     state.apply(changes.get(&(bb.id, i)));
                 }
                 if matches!(bb.terminator, Terminator::Return(_)) {
-                    let named: BTreeSet<LockKey> = (state.ones())
+                    let named: SmallSet<LockKey> = (state.ones())
                         .map(|k| taken.item(k).key.clone())
                         .filter(|k| *k != LockKey::Unnamed)
                         .collect();
@@ -314,7 +314,7 @@ impl LockPoints {
     }
 
     /// The named locks held on every normal return that the function took itself.
-    pub fn returns_holding(&self) -> &BTreeSet<LockKey> {
+    pub fn returns_holding(&self) -> &SmallSet<LockKey> {
         &self.returns_holding
     }
 }

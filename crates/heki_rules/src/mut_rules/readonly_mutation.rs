@@ -25,6 +25,7 @@ use heki_effect::{
     BoundCallee, CallHop, CallSite, CallsByCaller, EffectSummary, FileSummary, FuncKey,
     FunctionDecl, ParamChange, ProjectIndex, ReadOnlyAttr, ReadOnlyKind, SiteRole, Slot, WriteKind,
 };
+use heki_ir::small::{SmallMap, SmallSet};
 use rustc_hash::FxHashSet;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -685,7 +686,7 @@ fn reported_as(ro: &ReadOnlyAttr) -> (&'static str, &'static str) {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChainStep {
     pub own: BTreeSet<u8>,
-    pub slots: BTreeMap<u8, BTreeSet<Slot>>,
+    pub slots: SmallMap<u8, SmallSet<Slot>>,
     pub rebound: BTreeMap<u8, BTreeSet<String>>,
     pub calls: Vec<CallSite>,
 }

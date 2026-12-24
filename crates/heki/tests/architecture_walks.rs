@@ -1210,13 +1210,15 @@ const PROJECT_INDEXES: [(&str, &[&str]); 4] = [
 ];
 
 /// The collections a table of a project-wide index would be held in without its tally.
-const RAW_TABLES: [&str; 9] = [
+const RAW_TABLES: [&str; 11] = [
     "HashMap",
     "FxHashMap",
     "BTreeMap",
+    "SmallMap",
     "HashSet",
     "FxHashSet",
     "BTreeSet",
+    "SmallSet",
     "Vec",
     "VecDeque",
     "IndexMap",

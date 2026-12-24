@@ -3736,7 +3736,7 @@ fn made_in_function(decls: &ProjectDecls, module_name: &str, qualname: &str) -> 
 /// function or class body declaring its name `global` (`ModuleDecls::made_in`), else the scope it
 /// is written in (the function of `f.<locals>.C`); `None` for the module body.
 fn runner_of<'q>(
-    made_in: Option<&'q std::collections::BTreeMap<String, String>>,
+    made_in: Option<&'q heki_ir::small::SmallMap<String, String>>,
     qualname: &'q str,
 ) -> Option<&'q str> {
     made_in

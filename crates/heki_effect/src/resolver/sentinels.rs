@@ -14,6 +14,7 @@ use crate::infer::ParamCells;
 use crate::types::{Getter, HeldKeywords, Ty};
 
 use heki_ast::Span;
+use heki_ir::small::{SmallMap, SmallSet};
 use heki_ir::walk::{Budget, Closure, FnShape, KeySet, Use};
 use heki_ir::{
     BlockId, BuiltinKind, ConstLiteral, DictEntry, FunctionId, GlobalStores, Inst, InstKind,
@@ -22,13 +23,12 @@ use heki_ir::{
 use heki_semantic::{NameResolution, ScopeKind};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::OnceCell;
-use std::collections::{BTreeMap, BTreeSet};
 
 /// [`ModuleDecls::object_sentinels`]: the module body's names stored once, outside a loop, from a
 /// call of the builtin `object` with no argument (through copies). Only such an object is one
 /// that `copy.deepcopy` replaces: a PEP 661 `sentinel(...)`, like any other value, is none.
-pub(super) fn object_sentinels(input: &ModuleInput<'_>, decls: &ModuleDecls) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
+pub(super) fn object_sentinels(input: &ModuleInput<'_>, decls: &ModuleDecls) -> SmallSet<String> {
+    let mut out = SmallSet::new();
     if input.ir.constants.dynamic || input.ir.has_star_import || !builtin_object(input, decls) {
         return out;
     }
@@ -203,7 +203,7 @@ pub(super) fn named_attrs(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
             });
             if let Some(name) = name {
                 let held = NamedAttr {
-                    held: BTreeSet::from([name]),
+                    held: SmallSet::from([name]),
                     ..NamedAttr::default()
                 };
                 found.push((owner.clone(), attr.clone(), held));
@@ -303,7 +303,7 @@ pub(super) fn made_classes(input: &ModuleInput<'_>, decls: &ModuleDecls) -> Box<
             }
             let qualname = format!("{MADE}{}", out.len());
             name_unknown_bases(&mut bases, &decls.module_name, &qualname);
-            let members: BTreeSet<String> = names.flatten().into_iter().flatten().collect();
+            let members: SmallSet<String> = names.flatten().into_iter().flatten().collect();
             out.push(ClassDecl {
                 bases,
                 metaclass,
@@ -1076,9 +1076,9 @@ fn class_body_names(
                     continue;
                 };
                 let held = if field && init && generated_init {
-                    BTreeSet::from([named.clone()])
+                    SmallSet::from([named.clone()])
                 } else {
-                    BTreeSet::new()
+                    SmallSet::new()
                 };
                 NamedAttr {
                     body: Some(named),
@@ -1344,8 +1344,8 @@ pub(super) fn init_left_on(args: &str, constants: &ModuleConstants) -> bool {
 
 /// [`ModuleDecls::copy_registrations`]: the classes `copyreg.pickle(C, ...)` and
 /// `copyreg.dispatch_table[C] = ...` name in any function of the module.
-pub(super) fn copy_registrations(input: &ModuleInput<'_>, decls: &ModuleDecls) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
+pub(super) fn copy_registrations(input: &ModuleInput<'_>, decls: &ModuleDecls) -> SmallSet<String> {
+    let mut out = SmallSet::new();
     for f in &input.ir.functions {
         let mentions = f
             .blocks
@@ -1412,8 +1412,8 @@ pub(super) fn copy_registrations(input: &ModuleInput<'_>, decls: &ModuleDecls) -
 pub(super) fn abc_registrations(
     input: &ModuleInput<'_>,
     decls: &ModuleDecls,
-) -> BTreeMap<String, BTreeSet<String>> {
-    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+) -> SmallMap<String, SmallSet<String>> {
+    let mut out: SmallMap<String, SmallSet<String>> = SmallMap::new();
     for (qualname, class) in &decls.classes {
         for dec in &class.decorators {
             if let Some(receiver) = dec.head.strip_suffix(".register") {
@@ -1496,7 +1496,7 @@ pub(super) fn abc_registrations(
 /// by any store of one of them (`bound`).
 fn register_names(
     decls: &ModuleDecls,
-    bound: &BTreeMap<String, BTreeSet<String>>,
+    bound: &SmallMap<String, SmallSet<String>>,
     name: &str,
 ) -> Vec<String> {
     let paths = (decls.alias_paths.get(name).into_iter().flatten()).chain(decls.aliases.get(name));
@@ -1514,8 +1514,8 @@ fn register_names(
 fn register_bindings(
     input: &ModuleInput<'_>,
     decls: &ModuleDecls,
-) -> BTreeMap<String, BTreeSet<String>> {
-    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+) -> SmallMap<String, SmallSet<String>> {
+    let mut out: SmallMap<String, SmallSet<String>> = SmallMap::new();
     for f in input.ir.functions.iter().filter(|f| f.is_module_body) {
         let shape = FnShape::new(f);
         let stored_as: FxHashMap<VarId, &str> = (f.blocks.iter().flat_map(|b| &b.insts))

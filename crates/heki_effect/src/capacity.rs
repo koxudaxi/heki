@@ -25,13 +25,14 @@ use crate::{
     BoundCallee, CallHop, CallSite, ConstClass, EffectGuards, EffectSummary, FuncKey, ModuleInput,
     ProjectIndex, SiteRole, guards,
 };
+use heki_ir::small::{SmallMap, SmallSet};
 use heki_ir::walk::{Answer, Budget};
 use heki_ir::{BlockId, ConstLiteral, FnIndex, Inst, InstKind, IrFunction, PhiNode, VarId};
 use heki_kb::{ArgSlot, EffectiveEcosystemKb, ExecEffectKind};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::cell::{OnceCell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::VecDeque;
 use std::hash::Hash;
 use std::path::Path;
 use std::sync::Arc;
@@ -83,7 +84,7 @@ pub enum CapacityName {
 }
 
 /// Per-file table of resolved queue capacities for parameterized attributes and globals.
-pub(crate) type NamedCapacities = BTreeMap<CapacityName, CapacityOf>;
+pub(crate) type NamedCapacities = std::collections::BTreeMap<CapacityName, CapacityOf>;
 
 /// Per-file collector for parameterized attribute/global queue capacities: keeps shared
 /// `Arc<CapacityOf>` handles in O(1) during summarization so widened or discarded reads never
@@ -101,11 +102,11 @@ impl NamedCapacityCollector {
         self.entries.entry(name.clone()).or_insert(resolved);
         match name {
             CapacityName::Attr(c, a) => CapacityOf {
-                attrs: BTreeSet::from([(c, a)]),
+                attrs: SmallSet::from([(c, a)]),
                 ..CapacityOf::default()
             },
             CapacityName::Global(g) => CapacityOf {
-                globals: BTreeSet::from([g]),
+                globals: SmallSet::from([g]),
                 ..CapacityOf::default()
             },
         }
@@ -237,14 +238,14 @@ pub struct CapacityOf {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fixed: Option<Capacity>,
     /// What the project callers bind to these parameters ([`ParamCapacities`]).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub params: BTreeSet<ParamOf>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub params: SmallSet<ParamOf>,
     /// What the class family of each class stores in the attribute of an instance.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub attrs: BTreeSet<(String, String)>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub attrs: SmallSet<(String, String)>,
     /// What the module of each global binds it to, by fqn.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub globals: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub globals: SmallSet<String>,
 }
 
 impl CapacityOf {
@@ -294,7 +295,7 @@ impl CapacityOf {
 /// project decides ([`SiteQueues::while_full`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WhileFull {
-    pub effects: BTreeSet<ExecEffectKind>,
+    pub effects: SmallSet<ExecEffectKind>,
     pub capacity: CapacityOf,
 }
 
@@ -611,7 +612,7 @@ impl<'c, 'a> ValueCapacity<'c, 'a> {
             .position(|p| p.var == v && !p.is_vararg && !p.is_kwarg)
             .and_then(|i| u8::try_from(i).ok());
         let capacity = position.map_or_else(CapacityOf::unknown, |i| CapacityOf {
-            params: BTreeSet::from([(self.key.clone(), i)]),
+            params: SmallSet::from([(self.key.clone(), i)]),
             ..CapacityOf::default()
         });
         Walked {
@@ -624,7 +625,7 @@ impl<'c, 'a> ValueCapacity<'c, 'a> {
     fn attr_fact(&self, class: String, attr: &str) -> Walked {
         if self.in_decls {
             let named = CapacityOf {
-                attrs: BTreeSet::from([(class, attr.to_owned())]),
+                attrs: SmallSet::from([(class, attr.to_owned())]),
                 ..CapacityOf::default()
             };
             Walked {
@@ -643,7 +644,7 @@ impl<'c, 'a> ValueCapacity<'c, 'a> {
     fn global_fact(&self, fqn: String) -> Walked {
         if self.in_decls {
             let named = CapacityOf {
-                globals: BTreeSet::from([fqn]),
+                globals: SmallSet::from([fqn]),
                 ..CapacityOf::default()
             };
             Walked {
@@ -1059,7 +1060,7 @@ impl ParamCapacities {
     pub(crate) fn while_full<'s>(
         &self,
         site: &'s CallSite,
-    ) -> Option<&'s BTreeSet<ExecEffectKind>> {
+    ) -> Option<&'s SmallSet<ExecEffectKind>> {
         let w = site.queues.as_deref()?.while_full.as_ref()?;
         self.bounded(&w.capacity).then_some(&w.effects)
     }
@@ -1138,15 +1139,15 @@ pub(crate) fn resolve_in_decls(project: &ProjectDecls, start: CapacityOf) -> Arc
 /// Each attribute and global of `attrs` and `globals` as the `CapacityOf` naming only it, the
 /// key its answer is kept under.
 fn names(
-    attrs: BTreeSet<(String, String)>,
-    globals: BTreeSet<String>,
+    attrs: SmallSet<(String, String)>,
+    globals: SmallSet<String>,
 ) -> impl Iterator<Item = CapacityOf> {
     let attrs = attrs.into_iter().map(|a| CapacityOf {
-        attrs: BTreeSet::from([a]),
+        attrs: SmallSet::from([a]),
         ..CapacityOf::default()
     });
     let globals = globals.into_iter().map(|g| CapacityOf {
-        globals: BTreeSet::from([g]),
+        globals: SmallSet::from([g]),
         ..CapacityOf::default()
     });
     attrs.chain(globals)
@@ -1315,8 +1316,8 @@ pub(crate) fn record(input: &ModuleInput<'_>, cx: &TypeCtx<'_>, decls: &mut Modu
     if input.ir.constants.dynamic || !holds_a_queue() {
         return;
     }
-    let mut attrs: BTreeMap<(String, String), Walked> = BTreeMap::new();
-    let mut globals: BTreeMap<String, Walked> = BTreeMap::new();
+    let mut attrs: SmallMap<(String, String), Walked> = SmallMap::new();
+    let mut globals: SmallMap<String, Walked> = SmallMap::new();
     // The attributes and globals a queue's `maxsize` reads: an integer stored there counts.
     let mut maxsize_names: FxHashSet<String> = FxHashSet::default();
     for f in &input.ir.functions {
@@ -1531,7 +1532,7 @@ fn imports_a_queue(input: &ModuleInput<'_>, cx: &TypeCtx<'_>, decls: &ModuleDecl
 mod tests {
     use super::{CapacityName, CapacityOf, CapacityWait, NamedCapacityCollector, WhileFull};
     use crate::FuncKey;
-    use std::collections::BTreeSet;
+    use heki_ir::small::SmallSet;
     use std::sync::Arc;
 
     #[test]
@@ -1542,7 +1543,7 @@ mod tests {
             qualname: "Holder.__init__".to_owned(),
         };
         let two_params = Arc::new(CapacityOf {
-            params: BTreeSet::from([(f.clone(), 1), (f.clone(), 2)]),
+            params: SmallSet::from([(f.clone(), 1), (f.clone(), 2)]),
             ..CapacityOf::default()
         });
         let first_attr = collector.intern(
@@ -1555,15 +1556,15 @@ mod tests {
         );
         assert_eq!(
             first_attr.attrs,
-            BTreeSet::from([("m.Holder".to_owned(), "a0".to_owned())])
+            SmallSet::from([("m.Holder".to_owned(), "a0".to_owned())])
         );
         assert_eq!(
             second_attr.attrs,
-            BTreeSet::from([("m.Holder".to_owned(), "a1".to_owned())])
+            SmallSet::from([("m.Holder".to_owned(), "a1".to_owned())])
         );
 
         let three_params = Arc::new(CapacityOf {
-            params: BTreeSet::from([(f.clone(), 1), (f.clone(), 2), (f.clone(), 3)]),
+            params: SmallSet::from([(f.clone(), 1), (f.clone(), 2), (f.clone(), 3)]),
             ..CapacityOf::default()
         });
         let first_global = collector.intern(
@@ -1574,14 +1575,14 @@ mod tests {
             Arc::clone(&three_params),
             CapacityName::Global("m.G1".to_owned()),
         );
-        assert_eq!(first_global.globals, BTreeSet::from(["m.G0".to_owned()]));
-        assert_eq!(second_global.globals, BTreeSet::from(["m.G1".to_owned()]));
+        assert_eq!(first_global.globals, SmallSet::from(["m.G0".to_owned()]));
+        assert_eq!(second_global.globals, SmallSet::from(["m.G1".to_owned()]));
 
         // Collapsing 32 distinct overlapping multi-parameter references (31 attrs + 1 global)
         // backed by 24 shared parameters shrinks the union back to those 24 parameters.
         let mut union_cap = CapacityOf::default();
         for i in 0u8..31 {
-            let mut params: BTreeSet<_> = (0u8..24).map(|p| (f.clone(), p)).collect();
+            let mut params: SmallSet<_> = (0u8..24).map(|p| (f.clone(), p)).collect();
             if i < 24 {
                 params.remove(&(f.clone(), i));
             } else {
@@ -1597,7 +1598,7 @@ mod tests {
                 CapacityName::Attr("m.Holder".to_owned(), format!("c{i}")),
             ));
         }
-        let mut g_params: BTreeSet<_> = (0u8..24).map(|p| (f.clone(), p)).collect();
+        let mut g_params: SmallSet<_> = (0u8..24).map(|p| (f.clone(), p)).collect();
         g_params.remove(&(f.clone(), 1));
         g_params.remove(&(f.clone(), 2));
         union_cap.join(&collector.intern(
@@ -1620,7 +1621,7 @@ mod tests {
         combined.join(&second_global);
         summary.capacity_waits.push(CapacityWait {
             wait: WhileFull {
-                effects: BTreeSet::new(),
+                effects: SmallSet::new(),
                 capacity: combined,
             },
             guards: crate::EffectGuards::default(),
@@ -1642,9 +1643,9 @@ mod tests {
             .capacity;
         assert_eq!(
             wait_cap.attrs,
-            BTreeSet::from([("m.Holder".to_owned(), "a0".to_owned())])
+            SmallSet::from([("m.Holder".to_owned(), "a0".to_owned())])
         );
-        assert_eq!(wait_cap.globals, BTreeSet::from(["m.G0".to_owned()]));
+        assert_eq!(wait_cap.globals, SmallSet::from(["m.G0".to_owned()]));
 
         let mut unreferenced = NamedCapacityCollector::default();
         unreferenced.intern(

@@ -11,12 +11,12 @@ use crate::imports::{
 };
 use crate::patches;
 use heki_ast::Span;
+use heki_ir::small::SmallSet;
 use heki_ir::walk::{Answer, Use, Visit, reach};
 use heki_ir::{
     BinOpKind, BlockId, CompareOpKind, DictEntry, InstKind, LastBindings, Terminator, VarId,
 };
 use heki_kb::ArgSlot;
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// An argument by position and keyword ([`resolver::passed_var`]).
@@ -258,7 +258,7 @@ impl Extractor<'_> {
     /// know reads it, a store in a global, a class attribute, an attribute or a container, a
     /// return, leaves it to code heki does not follow, which may change it. One pass over the
     /// function, each variable once, on the function's walk budget.
-    pub(super) fn import_system_changes(&self) -> (bool, BTreeSet<Named>) {
+    pub(super) fn import_system_changes(&self) -> (bool, SmallSet<Named>) {
         let f = self.shape.f;
         let defined = (f.params.iter().map(|p| p.var))
             .chain(
@@ -282,7 +282,7 @@ impl Extractor<'_> {
         let mut changes = insts().any(
             |inst| matches!(&inst.kind, InstKind::StoreGlobal { name, .. } if name == PACKAGE_PATH),
         );
-        let mut placed = BTreeSet::new();
+        let mut placed = SmallSet::new();
         let named_objects = insts().filter_map(|inst| match &inst.kind {
             InstKind::LoadGlobal { dst, name, .. } | InstKind::LoadName { dst, name }
                 if name == "__builtins__" =>

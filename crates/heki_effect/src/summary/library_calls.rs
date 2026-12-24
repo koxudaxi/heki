@@ -7,9 +7,9 @@ use crate::environment::{self, AccessKind, ExternalAccess};
 use crate::resolver::{BoundArg, Callee};
 use crate::{Runner, guards};
 use heki_ast::Span;
+use heki_ir::small::SmallSet;
 use heki_ir::{BlockId, VarId};
 use heki_kb::{EcosystemEntry, EnvironmentAccess, ExecEffectKind, OffloadsTo, ProcessStateWrite};
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// Which code makes a call the catalog describes ([`Extractor::external_call`]).
@@ -148,7 +148,7 @@ impl Extractor<'_> {
         let Some(entry) = self.cx.kb.declared(&fqn) else {
             return;
         };
-        let hidden: BTreeSet<ExecEffectKind> = if entry.excluded {
+        let hidden: SmallSet<ExecEffectKind> = if entry.excluded {
             let loop_sensitive = [
                 ExecEffectKind::UnpooledClientAlloc,
                 ExecEffectKind::DbQuery,
@@ -165,7 +165,7 @@ impl Extractor<'_> {
         } else if entry.async_safe {
             BLOCKING_EFFECTS.iter().copied().collect()
         } else {
-            BTreeSet::new()
+            SmallSet::new()
         };
         for &e in entry.effects.iter().filter(|e| self.opt_in.keeps(**e)) {
             let had = !self.summary.direct_exec_effects.insert(e);

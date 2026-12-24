@@ -26,11 +26,12 @@ use crate::{
     readonly,
 };
 use heki_ast::Span;
+use heki_ir::small::{SmallMap, SmallSet};
 use heki_ir::walk::{Answer, Budget, Join, Metered, Sparse, fixpoint};
 use heki_kb::ExecEffectKind;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::VecDeque;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -777,7 +778,7 @@ fn recompute(
     let mut self_calls: Vec<(&CallSite, &EffectSummary)> = Vec::new();
     let mut body_writes = write_sites::WriteSiteCollector::default();
     let mut result_writes = write_sites::WriteSiteCollector::default();
-    for (site_path, i) in out.get(func).into_iter().flatten() {
+    for (site_path, i) in sites {
         let site = &index.files[site_path].call_sites[*i];
         // `MUT106`: the call consumes what every function it may run consumes.
         let mut consumed: Option<u64> = None;
@@ -820,18 +821,9 @@ fn recompute(
         s.consumes_params |= consumed.unwrap_or(0) & s.unconditional_forwards;
     }
     s.drops = (!drops.is_empty()).then(|| Box::new(drops));
-    param_calls_through_hand_ons(
-        index,
-        out.get(func).map(Vec::as_slice).unwrap_or(&[]),
-        in_scc,
-        &mut s,
-    );
+    param_calls_through_hand_ons(index, sites, in_scc, &mut s);
     if let Some(facts) = &local.task_scopes {
-        s.holds_task_scope = holds_task_scope(
-            index,
-            out.get(func).map(Vec::as_slice).unwrap_or(&[]),
-            facts,
-        );
+        s.holds_task_scope = holds_task_scope(index, sites, facts);
     }
     // Tuple positions holding nothing shared tell a caller nothing when no exit returns a shared
     // value either.
@@ -841,11 +833,7 @@ fn recompute(
         s.returned_items = None;
     }
     if index.opt_in.return_origins {
-        returned_results(
-            index,
-            out.get(func).map(Vec::as_slice).unwrap_or(&[]),
-            &mut s,
-        );
+        returned_results(index, sites, &mut s);
     }
     if index.opt_in.outer_state {
         crate::shared_state::propagate_given(&|k| index.summary(k), &mut s);
@@ -863,50 +851,22 @@ fn recompute(
         crate::walks::propagate(&|k| index.summary(k), in_scc, facts);
     }
     if index.opt_in.must_effects {
-        must_through_calls(
-            index,
-            out.get(func).map(Vec::as_slice).unwrap_or(&[]),
-            &mut s,
-        );
+        must_through_calls(index, sites, &mut s);
     }
     if index.opt_in.locks {
-        must_takes_through_calls(
-            index,
-            out.get(func).map(Vec::as_slice).unwrap_or(&[]),
-            &mut s,
-        );
+        must_takes_through_calls(index, sites, &mut s);
     }
     if index.opt_in.path_changes {
-        crate::fs_paths::must_changes_through_calls(
-            index,
-            out.get(func).map(Vec::as_slice).unwrap_or(&[]),
-            &mut s,
-        );
+        crate::fs_paths::must_changes_through_calls(index, sites, &mut s);
     }
     if index.opt_in.kept_values {
-        must_reads_through_self_calls(
-            index,
-            out.get(func).map(Vec::as_slice).unwrap_or(&[]),
-            in_scc,
-            &mut s,
-        );
-        returns_keeping_through_self_calls(
-            index,
-            func,
-            out.get(func).map(Vec::as_slice).unwrap_or(&[]),
-            in_scc,
-            &mut s,
-        );
+        must_reads_through_self_calls(index, sites, in_scc, &mut s);
+        returns_keeping_through_self_calls(index, func, sites, in_scc, &mut s);
     }
     if !s.returns_self_attrs.is_empty() {
         drop_attrs_read_by_discarded_calls(index, &self_calls, local, &mut s);
     }
-    keep_attrs_constructions_hold(
-        index,
-        out.get(func).map(Vec::as_slice).unwrap_or(&[]),
-        local,
-        &mut s,
-    );
+    keep_attrs_constructions_hold(index, sites, local, &mut s);
     let hidden = std::mem::take(&mut s.declared_hidden);
     s.hide_exec_effects(&hidden);
     s.declared_hidden = hidden;
@@ -946,14 +906,12 @@ fn recompute(
         s.iterated = None;
     }
     if let Some(c) = contracts {
-        let sites = out.get(func).map(Vec::as_slice).unwrap_or(&[]);
         crate::invalidation::propagate_facts(index, c, func, sites, &mut s);
     }
     if index.opt_in.raises {
-        join_raises(index, out.get(func).map_or(&[], Vec::as_slice), &mut s);
+        join_raises(index, sites, &mut s);
     }
     if imports {
-        let sites = out.get(func).map_or(&[][..], Vec::as_slice);
         s.imported = imports_through_calls(index, local.imported.as_deref(), sites, |_| false);
     }
     s.refresh_typed_field_writes_in(func, widened);
@@ -1061,7 +1019,7 @@ fn call_effects(
         let mut call = CallEffects {
             span: site.span,
             whole: Targets::default(),
-            raised: BTreeMap::new(),
+            raised: SmallMap::new(),
         };
         let callees = (site.project_callees().iter())
             .filter_map(|bc| Some((bc, index.summary(&bc.callee)?)))
@@ -1295,7 +1253,7 @@ fn must_reads_through_self_calls(
     if s.must_exec.as_ref().is_some_and(|m| m.bound_twice) {
         return;
     }
-    let mut gained: BTreeSet<AttrKeyPath> = BTreeSet::new();
+    let mut gained: SmallSet<AttrKeyPath> = SmallSet::new();
     for (path, i) in sites {
         let site = &index.files[path].call_sites[*i];
         if !site.on_every_return.returned {
@@ -1304,10 +1262,10 @@ fn must_reads_through_self_calls(
         let Some(targets) = self_call_targets(index, site, in_scc) else {
             continue;
         };
-        let mut common: Option<BTreeSet<AttrKeyPath>> = None;
+        let mut common: Option<SmallSet<AttrKeyPath>> = None;
         for (_, callee) in targets {
             let reads = callee.map(EffectSummary::must_read_self_attrs);
-            let reads: BTreeSet<AttrKeyPath> = reads.into_iter().flatten().cloned().collect();
+            let reads: SmallSet<AttrKeyPath> = reads.into_iter().flatten().cloned().collect();
             common = Some(match common {
                 None => reads,
                 Some(c) => must_reads_of_both(&c, &reads),
@@ -1356,8 +1314,8 @@ fn returns_keeping_through_self_calls(
         .flat_map(|(bc, t)| caller_entry_names(&t.invalidates_cached, bc))
         .collect();
     s.invalidates_cached.extend(handed);
-    let mut holding: BTreeMap<String, ReturnsHolding> = BTreeMap::new();
-    let mut raising: BTreeMap<String, ReturnsHolding> = BTreeMap::new();
+    let mut holding: SmallMap<String, ReturnsHolding> = SmallMap::new();
+    let mut raising: SmallMap<String, ReturnsHolding> = SmallMap::new();
     // A function that removes no entry leaves each one held, whatever its flows say.
     if !s.invalidates_cached.is_empty() {
         let call_leaves = |span: Span, name: Option<&str>| {
@@ -1404,11 +1362,11 @@ fn returns_keeping_through_self_calls(
         .map(|b| 1 + b.events.len())
         .sum();
     let limit = size.max(STORED_NAMES_KEPT);
-    let mut stored: BTreeSet<&str> = BTreeSet::new();
+    let mut stored: SmallSet<&str> = SmallSet::new();
     for name in own.chain(through_calls).filter(|name| !walked(name)) {
         stored.insert(name);
         if stored.len() > limit {
-            stored = BTreeSet::from(["*"]);
+            stored = SmallSet::from(["*"]);
             break;
         }
     }
@@ -1476,7 +1434,7 @@ fn caller_entry_name(name: &str, bc: &BoundCallee) -> Option<String> {
 /// gain from the callee's `names` ([`caller_entry_name`]): an entry under a name heki cannot
 /// read may be any entry, `*`.
 fn caller_entry_names<'n>(
-    names: &'n BTreeSet<String>,
+    names: &'n SmallSet<String>,
     bc: &'n BoundCallee,
 ) -> impl Iterator<Item = String> + 'n {
     (names.iter()).map(|k| caller_entry_name(k, bc).unwrap_or_else(|| "*".to_owned()))
@@ -1625,7 +1583,7 @@ fn leaves_of_targets(
     let every =
         |bc: &BoundCallee,
          t: &EffectSummary,
-         facts: fn(&crate::KeptFacts) -> &BTreeMap<String, ReturnsHolding>| {
+         facts: fn(&crate::KeptFacts) -> &SmallMap<String, ReturnsHolding>| {
             if t.invalidates_cached.is_empty() {
                 ReturnsHolding::KEPT
             } else if !t.invalidates_cached.contains("*") && removes_unread(t, bc) {
@@ -1833,10 +1791,10 @@ impl ProjectIndex {
 /// The reads both `a` and `b` make on every path ([`crate::KeptFacts::must_read_self_attrs`]): an
 /// attribute read as a whole covers each of its keys.
 pub(crate) fn must_reads_of_both(
-    a: &BTreeSet<AttrKeyPath>,
-    b: &BTreeSet<AttrKeyPath>,
-) -> BTreeSet<AttrKeyPath> {
-    let covers = |reads: &BTreeSet<AttrKeyPath>, r: &AttrKeyPath| {
+    a: &SmallSet<AttrKeyPath>,
+    b: &SmallSet<AttrKeyPath>,
+) -> SmallSet<AttrKeyPath> {
+    let covers = |reads: &SmallSet<AttrKeyPath>, r: &AttrKeyPath| {
         reads.contains(r)
             || reads.contains(&AttrKeyPath {
                 attr: r.attr.clone(),
@@ -1859,7 +1817,7 @@ fn must_through_calls(index: &ProjectIndex, sites: &[(PathBuf, usize)], s: &mut 
     }
     for (path, i) in sites {
         let site = &index.files[path].call_sites[*i];
-        let kinds: BTreeSet<ExecEffectKind> = match &site.target {
+        let kinds: SmallSet<ExecEffectKind> = match &site.target {
             // A library target of a call running one of several: what it has on every call is
             // the call's with the other targets' (`site_steps`), which the function's own facts
             // do not take.
@@ -2349,7 +2307,7 @@ pub struct SiteMust {
 
 impl SiteMust {
     /// The functions called with the effect at the end of the chains, each once.
-    fn sinks(&self) -> BTreeSet<&str> {
+    fn sinks(&self) -> SmallSet<&str> {
         self.witnesses.iter().map(|h| h.callee.as_str()).collect()
     }
 
@@ -2379,13 +2337,13 @@ fn drop_attrs_read_by_discarded_calls<'s>(
     local: &'s EffectSummary,
     s: &mut EffectSummary,
 ) {
-    let mut reaching: BTreeSet<&str> = local
+    let mut reaching: SmallSet<&str> = local
         .reads_self_attrs
         .iter()
         .map(|r| r.attr.as_str())
         .collect();
     // `(reads, writes)` of each callee of a discarded `self` call.
-    let mut discarded: Vec<(BTreeSet<&str>, BTreeSet<&str>)> = Vec::new();
+    let mut discarded: Vec<(SmallSet<&str>, SmallSet<&str>)> = Vec::new();
     for &(site, callee) in self_calls {
         // What runs in the getter's body (a generator method's body does not run at the
         // call), as for the edge itself (`transfer`).
@@ -2403,7 +2361,7 @@ fn drop_attrs_read_by_discarded_calls<'s>(
             reaching.extend(reads);
         }
     }
-    let mut dropped: BTreeSet<&str> = BTreeSet::new();
+    let mut dropped: SmallSet<&str> = SmallSet::new();
     loop {
         let (reach, inert): (Vec<_>, Vec<_>) = std::mem::take(&mut discarded)
             .into_iter()
@@ -3456,7 +3414,7 @@ fn add_param_changes(
     t: &mut EffectSummary,
     o: &ArgOrigin,
     i: u8,
-    paths: &BTreeSet<String>,
+    paths: &SmallSet<String>,
     callee: &EffectSummary,
     facts: &EffectSummary,
 ) {
@@ -3554,7 +3512,7 @@ fn add_provided_param_changes(
     t: &mut EffectSummary,
     o: &ArgOrigin,
     i: u8,
-    paths: &BTreeSet<String>,
+    paths: &SmallSet<String>,
     callee: &EffectSummary,
     facts: &EffectSummary,
     needs: &[Vec<Need>],
@@ -3590,11 +3548,11 @@ fn param_change_arrivals(
     facts: &EffectSummary,
     callee: &EffectSummary,
     i: u8,
-    paths: &BTreeSet<String>,
+    paths: &SmallSet<String>,
     site: &CallSite,
     bc: &BoundCallee,
-) -> BTreeMap<Vec<Vec<Need>>, BTreeSet<String>> {
-    let mut groups: BTreeMap<Vec<Vec<Need>>, BTreeSet<String>> = BTreeMap::new();
+) -> SmallMap<Vec<Vec<Need>>, SmallSet<String>> {
+    let mut groups: SmallMap<Vec<Vec<Need>>, SmallSet<String>> = SmallMap::new();
     for path in paths {
         let arrival = plain_arrival(facts, callee, WayFact::ParamPath(i, path), site, bc);
         if !matches!(arrival, Arrival::Never) {
@@ -3991,7 +3949,7 @@ pub(crate) struct IndirectWrite<'a> {
     /// What the callee's changes of the value itself store or remove
     /// ([`EffectSummary::param_store_keys`]): the write changes the entries of those keys
     /// (`None`: entries heki cannot tell).
-    pub keys: Option<&'a BTreeSet<Option<String>>>,
+    pub keys: Option<&'a SmallSet<Option<String>>>,
 }
 
 impl IndirectWrite<'_> {
@@ -4128,7 +4086,7 @@ pub(crate) fn indirect_writes<'a>(
 pub(crate) fn entry_changes_at_call(
     o: &ArgOrigin,
     i: u8,
-    paths: &BTreeSet<String>,
+    paths: &SmallSet<String>,
     callee: &EffectSummary,
     facts: &EffectSummary,
 ) -> u64 {

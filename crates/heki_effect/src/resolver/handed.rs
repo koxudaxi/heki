@@ -16,12 +16,12 @@ use super::{CapturedParams, FunctionDecl, FunctionItems, ModuleDecls, ProjectDec
 use super::{func_qualname, is_any_module, is_summarized_function};
 use crate::types::Excluded;
 use crate::{FuncKey, ModuleInput};
+use heki_ir::small::{SmallMap, SmallSet};
 use heki_ir::walk::{Answer, Budget, Facts, FnShape, KeySet, Or, Sparse, Visit, fixpoint, reach};
 use heki_ir::{InstKind, IrFunction, ModuleIr, VarId};
 use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
 
 /// The owner of the budget of a module's [`complete`].
 const OWNER: &str = "heki_effect::resolver::handed";
@@ -103,7 +103,7 @@ pub(super) fn record(
         }
     }
     // The definitions of one qualname share a declaration: it calls what any of them calls.
-    let mut called_items: BTreeMap<&str, BTreeSet<CalledItem>> = BTreeMap::new();
+    let mut called_items: SmallMap<&str, SmallSet<CalledItem>> = SmallMap::new();
     for (qualname, own) in found {
         let decl =
             (decls.functions.get_mut(qualname)).expect("pass 1 declares every summarized function");
@@ -499,7 +499,7 @@ pub(super) fn complete(
     kb: &EffectiveEcosystemKb,
 ) {
     let decided = decided(input, decls, project, kb);
-    let mut items: BTreeMap<Box<str>, BTreeSet<CalledItem>> = (decls.sparse.as_deref())
+    let mut items: SmallMap<Box<str>, SmallSet<CalledItem>> = (decls.sparse.as_deref())
         .map_or(&[][..], |s| &s.called_items)
         .iter()
         .map(|f| (f.qualname.clone(), f.items.iter().cloned().collect()))

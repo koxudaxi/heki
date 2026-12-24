@@ -54,6 +54,7 @@ use crate::{
     ConstClass, DroppedSlot, EffectGuards, EffectSummary, ExitTests, GuardSubject, GuardTest,
     InputGuard, KeptDrop, KeptSlot, MayGiven, SiteRole, Slot, ValueTest,
 };
+use heki_ir::small::SmallMap;
 use heki_ir::walk::{Answer, Budget, Closure, Def, FnShape, Join, Or, Use, Visit, reach};
 use heki_ir::{
     BlockId, BuiltinKind, CompareOpKind, ConstLiteral, DictEntry, Inst, InstKind, IrFunction,
@@ -63,7 +64,6 @@ use heki_kb::{ArgFact, EffectiveEcosystemKb, ExecEffectKind, LiteralValue};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
 use std::cell::OnceCell;
-use std::collections::BTreeMap;
 
 mod finished;
 pub(crate) mod tested;
@@ -174,7 +174,7 @@ fn union(a: &[KeptSlot], b: &[KeptSlot]) -> Vec<KeptSlot> {
 /// Record one more occurrence of `effect` with guards `occ`; `had`: the function already
 /// reaches the effect (an effect without an entry is unguarded).
 pub(crate) fn add_occurrence(
-    guards: &mut BTreeMap<ExecEffectKind, EffectGuards>,
+    guards: &mut SmallMap<ExecEffectKind, EffectGuards>,
     effect: ExecEffectKind,
     had: bool,
     occ: &EffectGuards,

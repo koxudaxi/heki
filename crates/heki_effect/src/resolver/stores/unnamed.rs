@@ -85,11 +85,11 @@ pub(in super::super) fn advisory_attr_op<'f, 'v>(
         op => Some(op),
     }
 }
+use heki_ir::small::SmallSet;
 use heki_ir::walk::Metered;
 use heki_ir::{InstKind, VarId};
 use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
 
 /// What a module's code binds through a module object or its namespace
 /// ([`super::StoresElsewhere::unnamed_stores`]).
@@ -97,15 +97,15 @@ use std::collections::BTreeSet;
 pub struct UnnamedStores {
     /// The globals it binds by name through its own module object, which no statement of it
     /// names (`sys.modules[__name__].fetch = f`).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub own_globals: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub own_globals: SmallSet<String>,
     /// The modules whose `__all__` it binds or changes through a module object or its namespace,
     /// by name, and [`ANY_MODULE`] for one heki does not know
     /// (`sys.modules[f.__module__].__all__.append(f.__name__)`,
     /// `f.__globals__["__all__"].append(f.__name__)`). Another module whose attribute it changes
     /// is in [`super::StoresElsewhere::globals`].
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub listing: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub listing: SmallSet<String>,
     /// It binds or changes the item `"__all__"` of a mapping heki does not know
     /// (`table["__all__"].append(name)`): data of the project, unless some code hands it the
     /// namespace of a module ([`Self::namespaces`]).
@@ -113,8 +113,8 @@ pub struct UnnamedStores {
     pub lists_in_mapping: bool,
     /// The modules whose namespace its code hands on as a value (`add(f.__globals__, name)`,
     /// `return vars(module)`), by name, and [`ANY_MODULE`].
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub namespaces: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub namespaces: SmallSet<String>,
 }
 
 /// The name standing for any module in [`UnnamedStores::listing`] and
@@ -166,7 +166,7 @@ fn reach_key(fqn: &str) -> String {
 
 impl UnnamedReach {
     /// The keys whose answers differ in `after`.
-    pub fn changes(&self, after: &Self, out: &mut BTreeSet<String>) {
+    pub fn changes(&self, after: &Self, out: &mut SmallSet<String>) {
         out.extend(names_in_one(&self.listing, &after.listing).map(|fqn| reach_key(fqn)));
     }
 }

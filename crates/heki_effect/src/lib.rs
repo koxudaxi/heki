@@ -143,13 +143,14 @@ pub use summary::BLOCKING_EFFECTS;
 
 use heki_ast::{Place, Span};
 use heki_ir::ModuleIr;
+use heki_ir::small::{SmallMap, SmallSet};
 use heki_ir::walk::Metered;
 use heki_kb::{EffectiveEcosystemKb, EffectiveSoundnessKb, ExecEffectKind};
 use heki_semantic::SemanticModel;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
@@ -313,8 +314,8 @@ pub struct ProvidedWay {
     pub needs: Vec<Need>,
     /// The execution effects of the way, each with the shortest chain through the providers'
     /// implementations.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub exec_effects: BTreeMap<ExecEffectKind, SharedChain>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub exec_effects: SmallMap<ExecEffectKind, SharedChain>,
     /// The way runs a function on a call cycle ([`EffectSummary::call_cycle`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub call_cycle: bool,
@@ -323,8 +324,8 @@ pub struct ProvidedWay {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub on_call_cycle: bool,
     /// The paths of parameters the way changes ([`EffectSummary::mutated_param_paths`]).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub mutated_param_paths: BTreeMap<u8, BTreeSet<String>>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub mutated_param_paths: SmallMap<u8, SmallSet<String>>,
 }
 
 impl ProvidedWay {
@@ -394,7 +395,7 @@ pub struct WitnessWay {
 }
 
 /// [`EffectSummary::witness_ways`].
-pub type WitnessWays = BTreeMap<ExecEffectKind, Vec<WitnessWay>>;
+pub type WitnessWays = SmallMap<ExecEffectKind, Vec<WitnessWay>>;
 
 /// Most ways one execution effect keeps for its witness ([`EffectSummary::witness_ways`]).
 pub const WITNESS_LIMIT: usize = 8;
@@ -674,7 +675,7 @@ pub fn param_naming_entry(name: &str) -> Option<u8> {
 /// The names among `names` that [`entry_named_by_param`] spells, with their parameters: those
 /// starting with `(`, which sort together, so a function removing many entries by name costs
 /// no more to look through.
-pub fn entries_named_by_params(names: &BTreeSet<String>) -> impl Iterator<Item = (&str, u8)> {
+pub fn entries_named_by_params(names: &SmallSet<String>) -> impl Iterator<Item = (&str, u8)> {
     use std::ops::Bound::{Excluded, Included};
     (names.range::<str, _>((Included("("), Excluded(")"))))
         .filter_map(|name| Some((name.as_str(), param_naming_entry(name)?)))
@@ -1610,8 +1611,8 @@ pub struct KeptFacts {
     /// are every implementation it can run and each runs its body at every call (a cached
     /// property or function, or a callee of the function's own call-graph component, adds
     /// nothing; over several targets, what every one reads).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub must_read_self_attrs: BTreeSet<AttrKeyPath>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub must_read_self_attrs: SmallSet<AttrKeyPath>,
     /// By name among [`EffectSummary::invalidates_cached`] (`*`: every name, of which only
     /// [`ReturnsHolding::kept`], [`ReturnsHolding::open`], [`ReturnsHolding::may_remain`] and
     /// [`ReturnsHolding::stored`] are kept), what the entry in the function's own instance's
@@ -1622,8 +1623,8 @@ pub struct KeptFacts {
     /// [`ReturnsHolding::stored`]. A name of the first kind left out holds nothing at
     /// any normal return, and one of neither kind what it held
     /// ([`EffectSummary::returns_holding_cached`]).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub returns_holding_cached: BTreeMap<String, ReturnsHolding>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub returns_holding_cached: SmallMap<String, ReturnsHolding>,
     /// By name among [`EffectSummary::invalidates_cached`] (`*`: every name, of which only
     /// [`ReturnsHolding::kept`], [`ReturnsHolding::open`] and [`ReturnsHolding::may_remain`] are
     /// kept), what the entry in the function's own instance's `__dict__` may hold where an
@@ -1632,8 +1633,8 @@ pub struct KeptFacts {
     /// the entry, nothing where it raises only after. A name of the first kind left out holds
     /// nothing at any raise, and one of neither kind what it held
     /// ([`EffectSummary::raises_holding_cached`]).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub raises_holding_cached: BTreeMap<String, ReturnsHolding>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub raises_holding_cached: SmallMap<String, ReturnsHolding>,
     /// The values kept in an instance `__dict__` (a `@cached_property`'s) the function may
     /// remove or replace, on any object, itself or through the calls it makes
     /// ([`KeptRemoval`]).
@@ -1716,12 +1717,12 @@ impl ReturnsHolding {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EffectSummary {
     // Family 2: Execution Effect
-    pub direct_exec_effects: BTreeSet<ExecEffectKind>,
-    pub transitive_exec_effects: BTreeSet<ExecEffectKind>,
+    pub direct_exec_effects: SmallSet<ExecEffectKind>,
+    pub transitive_exec_effects: SmallSet<ExecEffectKind>,
     /// The call chain a report shows for each effect (direct or transitive) when it knows
     /// nothing of the arguments: one on the normal path before one through cleanup code, then
     /// the shortest, the first found among equals ([`Self::witness_ways`]).
-    pub exec_chains: BTreeMap<ExecEffectKind, SharedChain>,
+    pub exec_chains: SmallMap<ExecEffectKind, SharedChain>,
     /// The ways to an effect a call may choose its witness among, kept only when the chain of
     /// [`Self::exec_chains`] alone does not tell: some way is behind `isinstance` tests of the
     /// parameters (`if isinstance(item, Response): ...`), or the kept chain runs through cleanup
@@ -1746,7 +1747,7 @@ pub struct EffectSummary {
     /// ([`ParamCall`]); `None` for none. A caller handing it a function reads them at the site of
     /// that function ([`CallSite::handed_by`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub param_calls: Option<Box<BTreeMap<u8, ParamCall>>>,
+    pub param_calls: Option<Box<SmallMap<u8, ParamCall>>>,
 
     // Family 1: Mutation & State Effect (MUT1xx / MUT2xx)
     pub mutates_params: u64,
@@ -1755,8 +1756,8 @@ pub struct EffectSummary {
     /// every change of them, so a caller passing an instance adds no `IndirectHelper` site. Each
     /// is mapped to the project classes it may be an instance of (as its typed write sites name
     /// them); a `None` member of a union adds none.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub typed_param_classes: BTreeMap<u8, Vec<String>>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub typed_param_classes: SmallMap<u8, Vec<String>>,
     pub escapes_params: u64,
     /// Parameters the function returns a quadratic reallocation of on some path: the result of
     /// a `QuadraticRealloc` call taking the parameter (`return np.append(acc, x)`,
@@ -1779,7 +1780,7 @@ pub struct EffectSummary {
     /// attribute named at run time), [`ELEMENTS_PATH`] = a change of an object the argument holds
     /// as an item or an element, or of one below it. The dict
     /// `**kwargs` binds is new at each call: only changes of the values it holds count.
-    pub mutated_param_paths: BTreeMap<u8, BTreeSet<String>>,
+    pub mutated_param_paths: SmallMap<u8, SmallSet<String>>,
     /// Parameters (bit `i`) whose entries the function changes as part of the container, itself
     /// or through its calls: in place (`p["k"].add(v)`, `for row in p: row.clear()`), or by an
     /// attribute write that heki ties to no project class (`p[0].name = v` with `p: list`), also
@@ -1815,7 +1816,7 @@ pub struct EffectSummary {
     /// initialization of it ([`cache_flow::SelfAttrWrite::in_lazy_init`]). What the object
     /// computes stays the same (`MUT202`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub memo_param_paths: Option<Box<BTreeMap<u8, BTreeSet<String>>>>,
+    pub memo_param_paths: Option<Box<SmallMap<u8, SmallSet<String>>>>,
     /// `param index -> keys`: how the function changes the argument itself (path `""` of
     /// `mutated_param_paths`), in its body and through its calls: the constant key of each item
     /// it stores or removes (`p["k"] = v`, `del p[KEY]`, `p.pop("k")`, `p.setdefault("k", v)`),
@@ -1824,44 +1825,44 @@ pub struct EffectSummary {
     /// ([`TypedFieldWriteSite::key`]). Recorded only with an ownership contract
     /// ([`Contracts::ownership`]), and then for every changed parameter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub param_store_keys: Option<Box<BTreeMap<u8, BTreeSet<Option<String>>>>>,
+    pub param_store_keys: Option<Box<SmallMap<u8, SmallSet<Option<String>>>>>,
     /// `param index -> attributes` of the argument whose objects are changed, in place or
     /// deeper (`p.a.append(...)`, `p.a.b = v`), also through local copies and calls: the
     /// `mutated_param_paths` that are not just a rebinding of the attribute (`p.a = v`), and
     /// [`ELEMENTS_PATH`] when objects it holds as items or elements are. A shallow copy of the
     /// argument shares exactly these objects (`MUT202`).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub changed_param_attrs: BTreeMap<u8, BTreeSet<String>>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub changed_param_attrs: SmallMap<u8, SmallSet<String>>,
     /// `param index -> spans` of the function's own changes of the argument (a local fact,
     /// never propagated: a rule walking the call graph counts each change once, in the body
     /// making it; `EFF201` `mutates-params`).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub param_change_sites: BTreeMap<u8, BTreeSet<Span>>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub param_change_sites: SmallMap<u8, SmallSet<Span>>,
     /// `param index -> spans` of the function's own in-place changes of the argument itself
     /// (`p.append(x)`, `p[k] = v`, also through a local alias) where its value is a builtin
     /// container (`list`, `dict`, `set`, `bytearray`, `deque`, ...) by annotation, construction,
     /// or a type test: the changes `MUT110` names. A local fact, never propagated.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub param_inplace_sites: BTreeMap<u8, BTreeSet<Span>>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub param_inplace_sites: SmallMap<u8, SmallSet<Span>>,
     /// The `param_inplace_sites` of parameters annotated read-only
     /// (`FunctionDecl::readonly_params`) where the changed value is one a call handed back as
     /// itself (`cast(list, items).append(1)`): typed by that call, it is no type checker's
     /// report (`MUT110`). A local fact, never propagated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub retyped_param_changes: Option<Box<BTreeMap<u8, BTreeSet<Span>>>>,
+    pub retyped_param_changes: Option<Box<SmallMap<u8, SmallSet<Span>>>>,
     /// The `param_inplace_sites` of parameters annotated read-only where a type test narrowed
     /// the name the change goes through (`if isinstance(items, list): items.sort()`): a type
     /// checker narrows it too, to the mutable class tested, and reports nothing, so a call
     /// handing such a function a read-only argument is `MUT110`'s report. A copy bound before
     /// the test keeps its read-only type there (`alias = items`). A local fact, never propagated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub narrowed_param_changes: Option<Box<BTreeMap<u8, BTreeSet<Span>>>>,
+    pub narrowed_param_changes: Option<Box<SmallMap<u8, SmallSet<Span>>>>,
     /// `param index -> slots`: the containers held in these slots of the argument itself
     /// (`p.a`, `p["k"]`) are changed in place (`p.a.append(...)`, `p["k"][i] = v`), also through
     /// local copies and calls. Rebinding a slot, `setattr`, and `__dict__` writes do not count,
     /// nor do changes deeper inside (`p.a.b.append(...)`) (`MUT108`).
-    pub inplace_param_slots: BTreeMap<u8, BTreeSet<Slot>>,
-    pub reads_self_attrs: BTreeSet<AttrKeyPath>,
+    pub inplace_param_slots: SmallMap<u8, SmallSet<Slot>>,
+    pub reads_self_attrs: SmallSet<AttrKeyPath>,
     /// `@cached_property` getters only: the `self` attributes whose objects the result holds by
     /// reference and that the getter reads for nothing else. Every read of `self.<attr>` in its
     /// body is returned as itself or put, as itself, into a display or a container that is
@@ -1872,14 +1873,14 @@ pub struct EffectSummary {
     /// cached value (`MUT101`). A construction of a project class named directly that the
     /// object is handed to, as itself and by position, holds it too when the `__init__` it runs
     /// holds that parameter ([`Self::holds_params`], `AdjView(self._adj)`).
-    pub returns_self_attrs: BTreeSet<String>,
+    pub returns_self_attrs: SmallSet<String>,
     /// `@cached_property` getters' local summaries only: by attribute of
     /// [`Self::returns_self_attrs`], the project classes whose construction the getter hands
     /// the attribute's object to. The final summary keeps the attribute only where every
     /// construction of those classes in the body binds it to a parameter each `__init__` it runs
     /// holds, and carries no entry.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub self_attrs_held_by_constructions: BTreeMap<String, BTreeSet<String>>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub self_attrs_held_by_constructions: SmallMap<String, SmallSet<String>>,
     /// `__init__` methods that no decorator may replace only: the parameters (bit `i`: parameter
     /// `i`) whose object the method stores, as itself, into attributes of `self` that store no code runs for, and uses for
     /// nothing else. The instance then holds the object itself and takes nothing from it at
@@ -1891,8 +1892,8 @@ pub struct EffectSummary {
     /// `if self._conn is None: self._conn = connect()`), or by the `self` methods and
     /// properties it calls, none of which reads the attribute otherwise. Running the function
     /// leaves such an attribute set (`MUT101`).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub lazily_read_self_attrs: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub lazily_read_self_attrs: SmallSet<String>,
     /// `__hash__` methods only: the `self` attributes whose value every read hands, as itself,
     /// to `hash()` (alone or as an element of a tuple display it hashes) or calls `__hash__`
     /// on, and that no `self` method or property it calls reads; it hands `self` to no other
@@ -1901,19 +1902,19 @@ pub struct EffectSummary {
     /// answers for, and a builtin container that can change in place cannot be hashed at all
     /// (`MUT107`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hashed_whole_self_attrs: Option<Box<BTreeSet<String>>>,
+    pub hashed_whole_self_attrs: Option<Box<SmallSet<String>>>,
     /// Methods only: the `self` attributes every read of which, in the function and in the
     /// `self` methods and properties it calls, is an item load (`self.<attr>[k]`, any key):
     /// no test of a key's presence, length, iteration, `get`, or other use of the container.
     /// For a mapping where every successful read found its key present, storing
     /// a missing key leaves these reads unchanged ([`cache_flow::SelfAttrWrite::keeps_read_value`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub item_read_self_attrs: Option<Box<BTreeSet<String>>>,
+    pub item_read_self_attrs: Option<Box<SmallSet<String>>>,
     /// The `self` methods and properties called inside a `try` or `with` block. Their item
     /// reads may find a key missing while the caller still returns a result.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub caught_self_calls: Option<Box<BTreeSet<FuncKey>>>,
-    pub mutates_self_attrs: BTreeSet<AttrKeyPath>,
+    pub caught_self_calls: Option<Box<SmallSet<FuncKey>>>,
+    pub mutates_self_attrs: SmallSet<AttrKeyPath>,
     /// `MUT113`: what the function changes in place of its instance's containers and how it
     /// iterates them and the objects its project calls return (`None` when it does none of
     /// these, as most functions; read through [`Self::iteration_facts`]).
@@ -1925,7 +1926,7 @@ pub struct EffectSummary {
     /// binds to that instance. `*` stands for every entry (`__dict__.clear()`, or one under a name
     /// a call passes in a form heki cannot read), and [`entry_named_by_param`] for the entry under
     /// the name one of its parameters binds.
-    pub invalidates_cached: BTreeSet<String>,
+    pub invalidates_cached: SmallSet<String>,
     /// The drops of what a cache or a lazy initialization may keep that the function makes, in
     /// its body and through the project functions its calls run ([`CallDrop`]; read through
     /// [`Self::drops`]). A caller's call of another function does not run once per call of the
@@ -1938,7 +1939,7 @@ pub struct EffectSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept: Option<Box<KeptFacts>>,
     /// The facts of every typed write the function reaches, through any callee.
-    pub typed_field_writes: BTreeSet<TypedFieldWrite>,
+    pub typed_field_writes: SmallSet<TypedFieldWrite>,
     /// The function's own writes of project-class attributes, the `IndirectHelper` writes of
     /// its own call sites, and the write sites of its private callees ([`delegates_to_callers`]):
     /// a private helper hands its writes to its callers, a public function reports its own
@@ -1947,23 +1948,23 @@ pub struct EffectSummary {
     /// callers; [`Self::typed_field_writes`] still has their facts.
     pub typed_field_write_sites: TypedWriteSites,
     /// The function's own reads of project-class attributes (`MUT203`; never propagated).
-    pub typed_field_read_sites: BTreeSet<TypedFieldReadSite>,
+    pub typed_field_read_sites: SmallSet<TypedFieldReadSite>,
     /// The function's own comparisons by identity of a project-class attribute with an
     /// `object()` sentinel (`MUT118`; never propagated). Boxed: few functions have any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sentinel_tests: Option<Box<BTreeSet<SentinelTest>>>,
+    pub sentinel_tests: Option<Box<SmallSet<SentinelTest>>>,
     /// The function's own `copy.deepcopy` calls of one argument of a project class (`MUT118`;
     /// never propagated). Boxed: few functions have any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub deep_copies: Option<Box<BTreeSet<DeepCopySite>>>,
+    pub deep_copies: Option<Box<SmallSet<DeepCopySite>>>,
     /// The function's own calls of catalog rows that say what is undone of them
     /// ([`PatchUndoSite`]; `heki inspect`; never propagated). Boxed: few functions have any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub patch_undos: Option<Box<BTreeSet<PatchUndoSite>>>,
+    pub patch_undos: Option<Box<SmallSet<PatchUndoSite>>>,
     /// Names of the private methods the function calls on any receiver (`obj._name(...)`),
     /// resolved or not: `MUT107` leaves the methods a class family's initializers call this
     /// way to initialization. A local fact: never propagated.
-    pub private_calls: BTreeSet<String>,
+    pub private_calls: SmallSet<String>,
     /// The function may return a value shared with a read-only producer's other callers: it is a
     /// producer itself (`MUT202`; seeded by the declared producers it returns from, propagated
     /// from the project callees whose result it returns). Boxed: few functions have one.
@@ -1985,7 +1986,7 @@ pub struct EffectSummary {
     pub must_invalidate: [invalidation::Announces; 2],
     /// Writes to `invalidation` targets that some normal path leaves unannounced: the function's
     /// own, and those the private helpers it calls pass up (`MUT208`; propagated).
-    pub unmet_invalidation: BTreeSet<UnmetWrite>,
+    pub unmet_invalidation: SmallSet<UnmetWrite>,
     /// `invalidation` contracts (bits) whose `allowed-writers` name the function and whose
     /// writes some normal path would leave unannounced without that: the writes of
     /// [`Self::unmet_invalidation`] its exemption removes (`unused-allowances`; propagated).
@@ -2000,7 +2001,7 @@ pub struct EffectSummary {
     /// inputs pass, with those tests; one without an entry is kept whatever is passed. `None`
     /// without any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub retains_given: Option<Box<BTreeMap<u8, MayGiven>>>,
+    pub retains_given: Option<Box<SmallMap<u8, MayGiven>>>,
     /// The positions (bit `i`: parameter `i`, then the captured values of
     /// `FunctionDecl::captured_params`) whose object the function only reads, leaving changes of
     /// the object itself to [`Self::mutated_param_paths`] ([`Self::only_read_mask`] joins the
@@ -2027,7 +2028,7 @@ pub struct EffectSummary {
     /// position outside it may have fewer). A position without one is absent. `None` without
     /// any, and while [`OptInFacts::only_read`] is off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub read_kinds: Option<Box<BTreeMap<u8, ReadKinds>>>,
+    pub read_kinds: Option<Box<SmallMap<u8, ReadKinds>>>,
     /// The function returns a new object that nothing else holds (`fresh-objects`).
     pub returns_new: ReturnsNew,
     /// `MUT112`: what the object the function returns may be, path by path: a new one, state
@@ -2039,15 +2040,15 @@ pub struct EffectSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub return_origins: Option<Box<ReturnOrigins>>,
     /// The function's own writes heki cannot tie to a class (`MUT205`; never propagated).
-    pub unresolved_write_sites: BTreeSet<UnresolvedWriteSite>,
+    pub unresolved_write_sites: SmallSet<UnresolvedWriteSite>,
     /// The function's own reads and calls heki cannot tie to a class (`MUT206`, `MUT207`; never
     /// propagated).
-    pub unresolved_access_sites: BTreeSet<UnresolvedAccessSite>,
+    pub unresolved_access_sites: SmallSet<UnresolvedAccessSite>,
     /// The function's own reads under a name heki cannot read, kept while an effect boundary
     /// reports what it cannot judge of reads (`None` otherwise and for most functions; never
     /// propagated).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub computed_reads: Option<Box<BTreeSet<ComputedRead>>>,
+    pub computed_reads: Option<Box<SmallSet<ComputedRead>>>,
     /// The `EFF109` facts: the non-reentrant locks the function takes and the names it may
     /// bind (`None` when it does neither, as most functions; read through
     /// [`Self::lock_facts`]).
@@ -2063,7 +2064,7 @@ pub struct EffectSummary {
     /// unless it holds a lock there (`None` when it uses none, as most functions; read through
     /// [`Self::exclusive_uses`]; propagated).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub exclusive: Option<Box<BTreeMap<ObjRef, ExclusiveUse>>>,
+    pub exclusive: Option<Box<SmallMap<ObjRef, ExclusiveUse>>>,
     /// The `EFF117` facts: the thread locks the function returns holding and its writes of
     /// shared state made holding one (`None` when it has neither, as most functions, and while
     /// the rule does not run: [`OptInFacts::guarded`]; local).
@@ -2161,12 +2162,12 @@ pub struct EffectSummary {
 
     /// The guards every occurrence of an execution effect depends on (`guards`); an effect
     /// without an entry runs whenever the function does.
-    pub exec_guards: BTreeMap<ExecEffectKind, EffectGuards>,
+    pub exec_guards: SmallMap<ExecEffectKind, EffectGuards>,
 
     /// Execution effects an ecosystem entry naming the function keeps from its callers: every
     /// one when it is `excluded`, the blocking ones when it is `async_safe` (applied to the
     /// final summary, whatever the callees bring).
-    pub declared_hidden: BTreeSet<ExecEffectKind>,
+    pub declared_hidden: SmallSet<ExecEffectKind>,
 
     /// The function's own waits on queues whose capacity what calls of other functions bind
     /// decides, such as an attribute a constructor's parameter fills ([`capacity`]): propagation
@@ -2330,7 +2331,7 @@ impl InputGuard {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EffectGuards {
     /// Tests of the function's inputs that every occurrence needs.
-    pub inputs: BTreeSet<InputGuard>,
+    pub inputs: SmallSet<InputGuard>,
     /// Where occurrences need different tests of the function's inputs, the tests of each (each
     /// among them those of `inputs`): the effect runs only where the tests of one hold. Empty
     /// for one occurrence and past the bounds of [`MayGiven`], where `inputs` alone stands.
@@ -2595,11 +2596,9 @@ impl EffectSummary {
     }
 
     /// [`KeptFacts::must_read_self_attrs`] (none while the facts are not computed).
-    pub fn must_read_self_attrs(&self) -> &BTreeSet<AttrKeyPath> {
-        static NONE: BTreeSet<AttrKeyPath> = BTreeSet::new();
-        self.kept
-            .as_ref()
-            .map_or(&NONE, |k| &k.must_read_self_attrs)
+    pub fn must_read_self_attrs(&self) -> &SmallSet<AttrKeyPath> {
+        static NONE: LazyLock<SmallSet<AttrKeyPath>> = LazyLock::new(SmallSet::new);
+        (self.kept.as_ref()).map_or(&NONE, |k| &k.must_read_self_attrs)
     }
 
     /// Whether the function removes the entry of the cached property `prop` from its own
@@ -2641,7 +2640,7 @@ impl EffectSummary {
     fn holding_cached(
         &self,
         prop: &str,
-        facts: impl Fn(&KeptFacts) -> &BTreeMap<String, ReturnsHolding>,
+        facts: impl Fn(&KeptFacts) -> &SmallMap<String, ReturnsHolding>,
     ) -> ReturnsHolding {
         let of = |name: &str| {
             (self.kept.as_deref())
@@ -2700,7 +2699,7 @@ impl EffectSummary {
                 &kept.must_read_self_attrs,
                 &other.must_read_self_attrs,
             ),
-            None => BTreeSet::new(),
+            None => SmallSet::new(),
         };
         if let Some(other) = other {
             kept.removes_kept.join(&other.removes_kept);
@@ -2759,7 +2758,7 @@ impl EffectSummary {
 
     /// Drop the execution effects in `hidden`, with their chains and guards, here and in what
     /// iterating the returned object runs.
-    pub(crate) fn hide_exec_effects(&mut self, hidden: &BTreeSet<ExecEffectKind>) {
+    pub(crate) fn hide_exec_effects(&mut self, hidden: &SmallSet<ExecEffectKind>) {
         if hidden.is_empty() {
             return;
         }
@@ -2892,7 +2891,7 @@ impl EffectSummary {
         // Which parameters a caller's report may enter is a fact, the lines are positions.
         if let Some(changes) = &mut out.narrowed_param_changes {
             for spans in changes.values_mut() {
-                *spans = BTreeSet::from([Span { start: 0, end: 0 }]);
+                *spans = SmallSet::from([Span { start: 0, end: 0 }]);
             }
         }
         out.guarded = out.guarded.map(|g| Box::new(g.without_locations()));
@@ -2975,18 +2974,18 @@ impl EffectSummary {
     /// other parties are left out: those are never propagated.
     pub fn same_for_callers(&self, other: &Self) -> bool {
         let without_local = |s: &Self| Self {
-            typed_field_read_sites: BTreeSet::new(),
+            typed_field_read_sites: SmallSet::new(),
             sentinel_tests: None,
             deep_copies: None,
             patch_undos: None,
-            param_change_sites: BTreeMap::new(),
+            param_change_sites: SmallMap::new(),
             shared_state: (s.shared_state.as_ref()).and_then(|f| f.propagated().map(Arc::new)),
-            param_inplace_sites: BTreeMap::new(),
+            param_inplace_sites: SmallMap::new(),
             retyped_param_changes: None,
             narrowed_param_changes: None,
             iterations: s.iterations.as_ref().and_then(|f| f.propagated()),
-            unresolved_write_sites: BTreeSet::new(),
-            unresolved_access_sites: BTreeSet::new(),
+            unresolved_write_sites: SmallSet::new(),
+            unresolved_access_sites: SmallSet::new(),
             computed_reads: None,
             dispatch: None,
             drops: s.drops.clone().map(|mut drops| {
@@ -3061,14 +3060,14 @@ impl EffectSummary {
     }
 
     /// [`Self::exclusive`], empty when there are none.
-    pub fn exclusive_uses(&self) -> &BTreeMap<ObjRef, ExclusiveUse> {
+    pub fn exclusive_uses(&self) -> &SmallMap<ObjRef, ExclusiveUse> {
         self.exclusive
             .as_deref()
             .unwrap_or(&one_at_a_time::NO_EXCLUSIVE_USES)
     }
 
     /// [`Self::exclusive`], to add uses to.
-    pub(crate) fn exclusive_uses_mut(&mut self) -> &mut BTreeMap<ObjRef, ExclusiveUse> {
+    pub(crate) fn exclusive_uses_mut(&mut self) -> &mut SmallMap<ObjRef, ExclusiveUse> {
         self.exclusive.get_or_insert_with(Box::default)
     }
 
@@ -3254,7 +3253,7 @@ impl EffectSummary {
         p: u8,
         path: String,
         memo: bool,
-        keys: Option<&BTreeSet<Option<String>>>,
+        keys: Option<&SmallSet<Option<String>>>,
     ) {
         // A change that arrives whatever the parameters are needs no subclass's implementation.
         self.clear_provided(WayFact::ParamPath(p, &path));
@@ -3290,7 +3289,7 @@ impl EffectSummary {
     /// Whether the function changes parameter `p` other than by filling a memo or initializing
     /// lazily (`memo_param_paths`); `attrs`: only below those of its attributes (and items,
     /// [`ELEMENTS_PATH`]).
-    pub fn changes_param_state(&self, p: u8, attrs: Option<&BTreeSet<String>>) -> bool {
+    pub fn changes_param_state(&self, p: u8, attrs: Option<&SmallSet<String>>) -> bool {
         self.changes_param_paths(p, |path| attrs.is_none_or(|a| a.contains(path)))
     }
 
@@ -3330,7 +3329,7 @@ impl EffectSummary {
     }
 
     /// What the changes of argument `p` itself store or remove ([`Self::param_store_keys`]).
-    pub(crate) fn store_keys(&self, p: u8) -> Option<&BTreeSet<Option<String>>> {
+    pub(crate) fn store_keys(&self, p: u8) -> Option<&SmallSet<Option<String>>> {
         self.param_store_keys.as_deref().and_then(|k| k.get(&p))
     }
 
@@ -3728,7 +3727,7 @@ pub enum CallTarget {
         /// (`heki_kb::EcosystemEntry::api`).
         symbol: String,
         /// Effects after the `is_awaited` filter.
-        effects: BTreeSet<ExecEffectKind>,
+        effects: SmallSet<ExecEffectKind>,
         offloads_blocking_arg: Option<u8>,
         async_safe: bool,
         /// The effects the call has whatever the state and the arguments it does not show
@@ -4387,8 +4386,8 @@ pub struct OptInTables {
     /// object keeps in its `__dict__` (`del obj.<name>`, a removal of the constant key
     /// `<name>` from a `__dict__`; [`OptInFacts::kept_values`]). Read through
     /// [`FileSummary::kept_removals`].
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub kept_removals: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub kept_removals: SmallSet<String>,
     /// `MUT119`: the functions whose every returned value is a builtin container of one kind
     /// that the call made and that nothing else holds, local and final facts
     /// ([`OptInFacts::fresh_returns`]). Read through [`ProjectIndex::fresh_return`].
@@ -4401,19 +4400,19 @@ pub struct OptInTables {
     pub imports: Option<Box<imports::ModuleImports>>,
     /// By qualified name, what a read-only annotation of the parameters of each function with
     /// one needs besides its summary ([`OptInFacts::suggestions`]; [`AnnotationFacts`]).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub annotation_facts: BTreeMap<String, AnnotationFacts>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub annotation_facts: SmallMap<String, AnnotationFacts>,
     /// The parameters of callables the module's lambdas are passed to that a passed-to table of
     /// an effect boundary or a `lambda-parameters` table names ([`Contracts::passed_scopes`]), as
     /// `CALLEE_FQN(PARAM)`
     /// ([`lambdas::passed_entry`]). Read through [`FileSummary::passes_lambdas_to`].
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub lambda_parameters: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub lambda_parameters: SmallSet<String>,
     /// What the module's calls other than lambdas pass to the parameters of callables that a
     /// passed-to table of an effect boundary names, by `CALLEE_FQN(PARAM)`
     /// ([`lambdas::passed_entry`]). Read through [`FileSummary::passed_functions`].
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub passed_functions: BTreeMap<String, PassedFunctions>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub passed_functions: SmallMap<String, PassedFunctions>,
     /// The classes whose `class` statement the module body runs, nested classes included, in
     /// source order: the owners the contracts name for the code of their statements
     /// ([`OptInFacts::class_owners`]). Read through [`FileSummary::class_owner_at`].
@@ -4432,8 +4431,8 @@ pub struct OptInTables {
     /// project function none of the call's sites names, and every function of a module with
     /// lambdas that a `lambda-parameters` table types ([`OptInFacts::calls_beyond_sites`]).
     /// Read through [`FileSummary::calls_beyond_sites`].
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub calls_beyond_sites: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub calls_beyond_sites: SmallSet<String>,
     /// The bodies of the module's outermost `if __name__ == "__main__":` clauses, in source
     /// order: the module body's code there runs only when the module runs as a script, an entry
     /// point of the program ([`OptInFacts::raises`]). Read through [`FileSummary::main_guards`].
@@ -4696,10 +4695,10 @@ type FinalSummaries = FxHashMap<FuncKey, Arc<EffectSummary>>;
 fn moved_final_facts(
     old: &FileSummary,
     relocation: &positions::Relocation,
-) -> Option<(FinalSummaries, BTreeSet<FuncKey>)> {
+) -> Option<(FinalSummaries, SmallSet<FuncKey>)> {
     let path = &old.path;
     let mut functions = FxHashMap::default();
-    let mut moved = BTreeSet::new();
+    let mut moved = SmallSet::new();
     for (func, held) in &old.functions {
         let summary = match positions::relocated(&**held, path, path, relocation)? {
             Some(summary) => {
@@ -5345,7 +5344,7 @@ impl ProjectIndex {
                     let lead = callgraph::lead_hops(site, path, &bc.callee, d.via);
                     let rewrite = callgraph::rewrites(callee, d.from);
                     let tested = guards::tested_binding(bc, facts);
-                    let effects: BTreeSet<ExecEffectKind> = facts
+                    let effects: SmallSet<ExecEffectKind> = facts
                         .direct_exec_effects
                         .iter()
                         .chain(&facts.transitive_exec_effects)
@@ -5377,7 +5376,7 @@ impl ProjectIndex {
                             continue;
                         };
                         let queue = through.guards.bounded_queue.map(|p| CapacityOf {
-                            params: BTreeSet::from([(site.caller.clone(), p)]),
+                            params: SmallSet::from([(site.caller.clone(), p)]),
                             ..CapacityOf::default()
                         });
                         if queue.is_some_and(|q| !self.param_capacities.bounded(&q)) {
@@ -5407,7 +5406,7 @@ impl ProjectIndex {
     pub fn while_full_effects<'s>(
         &self,
         site: &'s CallSite,
-    ) -> Option<&'s BTreeSet<ExecEffectKind>> {
+    ) -> Option<&'s SmallSet<ExecEffectKind>> {
         self.param_capacities.while_full(site)
     }
 
@@ -5820,12 +5819,12 @@ impl ProjectIndex {
         callgraph::propagate(self, &region);
         let sync_changed = callgraph::recompute_sync_driven_for(self, &sync_candidates);
 
-        let mut changed: BTreeSet<FuncKey> = BTreeSet::new();
+        let mut changed: SmallSet<FuncKey> = SmallSet::new();
         // Same facts, but positions callers copy (call chains, write sites) moved.
-        let mut moved: BTreeSet<FuncKey> = BTreeSet::new();
+        let mut moved: SmallSet<FuncKey> = SmallSet::new();
         // Registration facts and local reads used by class families can change while
         // every fact a caller propagates stays the same.
-        let mut own_only: BTreeSet<FuncKey> = BTreeSet::new();
+        let mut own_only: SmallSet<FuncKey> = SmallSet::new();
         for func in &region {
             match (previous.get(func), self.final_facts(func)) {
                 (Some(old), Some(new)) if old.same_facts_for_callers(&new) => {
@@ -5921,7 +5920,7 @@ impl ProjectIndex {
         &mut self,
         path: &Path,
         relocation: &positions::Relocation,
-        moved: &BTreeSet<FuncKey>,
+        moved: &SmallSet<FuncKey>,
     ) -> Option<()> {
         let callers: Vec<FuncKey> = (self.callers_closure(moved, &FxHashSet::default()))
             .into_iter()
@@ -5987,7 +5986,7 @@ impl ProjectIndex {
     /// level), without `roots` and `excluded`.
     fn callers_closure(
         &self,
-        roots: &BTreeSet<FuncKey>,
+        roots: &SmallSet<FuncKey>,
         excluded: &FxHashSet<FuncKey>,
     ) -> Vec<FuncKey> {
         let mut visited: FxHashSet<FuncKey> = roots.iter().chain(excluded).cloned().collect();
@@ -6125,10 +6124,10 @@ impl ProjectIndex {
 }
 
 /// No attributes (a fact a summary does not carry).
-static NO_ATTRS: BTreeSet<String> = BTreeSet::new();
+static NO_ATTRS: LazyLock<SmallSet<String>> = LazyLock::new(SmallSet::new);
 
 /// [`EffectSummary::hashed_whole_self_attrs`], none when the summary carries none.
-fn hashed_whole(s: &EffectSummary) -> &BTreeSet<String> {
+fn hashed_whole(s: &EffectSummary) -> &SmallSet<String> {
     s.hashed_whole_self_attrs.as_deref().unwrap_or(&NO_ATTRS)
 }
 
@@ -6137,12 +6136,12 @@ fn hashed_whole(s: &EffectSummary) -> &BTreeSet<String> {
 fn read_only_as(
     a: &EffectSummary,
     b: &EffectSummary,
-    kind: impl Fn(&EffectSummary) -> &BTreeSet<String>,
-) -> BTreeSet<String> {
+    kind: impl Fn(&EffectSummary) -> &SmallSet<String>,
+) -> SmallSet<String> {
     if kind(a).is_empty() && kind(b).is_empty() {
-        return BTreeSet::new();
+        return SmallSet::new();
     }
-    let otherwise = |s: &EffectSummary| -> BTreeSet<String> {
+    let otherwise = |s: &EffectSummary| -> SmallSet<String> {
         s.reads_self_attrs
             .iter()
             .filter(|r| !kind(s).contains(&r.attr))
