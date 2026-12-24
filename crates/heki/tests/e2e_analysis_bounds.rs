@@ -26553,6 +26553,40 @@ fn many_returns_of_one_wrapper_stay_linear() {
     );
 }
 
+/// Many methods of one class, each under a decorator of a name of its own that the class binds:
+/// whether the module's binding decorates one is looked up, not searched for.
+#[test]
+fn many_decorator_names_bound_in_one_class_stay_linear() {
+    let timed = |n: usize| {
+        let mut lines = vec!["import time".to_owned(), "class Many:".to_owned()];
+        for i in 0..n {
+            lines.push(format!("    deco_{i} = print"));
+            lines.push(format!("    @deco_{i}"));
+            lines.push(format!("    def wait_{i}(self):"));
+            lines.push("        time.sleep(1)".to_owned());
+        }
+        lines.push("async def handler(many: Many):".to_owned());
+        lines.push(format!("    many.wait_{}()", n - 1));
+        let p = Project::new(&format!("bounds_bound_decorators_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        let args = [
+            "check",
+            "--select",
+            "EFF101",
+            "--heuristic",
+            "--output-format",
+            "json",
+            ".",
+        ];
+        let started = std::time::Instant::now();
+        let out = run(&p, &args, &[0, 1]);
+        let elapsed = started.elapsed();
+        let found: Vec<Value> = serde_json::from_slice(&out).unwrap();
+        (found.len(), elapsed)
+    };
+    assert_eq!(timed_linear(800, 8000, timed), (1, 1));
+}
+
 /// A model with as many validators as heki follows, built at many calls.
 #[test]
 fn many_constructions_of_a_model_with_many_validators_stay_linear() {

@@ -154,9 +154,7 @@ pub(crate) mod tables {
     }
 }
 
-pub use decorated::{
-    AsDecorator, CallArguments, DecoratorObjects, DecoratorUse, HandsCallOn, RunsDecorated,
-};
+pub use decorated::{AsDecorator, CallArguments, DecoratorObjects, DecoratorUse, HandsCallOn};
 pub use fields::{
     BoundObjects, Changeable, FieldDefault, FieldValues, Generated, InitField, InitFields,
 };
@@ -3480,10 +3478,10 @@ pub struct SparseDecls {
     /// (such as replacing an earlier runtime import), sorted.
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub multi_store_aliases: Box<[Box<str>]>,
-    /// The first names decorators read from another binding than the module's one, each with the
-    /// function decorated, sorted ([`decorated::record_shadowed_decorators`]).
+    /// The functions with a decorator that may be another object than its name says, by
+    /// qualname, sorted ([`decorated::record_rebound_decorators`]).
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
-    pub shadowed_decorators: Box<[(Box<str>, Box<str>)]>,
+    pub rebound_decorators: Box<[Box<str>]>,
     /// Top-level classes, runtime imports, module aliases, or `"*"` (star imports) not guaranteed
     /// to be bound on every normal path of the module body (conditional or deleted), sorted.
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
@@ -4053,13 +4051,13 @@ impl ModuleDecls {
         })
     }
 
-    /// The symbol the module binds the head of the decorator `text` to: through this
+    /// The symbol the head of the decorator `text` is bound to at module scope: through this
     /// module's imports and aliases (`typing.final` of `@final` after `from typing import
     /// final`, of `@t.final` after `import typing as t`), and a builtin for a name no statement
     /// of the module binds (`builtins.staticmethod`, also a name only a star import may bind);
     /// `None` for an object the module binds itself (a class or function it defines, any other
-    /// store of the name). [`Self::decorator_symbol`] asks whether the decorator reads it.
-    pub(crate) fn module_decorator(&self, text: &str) -> Option<String> {
+    /// store of the name).
+    pub fn decorator_symbol(&self, text: &str) -> Option<String> {
         let (head, _) = decorator_parts(text);
         if head.is_empty() {
             return None;
@@ -16703,7 +16701,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     type_names::type_names(input, &mut decls);
     let rebound = rebound_imports(input, &stores, &decls, &bindings);
     decls.rebound_imports = (!rebound.is_empty()).then(|| Box::new(rebound));
-    decorated::record_shadowed_decorators(input.ir, &mut decls);
+    decorated::record_rebound_decorators(input.ir, &stores, &mut decls);
     decls.deleted_names = deleted_names(input, &bindings);
     let (definitions, again) = rebound_definitions(input, &stores, &decls, &bindings);
     decls.rebound_definitions = definitions;
@@ -16725,7 +16723,8 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         .iter()
         .filter(|f| is_summarized_function(f))
     {
-        let getter = f.owner_class_qualname.is_some() && decorators::makes_getter(f, &decls);
+        let getter = f.owner_class_qualname.is_some()
+            && (f.decorators.iter()).any(|d| decorators::is(d, &decls, |k| k.getter));
         *getters_only.entry(&f.qualname).or_insert(true) &= getter;
     }
     let as_written = definitions_run_as_written(input.ir, &decls);
@@ -17091,7 +17090,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     for f in &input.ir.functions {
         if is_summarized_function(f)
             && f.owner_class_qualname.is_some()
-            && decorators::makes_getter(f, &decls)
+            && (f.decorators.iter()).any(|d| decorators::is(d, &decls, |k| k.getter))
             && let Some(t) = f
                 .return_annotation
                 .as_deref()
@@ -19133,10 +19132,11 @@ fn file_constants(
 /// `global`), or a binding of the module body that the name may hold once the body has run
 /// ([`LastBindings::last_of`]) besides its imports binding the object the import in
 /// [`ModuleDecls::imports`] binds (`import pkg.models`, then `import pkg.remote`: both bind
-/// `pkg`) and what `if TYPE_CHECKING:` holds, which never runs. An import every path runs
-/// replaces a binding before it (`def fetch(...)`, then `from requests import get as fetch`), and
-/// bindings to named objects on different paths are the name's ([`ModuleDecls::alias_paths`]:
-/// `try: from requests import post`, `except ImportError: def post(...)`).
+/// `pkg`) and those under `if TYPE_CHECKING:`, which never run. A binding before an import
+/// every path runs is replaced by it (`def fetch(...)`, then `from requests import get as
+/// fetch`), and bindings to named objects on different paths are the name's
+/// ([`ModuleDecls::alias_paths`]: `try: from requests import post`, `except ImportError: def
+/// post(...)`).
 fn rebound_imports(
     input: &ModuleInput<'_>,
     stores: &GlobalStores<'_>,
@@ -19156,8 +19156,7 @@ fn rebound_imports(
         // A lone binding is the import's own: the dominators are built only past it.
         at.len() > 1 && {
             let (reaching, _) = bindings.last().last_of(&bindings.shape, at);
-            let runs = |i: &&usize| !input.semantic.in_type_checking(at[**i].1);
-            (reaching.iter().filter(runs)).any(|&i| !bindings.kept.contains(&(name, at[i].1)))
+            (reaching.iter()).any(|&i| !bindings.kept.contains(&(name, at[i].1)))
         }
     };
     decls

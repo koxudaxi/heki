@@ -700,9 +700,7 @@ pub enum Argument {
     Bool(bool),
     /// An integer literal (`0`, `1_000`, `0x40`), `u64::MAX` for one past it.
     Int(u64),
-    /// A dotted name or a `lambda`, which may be a function the code defines.
-    Function,
-    /// Any other expression (`-1`, `size + 1`, `make(3)`): only a run gives its value.
+    /// Any other expression (a name, `-1`, `size + 1`): only a run gives its value.
     Other,
 }
 
@@ -739,7 +737,6 @@ pub fn call_arguments(
         Expr::NumberLiteral(n) => (n.value.as_int()).map_or(Argument::Other, |i| {
             Argument::Int(i.as_u64().unwrap_or(u64::MAX))
         }),
-        Expr::Name(_) | Expr::Attribute(_) | Expr::Lambda(_) => Argument::Function,
         _ => Argument::Other,
     };
     let (args, keywords) = (&call.arguments.args, &call.arguments.keywords);
@@ -781,6 +778,40 @@ pub fn call_arguments(
         open.for_each(|a| *a = Argument::Other);
     }
     Some(Applied::Called(passed))
+}
+
+/// Whether the expression `text` is a dotted name, or a call of one that passes only options
+/// `option` takes, by their keyword (`None` for one passed by position), each a literal, or a
+/// dotted name `known` takes or a call of one that is passed nothing else.
+pub fn passes_only(
+    text: &str,
+    option: &dyn Fn(Option<&str>) -> bool,
+    known: &dyn Fn(&str) -> bool,
+) -> bool {
+    use ruff_python_ast::Expr;
+    fn is_known(value: &Expr, known: &dyn Fn(&str) -> bool) -> bool {
+        match value {
+            Expr::Call(call) => {
+                let keywords = call.arguments.keywords.iter().map(|k| &k.value);
+                (call
+                    .arguments
+                    .args
+                    .iter()
+                    .chain(keywords)
+                    .chain([&*call.func]))
+                .all(|part| is_known(part, known))
+            }
+            _ => value.is_literal_expr() || dotted_name(value).is_some_and(|name| known(&name)),
+        }
+    }
+    let Some(Expr::Call(call)) = parse_expression(text) else {
+        return parse_expression(text).is_some_and(|e| dotted_name(&e).is_some());
+    };
+    let (args, keywords) = (&call.arguments.args, &call.arguments.keywords);
+    dotted_name(&call.func).is_some()
+        && args.iter().all(|a| option(None) && is_known(a, known))
+        && (keywords.iter())
+            .all(|k| option(k.arg.as_ref().map(|a| a.as_str())) && is_known(&k.value, known))
 }
 
 /// The dotted name an expression spells (`a`, `a.b.c`), or `None` for any other expression.

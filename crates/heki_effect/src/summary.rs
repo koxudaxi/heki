@@ -2473,7 +2473,7 @@ impl<'a> Extractor<'a> {
                 .then_some(ResultCache::Decorator),
             owner_class_qualname: f.owner_class_qualname.clone(),
             decorators: f.decorators.clone(),
-            through_decorators: cx.through_decorators(f, key),
+            through_decorators: cx.through_decorators(f),
             // `eval`, `exec`, `locals()`, frame introspection (Assumption A1): code heki cannot
             // follow runs here, or reads and changes this frame's state.
             unknown_calls: !f.a1_hazards.is_empty(),
