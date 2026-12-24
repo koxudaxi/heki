@@ -3737,9 +3737,7 @@ impl Found {
         for called in self.called.values() {
             *sites.entry(format!("calls:{called}")).or_default() += 1;
         }
-        let reached = sites
-            .into_iter()
-            .map(|(name, sites)| Reached { name, sites });
+        let reached = (sites.into_iter()).map(|(name, sites)| Reached::new(name, sites, sites));
         (!self.called.is_empty()).then(|| reached.collect())
     }
 }
@@ -6570,7 +6568,7 @@ impl<'a> Reach<'a> {
         // version 8 keys the report by.
         let reaching = |d: &mut Diagnostic, name: String| {
             let sites = d.sites.max(1);
-            d.reached = vec![Reached { name, sites }];
+            d.reached = vec![Reached::new(name, sites, sites)];
         };
         let mut emit = |found: &Found, target: String, message: String, entry| {
             let span = found.chain.first().map_or(found.span, |h| h.span);
@@ -6589,12 +6587,8 @@ impl<'a> Reach<'a> {
                 d.unresolved_sites = listed_sites(found);
                 of_boundary(d, entry);
                 let sites = d.sites.max(1);
-                d.reached = (found.called_reached()).unwrap_or_else(|| {
-                    vec![Reached {
-                        name: target,
-                        sites,
-                    }]
-                });
+                d.reached = (found.called_reached())
+                    .unwrap_or_else(|| vec![Reached::new(target, sites, sites)]);
             }
         };
         let forbid = |position: Option<usize>| position.map(|p| ("forbid", p));

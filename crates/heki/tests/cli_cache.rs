@@ -5,6 +5,8 @@
 mod common;
 
 use common::{Project, heki_command, keep, output, packs, taken};
+#[cfg(unix)]
+use common::{fifo, from_fifo};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -579,10 +581,8 @@ fn a_change_of_the_baseline_misses_the_stored_result() {
     // once, and compares with and keys on those bytes.
     #[cfg(unix)]
     {
-        let fifo = p.dir.join("base.fifo");
-        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
-        assert!(made.unwrap().success());
-        let checked = common::from_fifo(
+        let fifo = fifo(&p.dir.join("base.fifo"));
+        let checked = from_fifo(
             &p.dir,
             &["check", "--baseline", "base.fifo"],
             &fifo,
@@ -590,7 +590,7 @@ fn a_change_of_the_baseline_misses_the_stored_result() {
         );
         assert_eq!(checked.0, 0, "{checked:?}");
         assert!(!checked.1.contains("EFF101"), "{checked:?}");
-        let advised = common::from_fifo(
+        let advised = from_fifo(
             &p.dir,
             &["recommend", "--baseline", "base.fifo"],
             &fifo,

@@ -25,12 +25,12 @@ mod screen;
 pub mod source_roots;
 pub mod types;
 
-pub use commands::recommend_command;
+pub use commands::{option_arg, recommend_command};
 pub use narrowing::{NarrowedOut, Narrowing};
 
 use crate::project::{
     Facts, Indexed, ParsedFile, Project, ProjectError, RulesRun, baseline_key, paths_leave_out,
-    regressed, retain_unsuppressed,
+    retain_unsuppressed,
 };
 use crate::selection::{RuleSelection, SelectionError, not_failing_note};
 use crate::{CORE_RULES, Certainty, RuleConfigError, SummarySnapshot, fold_root_causes};
@@ -963,7 +963,7 @@ fn reports_now(
     let failing = |judged: &[Diagnostic]| judged.iter().filter(|d| d.fails_run(fail_on)).count();
     // With a baseline, `heki check` judges the regressions only.
     let split = baseline.map(|baseline| {
-        let regressed = regressed(baseline, &now, &baseline_key(files));
+        let regressed = baseline.regressed(&now, &baseline_key(files));
         let (regressions, allowed): (Vec<_>, Vec<_>) = now
             .iter()
             .cloned()

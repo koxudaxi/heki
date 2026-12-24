@@ -118,13 +118,15 @@ pub fn wait_or_hang(child: &mut Child, what: &str) -> ExitStatus {
     }
 }
 
-pub struct Project {
-    pub dir: PathBuf,
+/// A new pipe at `path`.
+pub fn fifo(path: &Path) -> PathBuf {
+    let made = Command::new("mkfifo").arg(path).status();
+    assert!(made.unwrap().success());
+    path.to_path_buf()
 }
 
 /// `heki <args>` in `dir` with the cache on, while a thread writes `text` into the FIFO `fifo`
 /// once. A run that opens the FIFO twice waits for a second writer, and fails as hung.
-#[cfg(unix)]
 pub fn from_fifo(dir: &Path, args: &[&str], fifo: &Path, text: &str) -> (i32, String, String) {
     let writer = {
         let (fifo, text) = (fifo.to_path_buf(), text.to_owned());
@@ -153,6 +155,10 @@ pub fn from_fifo(dir: &Path, args: &[&str], fifo: &Path, text: &str) -> (i32, St
     writer.join().unwrap().unwrap();
     let stdout = String::from_utf8(out.stdout).unwrap();
     (out.status.code().unwrap(), stdout, stderr)
+}
+
+pub struct Project {
+    pub dir: PathBuf,
 }
 
 /// Links to `packs` as they are now, for [`taken`]: a run that takes a pack marks it used, which

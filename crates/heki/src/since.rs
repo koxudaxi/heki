@@ -3,35 +3,41 @@
 //! The run analyzes the whole project and compares every report with those of the base of the
 //! diff ([`base`]), wherever they are: a change breaks files it does not touch. The lines git
 //! shows as added decide only about the suppression comments of every tool, which such a run
-//! denies there ([`apply_inline_policy`]).
+//! denies there ([`SinceDiff::apply_inline_policy`]).
 
 mod base;
+pub(crate) mod contracts;
 mod locked;
+mod walls;
 
-use crate::check::project_wide_files;
-use crate::{AnalysisArgs, CheckArgs, OutputFormat};
+use crate::check::{RunBaseline, project_wide_files};
+use crate::{CheckArgs, OutputFormat};
 use anyhow::{Result, bail};
-use base::Base;
+use base::{Base, Reports};
+use contracts::by_contract;
 use heki_ast::LineIndex;
-use heki_diagnostics::{Diagnostic, FileLines, RatchetBaseline, TextEdit};
+use heki_diagnostics::{Diagnostic, FileLines, RatchetBaseline, ReportContract, TextEdit};
 use heki_env::{
     Docs, HekiConfig, InlineSuppressionTable, InlineSuppressionWord, InlineSuppressions,
-    LintConfig, Problem, settings_files,
+    LintConfig, Problem,
+    settings_files::{self, Source},
 };
 use heki_rules::inline_policy::is_on_heki_comment;
 use heki_rules::project::{
-    FileError, IGNORE_FILES, INLINE_SUPPRESSION, Project, ProjectEnv, ProjectSources, canonical,
-    own_path, regressed,
+    FileError, IGNORE_FILES, INLINE_SUPPRESSION, Project, ProjectSources, canonical, own_path,
 };
+use heki_rules::recommend::option_arg;
 use heki_rules::{FoldedCount, RuleSelection, SNAPSHOT_RULES, SummarySnapshot};
-use locked::Lock;
+use locked::IgnoreFiles;
 use rustc_hash::FxHashMap;
 use std::borrow::Cow;
-use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
+use std::sync::Arc;
+use walls::WallChanges;
 
 /// 1-based line ranges added or modified in one file, kept sorted and merged for O(log N) lookup.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,30 +138,60 @@ pub(crate) struct SinceDiff {
     /// Whether one of them is gone or was something else, such as a submodule.
     loses_files: bool,
     base: Rc<Base>,
+    /// What the change does to the walls of the base ([`walls`]), when the run denies it.
+    wall_changes: Rc<OnceCell<WallChanges>>,
+    /// `lint.inline-suppressions` as the run read it, before [`Self::apply_inline_policy`].
+    inline_suppressions: OnceCell<Option<InlineSuppressions>>,
 }
 
 impl SinceDiff {
     /// The diff `--since` of `args` asks for.
     pub(crate) fn of(args: &CheckArgs, analyzed_paths: &[PathBuf]) -> Result<Option<Self>> {
-        let lock = |base: &Base| -> Result<_> {
-            let lock = args.locked_config.then(|| Lock::on(base.commit()?));
-            Ok(lock.transpose()?.map(Rc::new))
+        let Some(git_ref) = &args.since else {
+            return Ok(None);
         };
-        let collect = |git_ref| collect(git_ref, analyzed_paths, lock);
-        args.since.as_deref().map(collect).transpose()
+        if args.update_baseline && args.record_contract.is_empty() {
+            return Err(Problem::new(
+                "`--since` and `--update-baseline` go together only to record a contract",
+            )
+            .help(format!("name the contract, as in `heki check --since {git_ref} --update-baseline --record-contract <name>`, or leave out `--since`: a baseline records the reports of the whole project"))
+            .docs(Docs::Baselines)
+            .into());
+        }
+        let mut base = base_of(git_ref, analyzed_paths)?;
+        if args.locked_config || args.deny_wall_changes {
+            base.ignore_files = IgnoreFiles::of(base.commit()?)?.map(Rc::new);
+        }
+        let since = collect(git_ref, base)?;
+        if args.locked_config {
+            locked::lock(since.commit()?, since.base.ignore_files.as_deref())?;
+        }
+        Ok(Some(since))
     }
 
     /// The diff of the files as they are now, against the same base, of the project at `root`.
     /// A fix may change which files git takes for renamed, and the reports of the base are kept
     /// under the names of the files then: they are kept while the renames are the same.
-    pub(crate) fn again(&self, analyzed_paths: &[PathBuf], root: &Path) -> Result<Self> {
-        let lock = |_: &Base| Ok(self.base.lock.clone());
-        let now = collect(&self.git_ref, analyzed_paths, lock)?;
+    pub(crate) fn again(&self, root: &Path) -> Result<Self> {
+        let mut base = Base::new(self.base.repo_root.clone(), self.base.oid.clone());
+        base.ignore_files.clone_from(&self.base.ignore_files);
+        let now = collect(&self.git_ref, base)?;
+        if let Some(configuration) = self.base.configuration.get() {
+            _ = now.base.configuration.set(configuration.clone());
+        }
+        if let Some(recorded) = self.base.recorded.get() {
+            _ = now.base.recorded.set(recorded.clone());
+        }
         let base = Rc::clone(match self.base.renamed.get() {
             Some(renamed) if now.base.renamed_files(root)? != *renamed => &now.base,
             _ => &self.base,
         });
-        Ok(Self { base, ..now })
+        let wall_changes = Rc::clone(&self.wall_changes);
+        Ok(Self {
+            base,
+            wall_changes,
+            ..now
+        })
     }
 
     /// Whether the run may have a report the base did not have: a Python file, one a link of the
@@ -163,28 +199,58 @@ impl SinceDiff {
     /// changed or moved, or any file is gone: only the base knows whether it was, say, the manifest
     /// of a workspace member. A run also has a report of its own when it compares a snapshot or
     /// judges the entries of contracts. Says whose settings the run uses
-    /// ([`Self::note_settings`]).
+    /// ([`Self::note_settings`]), and reads the contracts of the base. An update of the baseline
+    /// records what the code of the base has under the contracts of the run, so it uses no other
+    /// settings.
     pub(crate) fn moves_reports<C>(
         &self,
         args: &CheckArgs,
         project: &ProjectSources<C>,
         selection: &RuleSelection,
-    ) -> bool {
+        baseline: &RunBaseline,
+    ) -> Result<bool> {
         let compares_snapshot = SNAPSHOT_RULES.iter().any(|code| selection.is_enabled(code));
         let env = &project.env;
-        self.note_settings(args, env, compares_snapshot);
-        let settings = settings_places(&args.analysis, env);
-        let moves = |path: &PathBuf| {
-            is_python_path(path) || is_ignore_file(path) || settings.contains(path) || path.is_dir()
-        };
+        let mut edits_settings = false;
+        if !args.update_baseline && self.changed.iter().any(|path| !is_python_path(path)) {
+            edits_settings = self.note_settings(args, project, compares_snapshot)?;
+            // The settings of a locked run are those of the base already.
+            let then = Source::Commit(Arc::clone(self.commit()?) as _);
+            if !args.locked_config
+                && let Some(read) = self.settings_from(then, args, project)
+            {
+                let read = read.map(|(_, _, cfg)| cfg).map_err(|e| e.to_string());
+                _ = self.base.configuration.set(read);
+            }
+            if args.deny_wall_changes {
+                self.find_wall_changes(args, project, compares_snapshot, baseline)?;
+            }
+        }
+        let mut settings = project_wide_files(&args.analysis, env).into_iter();
+        let moves = |path: &PathBuf| is_python_path(path) || is_ignore_file(path) || path.is_dir();
         let mut read = (project.files.iter().map(|file| &file.path))
             .chain(project.errors.iter().map(|error| &error.path));
-        compares_snapshot
+        let moves_reports = compares_snapshot
+            || self.wall_changes.get().is_some_and(WallChanges::any)
             || env.cfg.declares_contracts()
             || self.loses_files
+            || edits_settings
+            || settings.any(|path| locked::changed_place(&self.changed, &path).is_some())
             || self.changed.iter().any(moves)
             || !self.changed.is_empty()
-                && read.any(|path| canonical(path).is_ok_and(|at| self.changed.contains(&at)))
+                && read.any(|path| canonical(path).is_ok_and(|at| self.changed.contains(&at)));
+        Ok(moves_reports)
+    }
+
+    /// Read `lint.inline-suppressions` as the table that denies the comments of every tool, unless
+    /// the configuration sets it to `"allow"` or to a table of its own: an agent silences another
+    /// tool as readily as heki.
+    pub(crate) fn apply_inline_policy(&self, lint: &mut LintConfig) {
+        use InlineSuppressions::{Table, Word};
+        _ = (self.inline_suppressions).set(lint.inline_suppressions.clone());
+        if let None | Some(Word(InlineSuppressionWord::Report)) = lint.inline_suppressions {
+            lint.inline_suppressions = Some(Table(InlineSuppressionTable::default()));
+        }
     }
 
     /// Remap a file's added lines after an in-memory fix pass changes line numbers.
@@ -208,7 +274,9 @@ impl SinceDiff {
             git_ref: self.git_ref.clone(),
             files: files.collect(),
             base: Rc::clone(&self.base),
+            wall_changes: Rc::clone(&self.wall_changes),
             left_out: Cell::default(),
+            added_contracts: RefCell::default(),
         }
     }
 }
@@ -219,13 +287,6 @@ pub(crate) fn settings_were_read() -> Result<()> {
         Some(cause) => bail!("`--locked-config`: {cause}"),
         None => Ok(()),
     }
-}
-
-/// The files that hold settings of the run `analysis` of `env`, and those their links lead to.
-fn settings_places<C>(analysis: &AnalysisArgs, env: &ProjectEnv<C>) -> BTreeSet<PathBuf> {
-    (project_wide_files(analysis, env).iter())
-        .flat_map(|path| [own_place(path), settings_files::identity(path)])
-        .collect()
 }
 
 /// The one path of a file that may be gone, by which git's list of changed files knows it.
@@ -265,8 +326,12 @@ pub(crate) struct ResolvedSince {
     /// The added lines of each changed file.
     files: FxHashMap<PathBuf, LineSet>,
     base: Rc<Base>,
+    wall_changes: Rc<OnceCell<WallChanges>>,
     /// How many reports [`Self::keep`] left out, as the base had them.
     left_out: Cell<usize>,
+    /// The contracts the base did not have whose reports [`Self::keep`] kept in code that is not
+    /// new, each with whether a baseline may hold one.
+    added_contracts: RefCell<BTreeMap<String, bool>>,
 }
 
 impl ResolvedSince {
@@ -304,10 +369,11 @@ impl ResolvedSince {
             .any(|path| self.contains_file(path))
     }
 
-    /// Whether `diags`, or the files of `project` that do not parse, have a report the base may
-    /// have had.
+    /// Whether the run needs the analysis of the base: `diags`, or the files of `project` that do
+    /// not parse, have a report it may have had, or a baseline entry may be one of its own.
     pub(crate) fn compares(&self, diags: &[Diagnostic], project: &ProjectSources<()>) -> bool {
-        (diags.iter()).any(|d| self.compares_report(d) && !self.always_new(d))
+        self.base.recorded.get().is_some()
+            || (diags.iter()).any(|d| self.compares_report(d) && !self.always_new(d))
             || project.errors.iter().any(|e| e.kind.is_report())
     }
 
@@ -322,9 +388,17 @@ impl ResolvedSince {
         }
         let comments = (diags.iter()).all(|d| d.rule_code == INLINE_SUPPRESSION);
         let comments = comments.then(|| self.base.analyze(run, Some(self)).ok());
-        if let Some([old, _]) = (comments.flatten().as_ref()).or_else(|| self.base.reports(run)) {
-            let there = self.leave_out(diags, all, old, run.0);
+        if let Some(old) = (comments.flatten().as_ref()).or_else(|| self.base.reports(run)) {
+            let there = self.leave_out(diags, all, &old.shown, run.0);
             self.left_out.set(FoldedCount::of(there.iter()).shown());
+            for d in diags.iter().filter(|d| !self.on_added_line(d)) {
+                for contract in heki_rules::contracts_of(&run.0.env.cfg, d) {
+                    if !old.contracts.contains(&contract) {
+                        let mut added = self.added_contracts.borrow_mut();
+                        *added.entry(contract.name).or_default() |= !d.baseline_never;
+                    }
+                }
+            }
         }
     }
 
@@ -334,17 +408,50 @@ impl ResolvedSince {
         &self,
         diags: &mut Vec<Diagnostic>,
         all: &[Diagnostic],
-        old: &RatchetBaseline,
+        old: &Reports,
         project: &ProjectSources<()>,
     ) -> Vec<Diagnostic> {
-        let mut judged = all.to_vec();
-        base::judge_all(&mut judged, |d| self.always_new(d));
-        let new = regressed(old, &judged, &project.baseline_key());
+        let new = self.are_new(all, old, project);
         let mut all = all.iter().zip(new);
         let mut is_new = |d: &Diagnostic| all.find(|(of, _)| *of == d).is_some_and(|(_, new)| new);
         let (new, there) = diags.drain(..).partition(|d| is_new(d));
         *diags = new;
         there
+    }
+
+    /// For each of `all`, every report of the run, whether `old`, the reports of the base, lacks
+    /// it under one of its contracts.
+    fn are_new(
+        &self,
+        all: &[Diagnostic],
+        old: &Reports,
+        project: &ProjectSources<()>,
+    ) -> Vec<bool> {
+        let (none, key_path) = (RatchetBaseline::default(), project.baseline_key());
+        let then = |of: &Option<ReportContract>| old.get(of).unwrap_or(&none);
+        let mut are_new: Vec<bool> = all.iter().map(|d| self.always_new(d)).collect();
+        let diags = (all.iter().enumerate()).filter(|(_, d)| !self.always_new(d));
+        for (contract, (counts, reports)) in by_contract(&project.env.cfg, diags, then, &key_path) {
+            for grown in then(&contract).compare(&counts).regressions {
+                (reports[&grown.key].iter()).for_each(|at| are_new[*at] = true);
+            }
+        }
+        are_new
+    }
+
+    /// For each of `all`, every report of a run that updates the baseline, whether the base had
+    /// it: none when it could not be analyzed, which a note says.
+    pub(crate) fn had(
+        &self,
+        all: &[Diagnostic],
+        run: SinceRun<'_>,
+        format: OutputFormat,
+    ) -> Vec<bool> {
+        let none = Reports::default();
+        let old = self.base.reports(run).map_or(&none, |old| &old.shown);
+        self.note(format, &|_| false);
+        let new = self.are_new(all, old, run.0).into_iter();
+        new.map(|new| !new).collect()
     }
 
     /// Keep the `errors` of a preview, which shows no other report, whose report the base did not
@@ -360,11 +467,13 @@ impl ResolvedSince {
         self.keep(&mut new, &all, run);
         self.left_out.set(of_rules + self.left_out.get());
         errors.retain(|e| !e.kind.is_report() || new.iter().any(|d| d.path == e.path));
-        self.note(format);
+        self.note(format, &|_| false);
     }
 
-    /// Say how many reports were left out as the base had them, or why none was.
-    pub(crate) fn note(&self, format: OutputFormat) {
+    /// Say how many reports were left out as the base had them, or why none was, and why old code
+    /// has new reports of contracts. `records` says whether the baseline takes them once an update
+    /// names those contracts.
+    pub(crate) fn note(&self, format: OutputFormat, records: &dyn Fn(Vec<String>) -> bool) {
         let (git_ref, left_out) = (&self.git_ref, self.left_out.get());
         if let Some(Err(cause)) = self.base.reports.get() {
             log!(
@@ -377,6 +486,38 @@ impl ResolvedSince {
                 "note: {left_out} report(s) were there at `{git_ref}` and do not fail this run"
             );
         }
+        let added = self.added_contracts.borrow();
+        if let Some(Err(cause)) = self.base.configuration.get().filter(|_| !added.is_empty()) {
+            log!(
+                format,
+                "note: heki could not read the contracts of `{git_ref}` ({cause}), so it shows every report of a contract, also those that were there already"
+            );
+            return;
+        }
+        let (contracts, their) = match added.len() {
+            0 => return,
+            1 => ("contract", "its"),
+            _ => ("contracts", "their"),
+        };
+        let names = (added.iter()).filter(|(_, may_be_recorded)| **may_be_recorded);
+        let names: Vec<String> = names.map(|(name, _)| name.clone()).collect();
+        let options = (names.iter()).map(|name| option_arg(" --record-contract", name));
+        let options: String = options.collect();
+        let which = if names.len() == added.len() {
+            "them"
+        } else {
+            "those a baseline may hold"
+        };
+        let records = if !names.is_empty() && records(names) {
+            format!("; `--update-baseline{options}` records {which}")
+        } else {
+            String::new()
+        };
+        log!(
+            format,
+            "note: `{git_ref}` has no {contracts} {}, so {their} reports in code this change does not touch are shown too{records}",
+            contracts::listed(added.keys())
+        );
     }
 
     /// How many of `past`, the reports of `withheld` no baseline entry allows, the base did not
@@ -393,8 +534,8 @@ impl ResolvedSince {
         if !told || past.is_empty() {
             return FoldedCount::default();
         }
-        if let Some(Ok([_, old])) = self.base.reports.get() {
-            self.leave_out(&mut past, &[all, withheld].concat(), old, project);
+        if let Some(Ok(old)) = self.base.reports.get() {
+            self.leave_out(&mut past, &[all, withheld].concat(), &old.all, project);
         } else {
             past.retain(|d| self.in_changed_files(d));
         }
@@ -402,23 +543,8 @@ impl ResolvedSince {
     }
 }
 
-/// Read `lint.inline-suppressions` under `--since` as the table that denies the comments of every
-/// tool, unless the configuration sets it to `"allow"` or to a table of its own: an agent silences
-/// another tool as readily as heki.
-pub(crate) fn apply_inline_policy(lint: &mut LintConfig) {
-    use InlineSuppressions::{Table, Word};
-    if let None | Some(Word(InlineSuppressionWord::Report)) = lint.inline_suppressions {
-        lint.inline_suppressions = Some(Table(InlineSuppressionTable::default()));
-    }
-}
-
-/// Collect what differs from `git_ref` in the git repository containing `analyzed_paths`.
-/// `locked` runs use the settings of the base ([`locked`]).
-fn collect(
-    git_ref: &str,
-    analyzed_paths: &[PathBuf],
-    lock: impl FnOnce(&Base) -> Result<Option<Rc<Lock>>>,
-) -> Result<SinceDiff> {
+/// The base of the diff against `git_ref` in the git repository containing `analyzed_paths`.
+fn base_of(git_ref: &str, analyzed_paths: &[PathBuf]) -> Result<Base> {
     if git_ref.is_empty() || git_ref.starts_with('-') {
         return Err(
             Problem::new(format!("invalid git ref `{git_ref}` for `--since`"))
@@ -433,6 +559,12 @@ fn collect(
         .map_or_else(|| PathBuf::from("."), PathBuf::clone);
     let repo_root = git_toplevel(&git_dir)?;
     let base_oid = resolve_base_oid(&repo_root, git_ref)?;
+    Ok(Base::new(repo_root, base_oid))
+}
+
+/// Collect what differs from `base`, which `git_ref` names.
+fn collect(git_ref: &str, base: Base) -> Result<SinceDiff> {
+    let repo_root = &base.repo_root;
     // Restrict patch generation to Python files (`*.py`, `*.pyi`), force textual diffs (`--text`)
     // so NUL-containing or `-diff` Python files are never silently dropped, and disable
     // inter-hunk context so untouched lines between edits stay untouched.
@@ -453,16 +585,14 @@ fn collect(
         "--inter-hunk-context=0",
         "--no-color",
         "--diff-filter=ACMRT",
-        &base_oid,
+        &base.oid,
         "--",
         "*.py",
         "*.pyi",
     ];
-    let diff_out = run_git(&repo_root, &diff_args)?;
+    let diff_out = run_git(repo_root, &diff_args)?;
     let mut raw_files = parse_unified_zero_diff(&diff_out);
-    let mut base = Base::new(repo_root.clone(), base_oid);
-    base.lock = lock(&base)?;
-    let untracked = locked::untracked(&repo_root, base.lock.as_deref())?;
+    let untracked = locked::untracked(repo_root, base.ignore_files.as_deref())?;
     let untracked = untracked.iter().map(Path::new);
     raw_files.extend(
         (untracked.clone().filter(|rel| is_python_path(rel)))
@@ -495,6 +625,8 @@ fn collect(
         changed: Rc::new(changed),
         loses_files,
         base: Rc::new(base),
+        wall_changes: Rc::default(),
+        inline_suppressions: OnceCell::new(),
     })
 }
 

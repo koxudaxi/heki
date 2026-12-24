@@ -1147,8 +1147,27 @@ it keeps the count of each rule and target from growing, and the `moved:` lines 
 review.
 
 A new contract finds the old violations of the code it walls off. Record them with
-`heki check --update-baseline --record-contract <name>`, once for each new contract. The update
-records the findings of the named contracts and refuses every other new finding.
+`heki check --update-baseline --record-contract <name>`, with the option once for each new
+contract. The update records the findings of the named contracts, refuses every other new finding,
+and prints a line for each entry it adds:
+
+```text
+recorded: shop/web/admin.py::reopen MUT201 `shop.models.Order.status` (1 site(s)) of `order-status`
+```
+
+A contract the baseline has an entry of is not a new one, so the option adds nothing for it: a new
+violation refuses the update as before. An entry that does not name its contract (one with the target
+`*`, or one of an older baseline version) may be of any contract of its kind, so the option adds
+nothing for those either. When you edit such a contract and it finds more in the old code, add
+`--since`:
+
+```console
+$ heki check --since origin/main --update-baseline --record-contract order-status
+```
+
+This records what the code of `origin/main` has under the contract as you edited it, and refuses
+what your change adds. A contract that had no violation until now has no entry, and heki cannot
+tell it from a new one: read the `recorded:` lines before you commit the baseline.
 
 Fix any other new finding. Deleting the baseline to record it again would record every finding
 the tree has at that moment, the regression among them, and drop the reasons of its groups.
@@ -1704,8 +1723,9 @@ as a query in a loop (`EFF103`). To let one pass, set its severity
 (`severity = { EFF103 = "warning" }` under `[tool.heki.lint]`).
 
 To know them, heki also analyzes the project as it was at the merge base of `<ref>` and `HEAD`, in
-memory: the files Git has in that commit, with the text they had. The configuration, the ignore
-files, the Python environment and the files Git ignores are those of the run. It does so only when
+memory: the files Git has in that commit, with the text they had. The contracts are those the
+commit has in its configuration. The other settings, the ignore files, the Python environment and
+the files Git ignores are those of the run. It does so only when
 the project has a finding to compare, and such a run takes up to twice as long. When it has only
 comments for other tools to compare, heki analyzes just the changed files of the base, which takes
 little time. In a project without contracts, heki analyzes nothing when no file was deleted or moved
@@ -1716,8 +1736,22 @@ heuristic to exact is new, and renaming a function brings its findings back. A f
 as renamed keeps its findings, unless it moves out of the
 [test code](https://heki.koxudaxi.dev/configuration/#rule-selection-toolhekilint): what was a warning there may be an error
 in its new place, so its findings are new.
-A contract that names the new name of a renamed module finds nothing in the old one, so its
-findings are new. With a baseline configured, a finding fails the run only when neither the
+
+A finding of a contract is an old one only when `<ref>` had it under the same contract: one of the
+same kind and `name`. So a contract the change adds, or edits so that it forbids more, shows what it
+finds in the old code too, and a file that moves behind another wall shows what it breaks there. A
+note names each contract `<ref>` does not have:
+
+```text
+note: `origin/main` has no contract `order-status`, so its reports in code this change does not touch are shown too
+```
+
+Fix them, or [record them in a baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines). A contract that moves to an included
+file or takes another entry keeps its old findings. One without a `name` is known by the name heki
+derives from its first entry, so give a `name` to a contract whose first entry may change. When heki
+cannot read the configuration of `<ref>`, every finding of a contract is shown, and a note says why.
+
+With a baseline configured, a finding fails the run only when neither the
 baseline nor `<ref>` has it. When heki cannot tell what the base was, it reports every finding of
 the project, and the note says why: Git cannot read a file the analysis needs (a partial clone
 without its remote), a submodule with analyzed files changed or is gone, or a symbolic link to a
@@ -1763,19 +1797,45 @@ in `pyproject.toml`) with the files its `include` lists, pytest's settings files
 summary snapshot, and the ignore files. `setup.cfg` is that of `<ref>` too, and so are the manifests
 of workspace members. A `pyproject.toml` that `<ref>` does not have counts only in a directory that is
 new as well. Of files `--config`, `--baseline` and `--snapshot` name in
-the repository, heki also reads the version of `<ref>`. What the change does to them counts once it is
-merged, and a note names the ones it edits. A run that cannot read one of them from Git (a partial
-clone without its remote) ends with exit code 2. So:
+the repository, heki also reads the version of `<ref>`. A file that Git ignores, or one outside the
+repository, is read as it is. What the change does to them counts once it is merged, and a note names
+the ones it edits. A run that cannot read one of them from Git (a partial clone without its remote)
+ends with exit code 2. So:
 
 - A pull request that adds heki to a project is checked with the default settings, since `<ref>` has
   none.
-- A contract the pull request adds is first checked after the merge. Run `heki check` without the
-  option as well to see its reports.
+- A contract the pull request adds is first checked after the merge. A note names it. Run
+  `heki check` without the option as well to see its reports.
 - A pull request that renames what a contract names, and updates the contract, fails: the contract
   of `<ref>` names nothing now. A person looks at such a change and runs the check without the option.
 
 Take it for a coding agent's work and for pull requests nobody reviews line by line. With the GitHub
 Action, pass `args: --locked-config`.
+
+`--deny-wall-changes` answers another question: does the change edit what checks the project? It
+compares the settings as the files write them, at `<ref>` and now. The run uses the edited files, so it
+checks new contracts too, and it fails with one line for each edit:
+
+```console
+$ heki check --since origin/main --deny-wall-changes
+error: this change edits the write-owners contract `order-status` (`allowed-writers`), which `origin/main` checks
+error: this change adds the baseline entry shop/web/admin.py::reopen MUT201 `shop.models.Order.status`
+```
+
+| The change touches | Fails the run | Passes |
+| --- | --- | --- |
+| A contract | One of `<ref>` is removed or has another value in a key, once defaults and groups are written out | One it adds. One that moves to another file, or whose list has the same entries in another order, where the order means nothing (it does in `layers`) |
+| Another setting | Any key of the configuration with another value, or with its entries in another order where the order means something, as in `[[ecosystem]]` and `src`. The excludes of Ruff that heki takes over, the test files of pytest's settings, and `project.requires-python` where it selects another Python version | Other metadata in `pyproject.toml`, such as the version or the dependencies |
+| The baseline | An entry it adds, also one of another rule for the same code, or one that allows more sites. A file written in an older version | An entry it removes, one that allows fewer sites, one that goes with a file Git shows as renamed, and those of the contracts it adds, for the violations the run finds of these contracts alone |
+| An ignore file | A pattern it adds, edits or moves, or a `!` pattern it removes, whatever files it matches | Any other pattern it removes, comments and blank lines |
+| The summary snapshot | It differs, in a run that compares it (`MUT103`) | One it adds |
+
+A file read through a symbolic link counts with the text the link leads to. A settings file that Git
+ignores, or one outside the repository, is no part of a change. Which files Git ignores is what the
+ignore files of `<ref>` say, so a new `.gitignore` does not hide itself. heki does not judge whether an
+edit loosens or tightens a wall: `exclude`, the allowing keys and the reach of a contract act on each
+other. A person reviews the edit, and then the check runs without the option. The option needs
+`--since` and does not go with `--locked-config`, which reads none of these edits.
 
 ### A list of changed files
 
@@ -2853,8 +2913,8 @@ To stop agents from copying a legacy API into new code, see
 3. The maintainer approves the change to `heki.toml`, which is protected by `CODEOWNERS`.
 4. The maintainer records the violations that exist today in the baseline with one command:
    `heki check --baseline heki-baseline.toml --update-baseline --record-contract <name>` over a
-   baseline that exists, such as the one `heki init` wrote, adds only the new wall's findings and
-   refuses any other new finding. Without a baseline yet, the same command without
+   baseline that exists, such as the one `heki init` wrote, adds only the new wall's findings,
+   names each in a `recorded:` line, and refuses any other new finding. Without a baseline yet, the same command without
    `--record-contract` writes the first one.
 
 The agent presents the change as a small diff: what each wall protects, why, and how many old
@@ -2901,6 +2961,8 @@ Name the default branch and not `HEAD`: a commit moves `HEAD`, and a loosening t
 would count. When you edit `heki.toml` yourself, the hook goes on with the settings of `origin/main`
 until the edit is merged, and a note says which files it did not use. `heki check` without the option
 tries the edit. Give a change of the settings a pull request of its own.
+[`--deny-wall-changes`](https://heki.koxudaxi.dev/adoption/#a-change-that-edits-its-own-check) in place of `--locked-config`
+fails the run on each edit of the settings, and checks the contracts the change adds.
 
 ```sh
 #!/bin/sh
@@ -11398,6 +11460,9 @@ Options:
           
           [alias: --config-from-base]
 
+      --deny-wall-changes
+          With `--since`, fail when the change edits the walls REF has: a contract it edits or removes, any other setting, a baseline entry it adds or lets grow, a pattern of an ignore file, the summary snapshot. A contract it adds, with the baseline entries of that contract, passes. Whether an edit loosens a wall is for a person to say: run the check without the option once the edit is reviewed
+
       --show-parse-errors
           Show every individual `invalid-syntax` diagnostic in text output even when more than five files fail to parse or decode (by default, larger bursts are collapsed into a 1-line summary)
 
@@ -11465,7 +11530,7 @@ Options:
           With `--update-baseline`: let an entry that now matches fewer sites give them to new reports of the same rule and target (a renamed function, a moved file), one site for one, and print a `moved:` line for each. A report no entry can give sites to still refuses the update
 
       --record-contract <NAME>
-          With `--update-baseline`: record the reports of the contract NAME too, the old violations of a contract added to a project that has a baseline (repeat it for several). A report of any other contract or rule still refuses the update. A NAME no contract has is an error
+          With `--update-baseline`: record the reports of the contract NAME too, the old violations of a contract added to a project that has a baseline (repeat it for several), and print a `recorded:` line for each. A contract the baseline has entries of, or may have, as they name none, is not new: with `--since REF`, the reports the code of REF has under it are recorded, after an edit of the contract, and no others. A report of any other contract or rule still refuses the update. A NAME no contract has is an error
 
       --no-baseline
           Compare with no Ratchet baseline, not the one the configuration names either: the run shows and judges every report, those the baseline records among them

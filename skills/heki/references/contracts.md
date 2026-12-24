@@ -35,7 +35,9 @@ message = "fields change only through GenerationStore, which keeps the index in 
 
 When code crosses the wall already, tell the maintainer how many old violations there are.
 Recording them is their decision: `heki check --update-baseline --record-contract <name>`, or
-`heki check --baseline heki-baseline.toml --update-baseline` for a first baseline. Then set
+`heki check --baseline heki-baseline.toml --update-baseline` for a first baseline. The option is for
+a new contract: one the baseline has entries of takes no more, and after an edit of it
+`--since origin/main` beside the option records what `origin/main` has. Then set
 `baseline = "heki-baseline.toml"` in `heki.toml`: `heki check` reads the file only when the
 configuration names it. Never delete a baseline to record it again.
 

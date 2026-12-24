@@ -109,6 +109,9 @@ Options:
           
           [alias: --config-from-base]
 
+      --deny-wall-changes
+          With `--since`, fail when the change edits the walls REF has: a contract it edits or removes, any other setting, a baseline entry it adds or lets grow, a pattern of an ignore file, the summary snapshot. A contract it adds, with the baseline entries of that contract, passes. Whether an edit loosens a wall is for a person to say: run the check without the option once the edit is reviewed
+
       --show-parse-errors
           Show every individual `invalid-syntax` diagnostic in text output even when more than five files fail to parse or decode (by default, larger bursts are collapsed into a 1-line summary)
 
@@ -176,7 +179,7 @@ Options:
           With `--update-baseline`: let an entry that now matches fewer sites give them to new reports of the same rule and target (a renamed function, a moved file), one site for one, and print a `moved:` line for each. A report no entry can give sites to still refuses the update
 
       --record-contract <NAME>
-          With `--update-baseline`: record the reports of the contract NAME too, the old violations of a contract added to a project that has a baseline (repeat it for several). A report of any other contract or rule still refuses the update. A NAME no contract has is an error
+          With `--update-baseline`: record the reports of the contract NAME too, the old violations of a contract added to a project that has a baseline (repeat it for several), and print a `recorded:` line for each. A contract the baseline has entries of, or may have, as they name none, is not new: with `--since REF`, the reports the code of REF has under it are recorded, after an edit of the contract, and no others. A report of any other contract or rule still refuses the update. A NAME no contract has is an error
 
       --no-baseline
           Compare with no Ratchet baseline, not the one the configuration names either: the run shows and judges every report, those the baseline records among them

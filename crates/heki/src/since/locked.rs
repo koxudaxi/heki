@@ -8,22 +8,25 @@
 //! defaults, which deny more than any configuration that loosens them.
 
 use super::base::{Blobs, LINK};
-use super::{SinceDiff, is_ignore_file, run_git, settings_places};
+use super::contracts::{self, listed};
+use super::{SinceDiff, is_ignore_file, is_python_path, own_place, run_git};
 use crate::CheckArgs;
-use crate::check::shown_text;
+use crate::check::{project_wide_files, shown_text};
 use anyhow::{Context as _, Result, ensure};
 use heki_diagnostics::path_text;
 use heki_effect::ProjectTree;
-use heki_env::settings_files;
+use heki_env::settings_files::{self, Source, reading};
 use heki_rules::SNAPSHOT_FILE;
-use heki_rules::project::{ProjectEnv, canonical, own_path};
+use heki_rules::project::{
+    ProjectError, ProjectOptions, ProjectSources, Settings, canonical, own_path,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{Error, ErrorKind, Result as IoResult};
 use std::ops::Bound;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// What heki takes for a setting in a `pyproject.toml`; the rest of it says what the project is.
 const SETTINGS_IN_PYPROJECT: [&[&str]; 15] = [
@@ -51,6 +54,8 @@ pub(super) struct AtCommit {
     oid: String,
     blobs: Blobs,
     files: BTreeMap<PathBuf, Entry>,
+    /// The files the change edits, adds or removes.
+    changed: OnceLock<BTreeSet<PathBuf>>,
 }
 
 #[derive(Debug)]
@@ -77,6 +82,7 @@ impl AtCommit {
             oid: oid.to_owned(),
             blobs: Blobs::of(top)?,
             files: files.collect(),
+            changed: OnceLock::new(),
         })
     }
 
@@ -109,7 +115,12 @@ impl AtCommit {
     /// What [`settings_files::AtCommit::text`] decodes.
     fn contents(&self, path: &Path) -> Option<IoResult<Vec<u8>>> {
         match self.resolve(path) {
-            Ok(Ok(place)) => Some(self.blob(&place)),
+            Ok(Ok(place)) => {
+                // Git ignores a file that only the run has, unless the change adds it.
+                let changed = self.changed.get();
+                let is_added = || changed.is_none_or(|files| changed_place(files, path).is_some());
+                (self.files.contains_key(&place) || is_added()).then(|| self.blob(&place))
+            }
             // The run reads a path outside by itself, as it may be a pipe, unless only the links
             // of the commit lead there.
             Ok(Err(outside)) => {
@@ -183,52 +194,41 @@ impl settings_files::AtCommit for AtCommit {
     }
 }
 
-/// The settings of the process are those of a commit.
-#[derive(Debug)]
-pub(super) struct Lock {
-    /// Those of the commit, unless the disk has the same.
-    ignore_files: Option<IgnoreFiles>,
-}
-
-impl Lock {
-    /// Read the settings files as `commit` has them for the rest of the process, and the project
-    /// with its ignore files and with the manifests that say where packages are and what a build
-    /// makes, where it has them.
-    pub(super) fn on(commit: &Arc<AtCommit>) -> Result<Self> {
-        let ignore_files = IgnoreFiles::of(commit)?;
-        settings_files::lock(Arc::clone(commit) as Arc<dyn settings_files::AtCommit>);
-        let is_manifest =
-            |path: &Path| path.ends_with("pyproject.toml") || path.ends_with("setup.cfg");
-        for rel in commit.files.keys().filter(|rel| is_manifest(rel)) {
-            // One that leads nowhere is none.
-            if let Err(e) = commit.resolve(&commit.top.join(rel))
-                && e.kind() != ErrorKind::NotFound
-            {
-                return Err(e.into());
-            }
+/// Read the settings files as `commit` has them for the rest of the process, and the project with
+/// `ignore_files` and with the manifests that say where packages are and what a build makes, where
+/// it has them.
+pub(super) fn lock(commit: &Arc<AtCommit>, ignore_files: Option<&IgnoreFiles>) -> Result<()> {
+    settings_files::lock(Arc::clone(commit) as _);
+    let is_manifest = |path: &Path| path.ends_with("pyproject.toml") || path.ends_with("setup.cfg");
+    for rel in commit.files.keys().filter(|rel| is_manifest(rel)) {
+        // One that leads nowhere is none.
+        if let Err(e) = commit.resolve(&commit.top.join(rel))
+            && e.kind() != ErrorKind::NotFound
+        {
+            return Err(e.into());
         }
-        let at = Arc::clone(commit);
-        let manifests = move |path: &Path| {
-            let text = is_manifest(path).then(|| settings_files::locked(path))??;
-            let missing = (text.as_ref()).is_err_and(|e| e.kind() == ErrorKind::NotFound);
-            // The change may add a package, with its manifest.
-            let is_added = missing && path.ends_with("pyproject.toml") && !at.leaves_out(path);
-            (!is_added).then(|| text.map(String::into_bytes))
-        };
-        let shown = (ignore_files.as_ref()).map(|files| (commit.top.clone(), files.0.clone()));
-        ProjectTree::lock_disk(Arc::new(manifests), shown);
-        Ok(Self { ignore_files })
     }
+    let at = Arc::clone(commit);
+    let manifests = move |path: &Path| {
+        let text = is_manifest(path).then(|| settings_files::locked(path))??;
+        let missing = (text.as_ref()).is_err_and(|e| e.kind() == ErrorKind::NotFound);
+        // The change may add a package, with its manifest.
+        let is_added = missing && path.ends_with("pyproject.toml") && !at.leaves_out(path);
+        (!is_added).then(|| text.map(String::into_bytes))
+    };
+    let shown = ignore_files.map(|files| (commit.top.clone(), files.0.clone()));
+    ProjectTree::lock_disk(Arc::new(manifests), shown);
+    Ok(())
 }
 
-/// A directory with the ignore files of a commit in their places and nothing else, for the walks
-/// of a locked run. Removed when dropped.
+/// A directory with the ignore files of a commit in their places and nothing else, by which Git and
+/// the walks of a locked run tell what the commit ignores. Removed when dropped.
 #[derive(Debug)]
-struct IgnoreFiles(PathBuf);
+pub(super) struct IgnoreFiles(PathBuf);
 
 impl IgnoreFiles {
     /// The ignore files of `commit`, `None` when the disk has the same.
-    fn of(commit: &AtCommit) -> Result<Option<Self>> {
+    pub(super) fn of(commit: &AtCommit) -> Result<Option<Self>> {
         let top = &commit.top;
         let named = |path: &&Path| is_ignore_file(path);
         let on_disk = |rel: &Path| {
@@ -327,7 +327,7 @@ impl IgnoreFiles {
             .output()?;
         // 1: Git ignores none of them.
         let answered = matches!(ignored.status.code(), Some(0 | 1));
-        ensure!(answered, "`git check-ignore` failed for `--locked-config`");
+        ensure!(answered, "`git check-ignore` failed");
         let ignored = String::from_utf8_lossy(&ignored.stdout);
         Ok(ignored.split_terminator('\0').map(str::to_owned).collect())
     }
@@ -339,79 +339,155 @@ impl Drop for IgnoreFiles {
     }
 }
 
-/// The files of the working tree at `top` that Git neither tracks nor ignores, by the ignore files
-/// of a locked run when they are not those of the disk: the new files of a change.
-pub(super) fn untracked(top: &Path, lock: Option<&Lock>) -> Result<Vec<String>> {
+/// The new files of a change in the working tree at `top`: those Git does not track and `files`, the
+/// ignore files of the base, let it list, as one may hide itself, and the Python files it lists now.
+pub(super) fn untracked(top: &Path, files: Option<&IgnoreFiles>) -> Result<Vec<String>> {
     let listed = |args: &[&str]| -> Result<Vec<String>> {
         let listed = run_git(top, args)?;
         Ok(listed.split_terminator('\0').map(str::to_owned).collect())
     };
-    let Some(files) = lock.and_then(|lock| lock.ignore_files.as_ref()) else {
-        return listed(&["ls-files", "--others", "--exclude-standard", "-z"]);
+    let shown = listed(&["ls-files", "--others", "--exclude-standard", "-z"])?;
+    let Some(files) = files else {
+        return Ok(shown);
     };
+    let shown: BTreeSet<String> = shown.into_iter().collect();
     let mut untracked = listed(&["ls-files", "--others", "-z"])?;
     let ignored = files.ignored(top, untracked.iter().cloned())?;
-    untracked.retain(|path| !ignored.contains(path));
+    let is_shown = |path: &String| shown.contains(path) && is_python_path(Path::new(path));
+    untracked.retain(|path| !ignored.contains(path) || is_shown(path));
     Ok(untracked)
 }
 
+/// The contents of a settings file as text, with the line ends Git keeps.
+fn as_text(contents: &[u8]) -> String {
+    String::from_utf8_lossy(contents).replace("\r\n", "\n")
+}
+
+/// The settings heki reads in the `pyproject.toml` with `text`.
+fn settings_in_pyproject(text: &str) -> Option<Vec<Option<toml::Value>>> {
+    let table: toml::Table = toml::from_str(text).ok()?;
+    let read = SETTINGS_IN_PYPROJECT.iter().map(|keys| {
+        let (first, rest) = keys.split_first()?;
+        rest.iter()
+            .try_fold(table.get(*first)?, |at, key| at.get(key))
+            .cloned()
+    });
+    Some(read.collect())
+}
+
+/// Whether `path` gives its contents only to the first who reads it.
+fn is_pipe(path: &Path) -> bool {
+    path.metadata().is_ok_and(|file| !file.is_file())
+}
+
+/// The place by which Git lists the file at `path` as one of `changed`: its own, or where it leads.
+pub(super) fn changed_place(changed: &BTreeSet<PathBuf>, path: &Path) -> Option<PathBuf> {
+    let mut places = [own_place(path), settings_files::identity(path)].into_iter();
+    places.find(|place| changed.contains(place))
+}
+
 impl SinceDiff {
-    /// The settings files heki reads for `env` that the change edits, adds or removes, by the path
-    /// a message shows. A `pyproject.toml` counts only with a change of the settings in it.
-    fn changed_settings<C>(
+    /// The files of the base, which know those of the change.
+    pub(super) fn commit(&self) -> Result<&Arc<AtCommit>> {
+        let commit = self.base.commit()?;
+        commit.changed.get_or_init(|| (*self.changed).clone());
+        Ok(commit)
+    }
+
+    /// The text the base has for the settings file at `path`, an error when it has none. `None`
+    /// when the file is no part of a change: a pipe, which only the run reads, a file outside the
+    /// repository, or one Git ignores.
+    pub(super) fn text_then(&self, path: &Path) -> Option<IoResult<String>> {
+        let contents = (self.commit().ok()?.contents(path)).filter(|_| !is_pipe(path))?;
+        Some(contents.map(|contents| as_text(&contents)))
+    }
+
+    /// Whether the change edits, adds or removes the settings file at `path`, whatever links lead
+    /// to it. In a `pyproject.toml` only the settings count.
+    pub(super) fn edits(&self, path: &Path) -> bool {
+        let Some(then) = self.text_then(path) else {
+            return false;
+        };
+        let then = then.ok();
+        let now = std::fs::read(path).ok().map(|contents| as_text(&contents));
+        if path.ends_with("pyproject.toml") {
+            let settings = |text: Option<String>| settings_in_pyproject(&text?);
+            return settings(then) != settings(now);
+        }
+        then != now
+    }
+
+    /// The ignore files of either side that the change edits.
+    pub(super) fn edited_ignore_files(&self) -> Result<Vec<PathBuf>> {
+        let commit = self.base.commit()?;
+        let then = commit.files.keys().map(|rel| commit.top.join(rel));
+        let files = then.chain(self.changed.iter().cloned());
+        let files: BTreeSet<PathBuf> = files.filter(|path| is_ignore_file(path)).collect();
+        Ok(files.into_iter().filter(|path| self.edits(path)).collect())
+    }
+
+    /// The settings of the run of `args` over `project` as the files of `source` write them,
+    /// `None` when a pipe gives its configuration, which only the run can read.
+    pub(super) fn settings_from<C>(
+        &self,
+        source: Source,
+        args: &CheckArgs,
+        project: &ProjectSources<C>,
+    ) -> Option<Result<Settings, ProjectError>> {
+        if project.env.config_file.as_deref().is_some_and(is_pipe) {
+            return None;
+        }
+        Some(reading(source, || {
+            let options = ProjectOptions {
+                paths: &project.paths,
+                config: settings_files::known(args.analysis.config.as_deref()),
+                ..ProjectOptions::default()
+            };
+            options.configuration()
+        }))
+    }
+
+    /// Say whose settings the run uses when the change edits them, and, of a locked run, which
+    /// contracts the change adds: only a run with the edited settings checks those. Returns whether
+    /// it edits any.
+    pub(super) fn note_settings<C>(
         &self,
         args: &CheckArgs,
-        env: &ProjectEnv<C>,
+        project: &ProjectSources<C>,
         snapshot: bool,
-    ) -> Vec<String> {
-        let mut files = settings_places(&args.analysis, env);
-        files.retain(|path| snapshot || !path.ends_with(SNAPSHOT_FILE));
-        files.extend(self.changed.iter().filter(|p| is_ignore_file(p)).cloned());
-        if let (Some(_), Ok(commit)) = (&self.base.lock, self.base.commit()) {
+    ) -> Result<bool> {
+        let (git_ref, format, env) = (&self.git_ref, args.output_format, &project.env);
+        let edited = (args.locked_config).then(|| self.settings_from(Source::Disk, args, project));
+        let edited = edited.flatten().and_then(Result::ok);
+        let mut files = project_wide_files(&args.analysis, env);
+        files.extend(edited.as_ref().and_then(|(_, file, _)| file.clone()));
+        if args.locked_config {
+            let commit = self.commit()?;
             let left_out = self.changed.iter().filter(|path| commit.leaves_out(path));
             files.extend(left_out.cloned());
         }
-        files.retain(|path| self.changed.contains(path) && self.changes_heki(path));
-        let cwd = std::env::current_dir()
-            .ok()
-            .and_then(|dir| canonical(&dir).ok());
-        let shown = |path: &PathBuf| {
-            let below = cwd.as_ref().and_then(|cwd| path.strip_prefix(cwd).ok());
-            format!("`{}`", shown_text(below.unwrap_or(path)))
-        };
-        files.iter().map(shown).collect()
-    }
-
-    /// Whether the change of the settings file `path` is one of the settings heki reads.
-    fn changes_heki(&self, path: &Path) -> bool {
-        if !path.ends_with("pyproject.toml") {
-            return true;
+        files.retain(|path| (snapshot || !path.ends_with(SNAPSHOT_FILE)) && self.edits(path));
+        files.extend(self.edited_ignore_files()?);
+        if files.is_empty() {
+            return Ok(false);
         }
-        let settings = |text: String| -> Option<Vec<Option<toml::Value>>> {
-            let table: toml::Table = toml::from_str(&text).ok()?;
-            let read = SETTINGS_IN_PYPROJECT.iter().map(|keys| {
-                let (first, rest) = keys.split_first()?;
-                rest.iter()
-                    .try_fold(table.get(*first)?, |at, key| at.get(key))
-                    .cloned()
-            });
-            Some(read.collect())
+        let files: BTreeSet<PathBuf> = (files.into_iter())
+            .map(|path| changed_place(&self.changed, &path).unwrap_or(path))
+            .collect();
+        let shown: Vec<String> = files.iter().map(|path| shown_text(path)).collect();
+        let changed = listed(&shown);
+        let added = edited.map(|(_, _, cfg)| contracts::added(&env.cfg, &cfg));
+        let added = added.unwrap_or_default();
+        let (contracts, are) = match added.len() {
+            1 => ("contract", "is"),
+            _ => ("contracts", "are"),
         };
-        let commit = self.base.commit().ok();
-        let before =
-            commit.and_then(|commit| settings_files::AtCommit::text(&**commit, path)?.ok());
-        before.and_then(settings) != std::fs::read_to_string(path).ok().and_then(settings)
-    }
-
-    /// Say whose settings the run uses when the change edits them.
-    pub(super) fn note_settings<C>(&self, args: &CheckArgs, env: &ProjectEnv<C>, snapshot: bool) {
-        let changed = self.changed_settings(args, env, snapshot);
-        let (git_ref, format) = (&self.git_ref, args.output_format);
-        if changed.is_empty() {
-            return;
-        }
-        let changed = changed.join(", ");
-        if self.base.lock.is_none() {
+        let names = listed(added.iter().map(|contract| &contract.name));
+        let unchecked = format!(
+            ". The {contracts} {names} this change adds {are} not checked in this run: run `heki check` without `--locked-config` too"
+        );
+        let unchecked = if added.is_empty() { "" } else { &unchecked };
+        if !args.locked_config {
             log!(
                 format,
                 "note: this change edits {changed}, and the run uses the edited settings; `--locked-config` uses those of `{git_ref}`"
@@ -419,14 +495,15 @@ impl SinceDiff {
         } else if env.cfg.configured {
             log!(
                 format,
-                "note: the run uses the settings of `{git_ref}`; what this change does to {changed} counts once it is merged"
+                "note: the run uses the settings of `{git_ref}`; what this change does to {changed} counts once it is merged{unchecked}"
             );
         } else {
             log!(
                 format,
-                "note: `{git_ref}` has no heki configuration, so the run uses the default settings; what this change does to {changed} counts once it is merged"
+                "note: `{git_ref}` has no heki configuration, so the run uses the default settings; what this change does to {changed} counts once it is merged{unchecked}"
             );
         }
+        Ok(true)
     }
 }
 

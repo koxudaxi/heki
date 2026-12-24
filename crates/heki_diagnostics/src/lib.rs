@@ -7,6 +7,7 @@ mod heuristic_reason;
 mod json;
 mod moves;
 mod notice;
+mod reached;
 mod sources;
 pub mod stored;
 mod style;
@@ -16,6 +17,7 @@ mod withheld;
 pub use fix::{PythonFixPass, apply_fixes, fix_python_source, unified_diff};
 pub use json::{ReportContract, WrittenDiagnostic, json_text, render_json};
 pub use notice::{NoticeKind, RunNotice};
+pub use reached::Reached;
 pub use sources::{FileLines, file_line};
 pub use style::{Cell, HelpPalette, Stylesheet};
 pub use suppression::{
@@ -80,20 +82,6 @@ pub struct ContractLocation {
 
 /// The Ratchet baseline keys of one report, each with the sites the report counts under it.
 pub type KeyedSites = Vec<(BaselineKey, u32)>;
-
-/// A member, effect, or module that the code of a contract report reaches, with the violation
-/// sites of the report that reach it: what a version 8 Ratchet baseline keys the report by
-/// ([`baseline_keys`]).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct Reached {
-    /// What the code reaches, named by the code, never by the configuration: the member written,
-    /// read, or called, the effect, or the module imported.
-    pub name: String,
-    /// The sites of the report that reach it, and of a `MUT201`, `MUT203`, or `MUT204` report
-    /// those every contract finds at its place. A site counts under one report of its rule at
-    /// its place: 0 where another report there counts it.
-    pub sites: u32,
-}
 
 /// The entry of a contract that the access of a report matched: the key of the contract's table
 /// whose list holds it and its place in that list, in configuration order (an `@group` entry
@@ -523,7 +511,7 @@ pub struct Diagnostic {
     #[serde(skip)]
     pub fails_run_by_config: bool,
     /// A contract of the report has `baseline = "never"`: a Ratchet baseline neither records the
-    /// report nor lets an entry cover it ([`RatchetBaseline::keep_regressions`],
+    /// report nor lets an entry cover it ([`RatchetBaseline::regressed`],
     /// [`baseline_counts`]). Set with [`Self::fails_run_by_config`]; written by no output format.
     #[serde(skip)]
     pub baseline_never: bool,
@@ -1306,6 +1294,13 @@ impl<'c> KeyCounts<'c> {
         }
     }
 
+    /// The sites these entries allow for `key`: those of its entry, or of a group that holds it.
+    pub fn allowed(&self, key: &BaselineKey) -> Tally {
+        let group = || self.groups.holding(key).next();
+        let entry = (self.counts.get(key)).or_else(|| self.counts.get(group()?));
+        entry.copied().unwrap_or_default()
+    }
+
     /// The reports that the entry `key` matched: those of its key, or for a group entry, the
     /// groups that share a module with it.
     pub fn found(&self, key: &BaselineKey) -> Tally {
@@ -1480,7 +1475,7 @@ impl BaselineVersion {
     /// cached property it is of ([`Diagnostic::key_qualname`]). Earlier files keyed a contract
     /// report by its contract's entry as the configuration spells it, and every report by its
     /// function.
-    fn keys_by_code(self) -> bool {
+    pub fn keys_by_code(self) -> bool {
         self >= Self::V8
     }
 
@@ -1577,6 +1572,12 @@ pub struct Tally {
 }
 
 impl Tally {
+    /// `count` sites of a report of the tier `certainty`.
+    pub fn of(count: u32, certainty: Certainty) -> Self {
+        let heuristic = u32::from(certainty == Certainty::Heuristic) * count;
+        Self { count, heuristic }
+    }
+
     /// The sites of `count` that were exact. The heuristic tier states the weaker claim of the
     /// same premises, so an allowance for a heuristic site never covers an exact one.
     pub fn exact(self) -> u32 {
@@ -1585,7 +1586,7 @@ impl Tally {
 
     /// What this allowance holds beyond `found`: the sites it allows past those found, and the
     /// exact ones among them past the exact ones found.
-    fn beyond(self, found: Self) -> Self {
+    pub fn beyond(self, found: Self) -> Self {
         let count = self.count.saturating_sub(found.count);
         let exact = (self.exact().saturating_sub(found.exact())).min(count);
         Self {
@@ -2439,21 +2440,17 @@ impl RatchetBaseline {
         })
     }
 
-    /// What a check against this baseline reports of `diags`: every diagnostic of a key whose
-    /// count (in the baseline's unit) grew past its entry, and every one that a baseline never
-    /// holds ([`Diagnostic::baseline_never`]). `key_path` gives the baseline path of a
-    /// diagnostic's file. Returns the comparison the counts were kept by.
-    pub fn keep_regressions(
-        &self,
-        diags: &mut Vec<Diagnostic>,
-        key_path: &dyn Fn(&Path) -> String,
-    ) -> RatchetComparison {
-        let cmp = self.compare(&self.counts_of(diags, key_path));
-        self.keep_regressed(diags, key_path, &cmp.regressions);
-        cmp
+    /// For each of `diags`, whether a check against this baseline reports it: every diagnostic of
+    /// a key whose count (in the baseline's unit) grew past its entry, and every one that a
+    /// baseline never holds ([`Diagnostic::baseline_never`]). `key_path` gives the baseline path of
+    /// a diagnostic's file.
+    pub fn regressed(&self, diags: &[Diagnostic], key_path: &dyn Fn(&Path) -> String) -> Vec<bool> {
+        let regressions = self.regressions(&self.counts_of(diags, key_path));
+        let is_one = self.is_one_of(key_path, &regressions);
+        diags.iter().map(is_one).collect()
     }
 
-    /// What [`Self::keep_regressions`] keeps of `diags`, the reports of one file: its entries
+    /// Keep those of `diags`, the reports of one file, that a check reports: its entries
     /// and the group entries decide, and no other file's entry is compared. The entries that
     /// allow more than they match are listed by a comparison of the whole project only.
     pub fn keep_file_regressions(
@@ -2472,11 +2469,19 @@ impl RatchetBaseline {
         key_path: &dyn Fn(&Path) -> String,
         regressions: &[Regression],
     ) {
+        diags.retain(self.is_one_of(key_path, regressions));
+    }
+
+    fn is_one_of(
+        &self,
+        key_path: &dyn Fn(&Path) -> String,
+        regressions: &[Regression],
+    ) -> impl Fn(&Diagnostic) -> bool {
         let regressed: BTreeSet<&BaselineKey> = regressions.iter().map(|r| &r.key).collect();
-        diags.retain(|d| {
+        move |d| {
             let keys = self.keys_of(d, key_path(&d.path));
             d.baseline_never || keys.iter().any(|(key, _)| regressed.contains(key))
-        });
+        }
     }
 
     /// The entries of this baseline that hold reports of `diags` that a baseline never holds
@@ -3241,13 +3246,8 @@ fn counted_by(
                 CountUnit::Sites => sites,
                 CountUnit::Diagnostics => 1,
             };
-            let heuristic = if d.certainty == Certainty::Heuristic {
-                count
-            } else {
-                0
-            };
             let tally = out.entry(key).or_default();
-            *tally = *tally + Tally { count, heuristic };
+            *tally = *tally + Tally::of(count, d.certainty);
         }
     }
     out

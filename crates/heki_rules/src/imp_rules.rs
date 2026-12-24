@@ -2119,7 +2119,7 @@ fn cut_help(
 
 /// The modules an import report names ([`Diagnostic::reached`]), each one site: the import.
 fn reached_modules(names: impl IntoIterator<Item = String>) -> Vec<Reached> {
-    let reached = names.into_iter().map(|name| Reached { name, sites: 1 });
+    let reached = names.into_iter().map(|name| Reached::new(name, 1, 1));
     reached.collect()
 }
 

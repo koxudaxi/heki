@@ -6,7 +6,7 @@ use heki_ast::text::Sources;
 use serde::Serialize;
 
 /// A contract a report is of.
-#[derive(Serialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, schemars::JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct ReportContract {
     /// The kind of the contract: the key of its tables in the configuration (`write-owners`).

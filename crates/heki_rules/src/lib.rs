@@ -51,7 +51,7 @@ pub use eff_rules::{
     FoldedCount, GuardedView, ROOT_CAUSE_GROUP_THRESHOLD, fold_root_causes,
     modules_checked_against_options,
 };
-pub use gates::{contracts_of, entry_contracts, names_contract, renamed_entry_targets};
+pub use gates::{contract_names, contracts_of, entry_contracts, renamed_entry_targets};
 pub use heki_diagnostics::{Certainty, Consequence};
 pub use imp_rules::{
     UnjudgedImporters, circular_failure_files, dependency_report_files, development_import_files,

@@ -5,6 +5,7 @@
 //! unknown rule errors.
 
 mod notices;
+mod recording;
 mod upgradable;
 mod withheld;
 
@@ -13,6 +14,7 @@ use self::notices::{
     analyzes_whole_project, note_imports_left_out, refuse_update, report_unmatched_entries,
     report_unused_allowances, shown_modules, shown_root, warn_contracts_off,
 };
+use self::recording::{named_keys, recorded_lines, refusal_help};
 use self::upgradable::upgradable;
 use crate::cache::{BaselineInput, Cache, Captured, Command, Findings, Key};
 use crate::color::{print_part, stderr_styles, stdout_styles};
@@ -25,10 +27,10 @@ use crate::{AnalysisArgs, CheckArgs, OutputFormat, SnapshotArgs};
 use anyhow::{Result, bail};
 use heki_ast::LineIndex;
 use heki_diagnostics::{
-    BaselineKey, BaselineUpgrade, BaselineVersion, Cell, CountUnit, Diagnostic, EntryContract,
-    FileLines, Groups, NoticeKind, RatchetBaseline, RatchetComparison, Regression, RunNotice,
-    StaleEntry, Stylesheet, Tally, TextEdit, UpgradeCause, baseline_contracts, baseline_counts,
-    fix_python_source, github_escape, path_bytes, path_text, unified_diff,
+    BaselineKey, BaselineUpgrade, BaselineVersion, Cell, CountUnit, Diagnostic, FileLines, Groups,
+    NoticeKind, RatchetBaseline, RatchetComparison, Regression, RunNotice, StaleEntry, Stylesheet,
+    Tally, TextEdit, UpgradeCause, baseline_contracts, baseline_counts, fix_python_source,
+    github_escape, path_bytes, path_text, unified_diff,
 };
 use heki_effect::{ProjectIndex, ProjectTree};
 use heki_env::problem::INVALID_SYNTAX;
@@ -194,8 +196,8 @@ fn read_with_policy(
         python: analysis.environment.choices(),
         ..ProjectOptions::default()
     })?;
-    if since.is_some() {
-        crate::since::apply_inline_policy(&mut project.env.cfg.lint);
+    if let Some(since) = since {
+        since.apply_inline_policy(&mut project.env.cfg.lint);
     }
     let env = &project.env;
     crate::settings_notes::warn(&env.cfg, &env.root, config.is_some(), format);
@@ -288,7 +290,8 @@ fn read_pass(
         &selectors(&args.analysis),
         args.output_format,
         overrides,
-        since,
+        // What a baseline records is what a run without the option reports.
+        since.filter(|_| !args.update_baseline),
     )?;
     drop(reading);
     Ok(Read {
@@ -1162,7 +1165,7 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
     // It is read once, before the cache key takes its digest.
     let baseline = RunBaseline::load(args, &read.sources.env)?;
     if let Some(diff) = &since_diff
-        && !diff.moves_reports(args, &read.sources, &read.selection)
+        && !diff.moves_reports(args, &read.sources, &read.selection, &baseline)?
     {
         Touched::of_run(args, &paths, &read.sources)?;
         return crate::since::finish_empty(&diff.git_ref, args, &styles);
@@ -1217,7 +1220,7 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
             run.last
         } else {
             let refreshed = (since_diff.as_ref())
-                .map(|since| since.again(&paths.analyzed, &run.last.project.env.root))
+                .map(|since| since.again(&run.last.project.env.root))
                 .transpose()?;
             let read = read_pass(args, &paths, None, refreshed.as_ref())?;
             analyze(args, &paths, read, &baseline, refreshed.as_ref())?
@@ -1361,7 +1364,7 @@ fn targets(keys: &[BaselineKey]) -> String {
 /// An entry's allowance, with `noun` after its count, and what a run found, as notes write them:
 /// with the exact sites (`1 site(s) (0 exact)`) when they differ and the counts alone do not
 /// tell them.
-fn tallies(allowed: Tally, found: Tally, noun: &str) -> (String, String) {
+pub(crate) fn tallies(allowed: Tally, found: Tally, noun: &str) -> (String, String) {
     let tiers = allowed.exact() != found.exact() && (allowed.heuristic > 0 || found.heuristic > 0);
     let shown = |t: Tally, noun: &str| {
         let count = [t.count.to_string(), noun.to_owned()].join(" ");
@@ -1541,7 +1544,7 @@ pub(crate) struct RunBaseline {
     pub(crate) path: Option<PathBuf>,
     /// The entries read from `path`: none without a baseline, or when `--update-baseline`
     /// records into a missing file.
-    recorded: Option<RatchetBaseline>,
+    pub(crate) recorded: Option<RatchetBaseline>,
     /// The digest of the bytes `recorded` was read from, which the cache key takes.
     digest: Option<blake3::Hash>,
 }
@@ -1566,13 +1569,10 @@ impl ReadBaseline {
 
 impl RunBaseline {
     pub(crate) fn load<C>(args: &CheckArgs, env: &ProjectEnv<C>) -> Result<Self> {
-        let path = (!args.no_baseline)
-            .then(|| baseline_path(&args.analysis, env))
-            .flatten();
+        let path = baseline_path(&args.analysis, env).filter(|_| !args.no_baseline);
         let path = settings_files::known(path.as_deref()).map(Path::to_path_buf);
-        if let Some(name) =
-            (args.record_contract.iter()).find(|name| !heki_rules::names_contract(&env.cfg, name))
-        {
+        let is_name = |of: &String| heki_rules::contract_names(&env.cfg).any(|(.., n)| n == of);
+        if let Some(name) = args.record_contract.iter().find(|name| !is_name(name)) {
             return Err(Problem::new(format!(
                 "`--record-contract {name}` names no contract of the configuration"
             ))
@@ -1763,36 +1763,6 @@ impl BaselineRun<'_> {
     }
 }
 
-/// The keys of `baseline` ([`RatchetBaseline::keys_of`]) whose every report of `diags` is of
-/// contracts `--record-contract` names, and of no other.
-fn named_contract_keys(
-    baseline: &RatchetBaseline,
-    diags: &[Diagnostic],
-    key_path: &dyn Fn(&Path) -> String,
-    contracts_of: &dyn Fn(&Diagnostic) -> Vec<EntryContract>,
-    args: &CheckArgs,
-) -> BTreeSet<BaselineKey> {
-    if args.record_contract.is_empty() {
-        return BTreeSet::new();
-    }
-    let names =
-        |c: &EntryContract| matches!(c, EntryContract::Name(n) if args.record_contract.contains(n));
-    let named = |d: &Diagnostic| {
-        let contracts = contracts_of(d);
-        !contracts.is_empty() && contracts.iter().all(names)
-    };
-    let mut of_named: BTreeMap<BaselineKey, bool> = BTreeMap::new();
-    for d in diags {
-        let named = named(d);
-        for (key, _) in baseline.keys_of(d, key_path(&d.path)) {
-            *of_named.entry(key).or_insert(true) &= named;
-        }
-    }
-    (of_named.into_iter())
-        .filter_map(|(key, named)| named.then_some(key))
-        .collect()
-}
-
 /// A contract with `baseline = "never"` lists every allowed site itself: a baseline entry that
 /// holds only its reports of `diags` is an error.
 fn never_entries_refused(
@@ -1874,21 +1844,16 @@ fn report(
             Some(b) => {
                 let own = b.counts_of(&diags, &key_path);
                 let held_back = b.held_back(&own, &analyzed.found.withheld, &key_path);
-                let of_named = named_contract_keys(b, &diags, &key_path, &contracts_of, args);
+                let of_named = named_keys(analyzed, b, &diags, args);
                 let moves = if args.accept_moves {
                     let cmp = b.compare_beside(&own, &held_back);
-                    b.moves(&cmp, &own, &decided, &|key| !of_named.contains(key))
+                    b.moves(&cmp, &own, &decided, &|key| !of_named.contains_key(key))
                 } else {
                     Vec::new()
                 };
                 let entries_of = b.entries_of(&diags, &key_path, &own, &moves);
-                (
-                    entries_of,
-                    b.left_to_own_code(&own),
-                    of_named,
-                    moves,
-                    held_back,
-                )
+                let left = b.left_to_own_code(&own);
+                (entries_of, left, of_named, moves, held_back)
             }
             None => Default::default(),
         };
@@ -1917,13 +1882,17 @@ fn report(
     };
     let left_out = diags.iter().filter(|d| d.baseline_never).count();
     let found = diags.len() - left_out;
-    let mut regressions = 0;
+    let (mut regressions, mut taken) = (0, Vec::new());
     let mut notices = Notices::new(fmt);
     let unchecked = analyzed.not_checked(recorded.is_none())?;
     let root = &project.env.root;
     notices.not_checked(root, unchecked, args.update_baseline, &mut BTreeSet::new());
-    let since = (analyzed.since.as_ref()).map(|since| (since, diags.clone()));
     let withheld = &analyzed.found.withheld;
+    let since = analyzed.since.as_ref().filter(|_| !args.update_baseline);
+    let since = since.map(|since| {
+        since.add_wall_changes(&mut notices, [&diags, withheld], analyzed.run(), fmt);
+        (since, diags.clone())
+    });
     let text = matches!(fmt, OutputFormat::Full | OutputFormat::Concise);
     let chosen = selectors(&args.analysis).chosen();
     let unconfigured = heki_rules::shows_next_steps(&project.env.cfg, baseline_path.is_some());
@@ -1937,7 +1906,7 @@ fn report(
     }
     let held = compared.as_ref().map_or(0, |(_, held)| *held);
     if let (Some(bp), Some(baseline), Some((cmp, _))) = (baseline_path, recorded, compared)
-        && analyzed.since.is_none()
+        && since.is_none()
     {
         let unit = baseline.version.unit();
         if !args.update_baseline {
@@ -1959,7 +1928,7 @@ fn report(
         if upgrade.is_none() {
             let moved: BTreeSet<&BaselineKey> = moves.iter().map(|m| &m.key).collect();
             let refused: Vec<Regression> = (cmp.regressions.iter())
-                .filter(|r| !moved.contains(&r.key) && !of_named.contains(&r.key))
+                .filter(|r| !moved.contains(&r.key) && !of_named.contains_key(&r.key))
                 .cloned()
                 .collect();
             if refused.len() < cmp.regressions.len() {
@@ -1969,6 +1938,8 @@ fn report(
                 log!(fmt, "{}", regression_note(regression, unit));
             }
             regressions = refused.len();
+            taken = cmp.regressions;
+            taken.retain(|r| !moved.contains(&r.key));
         }
     }
     if let Some(bp) = baseline_path.as_ref().filter(|_| args.update_baseline) {
@@ -2006,7 +1977,7 @@ fn report(
                 "baseline `{}` not updated: {regressions} entry(ies) grew",
                 bp.display()
             ))
-            .help("a Ratchet baseline only shrinks: fix the regressions reported above. A maintainer who accepts a change records a renamed function or moved file with `heki check --update-baseline --accept-moves`, and the old violations of a new contract with `heki check --update-baseline --record-contract <name>`")
+            .help(refusal_help(analyzed, recorded.as_ref(), args))
             .docs(Docs::Baselines);
             refuse_update(fmt, &mut notices, bp, &refused);
         } else if let Some(version) = legacy_kept {
@@ -2054,6 +2025,9 @@ fn report(
                 None => RatchetBaseline::from_counts(counts, contracts),
             };
             baseline.save(bp)?;
+            for line in recorded_lines(&taken, &of_named, &baseline, &entries_of) {
+                log!(fmt, "{line}");
+            }
             let noun = recorded
                 .as_ref()
                 .map_or(CountUnit::Sites, |b| b.version.unit())
@@ -2111,11 +2085,8 @@ fn report(
         output::collapse_syntax_errors(&diags, text, args.show_parse_errors, fail_on);
     let cfg = &project.env.cfg;
     output::print_reports(args, &shown, &notices, styles, &sources, cfg);
-    let passed = diags.is_empty()
-        && errors.is_empty()
-        && !failed
-        && touched.is_none()
-        && analyzed.since.is_none();
+    let passed =
+        diags.is_empty() && errors.is_empty() && !failed && touched.is_none() && since.is_none();
     let notes = stderr_styles(args.color);
     if text {
         // The full format ends every report with a blank line, the concise one does not.
@@ -2132,7 +2103,7 @@ fn report(
             ),
             baseline_path.as_deref().map(|bp| (bp, held)),
             touched.map(Touched::file_count),
-            analyzed.since.as_ref().map(ResolvedSince::summary),
+            since.as_ref().map(|(since, _)| since.summary()),
             &checked_note(analyzed),
             &notes,
         );
@@ -2143,7 +2114,16 @@ fn report(
     // Every format: a JSON array has no place for it.
     not_shown_note(not_shown, fmt);
     let withheld = if let Some((since, all)) = &since {
-        since.note(fmt);
+        // Whether the update the note names takes what the reports add.
+        since.note(fmt, &|names| {
+            let mut update = args.clone();
+            (update.since, update.record_contract) = (None, names);
+            recorded.as_ref().is_some_and(|b| {
+                let named = named_keys(analyzed, b, all, &update);
+                let grown = b.compare(&b.counts_of(all, &key_path)).regressions;
+                grown.iter().all(|grown| named.contains_key(&grown.key))
+            })
+        });
         since.withheld((withheld_shown, withheld), all, project, told)
     } else {
         heki_rules::FoldedCount::of(&withheld_shown)

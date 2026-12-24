@@ -2025,6 +2025,7 @@ mod tests {
         ("walk_steps", "a run that writes it keeps no cache"),
         ("include_size_dependent", "removed: stops before the cache"),
         ("since", "filters output; its rules are in the key"),
+        ("deny_wall_changes", "compares settings, not reports"),
         ("show_parse_errors", "controls text syntax rendering"),
     ];
 
@@ -2034,9 +2035,8 @@ mod tests {
     fn every_argument_of_check_is_keyed_or_output_only() {
         use clap::Args;
         let ids = |cmd: clap::Command| -> Vec<String> {
-            (cmd.get_arguments())
-                .map(|a| a.get_id().to_string())
-                .collect()
+            let ids = cmd.get_arguments().map(|a| a.get_id().to_string());
+            ids.collect()
         };
         let analysis = ids(crate::AnalysisArgs::augment_args(clap::Command::new("a")));
         let keyed_with_the_project = ["paths", "locked_config"];

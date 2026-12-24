@@ -59,7 +59,7 @@ fn command<'a>(
 
 /// A `--flag` and shell-quoted `value`, using `=` when `value` begins with `-` so Clap does not
 /// parse it as another option.
-pub(super) fn option_arg(flag: &str, value: &str) -> String {
+pub fn option_arg(flag: &str, value: &str) -> String {
     let quoted = command_word(value);
     if value.starts_with('-') {
         format!("{flag}={quoted}")

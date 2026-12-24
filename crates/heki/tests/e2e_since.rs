@@ -1508,8 +1508,8 @@ fn since_looks_for_the_directories_the_base_had() {
 }
 
 #[test]
-fn since_judges_the_base_by_the_contracts_of_the_run() {
-    let r = Repo::new("contracts_of_the_run");
+fn since_judges_the_base_by_the_contracts_it_had() {
+    let r = Repo::new("contracts_of_the_base");
     let helper = "def helper():\n    return 1\n";
     let caller = |module: &str, extra: &str| {
         format!("from pkg.{module} import helper\n\n\ndef run():\n{extra}    return helper()\n")
@@ -1524,17 +1524,24 @@ fn since_judges_the_base_by_the_contracts_of_the_run() {
         .write("pkg/old.py", helper)
         .write("user.py", &caller("old", ""))
         .commit_all("initial");
-    // A contract the change adds: the violation was there before it.
+    // A contract the change adds: the call was there before it, and no report of it.
+    let reported = ["user.py:6:12: MUT204"];
     r.write("heki.toml", &contract("pkg.old.helper"))
         .write("user.py", &caller("old", LOG_LINE))
-        .only_old(1);
-    // One that names a module the base does not have finds nothing there.
-    r.git(&["mv", "pkg/old.py", "pkg/new.py"]);
-    r.write("user.py", &caller("new", LOG_LINE));
+        .only_new(&reported);
+    // One the base has finds nothing there when it names a module the base does not have.
     r.write("heki.toml", &contract("pkg.new.helper"))
-        .only_new(&["user.py:6:12: MUT204"]);
+        .write("user.py", &caller("old", ""))
+        .commit_all("names a later module");
+    r.git(&["mv", "pkg/old.py", "pkg/new.py"]);
+    r.write("user.py", &caller("new", LOG_LINE))
+        .only_new(&reported);
     // One that matches both names finds the same call.
-    r.write("heki.toml", &contract("pkg.*.helper")).only_old(1);
+    r.git(&["reset", "-q", "--hard"]);
+    r.write("heki.toml", &contract("pkg.*.helper"))
+        .commit_all("matches both");
+    r.git(&["mv", "pkg/old.py", "pkg/new.py"]);
+    r.write("user.py", &caller("new", LOG_LINE)).only_old(1);
 }
 
 #[test]

@@ -1,7 +1,9 @@
 //! The one place the files that hold a run's settings are read: the configuration and the files
 //! it includes, the pytest and packaging settings beside it, the Ratchet baseline and the summary
 //! snapshot. They are the files of the disk, or, in a run of `--locked-config`, those of a commit.
+//! A run that compares two sides reads the other one with [`reading`].
 
+use std::cell::RefCell;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -16,6 +18,18 @@ pub trait AtCommit: Send + Sync {
     fn place(&self, path: &Path) -> io::Result<PathBuf>;
 }
 
+/// Where settings files are read from.
+#[derive(Clone)]
+pub enum Source {
+    Disk,
+    Commit(Arc<dyn AtCommit>),
+}
+
+thread_local! {
+    /// The source of [`reading`], before that of the process.
+    static READING: RefCell<Option<Source>> = const { RefCell::new(None) };
+}
+
 static AT_COMMIT: OnceLock<Arc<dyn AtCommit>> = OnceLock::new();
 
 /// Why the first file the commit has and nothing could read was not read.
@@ -27,12 +41,31 @@ pub fn lock(at_commit: Arc<dyn AtCommit>) {
     AT_COMMIT.get_or_init(|| at_commit);
 }
 
+/// What `read` gives when it reads the settings files on this thread from `source`: the other
+/// side of a diff, whose settings are not those of the run.
+pub fn reading<T>(source: Source, read: impl FnOnce() -> T) -> T {
+    let before = READING.replace(Some(source));
+    let read = read();
+    READING.set(before);
+    read
+}
+
+/// The commit the settings files are read from, `None` when it is the disk.
+fn at_commit() -> Option<Arc<dyn AtCommit>> {
+    match READING.with_borrow(Clone::clone) {
+        Some(Source::Disk) => None,
+        Some(Source::Commit(commit)) => Some(commit),
+        None => AT_COMMIT.get().cloned(),
+    }
+}
+
 /// What the commit has for `path`, `None` when the settings are those of the disk.
 pub fn locked(path: &Path) -> Option<io::Result<String>> {
-    let text = AT_COMMIT.get()?.text(path)?;
+    let text = at_commit()?.text(path)?;
     let known = [ErrorKind::NotFound, ErrorKind::InvalidData];
+    let of_the_run = READING.with_borrow(Option::is_none);
     Some(text.inspect_err(|e| {
-        if !known.contains(&e.kind()) {
+        if of_the_run && !known.contains(&e.kind()) {
             UNREADABLE.get_or_init(|| e.to_string());
         }
     }))
@@ -68,7 +101,7 @@ pub fn exists(path: &Path) -> bool {
 
 /// The one path of the settings file at `path`, through links.
 pub fn identity(path: &Path) -> PathBuf {
-    let place = match AT_COMMIT.get() {
+    let place = match at_commit() {
         Some(commit) => commit.place(path),
         None => std::fs::canonicalize(path),
     };

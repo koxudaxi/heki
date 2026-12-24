@@ -12,8 +12,7 @@ use crate::{
 use globset::{GlobSet, GlobSetBuilder};
 use heki_ast::{LineIndex, Span};
 use heki_diagnostics::{
-    BaselineKey, Certainty, Diagnostic, InlineIgnores, RatchetBaseline, Suppression,
-    SuppressionForm,
+    BaselineKey, Certainty, Diagnostic, InlineIgnores, Suppression, SuppressionForm,
 };
 use heki_effect::imports::ImportGraph;
 use heki_effect::library_types::store::EnvironmentStore;
@@ -26,8 +25,8 @@ use heki_effect::{
 use heki_env::environment::{self, Choices, Process, Selection};
 use heki_env::problem::suppression_settings;
 use heki_env::{
-    ConfigError, ConfigLayout, Docs, Explain, HekiConfig, LintConfig, Problem, PythonVersion,
-    RuntimeProfile, Setting, Severity,
+    ConfigError, Docs, Explain, HekiConfig, LintConfig, Problem, PythonVersion, RuntimeProfile,
+    Setting, Severity,
 };
 use heki_ir::ModuleIr;
 use heki_kb::{EcosystemPatch, EffectiveEcosystemKb, EffectiveSoundnessKb, KbError};
@@ -41,12 +40,13 @@ use thiserror::Error;
 mod file_reports;
 mod left_out;
 mod places;
+mod settings;
 pub use left_out::{
     IgnoredBy, IgnoredImport, LeftOutImport, ignored_imports, imports_left_out, loaded_left_out,
     paths_leave_out,
 };
-pub use places::own_path;
 use places::{RulesRead, place_in, restored_files};
+pub use {places::own_path, settings::Settings};
 
 /// Directories skipped during discovery unless `exclude` replaces this list (Ruff-style).
 pub const DEFAULT_EXCLUDE: &[&str] = &[
@@ -1051,18 +1051,6 @@ impl ProjectOptions<'_> {
             .map(Path::to_path_buf)
             .or_else(|| HekiConfig::file_in(root))
     }
-
-    /// The project root, the file its configuration is read from, and the configuration.
-    pub fn settings(&self) -> Result<(PathBuf, Option<PathBuf>, HekiConfig), ProjectError> {
-        let root = self.root();
-        let config_file = self.config_file_at(&root);
-        let cfg = match (&config_file, self.config_text) {
-            (Some(path), Some(text)) => ConfigLayout::of(path).parse(path, text, &root)?,
-            (Some(path), None) => HekiConfig::load_from_file(path, &root)?,
-            (None, _) => HekiConfig::default(),
-        };
-        Ok((root, config_file, cfg))
-    }
 }
 
 /// Configuration and knowledge bases of a project root.
@@ -1139,17 +1127,7 @@ impl<C> ProjectEnv<C> {
 
 impl ProjectEnv<CatalogInputs> {
     fn read(opts: &ProjectOptions<'_>) -> Result<Self, ProjectError> {
-        let (root, config_file, cfg) = opts.settings()?;
-        let removed = crate::unmatched::old_forms(&cfg);
-        if !removed.is_empty() {
-            let problem = crate::unmatched::removed_forms(removed, &root, config_file.as_deref());
-            return Err(ProjectError::RemovedForms(Box::new(problem)));
-        }
-        crate::eff_rules::validate_boundaries(&cfg).map_err(Box::new)?;
-        let cfg = HekiConfig {
-            test_files: heki_env::TestFiles::read(&root),
-            ..cfg
-        };
+        let (root, config_file, cfg) = opts.configuration()?;
         let runtime = match opts.target_version.or(cfg.target_version.as_deref()) {
             Some(t) => PythonVersion::parse_tag(t)
                 .map(RuntimeProfile::from)
@@ -2117,23 +2095,6 @@ pub fn baseline_key<T>(files: &[ProjectFile<T>]) -> impl Fn(&Path) -> String + '
         rel.get(p)
             .map_or_else(|| heki_diagnostics::path_text(p), |r| (*r).to_owned())
     }
-}
-
-/// For each of `diags`, whether `baseline` counts it among the regressions, the reports `heki
-/// check` prints with the baseline. `key_path` gives the path of a file in the baseline.
-pub fn regressed(
-    baseline: &RatchetBaseline,
-    diags: &[Diagnostic],
-    key_path: &dyn Fn(&Path) -> String,
-) -> Vec<bool> {
-    let mut regressions = diags.to_vec();
-    baseline.keep_regressions(&mut regressions, key_path);
-    // `keep_regressions` keeps the regressions in their order, so one pass pairs them up.
-    let mut next = regressions.iter().peekable();
-    diags
-        .iter()
-        .map(|d| next.next_if(|r| *r == d).is_some())
-        .collect()
 }
 
 /// The code of a report that a suppression comment named a rule that ran and suppressed none of
