@@ -31,10 +31,10 @@ fn leaves_out(path: &Path, entries: &[&BaselineKey], cause: &str, help: &str) ->
 
 /// The entries of `baseline` that a command line which narrows the rules keeps this run from
 /// judging: the configuration alone (no `--select`, `--ignore`, `--no-heuristic` or
-/// `--snapshot`) runs their rule on all their files, and `run` does not. The upgrade would remove them as matching no
-/// report. An entry the configuration itself turns off (`select`, `per-file-ignores`,
-/// `lint.heuristic`) and one of a rule heki does not have are judged by no run: they go as
-/// before.
+/// `--snapshot`) runs their rule on all their files, and `run` does not. The upgrade would remove
+/// them as matching no report. An entry the configuration itself turns off (`select`,
+/// `per-file-ignores`, `lint.heuristic`) and one of a rule heki does not have are judged by no
+/// run: they go as before.
 fn narrowed_out<'b, T, C>(
     baseline: &'b RatchetBaseline,
     project: &Project<T, C>,
@@ -42,10 +42,13 @@ fn narrowed_out<'b, T, C>(
 ) -> Result<Vec<&'b BaselineKey>> {
     let configured = selection(&Selectors::default(), project)?;
     let path = project.env.root.join(SNAPSHOT_FILE);
-    let compares = (SNAPSHOT_RULES
-        .iter()
-        .filter(|code| configured.is_enabled(code)))
-    .any(|code| baseline.counts.keys().any(|key| key.rule_code == *code));
+    let scope = project.scope();
+    let judged = |key: &BaselineKey| run.runs_entry_rule(key, &scope.entry_files(key).0);
+    // The snapshot of the project says something only on an entry this run leaves unjudged.
+    let compares = (baseline.counts.keys()).any(|key| {
+        let is_snapshot_rule = SNAPSHOT_RULES.iter().any(|code| key.rule_code == *code);
+        is_snapshot_rule && configured.is_enabled(&key.rule_code) && !judged(key)
+    });
     let saved = (compares && settings_files::is_file(&path))
         .then(|| SummarySnapshot::load(&path))
         .transpose()?;
@@ -54,12 +57,8 @@ fn narrowed_out<'b, T, C>(
         snapshot: saved.as_ref(),
         lint: run.lint,
     };
-    let scope = project.scope();
     Ok((baseline.counts.keys())
-        .filter(|key| {
-            let files = scope.entry_files(key).0;
-            configured.runs_entry_rule(key, &files) && !run.runs_entry_rule(key, &files)
-        })
+        .filter(|key| !judged(key) && configured.runs_entry_rule(key, &scope.entry_files(key).0))
         .collect())
 }
 
