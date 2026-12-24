@@ -992,6 +992,33 @@ fn a_directory_is_named_by_the_name_its_package_is_installed_under() {
     assert_eq!(src, serde_json::json!(["lib"]), "{roots}");
     assert_eq!(roots.as_array().unwrap().len(), 1, "{roots}");
 
+    // The key `""` places every package, and the project root is a place too.
+    for (name, settings, held, expected) in [
+        (
+            "default",
+            "packages = [\"my_app\"]\n",
+            "lib/my_app",
+            Some("lib"),
+        ),
+        ("unnamed", "", "lib/my_app", Some("lib")),
+        ("root", "packages = [\"my_app\"]\n", "my_app", None),
+    ] {
+        let p = Project::new(&format!("missed_roots_installed_in_{name}"));
+        let dir = expected.unwrap_or(".");
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "[project]\nname = \"my-app\"\n\n[tool.setuptools]\n{settings}\
+                 package-dir = {{ \"\" = \"{dir}\" }}\n"
+            ),
+        )
+        .write("archive/my_app/__init__.py", "")
+        .write(&format!("{held}/__init__.py"), "");
+        let (roots, src) = proposed(&p);
+        let expected = expected.map_or(serde_json::Value::Null, |dir| serde_json::json!([dir]));
+        assert_eq!(src, expected, "{name}: {roots}");
+    }
+
     // The package of a fork has the name of a library, not of the distribution.
     let p = Project::new("missed_roots_installed_fork");
     p.write(

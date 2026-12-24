@@ -1187,6 +1187,27 @@ fn a_setup_script_leaves_the_shipped_files_unknown() {
     assert_eq!(reports(&with), Vec::<String>::new());
 }
 
+/// `package-dir` says where a package is, and `packages` which ones ship.
+#[test]
+fn package_dir_alone_ships_no_package() {
+    for (packages, expected) in [
+        ("app", &["app/dev.py:1 IMP104 [tests.helpers]"][..]),
+        ("acme", &["acme/__init__.py:1 IMP104 [tests.helpers]"]),
+    ] {
+        let p = setup_script_layout("import_dependencies_package_dir", false);
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "[project]\nname = \"dist\"\nversion = \"0\"\n\n[tool.setuptools]\n\
+                 packages = [\"{packages}\"]\npackage-dir = {{ app = \"lib/app\" }}\n"
+            ),
+        );
+        p.write("app/__init__.py", "");
+        p.write("app/dev.py", "from tests.helpers import helper\n");
+        assert_eq!(reports(&p), expected, "{packages}");
+    }
+}
+
 /// `[tool.setuptools.packages.find]` decides what ships, as setuptools does: every directory
 /// below `where` is a package unless `include` leaves it out or `exclude` takes it, matched over
 /// its whole dotted name, and with `namespaces = false` only a directory with an `__init__.py`.

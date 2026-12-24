@@ -2,7 +2,7 @@
 //! of the packages the project distributes. The rules and contracts ask here; none decides it
 //! itself.
 
-use crate::resolver::{ModuleLayout, ProjectDecls, module_name_for_path, module_prefix};
+use crate::resolver::{ModuleLayout, ProjectDecls, module_name_for_path};
 use heki_env::{HekiConfig, TestFiles, normalize_distribution};
 use serde::Serialize;
 use std::path::Path;
@@ -158,7 +158,8 @@ pub fn names_import_package(cfg: &HekiConfig, top: &str) -> bool {
 /// The module name the file `rel_path` (POSIX, relative to the project root) is installed under:
 /// the one setuptools ships it by ([`heki_env::Declared::shipped_name`]), else its path from the
 /// outermost directories that spell a package the build backend's settings name
-/// ([`heki_env::Declared::packages`]), or the project's name where no setting names a package.
+/// ([`heki_env::Declared::packages`], `package_dirs`), or the project's name where no setting
+/// names a package.
 /// `None` when none does. Below another directory only a regular package counts (`holds_init`
 /// tells whether a project-relative directory holds an `__init__.py`): a folder there may have
 /// the name of the project by chance.
@@ -172,27 +173,23 @@ pub fn installed_name(
     if shipped.is_some() {
         return shipped;
     }
-    let packages: Vec<&String> = match declared {
-        Some(d) if !d.packages.is_empty() || d.packages_find.is_some() => {
-            d.packages.iter().collect()
-        }
-        _ => cfg.project_name.iter().collect(),
-    };
+    let named = declared.into_iter();
+    let named = named.flat_map(|d| d.packages.iter().chain(d.package_dirs.keys()));
+    let mut packages: Vec<&String> = named.filter(|package| !package.is_empty()).collect();
+    if packages.is_empty() && declared.is_none_or(|d| d.packages_find.is_none()) {
+        packages.extend(&cfg.project_name);
+    }
     let parts: Vec<&str> = rel_path.split('/').collect();
     let directories = &parts[..parts.len() - 1];
     let is_package = |start: usize| {
         packages.iter().any(|package| {
             let end = start + package.split('.').count();
-            // setuptools takes a package without a directory of its own from its parent's.
-            let placed = declared.and_then(|d| {
-                let moved = module_prefix(package, |p| d.package_dirs.contains_key(p))?;
-                let below = package[moved.len()..].replace('.', "/");
-                Some(d.package_dirs[moved].clone() + &below)
-            });
+            let placed = declared.and_then(|d| d.directory_of(package));
             directories.get(start..end).is_some_and(|spelled| {
                 let place = directories[..end].join("/");
-                normalize_distribution(&spelled.join(".")) == normalize_distribution(package)
-                    && placed.is_none_or(|dir| dir == place)
+                let is = |a: &str, b: &str| normalize_distribution(a) == normalize_distribution(b);
+                is(&spelled.join("."), package)
+                    && placed.is_none_or(|dir| is(&dir, &place))
                     && (start == 0 || holds_init(&place))
             })
         })
