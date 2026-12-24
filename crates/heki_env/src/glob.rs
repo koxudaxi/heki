@@ -26,7 +26,7 @@ pub enum Error {
 
 /// Whether `\` escapes the next character (as `globset` reads it; a Windows path separator
 /// otherwise).
-const BACKSLASH_ESCAPES: bool = cfg!(not(windows));
+pub(crate) const BACKSLASH_ESCAPES: bool = cfg!(not(windows));
 
 /// A pattern: the globs it stands for, one of which has to match.
 #[derive(Debug, Clone)]
@@ -553,7 +553,7 @@ fn parse<'p>(text: &'p str, at: &mut usize, in_group: bool) -> Option<Vec<Vec<Pi
 
 /// The length of the character class at the start of `rest` (`[a-z]`, `[!a]`, `[]a]`); `None`
 /// when it is not closed.
-fn class_len(rest: &str) -> Option<usize> {
+pub(crate) fn class_len(rest: &str) -> Option<usize> {
     let body = rest[1..].strip_prefix(['!', '^']).unwrap_or(&rest[1..]);
     let body = body.strip_prefix(']').unwrap_or(body);
     let end = body.find(']')?;

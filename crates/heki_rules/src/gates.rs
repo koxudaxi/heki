@@ -63,11 +63,24 @@ pub(crate) fn name_of<'c>(config: &'c HekiConfig, kind: &str, index: usize) -> O
     Some(name)
 }
 
-/// The contracts of `config`: the kind of each, its place among those of the kind, and its name,
-/// the one it writes or the one heki derives for it.
+/// The contracts of `config` as it is written: the kind of each, its place among those of the
+/// kind, and its name, the one it writes or the one heki derives for it.
 pub fn contract_names(config: &HekiConfig) -> impl Iterator<Item = (&'static str, usize, &str)> {
+    let config = config.as_written();
     (HekiConfig::CONTRACT_KEYS.iter())
         .flat_map(move |&kind| (0..).map_while(move |i| Some((kind, i, name_of(config, kind, i)?))))
+}
+
+/// The contracts of `d`, of `kind`, by position: of those a table with names gives, the first.
+fn tables_of(config: &HekiConfig, kind: &str, d: &Diagnostic) -> Vec<usize> {
+    let mut out: Vec<usize> = Vec::with_capacity(d.contracts.len());
+    for &c in &d.contracts {
+        let of_table = config.sources.of_one_table(kind, c as usize);
+        if !out.iter().any(|seen| of_table.contains(seen)) {
+            out.push(c as usize);
+        }
+    }
+    out
 }
 
 /// The contracts of `config` the report `d` is of ([`Diagnostic::contracts`]).
@@ -75,8 +88,8 @@ pub fn contracts_of(config: &HekiConfig, d: &Diagnostic) -> Vec<ReportContract> 
     let Some(kind) = contract_table_of_rule(&d.rule_code) else {
         return Vec::new();
     };
-    let name = |&c: &u32| name_of(config, kind, c as usize).unwrap_or_default();
-    let names = d.contracts.iter().map(name).map(str::to_owned);
+    let names = (tables_of(config, kind, d).into_iter())
+        .map(|c| name_of(config, kind, c).unwrap_or_default().to_owned());
     names.map(|name| ReportContract { kind, name }).collect()
 }
 
@@ -103,6 +116,7 @@ pub fn entry_contracts(config: &HekiConfig) -> impl Fn(&Diagnostic) -> Vec<Entry
 pub fn renamed_entry_targets(
     config: &HekiConfig,
 ) -> impl Fn(&BaselineKey, Option<&BTreeSet<EntryContract>>) -> Vec<String> + '_ {
+    let config = config.as_written();
     move |key, contracts| {
         if key.rule_code != "EFF201" {
             let table = crate::unmatched::namespace_name_table(&key.target);
@@ -298,8 +312,7 @@ fn add_contract_stances(
 fn contract_locations(config: &HekiConfig, kind: &str, d: &Diagnostic) -> Vec<ContractLocation> {
     let sources = &config.sources;
     let mut out = Vec::new();
-    for &c in &d.contracts {
-        let c = c as usize;
+    for c in tables_of(config, kind, d) {
         let Some(table) = sources.contract(kind, c) else {
             continue;
         };
@@ -312,10 +325,7 @@ fn contract_locations(config: &HekiConfig, kind: &str, d: &Diagnostic) -> Vec<Co
                 let at = sources.entry_at(kind, c, e.key, e.position as usize);
                 at.map(|(text, at)| (e.key, text, at))
             });
-        let entry = matched.unwrap_or_else(|| {
-            let (key, at) = sources.entry_named(kind, c, &d.target)?;
-            Some((key, d.target.as_str(), at))
-        });
+        let entry = matched.unwrap_or_else(|| sources.entry_named(kind, c, &d.target));
         if let Some((key, text, at)) = entry {
             let group = (at.place.group.as_ref())
                 .map_or_else(String::new, |g| format!(" from group `{g}`"));

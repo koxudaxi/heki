@@ -8,6 +8,7 @@ use crate::mut_rules::{
     ContractClasses, ContractTarget, FunctionMatcher, MemberPattern, Subclasses, class_set,
     parse_targets, with_subclasses,
 };
+use crate::unmatched::listed;
 use crate::{CheckContext, DottedPattern, NamePart, RuleConfigError, module_of};
 use heki_effect::resolver::{ClassDecl, DecoratorObjects, PROTOCOL_BASES};
 use heki_effect::{Asker, ContractClass, FuncKey, ProjectDecls};
@@ -17,32 +18,98 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex, PoisonError};
 
-/// Why a selector table names nothing, or why one of its `exclude` entries removes nothing, in
-/// the words of `unmatched-contract-entries`.
-pub(crate) struct Unselected {
-    pub(crate) why: String,
-    /// The table selects something after all its `exclude` entries: what names nothing is an
-    /// `exclude` entry, not the table.
-    pub(crate) selects: bool,
+/// What a selector table selects in the analyzed files, told in the words of
+/// `unmatched-contract-entries`.
+#[derive(Clone)]
+pub(crate) struct Selection {
+    /// Why nothing is left of it after its `exclude` entries, when nothing is.
+    pub(crate) nothing: Option<String>,
+    /// Its parts, in the order a message tells of them. A table that selects nothing before its
+    /// `exclude` entries says nothing of them.
+    pub(crate) parts: Vec<Part>,
 }
 
-impl Unselected {
+/// An `exclude` entry of a selector table, or an alternative of its `attributes`.
+#[derive(Clone)]
+pub(crate) struct Part {
+    /// Its path in the table: a list (`exclude`, [`CLASSES_EXCLUDE`]) and the place there.
+    pub(crate) at: (&'static str, usize),
+    pub(crate) text: String,
+    /// It removes or names something of the selection, or may.
+    pub(crate) used: bool,
+}
+
+/// The lists whose parts a message tells of in other words than those of `exclude`.
+pub(crate) const CLASSES_EXCLUDE: &str = "classes.exclude";
+pub(crate) const ATTRIBUTES: &str = "attributes";
+
+impl Part {
+    /// Why `idle`, the parts of one table that do nothing, are none: the first of them, and the
+    /// other alternatives with an alternative.
+    fn why(idle: &[&Self]) -> Option<String> {
+        let Part { at, text, .. } = idle.first()?;
+        let holder = match at.0 {
+            ATTRIBUTES => {
+                let lacking = idle.iter().filter(|part| part.at.0 == ATTRIBUTES);
+                let lacking = Vec::from_iter(lacking.map(|part| part.text.clone()));
+                let (alternatives, them) = match lacking.len() {
+                    1 => ("alternative", "it names"),
+                    _ => ("alternatives", "they name"),
+                };
+                let quoted = listed(&lacking, |a| format!("`{a}`"));
+                return Some(format!(
+                    "names no attribute through the `attributes` {alternatives} {quoted}: no member of the classes it selects is one {them}"
+                ));
+            }
+            CLASSES_EXCLUDE => "its `classes` table ",
+            _ => "",
+        };
+        Some(format!(
+            "{holder}has an `exclude` entry, `{text}`, that excludes nothing of this table's selection"
+        ))
+    }
+}
+
+impl Selection {
     pub(crate) fn nothing(why: String) -> Self {
         Self {
-            why,
-            selects: false,
+            nothing: Some(why),
+            parts: Vec::new(),
         }
     }
 
-    /// The first `exclude` entry, `text`, that removes nothing, of a table that still selects
-    /// something after all of them (`selects`) or not.
-    pub(crate) fn excluding_nothing(text: &str, selects: bool) -> Self {
+    /// What a table selects that has the `exclude` entries `exclude`, each with whether it
+    /// removes something, and selects something after them (`selects`) or not.
+    pub(crate) fn after_exclude<'t>(
+        exclude: impl Iterator<Item = (&'t str, bool)>,
+        selects: bool,
+    ) -> Self {
+        let part = |(at, (text, used)): (usize, (&str, bool))| Part {
+            at: ("exclude", at),
+            text: text.to_owned(),
+            used,
+        };
         Self {
-            why: format!(
-                "has an `exclude` entry, `{text}`, that excludes nothing of this table's selection"
-            ),
-            selects,
+            nothing: (!selects).then(|| "selects nothing after `exclude`".to_owned()),
+            parts: exclude.enumerate().map(part).collect(),
         }
+    }
+
+    /// Why a table names nothing, or a part of it does nothing: `tables` is the table with each
+    /// value of its names, or the one table without. A part does nothing when none of them uses
+    /// it and one says so. Also the table the reason is of, and whether one selects something.
+    pub(crate) fn unmatched(tables: &[&Self]) -> Option<(usize, String, bool)> {
+        let parts = tables.iter().flat_map(|table| &table.parts);
+        let used: FxHashSet<_> = parts.filter(|part| part.used).map(|part| part.at).collect();
+        let idle = |(at, table): (usize, &&Self)| {
+            let idle = table.parts.iter().filter(|part| !used.contains(&part.at));
+            Some((at, Part::why(&Vec::from_iter(idle))?))
+        };
+        let selects = tables.iter().any(|table| table.nothing.is_none());
+        let nothing = || Some((0, tables.first()?.nothing.clone()?));
+        let idle = tables.iter().enumerate().find_map(idle);
+        let (at, why) = idle.or_else(|| nothing().filter(|_| !selects))?;
+        Some((at, why, selects))
     }
 }
 
@@ -198,17 +265,16 @@ impl TableSelector {
         })
     }
 
-    /// Why the table selects nothing, or one of its `exclude` entries removes nothing; `None`
-    /// when neither holds.
-    pub(crate) fn unmatched(
+    /// What the table selects of the classes `all`.
+    pub(crate) fn selection(
         &self,
         cx: &CheckContext<'_>,
         all: &ContractClasses,
         subclasses: Subclasses,
-    ) -> Option<Unselected> {
+    ) -> Selection {
         let selected = match self.keys.narrowed(cx, all) {
             Ok(named) => with_subclasses(cx, named, subclasses),
-            Err(why) => return Some(Unselected::nothing(format!("selects no class: {why}"))),
+            Err(why) => return Selection::nothing(format!("selects no class: {why}")),
         };
         let removed = selections(&self.nodes, cx, all, subclasses);
         let mut left = selected.clone();
@@ -216,12 +282,9 @@ impl TableSelector {
             left.retain(|fqn| !removed[*e].contains(fqn));
         }
         let selects = !left.is_empty();
-        let removes_nothing = |e: usize| !selected.iter().any(|fqn| removed[e].contains(fqn));
-        match self.exclude.iter().find(|(_, e)| removes_nothing(*e)) {
-            Some((text, _)) => Some(Unselected::excluding_nothing(text, selects)),
-            None => (!selects)
-                .then(|| Unselected::nothing("selects nothing after `exclude`".to_owned())),
-        }
+        let removes = |e: usize| selected.iter().any(|fqn| removed[e].contains(fqn));
+        let exclude = (self.exclude.iter()).map(|(text, e)| (text.as_str(), removes(*e)));
+        Selection::after_exclude(exclude, selects)
     }
 }
 
@@ -1010,9 +1073,8 @@ impl FunctionSelector {
             .collect()
     }
 
-    /// Why the table selects no function, or one of its `exclude` entries removes nothing;
-    /// `None` when neither holds. `all`: the project's functions.
-    pub(crate) fn unmatched(&self, project: &ProjectDecls, all: &[&FuncKey]) -> Option<Unselected> {
+    /// What the table selects of `all`, the project's functions.
+    pub(crate) fn selection(&self, project: &ProjectDecls, all: &[&FuncKey]) -> Selection {
         let mut kept: Vec<&FuncKey> = all.to_vec();
         let mut said: Vec<String> = Vec::new();
         for given in self.keys.given() {
@@ -1026,14 +1088,14 @@ impl FunctionSelector {
                 _ => format!("`{key} = {values}`"),
             };
             if count == 0 {
-                return Some(Unselected::nothing(if said.is_empty() {
+                return Selection::nothing(if said.is_empty() {
                     format!("selects no function: {named} names none")
                 } else {
                     format!(
                         "selects no function: {}, {named} none of them",
                         said.join(", ")
                     )
-                }));
+                });
             }
             said.push(if said.is_empty() {
                 format!(
@@ -1052,11 +1114,9 @@ impl FunctionSelector {
         }
         let judged: Vec<Vec<bool>> = kept.iter().map(|k| self.judged(project, k)).collect();
         let selects = !judged.iter().all(|j| self.excluded(j));
-        match (self.exclude.iter()).find(|(_, e)| !judged.iter().any(|j| j[*e])) {
-            Some((text, _)) => Some(Unselected::excluding_nothing(text, selects)),
-            None => (!selects)
-                .then(|| Unselected::nothing("selects nothing after `exclude`".to_owned())),
-        }
+        let removes = |e: usize| judged.iter().any(|j| j[e]);
+        let exclude = (self.exclude.iter()).map(|(text, e)| (text.as_str(), removes(*e)));
+        Selection::after_exclude(exclude, selects)
     }
 }
 

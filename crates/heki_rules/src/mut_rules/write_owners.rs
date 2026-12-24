@@ -307,7 +307,7 @@ fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfig
                 index,
             ));
         rules.push(OwnerRule {
-            label: heki_env::contract_label(&rule.name),
+            label: (cx.config.sources).label("write-owners", index, &rule.name),
             targets,
             external: FunctionMatchers::new(external, "write-owners.targets")?,
             allowance,

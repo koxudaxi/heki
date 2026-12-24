@@ -12,6 +12,7 @@ use heki_env::{
 use rustc_hash::FxHashMap;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -413,11 +414,13 @@ impl OwnerMarks {
     }
 }
 
-/// The marks of one allowing key of a contract that judges its allowances.
+/// The marks of one allowing key of a contract table that judges its allowances.
 #[derive(Debug)]
 struct KeyMarks {
     kind: &'static str,
-    contract: usize,
+    /// The contracts of the table, by position: several when it holds names, and an entry is used
+    /// when one of them uses it.
+    contracts: Range<usize>,
     key: &'static str,
     marks: Arc<[AtomicBool]>,
     /// The slot of its first entry.
@@ -458,13 +461,17 @@ impl AllowanceUses {
         let judged = (contracts(config).into_iter())
             .filter(|c| judges(c.judged) && selection.is_enabled(c.kind.rule));
         for c in judged {
+            let contracts = config.sources.of_one_table(c.kind.kind, c.index);
+            if contracts.start != c.index {
+                continue;
+            }
             for (&key, entries) in c.kind.keys.iter().zip(c.lists) {
                 let entries = entries.texts();
                 if !entries.is_empty() {
                     let first = keys.last().map_or(0, |k| k.first + k.marks.len() as u32);
                     keys.push(KeyMarks {
                         kind: c.kind.kind,
-                        contract: c.index,
+                        contracts: contracts.clone(),
                         key,
                         marks: entries.iter().map(|_| AtomicBool::new(false)).collect(),
                         first,
@@ -540,8 +547,8 @@ impl AllowanceUses {
 
     /// The marks of `key` of the contract at `contract` of `kind`.
     fn key(&self, kind: &str, contract: usize, key: &str) -> EntryMarks {
-        let found =
-            (self.keys.iter()).find(|k| k.kind == kind && k.contract == contract && k.key == key);
+        let found = (self.keys.iter())
+            .find(|k| k.kind == kind && k.contracts.contains(&contract) && k.key == key);
         EntryMarks(found.map(|k| KeyRef {
             marks: Arc::clone(&k.marks),
             first: k.first,
@@ -590,6 +597,9 @@ impl AllowanceUses {
         let mut out = Vec::new();
         for c in contracts(config) {
             let kind = c.kind.kind;
+            if sources.of_one_table(kind, c.index).start != c.index {
+                continue;
+            }
             for (&key, entries) in c.kind.keys.iter().zip(c.lists) {
                 let entries = entries.texts();
                 // A contract that does not judge its allowances, or an empty key, has no marks.
@@ -868,7 +878,7 @@ unused-allowances = "warning"
         let (dir, uses) = attributed("judged_marks");
         let at = |i: usize| {
             let k = &uses.keys[i];
-            (uses.key(k.kind, k.contract, k.key), k.first)
+            (uses.key(k.kind, k.contracts.start, k.key), k.first)
         };
         let ((shared, first), (file, second)) = (at(0), at(1));
         let _shared = Judging::shared();
@@ -903,7 +913,7 @@ unused-allowances = "warning"
     fn a_mark_outside_every_judgment_fails() {
         let (dir, uses) = attributed("unjudged_marks");
         let k = &uses.keys[0];
-        let marks = uses.key(k.kind, k.contract, k.key);
+        let marks = uses.key(k.kind, k.contracts.start, k.key);
         std::fs::remove_dir_all(&dir).unwrap();
         marks.set(0);
     }

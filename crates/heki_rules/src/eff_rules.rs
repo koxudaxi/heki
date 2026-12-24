@@ -2378,11 +2378,6 @@ pub(crate) enum EnvironmentUse {
     Random,
 }
 
-/// `effect boundary `name``.
-fn boundary_label(name: &str) -> String {
-    format!("effect boundary {}", heki_env::contract_label(name))
-}
-
 /// The project's resolved call edges: what the bare searches of `unused-allowances` are
 /// budgeted by.
 fn project_call_edges(cx: &CheckContext<'_>) -> usize {
@@ -2476,7 +2471,10 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
         let mut contract = BoundaryContract {
             index,
             name: b.name.clone(),
-            label: boundary_label(&b.name),
+            label: format!(
+                "effect boundary {}",
+                (cx.config.sources).label("effect-boundaries", index, &b.name)
+            ),
             scopes,
             passed_to: passed_to.into_iter().cloned().collect(),
             effects,

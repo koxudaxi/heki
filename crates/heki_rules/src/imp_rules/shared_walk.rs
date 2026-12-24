@@ -29,7 +29,7 @@ use super::{
 };
 use crate::{CheckContext, RuleConfigError};
 use heki_effect::imports::{ImportGraph, ModuleRef, Timing};
-use heki_env::{EntryPlace, contract_label};
+use heki_env::EntryPlace;
 use heki_ir::walk::dominators::{UNREACHED, immediate_dominators};
 use heki_ir::walk::{Answer, Budget, Visit, reach_breadth_first};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -678,7 +678,7 @@ pub(crate) fn unjudged_importers(
         return Ok(Vec::new());
     }
     let rules = &cx.config.import_boundaries;
-    let contracts = ImportContracts::new(rules, None, Some(cx.decls))?;
+    let contracts = ImportContracts::new(cx.config, None, Some(cx.decls))?;
     let graph = ImportGraph::build(cx.index.files.values(), cx.decls);
     let end = graph.module_count();
     let mut run = Run {
@@ -710,7 +710,11 @@ pub(crate) fn unjudged_importers(
         found.push(UnjudgedImporters {
             contract: format!(
                 "the `import-boundaries` contract {}",
-                contract_label(&rules[contract.rule].name)
+                (cx.config.sources).label(
+                    "import-boundaries",
+                    contract.rule,
+                    &rules[contract.rule].name
+                )
             ),
             contract_at: (cx
                 .config

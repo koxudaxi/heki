@@ -8149,7 +8149,7 @@ pub(crate) fn mut203<'c>(
             .map(|name| FunctionMatcher::outside_names(cx.kb, name, context))
             .collect::<Result<_, _>>()?;
         rules.push(ReadOwnerRule {
-            label: heki_env::contract_label(&rule.name),
+            label: (cx.config.sources).label("read-owners", index, &rule.name),
             targets,
             external: FunctionMatchers::new(external, context)?,
             allowance: Allowance::new(

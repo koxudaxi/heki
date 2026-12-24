@@ -63,6 +63,7 @@ docs_pages! {
     Contracts => "configuration/#contracts",
     MigratingContracts => "contracts/migrating/#removed-forms-and-keys",
     ContractNames => "contracts/#naming-a-contract",
+    SegmentNames => "contracts/advanced/#one-contract-for-each-package",
     WriteOwners => "configuration/#write-owners",
     ReadOwners => "configuration/#read-owners",
     CallOwners => "configuration/#call-owners",
@@ -861,7 +862,7 @@ fn table_derived_name(
     let mut entries = Vec::with_capacity(len);
     entries.push(first);
     entries.resize_with(len, String::new);
-    Some(crate::derived_name(table, &entries))
+    Some(crate::contract_names::derived_name(table, &entries))
 }
 
 fn subject_head_and_len(subject: &toml_edit::Item) -> Option<(String, usize)> {

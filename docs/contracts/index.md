@@ -283,6 +283,9 @@ mirrors](walk-mirrors.md) shows it on an example of its own.
   `entry-packages`, and `producers`, which fails the run, and a warning in the other keys
   ([Entries that match nothing](governance.md#entries-that-match-nothing)).
 
+- A `{name}` between two dots, as in `shop.{domain}.models.*`, makes the table one contract for each
+  package at that place ([One contract for each package](advanced.md#one-contract-for-each-package)).
+
 [How contracts apply](advanced.md#how-contracts-apply) gives every rule of matching, globs and
 private names included.
 

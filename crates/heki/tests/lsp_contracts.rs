@@ -8,7 +8,7 @@
 mod common;
 
 use common::Project;
-use common::lsp::{Lsp, codes, uri};
+use common::lsp::{Lsp, codes, uri, uri_in};
 use serde_json::{Value, json};
 
 const CONFIG: &str = r#"[[read-owners]]
@@ -212,4 +212,61 @@ fn lsp_keeps_a_read_through_an_import_name_the_module_starts_to_bind_again() {
     });
     assert_eq!(codes(&diags), ["EFF201"], "{diags:#?}");
     lsp.stop(true);
+}
+
+/// A table with `{domain}` stands for a contract for each domain: a file of a new one, saved or
+/// reported by the watcher, brings its contract, and closing one that is gone takes it away.
+#[test]
+fn a_new_domain_brings_its_contract() {
+    let p = Project::new("lsp_contract_names");
+    let model = "class State:\n    value = 0\n";
+    let user = "from org.d01.model import State\n\n\ndef put(state: State) -> None:\n    state.value = 1\n";
+    p.write(
+        "heki.toml",
+        "[[write-owners]]\nname = \"state\"\ntargets = [\"org.{domain}.model.State.*\"]\nallowed-writers = [\"org.{domain}.store.*\"]\n",
+    )
+    .write("org/d00/model.py", model)
+    .write("user.py", user);
+    let (reporter, new) = (
+        uri(&p.dir.join("user.py")),
+        uri_in(&p.dir, "org/d01/model.py"),
+    );
+    let mut lsp = Lsp::start(&p.dir, &["server", "--stdio"]);
+    lsp.request(
+        "initialize",
+        json!({"processId": null, "rootUri": uri(&p.dir), "capabilities": {}}),
+    );
+    lsp.notify("initialized", json!({}));
+    lsp.ready();
+    lsp.open(&reporter, user);
+    lsp.diagnostics(&reporter, <[Value]>::is_empty);
+
+    let watched = |lsp: &mut Lsp, kind: u8| {
+        lsp.notify(
+            "workspace/didChangeWatchedFiles",
+            json!({"changes": [{"uri": new, "type": kind}]}),
+        );
+    };
+    p.write("org/d01/model.py", model);
+    watched(&mut lsp, 1);
+    let diags = lsp.diagnostics(&reporter, |d| !d.is_empty());
+    assert_eq!(codes(&diags), vec!["MUT201"]);
+    let message = diags[0]["message"].as_str().unwrap();
+    assert!(message.contains("`state[d01]`"), "{message}");
+    std::fs::remove_file(p.dir.join("org/d01/model.py")).unwrap();
+    watched(&mut lsp, 3);
+    lsp.diagnostics(&reporter, <[Value]>::is_empty);
+
+    // A new document that is saved, then closed after its file is gone.
+    lsp.open(&new, "");
+    p.write("org/d01/model.py", model);
+    save(&mut lsp, &p, "org/d01/model.py", 2, model);
+    let diags = lsp.diagnostics(&reporter, |d| !d.is_empty());
+    assert_eq!(codes(&diags), vec!["MUT201"]);
+    std::fs::remove_file(p.dir.join("org/d01/model.py")).unwrap();
+    lsp.notify(
+        "textDocument/didClose",
+        json!({"textDocument": {"uri": new}}),
+    );
+    lsp.diagnostics(&reporter, <[Value]>::is_empty);
 }

@@ -3,8 +3,8 @@
 
 use super::{
     CatalogInputs, DiscoveredFile, ExcludeSet, NestedTrees, ProjectEnv, ProjectError,
-    ProjectSources, ScopeRules, canonical, canonical_or_given, ignore_rules, ignore_scope,
-    is_excluded, relative_path,
+    ProjectOptions, ProjectSources, ScopeRules, canonical, canonical_or_given, ignore_rules,
+    ignore_scope, is_excluded, relative_path,
 };
 use heki_effect::{ModuleLayout, ProjectTree};
 use rustc_hash::FxHashMap;
@@ -32,8 +32,14 @@ impl ProjectSources {
     pub fn read_in(tree: &ProjectTree, run: &ProjectSources<()>) -> Result<Self, ProjectError> {
         let (root, cfg) = (&run.env.root, &run.env.cfg);
         let layout = ModuleLayout::detect_in(root, cfg, tree);
-        let env = run.env.with(layout, CatalogInputs::new(root, cfg)?);
-        Self::discover(env, &run.paths, None, tree)
+        let mut env = run.env.with(layout, CatalogInputs::new(root, cfg)?);
+        env.cfg = cfg.as_written().clone();
+        let opts = ProjectOptions {
+            paths: &run.paths,
+            tree: Some(tree),
+            ..ProjectOptions::default()
+        };
+        Self::discover(env, &opts)
     }
 }
 

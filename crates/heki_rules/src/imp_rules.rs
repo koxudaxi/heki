@@ -40,8 +40,8 @@ use heki_effect::imports::{
     Target, Timing, path_cuts,
 };
 use heki_effect::{AccessKind, DeclKeys, ProjectDecls};
+use heki_env::HekiConfig;
 use heki_env::modes::{self, MODULE_READS, REACH, TYPE_CHECKING};
-use heki_env::{HekiConfig, ImportBoundaryRule};
 use heki_ir::walk::{Answer, Budget, ReadLog, Visit, reach_breadth_first};
 use layers::{LAYERS, LayerStep};
 use patterns::{
@@ -433,10 +433,10 @@ fn indexed<T>(
 }
 
 impl<'c> ImportContracts<'c> {
-    /// The contracts of `rules`, marking the allowances that allow an import in `uses`, with
+    /// The contracts of `config`, marking the allowances that allow an import in `uses`, with
     /// `decls` telling the modules of the project and the names they bind.
     fn new(
-        rules: &'c [ImportBoundaryRule],
+        config: &'c HekiConfig,
         uses: Option<&AllowanceUses>,
         decls: Option<&ProjectDecls>,
     ) -> Result<Self, RuleConfigError> {
@@ -444,7 +444,7 @@ impl<'c> ImportContracts<'c> {
         let (mut importers, mut every_module, mut exempt) = (Vec::new(), Vec::new(), Vec::new());
         let (mut imports, mut ignored) = (Vec::new(), Vec::new());
         let mut judged = Vec::new();
-        for (r, rule) in rules.iter().enumerate() {
+        for (r, rule) in config.import_boundaries.iter().enumerate() {
             judged.extend((LayerStep::all_of(rule)?.into_iter()).map(|layer| (r, rule, layer)));
         }
         for (c, (r, rule, layer)) in judged.into_iter().enumerate() {
@@ -547,7 +547,7 @@ impl<'c> ImportContracts<'c> {
             contracts.push(ImportContract {
                 rule: r,
                 layer,
-                label: heki_env::contract_label(&rule.name),
+                label: (config.sources).label("import-boundaries", r, &rule.name),
                 note: rule.message.as_deref(),
                 allowed,
                 allow_imports: &rule.allow_imports,
@@ -1085,11 +1085,7 @@ pub(crate) fn imp201_imp202(
     if !judges_imports(cx.config, cx.selection) {
         return Ok(());
     }
-    let contracts = ImportContracts::new(
-        &cx.config.import_boundaries,
-        cx.allowance_uses,
-        Some(cx.decls),
-    )?;
+    let contracts = ImportContracts::new(cx.config, cx.allowance_uses, Some(cx.decls))?;
     let walks = (contracts.contracts.iter()).any(|c| c.reach != Reach::Statement);
     let checked: FxHashSet<&str> = (cx.units.iter())
         .map(|u| u.input.module_name.as_str())
@@ -1122,9 +1118,9 @@ pub(crate) fn imp201_imp202(
         (c.marks.excluded.is_on() && contracts.exempts_importers(k))
             || (c.reach != Reach::Statement && c.marks.allowed.is_on())
     });
-    let bare_rules = without_allowances(&cx.config.import_boundaries);
-    let bare = (probes)
-        .then(|| ImportContracts::new(&bare_rules, None, Some(cx.decls)))
+    let bare_config = probes.then(|| without_allowances(cx.config));
+    let bare = (bare_config.as_ref())
+        .map(|config| ImportContracts::new(config, None, Some(cx.decls)))
         .transpose()?;
     let mut run = Run {
         cx,
@@ -1150,7 +1146,7 @@ pub(crate) fn imp201_imp202(
         c.reach != Reach::Statement && (c.marks.allowed.is_on() || contracts.judges_pairs(k))
     });
     let unmarked = (marking)
-        .then(|| ImportContracts::new(&cx.config.import_boundaries, None, Some(cx.decls)))
+        .then(|| ImportContracts::new(cx.config, None, Some(cx.decls)))
         .transpose()?;
     let mut reporting = Run {
         cx,
@@ -1183,15 +1179,14 @@ pub(crate) fn imp201_imp202(
     Ok(())
 }
 
-/// The `import-boundaries` contracts `rules` with their allowing keys empty.
-fn without_allowances(rules: &[ImportBoundaryRule]) -> Vec<ImportBoundaryRule> {
-    (rules.iter())
-        .map(|r| ImportBoundaryRule {
-            allow_imports: Vec::new(),
-            exclude: Vec::new(),
-            ..r.clone()
-        })
-        .collect()
+/// `config` with the allowing keys of its `import-boundaries` contracts empty.
+fn without_allowances(config: &HekiConfig) -> HekiConfig {
+    let mut out = config.clone();
+    for rule in &mut out.import_boundaries {
+        rule.allow_imports.clear();
+        rule.exclude.clear();
+    }
+    out
 }
 
 /// Mark the importer patterns of the `exclude` of each contract that judges its allowances whose
@@ -2117,7 +2112,7 @@ pub fn walking_importers<'m, T>(
     modules: impl IntoIterator<Item = (&'m str, T)>,
 ) -> Result<Vec<T>, RuleConfigError> {
     // Which modules a contract judges reads no imported name.
-    let contracts = ImportContracts::new(&config.import_boundaries, None, None)?;
+    let contracts = ImportContracts::new(config, None, None)?;
     let walking = |c: &usize| contracts.contracts[*c].reach != Reach::Statement;
     Ok((modules.into_iter())
         .filter(|(module, _)| contracts.judging(module).iter().any(walking))

@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 /// `cfg` with every candidate declared after its own contracts, the ownership contracts with
 /// `unresolved = "unique"`: the configuration of the contract trial.
 pub(in crate::recommend) fn trial_config(cfg: &HekiConfig, generated: &Generated) -> HekiConfig {
-    let mut trial = cfg.clone();
+    let mut trial = cfg.as_written().clone();
     for candidate in &generated.candidates {
         let mut entry = candidate.entry.clone();
         entry.set_unresolved(true);

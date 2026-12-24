@@ -1,0 +1,1005 @@
+//! The `{name}` segments of the contract patterns end to end: a table with one stands for a
+//! contract for each module at its place, and is one table in every report.
+
+mod common;
+
+use common::Project;
+use serde_json::Value;
+use std::collections::BTreeSet;
+
+fn diagnostics(p: &Project, args: &[&str]) -> Vec<Value> {
+    let (code, out, err) = p.check(&[&["--output-format", "json"], args].concat());
+    assert!(code == 0 || code == 1, "{code}: {out}\n{err}");
+    serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"))
+}
+
+/// What `heki check` says on stderr of the entries of the contracts.
+fn warnings(p: &Project) -> Vec<String> {
+    let (code, _, err) = p.check(&["--output-format", "json"]);
+    assert!(code == 0 || code == 1, "{code}: {err}");
+    (err.lines().filter(|line| line.contains(" entry `")))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// `heki check` of the configuration `text`, which is an error: what it says.
+fn error(p: &Project, text: &str) -> String {
+    p.write("heki.toml", text);
+    let (code, _, err) = p.check(&[]);
+    assert_eq!(code, 2, "{text}\n{err}");
+    err
+}
+
+const MODEL: &str = "\
+class State:
+    def __init__(self) -> None:
+        self.total = 0
+        self.cache: dict[str, int] = {}
+
+
+class Index:
+    def refresh(self) -> None:
+        self.at = 1
+
+
+def load() -> dict[str, int]:
+    return SHARED
+
+
+SHARED: dict[str, int] = {}
+";
+
+/// The packages of the drawn project: the domains, whose modules are written alike, and two
+/// modules beside them.
+const DOMAINS: [&str; 4] = ["d00", "d01", "d02", "billing"];
+
+/// A project where the code of each domain uses the state, the functions, and the modules of
+/// domains drawn from `seed`, its own among them.
+fn drawn(name: &str, seed: u64) -> Project {
+    let p = Project::new(name);
+    p.write("org/__init__.py", "").write("org/utils.py", "");
+    let mut state = seed;
+    let mut below = |n: usize| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        (state >> 33) as usize % n
+    };
+    for domain in DOMAINS {
+        p.write(&format!("org/{domain}/__init__.py"), "")
+            .write(&format!("org/{domain}/model.py"), MODEL)
+            .write(
+                &format!("org/{domain}/db.py"),
+                "def run() -> int:\n    return 1\n",
+            );
+        for module in ["store", "api", "core"] {
+            let mut text = String::new();
+            let mut body = String::new();
+            let mut imported = BTreeSet::new();
+            for i in 0..4 {
+                let of = DOMAINS[below(DOMAINS.len())];
+                if imported.insert(of) {
+                    text += &format!("import org.{of}.db\nimport org.{of}.model\n");
+                }
+                let act = ["state.total = 1", "print(state.cache)", "state.total += 2"][below(3)];
+                body += &format!(
+                    "\n\ndef use_{i}(state: org.{of}.model.State, index: org.{of}.model.Index) -> None:\n    {act}\n    org.{of}.db.run()\n    org.{of}.model.load().clear()\n"
+                );
+                if below(2) == 0 {
+                    body += "    index.refresh()\n";
+                }
+            }
+            p.write(&format!("org/{domain}/{module}.py"), &(text + &body));
+        }
+    }
+    p
+}
+
+/// One table of each kind that takes names. `NAME` ends the name of each.
+const TABLES: [&str; 8] = [
+    "[[write-owners]]
+name = \"write-stateNAME\"
+targets = [\"org.{domain}.model.State.total\"]
+allowed-writers = [\"org.{domain}.store.*\"]
+message = \"ask the store of {domain}\"
+",
+    "[[read-owners]]
+name = \"read-stateNAME\"
+targets = [{ classes = { modules = [\"org.{domain}.model\"], subclasses-of = [\"org.{domain}.model.State\"] }, attributes = \"cache\" }]
+allowed-readers = [{ modules = [\"org.{domain}.{store,api}\"] }]
+",
+    "[[call-owners]]
+name = \"run-queriesNAME\"
+targets = [\"org.{domain}.db.run\"]
+allowed-callers = [\"org.{domain}.*\"]
+",
+    "[[invalidation]]
+name = \"index-totalNAME\"
+targets = [\"org.{domain}.model.State.total\"]
+invalidators = [\"org.{domain}.model.Index.refresh\"]
+allowed-writers = [\"org.{domain}.store.*\"]
+",
+    "[[effect-boundaries]]
+name = \"core-writesNAME\"
+scopes = [\"org.{domain}.core.*\"]
+forbid-writes = [\"org.{domain}.model.State.*\"]
+",
+    "[[readonly-returns]]
+name = \"sharedNAME\"
+producers = [\"org.{domain}.model.load\"]
+",
+    "[[import-boundaries]]
+name = \"apart-dbNAME\"
+importers = [\"org.{domain}.core\"]
+forbid-imports = [\"org.*.db\"]
+allow-imports = [\"org.{domain}.db\"]
+",
+    "[[import-boundaries]]
+name = \"stackNAME\"
+layers = [\"org.{domain}.api\", { modules = [\"org.{domain}.store\", \"org.{domain}.core\"] }, \"org.{domain}.db\"]
+",
+];
+
+/// Every key of the reports, but where the contract is, with the values of the names out of the
+/// contracts' names: a target may start with one (`core-writes[d00]:org.d00.model.State.total`).
+fn comparable(mut found: Vec<Value>) -> Vec<Value> {
+    let of_table = |name: &str| match name.split_once('[') {
+        Some((table, rest)) => format!("{table}{}", rest.split_once(']').unwrap().1),
+        None => name.to_owned(),
+    };
+    for d in &mut found {
+        d.as_object_mut().unwrap().remove("contract_locations");
+        d["target"] = of_table(d["target"].as_str().unwrap()).into();
+        for contract in d["contracts"].as_array_mut().into_iter().flatten() {
+            contract["name"] = of_table(contract["name"].as_str().unwrap()).into();
+        }
+    }
+    found
+}
+
+/// The oracle: a table with a name reports what the tables written by hand for each value do, in
+/// all seven kinds.
+#[test]
+fn a_table_with_a_name_equals_the_tables_written_by_hand() {
+    let lint = "[lint]\nunmatched-contract-entries = \"ignore\"\n";
+    let named: String = TABLES.concat().replace("NAME", "");
+    let hand: String = (TABLES.iter())
+        .flat_map(|table| {
+            ["billing", "d00", "d01", "d02", "utils"].map(|value| {
+                (table.replace("{domain}", value)).replace("NAME", &format!("[{value}]"))
+            })
+        })
+        .collect();
+    let mut rules: BTreeSet<String> = BTreeSet::new();
+    for seed in 0..6 {
+        let p = drawn("names_by_hand", seed);
+        p.write("heki.toml", &format!("{hand}{lint}"));
+        let expected = comparable(diagnostics(&p, &[]));
+        p.write("heki.toml", &format!("{named}{lint}"));
+        let found = comparable(diagnostics(&p, &[]));
+        for (named, by_hand) in found.iter().zip(&expected) {
+            assert_eq!(named, by_hand, "seed {seed}");
+        }
+        assert_eq!(found.len(), expected.len(), "seed {seed}");
+        rules.extend((expected.iter()).map(|d| d["rule_code"].as_str().unwrap().to_owned()));
+    }
+    let every = [
+        "EFF201", "IMP201", "MUT201", "MUT202", "MUT203", "MUT204", "MUT208",
+    ];
+    assert!(every.iter().all(|r| rules.contains(*r)), "{rules:?}");
+}
+
+/// Each report as `path:line contract message`.
+fn told(p: &Project) -> Vec<String> {
+    let of = |d: &Value| {
+        let names: Vec<&str> = (d["contracts"].as_array().into_iter().flatten())
+            .map(|c| c["name"].as_str().unwrap())
+            .collect();
+        format!(
+            "{}:{} [{}] {}",
+            d["path"].as_str().unwrap(),
+            d["line"],
+            names.join(", "),
+            d["message"].as_str().unwrap()
+        )
+    };
+    diagnostics(p, &[]).iter().map(of).collect()
+}
+
+const DOMAIN_STATE: &str = "[[write-owners]]
+name = \"domain-state\"
+targets = [\"org.{domain}.model.State.*\"]
+allowed-writers = [\"org.{domain}.store.*\"]
+";
+
+/// A domain `name` whose store writes its own state, and the state of the domain `other`.
+fn domain(p: &Project, name: &str, other: &str) {
+    p.write(&format!("org/{name}/__init__.py"), "")
+        .write(
+            &format!("org/{name}/model.py"),
+            "class State:\n    value = 0\n",
+        )
+        .write(
+            &format!("org/{name}/store.py"),
+            &format!(
+                "from org.{name}.model import State\nfrom org.{other}.model import State as Other\n\n\ndef own(state: State) -> None:\n    state.value = 1\n\n\ndef cross(state: Other) -> None:\n    state.value = 1\n"
+            ),
+        );
+}
+
+/// Two domains, the first writing the state of the second.
+fn two_domains(name: &str) -> Project {
+    let p = Project::new(name);
+    p.write("org/__init__.py", "").write("org/utils.py", "");
+    domain(&p, "d00", "d01");
+    domain(&p, "d01", "d01");
+    p.write("heki.toml", DOMAIN_STATE);
+    p
+}
+
+const CROSS_OF_D00: &str = "org/d00/store.py:10 [domain-state] `cross` writes `org.d01.model.State.value` (by attribute) outside the write owners of `domain-state[d01]`";
+
+#[test]
+fn a_write_from_another_domain_is_reported_with_the_value() {
+    let p = two_domains("names_cross");
+    let found = told(&p);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].starts_with(CROSS_OF_D00), "{found:?}");
+    assert_eq!(warnings(&p), [""; 0]);
+    // The contract is one table, at one place.
+    let [report] = &diagnostics(&p, &[])[..] else {
+        panic!("one report");
+    };
+    let places = report["contract_locations"].as_array().unwrap();
+    let at: Vec<(&Value, &str)> = (places.iter())
+        .map(|p| (&p["line"], p["message"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        at,
+        [
+            (&1.into(), "write-owners contract `domain-state`"),
+            (&3.into(), "`targets` entry `org.{domain}.model.State.*`"),
+        ]
+    );
+}
+
+/// Each pair of values that a module has is a contract, and no other pair.
+#[test]
+fn two_names_stand_for_the_pairs_the_modules_have() {
+    let p = two_domains("names_pairs");
+    p.write("org/d01/extra.py", "class State:\n    value = 0\n")
+        .write(
+            "org/d00/extra_user.py",
+            "from org.d01.extra import State\n\n\ndef use(state: State) -> None:\n    state.value = 1\n",
+        )
+        .write(
+            "heki.toml",
+            "[[write-owners]]\nname = \"parts\"\ntargets = [\"org.{domain}.{part}.State.*\"]\nallowed-writers = [\"org.{domain}.store.*\"]\nmessage = \"{part} of {domain} is for its store, {not} others\"\n",
+        );
+    let found = told(&p);
+    let labels: Vec<&str> = (found.iter())
+        .map(|m| m.split("write owners of ").nth(1).unwrap())
+        .collect();
+    assert!(labels[0].starts_with("`parts[d01, extra]`"), "{found:?}");
+    assert!(labels[1].starts_with("`parts[d01, model]`"), "{found:?}");
+    assert_eq!(labels.len(), 2, "{found:?}");
+    let help = diagnostics(&p, &[])[0]["help"].clone();
+    assert_eq!(help, "extra of d01 is for its store, {not} others");
+}
+
+/// The alternatives keep their meaning beside a name, and a module named with a character of the
+/// glob syntax is no value.
+#[test]
+fn alternatives_are_no_names() {
+    let p = two_domains("names_alternatives");
+    p.write(
+        "heki.toml",
+        "[[write-owners]]\nname = \"w\"\ntargets = [\"org.{d00,d01}.model.State.*\"]\nallowed-writers = [\"org.{d00,d01}.store.own\"]\n",
+    );
+    let glob = told(&p);
+    assert_eq!(glob.len(), 2, "{glob:?}");
+    assert!(glob[0].contains("write owners of `w`"), "{glob:?}");
+    p.write(
+        "org/{{cookiecutter.x}}/model.py",
+        "class State:\n    value = 0\n",
+    )
+    .write("heki.toml", DOMAIN_STATE);
+    let found = told(&p);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].starts_with(CROSS_OF_D00), "{found:?}");
+}
+
+/// A name with no value, in a part of a segment, after a glob, or in a kind that takes none.
+#[test]
+fn a_name_that_can_have_no_value_is_an_error() {
+    let p = two_domains("names_errors");
+    let err = error(
+        &p,
+        &DOMAIN_STATE.replace("org.{domain}.store", "org.{region}.store"),
+    );
+    assert!(
+        err.contains(
+            "`{region}` in `allowed-writers` of write-owners `domain-state`, whose `targets` do not hold it"
+        ),
+        "{err}"
+    );
+    assert!(err.contains("heki.toml:4:"), "{err}");
+    assert!(
+        err.contains("contracts/advanced/#one-contract-for-each-package"),
+        "{err}"
+    );
+    for (from, to, message) in [
+        (
+            "State.*\"]",
+            "State.*\", \"org.shared.State.*\"]",
+            "`targets` entry `org.shared.State.*` of write-owners `domain-state` does not hold `{domain}`, as another entry does",
+        ),
+        (
+            "org.{domain}.model",
+            "org.{domain}_api.model",
+            "`{domain}` in `org.{domain}_api.model.State.*` of write-owners `domain-state` is a part of a segment: a name stands for a whole one",
+        ),
+        (
+            "org.{domain}.model",
+            "*.{domain}.model",
+            "`*` before `{domain}` in `*.{domain}.model.State.*`, in `targets` of write-owners `domain-state`: the segments before a name are written out",
+        ),
+        (
+            "org.{domain}.store",
+            "*.{domain}.store",
+            "`*` before `{domain}` in `*.{domain}.store.*`, in `allowed-writers` of write-owners `domain-state`: the segments before a name are written out",
+        ),
+    ] {
+        let err = error(&p, &DOMAIN_STATE.replacen(from, to, 1));
+        assert!(err.contains(message), "{err}");
+    }
+    let err = error(
+        &p,
+        "[[walk-mirrors]]\nname = \"same\"\nhome = \"org.d00.store.own\"\nmirrors = [\"org.{domain}.store.own\"]\n",
+    );
+    assert!(err.contains("`{domain}` in walk-mirrors `same`"), "{err}");
+    // A pattern that is wrong for every value is an error before the names have one.
+    for targets in ["org.{domain}.State.[a", "gone.{domain}.State.[a"] {
+        let table = format!(
+            "[[invalidation]]\nname = \"bad\"\ntargets = [\"{targets}\"]\ninvalidators = [\"org.d00.store.own\"]\n"
+        );
+        let err = error(&p, &table);
+        assert!(
+            err.contains("invalid glob `[a` in invalidation.targets"),
+            "{err}"
+        );
+    }
+}
+
+/// Both limits: the values of one table, and the bits of the `invalidation` contracts, whose
+/// error says that a name makes them.
+#[test]
+fn too_many_values_are_an_error() {
+    let p = Project::new("names_many");
+    for i in 0..257 {
+        p.write(&format!("org/m{i}.py"), "class State:\n    value = 0\n");
+    }
+    let table = |kind: &str, extra: &str| {
+        format!(
+            "[[{kind}]]\nname = \"every-module\"\ntargets = [\"org.{{module}}.State.*\"]\n{extra}"
+        )
+    };
+    let err = error(&p, &table("write-owners", ""));
+    assert!(
+        err.contains("`{module}` of write-owners `every-module` stands for 257 values in the analyzed files, more than 256"),
+        "{err}"
+    );
+    std::fs::remove_file(p.dir.join("org/m256.py")).unwrap();
+    let err = error(
+        &p,
+        &table(
+            "invalidation",
+            "invalidators = [\"org.{module}.refresh\"]\n",
+        ),
+    );
+    assert!(
+        err.contains("256 `invalidation` contracts, with one for each value of `{module}`; at most 64 are supported"),
+        "{err}"
+    );
+}
+
+/// An entry with a name is one entry: it names nothing, or allows nothing, when it does for no
+/// value, and is told once, as it is written.
+#[test]
+fn an_entry_is_told_once_for_every_value() {
+    let p = two_domains("names_entries");
+    let table = "[[write-owners]]
+name = \"domain-state\"
+targets = [\"org.{domain}.model.State.*\"]
+allowed-writers = [
+    \"org.{domain}.store.own\",
+    \"org.{domain}.store.{own,gone}\",
+    \"org.{domain}.stoer.*\",
+]
+unused-allowances = \"warning\"
+";
+    p.write("heki.toml", table);
+    // `own` of every domain is used, and no domain has the others.
+    let found = warnings(&p);
+    let of = |entry: &str| -> Vec<&String> {
+        (found.iter())
+            .filter(|w| w.contains(&format!("entry `{entry}`")))
+            .collect()
+    };
+    let gone = of("org.{domain}.store.{own,gone}");
+    assert!(
+        gone.len() == 1
+            && gone[0].contains(
+                "lists `org.{domain}.store.gone`, which names nothing for any value of `{domain}` (for `d00`: names no "
+            ),
+        "{found:?}"
+    );
+    let stoer = of("org.{domain}.stoer.*");
+    assert!(
+        stoer.iter().all(|w| w.contains("domain-state`")) && !stoer.is_empty(),
+        "{found:?}"
+    );
+    assert!(of("org.{domain}.store.own").is_empty(), "{found:?}");
+    assert!(
+        !found.iter().any(|w| w.contains("entry `org.d")),
+        "{found:?}"
+    );
+    // One domain with the module is enough.
+    p.write("org/d01/stoer.py", "def f() -> None: ...\n");
+    let found = warnings(&p);
+    assert!(
+        !(found.iter()).any(|w| w.contains("stoer") && w.contains("names no")),
+        "{found:?}"
+    );
+}
+
+/// The layers and the packages named alone of a table with a name are told once, the layers with
+/// the first module that two of them name.
+#[test]
+fn a_package_named_alone_is_told_once() {
+    let p = two_domains("names_alone");
+    p.write(
+        "heki.toml",
+        "[[import-boundaries]]\nname = \"stack\"\nlayers = [\"org.{domain}.store\", \"org.{domain}\", \"org.{domain}.*\"]\n",
+    );
+    let found = warnings(&p);
+    let twice: Vec<&String> = (found.iter())
+        .filter(|w| w.contains("which the layer"))
+        .collect();
+    assert_eq!(twice.len(), 2, "{found:?}");
+    for (told, layer) in twice.iter().zip(["org.d00", "org.d00.store"]) {
+        let words = format!(
+            "`org.{{domain}}.*` of import-boundaries `stack` (from heki.toml:3; contract at heki.toml:1) names `{layer}`, which the layer `{layer}` holds already"
+        );
+        assert!(told.contains(&words), "{found:?}");
+    }
+}
+
+/// A new domain is guarded by itself: its reports are new, and the recorded ones stay.
+#[test]
+fn a_new_domain_has_its_own_contract() {
+    let p = two_domains("names_new_domain");
+    let baseline = ["--baseline", "b.toml"];
+    let (code, out, err) = p.check(&["--baseline", "b.toml", "--update-baseline"]);
+    assert_eq!(code, 0, "{out}\n{err}");
+    let recorded = p.read("b.toml");
+    assert!(recorded.contains("domain-state"), "{recorded}");
+    assert_eq!(diagnostics(&p, &baseline).len(), 0);
+    domain(&p, "d02", "d00");
+    let found = diagnostics(&p, &baseline);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let message = found[0]["message"].as_str().unwrap();
+    assert!(message.contains("`domain-state[d00]`"), "{message}");
+    assert_eq!(found[0]["path"], "org/d02/store.py");
+    // The table's name records it, and the entries there were stay as they are.
+    let (code, out, err) = p.check(&[
+        "--baseline",
+        "b.toml",
+        "--update-baseline",
+        "--record-contract",
+        "domain-state",
+    ]);
+    assert_eq!(code, 0, "{out}\n{err}");
+    let now = p.read("b.toml");
+    assert!(recorded.lines().all(|line| now.contains(line)), "{now}");
+    assert_eq!(diagnostics(&p, &baseline).len(), 0);
+    // Nobody may write the state of a domain without a store, which is no warning.
+    p.write("org/d03/model.py", "class State:\n    value = 0\n")
+        .write(
+            "org/d03/api.py",
+            "from org.d03.model import State\n\n\ndef own(state: State) -> None:\n    state.value = 1\n",
+        );
+    let found = diagnostics(&p, &baseline);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(warnings(&p), [""; 0]);
+}
+
+/// The defaults tables and the groups are written out before the names have values.
+#[test]
+fn defaults_and_groups_hold_names() {
+    let p = two_domains("names_defaults");
+    p.write(
+        "heki.toml",
+        "[write-owners-defaults]\nallowed-writers = [\"@stores\", \"org.{domain}.gone.*\"]\n\n[groups]\nstores = [\"org.{domain}.store.*\"]\n\n[[write-owners]]\nname = \"domain-state\"\ntargets = [\"org.{domain}.model.State.*\"]\n",
+    );
+    let found = told(&p);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].starts_with(CROSS_OF_D00), "{found:?}");
+    let found = warnings(&p);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].contains(
+            "`allowed-writers` entry `org.{domain}.gone.*` of write-owners `domain-state`"
+        ),
+        "{found:?}"
+    );
+}
+
+/// A table with a name is one row of the summary, its counts over every value.
+#[test]
+fn the_summary_has_one_row_for_a_table() {
+    let p = two_domains("names_summary");
+    p.write(
+        "heki.toml",
+        &format!(
+            "{DOMAIN_STATE}\n[[import-boundaries]]\nname = \"stack\"\nlayers = [\"org.{{domain}}.store\", \"org.{{domain}}.model\"]\n"
+        ),
+    );
+    let run = ["inspect", "--contracts", "--output-format", "json"];
+    let (code, out, err) = p.heki(&run);
+    assert_eq!(code, 0, "{out}\n{err}");
+    let report: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(report["total"]["tables"], 2, "{report:#}");
+    let [state, stack] = &report["contracts"].as_array().unwrap()[..] else {
+        panic!("{report:#}");
+    };
+    assert_eq!(state["name"], "domain-state");
+    let entries = state["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{state:#}");
+    assert_eq!(entries[0]["entry"], "org.{domain}.store.*");
+    assert_eq!(
+        (&entries[0]["used"], &entries[0]["matches"]),
+        (&true.into(), &true.into()),
+        "{state:#}"
+    );
+    assert_eq!(entries[0]["granularity"], "module");
+    let layers = stack["layers"].as_array().unwrap();
+    assert_eq!(layers[0]["entry"], "org.{domain}.store");
+    assert_eq!(layers[0]["modules"], 2);
+    assert_eq!(stack["in_no_layer"]["modules"], 4, "{stack:#}");
+}
+
+/// `heki inspect` of a function lists a table once, with what it is to the contract of any value:
+/// a writer the one allows, and reported by the other.
+#[test]
+fn a_function_has_the_roles_of_every_value() {
+    let p = two_domains("names_roles");
+    let (code, out, err) = p.heki(&["inspect", "org.d00.store.cross", "--output-format", "json"]);
+    assert_eq!(code, 0, "{out}\n{err}");
+    let report: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        report["contracts"],
+        serde_json::json!([{"kind": "write-owners", "name": "domain-state", "roles": ["allowed-writer", "reported"]}]),
+        "{report:#}"
+    );
+}
+
+/// Under `unresolved = "report"` each value judges an access on an object of unknown class, and
+/// one access is one report of the table.
+#[test]
+fn an_access_of_unknown_class_is_one_report() {
+    let p = two_domains("names_unresolved");
+    p.write(
+        "org/loose.py",
+        "def put(state) -> None:\n    state.value = 1\n",
+    );
+    p.write(
+        "heki.toml",
+        &format!("{DOMAIN_STATE}unresolved = \"report\"\n"),
+    );
+    let found: Vec<Value> = (diagnostics(&p, &[]).into_iter())
+        .filter(|d| d["rule_code"] == "MUT205")
+        .collect();
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(
+        found[0]["contracts"],
+        serde_json::json!([{"kind": "write-owners", "name": "domain-state"}])
+    );
+}
+
+/// A run over part of the project has the values of the files it reads.
+#[test]
+fn a_run_over_a_part_has_the_domains_of_its_files() {
+    let p = two_domains("names_part");
+    let hand = ["d00", "d01"].map(|domain| {
+        (DOMAIN_STATE.replace("{domain}", domain))
+            .replace("domain-state", &format!("domain-state[{domain}]"))
+    });
+    for part in [
+        &["org/d00"][..],
+        &["org/d00/store.py"],
+        &["org/d00", "org/d01/model.py"],
+    ] {
+        p.write("heki.toml", &hand.concat());
+        let expected = comparable(diagnostics(&p, part));
+        p.write("heki.toml", DOMAIN_STATE);
+        assert_eq!(comparable(diagnostics(&p, part)), expected, "{part:?}");
+    }
+}
+
+/// The packages `names` of `org`, each with the modules `modules`: a path below it and its text,
+/// where `{d}` stands for the package.
+fn packages(p: &Project, names: &[&str], modules: &[(&str, &str)]) {
+    p.write("org/__init__.py", "");
+    for name in names {
+        p.write(&format!("org/{name}/__init__.py"), "");
+        for (path, text) in modules {
+            p.write(&format!("org/{name}/{path}"), &text.replace("{d}", name));
+        }
+    }
+}
+
+const STATE: &str = "class State:\n    def __init__(self) -> None:\n        self.total = 0\n";
+const OWN: &str =
+    "from org.{d}.model import State\n\n\ndef own(state: State) -> None:\n    state.total = 1\n";
+
+/// An entry that names nothing for any value is told, though each value has a reason of its own.
+#[test]
+fn an_entry_is_unmatched_for_another_reason_in_each_value() {
+    let p = Project::new("names_reasons");
+    packages(&p, &["orders"], &[("model.py", STATE)]);
+    packages(&p, &["billing"], &[("api.py", "")]);
+    p.write(
+        "heki.toml",
+        "[[write-owners]]\nname = \"state\"\ntargets = [\"org.{domain}.model.State.typo\"]\n",
+    );
+    let (code, _, err) = p.check(&[]);
+    assert_eq!(code, 1, "{err}");
+    let found = warnings(&p);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let told = "`targets` entry `org.{domain}.model.State.typo` of write-owners `state` (from heki.toml:3; contract at heki.toml:1) names nothing for any value of `{domain}` (for `billing`: ";
+    assert!(found[0].contains(told), "{found:?}");
+    // The parts of a selector table are told apart: each of the two names something for a value.
+    let table = |exclude: &str| {
+        format!(
+            "[[write-owners]]\nname = \"state\"\ntargets = [{{ classes = {{ modules = [\"org.{{domain}}.*\"] }}, attributes = \"*\", exclude = [{exclude}] }}]\n"
+        )
+    };
+    packages(
+        &p,
+        &["billing"],
+        &[("model.py", "class Rate:\n    value = 0\n    more = 0\n")],
+    );
+    packages(
+        &p,
+        &["orders"],
+        &[("rate.py", "class Rate:\n    other = 0\n")],
+    );
+    let each = "\"org.{domain}.model.State.total\", \"org.{domain}.model.Rate.value\"";
+    p.write("heki.toml", &table(each));
+    assert_eq!(warnings(&p), [""; 0]);
+    p.write(
+        "heki.toml",
+        &table(&format!("{each}, \"org.{{domain}}.model.Rate.gone\"")),
+    );
+    let found = warnings(&p);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].contains("has a part that names nothing for any value of `{domain}` (for `"),
+        "{found:?}"
+    );
+}
+
+/// A part of a selector table is one of the table for every value: it is unused when no value uses
+/// it and one could, and the reason is of that part. A value for which the table selects nothing
+/// before its `exclude` entries says nothing of them.
+#[test]
+fn a_part_of_a_table_is_judged_over_every_value() {
+    let class = |name: &str, members: &[&str]| {
+        let members = members.iter().map(|m| format!("    {m} = 0\n"));
+        format!("class {name}:\n{}\n\n", String::from_iter(members))
+    };
+    let all = "classes = \"org.{d}.model.S\", attributes = \"*\"";
+    let nested = "classes = { modules = [\"org.{d}.model\"], exclude = [\"org.{d}.model.Ignore\"] }, attributes = \"*\"";
+    let cases = [
+        // Each alternative names a member in one package, and nothing is left in either.
+        (
+            [class("S", &["x"]), class("S", &["y"])],
+            "classes = \"org.{d}.model.S\", attributes = \"{x,y}\", exclude = [\"org.{d}.model.S.*\"]"
+                .to_owned(),
+            "names nothing for any value of `{d}` (for `a`: selects nothing after `exclude`)",
+        ),
+        // The entry takes all there is in one package.
+        (
+            [class("S", &["x"]), class("S", &["y"])],
+            format!("{all}, exclude = [\"org.{{d}}.model.S.x\"]"),
+            "",
+        ),
+        // The entry of the table and that of its `classes` table are each used in one package.
+        (
+            [
+                class("S", &["x", "y"]),
+                class("Ignore", &["z"]) + &class("S", &["y"]),
+            ],
+            format!("{nested}, exclude = [\"org.{{d}}.model.S.x\"]"),
+            "",
+        ),
+        // No package uses the last entry.
+        (
+            [class("S", &["x", "k"]), class("S", &["y", "k"])],
+            format!(
+                "{all}, exclude = [\"org.{{d}}.model.S.y\", \"org.{{d}}.model.S.x\", \"org.{{d}}.model.S.z\"]"
+            ),
+            "has a part that names nothing for any value of `{d}` (for `a`: has an `exclude` entry, `org.a.model.S.z`, that excludes nothing of this table's selection)",
+        ),
+        // One package has no class to exclude anything of.
+        (
+            [class("S", &["x", "k"]), class("Other", &["x"])],
+            format!("{all}, exclude = [\"org.{{d}}.model.S.x\"]"),
+            "",
+        ),
+    ];
+    for (i, (models, table, told)) in cases.iter().enumerate() {
+        let p = Project::new(&format!("names_parts_{i}"));
+        for (name, model) in ["a", "b"].iter().zip(models) {
+            packages(&p, &[name], &[("model.py", model)]);
+        }
+        p.write(
+            "heki.toml",
+            &format!("[[write-owners]]\nname = \"w\"\ntargets = [{{ {table} }}]\n"),
+        );
+        let (code, _, err) = p.check(&[]);
+        assert_eq!(code, i32::from(!told.is_empty()), "{table}\n{err}");
+        let found = warnings(&p);
+        assert_eq!(found.len(), usize::from(!told.is_empty()), "{found:?}");
+        assert!(found.iter().all(|w| w.contains(told)), "{found:?}");
+    }
+}
+
+/// The reason keeps that the code may give a class any attribute.
+#[test]
+fn an_attribute_the_code_may_name_at_run_time_is_told_as_such() {
+    let p = Project::new("names_run_time");
+    let fill = "\n\ndef fill(state: State, name: str) -> None:\n    setattr(state, name, 1)\n";
+    packages(&p, &["a", "b"], &[("model.py", &format!("{STATE}{fill}"))]);
+    p.write(
+        "heki.toml",
+        "[lint]\nunmatched-contract-entries = \"error\"\n\n[[write-owners]]\nname = \"state\"\ntargets = [\"org.{domain}.model.State.typo\"]\nallowed-writers = [\"*\"]\n",
+    );
+    let found = warnings(&p);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let reason =
+        "`org.a.model.State` in the analyzed files, unless it is one the code names at run time)";
+    assert!(found[0].ends_with(reason), "{found:?}");
+}
+
+/// Only a package or a module an import can name is a value: a directory or a file may be named
+/// by other text.
+#[test]
+fn a_value_is_a_name_an_import_can_write() {
+    let p = Project::new("names_importable");
+    packages(&p, &["bad/a", "good"], &[("model.py", STATE)]);
+    // Windows takes no `>` in the name of a file.
+    #[cfg(unix)]
+    p.write("org/a->b.py", "");
+    p.write("org/bad..py", "x = 1\n")
+        .write("org/two words.py", "")
+        .write(
+            "heki.toml",
+            "[[write-owners]]\nname = \"state\"\ntargets = [\"org.bad.{domain}.model.State.typo\"]\n",
+        );
+    let found = warnings(&p);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("(for `a`: names no "), "{found:?}");
+    p.write(
+        "heki.toml",
+        "[[import-boundaries]]\nname = \"no-os\"\nimporters = [\"org.{part}\"]\nexclude = [\"org.{part}\"]\nforbid-imports = [\"os\"]\n",
+    );
+    assert_eq!(diagnostics(&p, &[]).len(), 0);
+}
+
+/// A table whose names have no value is no contract: its text is no glob that code may match. Its
+/// entries are told, and it stays a row of the summary.
+#[test]
+fn a_table_without_values_is_no_contract() {
+    let p = Project::new("names_without_values");
+    p.write(
+        "org.py",
+        "import time\n\n\nclass domain:\n    def run(self) -> None:\n        time.sleep(1)\n",
+    )
+    .write(
+        "heki.toml",
+        "[[effect-boundaries]]\nname = \"quiet\"\nscopes = [\"org.{domain}.run\"]\nforbid = [\"sleep\"]\nallow-calls = [\"org.{domain}.run\", \"org.gone\"]\n",
+    );
+    assert_eq!(told(&p), [""; 0]);
+    let found = warnings(&p);
+    let why = "holds `{domain}`, which has no value in the analyzed files";
+    assert_eq!(found.len(), 2, "{found:?}");
+    for (key, told) in ["scopes", "allow-calls"].iter().zip(&found) {
+        assert!(
+            told.contains(&format!("`{key}` entry `org.{{domain}}.run`")),
+            "{found:?}"
+        );
+        assert!(told.contains(why), "{found:?}");
+    }
+    let report = summary(&p);
+    let [quiet] = &report["contracts"].as_array().unwrap()[..] else {
+        panic!("{report:#}");
+    };
+    let entries = quiet["entries"].as_array().unwrap();
+    assert_eq!(entries[0]["entry"], "org.{domain}.run", "{quiet:#}");
+    assert_eq!(entries[0]["matches"], false, "{quiet:#}");
+    // Every module is in none of the layers.
+    p.write(
+        "heki.toml",
+        "[[import-boundaries]]\nname = \"stack\"\nlayers = [\"org.{domain}.api\", \"org.{domain}.db\"]\n",
+    );
+    let stack = &summary(&p)["contracts"][0];
+    assert_eq!(stack["in_no_layer"]["modules"], 1, "{stack:#}");
+    assert_eq!(stack["in_no_layer"]["examples"][0], "org", "{stack:#}");
+}
+
+/// An entry of a table that is no contract is not judged, and takes nothing from the same entry
+/// of a table that is one, whichever comes first.
+#[test]
+fn an_entry_is_told_of_the_tables_that_are_contracts() {
+    let p = Project::new("names_shared_entry");
+    p.write("app.py", "class State:\n    value = 0\n");
+    let table = |name: &str, targets: &str| {
+        format!(
+            "[[write-owners]]\nname = \"{name}\"\ntargets = [\"{targets}\"]\nallowed-writers = [\"app.typo\"]\n"
+        )
+    };
+    let tables = [
+        table("none", "gone.{domain}.State.value"),
+        table("one", "app.State.value"),
+    ];
+    for order in [[0, 1], [1, 0]] {
+        p.write("heki.toml", &order.map(|i| tables[i].as_str()).concat());
+        let found = warnings(&p);
+        let typo: Vec<&String> = found.iter().filter(|w| w.contains("`app.typo`")).collect();
+        assert_eq!(typo.len(), 1, "{found:?}");
+        assert!(
+            typo[0].contains(" of write-owners `one` (from"),
+            "{found:?}"
+        );
+    }
+}
+
+fn summary(p: &Project) -> Value {
+    let (code, out, err) = p.heki(&["inspect", "--contracts", "--output-format", "json"]);
+    assert_eq!(code, 0, "{out}\n{err}");
+    serde_json::from_str(&out).unwrap()
+}
+
+/// `guarded-by` is an entry like the others: one value with the lock is enough.
+#[test]
+fn a_lock_names_something_when_it_does_for_a_value() {
+    let p = Project::new("names_lock");
+    packages(&p, &["billing"], &[("model.py", STATE)]);
+    let locked = format!("import threading\n\n\n{STATE}        self.lock = threading.Lock()\n");
+    packages(&p, &["orders"], &[("model.py", &locked)]);
+    let table = |lock: &str| {
+        format!(
+            "[[write-owners]]\nname = \"state\"\ntargets = [\"org.{{domain}}.model.State.total\"]\nallowed-writers = [\"*\"]\nguarded-by = \"org.{{domain}}.model.State.{lock}\"\n"
+        )
+    };
+    p.write("heki.toml", &table("lock"));
+    assert_eq!(warnings(&p), [""; 0]);
+    p.write("heki.toml", &table("gone"));
+    let found = warnings(&p);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].contains("`guarded-by` entry `org.{domain}.model.State.gone` of write-owners `state` (contract at heki.toml:1) names nothing for any value of `{domain}`"),
+        "{found:?}"
+    );
+}
+
+/// A package named as another segment of the entry: the text of the entry stays its writer's.
+#[test]
+fn a_value_that_is_also_a_literal_segment_is_told_as_written() {
+    let p = Project::new("names_literal");
+    packages(
+        &p,
+        &["store", "a"],
+        &[("model.py", STATE), ("store.py", OWN)],
+    );
+    p.write(
+        "heki.toml",
+        "[lint]\nunmatched-contract-entries = \"error\"\n\n[[write-owners]]\nname = \"state\"\ntargets = [\"org.{domain}.model.State.total\"]\nallowed-writers = [\"org.{domain}.store.{own,gone}\"]\n",
+    );
+    let found = warnings(&p);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].contains("lists `org.{domain}.store.gone`, which names nothing for any value"),
+        "{found:?}"
+    );
+}
+
+/// An allowance is covered when another one covers it for every value.
+#[test]
+fn an_allowance_is_covered_for_every_value_or_not() {
+    let p = Project::new("names_covered");
+    packages(
+        &p,
+        &["orders", "billing"],
+        &[("model.py", STATE), ("store.py", OWN)],
+    );
+    let cross = "\n\ndef cross(state: Other) -> None:\n    state.total = 2\n";
+    let own = OWN.replace("{d}", "billing");
+    p.write(
+        "org/billing/store.py",
+        &format!("from org.orders.model import State as Other\n{own}{cross}"),
+    )
+    .write(
+        "heki.toml",
+        "[[write-owners]]\nname = \"state\"\ntargets = [\"org.{domain}.model.State.total\"]\nallowed-writers = [\"org.{domain}.store.*\", \"org.billing.store.cross\", \"org.{domain}.store.own\"]\n",
+    );
+    let report = summary(&p);
+    let entries = report["contracts"][0]["entries"].as_array().unwrap();
+    let covered: Vec<&Value> = entries.iter().map(|e| &e["covered_by"]).collect();
+    assert_eq!(covered[0], &Value::Null, "{report:#}");
+    assert_eq!(covered[1], &Value::Null, "{report:#}");
+    assert_eq!(covered[2], "org.{domain}.store.*", "{report:#}");
+}
+
+/// The summary counts what is written: a table once for the defaults it takes, and a module once
+/// for a layer, however many values name it.
+#[test]
+fn the_summary_counts_tables_and_layers_as_written() {
+    let p = Project::new("names_counts");
+    packages(&p, &["a", "b", "c"], &[("model.py", STATE)]);
+    packages(&p, &["other"], &[("foo.py", "")]);
+    packages(&p, &["solo"], &[("api.py", "")]);
+    p.write(
+        "heki.toml",
+        "[write-owners-defaults]\nunused-allowances = \"warning\"\n\n[[write-owners]]\nname = \"named\"\ntargets = [\"org.{d}.model.State.total\"]\nunused-allowances = \"ignore\"\n\n[[write-owners]]\nname = \"one\"\ntargets = [\"org.a.model.State.total\"]\nunused-allowances = \"error\"\n\n[[import-boundaries]]\nname = \"stack\"\nlayers = [{ modules = [\"org.{d}.foo\", \"org.other.{d}\"] }, \"org.{d}.api\"]\n",
+    );
+    let report = summary(&p);
+    let defaults = &report["defaults"][0];
+    assert_eq!(defaults["tables"], 2, "{defaults:#}");
+    let stack = &report["contracts"][2];
+    let modules: Vec<&Value> = (stack["layers"].as_array().unwrap().iter())
+        .map(|layer| &layer["modules"])
+        .collect();
+    assert_eq!(modules, [1, 1], "{stack:#}");
+}
+
+/// The proposals of a project whose defaults hold a name are tables the configuration reads:
+/// one that would inherit the name without holding it is left out.
+#[test]
+fn a_proposal_that_would_inherit_a_name_is_left_out() {
+    let p = Project::new("names_recommend");
+    packages(&p, &["a"], &[("model.py", STATE), ("store.py", OWN)]);
+    let read = "from pkg.models import Box\n\n\ndef read(b: Box):\n    return b.fixed, b.items\n";
+    p.write("pkg/__init__.py", "")
+        .write(
+            "pkg/models.py",
+            "class Box:\n    def __init__(self):\n        self.fixed = 1\n        self.items = []\n\n\ndef push(b: Box, x):\n    b.items.append(x)\n",
+        )
+        .write("pkg/r1.py", read)
+        .write("pkg/r2.py", read);
+    let config = |default: &str| {
+        format!(
+            "[write-owners-defaults]\nallowed-writers = [\"{default}\"]\n\n[[write-owners]]\nname = \"state\"\ntargets = [\"org.{{domain}}.model.State.total\"]\n"
+        )
+    };
+    let mut proposed = Vec::new();
+    for default in ["org.a.store.*", "org.{domain}.store.*"] {
+        p.write("heki.toml", &config(default));
+        let (code, out, err) = p.heki(&["recommend", "--output-format", "json"]);
+        assert_eq!(code, 0, "{out}\n{err}");
+        let report: Value = serde_json::from_str(&out).unwrap();
+        let toml = report["config_toml"].as_str().unwrap();
+        p.write("heki.toml", &format!("{}\n{toml}", config(default)));
+        let (code, out, err) = p.check(&[]);
+        assert!(code < 2, "{toml}\n{out}\n{err}");
+        proposed.push(toml.to_owned());
+    }
+    assert!(proposed[0].contains("pkg.models.Box.fixed"), "{proposed:?}");
+    assert!(
+        !proposed[1].contains("pkg.models.Box.fixed"),
+        "{proposed:?}"
+    );
+    assert!(proposed[1].contains("pkg.models.Box.*"), "{proposed:?}");
+}

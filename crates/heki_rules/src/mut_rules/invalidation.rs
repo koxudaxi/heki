@@ -25,6 +25,10 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
         return Ok(());
     }
     let names = ConfigContracts::new(cx.config, cx.kb)?;
+    let label = |c: usize| {
+        let rule = &cx.config.invalidation[c];
+        (cx.config.sources).label("invalidation", c, &rule.name)
+    };
     let sites = cx.sites_by_caller();
     let covers = CoveredAfter::new(cx.index);
     let exempt: Vec<Exemption<'_>> = (names.invalidations.iter().enumerate())
@@ -123,7 +127,7 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
                             "`{}` writes `{named}` ({}){via} and returns on some path without calling an invalidator of {}",
                             key.qualname,
                             u.kind.describe(),
-                            heki_env::contract_label(&rule.name)
+                            label(usize::from(u.contract))
                         )
                     },
                     || heki_effect::owned_chain(&u.via_chain),

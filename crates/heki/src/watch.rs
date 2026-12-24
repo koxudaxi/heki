@@ -569,6 +569,10 @@ pub(crate) fn run(args: &CheckArgs, styles: &Stylesheet) -> Result<ExitCode> {
             report.failure = None;
             report.apply(ws, &files, &now_files);
             files = now_files;
+            // The next poll loads the project again, and shows its reports.
+            if ws.reload_cause().is_some() {
+                continue;
+            }
         } else {
             continue;
         }

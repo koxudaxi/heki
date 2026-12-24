@@ -1059,7 +1059,7 @@ pub(crate) fn mut204<'c>(
         let operation = (0..texts.len()).filter(|&t| texts[t].in_operation);
         let guarded = (Arc::clone(&targets.functions), operation.collect());
         rules.push(CallOwnerRule {
-            label: heki_env::contract_label(&rule.name),
+            label: (cx.config.sources).label("call-owners", index, &rule.name),
             targets,
             allowance: Allowance::new(
                 &AllowanceKeys {

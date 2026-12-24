@@ -1157,3 +1157,56 @@ fn a_cached_run_names_an_imported_file_left_out_since() {
         assert_eq!(err.contains(said), named, "{package}{importer}: {err}");
     }
 }
+
+/// The domains a `{name}` of a contract table stands for are a part of the configuration: a new
+/// one analyzes the whole project, and an edit in a known one does not.
+#[test]
+fn a_cached_run_after_a_domain_comes_or_goes_prints_what_a_run_with_no_cache_prints() {
+    let p = project("cache_oracle_names");
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"domain-state\"\ntargets = [\"org.{{domain}}.model.State.*\"]\nallowed-writers = [\"org.{{domain}}.store.*\"]\nunused-allowances = \"warning\"\n"
+        ),
+    );
+    let model = "class State:\n    value = 0\n";
+    let writes = |domain: &str| {
+        format!(
+            "from org.{domain}.model import State\n\n\ndef put(state: State) -> None:\n    state.value = 1\n"
+        )
+    };
+    p.write("org/d00/model.py", model)
+        .write("org/d01/model.py", model)
+        .write("org/d00/store.py", &writes("d00"));
+    run_steps(
+        &p,
+        &[
+            step(
+                "a store writes the state of another domain",
+                vec![write("org/d00/store.py", writes("d01"))],
+                Way::Warm(&["org/d00/store.py"]),
+            ),
+            step(
+                "a file in a known domain",
+                vec![write("org/d01/store.py", writes("d01"))],
+                Way::Warm(&["org/d01/store.py"]),
+            ),
+            step(
+                "a new domain",
+                vec![write("org/d02/model.py", model)],
+                Way::Cold,
+            ),
+            step(
+                "a store writes its state",
+                vec![write("org/d00/store.py", writes("d02"))],
+                Way::Warm(&["org/d00/store.py"]),
+            ),
+            step(
+                "the domain goes",
+                vec![Edit::Remove("org/d02/model.py")],
+                // The cache still has the analysis under the domains there are now.
+                Way::Warm(&["org/d00/store.py"]),
+            ),
+        ],
+    );
+}

@@ -27,6 +27,7 @@ use heki_effect::{
     BLOCKING_EFFECTS, ContractClass, ContractSharing, Contracts, FuncKey, ITEMS_ATTR, OptInFacts,
     OverrideRoles, ProjectDecls, TypedWrites,
 };
+pub use heki_env::segments::MAX_INVALIDATIONS;
 use heki_env::{
     AttributeEntry, CallOwnerTarget, ClassEntry, FunctionEntry, HekiConfig, PassedTo, ScopeEntry,
 };
@@ -34,9 +35,6 @@ use heki_kb::{EffectiveEcosystemKb, EnvironmentAccess, EnvironmentWrite};
 use heki_semantic::mangling;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::{Arc, Mutex, PoisonError};
-
-/// The most `invalidation` contracts a configuration may declare (one bit each).
-pub const MAX_INVALIDATIONS: usize = 64;
 
 /// One `invalidation` contract's patterns.
 #[derive(Debug)]
@@ -418,6 +416,11 @@ impl ConfigContracts {
             return Err(RuleConfigError::TooManyInvalidations(
                 config.invalidation.len(),
             ));
+        }
+        // What is wrong with a pattern as written is so for every value of its names, and when
+        // they have none.
+        if config.holds_names() {
+            Self::new(config.as_written(), kb)?;
         }
         let mut invalidations = Vec::new();
         for rule in &config.invalidation {
@@ -1657,7 +1660,9 @@ impl<'c> ContractRoles<'c> {
     /// outside its owners is reported where it happens.
     pub fn of(&self, key: &FuncKey, reports: &[&Diagnostic]) -> Vec<ContractRole> {
         let config = self.config;
-        let mut out = Vec::new();
+        let mut out: Vec<ContractRole> = Vec::new();
+        // The place of the last contract in `out`.
+        let mut last = 0;
         let reported = |kind: &str, place: usize| {
             reports.iter().any(|d| {
                 contract_table_of_rule(&d.rule_code) == Some(kind)
@@ -1669,12 +1674,22 @@ impl<'c> ContractRoles<'c> {
                 if reported(kind, place) {
                     roles.push("reported");
                 }
-                if !roles.is_empty() {
-                    out.push(ContractRole {
+                if roles.is_empty() {
+                    return;
+                }
+                let of_table = config.sources.of_one_table(kind, place);
+                let before = std::mem::replace(&mut last, place);
+                match out.last_mut() {
+                    // The contracts of a table with names are one to its reader.
+                    Some(role) if role.kind == kind && of_table.contains(&before) => {
+                        roles.retain(|r| !role.roles.contains(r));
+                        role.roles.append(&mut roles);
+                    }
+                    _ => out.push(ContractRole {
                         kind,
                         name: name.to_owned(),
                         roles,
-                    });
+                    }),
                 }
             };
         let owner_roles = |a: &Allowance, allowed: &'static str, forbidden: &'static str| {

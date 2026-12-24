@@ -10,6 +10,7 @@ pub use places::TablePlaces;
 
 use crate::defaults::SUFFIX;
 use crate::problem::{LineStarts, line_column, settings_root, tables_at};
+use crate::segments::{Instances, with_values};
 use crate::selector;
 use crate::settings_files;
 use crate::{ConfigError, ConfigLayout, Docs, HekiConfig, Problem, Setting};
@@ -136,6 +137,10 @@ pub struct ConfigSources {
     /// The defaults tables of every file, each as a contract of its kind, read by
     /// [`HekiConfig::defaults_tables`].
     defaults: Option<Box<WrittenDefaults>>,
+    /// The contracts the tables with `{name}` segments stand for
+    /// ([`crate::segments::with_names`]): the places above are those of the written tables,
+    /// which the lookups below answer with.
+    pub(crate) instances: Instances,
 }
 
 /// The defaults tables of every file in file order, as the `[[kind]]` tables of one text
@@ -159,7 +164,7 @@ impl ConfigSources {
         position: usize,
     ) -> Option<&EntryPlace> {
         self.places
-            .get(&(kind.to_owned(), table, key.to_owned()))?
+            .get(&(kind.to_owned(), self.written(kind, table), key.to_owned()))?
             .get(position)?
             .as_ref()
     }
@@ -171,16 +176,26 @@ impl ConfigSources {
 
     /// Where the contract at `table` (in configuration order) of the kind `kind` is defined.
     pub fn contract(&self, kind: &str, table: usize) -> Option<&DefinedAt> {
-        Some(&self.contracts.get(&(kind.to_owned(), table))?.table)
+        Some(&self.places_of(kind, table)?.table)
     }
 
-    /// The key of that contract whose list holds the entry `entry`, and where the entry is
-    /// defined: its first place, in the keys' order.
-    pub fn entry_named(&self, kind: &str, table: usize, entry: &str) -> Option<(&str, &DefinedAt)> {
-        let contract = self.contracts.get(&(kind.to_owned(), table))?;
-        (contract.entries.iter()).find_map(|(key, entries)| {
-            let (_, at) = entries.iter().find(|(text, _)| text == entry)?;
-            Some((key.as_str(), at))
+    fn places_of(&self, kind: &str, table: usize) -> Option<&ContractPlaces> {
+        (self.contracts).get(&(kind.to_owned(), self.written(kind, table)))
+    }
+
+    /// The key of that contract whose list holds the entry `entry`, the entry as written, and
+    /// where it is defined: its first place, in the keys' order.
+    pub fn entry_named(
+        &self,
+        kind: &str,
+        table: usize,
+        entry: &str,
+    ) -> Option<(&str, &str, &DefinedAt)> {
+        (self.places_of(kind, table)?.entries.iter()).find_map(|(key, entries)| {
+            let values = self.values(kind, table);
+            let (text, at) = (entries.iter())
+                .find(|(text, _)| text == entry || with_values(text, values) == entry)?;
+            Some((key.as_str(), text.as_str(), at))
         })
     }
 
@@ -188,7 +203,7 @@ impl ConfigSources {
     /// table, or the defaults table it takes the key from, writes them, a group as its `@name`
     /// entry.
     pub fn written_subject(&self, kind: &str, table: usize, key: &str) -> Option<&[String]> {
-        let contract = self.contracts.get(&(kind.to_owned(), table))?;
+        let contract = self.places_of(kind, table)?;
         let (_, entries) = contract.subjects.iter().find(|(k, _)| k == key)?;
         Some(entries)
     }
@@ -209,7 +224,7 @@ impl ConfigSources {
         key: &str,
         position: usize,
     ) -> Option<(&str, &DefinedAt)> {
-        let contract = self.contracts.get(&(kind.to_owned(), table))?;
+        let contract = self.places_of(kind, table)?;
         let (_, entries) = contract.entries.iter().find(|(k, _)| k == key)?;
         entries.get(position).map(|(text, at)| (text.as_str(), at))
     }
@@ -1184,6 +1199,7 @@ pub(crate) fn fold(files: &[File], root: &Path) -> Result<Folded, ConfigError> {
         contracts: BTreeMap::new(),
         lambda_tables: Vec::new(),
         defaults: None,
+        instances: Instances::default(),
     };
     let defined = Defined {
         files,

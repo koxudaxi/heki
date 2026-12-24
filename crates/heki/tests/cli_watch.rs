@@ -1421,3 +1421,77 @@ fn watch_warns_about_an_unresolved_setting_whose_rule_is_ignored() {
     assert!(!lines.contains(&warning("r")), "{lines:#?}");
     child.wait_with_output().unwrap();
 }
+
+/// A file of a new domain makes a contract of the table with `{domain}`: the project is loaded
+/// again before its reports are shown, and again when the domain goes.
+#[test]
+fn watch_reloads_when_a_name_of_a_contract_gets_or_loses_a_value() {
+    let p = Project::new("watch_names");
+    p.write(
+        "heki.toml",
+        "[[write-owners]]\nname = \"state\"\ntargets = [\"org.{domain}.model.State.*\"]\nallowed-writers = [\"org.{domain}.store.*\"]\n",
+    )
+    .write("org/d00/model.py", "class State:\n    value = 0\n")
+    .write(
+        "user.py",
+        "from org.d01.model import State\n\n\ndef put(state: State) -> None:\n    state.value = 1\n",
+    );
+    let (child, rx) = spawn_watch(&p, &["--output-format", "concise"], "2");
+    wait_for(&rx, "[heki watch] 0 diagnostic(s) in 2 file(s)");
+    p.write("org/d01/model.py", "class State:\n    value = 0\n");
+    wait_for(&rx, "[heki watch] 1 diagnostic(s) in 3 file(s)");
+    std::fs::remove_file(p.dir.join("org/d01/model.py")).unwrap();
+    wait_for(&rx, "[heki watch] 0 diagnostic(s) in 2 file(s)");
+    let (status, _) = finish(child);
+    assert_eq!(status.code(), Some(0));
+}
+
+/// More values than a table may have, or more `invalidation` contracts than there may be, are an
+/// error, on start and after a change, that ends when one of them goes.
+#[test]
+fn watch_checks_again_when_a_name_has_fewer_values_than_the_limit() {
+    let state = "[[write-owners]]\nname = \"state\"\ntargets = [\"org.{module}.State.*\"]\nallowed-writers = [\"org.{module}\"]\n";
+    names_over_a_limit(
+        "watch_names_limit",
+        state,
+        256,
+        "`{module}` of write-owners `state` stands for 257 values",
+    );
+    let index = "[[invalidation]]\nname = \"index\"\ntargets = [\"org.{module}.State.*\"]\ninvalidators = [\"org.{module}.refresh\"]\n";
+    names_over_a_limit(
+        "watch_names_invalidations",
+        index,
+        64,
+        "65 `invalidation` contracts, with one for each value of `{module}`; at most 64 are supported",
+    );
+}
+
+/// `heki watch` with the contract `config`, of whose name one more module than the `limit` there
+/// is, then as many as that, one more, and as many again: the `error`, and one report.
+fn names_over_a_limit(name: &str, config: &str, limit: usize, error: &str) {
+    let p = Project::new(name);
+    p.write("heki.toml", config)
+        .write(
+            "org/m0.py",
+            "from org.m1 import State\n\n\ndef put(state: State) -> None:\n    state.value = 1\n",
+        )
+        .write("org/m1.py", "class State:\n    value = 0\n");
+    for i in 2..=limit {
+        p.write(&format!("org/m{i}.py"), "");
+    }
+    let last = format!("org/m{limit}.py");
+    let checked = format!("[heki watch] 1 diagnostic(s) in {limit} file(s)");
+    let (child, rx) = spawn_watch(&p, &["--output-format", "concise"], "3");
+    let exceeded = |lines: &[String]| {
+        assert!(lines.iter().any(|l| l.contains(error)), "{lines:#?}");
+    };
+    exceeded(&wait_for(&rx, "[heki watch] 0 diagnostic(s) in "));
+    std::fs::remove_file(p.dir.join(&last)).unwrap();
+    wait_for(&rx, &checked);
+    p.write(&last, "");
+    exceeded(&wait_for(&rx, "[heki watch] 0 diagnostic(s) in "));
+    std::fs::remove_file(p.dir.join(&last)).unwrap();
+    wait_for(&rx, &checked);
+    let (status, _) = finish(child);
+    assert_eq!(status.code(), Some(1));
+}

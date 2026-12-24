@@ -31,6 +31,7 @@ version, run `heki baseline upgrade` once
 ### Added
 
 - `layers` in an `import-boundaries` contract lists the layers of a project from top to bottom: `layers = ["app.api.*", "app.service.*", { modules = ["app.domain.*", "app.events.*"] }, "app.infra.*"]`. An import of a module of a higher layer is an `IMP201` report, and `reach = "all"` also follows the imports through modules in no layer. `heki inspect --contracts` counts the modules of each layer and those in none ([Layers](docs/contracts/imports.md#layers)).
+- A `{name}` between two dots in the patterns of a contract makes the table one contract for each package at that place: `targets = ["org.{domain}.model.State.*"]` with `allowed-writers = ["org.{domain}.store.*"]` lets each domain write its own state only. Reports name the contract with its value (`domain-state[billing]`), and the baseline and `heki inspect --contracts` keep it as one table ([One contract for each package](docs/contracts/advanced.md#one-contract-for-each-package)).
 - `pkg.sub.__init__` in the keys of `import-boundaries` names the package `pkg.sub` without the modules below it.
 - `heki check --since REF --locked-config` (also `--config-from-base`) reads the settings as `REF` has them: the configuration with its `include` files, the baseline, the summary snapshot and the ignore files. A pull request that adds an `ignore`, sets `inline-suppressions = "allow"`, records its own finding in the baseline or adds a line to `.hekiignore` is checked as if it had not. A `REF` without a heki configuration is checked with the default settings. Without the option, a note says when the change edits these files ([A change that edits its own check](docs/adoption.md#a-change-that-edits-its-own-check)).
 - `heki check --since REF --deny-wall-changes` fails when the change edits what checks the project: a contract of `REF` it edits or removes, any other setting, a baseline entry it adds or lets allow more, a pattern of an ignore file, or the summary snapshot. A contract the change adds passes, and so do baseline entries for what this contract alone finds. An entry for a violation that a contract of `REF` finds too fails the run. heki names each edit and does not judge whether it loosens a wall ([A change that edits its own check](docs/adoption.md#a-change-that-edits-its-own-check)).
@@ -40,6 +41,7 @@ version, run `heki baseline upgrade` once
 
 ### Changed
 
+- `{name}` as a whole segment of a contract's pattern was read as the text `name`. It stands for the packages at its place now, and `{name}` beside other text in a segment is a configuration error.
 - The README shows a crossed boundary and a silenced type checker stopped by `heki check --since origin/main`, and starts with two ways to run heki: on what a pull request adds, or on the whole repository.
 - Every annotation of `--output-format github` has the help after the message. Before, only that of a denied suppression comment had it.
 - The summary `heki init` prints of a new baseline lists the reports of the rules first, and counts the suppression comments in a line of their own.

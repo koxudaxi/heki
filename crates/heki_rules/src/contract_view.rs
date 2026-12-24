@@ -22,7 +22,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
 use serde::Serialize;
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -309,7 +309,8 @@ pub fn contracts_report(
     let cx = CheckContext::of_declarations(config, kb, soundness, index, decls, selection);
     let code = ProjectCode::new(&cx);
     let unmatched = judged.unmatched.map(unmatched_names);
-    let all = contracts(config);
+    let (written, made) = (config.as_written(), contracts(config));
+    let all = contracts(written);
     let sites = judged
         .baseline
         .as_ref()
@@ -317,65 +318,77 @@ pub fn contracts_report(
     let mut report = Vec::with_capacity(all.len());
     let mut enclosed = Enclosed::default();
     for contract in &all {
-        let place = contract.place(config);
+        let kind = contract.kind.kind;
+        let range = config.sources.made_of(kind, contract.index);
+        let mut of_table: Vec<&Contract<'_>> = (made.iter())
+            .filter(|c| c.kind.kind == kind && range.contains(&c.index))
+            .collect();
+        // A table that stands for no contract names no code.
+        let names_none = of_table.is_empty();
+        of_table.extend(names_none.then_some(contract));
+        let place = contract.place(written);
         // A kind without allowing keys (`readonly-returns`) has nothing to judge.
         let has_keys = !contract.kind.keys.is_empty();
-        let runs = |kind| crate::unchecked::runs(config, kind, contract.index, selection);
-        let names_judged = has_keys && runs(contract.kind.kind);
+        let names_judged =
+            has_keys && crate::unchecked::runs(written, kind, contract.index, selection);
         let unmatched = unmatched.as_ref().filter(|_| names_judged);
+        // An `allow-calls` entry also names functions outside the project, which heki does not
+        // list: whether another entry covers it is not known.
+        let callees = kind == "effect-boundaries";
+        let lists_code = (contract.lists.iter()).any(|l| matches!(l, Allowing::Code(..)));
         // A run over the whole project judges every contract whose rule runs, as
         // [`AllowanceUses::of_every_contract`] does.
-        let mut columns = Columns {
+        let columns = Columns {
             allow_nothing: has_keys
                 && judged.whole_project
                 && selection.is_enabled(contract.kind.rule),
             name_nothing: unmatched.is_some(),
-            covered: false,
+            covered: lists_code && judged.whole_project && !callees,
         };
         let mut lists = Vec::new();
-        for (&key, &list) in contract.kind.keys.iter().zip(&contract.lists) {
-            let uses = judged
-                .uses
-                .and_then(|u| u.uses_of(contract.kind.kind, contract.index, key));
-            let names = |text: &str| {
-                let found = unmatched?;
-                Some(!found.contains(&(contract.kind.kind, key, text, contract.name)))
-            };
-            let code_list = match list {
-                Allowing::Code(entries, context) => {
-                    // An `allow-calls` entry also names functions outside the project, which
-                    // heki does not list: whether another entry covers it is not known.
-                    let callees = contract.kind.kind == "effect-boundaries";
-                    columns.covered = judged.whole_project && !callees;
-                    Some(enclosed.of(&cx, &code, (entries, context), contract.kind.kind)?)
-                }
-                _ => None,
-            };
-            let texts = list.texts();
-            let entries: Vec<EntryReport> = (texts.iter().enumerate())
-                .map(|(position, &text)| {
-                    let used = uses.as_ref().and_then(|u| u.get(position).copied());
-                    EntryReport {
-                        key,
-                        entry: text.to_owned(),
-                        at: place.entry(contract, key, position),
-                        granularity: granularity(&code, list, position, code_list.as_deref()),
-                        used,
-                        matches: names(text),
-                        covered_by: None,
-                        package_glob: (code_list.as_ref())
-                            .filter(|_| used == Some(false))
-                            .and_then(|named| package_glob(&code, text, &named[position])),
+        for own in of_table {
+            let own_lists = own.lists.iter().zip(&contract.lists);
+            for (&key, (&list, as_written)) in contract.kind.keys.iter().zip(own_lists) {
+                let uses = (judged.uses.filter(|_| !names_none))
+                    .and_then(|u| u.uses_of(kind, own.index, key));
+                let code_list = match list {
+                    Allowing::Code(entries, _) if names_none => {
+                        Some(vec![Vec::new(); entries.len()])
                     }
-                })
-                .collect();
-            lists.push((entries, code_list));
+                    Allowing::Code(entries, context) => {
+                        Some(enclosed.of(&cx, &code, (entries, context), kind)?)
+                    }
+                    _ => None,
+                };
+                let texts = list.texts().into_iter().zip(as_written.texts());
+                let entries: Vec<EntryReport> = (texts.enumerate())
+                    .map(|(position, (text, written))| {
+                        let used = uses.as_ref().and_then(|u| u.get(position).copied());
+                        EntryReport {
+                            key,
+                            entry: written.to_owned(),
+                            at: place.entry(contract, key, position),
+                            granularity: granularity(&code, list, position, code_list.as_deref()),
+                            used,
+                            matches: unmatched
+                                .map(|u| !u.contains(&(kind, key, written, contract.name))),
+                            covered_by: None,
+                            package_glob: (code_list.as_ref())
+                                .filter(|_| used == Some(false))
+                                .and_then(|named| package_glob(&code, text, &named[position]))
+                                .map(|_| format!("{written}.*")),
+                        }
+                    })
+                    .collect();
+                lists.push((entries, code_list));
+            }
         }
         let mut contract_report =
             contract_report(contract, (place, lists), &code, (columns, sites.as_ref()));
-        if contract.kind.kind == "import-boundaries" {
-            let rule = &config.import_boundaries[contract.index];
-            count_layers(&mut contract_report, rule, index)?;
+        if kind == "import-boundaries" {
+            let rules = &config.import_boundaries[range];
+            let written = &written.import_boundaries[contract.index];
+            count_layers(&mut contract_report, (written, rules), index)?;
         }
         report.push(contract_report);
     }
@@ -397,33 +410,38 @@ pub fn contracts_report(
         }),
         total,
         contracts: report,
-        defaults: defaults_report(config),
+        defaults: defaults_report(written),
     })
 }
 
-/// Write into `report` the modules of `index` that each layer of `rule` names, and those none
-/// does.
+/// Write into `report` the modules of `index` that each layer of the table `written` names in
+/// one of `rules`, the contracts it stands for, and those none does.
 fn count_layers(
     report: &mut ContractReport,
-    rule: &ImportBoundaryRule,
+    (written, rules): (&ImportBoundaryRule, &[ImportBoundaryRule]),
     index: &ProjectIndex,
 ) -> Result<(), RuleConfigError> {
-    let Some(layers) = Layers::of(rule)? else {
-        return Ok(());
-    };
-    report.layers = (rule.layers.iter().flatten())
+    report.layers = (written.layers.iter().flatten())
         .map(|layer| LayerReport {
             entry: layer.text().to_owned(),
             modules: 0,
         })
         .collect();
+    if written.layers.is_none() {
+        return Ok(());
+    }
+    let layers = (rules.iter())
+        .filter_map(|rule| Layers::of(rule).transpose())
+        .collect::<Result<Vec<_>, _>>()?;
     let mut outside = Vec::new();
     for module in ProjectModules::of(index).names() {
-        let holding = layers.holding(module);
+        let holding: BTreeSet<usize> = (layers.iter())
+            .flat_map(|l| l.holding(module).into_iter().map(|(layer, _)| layer))
+            .collect();
         if holding.is_empty() {
             outside.push(module.clone());
         }
-        (holding.iter()).for_each(|&(layer, _)| report.layers[layer].modules += 1);
+        (holding.iter()).for_each(|&layer| report.layers[layer].modules += 1);
     }
     report.in_no_layer = (!outside.is_empty()).then(|| InNoLayer {
         modules: outside.len() as u64,
@@ -602,28 +620,37 @@ struct Columns {
 }
 
 /// The report of `contract`, from the entries of each of its allowing keys with what each
-/// entry of a list of code names (`lists`).
+/// entry of a list of code names (`lists`), key by key: of a contract of a table with names,
+/// then those of the table's other contracts, which are one with its own.
 fn contract_report(
     contract: &Contract<'_>,
     (place, lists): (Places<'_>, Vec<KeyEntries>),
     code: &ProjectCode<'_>,
     (columns, sites): (Columns, Option<&BaselineSites>),
 ) -> ContractReport {
-    let mut entries = Vec::new();
     let mut named_by_module: BTreeMap<&str, FxHashSet<u32>> = BTreeMap::new();
-    for (mut list, code_list) in lists {
-        if let Some(named) = &code_list {
-            if columns.covered {
-                for (covered, by) in covered(named) {
-                    list[covered].covered_by = Some(list[by].entry.clone());
-                }
+    let mut keys: Vec<KeyEntries> = Vec::new();
+    for (at, (list, code_list)) in lists.into_iter().enumerate() {
+        let one_at_a_time = (list.iter().zip(code_list.iter().flatten()))
+            .filter(|(e, _)| e.granularity == Granularity::Named)
+            .filter_map(|(_, named)| code.single_function(named));
+        for function in one_at_a_time {
+            let module = code.keys[function as usize].module.as_str();
+            named_by_module.entry(module).or_default().insert(function);
+        }
+        let (made, key) = (at / contract.kind.keys.len(), at % contract.kind.keys.len());
+        match keys.get_mut(key) {
+            Some(of_table) => {
+                add_entries(of_table, (list, code_list), (made * code.keys.len()) as u32);
             }
-            let one_at_a_time = (list.iter().zip(named))
-                .filter(|(e, _)| e.granularity == Granularity::Named)
-                .filter_map(|(_, named)| code.single_function(named));
-            for function in one_at_a_time {
-                let module = code.keys[function as usize].module.as_str();
-                named_by_module.entry(module).or_default().insert(function);
+            None => keys.push((list, code_list)),
+        }
+    }
+    let mut entries = Vec::new();
+    for (mut list, code_list) in keys {
+        if let Some(named) = code_list.filter(|_| columns.covered) {
+            for (covered, by) in covered(&named) {
+                list[covered].covered_by = Some(list[by].entry.clone());
             }
         }
         entries.extend(list);
@@ -662,6 +689,21 @@ fn contract_report(
         named_by_module,
         layers: Vec::new(),
         in_no_layer: None,
+    }
+}
+
+/// Add to the entries of a key `more`, the same entries with another value of the names of their
+/// table: each is a module when it is one for a value. The code of that value is numbered from
+/// `first`, apart from the others': an entry covers another when it does for every value.
+fn add_entries((entries, code): &mut KeyEntries, (more, more_code): KeyEntries, first: u32) {
+    for (entry, more) in entries.iter_mut().zip(more) {
+        if more.granularity == Granularity::Module {
+            entry.granularity = Granularity::Module;
+        }
+        entry.package_glob = entry.package_glob.take().or(more.package_glob);
+    }
+    for (code, more) in (code.iter_mut().flatten()).zip(more_code.into_iter().flatten()) {
+        code.extend(more.into_iter().map(|at| first + at));
     }
 }
 

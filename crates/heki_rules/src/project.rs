@@ -39,12 +39,14 @@ use thiserror::Error;
 
 mod file_reports;
 mod left_out;
+mod names;
 mod places;
 mod settings;
 pub use left_out::{
     IgnoredBy, IgnoredImport, LeftOutImport, ignored_imports, imports_left_out, loaded_left_out,
     paths_leave_out,
 };
+use names::modules_of;
 use places::{RulesRead, place_in, restored_files};
 pub use {places::own_path, settings::Settings};
 
@@ -1023,6 +1025,8 @@ pub struct ProjectOptions<'a> {
     /// `--python` and `--discover-python` of the command line, or the editor's `python`
     /// initialization option.
     pub python: Choices<'a>,
+    /// The project is held through edits of its files, any of which may end an error they make.
+    pub follows_edits: bool,
 }
 
 impl ProjectOptions<'_> {
@@ -1058,6 +1062,7 @@ pub struct ProjectEnv<C = Catalogs> {
     pub root: PathBuf,
     /// The file `cfg` was read from (`--config`, or the first configuration file at the root).
     pub config_file: Option<PathBuf>,
+    /// With each contract table that holds names written out as the contracts it stands for.
     pub cfg: HekiConfig,
     pub runtime: RuntimeProfile,
     pub layout: ModuleLayout,
@@ -1312,18 +1317,17 @@ pub type ProjectSources<C = CatalogInputs> = Project<(), C>;
 impl ProjectSources {
     /// Discover and decode the inputs once, before deciding whether they need analysis.
     pub fn read(opts: &ProjectOptions<'_>) -> Result<Self, ProjectError> {
-        let tree = opts.tree.unwrap_or(ProjectTree::disk());
-        Self::discover(ProjectEnv::read(opts)?, opts.paths, opts.overrides, tree)
+        Self::discover(ProjectEnv::read(opts)?, opts)
     }
 
     fn discover(
-        env: ProjectEnv<CatalogInputs>,
-        paths: &[PathBuf],
-        overrides: Option<&FxHashMap<PathBuf, String>>,
-        tree: &ProjectTree,
+        mut env: ProjectEnv<CatalogInputs>,
+        opts: &ProjectOptions<'_>,
     ) -> Result<Self, ProjectError> {
+        let tree = opts.tree.unwrap_or(ProjectTree::disk());
+        let overrides = opts.overrides;
         let exclude = exclude_set(&env.cfg)?;
-        let paths = paths.to_vec();
+        let paths = opts.paths.to_vec();
         let mut found = discovered_files(&paths, &env.root, &exclude, tree)?;
         // An open document that is not on the disk yet belongs to the project as it will once
         // saved (`discovers`); its text is in `overrides`.
@@ -1380,6 +1384,7 @@ impl ProjectSources {
                 }
             }
         }
+        env.write_names_out(&modules_of(&files, &unread), opts.follows_edits)?;
         Ok(Self {
             env,
             paths,
@@ -1664,33 +1669,10 @@ impl Project {
             "the module names, the parse and the test modules follow `src`, `target-version` and the pytest settings"
         );
         self.env.catalogs.kb = ProjectEnv::catalog(&self.env.root, &cfg)?;
-        Ok(std::mem::replace(&mut self.env.cfg, cfg))
-    }
-
-    /// The project with `src` set to `roots`, its files named as `heki check` names them under
-    /// that setting. Each file is parsed again: a module's name decides what its relative imports
-    /// name. A file that parsed parses again, as its text is the same.
-    pub fn with_src(self, roots: Vec<String>) -> Project {
-        let runtime = self.env.runtime;
-        let (mut sources, parses) = self.split_parses();
-        drop(parses);
-        sources.env.cfg.src = Some(roots);
-        sources.env.layout = ModuleLayout::detect(&sources.env.root, &sources.env.cfg);
-        let env = &sources.env;
-        let renamed: Vec<ProjectFile<()>> = (std::mem::take(&mut sources.files).into_iter())
-            .map(|f| ProjectFile::new(&f.path, f.rel, f.source, &env.layout, &env.cfg.test_files))
-            .collect();
-        sources.unread = (sources.errors.iter())
-            .map(|e| unread_module(&e.path, &env.root, &env.layout))
-            .collect();
-        let mut syntax = Vec::new();
-        let project = sources.map_files(|_| {
-            (par::each(renamed, |f| f.parse(runtime)).into_iter())
-                .filter_map(|parsed| parsed.map_err(|e| syntax.push(e)).ok())
-                .collect()
-        });
-        debug_assert!(syntax.is_empty(), "a file that parsed parses again");
-        project
+        let own = std::mem::replace(&mut self.env.cfg, cfg);
+        let modules = modules_of(&self.files, &self.unread);
+        self.env.write_names_out(&modules, false)?;
+        Ok(own)
     }
 
     /// The declarations of the project's files under its catalog: they stay those of the

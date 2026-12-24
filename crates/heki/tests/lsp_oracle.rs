@@ -2322,6 +2322,10 @@ enum Action {
     Close(&'static str),
     /// Write a file that is not open (created or changed outside the editor) and announce it.
     Write(&'static str, String),
+    /// A new file the editor opens before the watcher tells of it: written, then opened.
+    Open(&'static str, String),
+    /// As many empty modules (`m0.py`, `m1.py`, ...) in a package, announced together.
+    Modules(&'static str, usize),
 }
 
 struct Step {
@@ -20060,6 +20064,130 @@ fn steps_left_out_import() -> Vec<Step> {
     ]
 }
 
+/// `{name}`: a table with one stands for a contract for each domain among the modules, so a file
+/// that makes a domain makes a contract, which reports the write of a file no edit touches, and
+/// the domain takes it along when it goes. More values than a table may have are an error that
+/// ends with them.
+fn steps_contract_names() -> Vec<Step> {
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"domain-state\"\ntargets = [\"pkg.org.{{domain}}.model.State.*\"]\nallowed-writers = [\"pkg.org.{{domain}}.store.*\"]\n"
+    );
+    let model = "class State:\n    value = 0\n".to_owned();
+    let text_of = |module: &str| {
+        format!(
+            "from pkg.{module} import State\n\n\ndef put(state: State) -> None:\n    state.value = 1\n"
+        )
+    };
+    let writes = |domain: &str| text_of(&format!("org.{domain}.model"));
+    let user = "pkg/names_user.py";
+    vec![
+        Step::new(
+            "a table for each of the domains, of which there is one",
+            vec![
+                Action::Create("pkg/org/__init__.py", String::new()),
+                Action::Create("pkg/org/d00/__init__.py", String::new()),
+                Action::Create("pkg/org/d00/model.py", model.clone()),
+                Action::Create(user, writes("d01")),
+                Action::Configure(config),
+            ],
+        )
+        .absent(&[("pkg/names_user.py", "MUT201")]),
+        Step::new(
+            "a new domain, whose state a known file writes",
+            vec![
+                Action::Create("pkg/org/d01/__init__.py", String::new()),
+                Action::Create("pkg/org/d01/model.py", model.clone()),
+            ],
+        )
+        .reported("pkg/names_user.py", &[(5, "MUT201")]),
+        Step::new(
+            "a file in a known domain, which may write it",
+            vec![Action::Create("pkg/org/d01/store.py", writes("d01"))],
+        )
+        .absent(&[("pkg/org/d01/store.py", "MUT201")])
+        .present(&[("pkg/names_user.py", "MUT201")]),
+        Step::new(
+            "it writes the state of another domain",
+            vec![save("pkg/org/d01/store.py", &writes("d00"))],
+        )
+        .reported("pkg/org/d01/store.py", &[(5, "MUT201")]),
+        Step::new(
+            "the domain goes",
+            vec![
+                Action::Delete("pkg/org/d01/store.py"),
+                Action::Delete("pkg/org/d01/model.py"),
+                Action::Delete("pkg/org/d01/__init__.py"),
+            ],
+        )
+        .absent(&[("pkg/names_user.py", "MUT201")]),
+        Step::new(
+            "the domain is back",
+            vec![
+                Action::Create("pkg/org/d01/__init__.py", String::new()),
+                Action::Create("pkg/org/d01/model.py", model.clone()),
+            ],
+        )
+        .reported("pkg/names_user.py", &[(5, "MUT201")]),
+        Step::new(
+            "a known file writes the state of a domain there is not",
+            vec![save(user, &writes("d02"))],
+        )
+        .absent(&[("pkg/names_user.py", "MUT201")]),
+        Step::new(
+            "the editor opens a file of that domain before the watcher tells of it",
+            vec![Action::Open("pkg/org/d02/model.py", model.clone())],
+        )
+        .reported("pkg/names_user.py", &[(5, "MUT201")]),
+        Step::new(
+            "as many modules as a name may stand for",
+            vec![
+                Action::Modules("pkg/many", 256),
+                save(user, &text_of("many.last")),
+            ],
+        )
+        .absent(&[("pkg/names_user.py", "MUT201")]),
+        Step::new(
+            "a table for each of them",
+            vec![Action::Configure(format!(
+                "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"each\"\ntargets = [\"pkg.many.{{module}}.State.*\"]\nallowed-writers = []\n\n[[tool.heki.write-owners]]\nname = \"domains\"\ntargets = [\"pkg.org.d00.model.State.*\"]\nallowed-writers = []\n"
+            ))],
+        )
+        .absent(&[("pkg/names_user.py", "MUT201")]),
+        Step::new(
+            "one module more than a table may stand for",
+            vec![Action::Create("pkg/many/last.py", model.clone())],
+        )
+        .fails("`{module}` of write-owners `each` stands for 257 values in the analyzed files, more than 256"),
+        Step::new(
+            "another module goes",
+            vec![Action::Delete("pkg/many/m0.py")],
+        )
+        .reported("pkg/names_user.py", &[(5, "MUT201")]),
+        Step::new(
+            "an `invalidation` contract for each of 62 modules, with the two of the project as many as there may be",
+            vec![
+                Action::Modules("pkg/few", 61),
+                Action::Create("pkg/few/last.py", model),
+                save(user, &text_of("few.last")),
+                Action::Configure(format!(
+                    "{CONFIG}\n[[tool.heki.invalidation]]\nname = \"index\"\ntargets = [\"pkg.few.{{module}}.State.*\"]\ninvalidators = [\"pkg.few.{{module}}.refresh\"]\n"
+                )),
+            ],
+        )
+        .present(&[("pkg/names_user.py", "MUT208")]),
+        Step::new(
+            "one module more than that",
+            vec![Action::Create("pkg/few/more.py", String::new())],
+        )
+        .fails("65 `invalidation` contracts, with one for each value of `{module}`; at most 64 are supported"),
+        Step::new(
+            "another of those modules goes",
+            vec![Action::Delete("pkg/few/m0.py")],
+        )
+        .present(&[("pkg/names_user.py", "MUT208")]),
+    ]
+}
+
 /// `layers`: a module starts and stops importing one of a higher layer, and with `reach = "all"` a
 /// module in no layer between them gains and loses the import, which changes the report of the
 /// module that no edit touches. A module of a layer between them answers for itself. An import of
@@ -20732,6 +20860,23 @@ impl Session {
                 self.p.write(rel, text);
                 self.watched(rel, if created { 1 } else { 2 });
             }
+            Action::Open(rel, text) => {
+                self.p.write(rel, text);
+                self.open(rel, text);
+            }
+            Action::Modules(package, count) => {
+                let paths = (0..*count).map(|i| format!("{package}/m{i}.py"));
+                let changes: Vec<Value> = paths
+                    .map(|rel| {
+                        self.p.write(&rel, "");
+                        json!({"uri": self.uri(&rel), "type": 1})
+                    })
+                    .collect();
+                self.lsp.notify(
+                    "workspace/didChangeWatchedFiles",
+                    json!({"changes": changes}),
+                );
+            }
         }
     }
 
@@ -20988,7 +21133,9 @@ impl Session {
                 | Action::Create(rel, _)
                 | Action::Delete(rel)
                 | Action::Close(rel)
-                | Action::Write(rel, _) => self.uri(rel),
+                | Action::Write(rel, _)
+                | Action::Open(rel, _)
+                | Action::Modules(rel, _) => self.uri(rel),
                 Action::Configure(_) => self.uri("pyproject.toml"),
             })
             .collect();
@@ -21514,6 +21661,7 @@ sessions!(editing, Session::start, {
     layers: steps_layers,
     left_out_import: steps_left_out_import,
     ignored_contract_rule: steps_ignored_contract_rule,
+    contract_names: steps_contract_names,
 });
 
 // ------------------------------------------------------- files, layout, and buffers (session 2)

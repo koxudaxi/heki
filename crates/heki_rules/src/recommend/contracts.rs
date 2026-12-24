@@ -2657,7 +2657,7 @@ impl Section {
         if entries.is_empty() {
             return None;
         }
-        let mut trial = cfg.clone();
+        let mut trial = cfg.as_written().clone();
         for (_, mut entry) in entries {
             entry.set_unresolved(true);
             entry.declare_in(&mut trial);

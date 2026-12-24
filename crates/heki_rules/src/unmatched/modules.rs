@@ -2,12 +2,12 @@
 //! of the analyzed files, the modules named like one that names none, and the entries that name a
 //! package alone: one without code of its own, or one whose modules they leave out.
 
-use super::{Key, MAX_NAMED, Missing, ProjectNames, Shape, TableOf, UnmatchedEntry};
+use super::{Key, MAX_NAMED, Missing, ProjectNames, Shape, TableOf, UnmatchedEntry, Values};
 use crate::imp_rules::layers::{LAYERS_CONTEXT, Layers};
 use crate::patterns::PartIndex;
 use crate::{CheckContext, NamePart, RuleConfigError, has_glob_syntax, names_module_literally};
 use heki_effect::FileSummary;
-use heki_env::LayerTable;
+use heki_env::{LayerTable, segments};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 /// The keys in which an entry naming a package alone, without the modules below it, leaves
@@ -59,10 +59,8 @@ impl ProjectNames<'_> {
         } else {
             String::new()
         };
-        Some(Missing {
-            selection: Some(format!("names only the package `{entry}`, {why}{hint}")),
-            ..Missing::new("module".to_owned(), Vec::new())
-        })
+        let why = format!("names only the package `{entry}`, {why}{hint}");
+        Some(Missing::because("module", why))
     }
 }
 
@@ -142,44 +140,49 @@ pub(super) fn nearest_modules<'a>(
     out
 }
 
-/// Add to `found` the entries of `keys` that name a package alone in a key where that leaves
-/// reports out ([`RESTRICTING_KEYS`]): the modules below the package that no other entry of the
-/// list names, which a forgotten `.*` does without a report. An entry is meant when its list
-/// spells a name below the package too, or when another key of its contract names `package.*`:
-/// both spellings stand side by side. A selector table says it is meant.
+/// Add to `found` the entries of `keys` ([`super::entries::keys_of`]) that name a package alone in
+/// a key where that leaves reports out ([`RESTRICTING_KEYS`]): the modules below the package that
+/// no other entry of the list names, which a forgotten `.*` does without a report. An entry is
+/// meant when its list spells a name below the package too, or when another key of its contract
+/// names `package.*`: both spellings stand side by side. A selector table says it is meant.
 pub(super) fn packages_alone(
     cx: &CheckContext<'_>,
-    keys: &[Key<'_>],
+    keys: &[(Key<'_>, Vec<Key<'_>>)],
     names: &ProjectNames<'_>,
     found: &mut Vec<UnmatchedEntry>,
 ) -> Result<(), RuleConfigError> {
-    let listed: Vec<Vec<(Option<usize>, String)>> = keys.iter().map(patterns_of).collect();
-    let starred: FxHashSet<(&str, usize, &str)> = (keys.iter().zip(&listed))
-        .flat_map(|(key, listed)| listed.iter().map(move |(_, pattern)| (key, pattern)))
-        .filter_map(|(key, pattern)| Some((key.kind(), key.index, pattern.strip_suffix(".*")?)))
+    let (sources, written) = (&cx.config.sources, &cx.config.as_written().sources);
+    let listed: Vec<(&Key<'_>, usize, Vec<Pattern>)> = (keys.iter())
+        .flat_map(|(key, made)| made.iter().map(move |own| (key, own.index)))
+        .map(|(key, own)| (key, own, patterns_of(key, sources.values(key.kind(), own))))
         .collect();
-    let mut told: FxHashMap<(&str, &str, &str, usize), usize> = FxHashMap::default();
-    for (key, listed) in keys.iter().zip(&listed) {
+    let starred: FxHashSet<(&str, usize, &str)> = (listed.iter())
+        .flat_map(|(key, own, listed)| listed.iter().map(move |p| (key, *own, &p.text)))
+        .filter_map(|(key, own, pattern)| Some((key.kind(), own, pattern.strip_suffix(".*")?)))
+        .collect();
+    let mut told: FxHashMap<(&str, &str, (&str, usize)), usize> = FxHashMap::default();
+    for (key, own, listed) in &listed {
         if !RESTRICTING_KEYS.contains(&key.context) {
             continue;
         }
         // The group is every module of the project.
         if key.context == "import-boundaries.forbid-imports"
-            && listed.iter().any(|(_, pattern)| pattern == "<project>")
+            && listed.iter().any(|p| p.text == "<project>")
         {
             continue;
         }
         let list = Listed::of(listed, key.context)?;
         let entries = key.entries.iter();
-        for (position, package) in listed {
-            let Some(position) = *position else {
+        for pattern in listed {
+            let package = &pattern.text;
+            let Some(position) = pattern.position else {
                 continue;
             };
             let inside = format!("{package}.");
             let below = &names.with_file.names()[names.with_file.under(&inside)];
             if below.is_empty()
                 || list.spells_below(&inside)
-                || starred.contains(&(key.kind(), key.index, package.as_str()))
+                || starred.contains(&(key.kind(), *own, package.as_str()))
                 || lacking_code(cx, names, key.context, package).is_some()
             {
                 continue;
@@ -190,20 +193,33 @@ pub(super) fn packages_alone(
                 continue;
             }
             let (entry, _) = entries[position];
-            let at = *(told.entry((key.context, entry, package, count))).or_insert_with(|| {
+            // An entry with a name of its table is told once, of the first value it leaves
+            // modules out for.
+            let counted = usize::from(pattern.written == *package) * count;
+            let named = (pattern.written.as_str(), counted);
+            let at = *(told.entry((key.context, entry, named))).or_insert_with(|| {
                 let left = (count, count == below.len());
                 let missing = Missing {
-                    selection: Some(alone_text(cx, key, package, left)),
                     names_something: true,
                     modules_below: u32::try_from(count).unwrap_or(u32::MAX),
-                    ..Missing::new("module".to_owned(), Vec::new())
+                    ..Missing::because("module", alone_text(cx, key, pattern, left))
                 };
                 super::record(found, (key.kind(), key.key()), entry, vec![(None, missing)])[0]
             });
-            found[at].held_by(cx, key, position);
+            found[at].held_by(written, key, position);
         }
     }
     Ok(())
+}
+
+/// A pattern an entry lists, written out of its braces.
+struct Pattern {
+    /// The position of the entry: none for the modules a function table names, which are no
+    /// entries of their own.
+    position: Option<usize>,
+    /// The pattern as written, and with the values of the names it holds.
+    written: String,
+    text: String,
 }
 
 /// The patterns of one key ([`patterns_of`]), to ask what they name together.
@@ -213,11 +229,8 @@ struct Listed<'k> {
 }
 
 impl<'k> Listed<'k> {
-    fn of(
-        listed: &'k [(Option<usize>, String)],
-        context: &'static str,
-    ) -> Result<Self, RuleConfigError> {
-        let mut sorted: Vec<&str> = listed.iter().map(|(_, text)| text.as_str()).collect();
+    fn of(listed: &'k [Pattern], context: &'static str) -> Result<Self, RuleConfigError> {
+        let mut sorted: Vec<&str> = listed.iter().map(|p| p.text.as_str()).collect();
         sorted.sort_unstable();
         // A group, or a pattern that is an error of its own, names no module.
         let parts: Vec<NamePart> = (sorted.iter())
@@ -239,13 +252,16 @@ impl<'k> Listed<'k> {
     }
 }
 
-/// The patterns the entries of `key` list, each written out of its braces, with the position of
-/// its entry: none for the modules a function table names, which are no entries of their own.
-fn patterns_of(key: &Key<'_>) -> Vec<(Option<usize>, String)> {
+/// The patterns the entries of `key`, as its table writes it, list with `values` for the names.
+fn patterns_of(key: &Key<'_>, values: Values<'_>) -> Vec<Pattern> {
     let mut out = Vec::new();
     let mut add = |position: Option<usize>, pattern: &str| {
-        let forms = heki_env::glob::alternatives(pattern).unwrap_or_default();
-        out.extend(forms.into_iter().flatten().map(|form| (position, form)));
+        let forms = segments::alternatives(pattern, values).unwrap_or_default();
+        out.extend(forms.into_iter().flatten().map(|written| Pattern {
+            position,
+            text: segments::with_values(&written, values),
+            written,
+        }));
     };
     for (position, (entry, table)) in key.entries.iter().into_iter().enumerate() {
         match table {
@@ -280,14 +296,15 @@ pub(super) fn lacking_code(
     names.names_no_code_of_package(cx, package)
 }
 
-/// What an entry of `key` naming `package` alone leaves out, `count` modules (`every` module below
+/// What an entry of `key` naming a package alone leaves out, `count` modules (`every` module below
 /// it, or those no other entry names), and the ways to write what is meant.
 fn alone_text(
     cx: &CheckContext<'_>,
     key: &Key<'_>,
-    package: &str,
+    pattern: &Pattern,
     (count, every): (usize, bool),
 ) -> String {
+    let package = &pattern.written;
     let modules = match count {
         1 => "module".to_owned(),
         _ => format!("{count} modules"),
@@ -298,7 +315,7 @@ fn alone_text(
         (false, _) => (" that no other entry names", "all below it"),
     };
     let star = format!("the {modules} below it{rest}: write `{package}.*` for {all}");
-    if cx.decls.module(package).is_none() {
+    if cx.decls.module(&pattern.text).is_none() {
         return format!("names only the package `{package}`, not {star}");
     }
     let meant = match key.shape {
@@ -371,12 +388,13 @@ pub(super) fn unmatched_layer<'a>(
     cx: &CheckContext<'a>,
     names: &mut ProjectNames<'a>,
     context: (&'static str, &'static str),
-    layer: &LayerTable,
+    (layer, values): (&LayerTable, Values<'_>),
 ) -> Result<Vec<(Option<String>, Missing)>, RuleConfigError> {
     let mut out = Vec::new();
     let mut gone = 0;
     for pattern in &layer.modules {
-        let unmatched = super::unmatched_names(cx, names, Shape::Module, context, pattern)?;
+        let pattern_of = (pattern.as_str(), values);
+        let unmatched = super::unmatched_names(cx, names, Shape::Module, context, pattern_of)?;
         gone += usize::from(!unmatched.is_empty());
         out.extend((unmatched.into_iter()).map(|(form, missing)| {
             let form = form.unwrap_or_else(|| pattern.clone());
@@ -393,37 +411,39 @@ pub(super) fn unmatched_layer<'a>(
 /// of a table, with the first module: a module has one layer.
 pub(super) fn modules_in_two_layers(
     cx: &CheckContext<'_>,
-    keys: &[Key<'_>],
+    keys: &[(Key<'_>, Vec<Key<'_>>)],
     names: &ProjectNames<'_>,
     found: &mut Vec<UnmatchedEntry>,
 ) -> Result<(), RuleConfigError> {
-    for key in keys.iter().filter(|k| k.context == LAYERS_CONTEXT) {
-        let Some(layers) = Layers::of(&cx.config.import_boundaries[key.index])? else {
+    // By table and pair of its layers.
+    let mut told: FxHashSet<(usize, usize, usize)> = FxHashSet::default();
+    let layers = keys.iter().filter(|(key, _)| key.context == LAYERS_CONTEXT);
+    for (key, own) in layers.flat_map(|(key, made)| made.iter().map(move |own| (key, own.index))) {
+        let Some(layers) = Layers::of(&cx.config.import_boundaries[own])? else {
             continue;
         };
         let entries = key.entries.iter();
-        let mut told: FxHashSet<(usize, usize)> = FxHashSet::default();
         for module in names.with_file.names() {
             let holding = layers.holding(module);
             let Some((&(first, named), others)) = holding.split_first() else {
                 continue;
             };
             for &(layer, _) in others {
-                if !told.insert((first, layer)) {
+                if !told.insert((key.index, first, layer)) {
                     continue;
                 }
+                let why = format!(
+                    "names `{module}`, which the layer `{named}` holds already: a module has one \
+                     layer"
+                );
                 let missing = Missing {
-                    selection: Some(format!(
-                        "names `{module}`, which the layer `{named}` holds already: a module has \
-                         one layer"
-                    )),
                     names_something: true,
-                    ..Missing::new("module".to_owned(), Vec::new())
+                    ..Missing::because("module", why)
                 };
-                let (entry, _) = entries[layer];
                 let unmatched = vec![(None, missing)];
-                for at in super::record(found, (key.kind(), key.key()), entry, unmatched) {
-                    found[at].held_by(cx, key, layer);
+                let of_key = (key.kind(), key.key());
+                for at in super::record(found, of_key, entries[layer].0, unmatched) {
+                    found[at].held_by(&cx.config.as_written().sources, key, layer);
                 }
             }
         }

@@ -845,6 +845,10 @@ impl Workspace {
         facts: Facts,
         texts: &RunTexts<'_>,
     ) -> Result<(Self, Vec<FileError>), EngineError> {
+        let opts = &ProjectOptions {
+            follows_edits: true,
+            ..*opts
+        };
         let project = Project::load(opts).map_err(EngineError::Project)?;
         let patching_builtins = project
             .files
@@ -1188,18 +1192,6 @@ impl Workspace {
         self.refresh_exceeded
     }
 
-    /// Why the checks fail: the rule option error the latest check of a file failed on (of the
-    /// first such file by path), located in the configuration as `heki check` locates it. An
-    /// option that names what the project no longer holds (a `lambda-parameters` pattern whose
-    /// classes are gone) fails the checks of the files it reads, which then find nothing, where
-    /// `heki check` fails with the error. The error lasts until the checks of those files pass
-    /// again or the files leave the project.
-    pub fn check_failure(&self) -> Option<heki_env::Problem> {
-        let error = self.check_failures.values().next()?;
-        let problem = heki_env::Explain::explain(error);
-        Some(problem.locate(self.env.config_file.as_deref()))
-    }
-
     /// Check the files whose checks alone can fail on a rule option
     /// ([`heki_rules::modules_checked_against_options`]): the load fails on every other option
     /// error, so [`Self::check_failure`] then says whether `heki check` fails, though the
@@ -1336,15 +1328,6 @@ impl Workspace {
         let mut out: Vec<PathBuf> = changed.map(|(path, _)| path.clone()).collect();
         out.sort_unstable();
         out
-    }
-
-    /// Why the workspace no longer stands for the project and is loaded again: a switch of the
-    /// module layout (`src/__init__.py` appearing or disappearing changes every module name
-    /// under it, a root `__init__.py` what the imports of the project resolve to).
-    pub fn reload_cause(&self) -> Option<&'static str> {
-        (heki_effect::resolver::ModuleLayout::detect(&self.env.root, &self.env.cfg)
-            != self.env.layout)
-            .then_some("the module layout changed")
     }
 
     pub fn stats(&self) -> &EngineStats {
@@ -2880,6 +2863,8 @@ impl Workspace {
         (out, errors)
     }
 }
+
+mod reload;
 
 // The `panels` project of the end-to-end tests, which `lsp_oracle`'s `registrations` group
 // edits through the server.

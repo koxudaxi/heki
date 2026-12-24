@@ -13664,6 +13664,34 @@ fn the_layers_of_an_import_contract_share_their_walks() {
     judged(4, &check_linear(modules, |n| shape(n / 4, 4)));
 }
 
+/// A table with a name is a contract for each of many domains, every domain writing its own state
+/// and that of the next: the work grows with the writes, not with the writes of all the domains
+/// for each contract.
+#[test]
+fn a_table_for_each_of_many_domains_grows_with_the_accesses() {
+    let domains = 160;
+    let reported = check_linear(domains, |domains| {
+        let p = Project::new("bounds_contract_names");
+        p.write(
+            "heki.toml",
+            "[lint]\nselect = [\"MUT201\", \"MUT205\", \"IMP201\"]\n\n[[write-owners]]\nname = \"state\"\ntargets = [\"org.{domain}.model.State.*\"]\nallowed-writers = [\"org.{domain}.store.*\"]\n\n[[import-boundaries]]\nname = \"stack\"\nlayers = [\"org.{domain}.store\", \"org.{domain}.model\"]\nreach = \"all\"\n",
+        );
+        for i in 0..domains {
+            let next = (i + 1) % domains;
+            p.write(
+                &format!("org/d{i}/model.py"),
+                "class State:\n    def __init__(self) -> None:\n        self.total = 0\n",
+            )
+            .write(
+                &format!("org/d{i}/store.py"),
+                &format!("from org.d{i}.model import State\nfrom org.d{next}.model import State as Next\n\n\ndef own(state: State) -> None:\n    state.total = 1\n\n\ndef cross(state: Next) -> None:\n    state.total = 1\n"),
+            );
+        }
+        p
+    });
+    assert_eq!(reported.len(), domains, "{reported:#?}");
+}
+
 /// The walks that judge which allowance entries of a contract its importers use share one
 /// bounded multi-source walk per blocked parent-package group, staying linear on thousands of
 /// importers in a shared lattice.
