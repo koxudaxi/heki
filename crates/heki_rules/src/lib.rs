@@ -1789,7 +1789,7 @@ pub struct ProjectShared {
     pub(crate) classes: OnceLock<Arc<mut_rules::ContractClasses>>,
     pub(crate) owner_rules: OnceLock<mut_rules::OwnerRules>,
     pub(crate) boundaries: OnceLock<eff_rules::ParsedBoundaries>,
-    pub(crate) import_targets: OnceLock<imp_rules::KeptTargets>,
+    pub(crate) imports: imp_rules::ImportTables,
     /// `MUT201`'s project functions by fully qualified name (read from the index alone).
     pub(crate) function_keys: OnceLock<FxHashMap<String, FuncKey>>,
     /// The functions `MUT201`'s reports can name as allowed writers.
@@ -1799,8 +1799,6 @@ pub struct ProjectShared {
     pub(crate) shared_holders: OnceLock<mut_rules::SharedHolders>,
     /// `IMP101`'s groups of modules importing each other.
     pub(crate) cycle_groups: OnceLock<imp_rules::ClosedCycles>,
-    /// The names any module of the project may put a module under (read from the index alone).
-    pub(crate) placed_anywhere: OnceLock<std::collections::BTreeSet<heki_effect::imports::Named>>,
 }
 
 impl ProjectShared {
@@ -1862,10 +1860,7 @@ impl ProjectShared {
     /// Whether the targets of the project's imports resolved in `before` and in this state
     /// differ (not when either was never resolved: no rule over the import graph ran).
     pub fn import_targets_differ_from(&self, before: &Self) -> bool {
-        matches!(
-            (self.import_targets.get(), before.import_targets.get()),
-            (Some((now, _)), Some((then, _))) if now != then
-        )
+        self.imports.targets_differ_from(&before.imports)
     }
 
     /// The reports of the rules judged over the whole index, by rule in the table's order and

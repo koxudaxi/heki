@@ -2022,7 +2022,7 @@ mod tests {
         ("generate_prompt", "prints a prompt, no analysis"),
         ("report_suppressed", "a run that writes it keeps no cache"),
         ("output_format_json_schema", "prints a schema, no analysis"),
-        ("walk_steps", "a run that writes it keeps no cache"),
+        ("walk_steps", "records the steps the run took"),
         ("include_size_dependent", "removed: stops before the cache"),
         ("since", "filters output; its rules are in the key"),
         ("deny_wall_changes", "compares settings, not reports"),

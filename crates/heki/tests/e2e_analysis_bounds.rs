@@ -40,7 +40,8 @@
 //! class decorators hand on to one helper, the namespaces of a Python environment library types
 //! read, the modules a function imports through many calls or down a long chain of helpers, the
 //! places a `walk-mirrors` home hands down a chain of helpers doubling them, the files a run
-//! restoring a kept analysis analyzes again, the statement many calls build for a session that finds
+//! restoring a kept analysis analyzes again, the import graph its checks of single files read, the
+//! statement many calls build for a session that finds
 //! objects of its class, the `str` enums whose special methods as many string additions may run,
 //! what thousands of functions below a `pure` boundary do outside their calls, the verdicts
 //! `heki inspect` gives thousands of functions above one chain, the classes that may implement
@@ -20612,6 +20613,78 @@ fn a_restored_run_analyzes_the_whole_project_past_its_share_of_files() {
     assert_eq!(way, "heki cache: hit");
 }
 
+/// `n` modules, each importing one of them, under `import-boundaries` contracts: one judging the
+/// imports a module writes, and one also those its imports load.
+fn modules_behind_import_boundaries(n: usize) -> Project {
+    let p = Project::new(&format!("bounds_import_boundaries_{n}"));
+    p.write("app/__init__.py", "")
+        .write("app/hub.py", "def quick() -> int:\n    return 1\n");
+    for i in 0..n {
+        p.write(
+            &format!("app/m{i}.py"),
+            &format!("from app.hub import quick\n\n\ndef g{i}() -> int:\n    return quick()\n"),
+        );
+    }
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"written\"\nforbid-imports = [\"json\"]\n\n[[tool.heki.import-boundaries]]\nname = \"loaded\"\nforbid-imports = [\"json\"]\nreach = \"import-time\"\n",
+    );
+    p
+}
+
+/// The reports of `heki check` after an edit of the module `app.m1`, and the steps of its walks:
+/// the run takes the analysis the run before the edit kept, and checks every file by itself,
+/// since that run recorded no reads of its checks.
+fn after_an_edit_counted(p: &Project) -> (Vec<Value>, StepsByOwner) {
+    let cache = p.dir.join("cache");
+    let (steps, no_steps) = (
+        p.dir.join(".walk-steps.json"),
+        p.dir.join(".steps-before.json"),
+    );
+    let checked = |steps: &Path| {
+        let args = ["check", "--output-format", "json", "--walk-steps"];
+        let (code, out, err) = common::output(
+            common::heki_command()
+                .args(args)
+                .args([steps, Path::new(".")])
+                .current_dir(&p.dir)
+                .env_remove("HEKI_NO_CACHE")
+                .env("HEKI_CACHE_DIR", &cache)
+                .env("HEKI_CACHE_TRACE", "1"),
+        );
+        assert!(code == 0 || code == 1, "exit {code}: {out}{err}");
+        (serde_json::from_str(&out).unwrap(), err)
+    };
+    let (_, way) = checked(&no_steps);
+    assert!(way.starts_with("heki cache: cold ("), "{way}");
+    p.write(
+        "app/m1.py",
+        "import json\n\n\ndef dumped() -> str:\n    return json.dumps(1)\n",
+    );
+    let (reports, way) = checked(&steps);
+    let files = std::fs::read_dir(p.dir.join("app")).unwrap().count();
+    let every_file = format!("heki cache: warm ({files} files ");
+    assert!(way.replace(',', "").starts_with(&every_file), "{way}");
+    (reports, walk_steps(&steps))
+}
+
+/// What the import graph and the walks of the contracts take from the whole project is made once
+/// per state of it: the run after an edit, which checks every file by itself, reads each file and
+/// walks from each importer a number of times, not once per file checked.
+#[test]
+fn checks_of_single_files_share_the_import_graph_and_its_walks() {
+    let diags = past_budgets(
+        1_024,
+        &[],
+        modules_behind_import_boundaries,
+        after_an_edit_counted,
+    );
+    let reported: Vec<(&Value, &Value)> = (diags.iter())
+        .map(|d| (&d["rule_code"], &d["path"]))
+        .collect();
+    assert_eq!(reported, [(&json!("IMP201"), &json!("app/m1.py"))]);
+}
+
 /// The inline suppression comments of a file are judged in one sweep over its functions, and
 /// the definitions a range reaches once per allow table: in a module of 5,000 functions, each
 /// below a module-level range and holding a linter comment, the table adds a fraction of the
@@ -25479,10 +25552,10 @@ fn extended_witness_chains_are_shared_across_importer_groups() {
     let _ = check_linear(300, shape);
 }
 
-/// Per-file checks during `--watch` / LSP startup (`Workspace::diagnose_all`) skip building
-/// shared reach and post-dominator cut tables for non-importer files, so a project with one
-/// importer and many helpers builds `import_cut_tables` and `import_reach_tables` once instead
-/// of once per file.
+/// The load of `--watch` and the language server makes the shared reach and post-dominator cut
+/// tables, and the per-file checks at startup (`Workspace::diagnose_all`) take them, so a project
+/// with one importer and many helpers builds `import_cut_tables` and `import_reach_tables` once
+/// instead of once per file.
 #[test]
 fn import_time_single_file_check_skips_cut_tables_for_non_importer() {
     use heki_lsp::engine::{Selectors, Source, Workspace};
@@ -25513,6 +25586,8 @@ fn import_time_single_file_check_skips_cut_tables_for_non_importer() {
         paths: &paths,
         ..ProjectOptions::default()
     };
+    heki_ir::walk::record_steps();
+    let _ = heki_ir::walk::recorded_steps();
     let (mut ws, errors) = Workspace::load(
         &opts,
         &Selectors::default(),
@@ -25522,8 +25597,6 @@ fn import_time_single_file_check_skips_cut_tables_for_non_importer() {
     )
     .unwrap();
     assert!(errors.is_empty(), "{errors:?}");
-    heki_ir::walk::record_steps();
-    let _ = heki_ir::walk::recorded_steps();
     let (by_file, diag_errors) = ws.diagnose_all(&RunTexts::new(&Source::read_text));
     let records = heki_ir::walk::recorded_steps();
     assert!(diag_errors.is_empty(), "{diag_errors:?}");

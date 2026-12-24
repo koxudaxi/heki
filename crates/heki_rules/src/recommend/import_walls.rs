@@ -302,7 +302,7 @@ impl ImportWalls {
     /// The walls the project `discovery` analyzed shows that its configuration does not declare.
     pub(super) fn of(discovery: &Indexed, configured_elsewhere: Option<&Configured>) -> Self {
         let env = &discovery.project.env;
-        let graph = ImportGraph::build(discovery.index.files.values(), &discovery.decls);
+        let graph = ImportGraph::build(&discovery.index, &discovery.decls);
         let files = discovery.project.files.iter();
         let files: FxHashMap<&Path, &ParsedFile> = files.map(|f| (f.path.as_path(), f)).collect();
         let (mut modules, mut tests) = (Vec::new(), Vec::new());

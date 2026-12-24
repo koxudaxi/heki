@@ -321,8 +321,8 @@ fn analyze(
     let whole_project = analyzes_whole_project(&sources)?;
     let judges_unmatched =
         reported && heki_rules::judges_unmatched(&sources.env.cfg, whole_project);
-    // The runs that write what their analysis did keep no cache.
-    let cached_run = reported && args.report_suppressed.is_none() && args.walk_steps.is_none();
+    // The run that writes what its analysis hid keeps no cache.
+    let cached_run = reported && args.report_suppressed.is_none();
     let cache = (cached_run
         .then(|| Cache::of(&args.cache, &sources.env))
         .flatten())
