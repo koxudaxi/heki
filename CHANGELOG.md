@@ -26,6 +26,7 @@ version, run `heki baseline upgrade` once
 
 ### Changed
 
+- The README shows a crossed boundary and a silenced type checker stopped by `heki check --since origin/main`, and starts with two ways to run heki: on what a pull request adds, or on the whole repository.
 - Every annotation of `--output-format github` has the help after the message. Before, only that of a denied suppression comment had it.
 - The summary `heki init` prints of a new baseline lists the reports of the rules first, and counts the suppression comments in a line of their own.
 - A suppression comment recorded in the baseline follows its code when the function is renamed or the file is moved, without `--accept-moves`. The next `heki check --update-baseline` writes the new place ([Adopting heki](docs/adoption.md)).

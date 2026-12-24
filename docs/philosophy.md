@@ -78,7 +78,7 @@ no database, no environment variables, and no virtual environment with your depe
 effects of the standard library and of installed packages come from a catalog, not from their
 source ([Where heki's knowledge comes from](scope.md#where-hekis-knowledge-comes-from)). That
 makes it safe to run in CI on pull requests you do not trust. It is one Rust executable that
-needs no Python interpreter, and it checks a 100,000-line project in a few seconds.
+needs no Python interpreter, and it checks a 100,000-line project in about a second.
 
 Tests see only the paths a run takes, and run-time checks cost time in production. heki follows
 every path, including an error branch no test reaches, and adds nothing to the program.

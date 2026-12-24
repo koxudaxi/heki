@@ -47,7 +47,7 @@ Contract tables go in `heki.toml`, or under `[tool.heki]` in `pyproject.toml`.
 
 ## Docs
 
-- [Overview](https://heki.koxudaxi.dev/): heki (壁, Japanese for "wall") is a static checker for Python, written in Rust
+- [Overview](https://heki.koxudaxi.dev/): heki (壁, Japanese for "wall") is a static checker for Python that follows calls, values and imports across files
 
 ## Start
 
