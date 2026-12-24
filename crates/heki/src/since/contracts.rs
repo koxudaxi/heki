@@ -86,18 +86,26 @@ pub(super) struct Which {
 /// The contracts of a configuration, by kind and place.
 pub(super) type Contracts = BTreeMap<(&'static str, u32), Which>;
 
-/// Each contract that the tables of `cfg` stand for.
-pub(super) fn each(cfg: &HekiConfig) -> Contracts {
-    let (mut named, mut out) = (BTreeMap::new(), Contracts::new());
-    for (kind, table, name) in heki_rules::contract_names(cfg) {
+/// The tables of `cfg` by kind and place, each with which it is of those that have its name.
+pub(super) fn numbered(
+    cfg: &HekiConfig,
+) -> impl Iterator<Item = ((&'static str, usize), (ReportContract, usize))> {
+    let mut named = BTreeMap::new();
+    heki_rules::contract_names(cfg).map(move |(kind, table, name)| {
         let ordinal = named.entry((kind, name)).or_insert(0);
         *ordinal += 1;
+        let name = name.to_owned();
+        ((kind, table), (ReportContract { kind, name }, *ordinal))
+    })
+}
+
+/// Each contract that the tables of `cfg` stand for.
+pub(super) fn each(cfg: &HekiConfig) -> Contracts {
+    let mut out = Contracts::new();
+    for ((kind, table), (contract, ordinal)) in numbered(cfg) {
         let which = |values| Which {
-            table: ReportContract {
-                kind,
-                name: name.to_owned(),
-            },
-            ordinal: *ordinal,
+            table: contract.clone(),
+            ordinal,
             values,
         };
         for place in cfg.sources.made_of(kind, table) {

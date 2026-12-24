@@ -3,7 +3,7 @@
 //! allowing keys and the reach of a contract act on each other, and an edit taken for a harmless
 //! one by mistake would pass in silence.
 
-use super::contracts::{added, by_contract, each, listed, named, paired};
+use super::contracts::{added, by_contract, each, listed, named, numbered, paired};
 use super::{ResolvedSince, SinceDiff, SinceRun};
 use crate::check::{
     Analyzed, Notices, RunBaseline, log_line, output_base, shown_path_from, shown_text, tallies,
@@ -178,26 +178,22 @@ fn add_contract_edits(edits: &mut Edits, old: &HekiConfig, new: &HekiConfig, git
     }
 }
 
-/// The places each contract of `sources` checks and those heki cannot tie to it, of a kind that has
-/// both. Nobody is allowed one: a place in allowed code counts in the second number too.
+/// The places each table of `sources` ([`numbered`]) checks and those heki cannot tie to it, of a
+/// kind that has both. Nobody is allowed one: a place in allowed code counts in the second number
+/// too.
 fn places(
     sources: ProjectSources,
     (_, selection, snapshot): SinceRun<'_>,
-) -> Result<BTreeMap<ReportContract, [u64; 2]>> {
+) -> Result<BTreeMap<(ReportContract, usize), [u64; 2]>> {
     let (selection, snapshot) = (selection.clone(), snapshot.cloned());
     let mut indexed = Indexed::build(sources.parse()?, selection, snapshot, Facts::Contracts)?;
     indexed.project.env.cfg = allowing_nobody(&indexed.project.env.cfg);
     let sites = indexed.contract_sites()?;
-    // Two contracts of a kind may have one name.
-    let mut counts: BTreeMap<_, [u64; 2]> = BTreeMap::new();
-    for (kind, table, name) in heki_rules::contract_names(&indexed.project.env.cfg) {
-        let (places, name) = (sites.of((kind, table)), name.to_owned());
-        if let (Some(checked), Some(open)) = (places.checked, places.unresolved) {
-            let counted = counts.entry(ReportContract { kind, name }).or_default();
-            *counted = [counted[0] + checked, counted[1] + open];
-        }
-    }
-    Ok(counts)
+    let counted = numbered(&indexed.project.env.cfg).filter_map(|(at, table)| {
+        let places = sites.of(at);
+        Some((table, [places.checked?, places.unresolved?]))
+    });
+    Ok(counted.collect())
 }
 
 /// The settings besides contracts that differ between `old` and `new`.
@@ -409,12 +405,14 @@ impl ResolvedSince {
         }
         let pairs = paired(&named(&then.env.cfg), &named(cfg), &str::to_owned);
         let [then, now] = [places(then, run)?, places(now, run)?];
-        for (old, contract) in &pairs {
-            if let (Some([had, left]), Some([has, leaves])) = (then.get(old), now.get(contract))
+        for ((old, nth), [had, left]) in &then {
+            let table = pairs.get(old).map(|contract| (contract.clone(), *nth));
+            if let Some(table) = table
+                && let Some([has, leaves]) = now.get(&table)
                 && has < had
                 && leaves > left
             {
-                let ReportContract { kind, name } = contract;
+                let ReportContract { kind, name } = &table.0;
                 let imports = *kind == "import-boundaries";
                 let fix = if imports {
                     "name the modules"

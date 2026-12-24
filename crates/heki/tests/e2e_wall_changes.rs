@@ -1273,6 +1273,35 @@ fn a_package_of_a_table_with_a_name_that_loses_its_types_is_refused() {
     )]);
 }
 
+/// Two tables of a kind may have one name. Code that comes to one hides nothing that leaves the
+/// other.
+#[test]
+fn tables_with_one_name_are_counted_apart() {
+    let jobs = STATUS
+        .replace("shop.models.Order", "shop.jobs.Job")
+        .replace("shop.store.*", "shop.web.single.*");
+    let r = Repo::new(
+        "one_name",
+        &[
+            ("heki.toml", &format!("{STATUS}\n{jobs}")),
+            ("shop/jobs.py", JOBS),
+            ("shop/web/bulk.py", BULK),
+        ],
+    );
+    let single = BULK
+        .replace("shop.models", "shop.jobs")
+        .replace("Order", "Job");
+    r.edit(&[
+        ("shop/web/bulk.py", &BULK.replace("order: Order", "order")),
+        ("shop/web/single.py", &single),
+    ]);
+    r.refuses(&[&takes_code_out(
+        "write-owners contract `order-status`",
+        [5, 2, 3],
+        "annotate the objects",
+    )]);
+}
+
 #[test]
 fn an_import_heki_cannot_name_any_more_is_refused() {
     let boundary = "[[import-boundaries]]\nname = \"store-no-web\"\nimporters = [\"shop.store\"]\nforbid-imports = [\"shop.web.*\"]\n";
