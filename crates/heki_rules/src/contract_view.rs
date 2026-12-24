@@ -457,13 +457,13 @@ pub fn contracts_report(
         let table = (kind, contract.index);
         let mut contract_report =
             contract_report(contract, (place, lists), &code, (columns, sites.as_ref()));
-        if let Some(said) = written.contract(kind, contract.index) {
-            let text = |text: Option<&str>| text.map(str::to_owned);
-            contract_report.message = text(said.message());
-            contract_report.rationale = text(said.rationale());
-            contract_report.owner = text(said.owner());
-            contract_report.test_message = text(said.test_message());
-        }
+        let said = |key: fn(&dyn heki_env::Contract) -> Option<&str>| {
+            (written.contract(kind, contract.index).and_then(key)).map(str::to_owned)
+        };
+        contract_report.message = said(|c| c.message());
+        contract_report.rationale = said(|c| c.rationale());
+        contract_report.owner = said(|c| c.owner());
+        contract_report.test_message = said(|c| c.test_message());
         let places = (judged.sites.map(|s| s.of(table))).unwrap_or_default();
         contract_report.counts = Counts {
             matched_definitions: (definitions.as_ref())
