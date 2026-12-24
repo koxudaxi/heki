@@ -160,9 +160,10 @@ impl SinceDiff {
 
     /// Whether the run may have a report the base did not have: a Python file, one a link of the
     /// project leads to, a submodule, an ignore file or a settings file ([`project_wide_files`])
-    /// changed or moved, or any file is gone: only the base knows whether it was, say, the manifest of a workspace member. A run
-    /// also has a report of its own when it compares a snapshot or judges the entries of
-    /// contracts. Says whose settings the run uses ([`Self::note_settings`]).
+    /// changed or moved, or any file is gone: only the base knows whether it was, say, the manifest
+    /// of a workspace member. A run also has a report of its own when it compares a snapshot or
+    /// judges the entries of contracts. Says whose settings the run uses
+    /// ([`Self::note_settings`]).
     pub(crate) fn moves_reports<C>(
         &self,
         args: &CheckArgs,
@@ -176,13 +177,14 @@ impl SinceDiff {
         let moves = |path: &PathBuf| {
             is_python_path(path) || is_ignore_file(path) || settings.contains(path) || path.is_dir()
         };
+        let mut read = (project.files.iter().map(|file| &file.path))
+            .chain(project.errors.iter().map(|error| &error.path));
         compares_snapshot
             || env.cfg.declares_contracts()
             || self.loses_files
             || self.changed.iter().any(moves)
             || !self.changed.is_empty()
-                && (project.files.iter())
-                    .any(|file| canonical(&file.path).is_ok_and(|at| self.changed.contains(&at)))
+                && read.any(|path| canonical(path).is_ok_and(|at| self.changed.contains(&at)))
     }
 
     /// Remap a file's added lines after an in-memory fix pass changes line numbers.

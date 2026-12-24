@@ -108,13 +108,16 @@ loops, whether `heki check` shows the report by default:
   the loop is shown.
 - Over items heki does not follow, three more kinds of loop are not shown by default: a `while`
   loop, a loop over batches (`range` with a step other than 1 or -1, `itertools.batched`, the
-  `more_itertools` functions such as `chunked`), and a statement of `sqlite3` or `duckdb`. What
+  `more_itertools` functions such as `chunked`, or a function of the project that gives such batches,
+  as `chunked(ids, 500)` with `yield items[i : i + size]` in a loop over a `range` with a step; a size
+  of 1 gives single items), and a
+  statement of `sqlite3` or `duckdb`. What
   heki would say of them is true. They are left out because it is seldom useful: a `while` loop
   often reads page by page, a batch is already one statement for many items, and a database in the
   process costs no round trip.
 
 A loop whose fixed size heki cannot see is reported by default too: over a module constant built by a
-comprehension, over the result of a helper that returns fixed items or batches, or over an enumeration
+comprehension, over the result of a helper that returns fixed items, or over an enumeration
 whose import heki does not resolve.
 
 `--heuristic` shows the loops left out by default, as heuristic reports.

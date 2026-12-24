@@ -314,7 +314,7 @@ impl<'k> Generators<'k> {
             .any(|s| s.must_exec.as_deref().is_some_and(|m| m.bound_twice));
         let as_written = summaries
             .iter()
-            .all(|s| s.is_some_and(|s| !s.decorator_may_replace));
+            .all(|s| s.is_some_and(|s| !s.decorator_may_replace()));
         Some(Self {
             name: &first.qualname,
             others: keys.len() - 1,

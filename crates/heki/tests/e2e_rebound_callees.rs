@@ -2634,7 +2634,7 @@ async def build() -> None:
 
 
 async def traced_fetch(c: Client) -> None:
-    c.traced_fetch()  # EFF101 [heuristic] decorated
+    c.traced_fetch()  # EFF101
 
 
 async def sealed(s: Sealed) -> None:
@@ -2651,8 +2651,8 @@ def cached(c: Client) -> None:
 /// `typing.final` and `typing.override` (also of `typing_extensions`, and through a module
 /// alias) only set `__final__` or `__override__` on what they are handed and return it: on a
 /// method, a class method, a class, beside each other, and beside a `functools` cache, the call
-/// runs the function as defined and the cache keeps its results. A decorator outside them
-/// leaves the target open. No rule reports the attribute they set.
+/// runs the function as defined and the cache keeps its results. No rule reports the attribute
+/// they set.
 #[test]
 fn final_and_override_return_what_they_decorate() {
     let files = [("pkg/marked.py", MARKED), ("pkg/app.py", MARKED_CALLS)];

@@ -31,12 +31,13 @@
 use crate::invokes;
 use crate::ownership::CASTS;
 use crate::partial::Partial;
-use crate::resolver::stores::{CLASS_FIRST_METHODS, Read};
+use crate::resolver::stores::Read;
 use crate::resolver::{
     self, BoundArg, CalledThrough, Callee, CopyMade, FieldHeld, InstReach, LocalNames, LookupOn,
     PatternGet, ProjectDecls, ReachedMethod, SubscriptRead, TypeCtx, TypePredicate, Val,
     class_read, module_receiver_read,
 };
+use crate::resolver::{FirstParam, first_param};
 use crate::stub_types::{self, Index, Overloads};
 use crate::types::{
     Added, Args, Change, Container, Elem, Excluded, Getter, Held, HeldKeywords, Obj, Opening,
@@ -2564,18 +2565,15 @@ impl<'e, 'a> Engine<'e, 'a> {
 
     fn seed_params(&mut self) {
         let (cx, f) = (self.cx, self.f);
-        let is_static = f.has_decorator(&["staticmethod"], heki_ast::Branches::Any);
-        // Python hands `__new__` and the implicit class methods the class object first, as it
-        // does a decorated class method.
-        let is_classmethod = f.has_decorator(&["classmethod"], heki_ast::Branches::Any)
-            || CLASS_FIRST_METHODS.contains(&f.name.as_str());
+        let first = first_param(f, cx.module);
+        let is_classmethod = first == FirstParam::Class;
         for (i, p) in f.params.iter().enumerate() {
             // A registration context types the parameter it binds the registering object to as
             // that object's class, whatever the annotation says. It binds a named parameter
             // only: `*args` and `**kwargs` keep their annotations.
             let seeded = (cx.seeded_param(f, i)).filter(|_| !p.is_vararg && !p.is_kwarg);
             let fact = match &self.owner {
-                Some(owner) if i == 0 && !is_static => {
+                Some(owner) if i == 0 && first != FirstParam::Argument => {
                     // A class outside the owner's family that takes the method (`export =
                     // Store.export`, `Store.export(self)`) runs it on its own instances: the
                     // receiver may be another object, and a call on it may run other code. Read

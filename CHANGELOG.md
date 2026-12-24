@@ -37,6 +37,10 @@ version, run `heki baseline upgrade` once
 - Every annotation of `--output-format github` has the help after the message. Before, only that of a denied suppression comment had it.
 - The summary `heki init` prints of a new baseline lists the reports of the rules first, and counts the suppression comments in a line of their own.
 - The Agent Skill is less than half as long. The Stop hook of [Coding Agents](docs/coding-agents.md#a-stop-hook-for-claude-code) runs `heki check --since` with `--locked-config`, so settings an agent loosens in its own change do not count.
+- `EFF101`, `EFF105`, `EFF102`, and `EFF103` follow a function through a project decorator whose wrapper calls it on every path to a return, and through `tenacity.retry`, `backoff.on_exception`, `backoff.on_predicate`, `stamina.retry`, `transaction.atomic`, and an OpenTelemetry span. Such reports were heuristic and are now exact, so `heki check` can fail on them.
+- Constructing a pydantic model, and `model_validate`, `model_validate_json`, `model_validate_strings`, `parse_obj`, and `parse_raw`, run the validators of the model. Rules and contracts see what a validator does. A snapshot (`MUT103`) may show new effects once.
+- `EFF103` no longer reports by default a loop over the batches a project function gives (`for batch in chunked(ids, 500)`). It reports a loop over `itertools.batched(ids, 1)`, whose batches hold one item each.
+- A bare `@computed_field` of pydantic makes a property of the function: reading the attribute runs it.
 - `OPT101`, `OPT102` and `DATA101` run by default, as warnings, and `heki check --fix` applies the rewrites of `OPT101` and `OPT102` without a selection. With `--since`, a new report of them fails the run. A baseline has no entry for their reports: run `heki baseline upgrade` once.
 - The help of an `invalid-syntax` report says how to fix the file, and no longer suggests to exclude it. More than five such files are one line in text output, wherever they are.
 - A run that reports nothing, in a project without heki settings, ends with a line that names `heki check --select ALL` beside `heki recommend`. When `--select` or `--extend-select` chooses the rules, the run also says how many heuristic reports it left out, in a project with heki settings and with a baseline too.
@@ -48,6 +52,7 @@ version, run `heki baseline upgrade` once
 
 ### Fixed
 
+- A decorator is known by the binding its `def` reads. Where the class body, a function around it or a second statement of the module binds the name `functools`, `staticmethod` or another decorator's name again, heki no longer takes it for the library's. `@functools.wraps` without a call is not followed either.
 - The commands `heki recommend` prints carry `--only-path`, `--only-private`, `--python`, `--discover-python` and `--no-discover-python` when the run has them. Before, `heki recommend --focus types --only-private` named a `--diff` command that also changed public functions.
 - The help of a question `heki init` cannot ask without a terminal names a command with the options of the run. Before, following it lost them.
 - `heki check --since REF` no longer stops at "No changed Python files" when the change only deletes or moves Python files, or edits only the configuration, an included file, the baseline or an ignore file.
