@@ -4563,7 +4563,7 @@ mod tests {
             ordered_outputs(),
             output_writes(),
             unawaited_calls(),
-            pydantic_models(),
+            ecosystem_mirror::pydantic_models(),
             container_abcs(),
             ecosystem_mirror::llm_requests(),
             ecosystem_mirror::event_loop_sdks(),
@@ -5708,71 +5708,6 @@ mod tests {
                 ..entry(&[])
             },
         )]
-    }
-
-    /// How a pydantic model stores and deletes its attributes, and what a field left out at
-    /// construction holds.
-    fn pydantic_models() -> Vec<(Vec<String>, EcosystemEntry)> {
-        vec![
-            (
-                with_prefix("pydantic.BaseModel", &["__setattr__", "__delattr__"]),
-                EcosystemEntry {
-                    stores_on_instance: true,
-                    ..entry(&[])
-                },
-            ),
-            (
-                s(&["pydantic.BaseModel"]),
-                EcosystemEntry {
-                    keeps_hashable_defaults: true,
-                    class_vars: vec!["model_config".to_owned()],
-                    ..entry(&[])
-                },
-            ),
-            (
-                s(&["pydantic.BaseModel.model_copy"]),
-                EcosystemEntry {
-                    copy_sanitizer: Some(CopyDepth::Shallow),
-                    builds_receiver: Some(FieldValues {
-                        param: Some("update".into()),
-                        ..FieldValues::default()
-                    }),
-                    ..entry(&[])
-                },
-            ),
-            (
-                s(&["pydantic.BaseModel.model_construct"]),
-                EcosystemEntry {
-                    builds_receiver: Some(FieldValues {
-                        keywords: true,
-                        ..FieldValues::default()
-                    }),
-                    ..returning(SELF_RETURN_TYPE, entry(&[]))
-                },
-            ),
-            (
-                s(&["pydantic.BaseModel.model_validate"]),
-                EcosystemEntry {
-                    builds_receiver: Some(FieldValues {
-                        arg: Some(0),
-                        param: Some("obj".into()),
-                        only_from_dict: true,
-                        ..FieldValues::default()
-                    }),
-                    ..returning(SELF_RETURN_TYPE, entry(&[]))
-                },
-            ),
-            (
-                s(&[
-                    "pydantic.BaseModel.model_validate_json",
-                    "pydantic.BaseModel.model_validate_strings",
-                    "pydantic.BaseModel.parse_obj",
-                    "pydantic.BaseModel.parse_raw",
-                    "pydantic.BaseModel.parse_file",
-                ]),
-                returning(SELF_RETURN_TYPE, entry(&[])),
-            ),
-        ]
     }
 
     /// `EFF112`: the calls writing an argument in the order of its elements, with no other fact

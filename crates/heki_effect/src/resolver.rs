@@ -167,8 +167,8 @@ use models::{
     ClassBinds, MODEL_CONFIG, PYDANTIC_MODELS, field_is_frozen, len_caps, record_validators,
     runs_no_subclass_check,
 };
-pub use models::{ClassValidators, RequiredField, Validator, ValidatorRuns};
-pub(crate) use models::{MODEL_BASES, ModelInput, ValidatorRun};
+pub use models::{ClassValidators, FirstParam, RequiredField, Validator, ValidatorRuns};
+pub(crate) use models::{MODEL_BASES, ModelInput, ValidatorRun, first_param};
 pub use returns::{CallItems, NoItems, PassedArgument, PassedItems, ReturnFact, ReturnedItems};
 pub use sentinels::object_sentinel_calls;
 pub(crate) use type_names::{dotted_text, type_expression_text};

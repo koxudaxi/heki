@@ -23,7 +23,7 @@ impl Extractor<'_> {
         let bound = |run: ValidatorRun| {
             // Of what pydantic hands a validator, heki follows the new instance alone.
             let params = if run.on_instance {
-                vec![self.made_instance(call, true)]
+                vec![self.made_instance(call, input == ModelInput::New)]
             } else {
                 Vec::new()
             };

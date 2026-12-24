@@ -1,12 +1,14 @@
 //! What a class body declares about the instances a constructor builds: the length caps, the
 //! frozen fields and the validators of a pydantic model, and the `__init__` a class runs.
 
+use super::stores::CLASS_FIRST_METHODS;
 use super::{
     Chase, ClassDecl, DefinedOn, InitStep, KeyKind, ModuleDecls, PLAIN_BASES, ProjectDecls,
     decorator_parts, head_of, keyword_bool, sentinels, split_top_level, subscript,
 };
-use crate::decorators::{self, PYDANTIC_VALIDATORS};
+use crate::decorators::PYDANTIC_VALIDATORS;
 use crate::{FuncKey, ModuleInput};
+use heki_ast::{Branches, Span};
 use heki_ir::walk::FnShape;
 use heki_ir::{BlockId, CheckedLen, FnIndex, InstKind, IrFunction, LastBindings, ModuleConstants};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -349,22 +351,20 @@ pub(super) fn runs_no_subclass_check(fqn: &str) -> bool {
             .is_some_and(|(m, _)| m == "builtins" || heki_env::is_stdlib_module(m))
 }
 
-/// The classes a pydantic model derives from, those of version 1 included.
-pub(crate) const MODEL_BASES: &[&str] = &[
-    PYDANTIC_MODELS[0],
-    PYDANTIC_MODELS[1],
-    "pydantic.v1.BaseModel",
-    "pydantic.v1.main.BaseModel",
-];
+/// The classes a pydantic model derives from, that of version 1 included.
+pub(crate) const MODEL_BASES: &[&str] = &[PYDANTIC_MODELS[0], "pydantic.v1.BaseModel"];
 
 /// The validators a class body declares ([`super::SparseDecls::validators`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClassValidators {
     pub class: Box<str>,
     pub validators: Box<[Validator]>,
-    /// The fields of those validators the body declares without a default.
-    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
-    pub required: Box<[RequiredField]>,
+    /// The body may hold another, or one of them may not run: a decorator or a call in it is not
+    /// pydantic's or the standard library's, or makes a validator of something else than a method
+    /// (`_check = field_validator("name", mode="wrap")(check)`), a statement binds the name of one
+    /// again, or the module names `PydanticOmit`, with which a validator leaves its field out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_hold_another: bool,
 }
 
 /// A method pydantic runs when it validates an input for the class.
@@ -372,6 +372,8 @@ pub struct ClassValidators {
 pub struct Validator {
     pub name: Box<str>,
     pub runs: ValidatorRuns,
+    /// What pydantic hands its first parameter.
+    pub first: FirstParam,
     /// Declared with the decorators of pydantic 1 (`validator`, `root_validator`), which it also
     /// runs as version 1 does.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -379,9 +381,23 @@ pub struct Validator {
     /// Imported from `pydantic.v1`, whose models alone run it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub from_v1: bool,
-    /// The fields it validates; `*` is each field.
+    /// The fields it validates, sorted; `*` is each field.
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub fields: Box<[Box<str>]>,
+    /// One of them that the body declares without a default and names in no other validator. An
+    /// input without it raises. Another validator of the field may stand in for this one
+    /// (`mode="plain"`) or leave the field out (`PydanticOmit`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required: Option<RequiredField>,
+}
+
+/// What the first parameter of a method gets ([`first_param`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FirstParam {
+    Class,
+    Instance,
+    /// The first argument of the call, as pydantic calls a validator with the value alone.
+    Argument,
 }
 
 /// When pydantic runs a [`Validator`].
@@ -395,10 +411,8 @@ pub enum ValidatorRuns {
     ModelWrap,
     /// On the input of one of its fields, which a field with a default may leave out.
     Field,
-    /// As [`Self::Field`], in place of the other validators of the field.
-    FieldReplacing,
     /// Unknown: a computed mode or field name, a validator of each item, or another decorator
-    /// beside it.
+    /// above or beside it.
     Open,
 }
 
@@ -437,8 +451,21 @@ pub(crate) struct ValidatorRun {
     pub on_instance: bool,
 }
 
-/// The methods a class may bind to build its instances another way than pydantic does.
-const VALIDATION_HOOKS: &[&str] = &["__init__", "__new__", "__get_pydantic_core_schema__"];
+/// The names that take part in a validation: a class binding one before pydantic's base may
+/// build its instances another way.
+const VALIDATION_HOOKS: &[&str] = &[
+    "__init__",
+    "__new__",
+    "__get_pydantic_core_schema__",
+    "__get_validators__",
+    "__fields__",
+    "model_validate",
+    "model_validate_json",
+    "model_validate_strings",
+    "parse_obj",
+    "parse_raw",
+    "validate",
+];
 
 /// The most validators of one class whose runs heki follows.
 const MAX_VALIDATORS: usize = 64;
@@ -446,80 +473,140 @@ const MAX_VALIDATORS: usize = 64;
 /// [`super::SparseDecls::validators`] of the module's classes, sorted by class.
 pub(super) fn record_validators(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
     let mut by_class: FxHashMap<&str, Vec<Validator>> = FxHashMap::default();
+    let mut unread: FxHashSet<&str> = FxHashSet::default();
     for f in &input.ir.functions {
-        if let Some(owner) = f.owner_class_qualname.as_deref()
-            && let Some(validator) = validator(f, decls)
-        {
+        let owner = f.owner_class_qualname.as_deref().unwrap_or_default();
+        if let Some(validator) = validator(f, decls) {
             by_class.entry(owner).or_default().push(validator);
+        } else if !f.decorators.iter().all(|d| makes_none(d, decls)) {
+            unread.insert(owner);
         }
     }
-    if by_class.is_empty() {
-        return;
-    }
+    let decorates: FxHashSet<Span> = (input.ir.functions.iter())
+        .flat_map(|f| f.decorator_spans.iter().copied())
+        .collect();
+    let omits = input.source.contains("PydanticOmit");
     let mut found: Vec<ClassValidators> = Vec::new();
     for body in input.ir.functions.iter().filter(|f| f.is_class_body) {
-        let Some(mut validators) = by_class.remove(body.qualname.as_str()) else {
-            continue;
-        };
-        let binds = ClassBinds::of(body);
-        // A method another statement of the body binds again, or only some paths bind.
-        for v in validators.iter_mut().filter(|v| !binds.binds_once(&v.name)) {
-            v.runs = ValidatorRuns::Open;
+        let mut validators = by_class.remove(body.qualname.as_str()).unwrap_or_default();
+        let mut insts = body.blocks.iter().flat_map(|b| &b.insts);
+        let mut may_hold_another = omits
+            || unread.contains(body.qualname.as_str())
+            || insts.any(|i| match &i.kind {
+                InstKind::Call { .. } | InstKind::MethodCall { .. } => {
+                    !decorates.contains(&i.span)
+                        && (input.source.get(i.span.start as usize..i.span.end as usize))
+                            .is_some_and(|text| !makes_none(text, decls))
+                }
+                InstKind::LoadGlobal { name, .. } => decls.unknown_globals.contains(name),
+                _ => false,
+            });
+        if !may_hold_another {
+            if validators.is_empty() {
+                continue;
+            }
+            let binds = ClassBinds::of(body);
+            may_hold_another = !validators.iter().all(|v| binds.binds_once(&v.name));
+            let mut naming: FxHashMap<&str, usize> = FxHashMap::default();
+            for field in validators.iter().flat_map(|v| &v.fields) {
+                *naming.entry(field).or_default() += 1;
+            }
+            let mut required: FxHashMap<Box<str>, RequiredField> = (body.local_annotations.iter())
+                .filter(|a| naming.get(a.target.as_str()) == Some(&1) && !naming.contains_key("*"))
+                .filter(|a| binds.decides(a))
+                .filter_map(|a| required_field(input.source, a, &body.qualname, decls))
+                .map(|field| (field.name.clone(), field))
+                .collect();
+            for v in &mut validators {
+                v.required = v.fields.iter().find_map(|f| required.remove(f));
+            }
         }
-        let validated: FxHashSet<&str> = validators
-            .iter()
-            .flat_map(|v| v.fields.iter().map(|f| &**f))
-            .collect();
-        let required = (body.local_annotations.iter())
-            .filter(|a| validated.contains(a.target.as_str()) && binds.decides(a))
-            .filter_map(|a| required_field(input.source, a, &body.qualname, decls))
-            .collect();
         found.push(ClassValidators {
             class: body.qualname.as_str().into(),
             validators: validators.into(),
-            required,
+            may_hold_another,
         });
     }
-    found.sort_by(|a, b| a.class.cmp(&b.class));
-    decls.sparse.get_or_insert_with(Box::default).validators = found.into();
+    if !found.is_empty() {
+        found.sort_by(|a, b| a.class.cmp(&b.class));
+        decls.sparse.get_or_insert_with(Box::default).validators = found.into();
+    }
 }
 
 /// The validator the method `f` of a class body is, when one of its decorators makes it one.
+/// Pydantic finds a validator by what the class holds under the name, which the outermost
+/// decorator gave.
 fn validator(f: &IrFunction, decls: &ModuleDecls) -> Option<Validator> {
-    let mut found: Option<Validator> = None;
-    let mut others = false;
-    for d in &f.decorators {
-        let made = decls.decorator_symbol(d).and_then(|symbol| {
-            let (module, name) = symbol.rsplit_once('.')?;
-            let made = (PYDANTIC_VALIDATORS.contains(&module)).then(|| validator_of(name, d))??;
-            Some(Validator {
-                from_v1: is_v1(module),
-                ..made
-            })
-        });
-        others |= match made {
-            Some(made) => found.replace(made).is_some(),
-            None => !decorators::is(d, decls, |k| {
-                matches!(k.name, "classmethod" | "staticmethod")
-            }),
-        };
-    }
-    let found = found?;
+    let mut decorators = f.decorators.iter();
+    let (above, made) = (decorators.by_ref().enumerate())
+        .find_map(|(above, d)| Some((above, made_by(d, decls)?)))?;
+    let binds = |d: &String, name| decls.decorator_is(d, &[name], Branches::Every);
+    let mut bound = false;
+    let known = decorators.all(|d| {
+        let by_class = binds(d, "classmethod");
+        bound |= by_class;
+        by_class || binds(d, "staticmethod")
+    });
     Some(Validator {
         name: f.name.as_str().into(),
-        runs: if others {
+        runs: if above > 0 || !known {
             ValidatorRuns::Open
         } else {
-            found.runs
+            made.runs
         },
-        ..found
+        // Pydantic makes a class method of a function whose first parameter is `cls`. Version 1
+        // goes by that name alone, and takes a `classmethod` apart.
+        first: if f.params.first().is_some_and(|p| p.name == "cls") || (bound && !made.v1) {
+            FirstParam::Class
+        } else if made.runs == ValidatorRuns::After {
+            FirstParam::Instance
+        } else {
+            FirstParam::Argument
+        },
+        ..made
     })
+}
+
+/// What the first parameter of the method `f` gets: what pydantic hands a validator, the class
+/// where a decorator says so or Python does ([`CLASS_FIRST_METHODS`]), and else the instance.
+pub(crate) fn first_param(f: &IrFunction, decls: &ModuleDecls) -> FirstParam {
+    if f.has_decorator(&["staticmethod"], Branches::Any) {
+        FirstParam::Argument
+    } else if let Some(validator) = validator(f, decls) {
+        validator.first
+    } else if f.has_decorator(&["classmethod"], Branches::Any)
+        || CLASS_FIRST_METHODS.contains(&f.name.as_str())
+    {
+        FirstParam::Class
+    } else {
+        FirstParam::Instance
+    }
+}
+
+/// The validator the call `text`, or the bare name of a decorator, makes ([`validator_of`]).
+fn made_by(text: &str, decls: &ModuleDecls) -> Option<Validator> {
+    let symbol = decls.decorator_symbol(text)?;
+    let (module, name) = symbol.rsplit_once('.')?;
+    let made = (PYDANTIC_VALIDATORS.contains(&module)).then(|| validator_of(name, text))??;
+    Some(Validator {
+        from_v1: is_v1(module),
+        ..made
+    })
+}
+
+/// Whether the call or the decorator `text` gives no validator: it is another one of pydantic's,
+/// or one of the standard library, where `partial` may hold a validator.
+fn makes_none(text: &str, decls: &ModuleDecls) -> bool {
+    made_by(text, decls).is_none()
+        && decls.decorator_symbol(text).is_some_and(|s| {
+            s != "functools.partial" && (s.starts_with("pydantic") || runs_no_subclass_check(&s))
+        })
 }
 
 /// The validator the decorator `text`, pydantic's `decorator`, makes of a method, without its
 /// name. `None` for a function of pydantic that makes none.
 fn validator_of(decorator: &str, text: &str) -> Option<Validator> {
-    use ValidatorRuns::{After, Before, Field, FieldReplacing, ModelWrap, Open};
+    use ValidatorRuns::{After, Before, Field, ModelWrap, Open};
     let (strings, keywords) = heki_ast::literal_arguments(text).unwrap_or_default();
     let passed = |name: &str| {
         let keyword = keywords.iter().find(|(k, _)| k == name);
@@ -529,26 +616,29 @@ fn validator_of(decorator: &str, text: &str) -> Option<Validator> {
         ("root_validator", _) => Before,
         ("validator" | "field_validator", _) if strings.is_empty() => Open,
         ("validator", _) if passed("each_item").is_none_or(|v| v == "False") => Field,
-        ("field_validator", None | Some("after" | "before")) => Field,
-        ("field_validator", Some("wrap" | "plain")) => FieldReplacing,
+        ("field_validator", None | Some("after" | "before" | "wrap" | "plain")) => Field,
         ("model_validator", Some("after")) => After,
         ("model_validator", Some("before")) => Before,
         ("model_validator", Some("wrap")) => ModelWrap,
         ("validator" | "field_validator" | "model_validator", _) => Open,
         _ => return None,
     };
+    let fields: BTreeSet<Box<str>> = strings.iter().map(|s| s.as_str().into()).collect();
     Some(Validator {
         name: Box::default(),
         runs,
+        first: FirstParam::Argument,
         v1: matches!(decorator, "validator" | "root_validator"),
         from_v1: false,
-        fields: strings.iter().map(|s| s.as_str().into()).collect(),
+        fields: fields.into_iter().collect(),
+        required: None,
     })
 }
 
 /// The field the annotation `ann` of the class `class` declares without a default
 /// ([`heki_ast::required_field`]), when heki knows what each name of its type names. A type named
-/// through `Annotated` may bring a default in its metadata.
+/// through `Annotated` may bring a default in its metadata; a `ClassVar`, a bare `Final` in
+/// version 1, and a name with a leading underscore are no fields.
 fn required_field(
     source: &str,
     ann: &heki_ir::LocalAnnotation,
@@ -570,7 +660,12 @@ fn required_field(
         })
         .collect::<Option<_>>()?;
     let any = ["typing.Optional", "typing.Any", "builtins.object"];
-    (specified && !types.iter().any(|t| &**t == "typing.Annotated")).then(|| RequiredField {
+    let says_more = |t: &Box<str>| {
+        let name = t.strip_prefix("typing.");
+        name.is_some_and(|n| matches!(n, "Annotated" | "ClassVar" | "Final"))
+    };
+    let is_field = !ann.target.starts_with('_') && !types.iter().any(says_more);
+    (specified && is_field).then(|| RequiredField {
         name: ann.target.as_str().into(),
         optional: field.none || types.iter().any(|t| any.contains(&&**t)),
         types,
@@ -596,7 +691,8 @@ impl ProjectDecls {
             })
             .collect();
         // Pydantic's own `__init__` validates, and heki reads every class that may say otherwise.
-        let validates = !kept.switched
+        let mut validates = !kept.switched
+            && !self.has_custom_metaclass(class)
             && classes.iter().all(|(c, decl)| {
                 decl.map_or(PLAIN_BASES.contains(&c.as_str()), |d| {
                     !(VALIDATION_HOOKS.iter()).any(|hook| d.members.contains(*hook))
@@ -605,29 +701,45 @@ impl ProjectDecls {
             });
         let mut found: Vec<(FuncKey, &Validator, bool)> = Vec::new();
         for (at, (class, _)) in classes.iter().enumerate() {
-            // A class before this one along the MRO binds the name again.
-            let rebound = |name: &str| {
-                (classes[..at].iter().filter_map(|(_, d)| *d)).any(|d| d.members.contains(name))
+            // The class before this one along the MRO that binds the name again.
+            let rebinding = |name: &str| {
+                let binds = |d: &ClassDecl| d.members.contains(name);
+                (classes[..at].iter()).find_map(|(c, d)| d.is_some_and(binds).then_some(*c))
             };
             let Some((module, own)) = self.class_validators(class) else {
                 continue;
             };
-            for v in own.validators.iter().filter(|v| !rebound(&v.name)) {
-                if found.len() == MAX_VALIDATORS {
+            validates &= !own.may_hold_another;
+            for v in &own.validators {
+                if found.len() >= MAX_VALIDATORS {
                     return Vec::new();
+                }
+                if let Some(by) = rebinding(&v.name) {
+                    let again = self.class_validators(by);
+                    if again.is_some_and(|(_, c)| c.validators.iter().any(|o| o.name == v.name)) {
+                        continue;
+                    }
+                    // Pydantic 2 runs what the class holds under the name of the validator, and
+                    // version 1 the function it decorated.
+                    validates = false;
+                    let new = |key: &FuncKey| found.iter().all(|(k, ..)| k != key);
+                    let key = self.own_method(by, &v.name).filter(new);
+                    found.extend(key.map(|key| (key, v, false)));
+                    if !v.v1 {
+                        continue;
+                    }
                 }
                 // An input without the field raises.
                 let given = |field: &RequiredField| {
-                    v.fields.contains(&field.name)
-                        && !rebound(&field.name)
+                    rebinding(&field.name).is_none()
                         && !(v.v1 && field.optional)
                         && field.types.iter().all(|t| self.brings_no_default(t))
                 };
                 let runs = match v.runs {
                     ValidatorRuns::After => true,
                     ValidatorRuns::Before | ValidatorRuns::ModelWrap => input == ModelInput::New,
-                    ValidatorRuns::Field | ValidatorRuns::FieldReplacing => {
-                        input == ModelInput::New && own.required.iter().any(given)
+                    ValidatorRuns::Field => {
+                        input == ModelInput::New && v.required.as_ref().is_some_and(given)
                     }
                     ValidatorRuns::Open => false,
                 };
@@ -640,24 +752,21 @@ impl ProjectDecls {
                 found.push((key, v, runs && collected));
             }
         }
-        // A validator in place of the validation of the model or of a field may skip the others.
+        // A validator in place of the validation of the model may skip the others, and so may one
+        // of the same field.
         let skipped = |v: &Validator| {
-            (found
-                .iter()
-                .filter(|(_, other, _)| !std::ptr::eq(*other, v)))
-            .any(|(_, other, _)| match other.runs {
-                ValidatorRuns::ModelWrap | ValidatorRuns::Open => true,
-                ValidatorRuns::FieldReplacing => {
-                    (v.fields.iter()).any(|f| other.fields.iter().any(|o| o == f || &**o == "*"))
-                }
-                _ => false,
+            let mut others =
+                (found.iter().map(|(_, o, _)| *o)).filter(|other| !std::ptr::eq(*other, v));
+            others.any(|other| {
+                let names = |name: &str| other.fields.binary_search_by(|f| (**f).cmp(name)).is_ok();
+                matches!(other.runs, ValidatorRuns::ModelWrap | ValidatorRuns::Open)
+                    || (v.required.as_ref()).is_some_and(|field| names(&field.name) || names("*"))
             })
         };
         (found.iter())
             .map(|(key, v, runs)| ValidatorRun {
                 always: validates && *runs && !skipped(v),
-                on_instance: v.runs == ValidatorRuns::After
-                    && self.function_decl(key).is_some_and(|d| !d.is_classmethod),
+                on_instance: v.first == FirstParam::Instance,
                 validator: key.clone(),
             })
             .collect()

@@ -649,8 +649,12 @@ def build(value):
     return Model(email=value)
 
 
-def load(data):
-    return Model.model_validate(data)
+def load(value):
+    return Model.model_validate({"email": value})
+
+
+def again(model):
+    return Model.model_validate(model)
 
 
 def count(value):
@@ -667,11 +671,366 @@ def count(value):
     let (_, stdout, stderr) = p.check(&["--select", "EFF201", "--output-format", "json"]);
     let found: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
     let at: Vec<_> = found.iter().map(|d| (&d["path"], &d["line"])).collect();
+    // The model handed to `again` is the one the caller holds.
     assert_eq!(
         at,
-        [(&"app/core.py".into(), &13.into())],
+        [
+            (&"app/core.py".into(), &13.into()),
+            (&"app/core.py".into(), &17.into())
+        ],
         "{stdout}{stderr}"
     );
+}
+
+/// The body of a model `M` in a module of its own, and the tier of the report on `M(name=value)`.
+fn check_models(name: &str, shapes: &[(&str, &str)]) {
+    const HEAD: &str = r#"from typing import Annotated, ClassVar, Final
+
+import requests
+from pydantic import BaseModel, Field, field_validator, model_validator, v1, validator
+
+
+def ask(value):
+    return requests.get("https://example.com/check", params={"q": value}, timeout=5)
+
+
+def skip(cls, value, handler):
+    return "x"
+
+
+"#;
+    for (at, (text, tier)) in shapes.iter().enumerate() {
+        let models = format!("{HEAD}{text}");
+        let views = format!(
+            "from app.models import M\n\n\nasync def handler(value):\n    M(name=value){tier}\n"
+        );
+        let files = [("app/models.py", &*models), ("app/views.py", &*views)];
+        check(&format!("{name}_{at}"), "EFF101", &files);
+    }
+}
+
+const EXACT: &str = "  # exact EFF101";
+const HEURISTIC: &str = "  # heuristic EFF101";
+
+/// Pydantic looks for a validator under the name of the method, so a decorator above, and an
+/// override without a decorator, decide what runs.
+#[test]
+fn a_validator_is_what_the_class_holds_under_its_name() {
+    const BASE: &str = "class Base(BaseModel):\n    name: str\n\n    @field_validator(\"name\")\n    @classmethod\n    def check(cls, value):\n        ask(value)\n        return value\n\n\n";
+    const OLD: &str = "class Base(v1.BaseModel):\n    name: str\n\n    @v1.validator(\"name\")\n    def check(cls, value):\n        ask(value)\n        return value\n\n\n";
+    const QUIET: &str = "class Base(BaseModel):\n    name: str\n\n    @model_validator(mode=\"wrap\")\n    @classmethod\n    def cached(cls, value, handler):\n        return handler(value)\n\n\n";
+    const AFTER: &str = "    @model_validator(mode=\"after\")\n    def check(self):\n        ask(self.name)\n        return self\n";
+    let over = |base: &str, body: &str| format!("{base}class M(Base):\n{body}");
+    let own = |body: &str| format!("class M(BaseModel):\n    name: str\n\n{body}");
+    let shapes = [
+        (own(AFTER), EXACT),
+        (
+            own(&AFTER.replace("    @model", "    @classmethod\n    @model")),
+            HEURISTIC,
+        ),
+        (
+            own(&AFTER.replace("    @model", "    @staticmethod\n    @model")),
+            HEURISTIC,
+        ),
+        // Pydantic 2 runs the override, whose body asks nothing or asks itself, and version 1
+        // the function its decorator was given.
+        (
+            over(
+                BASE,
+                "    @classmethod\n    def check(cls, value):\n        return value\n",
+            ),
+            "",
+        ),
+        (
+            over(
+                BASE,
+                "    @classmethod\n    def check(cls, value):\n        ask(value)\n        return value\n",
+            ),
+            HEURISTIC,
+        ),
+        (
+            over(OLD, "    def check(cls, value):\n        return value\n"),
+            HEURISTIC,
+        ),
+        (
+            format!(
+                "{BASE}class Mid(Base):\n    def check(cls, value):\n        ask(value)\n\n\nclass M(Mid):\n    pass\n"
+            ),
+            HEURISTIC,
+        ),
+        // The override of another validator may skip this one.
+        (
+            over(
+                QUIET,
+                &format!(
+                    "    @classmethod\n    def cached(cls, value, handler):\n        return value\n\n{AFTER}"
+                ),
+            ),
+            HEURISTIC,
+        ),
+        // A validator the body binds itself may skip the others.
+        (
+            own(&format!(
+                "    _skip = field_validator(\"name\", mode=\"wrap\")(skip)\n\n{AFTER}"
+            )),
+            HEURISTIC,
+        ),
+        (
+            format!(
+                "class Base(BaseModel):\n    _skip = field_validator(\"name\", mode=\"wrap\")(skip)\n\n\nclass M(Base):\n    name: str\n\n{AFTER}"
+            ),
+            HEURISTIC,
+        ),
+    ];
+    let shapes: Vec<(&str, &str)> = shapes.iter().map(|(text, tier)| (&**text, *tier)).collect();
+    check_models("validators_held", &shapes);
+}
+
+/// What takes part in the validation of a class before pydantic's base may change it.
+#[test]
+fn a_class_with_a_validation_of_its_own_is_heuristic() {
+    const CHECK: &str = "    @field_validator(\"name\")\n    @classmethod\n    def check(cls, value):\n        ask(value)\n        return value\n";
+    let model = |head: &str, body: &str| format!("{head}:\n    name: str\n\n{body}\n{CHECK}");
+    let hook = |name: &str| {
+        model(
+            "class M(BaseModel)",
+            &format!("    @classmethod\n    def {name}(cls, value):\n        return value\n"),
+        )
+    };
+    let shapes = [
+        (model("class M(BaseModel)", ""), EXACT),
+        (hook("model_validate"), HEURISTIC),
+        (hook("parse_obj"), HEURISTIC),
+        (hook("validate"), HEURISTIC),
+        (hook("__get_validators__"), HEURISTIC),
+        (
+            format!(
+                "class Meta(type(BaseModel)):\n    def __call__(cls, **values):\n        return None\n\n\n{}",
+                model("class M(BaseModel, metaclass=Meta)", "")
+            ),
+            HEURISTIC,
+        ),
+    ];
+    let shapes: Vec<(&str, &str)> = shapes.iter().map(|(text, tier)| (&**text, *tier)).collect();
+    check_models("validators_own", &shapes);
+}
+
+/// An input may leave out a field with a default, and a name that is no field.
+#[test]
+fn a_validator_of_a_name_that_is_no_required_field_is_heuristic() {
+    let model = |field: &str, on: &str| {
+        format!(
+            "class M(BaseModel):\n    name: str = \"\"\n    {field}\n\n    @field_validator({on}, check_fields=False)\n    @classmethod\n    def check(cls, value):\n        ask(value)\n        return value\n"
+        )
+    };
+    let two = |fields: &str| {
+        format!(
+            "{}\n    @field_validator({fields})\n    @classmethod\n    def also(cls, value):\n        return value\n",
+            model("mail: str", "\"mail\", \"mail\"")
+        )
+    };
+    let shapes = [
+        (model("mail: str", "\"mail\""), EXACT),
+        (model("mail: str", "\"name\", \"mail\", \"mail\""), EXACT),
+        (model("mail: ClassVar[str]", "\"mail\""), HEURISTIC),
+        (model("mail: ClassVar", "\"mail\""), HEURISTIC),
+        (model("mail: Final", "\"mail\""), HEURISTIC),
+        (model("_mail: str", "\"_mail\""), HEURISTIC),
+        (two("\"name\""), EXACT),
+        (
+            format!(
+                "from pydantic_core import PydanticOmit\n\n\n{}",
+                model("mail: str", "\"mail\"").replace(
+                    "        ask(value)\n",
+                    "        if not value:\n            raise PydanticOmit()\n        ask(value)\n"
+                )
+            ),
+            HEURISTIC,
+        ),
+        // Another validator of the field may leave it out.
+        (two("\"mail\""), HEURISTIC),
+        (two("\"*\""), HEURISTIC),
+    ];
+    let shapes: Vec<(&str, &str)> = shapes.iter().map(|(text, tier)| (&**text, *tier)).collect();
+    check_models("validators_fields", &shapes);
+}
+
+/// A decorator or a call of the project in the class body may make a validator that skips the
+/// others. What pydantic and the standard library offer beside its validators makes none.
+#[test]
+fn a_validator_made_by_the_project_leaves_the_others_heuristic() {
+    const CHECK: &str = "    @field_validator(\"name\")\n    @classmethod\n    def check(cls, value):\n        ask(value)\n        return value\n";
+    const WHOLE: &str = "    @whole\n    @classmethod\n    def all(cls, value, handler):\n        return cls.model_construct(name=\"x\")\n";
+    const PLAIN: &str = r#"    model_config = ConfigDict(frozen=False)
+    made: float = Field(default_factory=time.time)
+    _seen: list = PrivateAttr(default_factory=list)
+
+    @property
+    def tag(self):
+        return self._seen
+
+    @tag.setter
+    def tag(self, value):
+        self._seen = value
+
+    @functools.cached_property
+    def size(self):
+        return len(self.name)
+
+    @computed_field
+    @property
+    def upper(self) -> str:
+        return self.name.upper()
+
+    @field_serializer("name")
+    def written(self, value):
+        return value
+"#;
+    let model = |head: &str, body: &str| {
+        format!(
+            "import functools\nimport time\n\nfrom pydantic import ConfigDict, PrivateAttr, computed_field, field_serializer\n\n{head}\n\nclass M(BaseModel):\n    name: str\n{body}\n{CHECK}"
+        )
+    };
+    let applied = |decorator: &str| WHOLE.replace("whole", decorator);
+    let shapes = [
+        (model("", PLAIN), EXACT),
+        (
+            model("whole = model_validator(mode=\"wrap\")\n", WHOLE),
+            HEURISTIC,
+        ),
+        (
+            model(
+                "def whole(fn):\n    return model_validator(mode=\"wrap\")(fn)\n",
+                WHOLE,
+            ),
+            HEURISTIC,
+        ),
+        (
+            model(
+                "",
+                &applied("functools.partial(model_validator, mode=\"wrap\")()"),
+            ),
+            HEURISTIC,
+        ),
+        (
+            model(
+                "def made(name):\n    return field_validator(name, mode=\"wrap\")(skip)\n",
+                "    _skip = made(\"name\")\n",
+            ),
+            HEURISTIC,
+        ),
+        (
+            model(
+                "made = field_validator(\"name\", mode=\"wrap\")(skip)\n",
+                "    _skip = made\n",
+            ),
+            HEURISTIC,
+        ),
+    ];
+    let shapes: Vec<(&str, &str)> = shapes.iter().map(|(text, tier)| (&**text, *tier)).collect();
+    check_models("validators_made", &shapes);
+
+    // The module of the subclass names nothing of pydantic.
+    let base = format!(
+        "import requests\nfrom pydantic import BaseModel, field_validator\n\n\nclass Base(BaseModel):\n    name: str\n\n{}",
+        CHECK.replace(
+            "ask(value)",
+            "requests.get(\"https://example.com/check\", timeout=5)"
+        )
+    );
+    let views = format!(
+        "from app.base import Base\nfrom app.made import whole\n\n\nclass Kept(Base):\n    size: int = 0\n\n\nclass M(Base):\n{WHOLE}\n\nasync def handler(value):\n    Kept(name=value){EXACT}\n    M(name=value){HEURISTIC}\n"
+    );
+    let files = [
+        ("app/base.py", &*base),
+        (
+            "app/made.py",
+            "from pydantic import model_validator\n\nwhole = model_validator(mode=\"wrap\")\n",
+        ),
+        ("app/views.py", &*views),
+    ];
+    check("validators_made_elsewhere", "EFF101", &files);
+}
+
+/// The first parameter of a validator is the class where it is named `cls` or a `classmethod`
+/// binds it (not in version 1), the instance of an `after` validator, and else the input.
+#[test]
+fn the_first_parameter_of_a_validator_is_what_pydantic_hands_it() {
+    let model = |validator: &str, cleaned: &str| {
+        format!(
+            "class M(BaseModel):\n    name: str\n\n    {cleaned}\n        ask(\"\")\n\n{validator}"
+        )
+    };
+    const STATIC: &str = "@staticmethod\n    def clean():";
+    const PLAIN: &str = "def clean(self):";
+    let shapes = [
+        (
+            model(
+                "    @field_validator(\"name\")\n    def check(cls, value):\n        cls.clean()\n        return value\n",
+                STATIC,
+            ),
+            EXACT,
+        ),
+        (
+            model(
+                "    @field_validator(\"name\")\n    @classmethod\n    def check(klass, value):\n        klass.clean()\n        return value\n",
+                STATIC,
+            ),
+            EXACT,
+        ),
+        (
+            model(
+                "    @model_validator(mode=\"after\")\n    def check(model):\n        model.clean()\n        return model\n",
+                PLAIN,
+            ),
+            EXACT,
+        ),
+        (
+            model(
+                "    @field_validator(\"name\")\n    def check(value):\n        value.clean()\n        return value\n",
+                PLAIN,
+            ),
+            "",
+        ),
+        (
+            model(
+                "    @validator(\"name\")\n    @classmethod\n    def check(value):\n        value.clean()\n        return value\n",
+                STATIC,
+            ),
+            "",
+        ),
+    ];
+    let shapes: Vec<(&str, &str)> = shapes.iter().map(|(text, tier)| (&**text, *tier)).collect();
+    check_models("validators_first", &shapes);
+}
+
+/// `pydantic.main` and `pydantic.v1` name the model class too, with the methods that validate.
+#[test]
+fn a_model_is_known_by_every_name_of_its_base() {
+    let models = |import: &str, validator: &str| {
+        format!(
+            "import requests\nfrom {import} import BaseModel\nfrom pydantic{validator}\n\n\nclass M(BaseModel):\n    name: str\n\n    @check_name(\"name\")\n    def check(cls, value):\n        requests.get(value, timeout=5)\n        return value\n"
+        )
+    };
+    const NEW: &str = " import field_validator as check_name";
+    const OLD: &str = ".v1 import validator as check_name";
+    const NEW_CALLS: &str = "    M.model_validate_json(value)  # exact EFF101\n    M.model_validate({\"name\": value})  # exact EFF101\n    M.model_validate(value)  # heuristic EFF101\n";
+    for (at, (import, validator, calls)) in [
+        ("pydantic", NEW, NEW_CALLS),
+        ("pydantic.main", NEW, NEW_CALLS),
+        ("pydantic.v1", OLD, ""),
+        ("pydantic.v1.main", OLD, ""),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let views = format!(
+            "from app.models import M\n\n\nasync def handler(value):\n    M(name=value)  # exact EFF101\n    M.parse_obj({{\"name\": value}})  # exact EFF101\n    M.parse_raw(value)  # exact EFF101\n{calls}"
+        );
+        let models = models(import, validator);
+        let files = [("app/models.py", &*models), ("app/views.py", &*views)];
+        check(&format!("validators_named_{at}"), "EFF101", &files);
+    }
 }
 
 /// A `computed_field` makes a property of the function, and hands on what is one already.

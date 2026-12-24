@@ -6791,6 +6791,14 @@ fn steps_validators_of_a_model() -> Vec<Step> {
     let defaulted = MODEL.replace("email: str", "email: str = \"\"");
     let removed = MODEL.replace("    @field_validator(\"email\")\n", "");
     let no_model = MODEL.replace("class Base(BaseModel):", "class Base:");
+    let assigned = MODEL.replace(
+        "    pass\n",
+        "    _skip = field_validator(\"email\", mode=\"wrap\")(print)\n",
+    );
+    let overriding = format!(
+        "{}\n\nclass User(Full):\n    def check(cls, value):\n        time.sleep(1)\n        return value\n",
+        MODEL.replace("class User(", "class Full(")
+    );
     let is = |label, text: &str, reported| {
         Step::new(label, vec![save("pkg/valmod_model.py", text)])
             .reported("pkg/valmod_use.py", reported)
@@ -6814,6 +6822,17 @@ fn steps_validators_of_a_model() -> Vec<Step> {
         is("the method is a validator again", MODEL, &[(5, "EFF101")]),
         is("the base is no model", &no_model, &[]),
         is("the base is a model again", MODEL, &[(5, "EFF101")]),
+        is(
+            "the base binds another validator of the field",
+            &assigned,
+            &[(5, "EFF101 [heuristic]")],
+        ),
+        is("the base binds none again", MODEL, &[(5, "EFF101")]),
+        is(
+            "a subclass overrides the validator without a decorator",
+            &overriding,
+            &[(5, "EFF101 [heuristic]")],
+        ),
     ]
 }
 
