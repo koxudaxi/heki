@@ -5857,7 +5857,9 @@ class's member: `_entries` of a `Cache` target and of an `Index`, or `reset` of 
 classes of the targets it matches has the name, counting the names the classes have as globs
 count them above. The column Unresolved of
 [`heki inspect --contracts`](https://heki.koxudaxi.dev/contracts/governance/#a-summary-of-the-contracts) also counts the accesses
-that `"unique"` and `"ignore"` pass over. An example of one:
+that `"unique"` and `"ignore"` pass over. In a table with a
+[`{name}`](https://heki.koxudaxi.dev/contracts/advanced/#one-contract-for-each-package), the classes of the other packages are not
+outside. An example of an access passed over:
 
 ```toml
 [[tool.heki.read-owners]]
@@ -7173,10 +7175,15 @@ shop/sales/order.py:1:8: IMP201 (import-boundary-violation) [error] `<module>` i
 
 - An entry is written as one of `layers` is, and a table or a group that lists several modules is
   one entry. The table stands for one contract for each entry: its modules as `importers`, the
-  modules of all other entries as `forbid-imports`. The packages are written out:
-  `independent = ["shop.{domain}.*"]` is the error "only one entry in `independent`", because each
-  value of `{domain}` is a contract of its own
-  ([One contract for each package](https://heki.koxudaxi.dev/contracts/advanced/#one-contract-for-each-package)).
+  modules of all other entries as `forbid-imports`.
+- `independent = ["shop.{domain}.*"]` lists every package below `shop`, a new one too. An entry with
+  a name between two dots stands for one entry for each package at its place, in `allow-imports` and
+  `exclude` as well, and entries without a name may stand beside it. All of them are independent of
+  each other: `["shop.{domain}.api.*", "shop.{domain}.jobs.*"]` also keeps the `api` of one package
+  from the `api` of another. To make several parts of a package one entry, write
+  `{ modules = ["shop.{domain}.*", "jobs.{domain}.*"] }`
+  ([One contract for each package](https://heki.koxudaxi.dev/contracts/advanced/#one-contract-for-each-package) has the rules of a
+  name).
 - `allow-imports` lists the modules every entry offers to the others. `exclude` accepts one import
   with a pair, or takes modules out of the contract.
 - `reach`, `unresolved`, and `heki inspect --contracts` work as for `layers`: a chain of imports
@@ -7184,8 +7191,8 @@ shop/sales/order.py:1:8: IMP201 (import-boundary-violation) [error] `<module>` i
   or `"import-time"`, `import shop.billing.api` also loads the package `shop.billing`, whose
   `__init__.py` runs first, so the table allows both:
   `allow-imports = ["shop.billing", "shop.billing.api"]`.
-- A module that two entries name is an error, and so are an entry that names no module, fewer than
-  two entries, and the keys `importers`, `layers`, `forbid-imports`, `entry-packages`, and
+- A module that two entries name is an error, and so are an entry that names no module, a single
+  entry without a name, and the keys `importers`, `layers`, `forbid-imports`, `entry-packages`, and
   `relative-imports` in the same table. The defaults table takes no `independent`.
 
 ### Modules reached by value
@@ -8262,7 +8269,9 @@ Modules named one function at a time:
   every contract with its counts (`matched_definitions`, `checked_sites`, `unresolved_sites`, and
   `violations` among them) and `named_by_module`, every entry with its `key`,
   `entry`, `at` (file, line, group, and reason), `granularity`, `used`, `matches`,
-  `covered_by`, and `package_glob`, the `layers` or `independent` entries of an import boundary
+  `covered_by`, and `package_glob`, the `names` of a table with a
+  [`{name}`](https://heki.koxudaxi.dev/contracts/advanced/#one-contract-for-each-package) and its values as `instances`, the `layers`
+  or `independent` entries of an import boundary
   with their number of `modules`, the modules `in_no_layer`, and every defaults table with its
   `kind`, `at`, `tables`, and `keys` (each with its `value`, `tables`, `take`, and `others`).
 
@@ -8682,15 +8691,25 @@ contract with its value:
   Python identifier (`org/two-words`) is no value. A new package has its contract from its first
   file on, and a table without any value is no contract: the entries that hold its names are told
   as entries that match nothing.
+- **Which values.** `heki inspect --contracts` says how many contracts each table stands for, with
+  the first three values, and "no value in the analyzed files" for a table without any:
+  ``write-owners `domain-state`, for each `domain` (31): billing, orders, search, ... and 28 more``.
+  With `--output-format json` each contract with names has them as `names`, and every value in
+  `instances` (`{ "values": { "domain": "billing" } }`).
 - **Every key.** A name has the same value in the whole table, also in selector tables and in
   `message`. Text in braces that is no name of the table stays as it is in `message`.
 - **Several names.** `org.{domain}.{part}.*` is a contract for each pair that the modules have. A
   report writes it as `` `parts[orders, model]` ``.
 - **`layers`.** `layers = ["org.{domain}.api.*", "org.{domain}.store.*"]` orders the layers of each
   package. An import of another package is no report of it.
-- **`independent`.** `independent = ["org.{domain}.api.*", "org.{domain}.jobs.*"]` keeps the two
-  parts of each package apart. To keep the packages apart, list them without a name
-  ([Independent packages](https://heki.koxudaxi.dev/contracts/imports/#independent-packages)).
+- **`unresolved = "unique"`.** On an object of unknown class, an attribute that the classes of
+  several packages have is judged by the entries of all of them, as with `*` in place of the name:
+  each `store` may write `state.value`, and `org.shared` may not. The report names the contract
+  without a value, and `message` keeps `{domain}`. An attribute that one package alone has is judged
+  by the entries of that package.
+- **`independent`.** The packages must know each other here, so a name makes one entry for each
+  package in the one table: `independent = ["org.{domain}.*"]` keeps every package from importing
+  another ([Independent packages](https://heki.koxudaxi.dev/contracts/imports/#independent-packages)).
 - **One table.** In a baseline, in `--record-contract`, in the number of declared contracts, and in
   `heki inspect --contracts` the table is one contract under its own name, and a place that two of
   its values share counts once. An entry that matches nothing, or that allows nothing
@@ -8703,7 +8722,8 @@ A name is a whole part between two dots. These are configuration errors:
 
 - A name in another key that the guarded entries do not have, since it has no value.
 - A guarded entry without a name that another one has. Every contract of the table would guard it
-  for another package. Give it a table of its own.
+  for another package. Give it a table of its own. In `independent` an entry without any name is one
+  more entry.
 - In any key, text beside a name (`org.{domain}_api.*`), or a glob before it (`*.{domain}.model`).
 - A name in a `walk-mirrors` contract.
 - A table whose names have more than 256 values. `invalidation` takes 64 contracts in all, and each

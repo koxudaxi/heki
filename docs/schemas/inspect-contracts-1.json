@@ -103,6 +103,16 @@
           },
           "type": "array"
         },
+        "instances": {
+          "description": "The contracts it stands for, one for each value of its names, sorted by them.",
+          "items": {
+            "$ref": "#/$defs/InstanceReport"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "kind": {
           "description": "The contract's kind, the table it is written in (`write-owners`).",
           "type": "string"
@@ -152,6 +162,13 @@
           "description": "The modules whose functions and methods its list of code names one at a time (`named`\nentries), the most first.",
           "items": {
             "$ref": "#/$defs/ModuleNamed"
+          },
+          "type": "array"
+        },
+        "names": {
+          "description": "The names its patterns hold (`domain` of `{domain}`), in order. Left out, as `instances`, of\na table without one.",
+          "items": {
+            "type": "string"
           },
           "type": "array"
         },
@@ -424,6 +441,23 @@
       "required": [
         "modules",
         "examples"
+      ],
+      "type": "object"
+    },
+    "InstanceReport": {
+      "additionalProperties": false,
+      "description": "One contract of a table with names.",
+      "properties": {
+        "values": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "The value of each name.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "values"
       ],
       "type": "object"
     },
