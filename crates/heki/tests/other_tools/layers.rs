@@ -205,8 +205,11 @@ fn independent_packages_reach_none_of_the_others() {
                 "wildcard_of_any_script",
                 &[
                     PLUGINS[0],
-                    ("app/plugins/棚.py", ""),
-                    ("app/plugins/倉庫.py", "import app.plugins.棚\n"),
+                    ("app/plugins/\u{68da}.py", ""),
+                    (
+                        "app/plugins/\u{5009}\u{5eab}.py",
+                        "import app.plugins.\u{68da}\n",
+                    ),
                 ],
                 "",
                 "type = independence\nmodules = app.plugins.*\n",
