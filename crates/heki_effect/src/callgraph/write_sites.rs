@@ -93,8 +93,8 @@ pub struct TypedWriteSites {
     pub own: SmallSet<TypedFieldWriteSite>,
     /// Bounded propagated summaries from private callees (`delegates_to_callers`), `iterated`
     /// generators (`rewrites`), and `EntryKey::Param` (`passed: true`) instantiations.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub delegated: Vec<PropagatedFieldWrite>,
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub delegated: Box<[PropagatedFieldWrite]>,
 }
 
 impl TypedWriteSites {
@@ -1051,7 +1051,7 @@ impl WriteSiteCollector {
         self,
         facts: Facts,
         mut widened: Option<&mut WidenedWriteBuckets>,
-    ) -> Vec<PropagatedFieldWrite> {
+    ) -> Box<[PropagatedFieldWrite]> {
         let mut out = Vec::new();
         for (key, mut state) in self.buckets {
             let prior_obj = widened
@@ -1109,7 +1109,7 @@ impl WriteSiteCollector {
             }
         }
         out.sort_by(propagated_order);
-        out
+        out.into_boxed_slice()
     }
 }
 

@@ -283,7 +283,7 @@ fn multi_bit_reduction_prunes_redundant_supersets_widens_past_eight_and_preserve
 fn without_locations_preserves_origin_count_and_relocation_shifts_cross_file_origins() {
     let make = |shift: u32| TypedWriteSites {
         own: SmallSet::new(),
-        delegated: vec![PropagatedFieldWrite {
+        delegated: Box::new([PropagatedFieldWrite {
             class_qualname: "m.Model".to_owned(),
             attr: "x".to_owned(),
             kind: WriteKind::DirectAttr,
@@ -303,7 +303,7 @@ fn without_locations_preserves_origin_count_and_relocation_shifts_cross_file_ori
                 origin("helper._h", "helper.py", 10 + shift),
                 origin("helper._h", "helper.py", 30 + shift),
             ]),
-        }],
+        }]),
     };
     let before = make(0);
     let shifted = make(5);
