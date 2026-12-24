@@ -71,13 +71,15 @@ pub fn contract_names(config: &HekiConfig) -> impl Iterator<Item = (&'static str
         .flat_map(move |&kind| (0..).map_while(move |i| Some((kind, i, name_of(config, kind, i)?))))
 }
 
-/// The contracts of `d`, of `kind`, by position: of those a table with names gives, the first.
-fn tables_of(config: &HekiConfig, kind: &str, d: &Diagnostic) -> Vec<usize> {
+/// The contracts of `d`, of `kind`, by position: of those a table with names gives, the first, also
+/// for a report of the whole table.
+pub(crate) fn tables_of(config: &HekiConfig, kind: &str, d: &Diagnostic) -> Vec<usize> {
     let mut out: Vec<usize> = Vec::with_capacity(d.contracts.len());
-    for &c in &d.contracts {
-        let of_table = config.sources.of_one_table(kind, c as usize);
+    for c in d.contracts.iter().map(|&c| c as usize) {
+        let of_table = config.sources.of_one_table(kind, c);
         if !out.iter().any(|seen| of_table.contains(seen)) {
-            out.push(c as usize);
+            let own = Some(c).filter(|c| of_table.contains(c));
+            out.push(own.unwrap_or(of_table.start));
         }
     }
     out
@@ -299,9 +301,10 @@ fn add_contract_stances(
         .position(|c| *c == kind)
         .expect("a contract kind");
     if let Some(stances) = &stances[k] {
-        let of = |c: &u32| stances.get(*c as usize).copied();
-        d.fails_run_by_config |= d.contracts.iter().filter_map(of).any(|s| s.fails);
-        d.baseline_never = d.contracts.iter().filter_map(of).any(|s| s.never_baselined);
+        let of = tables_of(config, kind, d).into_iter();
+        let of: Vec<Stance> = of.filter_map(|c| stances.get(c).copied()).collect();
+        d.fails_run_by_config |= of.iter().any(|s| s.fails);
+        d.baseline_never = of.iter().any(|s| s.never_baselined);
     }
     d.contract_locations = contract_locations(config, kind, d);
 }

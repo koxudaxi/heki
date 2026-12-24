@@ -777,12 +777,13 @@ fn a_table_with_a_name_is_compared_as_it_is_written() {
             ("org/billing/model.py", state),
             ("org/orders/model.py", state),
             ("cli/orders.py", &run("orders")),
+            ("cli/any.py", "def run(state):\n    state.value = 1\n"),
         ],
     );
     // The table and the entries of its contracts are added together.
     r.edit(&[("heki.toml", &format!("{RECORDED}{STATUS}\n{domains}"))]);
     let recorded = r.records(&["--record-contract", "domain-state"]);
-    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    assert_eq!(recorded.len(), 2, "{recorded:?}");
     let (code, _, stderr) = r.denied(&[]);
     assert_eq!(code, 0, "{stderr}");
     r.commit("one contract for each package");

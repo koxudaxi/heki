@@ -8742,6 +8742,9 @@ contract with its value:
   each `store` may write `state.value`, and `org.shared` may not. The report names the contract
   without a value, and `message` keeps `{domain}`. An attribute that one package alone has is judged
   by the entries of that package.
+- **`--since`.** The reports of a new package are new, and those of the others stay old. A report on
+  an object of unknown class is of the table, not of a package, and so is one of an `independent`
+  entry without the name: a package that comes or goes makes none of them new.
 - **`independent`.** The packages must know each other here, so a name makes one entry for each
   package in the one table: `independent = ["org.{domain}.*"]` keeps every package from importing
   another ([Independent packages](https://heki.koxudaxi.dev/contracts/imports/#independent-packages)).

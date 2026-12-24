@@ -953,6 +953,84 @@ fn a_write_another_package_guards_now_is_new() {
     r.fails_on(&[], &["cli/orders.py:5:5: MUT201"]);
 }
 
+const UNTYPED: &str = "\
+def put(x):
+    x.value = 1
+
+
+def show(x):
+    return x.value
+
+
+def save(x):
+    x.save()
+";
+
+/// An access on an object of unknown class is of the table: a package that sorts first, one that
+/// has the names too, and one that goes leave the reports of it old.
+#[test]
+fn a_report_on_an_object_of_unknown_class_is_of_no_package() {
+    let model = "class State:\n    def __init__(self) -> None:\n        self.value = 0\n\n    def save(self) -> None:\n        print(self)\n";
+    let old = "note: 3 report(s) were there at `HEAD` and do not fail this run";
+    for mode in ["unique", "report"] {
+        let tables = [
+            ("write", "writers", "value"),
+            ("read", "readers", "value"),
+            ("call", "callers", "save"),
+        ];
+        let tables = tables.map(|(kind, who, member)| {
+            format!(
+                "[[{kind}-owners]]\nname = \"{kind}\"\ntargets = [\"org.{{domain}}.model.State.{member}\"]\nallowed-{who} = [\"org.{{domain}}.model.State.*\"]\nunresolved = \"{mode}\"\n"
+            )
+        });
+        let r = Repo::new(
+            &format!("no_package_{mode}"),
+            &[
+                ("heki.toml", &tables.concat()),
+                ("org/c/model.py", model),
+                ("app.py", UNTYPED),
+            ],
+        );
+        r.edit(&[("org/b/model.py", model)]);
+        assert!(r.passes(&[]).contains(old), "{mode}");
+        r.commit("a second package");
+        r.edit(&[("org/a/other.py", "X = 1\n")]);
+        assert!(r.passes(&[]).contains(old), "{mode}");
+        std::fs::remove_dir_all(r.0.dir.join("org/b")).unwrap();
+        assert!(r.passes(&[]).contains(old), "{mode}");
+        let more = format!("{UNTYPED}\n\ndef drop(x):\n    x.value = 2\n");
+        r.edit(&[("app.py", &more)]);
+        r.fails_on(&[], &["app.py:14:5: MUT205"]);
+    }
+}
+
+/// An entry of `independent` without the name is of no package either, whatever its modules import.
+#[test]
+fn an_import_of_an_entry_without_the_name_is_of_no_package() {
+    let apart = "[[import-boundaries]]\nname = \"apart\"\nindependent = [\"org.{domain}.*\", \"tools.*\"]\nunresolved = \"report\"\n";
+    let load = "def load(name: str) -> object:\n    return __import__(name)\n";
+    let r = Repo::new(
+        "no_package_imports",
+        &[
+            ("heki.toml", apart),
+            ("org/b/x.py", "import tools.t\n"),
+            ("tools/t.py", "import org.b.x\n"),
+            ("tools/u.py", load),
+        ],
+    );
+    r.edit(&[("org/a/other.py", "X = 1\n")]);
+    let old = "note: 3 report(s) were there at `HEAD` and do not fail this run";
+    assert!(r.passes(&[]).contains(old));
+    r.edit(&[
+        ("org/a/other.py", "import tools.t\n"),
+        ("tools/t.py", "import org.b.x\nimport org.a.other\n"),
+    ]);
+    r.fails_on(
+        &[],
+        &["org/a/other.py:1:8: IMP201", "tools/t.py:2:8: IMP201"],
+    );
+}
+
 /// A table that stands for two contracts comes before the one that is edited: what each finds in a
 /// report they share is its own.
 #[test]

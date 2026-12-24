@@ -19,6 +19,9 @@ use std::sync::Arc;
 /// and each contract costs time and memory.
 const MAX_VALUES: usize = 256;
 
+/// Where the places of whole tables start, past those of any contract ([`ConfigSources::whole`]).
+const WHOLE: usize = 1 << 31;
+
 /// The most `invalidation` contracts a configuration may declare (one bit each).
 pub const MAX_INVALIDATIONS: usize = 64;
 
@@ -770,7 +773,17 @@ impl ConfigSources {
     /// The position, among the tables written of `kind`, of the one that gives the contract at
     /// `contract`: its own, unless a table before it holds names.
     pub fn written(&self, kind: &str, contract: usize) -> usize {
-        self.instance(kind, contract).map_or(contract, |i| i.table)
+        let of_contract = || self.instance(kind, contract).map_or(contract, |i| i.table);
+        contract.checked_sub(WHOLE).unwrap_or_else(of_contract)
+    }
+
+    /// The place of a report that is of no one value of the names in the table that gives the
+    /// contract at `contract`: that contract's own where the table holds none.
+    pub fn whole(&self, kind: &str, contract: usize) -> usize {
+        match self.values(kind, contract) {
+            [] => contract,
+            _ => WHOLE + self.written(kind, contract),
+        }
     }
 
     /// The contracts that the table written at `table` of `kind` stands for.

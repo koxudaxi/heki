@@ -103,7 +103,7 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
                     Unresolved::Receiver(attr) => Some(attr.as_str()),
                     _ => None,
                 };
-                let (contract, rule, first) = table.judge(
+                let (rule, first) = table.judge(
                     cx,
                     (&mut *globs.borrow_mut(), name),
                     &mut hits,
@@ -238,7 +238,7 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
                 add(
                     cx,
                     &mut reports,
-                    contract,
+                    table.place,
                     (key, &judged, w.span),
                     &target,
                     rule.note.as_deref(),
@@ -301,24 +301,13 @@ fn families(targets: &[&ContractTarget]) -> FxHashSet<String> {
 /// one of them: one has the name ([`Membership::Has`]) rather than only an instance of its
 /// classes holding it, and under `"unique"` no project class outside them has it too
 /// ([`unique_to`]). Last, whether only such a class keeps a target of project classes from it.
-type MatchedTargets<'r> = (
-    usize,
-    &'r ReadOwnerRule<'r>,
-    Vec<&'r ContractTarget>,
-    [bool; 2],
-);
+type MatchedTargets<'r> = (&'r ReadOwnerRule<'r>, Vec<&'r ContractTarget>, [bool; 2]);
 
 /// The contract judging a call of a method name on an object of unknown class
 /// ([`Strict::judge`]), the places of its targets the call may be one of, the places of those
 /// of them having the name ([`Membership::Has`]), whether an object of unknown class may be one of
 /// these ([`unique_to`]), and whether one of these is a method of a project class.
-type MatchedPatterns<'r> = (
-    usize,
-    &'r CallOwnerRule<'r>,
-    Vec<usize>,
-    Vec<usize>,
-    [bool; 2],
-);
+type MatchedPatterns<'r> = (&'r CallOwnerRule<'r>, Vec<usize>, Vec<usize>, [bool; 2]);
 
 /// Whether an access is a finding of a strict rule ([`Unseen::counts`]), by the rule, the
 /// function, the parameters its object may be, and what is accessed (`N`: the name read or
@@ -358,37 +347,31 @@ pub(super) fn mut206(
                 let kept_by =
                     |hits: &[&ContractTarget], c: &str| hits.iter().any(|t| t.keeps(c, &a.name));
                 let of_name = matched.entry((r, a.name.as_str()));
-                let &mut (contract, rule, ref hits, [named, passed]) =
-                    of_name.or_insert_with(|| {
-                        let mut named = false;
-                        let mut hits: Vec<usize> = (table.all.targets.iter().enumerate())
-                            .filter(|(k, t)| {
-                                let membership = t.matches_on_unknown(&a.name, || {
-                                    let at = (r, *k);
-                                    let family =
-                                        globs.of(cx, at, |m| t.family_members(m, cx.decls));
-                                    family.membership(&a.name)
-                                });
-                                named |= membership == Membership::Has;
-                                membership != Membership::Lacks
-                            })
-                            .map(|(k, _)| k)
-                            .collect();
-                        let of = (&mut globs, Some(&*a.name));
-                        let (contract, rule, first) =
-                            table.judge(cx, of, &mut hits, |r| &r.targets, |t, c, n| t.keeps(c, n));
-                        let hits: Vec<_> = hits.iter().map(|k| &rule.targets[k - first]).collect();
-                        let classes = hits.iter().any(|t| t.names_project_members());
-                        let unique = named
-                            && unique_to(
-                                rule.unresolved,
-                                &mut globs,
-                                cx,
-                                (&a.name, classes),
-                                |c| kept_by(&hits, c),
-                            );
-                        (contract, rule, hits, [unique, named && classes && !unique])
-                    });
+                let &mut (rule, ref hits, [named, passed]) = of_name.or_insert_with(|| {
+                    let mut named = false;
+                    let mut hits: Vec<usize> = (table.all.targets.iter().enumerate())
+                        .filter(|(k, t)| {
+                            let membership = t.matches_on_unknown(&a.name, || {
+                                let at = (r, *k);
+                                let family = globs.of(cx, at, |m| t.family_members(m, cx.decls));
+                                family.membership(&a.name)
+                            });
+                            named |= membership == Membership::Has;
+                            membership != Membership::Lacks
+                        })
+                        .map(|(k, _)| k)
+                        .collect();
+                    let of = (&mut globs, Some(&*a.name));
+                    let (rule, first) =
+                        table.judge(cx, of, &mut hits, |r| &r.targets, |t, c, n| t.keeps(c, n));
+                    let hits: Vec<_> = hits.iter().map(|k| &rule.targets[k - first]).collect();
+                    let classes = hits.iter().any(|t| t.names_project_members());
+                    let unique = named
+                        && unique_to(rule.unresolved, &mut globs, cx, (&a.name, classes), |c| {
+                            kept_by(&hits, c)
+                        });
+                    (rule, hits, [unique, named && classes && !unique])
+                });
                 let reads_target = |class: &str| kept_by(hits, class);
                 let owner = cx.index.owner_at(key, a.span);
                 let access = Unseen {
@@ -419,7 +402,7 @@ pub(super) fn mut206(
                 add(
                     cx,
                     &mut reports,
-                    contract,
+                    table.place,
                     (key, &judged, a.span),
                     &a.name,
                     rule.note,
@@ -500,8 +483,8 @@ pub(super) fn mut207(
         {
             for (r, table) in strict.iter().enumerate() {
                 let of_name = matched.entry((r, a.name.as_str()));
-                let &mut (contract, rule, ref hits, ref named, [unique, classes]) = of_name
-                    .or_insert_with(|| {
+                let &mut (rule, ref hits, ref named, [unique, classes]) =
+                    of_name.or_insert_with(|| {
                         let rule = table.all;
                         let mut matching = (Vec::new(), Vec::new());
                         for (i, p) in rule.targets.patterns.iter().enumerate() {
@@ -542,12 +525,12 @@ pub(super) fn mut207(
                         let of = (&mut globs, Some(&*a.name));
                         let takes =
                             |p: &CallTargetPattern, c: &str, _: &str| p.family().contains(c);
-                        let (contract, rule, first) =
+                        let (rule, first) =
                             table.judge(cx, of, &mut matching.0, |r| &r.targets.patterns, takes);
                         matching.1.retain(|i| matching.0.contains(i));
                         let places = matching.0.iter_mut().chain(&mut matching.1);
                         places.for_each(|i| *i -= first);
-                        (contract, rule, matching.0, matching.1, [unique, classes])
+                        (rule, matching.0, matching.1, [unique, classes])
                     });
                 // Asked for a call of a target only: it marks the protocol's entries.
                 if hits.is_empty()
@@ -600,7 +583,7 @@ pub(super) fn mut207(
                 add(
                     cx,
                     &mut reports,
-                    contract,
+                    table.place,
                     (key, &judged, a.span),
                     &a.name,
                     rule.note,
@@ -716,8 +699,10 @@ fn through_allowed_protocol(
 /// A strict contract, or under `"unique"` those of a table with names: a name that the targets of
 /// two of them have is not one of two owners, so all of them judge its accesses together.
 struct Strict<'r, R> {
-    /// The place of the first in the configuration ([`Diagnostic::contracts`]).
+    /// The place of the first in the configuration.
     contract: usize,
+    /// That of the reports ([`Diagnostic::contracts`]): an object of unknown class is of no value.
+    place: usize,
     each: &'r [R],
     /// The contract over all of them, whose targets are theirs one after another.
     all: &'r R,
@@ -749,6 +734,7 @@ impl<'r, R> Strict<'r, R> {
             };
             out.extend(all.map(|all| Self {
                 contract,
+                place: cx.config.sources.whole(kind, contract),
                 each,
                 all,
                 having: Default::default(),
@@ -758,8 +744,8 @@ impl<'r, R> Strict<'r, R> {
     }
 
     /// Who judges an access that may be of the targets `hits` of [`Self::all`]: the contract of a
-    /// value when they are all of that one, so that another value's code is outside it. With its
-    /// place in the configuration, and that of its first target in `all`.
+    /// value when they are all of that one, so that another value's code is outside it. With the
+    /// place of its first target in `all`.
     ///
     /// A written-out name matches for every value. Where some of the targets have a class
     /// (`takes`) with the member accessed, the access is of those alone, and `hits` keeps them.
@@ -770,7 +756,7 @@ impl<'r, R> Strict<'r, R> {
         hits: &mut Vec<usize>,
         targets: impl Fn(&R) -> &Vec<T>,
         takes: impl Fn(&T, &str, &str) -> bool,
-    ) -> (usize, &'r R, usize) {
+    ) -> (&'r R, usize) {
         if let Some(name) = name.filter(|_| self.each.len() > 1) {
             let mut having = self.having.borrow_mut();
             let having = having.entry(name.to_owned()).or_insert_with(|| {
@@ -783,14 +769,14 @@ impl<'r, R> Strict<'r, R> {
             }
         }
         let mut first = 0;
-        for (contract, rule) in (self.contract..).zip(self.each) {
+        for rule in self.each {
             let own = first..first + targets(rule).len();
             if hits.iter().all(|k| own.contains(k)) {
-                return (contract, rule, first);
+                return (rule, first);
             }
             first = own.end;
         }
-        (self.contract, self.all, 0)
+        (self.all, 0)
     }
 }
 

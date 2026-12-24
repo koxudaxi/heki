@@ -900,18 +900,27 @@ fn the_summary_lists_the_values_of_the_names() {
 }
 
 /// `heki inspect` of a function lists a table once, with what it is to the contract of any value:
-/// a writer the one allows, and reported by the other.
+/// a writer the one allows, and reported by the other, or by the table where heki cannot tell.
 #[test]
 fn a_function_has_the_roles_of_every_value() {
     let p = two_domains("names_roles");
-    let (code, out, err) = p.heki(&["inspect", "org.d00.store.cross", "--output-format", "json"]);
-    assert_eq!(code, 0, "{out}\n{err}");
-    let report: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(
-        report["contracts"],
-        serde_json::json!([{"kind": "write-owners", "name": "domain-state", "roles": ["allowed-writer", "reported"]}]),
-        "{report:#}"
+    p.write(
+        "org/loose.py",
+        "def put(state) -> None:\n    state.value = 1\n",
     );
+    for (function, roles) in [
+        ("org.d00.store.cross", &["allowed-writer", "reported"][..]),
+        ("org.loose.put", &["reported"]),
+    ] {
+        let (code, out, err) = p.heki(&["inspect", function, "--output-format", "json"]);
+        assert_eq!(code, 0, "{out}\n{err}");
+        let report: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            report["contracts"],
+            serde_json::json!([{"kind": "write-owners", "name": "domain-state", "roles": roles}]),
+            "{report:#}"
+        );
+    }
 }
 
 /// Under `unresolved = "report"` each value judges an access on an object of unknown class, and

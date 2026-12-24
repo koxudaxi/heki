@@ -7,13 +7,14 @@
 //! that the list does not name are walked through.
 
 use super::patterns::{Imported, module_part, own_module};
+use super::{ImportContract, SECTION};
 use crate::allowance_uses::EntryMarks;
 use crate::contracts::ConfiguredName;
 use crate::patterns::{PartIndex, ProjectModules};
 use crate::selector::FunctionSelector;
 use crate::{CheckContext, NamePart, RuleConfigError};
 use heki_effect::ProjectIndex;
-use heki_env::{FunctionTable, HekiConfig};
+use heki_env::{FunctionTable, HekiConfig, Layer};
 use std::sync::{Arc, OnceLock};
 
 const LAYERS: &str = "layers";
@@ -45,8 +46,9 @@ pub(crate) fn context_of(list: &str) -> &'static str {
 pub(crate) struct Layers {
     /// The key of the list.
     list: &'static str,
-    /// The contract of each entry: the one with its value, where a name stands for several.
-    contracts: Vec<usize>,
+    /// The contract of each entry, the one with its value where a name stands for several, and the
+    /// place of its reports: those of an entry without the name are of no value.
+    contracts: Vec<(usize, usize)>,
     index: PartIndex,
     patterns: Vec<LayerPattern>,
     /// [`Self::of_modules`].
@@ -90,10 +92,17 @@ impl Layers {
                 })
             })
             .collect::<Result<Vec<_>, RuleConfigError>>()?;
+        let table = config.sources.written(SECTION, contract);
+        let written = config.as_written().import_boundaries[table].apart();
+        let place = |&(contract, at, entry): &(usize, usize, &Layer)| {
+            let has_no_name = written.is_some_and(|(_, all)| all[at] == *entry);
+            let whole = has_no_name.then(|| config.sources.whole(SECTION, contract));
+            (contract, whole.unwrap_or(contract))
+        };
         let parts = patterns.iter().map(|p| &p.part).enumerate();
         Ok(Some(Self {
             list,
-            contracts: entries.iter().map(|&(contract, ..)| contract).collect(),
+            contracts: entries.iter().map(place).collect(),
             index: PartIndex::new(parts, context)?,
             patterns,
             of_modules: OnceLock::new(),
@@ -171,6 +180,15 @@ pub(super) struct LayerStep {
     layers: Arc<Layers>,
     relation: Relation,
     layer: usize,
+    /// The place of its reports.
+    place: usize,
+}
+
+impl ImportContract<'_> {
+    /// The place of its reports in the configuration ([`heki_diagnostics::Diagnostic::contracts`]).
+    pub(super) fn place(&self) -> usize {
+        self.layer.as_ref().map_or(self.rule, |layer| layer.place)
+    }
 }
 
 impl LayerStep {
@@ -188,11 +206,12 @@ impl LayerStep {
             LAYERS => (Relation::Above, 1),
             _ => (Relation::Others, 0),
         };
-        let step = |(layer, &contract)| {
+        let step = |(layer, &(contract, place))| {
             let step = Self {
                 layers: Arc::clone(&layers),
                 relation,
                 layer,
+                place,
             };
             (contract, Some(step))
         };

@@ -78,7 +78,8 @@ pub(super) struct Which {
     pub(super) table: ReportContract,
     /// Of the tables of a kind with one name, which.
     ordinal: usize,
-    /// Those of the names the table holds, `None` for values the other side does not have.
+    /// Those of the names the table holds, `None` for the whole table and for values the other
+    /// side does not have.
     values: Option<Vec<String>>,
 }
 
@@ -91,15 +92,20 @@ pub(super) fn each(cfg: &HekiConfig) -> Contracts {
     for (kind, table, name) in heki_rules::contract_names(cfg) {
         let ordinal = named.entry((kind, name)).or_insert(0);
         *ordinal += 1;
+        let which = |values| Which {
+            table: ReportContract {
+                kind,
+                name: name.to_owned(),
+            },
+            ordinal: *ordinal,
+            values,
+        };
         for place in cfg.sources.made_of(kind, table) {
-            let name = name.to_owned();
+            let whole = cfg.sources.whole(kind, place);
+            out.insert((kind, whole as u32), which(None));
             let values = cfg.sources.values(kind, place).iter();
-            let which = Which {
-                table: ReportContract { kind, name },
-                ordinal: *ordinal,
-                values: Some(values.map(|(_, value)| value.clone()).collect()),
-            };
-            out.insert((kind, place as u32), which);
+            let values = values.map(|(_, value)| value.clone()).collect();
+            out.insert((kind, place as u32), which(Some(values)));
         }
     }
     out

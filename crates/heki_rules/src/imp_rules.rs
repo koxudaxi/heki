@@ -1264,7 +1264,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 help,
                 &[],
             ) {
-                d.contracts = contract_places([contract.rule]);
+                d.contracts = contract_places([contract.place()]);
                 d.contract_entries = entries;
                 d.reached = reached_modules([read.name.clone()]);
                 leave_open(self.cx, d, &[&MODULE_READ]);
@@ -1889,7 +1889,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         ) {
             leave_open(cx, d, &open);
             d.related = related;
-            d.contracts = contract_places([contract.rule]);
+            d.contracts = contract_places([contract.place()]);
             d.contract_entries = entry.into_iter().collect();
             d.key_module = module_key;
             d.reached = reached;

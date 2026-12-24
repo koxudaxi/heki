@@ -10,6 +10,7 @@
 use crate::eff_rules::{
     BoundaryScopes, CatalogToken, forbidden_effects, names_function, scope_entries,
 };
+use crate::gates::tables_of;
 use crate::inspect::ContractRole;
 use crate::mut_rules::{
     Allowance, AllowanceKeys, ContractClasses, ContractTarget, EXTERNAL, FunctionMatcher,
@@ -1666,7 +1667,7 @@ impl<'c> ContractRoles<'c> {
         let reported = |kind: &str, place: usize| {
             reports.iter().any(|d| {
                 contract_table_of_rule(&d.rule_code) == Some(kind)
-                    && u32::try_from(place).is_ok_and(|p| d.contracts.contains(&p))
+                    && tables_of(config, kind, d).contains(&place)
             })
         };
         let mut add =
