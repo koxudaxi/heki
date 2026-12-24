@@ -489,10 +489,9 @@ pub(super) fn record_validators(input: &ModuleInput<'_>, decls: &mut ModuleDecls
     let mut found: Vec<ClassValidators> = Vec::new();
     for body in input.ir.functions.iter().filter(|f| f.is_class_body) {
         let mut validators = by_class.remove(body.qualname.as_str()).unwrap_or_default();
-        let mut insts = body.blocks.iter().flat_map(|b| &b.insts);
         let mut may_hold_another = omits
             || unread.contains(body.qualname.as_str())
-            || insts.any(|i| match &i.kind {
+            || (body.blocks.iter().flat_map(|b| &b.insts)).any(|i| match &i.kind {
                 InstKind::Call { .. } | InstKind::MethodCall { .. } => {
                     !decorates.contains(&i.span)
                         && (input.source.get(i.span.start as usize..i.span.end as usize))
@@ -707,7 +706,7 @@ impl ProjectDecls {
                 let binds = |d: &ClassDecl| d.members.contains(name);
                 (classes[..at].iter()).find_map(|(c, d)| d.is_some_and(binds).then_some(*c))
             };
-            let Some((module, own)) = self.class_validators(class) else {
+            let Some(own) = self.class_validators(class) else {
                 continue;
             };
             validates &= !own.may_hold_another;
@@ -716,12 +715,15 @@ impl ProjectDecls {
                     return Vec::new();
                 }
                 if let Some(by) = rebinding(&v.name) {
-                    let again = self.class_validators(by);
-                    if again.is_some_and(|(_, c)| c.validators.iter().any(|o| o.name == v.name)) {
+                    let kind = |o: &Validator| (o.v1, o.fields.first().map(|f| &**f == "*"));
+                    let same = |o: &Validator| {
+                        v.runs != ValidatorRuns::Open && o.name == v.name && kind(o) == kind(v)
+                    };
+                    if (self.class_validators(by)).is_some_and(|c| c.validators.iter().any(same)) {
                         continue;
                     }
-                    // Pydantic 2 runs what the class holds under the name of the validator, and
-                    // version 1 the function it decorated.
+                    // Only a validator of the same kind replaces one. Pydantic 2 runs what the class
+                    // holds under its name, and version 1 the function it decorated.
                     validates = false;
                     let new = |key: &FuncKey| found.iter().all(|(k, ..)| k != key);
                     let key = self.own_method(by, &v.name).filter(new);
@@ -744,13 +746,10 @@ impl ProjectDecls {
                     }
                     ValidatorRuns::Open => false,
                 };
-                let key = FuncKey {
-                    module: module.to_owned(),
-                    qualname: format!("{}.{}", own.class, v.name),
-                };
+                let key = self.own_method(class, &v.name);
                 // Pydantic 1 collects the validators of models alone.
                 let collected = v.from_v1 == of_v1 && (!v.v1 || is_model(class));
-                found.push((key, v, runs && collected));
+                found.extend(key.map(|key| (key, v, runs && collected)));
             }
         }
         // A validator in place of the validation of the model may skip the others, and so may one
@@ -773,12 +772,12 @@ impl ProjectDecls {
             .collect()
     }
 
-    /// The validators the body of the project class `class` declares, and its module.
-    fn class_validators(&self, class: &str) -> Option<(&str, &ClassValidators)> {
+    /// The validators the body of the project class `class` declares.
+    fn class_validators(&self, class: &str) -> Option<&ClassValidators> {
         let (module, rest) = self.split_module(class)?;
         let all = &module.sparse.as_deref()?.validators;
         let at = all.binary_search_by(|v| (*v.class).cmp(rest)).ok()?;
-        Some((&module.module_name, &all[at]))
+        Some(&all[at])
     }
 
     /// Whether the type `name` names in an annotation gives a field no default: a class. A type

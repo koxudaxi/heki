@@ -722,6 +722,11 @@ fn a_validator_is_what_the_class_holds_under_its_name() {
     const AFTER: &str = "    @model_validator(mode=\"after\")\n    def check(self):\n        ask(self.name)\n        return self\n";
     let over = |base: &str, body: &str| format!("{base}class M(Base):\n{body}");
     let own = |body: &str| format!("class M(BaseModel):\n    name: str\n\n{body}");
+    let cached = |decorator: &str| {
+        format!(
+            "    @{decorator}\n    @classmethod\n    def cached(cls, value, handler=None):\n        return value\n"
+        )
+    };
     let shapes = [
         (own(AFTER), EXACT),
         (
@@ -766,6 +771,45 @@ fn a_validator_is_what_the_class_holds_under_its_name() {
                     "    @classmethod\n    def cached(cls, value, handler):\n        return value\n\n{AFTER}"
                 ),
             ),
+            HEURISTIC,
+        ),
+        // Pydantic keeps the validators of a model and those of its fields apart, each by name.
+        (
+            over(
+                QUIET,
+                &format!("{}\n{AFTER}", cached("model_validator(mode=\"wrap\")")),
+            ),
+            HEURISTIC,
+        ),
+        (
+            over(
+                QUIET,
+                &format!("{}\n{AFTER}", cached("model_validator(mode=\"before\")")),
+            ),
+            EXACT,
+        ),
+        (
+            over(
+                QUIET,
+                &format!(
+                    "{}\n{AFTER}",
+                    cached("field_validator(\"other\", mode=\"wrap\", check_fields=False)")
+                ),
+            ),
+            HEURISTIC,
+        ),
+        // The base's validator may be one of a field, whatever its name is.
+        (
+            format!(
+                "{}\n    @field_validator(*[\"name\"], mode=\"plain\")\n    @classmethod\n    def cached(cls, value):\n        return value\n\n\nclass M(Base):\n{}",
+                BASE.trim_end(),
+                cached("model_validator(mode=\"before\")")
+            ),
+            HEURISTIC,
+        ),
+        // Version 1 prefers the validator of every field to one of a named field.
+        (
+            "class Base(v1.BaseModel):\n    name: str\n\n    @v1.validator(\"*\", pre=True)\n    def check(cls, value):\n        return value\n\n\nclass M(Base):\n    name: str\n\n    @v1.validator(\"name\")\n    def check(cls, value):\n        ask(value)\n        return value\n".to_owned(),
             HEURISTIC,
         ),
         // A validator the body binds itself may skip the others.
