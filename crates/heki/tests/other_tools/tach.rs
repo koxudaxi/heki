@@ -87,6 +87,19 @@ fn a_module_imports_those_its_lists_let_it() {
             ),
             ("refused", &[ONE_IMPORT], "", LISTS, &REFUSED),
             (
+                "refused_without_a_module",
+                &[
+                    (
+                        "app/domain/a.py",
+                        "import app.web.plain\nimport app.web.gone\n",
+                    ),
+                    ("app/web/plain/file.py", ""),
+                ],
+                "",
+                LISTS,
+                &["app/domain/a.py:1 app.web", "app/domain/a.py:2 app.web"],
+            ),
+            (
                 "chain",
                 &[
                     ("app/domain/a.py", "import app.other\n"),
@@ -454,40 +467,28 @@ fn a_layer_imports_those_below_it() {
     );
 }
 
-/// The differences docs/contracts/migrating.md names: an import heki reports and tach takes, or
-/// the other way round.
+/// The imports docs/contracts/migrating.md names that heki reports and tach takes.
 #[test]
 fn heki_and_tach_differ_where_the_page_says_so() {
     let not_for_checkers = "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    pass\nelse:\n    import app.web.views\n";
     let excluded = "exclude = [\"app/web/views.py\"]";
     let not_local = "rules = { local_imports = \"off\" }";
     let by_name = "import importlib\nimportlib.import_module(\"app.web.views\")\n";
-    for (name, text, settings, heki_reports) in [
-        ("ignored", "import app.web.views  # tach-ignore\n", "", true),
-        ("by_name", by_name, "", true),
-        ("not_for_checkers", not_for_checkers, "", true),
-        ("excluded_file", ONE_IMPORT.1, excluded, true),
-        (
-            "local",
-            "def f():\n    import app.web.views\n",
-            not_local,
-            true,
-        ),
-        ("top_directory", "import lib\n", "", true),
-        ("inner_directory", "import app.web.plain\n", "", false),
-        ("no_such_module", "import app.web.gone\n", "", false),
+    for (name, text, settings) in [
+        ("ignored", "import app.web.views  # tach-ignore\n", ""),
+        ("by_name", by_name, ""),
+        ("not_for_checkers", not_for_checkers, ""),
+        ("excluded_file", ONE_IMPORT.1, excluded),
+        ("local", "def f():\n    import app.web.views\n", not_local),
+        ("top_directory", "import lib\n", ""),
     ] {
         let p = project(
             &format!("other_tools_tach_differs_{name}"),
-            &[
-                (ONE_IMPORT.0, text),
-                ("app/web/plain/file.py", ""),
-                ("lib/file.py", ""),
-            ],
+            &[(ONE_IMPORT.0, text), ("lib/file.py", "")],
         );
         let modules = format!("{LISTS}, {{ path = \"lib\" }}");
         p.write("tach.toml", &tach(settings, &modules));
-        assert_eq!(!judged(&p).1.is_empty(), heki_reports, "{name}");
+        assert!(!judged(&p).1.is_empty(), "{name}");
     }
 }
 

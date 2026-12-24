@@ -530,12 +530,8 @@ heki reports more than tach in these cases:
 - An import in a function when `rules.local_imports` turns those off.
 - `import lib`, when the top directory `lib` has no `__init__.py`.
 
-It reports less in these cases:
-
-- An import of a module that does not exist.
-- `import app.lib`, when the directory `lib` has no `__init__.py`. Both judge an import of a file in it.
-- `from app.web import views`, when `app/web/__init__.py` gives the name `views` to something else.
-  tach judges `app.web.views`, and heki judges `app.web`.
+It reports less in one case: `from app.web import views`, when `app/web/__init__.py` gives the name
+`views` to something else. tach judges `app.web.views`, and heki judges `app.web`.
 
 Keep `tach check` in CI until you have decided on the tables that are commented out, and for what is
 not converted.
