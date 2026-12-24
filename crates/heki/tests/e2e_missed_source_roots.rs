@@ -436,6 +436,11 @@ fn imports_by_path_name_a_file() {
         });
         assert_eq!(found, count, "{imports}: {err}");
     }
+    // The file `src.py` is the module `src` then, which holds none of them.
+    p.write("src.py", "").write("use.py", "import src.pkg.db\n");
+    let (_, _, err) = p.heki(&["check"]);
+    assert!(!err.contains("by their path"), "{err}");
+    std::fs::remove_file(p.dir.join("src.py")).unwrap();
     // Each source root the files are below.
     p.write(
         "use.py",

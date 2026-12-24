@@ -506,6 +506,8 @@ fn a_module_in_two_layers_is_an_error() {
         &[
             ("app/__init__.py", ""),
             ("app/api/views.py", "import app.other\n"),
+            // A second module in the same two layers, which are named once with the first.
+            ("app/api/zones.py", ""),
             ("app/service/pay.py", "import app.api.views\n"),
             ("app/other.py", "import app.api.views\n"),
         ],
