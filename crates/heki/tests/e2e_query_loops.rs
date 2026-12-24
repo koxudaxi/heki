@@ -94,6 +94,100 @@ def by_one(items, size=1):
         yield items[i : i + size]
 
 
+def capped(items, size):
+    total = len(items)
+    for i in range(0, total, size):
+        yield items[i : min(i + size, total)]
+
+
+def capped_later(items, size):
+    return (items[i : min(len(items), size + i)] for i in range(0, len(items), size))
+
+
+def renamed_later(items, size=0):
+    n = size or 500
+    return (items[i : i + n] for i in range(0, len(items), n))
+
+
+class Sized:
+    def __init__(self, rows, size):
+        self.rows = rows
+        self.size = size
+
+    def chunks(self):
+        for i in range(0, len(self.rows), self.size):
+            yield self.rows[i : i + self.size]
+
+
+SIZE = len(itertools.__name__)
+
+
+def by_constant(items):
+    for i in range(0, len(items), SIZE):
+        yield items[i : i + SIZE]
+
+
+def by_a_growing_size(items, size):
+    def grow():
+        nonlocal size
+        size += 1
+
+    items.append(grow)
+    for i in range(0, len(items), size):
+        yield items[i : i + size]
+
+
+def spread(*items, size=500):
+    for i in range(0, len(items), size):
+        yield items[i : i + size]
+
+
+def one_of_two(items):
+    for i in range(0, len(items), 2):
+        yield items[i : i + 1]
+
+
+def of_another_size(items, size):
+    half = size // 2
+    for i in range(0, len(items), size):
+        yield items[i : i + half]
+
+
+def heads(items, size):
+    for i in range(0, len(items), size):
+        yield items[i][:10]
+
+
+def part_of_each(items, size):
+    for i in range(0, len(items), size):
+        yield items[i][i : i + size]
+
+
+def every_other(items, size):
+    for i in range(0, len(items), size):
+        yield items[i : i + size : 2]
+
+
+def from_the_start(items, size):
+    for i in range(0, len(items), size):
+        yield items[0 : i + size]
+
+
+def around(items, size):
+    for i in range(0, len(items), size):
+        yield items[i : size + size]
+
+
+def cut_short(items, size):
+    for i in range(0, len(items), size):
+        yield items[i : min(i + size, i + 1)]
+
+
+def up_to(items, size):
+    for i in range(0, len(items), size):
+        yield items[i:size]
+
+
 def offsets(items, size):
     for i in range(0, len(items), size):
         yield i
@@ -476,6 +570,15 @@ fn a_helper_giving_batches_is_kept_out() {
         "batches.by_one(ids, 500)",
         "batches.by_keyword(ids, 500)",
         "batches.cut_later(ids, 500)",
+        "batches.capped(ids, 500)",
+        "batches.capped_later(ids, 500)",
+        "batches.renamed_later(ids)",
+        "batches.Sized(ids, 500).chunks()",
+        "batches.by_constant(ids)",
+        "batches.by_a_growing_size(ids, 500)",
+        "batches.spread(1, 6, 7, size=500)",
+        "batches.spread(1, *ids)",
+        "batches.chunked(ids, *load())",
     ] {
         kept_out(&loop_over_batches(items), "batches");
     }
@@ -563,12 +666,30 @@ fn a_helper_giving_anything_else_stays_exact() {
         "batches.filled(ids, 500)",
         "batches.extended(ids, 500)",
         "batches.unpacked(ids, 500)",
+        "batches.spread(*ids, size=1)",
+        "batches.one_of_two(ids)",
+        "batches.of_another_size(ids, 500)",
+        "batches.heads(ids, 500)",
+        "batches.part_of_each(ids, 500)",
+        "batches.every_other(ids, 500)",
+        "batches.from_the_start(ids, 500)",
+        "batches.around(ids, 500)",
+        "batches.cut_short(ids, 500)",
+        "batches.up_to(ids, 500)",
     ] {
         shown(&loop_over_batches(items), &every);
     }
     shown(
         &loop_over_batches("batches.flattened_list(ids, 500)"),
         &every.replace("iteration", "iteration over parameter `ids`"),
+    );
+    let first = "from itertools import islice\n\n\ndef list(it):\n    return next(it, None)\n\n\ndef one_by_one(items, size):\n    it = iter(items)\n    while row := list(islice(it, size)):\n        yield row\n\n\n";
+    shown(
+        &format!(
+            "{first}{}",
+            loop_over("one_by_one(ids, 500)").replace("list[int]", "tuple")
+        ),
+        &every,
     );
 }
 
