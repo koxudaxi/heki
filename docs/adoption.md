@@ -931,7 +931,7 @@ the files Git ignores are those of the run. It does so only when
 the project has a finding to compare. When it has only comments for other tools to compare, heki
 analyzes just the changed files of the base, which takes little time.
 
-The first run against a base takes up to twice as long as a check without `--since`. Its result for
+The first run against a base takes two to three times as long as a check without `--since`. Its result for
 the base is kept in [the cache](configuration.md#the-cache), so the next runs against the same base,
 as after each edit on a branch, cost about what a check without `--since` does. With `--no-cache`,
 `--fix` or `--diff`, heki analyzes the base in every run. In a project without contracts, heki
