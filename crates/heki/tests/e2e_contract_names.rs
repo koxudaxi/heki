@@ -835,6 +835,70 @@ fn the_summary_has_one_row_for_a_table() {
     assert_eq!(stack["in_no_layer"]["modules"], 4, "{stack:#}");
 }
 
+/// The summary says which contracts a table with names stands for: every value in the JSON, the
+/// first three in the text. A table without a name has none.
+#[test]
+fn the_summary_lists_the_values_of_the_names() {
+    let p = two_domains("names_instances");
+    p.write("org/billing.py", "");
+    let table = |name: &str, targets: &str| {
+        format!(
+            "[[write-owners]]\nname = \"{name}\"\ntargets = [\"{targets}\"]\nallowed-writers = []\n"
+        )
+    };
+    p.write(
+        "heki.toml",
+        &[
+            table("each", "org.{domain}.model.State.*"),
+            table("pairs", "org.{domain}.{part}.State.*"),
+            table("one", "org.d00.{part}.State.*"),
+            table("plain", "org.d00.model.State.*"),
+        ]
+        .concat(),
+    );
+    let report = summary(&p);
+    let [each, pairs, one, plain] = &report["contracts"].as_array().unwrap()[..] else {
+        panic!("{report:#}");
+    };
+    assert_eq!(each["names"], serde_json::json!(["domain"]));
+    let values = |values: Value| serde_json::json!({ "values": values });
+    assert_eq!(
+        each["instances"],
+        ["billing", "d00", "d01", "utils"]
+            .map(|domain| values(serde_json::json!({ "domain": domain })))
+            .into_iter()
+            .collect::<Value>()
+    );
+    assert_eq!(pairs["names"], serde_json::json!(["domain", "part"]));
+    assert_eq!(
+        pairs["instances"],
+        [
+            ("d00", "model"),
+            ("d00", "store"),
+            ("d01", "model"),
+            ("d01", "store")
+        ]
+        .map(|(domain, part)| values(serde_json::json!({ "domain": domain, "part": part })))
+        .into_iter()
+        .collect::<Value>()
+    );
+    assert_eq!(one["instances"].as_array().unwrap().len(), 2, "{one:#}");
+    for key in ["names", "instances"] {
+        assert!(plain.get(key).is_none(), "{plain:#}");
+    }
+    let (code, out, err) = p.heki(&["inspect", "--contracts"]);
+    assert_eq!(code, 0, "{out}\n{err}");
+    let told: Vec<&str> = out.lines().filter(|l| l.contains(", for each ")).collect();
+    assert_eq!(
+        told,
+        [
+            "write-owners `each`, for each `domain` (4): billing, d00, d01, ... and 1 more",
+            "write-owners `pairs`, for each `domain`, `part` (4): [d00, model], [d00, store], [d01, model], ... and 1 more",
+            "write-owners `one`, for each `part` (2): model, store",
+        ]
+    );
+}
+
 /// `heki inspect` of a function lists a table once, with what it is to the contract of any value:
 /// a writer the one allows, and reported by the other.
 #[test]
@@ -1396,6 +1460,12 @@ fn a_table_without_values_is_no_contract() {
     let entries = quiet["entries"].as_array().unwrap();
     assert_eq!(entries[0]["entry"], "org.{domain}.run", "{quiet:#}");
     assert_eq!(entries[0]["matches"], false, "{quiet:#}");
+    assert_eq!(quiet["names"], serde_json::json!(["domain"]), "{quiet:#}");
+    assert_eq!(quiet["instances"], serde_json::json!([]), "{quiet:#}");
+    let (_, out, _) = p.heki(&["inspect", "--contracts"]);
+    let line =
+        "\neffect-boundaries `quiet`, for each `domain` (0): no value in the analyzed files\n";
+    assert!(out.contains(line), "{out}");
     // Every module is in none of the layers or entries, and the table judges none.
     for key in ["layers", "independent"] {
         p.write(

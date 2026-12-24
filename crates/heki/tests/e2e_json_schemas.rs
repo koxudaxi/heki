@@ -1273,6 +1273,10 @@ layers = ["pkg.store", { modules = ["pkg.model"] }]
 [[tool.heki.import-boundaries]]
 independent = ["pkg.model", "pkg.store"]
 
+[[tool.heki.read-owners]]
+targets = ["pkg.{part}.Order.status"]
+allowed-readers = ["pkg.{part}.*"]
+
 [tool.heki.readonly-returns-defaults]
 deep = false
 
@@ -1332,6 +1336,7 @@ fn the_inspect_contracts_output_meets_its_schema() {
         "BaselineFile",
         "Total",
         "ContractReport",
+        "InstanceReport",
         "LayerReport",
         "InNoLayer",
         "EntryReport",

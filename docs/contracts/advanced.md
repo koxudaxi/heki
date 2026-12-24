@@ -395,6 +395,11 @@ contract with its value:
   Python identifier (`org/two-words`) is no value. A new package has its contract from its first
   file on, and a table without any value is no contract: the entries that hold its names are told
   as entries that match nothing.
+- **Which values.** `heki inspect --contracts` says how many contracts each table stands for, with
+  the first three values, and "no value in the analyzed files" for a table without any:
+  ``write-owners `domain-state`, for each `domain` (31): billing, orders, search, ... and 28 more``.
+  With `--output-format json` each contract with names has them as `names`, and every value in
+  `instances` (`{ "values": { "domain": "billing" } }`).
 - **Every key.** A name has the same value in the whole table, also in selector tables and in
   `message`. Text in braces that is no name of the table stays as it is in `message`.
 - **Several names.** `org.{domain}.{part}.*` is a contract for each pair that the modules have. A

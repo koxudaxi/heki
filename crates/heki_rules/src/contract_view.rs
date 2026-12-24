@@ -209,6 +209,13 @@ pub struct ContractReport {
     pub at: Option<EntryPlace>,
     #[serde(flatten)]
     pub counts: Counts,
+    /// The names its patterns hold (`domain` of `{domain}`), in order. Left out, as `instances`, of
+    /// a table without one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<String>,
+    /// The contracts it stands for, one for each value of its names, sorted by them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instances: Option<Vec<InstanceReport>>,
     /// Each entry of its allowing keys, by key, each key's entries in list order.
     pub entries: Vec<EntryReport>,
     /// The modules whose functions and methods its list of code names one at a time (`named`
@@ -225,6 +232,14 @@ pub struct ContractReport {
     /// not judge. Left out when there is none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub in_no_layer: Option<InNoLayer>,
+}
+
+/// One contract of a table with names.
+#[derive(Debug, Serialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct InstanceReport {
+    /// The value of each name.
+    pub values: BTreeMap<String, String>,
 }
 
 /// A layer or independent entry of an import boundary.
@@ -431,6 +446,14 @@ pub fn contracts_report(
             violations: places.violations,
             ..contract_report.counts
         };
+        contract_report.names = config.sources.names(kind, contract.index).to_vec();
+        let values = range
+            .clone()
+            .map(|c| config.sources.values(kind, c).iter().cloned());
+        let values = values.map(|values| InstanceReport {
+            values: values.collect(),
+        });
+        contract_report.instances = (!contract_report.names.is_empty()).then(|| values.collect());
         if kind == "import-boundaries" {
             let written = &written.import_boundaries[contract.index];
             count_layers(&mut contract_report, written, (config, range), index)?;
@@ -737,6 +760,8 @@ fn contract_report(
         name: contract.name.to_owned(),
         at: place.table,
         counts,
+        names: Vec::new(),
+        instances: None,
         entries,
         named_by_module,
         layers: Vec::new(),
@@ -1186,6 +1211,7 @@ pub fn render_contracts_text(report: &ContractsReport, styles: &Stylesheet) -> S
     for contract in shown.into_iter().take(MAX_TABLE_ROWS) {
         listed_entries(&mut out, styles, contract);
     }
+    values_listed(&mut out, &report.contracts);
     layers_listed(&mut out, styles, &report.contracts);
     modules_named(&mut out, styles, &report.contracts);
     defaults_tables(&mut out, styles, &report.defaults);
@@ -1344,6 +1370,30 @@ fn flags(entry: &EntryReport) -> Vec<String> {
         out.push(format!("covered by `{by}`"));
     }
     out
+}
+
+/// The first values that each contract with names stands for, and how many there are.
+fn values_listed(out: &mut String, contracts: &[ContractReport]) {
+    let named = (contracts.iter()).filter_map(|c| Some((c, c.instances.as_ref()?)));
+    for (contract, instances) in named {
+        let one = |instance: &InstanceReport| {
+            let values = contract.names.iter().map(|n| &*instance.values[n]);
+            match &values.collect::<Vec<_>>()[..] {
+                [value] => (*value).to_owned(),
+                values => format!("[{}]", values.join(", ")),
+            }
+        };
+        let mut shown: Vec<String> = instances.iter().take(MAX_NAMED_MODULES).map(one).collect();
+        match instances.len() {
+            0 => shown.push("no value in the analyzed files".to_owned()),
+            n if n > shown.len() => shown.push(format!("... and {} more", n - shown.len())),
+            _ => {}
+        }
+        let ((kind, name), names) = (label(contract), contract.names.join("`, `"));
+        let (count, shown) = (instances.len(), shown.join(", "));
+        let line = format!("{kind} {name}, for each `{names}` ({count}): {shown}");
+        let _ = writeln!(out, "\n{line}");
+    }
 }
 
 /// The layers of each contract that has some, the top one first, or its independent entries, with

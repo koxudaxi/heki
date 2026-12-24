@@ -51,6 +51,8 @@ pub(crate) struct Instances {
     /// By contract kind, the contract at each position; no entry for a kind without names. A
     /// table whose names have no value stands for none.
     made: BTreeMap<&'static str, Vec<Instance>>,
+    /// By contract kind, the names each written table holds, in order.
+    names: BTreeMap<&'static str, Vec<Vec<String>>>,
     /// Why a table stands for none, when the modules of the project are the reason.
     fault: Option<Box<ContractNames>>,
 }
@@ -610,6 +612,9 @@ fn instances(config: &HekiConfig, modules: &[&str]) -> Instances {
     each_kind(config, |kind, table| {
         let named = Named::of(kind, table).transpose();
         with_names.extend(named.is_some().then_some(kind));
+        let names = named.iter().flatten().flat_map(|named| &named.names);
+        let names = names.map(ToString::to_string).collect();
+        out.names.entry(kind).or_default().push(names);
         let values = named.map_or_else(|| Ok(vec![Vec::new()]), |named| named?.values(modules));
         let values = values.unwrap_or_else(|fault| {
             (out.fault).get_or_insert_with(|| names_of(kind, table, fault));
@@ -784,6 +789,11 @@ impl ConfigSources {
     /// The value of each name in the contract at `contract` of `kind`: none of a table without.
     pub fn values(&self, kind: &str, contract: usize) -> &[(String, String)] {
         self.instance(kind, contract).map_or(&[], |i| &i.values)
+    }
+
+    /// The names that the table written at `table` of `kind` holds, in order.
+    pub fn names(&self, kind: &str, table: usize) -> &[String] {
+        (self.instances.names.get(kind)).map_or(&[], |tables| &tables[table])
     }
 
     /// How a report names the contract at `contract` of `kind`, whose name is `name`

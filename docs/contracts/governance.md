@@ -614,7 +614,9 @@ Modules named one function at a time:
   every contract with its counts (`matched_definitions`, `checked_sites`, `unresolved_sites`, and
   `violations` among them) and `named_by_module`, every entry with its `key`,
   `entry`, `at` (file, line, group, and reason), `granularity`, `used`, `matches`,
-  `covered_by`, and `package_glob`, the `layers` or `independent` entries of an import boundary
+  `covered_by`, and `package_glob`, the `names` of a table with a
+  [`{name}`](advanced.md#one-contract-for-each-package) and its values as `instances`, the `layers`
+  or `independent` entries of an import boundary
   with their number of `modules`, the modules `in_no_layer`, and every defaults table with its
   `kind`, `at`, `tables`, and `keys` (each with its `value`, `tables`, `take`, and `others`).
 
