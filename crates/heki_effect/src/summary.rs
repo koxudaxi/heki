@@ -12492,8 +12492,8 @@ impl<'a> Extractor<'a> {
             }
         };
         for validator in self.validators_of(callee, call) {
-            let target = (CallTarget::Project(vec![validator]), Targets::Incomplete);
-            self.sites.push(self.site(bb, target, false, call.span));
+            let site = self.site(bb, validator, false, call.span);
+            self.sites.push(validators::run(site));
         }
         made
     }

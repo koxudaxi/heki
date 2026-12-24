@@ -26,7 +26,7 @@ use heki_diagnostics::Diagnostic;
 use heki_effect::Asker;
 use heki_effect::{
     AccessKind, BoundCallee, CallHop, CallSite, ContractClass, ExternalAccess, FuncKey,
-    ProjectDecls, SiteRole,
+    ProjectDecls, Runner, SiteRole,
 };
 use heki_env::{CallOwnerTarget, FunctionEntry, flags};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -157,7 +157,7 @@ impl CallTargets {
     /// match. Only the call itself calls (`SiteRole::Call`): the other sites of the object a
     /// call returns (where it is iterated, returned, or handed on) call nothing more.
     pub(crate) fn called(&self, decls: &ProjectDecls, site: &CallSite) -> Vec<Vec<usize>> {
-        if site.role != SiteRole::Call {
+        if !calls(site) {
             return Vec::new();
         }
         let mut out = if let Some(class) = &site.constructs {
@@ -334,6 +334,12 @@ fn receiver_classes(bc: &BoundCallee) -> impl Iterator<Item = &str> {
     (bc.params.first().into_iter()).flat_map(|r| r.instance_classes().map(String::as_str))
 }
 
+/// Whether `site` is a call the code makes. Pydantic runs the validators of a model that is built,
+/// as Python runs an `__init__`: the code calls the class.
+fn calls(site: &CallSite) -> bool {
+    site.role == SiteRole::Call && site.runner != Runner::Validation
+}
+
 /// The functions a call contract judges `site` by: the method the protocol typing the
 /// receiver declares ([`CallSite::declared`]), else the project functions it may call.
 fn judged_callees(site: &CallSite) -> Box<dyn Iterator<Item = &FuncKey> + '_> {
@@ -416,7 +422,7 @@ impl<'t> ContractCalls<'t> {
 
     /// [`CallTargets::called`] of every contract `site` calls a target of, by contract.
     fn called(&self, decls: &ProjectDecls, site: &CallSite) -> Vec<(usize, Vec<Vec<usize>>)> {
-        if site.role != SiteRole::Call {
+        if !calls(site) {
             return Vec::new();
         }
         let mut by_contract: BTreeMap<usize, Vec<Vec<usize>>> = BTreeMap::new();

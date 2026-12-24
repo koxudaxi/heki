@@ -340,6 +340,41 @@ fn a_contract_sees_the_calls_of_a_validator() {
     );
 }
 
+/// Building a model is a call of its class, as with an `__init__`: only the code that names a
+/// validator calls it for a contract on its callers.
+#[test]
+fn building_a_model_is_no_call_of_its_validators() {
+    let models = "from pydantic import BaseModel, field_validator\n\n\nclass User(BaseModel):\n    email: str = \"\"\n\n    @field_validator(\"email\")\n    @classmethod\n    def _check(cls, value: str) -> str:\n        return value\n";
+    let core = "from app.models import User\n\n\ndef build(value):\n    return User(email=value)\n\n\ndef load(data):\n    return User.model_validate(data)\n\n\ndef call(value):\n    return User._check(value)\n";
+    for (name, contract, code) in [
+        (
+            "validators_call_owners",
+            "[[call-owners]]\nname = \"private\"\ntargets = [\"app.models.User._check\"]\nallowed-callers = [\"app.models.*\"]\nfail = true\n",
+            "MUT204",
+        ),
+        (
+            "validators_forbid_calls",
+            "[[effect-boundaries]]\nname = \"private\"\nscopes = [\"app.core\"]\nforbid-calls = [\"app.models.User._check\"]\nfail = true\n",
+            "EFF201",
+        ),
+    ] {
+        let p = Project::new(name);
+        p.write("app/__init__.py", "")
+            .write("app/models.py", models)
+            .write("app/core.py", core)
+            .write("heki.toml", contract);
+        let (exit, stdout, stderr) = p.check(&["--output-format", "concise"]);
+        assert_eq!(exit, 1, "{stdout}{stderr}");
+        let reports: Vec<&str> = (stdout.lines())
+            .filter(|line| line.starts_with("app/"))
+            .collect();
+        assert!(
+            matches!(&reports[..], [one] if one.starts_with("app/core.py:13:") && one.contains(code)),
+            "{stdout}"
+        );
+    }
+}
+
 /// An `after` validator writes the model being built, as an `__init__` does: that is no write of
 /// an object other code holds. A write of another object is, and so is one of the instance a
 /// `wrap` validator of the model may hand on.

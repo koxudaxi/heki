@@ -4079,22 +4079,22 @@ pub enum Runner {
     /// through the facade is awaited for it; its other blocking calls block.
     SyncFacade,
     /// On the caller's thread, once per item of what a builtin iterates (`map(f, xs)`,
-    /// `sorted(xs, key=f)`: [`CallSite::per_item`]). The items are its arguments, none of them a
-    /// value of the caller.
+    /// `sorted(xs, key=f)`: [`CallSite::per_item`]). Its arguments are no values of the caller.
     PerItem,
     /// On the caller's thread, by a project callee it is handed to, through the parameter that
-    /// callee calls (`each(xs, visit)` calling `visit`): whether and on which paths the callee
-    /// calls it are the callee's facts of its own calls of the parameter, which the site reads
-    /// through [`CallSite::handed_by`]; how often it calls it is not modeled. A callee run on a
+    /// callee calls (`each(xs, visit)` calling `visit`). The callee's facts of that parameter say
+    /// on which paths ([`CallSite::handed_by`]); how often is not modeled. A callee run on a
     /// worker runs it there (`Runner::Worker`).
     Helper,
+    /// By pydantic, which validates the input of a model (`User(email=...)`): no code calls it.
+    Validation,
 }
 
 impl Runner {
     /// Execution effects that stay on the thread running the call.
     fn hides(self, e: ExecEffectKind) -> bool {
         match self {
-            Runner::Caller | Runner::PerItem | Runner::Helper => false,
+            Runner::Caller | Runner::PerItem | Runner::Helper | Runner::Validation => false,
             Runner::Worker => e.blocks() || e == ExecEffectKind::Checkpoint,
             Runner::SyncFacade => e == ExecEffectKind::BlockingDb,
         }
