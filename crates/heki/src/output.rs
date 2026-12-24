@@ -40,62 +40,42 @@ pub(crate) fn print_reports(
     print!("{}", render(diags, notices, format, styles, sources));
 }
 
-/// Show individual `invalid-syntax` diagnostics in text output up to this many files of one
-/// severity; above this threshold, collapse them into a single summary line unless
-/// `--show-parse-errors` is passed.
+/// Show individual `invalid-syntax` diagnostics in text output up to this many files; above this
+/// threshold, collapse them into a single summary line unless `--show-parse-errors` is passed.
 pub(crate) const MAX_INDIVIDUAL_SYNTAX_ERRORS: usize = 5;
 
-/// Summary of the `invalid-syntax` reports of one severity collapsed out of text output.
+/// Summary of the `invalid-syntax` reports collapsed out of text output.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CollapsedSyntax {
-    severity: Severity,
     pub(crate) count: usize,
     pub(crate) examples: Vec<String>,
-    /// Whether these reports fail the run.
+    /// Whether these reports fail the run. They share one severity: the configuration gives it to
+    /// `invalid-syntax`, wherever the file is.
     pub(crate) fails_run: bool,
 }
 
-impl CollapsedSyntax {
-    /// The `invalid-syntax` reports of `severity` in `diags`, when they are of more than
-    /// [`MAX_INDIVIDUAL_SYNTAX_ERRORS`] files.
-    fn of(diags: &[Diagnostic], severity: Severity, fail_on: Severity) -> Option<Self> {
-        let of_severity = |d: &&Diagnostic| d.rule_code == INVALID_SYNTAX && d.severity == severity;
-        let reports: Vec<&Diagnostic> = diags.iter().filter(of_severity).collect();
-        (reports.len() > MAX_INDIVIDUAL_SYNTAX_ERRORS).then(|| Self {
-            severity,
-            count: reports.len(),
-            examples: (reports.iter().take(recommend::MAX_EXAMPLES))
-                .map(|d| path_text(&d.path))
-                .collect(),
-            fails_run: reports.iter().any(|d| d.fails_run(fail_on)),
-        })
-    }
-}
-
 /// Filter `invalid-syntax` reports out of `diags` when rendering text output with more than
-/// [`MAX_INDIVIDUAL_SYNTAX_ERRORS`] syntax-error files of one severity and `show_parse_errors` is
-/// false. The severities are counted apart: a broken application file, an error, is not lost
-/// among the broken files of the tests, which are warnings.
+/// [`MAX_INDIVIDUAL_SYNTAX_ERRORS`] syntax-error files and `show_parse_errors` is false.
 pub(crate) fn collapse_syntax_errors(
     diags: &[Diagnostic],
     text: bool,
     show_parse_errors: bool,
     fail_on: Severity,
-) -> (Cow<'_, [Diagnostic]>, Vec<CollapsedSyntax>) {
-    if !text || show_parse_errors {
-        return (Cow::Borrowed(diags), Vec::new());
+) -> (Cow<'_, [Diagnostic]>, Option<CollapsedSyntax>) {
+    let (reports, kept): (Vec<&Diagnostic>, Vec<&Diagnostic>) =
+        (diags.iter()).partition(|d| d.rule_code == INVALID_SYNTAX);
+    if !text || show_parse_errors || reports.len() <= MAX_INDIVIDUAL_SYNTAX_ERRORS {
+        return (Cow::Borrowed(diags), None);
     }
-    let collapsed: Vec<CollapsedSyntax> = ([Severity::Error, Severity::Warning].into_iter())
-        .filter_map(|severity| CollapsedSyntax::of(diags, severity, fail_on))
-        .collect();
-    if collapsed.is_empty() {
-        return (Cow::Borrowed(diags), collapsed);
-    }
-    let kept = |d: &&Diagnostic| {
-        d.rule_code != INVALID_SYNTAX || collapsed.iter().all(|c| c.severity != d.severity)
+    let collapsed = CollapsedSyntax {
+        count: reports.len(),
+        examples: (reports.iter().take(recommend::MAX_EXAMPLES))
+            .map(|d| path_text(&d.path))
+            .collect(),
+        fails_run: reports.iter().any(|d| d.fails_run(fail_on)),
     };
-    let kept = diags.iter().filter(kept).cloned().collect();
-    (Cow::Owned(kept), collapsed)
+    let kept = kept.into_iter().cloned().collect();
+    (Cow::Owned(kept), Some(collapsed))
 }
 
 /// Concise 1-line note printed on stderr when `invalid-syntax` reports were collapsed.
@@ -112,7 +92,7 @@ pub(crate) fn collapsed_syntax_note(collapsed: &CollapsedSyntax) -> String {
         ""
     };
     format!(
-        "{} file(s) do not parse{failing} ({}): fix them, or leave them out with `extend-exclude`. `--show-parse-errors` lists each.",
+        "{} file(s) do not parse{failing} ({}): fix them. `--show-parse-errors` lists each.",
         collapsed.count,
         listed.join(", ")
     )
@@ -357,11 +337,11 @@ mod tests {
         let (kept, collapsed) = collapse_syntax_errors(&diags, true, false, Severity::Error);
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].rule_code, "EFF101");
-        assert_eq!(collapsed.len(), 1);
-        assert_eq!(collapsed[0].count, 6);
+        let collapsed = collapsed.unwrap();
+        assert_eq!(collapsed.count, 6);
         assert_eq!(
-            collapsed_syntax_note(&collapsed[0]),
-            "6 file(s) do not parse and fail the run (`tests/bad1.py`, `tests/bad2.py`, `tests/bad3.py`, ...): fix them, or leave them out with `extend-exclude`. `--show-parse-errors` lists each."
+            collapsed_syntax_note(&collapsed),
+            "6 file(s) do not parse and fail the run (`tests/bad1.py`, `tests/bad2.py`, `tests/bad3.py`, ...): fix them. `--show-parse-errors` lists each."
         );
 
         let mut warnings = diags.clone();
@@ -370,21 +350,21 @@ mod tests {
         }
         let (_, passing) = collapse_syntax_errors(&warnings, true, false, Severity::Error);
         assert_eq!(
-            collapsed_syntax_note(&passing[0]),
-            "6 file(s) do not parse (`tests/bad1.py`, `tests/bad2.py`, `tests/bad3.py`, ...): fix them, or leave them out with `extend-exclude`. `--show-parse-errors` lists each."
+            collapsed_syntax_note(&passing.unwrap()),
+            "6 file(s) do not parse (`tests/bad1.py`, `tests/bad2.py`, `tests/bad3.py`, ...): fix them. `--show-parse-errors` lists each."
         );
 
         let (shown, none) = collapse_syntax_errors(&diags, true, true, Severity::Error);
         assert_eq!(shown.len(), 7);
-        assert!(none.is_empty());
+        assert!(none.is_none());
 
         let (json_kept, none) = collapse_syntax_errors(&diags, false, false, Severity::Error);
         assert_eq!(json_kept.len(), 7);
-        assert!(none.is_empty());
+        assert!(none.is_none());
 
         let small: Vec<Diagnostic> = diags[..5].to_vec();
         let (small_kept, none) = collapse_syntax_errors(&small, true, false, Severity::Error);
         assert_eq!(small_kept.len(), 5);
-        assert!(none.is_empty());
+        assert!(none.is_none());
     }
 }

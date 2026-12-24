@@ -5,7 +5,7 @@
 //! left out. A refused update offers no deletion of the baseline: `--accept-moves` gives the sites
 //! of a renamed function or moved file the entry they left, with its group and reason, and
 //! `--record-contract` records the findings of a new contract, while any other new finding still
-//! refuses the update. A recorded suppression comment follows its code without an option.
+//! refuses the update.
 
 mod common;
 
@@ -610,102 +610,4 @@ fn accepted_moves_pair_multi_site_and_single_site_regressions_across_groups() {
         ]
     );
     assert_eq!(p.check(&[]).0, 0);
-}
-
-/// A project whose baseline records a denied comment in `load` of `a.py`.
-fn with_recorded_comment(name: &str) -> Project {
-    let p = Project::new(name);
-    p.write(
-        "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki]\nbaseline = \"base.toml\"\n\n[tool.heki.lint]\n\
-         inline-suppressions = { deny = \"all\" }\n",
-    )
-    .write("a.py", &commented("load"));
-    record(&p, &[]);
-    p
-}
-
-/// A function `name` whose one line has a `# type: ignore` comment.
-fn commented(name: &str) -> String {
-    format!("def {name}(x):\n    return x.y  # type: ignore[attr-defined]\n")
-}
-
-/// The files and functions the baseline of `p` records.
-fn recorded(p: &Project) -> Vec<String> {
-    let base: toml::Value = toml::from_str(&p.read("base.toml")).unwrap();
-    let field = |e: &toml::Value, name: &str| e[name].as_str().unwrap().to_owned();
-    (base["entries"].as_array().into_iter().flatten())
-        .map(|e| format!("{}::{}", field(e, "path"), field(e, "qualname")))
-        .collect()
-}
-
-/// `heki check` shows no report, and `--update-baseline` moves the entry to `to`.
-fn follows(p: &Project, to: &str) {
-    let (code, stdout, stderr) = p.check(&[]);
-    assert_eq!((code, stdout.as_str()), (0, ""), "{stderr}");
-    assert!(
-        stderr.contains("note: baseline entry a.py::load"),
-        "{stderr}"
-    );
-    let (code, stdout, stderr) = p.check(&["--update-baseline"]);
-    assert_eq!(code, 0, "{stdout}{stderr}");
-    let moved = format!(" -> {to} (1 site(s))\n");
-    assert!(
-        stderr.contains("moved: baseline entry a.py::load") && stderr.contains(&moved),
-        "{stderr}"
-    );
-    assert_eq!(recorded(p), [to]);
-    let (code, _, stderr) = p.check(&[]);
-    assert_eq!(code, 0, "{stderr}");
-    assert!(!stderr.contains("baseline entry"), "{stderr}");
-}
-
-#[test]
-fn a_recorded_comment_follows_a_renamed_function() {
-    let p = with_recorded_comment("comment_renamed_function");
-    p.write("a.py", &commented("fetch"));
-    follows(&p, "a.py::fetch");
-}
-
-#[test]
-fn a_recorded_comment_follows_a_moved_file() {
-    let p = with_recorded_comment("comment_moved_file");
-    std::fs::create_dir(p.dir.join("new")).unwrap();
-    std::fs::rename(p.dir.join("a.py"), p.dir.join("new/b.py")).unwrap();
-    // A run over the new folder alone leaves the entry of the old file to a run that covers it.
-    let (code, stdout, stderr) = p.heki(&["check", "new"]);
-    assert_eq!((code, stdout.as_str()), (0, ""), "{stderr}");
-    let (code, _, _) = p.heki(&["check", "new", "--update-baseline"]);
-    assert_eq!((code, recorded(&p)), (1, vec!["a.py::load".to_owned()]));
-    follows(&p, "new/b.py::load");
-}
-
-#[test]
-fn a_new_comment_is_no_move_while_the_old_function_exists() {
-    let p = with_recorded_comment("comment_new");
-    let fails = |file: &str| {
-        for args in [&[][..], &["--update-baseline"]] {
-            let (code, stdout, stderr) = p.check(args);
-            assert_eq!(code, 1, "{stderr}");
-            assert!(
-                stdout.contains(&format!("{file}: inline-suppression")),
-                "{stdout}"
-            );
-        }
-        assert_eq!(recorded(&p), ["a.py::load"]);
-    };
-    // The comment of `load` was fixed, and another function got one.
-    let fixed = "def load(x):\n    return x\n\n\n";
-    p.write("a.py", &format!("{fixed}{}", commented("fetch")));
-    fails("a.py:6:17");
-    // A file that does not parse may still have the function.
-    p.write("a.py", "def load(x:\n")
-        .write("b.py", &commented("fetch"));
-    fails("b.py:2:17");
-    // One entry gives its site once, and only to the same comment.
-    p.write("a.py", &commented("fetch"));
-    fails("b.py:2:17");
-    std::fs::remove_file(p.dir.join("b.py")).unwrap();
-    p.write("a.py", "def fetch(x):\n    return x.y  # noqa: E501\n");
-    fails("a.py:2:17");
 }

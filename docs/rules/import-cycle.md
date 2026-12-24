@@ -12,7 +12,7 @@ Project modules that import each other while they load (an import cycle), report
 
 !!! warning "Experimental"
 
-    It is new: its reports are heuristic until a review of its reports on real code bases certifies its claim, and which imports count can still change. Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable and runs when its code or name is selected. See [Experimental Features](../experimental.md).
+    It is new: its reports are heuristic until a review of its reports on real code bases certifies its claim, and which imports count can still change. Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable, and a prefix and `ALL` select it too. See [Experimental Features](../experimental.md).
 
 ## What it does
 Reports each group of the project's modules that import each other while they load. A group is
@@ -118,7 +118,7 @@ def helper_b() -> int:
 
 
 def uses_a() -> int:
-    from pkg.a import helper_a
+    from pkg.a import helper_a  # only when no code reads the name while `pkg.b` loads
 
     return helper_a()
 ```

@@ -41,8 +41,8 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
-/// The `version` of the JSON object: it changes when a field is removed or changes meaning;
-/// fields are only added within a version.
+/// The `version` of the JSON object: it changes when a field is removed or changes meaning, or
+/// when a field whose values the schema lists can have a new one. A new field does not change it.
 pub const RECOMMEND_VERSION: u32 = 4;
 
 /// Where the JSON Schema of the object is published (`docs/schemas/recommend-4.json`).
@@ -174,7 +174,7 @@ impl Discovery {
             .collect();
         let run = RulesRun {
             selection: current,
-            snapshot: self.analyzed.snapshot.is_some(),
+            snapshot: self.analyzed.snapshot.as_ref(),
             lint: &env.cfg.lint,
         };
         retain_unsuppressed(&mut reports, files, &run);
@@ -240,7 +240,8 @@ pub struct RecommendReport {
     pub schema: String,
     pub kind: ReportKind,
     /// The version of the object's fields: it changes when a field is removed or changes
-    /// meaning; fields are only added within a version.
+    /// meaning, or when a field whose values this schema lists can have a new one. A new field
+    /// does not change it.
     #[schemars(range(min = RECOMMEND_VERSION, max = RECOMMEND_VERSION))]
     pub version: u32,
     /// The version of heki that wrote the report.
@@ -389,7 +390,8 @@ pub struct ReportsNow {
     pub shown: usize,
     pub exact: usize,
     pub heuristic: usize,
-    /// The heuristic reports of exact rules that `lint.heuristic = false` leaves out.
+    /// The heuristic reports that `lint.heuristic = false` leaves out: those of the rules that
+    /// run and that no selection names by code or name.
     pub withheld_heuristic: usize,
     /// Always 0: `lint.heuristic` no longer turns rules on, so no rule is off only because it
     /// is false. Kept for the readers of version 3.
@@ -673,13 +675,10 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     if verified {
         phase("Checking the proposed keys");
         let mut applied = tried.clone();
-        (applied.lint.extend_select).extend(verification.extend_select.iter().cloned());
+        let named = [&verification.extend_select, &verification.heuristic_of];
+        let mut rules_run: Vec<&str> = (named.into_iter().flatten()).map(String::as_str).collect();
+        (applied.lint.extend_select).extend(rules_run.iter().map(|&code| code.to_owned()));
         section.declare_in(&mut applied);
-        let mut rules_run: Vec<&str> = verification
-            .extend_select
-            .iter()
-            .map(String::as_str)
-            .collect();
         for rule in section.rules() {
             rules_run.push(rule);
         }

@@ -1403,14 +1403,15 @@ fn opt_in_rules_run_only_when_selected_by_code_or_slug() {
             .filter(|r| ["MUT106", "EFF106", "EFF107"].contains(&r.as_str()))
             .collect()
     };
-    // Off by default, and a prefix does not turn an opt-in rule on.
+    // Off by default. Their prefixes, `ALL` and their codes turn them on.
     assert!(ours(rules(&[])).is_empty());
-    assert!(ours(rules(&["--select", "MUT,EFF"])).is_empty());
-    assert!(ours(rules(&["--select", "ALL"])).is_empty());
-    assert_eq!(
-        ours(rules(&["--extend-select", "MUT106,EFF106,EFF107"])),
-        ["MUT106", "EFF106", "EFF107"]
-    );
+    for selected in ["MUT,EFF", "ALL", "MUT106,EFF106,EFF107"] {
+        assert_eq!(
+            ours(rules(&["--select", selected])),
+            ["MUT106", "EFF106", "EFF107"],
+            "{selected}"
+        );
+    }
     assert_eq!(
         rules(&[
             "--select",
@@ -1509,7 +1510,7 @@ fn rule_command_prints_the_documentation() {
             "{doc}"
         );
         assert!(doc.contains(&format!("--extend-select {code}")), "{doc}");
-        assert_eq!(p.heki(&["explain", slug]).1, doc);
+        assert_eq!(p.heki(&["explain", slug, "--full"]).1, doc);
     }
     let (_, all, _) = p.heki(&["rule", "--all"]);
     for code in ["MUT106", "EFF106", "EFF107"] {

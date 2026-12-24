@@ -8,7 +8,7 @@ A truthiness test (`if v`, `not v`, `v or d`, `bool(v)`) of a JSON value from a 
 
 !!! note "Heuristic"
 
-    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs only when `select` or `extend-select` names its code or name. It has not been measured yet. See [Rule Precision](../precision.md).
+    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when `select` or `extend-select` selects it. Its reports show when they name its code or name, and for a prefix or `ALL` with `--heuristic`. It has not been measured yet. See [Rule Precision](../precision.md).
 
 ## What it does
 Checks for a truthiness test of a JSON value that can be a meaningful falsy value: `if v`,
@@ -56,13 +56,13 @@ silently drops the value.
 
 ## Example
 ```python
-def write_default(schema):
+def write_default(schema: Schema) -> str:
     return f" = {schema.default!r}" if schema.default else ""  # DATA103: `false` is written as no default
 ```
 
 Use instead:
 ```python
-def write_default(schema):
+def write_default(schema: Schema) -> str:
     return "" if schema.default is None else f" = {schema.default!r}"
 ```
 

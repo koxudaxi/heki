@@ -2056,7 +2056,7 @@ fn rule_is_colored_with_the_styles_of_the_reports() {
     );
     assert!(
         all.contains(&format!(
-            "\n\n{DIM}default: runs by default and for a prefix or `ALL`."
+            "\n\n{DIM}default: runs without a selection. opt-in: "
         )),
         "{all}"
     );
@@ -2119,8 +2119,33 @@ fn the_short_rule_page_has_claim_example_and_fix() {
             doc.contains("\nUse instead:\n"),
             "{page}"
         );
-        let blocks = 1 + usize::from(page.contains("\nUse instead:\n"));
-        assert_eq!(page.matches("\n```\n").count(), blocks, "{page}");
+        // Every block of the example is there, a configuration or the code before an edit too.
+        let (_, example) = doc.split_once("\n## Example\n").unwrap();
+        let example = example.split("\n## ").next().unwrap();
+        let wrong = example.split("Use instead:").next().unwrap();
+        for block in wrong.split("```").skip(1).step_by(2) {
+            assert!(
+                page.contains(&format!("```{block}```\n")),
+                "{block}: {page}"
+            );
+        }
+        // And every block of the repair up to the prose after it: a repair can change two files.
+        let parts = |text: &str| -> Vec<String> {
+            let right = text
+                .split_once("Use instead:")
+                .map_or("", |(_, right)| right);
+            right.split("```").skip(1).map(str::to_owned).collect()
+        };
+        for part in parts(example).chunks(2) {
+            let block = format!("```{}```\n", part[0]);
+            assert!(
+                parts(&page).join("```").contains(&part[0]),
+                "{block}: {page}"
+            );
+            if part.get(1).is_some_and(|prose| !prose.trim().is_empty()) {
+                break;
+            }
+        }
     }
 }
 
@@ -2129,12 +2154,20 @@ fn the_short_rule_page_says_when_the_rule_runs() {
     for (rule, status) in [
         ("EFF101", "Runs by default. Tier: exact. Severity: error."),
         (
-            "OPT101",
-            "Runs when selected, for example with `--extend-select OPT101`. Tier: exact. Severity: warning.",
+            "OPT103",
+            "Runs when selected, for example with `--extend-select OPT103`. Tier: exact. Severity: warning.",
         ),
         (
             "IMP201",
             "Runs when the configuration declares `import-boundaries`. Tier: exact. Severity: error.",
+        ),
+        (
+            "EFF107",
+            "Runs when selected, for example with `--extend-select EFF107`. Tier: heuristic. Severity: warning.",
+        ),
+        (
+            "MUT201",
+            "Runs when the configuration declares `write-owners`. Tier: heuristic. Severity: error.",
         ),
     ] {
         let (_, page, _) = heki(&["rule", rule]);
@@ -2236,7 +2269,7 @@ fn rule_and_explain_commands() {
     assert_eq!(lines[68], "", "{all}");
     assert_eq!(
         lines[69],
-        "default: runs by default and for a prefix or `ALL`. opt-in: runs only when its code or name is selected, for example with `--extend-select`. contract: runs when a declared contract selects it."
+        "default: runs without a selection. opt-in: runs when a code, a name, a prefix, or `ALL` selects it; an experimental one only by its code or name. contract: runs when a declared contract selects it."
     );
     assert_eq!(
         words(lines[1]),
@@ -2252,7 +2285,7 @@ fn rule_and_explain_commands() {
     }
     // Each rule's certainty, default severity, when it runs with no configuration, and fix.
     for (code, state) in [
-        ("OPT101", "exact warning opt-in yes"),
+        ("OPT101", "exact warning default yes"),
         ("EFF105", "exact warning opt-in no"),
         ("MUT114", "exact error default no"),
         ("MUT110", "exact warning default no"),
@@ -2334,7 +2367,7 @@ fn rule_and_explain_commands() {
             &one["activation"],
             &one["default_enabled"]
         ),
-        (&json!("exact"), &json!("opt-in"), &json!(false))
+        (&json!("exact"), &json!("default"), &json!(true))
     );
     let default: Value =
         serde_json::from_str(&heki(&["rule", "EFF101", "--output-format", "json"]).1).unwrap();
@@ -2576,7 +2609,7 @@ def flag_true():
     m[\"items\"].append(1)
 ",
         );
-    // `OPT101` is opt-in: the run names it, and the soundness lane walks the files for it.
+    // The soundness lane walks the files for `OPT101`.
     for version in ["py311", "py315"] {
         let (code, stdout, stderr) = p.check(&[
             "--output-format",

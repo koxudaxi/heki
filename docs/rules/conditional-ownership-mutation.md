@@ -12,7 +12,7 @@ Changing in place a value that is a new object on one path and borrowed state (a
 
 !!! warning "Experimental"
 
-    Its precision on real code bases is still low: much of what it reports is code that changes a borrowed container on purpose. Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable and runs when its code or name is selected. See [Experimental Features](../experimental.md).
+    Its precision on real code bases is still low: much of what it reports is code that changes a borrowed container on purpose. Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable, and a prefix and `ALL` select it too. See [Experimental Features](../experimental.md).
 
 ## What it does
 Checks for a container that is a new object on one path and borrowed state on another, and that

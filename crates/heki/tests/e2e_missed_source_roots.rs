@@ -6,7 +6,7 @@ mod common;
 
 use common::{Project, heki_command, output};
 
-const NEXT: &str = "Next: `heki recommend`";
+const NEXT: &str = "Next: `heki check --select ALL`";
 const BACKEND: &str = "10 import(s) name files below `backend`, which is no source root, so heki did not follow \
      them: set `src = [\"backend\"]` in `heki.toml`, or under `[tool.heki]` in \
      `pyproject.toml`\n";

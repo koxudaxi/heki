@@ -1,16 +1,16 @@
 {
   "$defs": {
     "Activation": {
-      "description": "When a rule runs without being named by its code or name.",
+      "description": "What makes a rule run.",
       "oneOf": [
         {
           "const": "default",
-          "description": "In the default selection, and matched by a prefix or `ALL`. Only an exact rule is a\n`Default` one.",
+          "description": "In the default selection. Only an exact rule is a `Default` one.",
           "type": "string"
         },
         {
           "const": "opt-in",
-          "description": "Only by its exact code or name.",
+          "description": "Only when `select` or `extend-select` selects it: by its code or name, or, unless it is\nexperimental, by a prefix or `ALL`.",
           "type": "string"
         },
         {
@@ -542,7 +542,7 @@
           "type": "array"
         },
         "size_dependent_fix": {
-          "description": "A proven-safe rewrite that pays off with size: the rule is opt-in, and `--fix` applies the\nrewrite when a selection names the rule.",
+          "description": "A proven-safe rewrite that pays off with size: the rule is opt-in, and `--fix` applies the\nrewrite when a selection runs the rule.",
           "type": "boolean"
         },
         "slug": {

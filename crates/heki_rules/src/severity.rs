@@ -12,17 +12,12 @@ pub(crate) fn names_invalid_syntax(name: &str) -> bool {
 }
 
 /// The severity of the report of a file that does not parse or decode: what the configuration
-/// says, else `error`, and `warning` in test code, where a file is often broken on purpose.
-pub(crate) fn of_invalid_syntax(lint: &LintConfig, in_test_code: bool) -> Severity {
+/// says, else `error`, in test code too: Python cannot run the file, wherever it is.
+pub(crate) fn of_invalid_syntax(lint: &LintConfig) -> Severity {
     if lint.fail.iter().any(|name| names_invalid_syntax(name)) {
         return Severity::Error;
     }
-    let default = if in_test_code {
-        Severity::Warning
-    } else {
-        Severity::Error
-    };
-    configured(lint, names_invalid_syntax).unwrap_or(default)
+    configured(lint, names_invalid_syntax).unwrap_or(Severity::Error)
 }
 
 /// The severity `lint.severity` gives what `named` names.
@@ -39,6 +34,13 @@ impl RuleMeta {
             Consequence::Bug => Severity::Error,
             Consequence::MinorBug | Consequence::Slowdown => Severity::Warning,
         }
+    }
+
+    /// The severity a run with the default settings gives the rule's reports of its own tier
+    /// ([`Self::report_severity`]): a contract fails the run unless it says `fail = false`.
+    pub fn severity_by_default(&self) -> Severity {
+        let fails = self.activation == Activation::Contract;
+        self.report_severity(&HekiConfig::default(), self.certainty, fails, false, false)
     }
 
     /// The severity `lint.severity` gives the rule, by code or name, when it names the rule.

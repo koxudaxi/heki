@@ -738,15 +738,13 @@ fn without_locations(message: &str) -> String {
     out
 }
 
-/// The reports of `heki check` with every rule but the opt-in ones, and `OPT101`, without their
+/// The reports of `heki check` with every rule that is not experimental, without their
 /// line numbers: an import added above them moves them.
 fn every_report(p: &Project) -> Vec<String> {
     let (code, out, err) = p.heki(&[
         "check",
         "--select",
         "ALL",
-        "--extend-select",
-        "OPT101",
         "--heuristic",
         "--output-format",
         "json",

@@ -12,7 +12,7 @@ A `from M import name` that raises `ImportError` when a module of its import cyc
 
 !!! warning "Experimental"
 
-    It is new: every report rests on established premises only, but its reports are heuristic until a review of its reports on real code bases certifies its claim, and which imports and code stop a run can still change. Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable and runs when its code or name is selected. See [Experimental Features](../experimental.md).
+    It is new: every report rests on established premises only, but its reports are heuristic until a review of its reports on real code bases certifies its claim, and which imports and code stop a run can still change. Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable, and a prefix and `ALL` select it too. See [Experimental Features](../experimental.md).
 
 ## What it does
 Reports a `from M import name` that raises `ImportError` when a module of its import cycle is
@@ -186,7 +186,7 @@ def helper_b() -> int:
 
 
 def uses_a() -> int:
-    from pkg.a import helper_a
+    from pkg.a import helper_a  # only when no code reads the name while `pkg.b` loads
 
     return helper_a()
 ```

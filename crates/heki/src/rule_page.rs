@@ -4,6 +4,9 @@
 use heki_rules::experimental::{EXPERIMENTAL_POLICY, experimental_rule};
 use heki_rules::{Activation, RuleMeta, contract_table_of_rule};
 
+/// What ends a code block.
+const FENCE: &str = "\n```";
+
 /// The rule's whole page in `ruff rule`'s layout, with a heuristic rule's note and an
 /// experimental rule's note before its documentation.
 pub(crate) fn full(rule: &RuleMeta) -> String {
@@ -31,9 +34,9 @@ pub(crate) fn short(rule: &RuleMeta) -> String {
     let mut parts = vec![
         status(rule),
         first_paragraph(rule.doc, "What a report states").to_owned(),
+        format!("Example:\n\n{}", through_last_block(wrong)),
     ];
-    parts.extend(code_block(wrong).map(|block| format!("Example:\n\n{block}")));
-    parts.extend(code_block(right).map(|block| format!("Use instead:\n\n{block}")));
+    parts.extend(code_blocks(right).map(|blocks| format!("Use instead:\n\n{blocks}")));
     let fix = first_paragraph(rule.doc, "Fix safety");
     if !fix.is_empty() {
         parts.push(fix.to_owned());
@@ -63,7 +66,7 @@ fn status(rule: &RuleMeta) -> String {
     format!(
         "{runs}. Tier: {}. Severity: {}.{experimental}",
         rule.certainty.word(),
-        rule.default_severity().word()
+        rule.severity_by_default().word()
     )
 }
 
@@ -85,10 +88,24 @@ fn section<'a>(doc: &'a str, heading: &str) -> &'a str {
     section.trim()
 }
 
-/// The first fenced code block of `text`, with its fences.
-fn code_block(text: &str) -> Option<&str> {
-    const FENCE: &str = "\n```";
+/// `text` up to the end of its last fenced code block: the configuration or the code before an
+/// edit that a report needs comes first, and the reported code last.
+fn through_last_block(text: &str) -> &str {
+    text.rfind(FENCE)
+        .map_or(text, |at| &text[..at + FENCE.len()])
+}
+
+/// The first fenced code block of `text` with those that follow it without a line of prose
+/// between: a repair can change several files.
+fn code_blocks(text: &str) -> Option<&str> {
     let start = text.find("```")?;
-    let length = text[start..].find(FENCE)? + FENCE.len();
-    Some(&text[start..start + length])
+    let mut end = start;
+    loop {
+        end += text[end..].find(FENCE)? + FENCE.len();
+        let next = text[end..].trim_start();
+        if !next.starts_with("```") {
+            return Some(&text[start..end]);
+        }
+        end = text.len() - next.len();
+    }
 }

@@ -8,7 +8,8 @@ commands, run in the project root, then show today's findings, record them and a
 1. `uvx heki check` runs the default rules, with no configuration.
 2. `uvx heki init --contracts high` writes `heki.toml` with
    `inline-suppressions = { deny = "all" }` (so a new `# noqa`, `# type: ignore`, or
-   `# heki: ignore[...]` fails the run while existing ones enter the baseline) and at most three [import walls](recommend.md#import-walls) that no import crosses today, plus a
+   `# heki: ignore[...]` fails the run while existing ones enter the baseline) and at most three
+   [import walls](recommend.md#import-walls) that no import crosses today, plus a
    [Ratchet baseline](#ratchet-baselines) of today's findings, so that heki fails only on new ones.
    Run `heki recommend --all` to inspect fine-grained ownership candidates (or pass `--contracts all` to
    enable the ready ones too).
@@ -328,7 +329,7 @@ The recorded set can only shrink:
 | A finding was fixed | a note that the entry can shrink. With [`report-unused-suppressions`](configuration.md#unused-suppressions), an entry that matches nothing is an error (exit code 1). With [`baseline-exact`](#exact-baselines), every entry that can shrink is | records the smaller entry |
 | An entry grew, a recorded heuristic report is exact now, or a new finding appeared | reports it, with a note on the allowed and found counts (exit code 1 for an error, and for a warning with [`fail-on = "warning"`](configuration.md#rule-selection-toolhekilint)) | reports it the same way and leaves the file as it is (exit code 1), unless `--accept-moves` or `--record-contract` records it as the paragraphs below show |
 | A recorded exact report is heuristic now | a note that the entry can shrink. An error with [`baseline-exact`](#exact-baselines) | records it as heuristic |
-| A file does not parse or decode | reports it (`invalid-syntax`, exit code 1 unless an entry holds it or the file is test code) and the other files' findings | records its report in a new baseline. In an existing one, a report no entry holds is a new finding, reported the same way, and the baseline is left as it is (exit code 1). With an entry that holds the report, keeps the file's other entries and the groups of its module, which a run that reads the file decides again |
+| A file does not parse or decode | reports it (`invalid-syntax`, exit code 1 unless an entry holds it) and the other files' findings | records its report in a new baseline. In an existing one, a report no entry holds is a new finding, reported the same way, and the baseline is left as it is (exit code 1). With an entry that holds the report, keeps the file's other entries and the groups of its module, which a run that reads the file decides again |
 | A file cannot be read | reports the error and the other files' findings (exit code 2). A run over given files fails only on an error in one of them | writes nothing, so the entries of that file are not lost (exit code 2) |
 
 A change that only moves recorded sites, such as a renamed function or a module moved to another
@@ -340,13 +341,6 @@ entries of one group only: that of the entry that already holds its function, if
 finding that no entry can give a site to still refuses the update. A pair does not prove that a site is the same code:
 it keeps the count of each rule and target from growing, and the `moved:` lines are what to
 review.
-
-A recorded suppression comment, which `lint.inline-suppressions` denies, needs no
-`--accept-moves`. When its function is renamed or its file is moved, the entry covers the same
-comment in the new place: `heki check` passes, with a note on the old entry, and the next
-`heki check --update-baseline` writes the new place. While the old function still exists, a
-comment in another one is new. An entry can cover a comment that a change adds beside a rename.
-`heki check --since REF` reports each denied comment on an added or changed line, so run it in CI.
 
 A new contract finds the old violations of the code it walls off. Record them with
 `heki check --update-baseline --record-contract <name>`, once for each new contract. The update
@@ -523,8 +517,9 @@ error: baseline entry app/x.py::f MUT204 `app.db.Session.commit` can shrink 2 ->
   each. An entry of a rule the run left off (not selected, `per-file-ignores`) keeps its
   note. A run over part of the project judges the
   entries of the files below its paths, and `--touched` the entries in view.
-- A heuristic report that the run withholds (an exact rule's report without `--heuristic`)
-  counts for its entry, so an entry it fills is no error.
+- A heuristic report that the run withholds (without `--heuristic`, one of a default rule or of a
+  rule that `ALL` or a prefix selects) counts for its entry, so an entry it fills cannot shrink,
+  and `--update-baseline` keeps it. The update records no withheld report that has no entry.
 
 ### Reasons for entries
 
@@ -829,9 +824,8 @@ as a call that blocks the event loop (`EFF101`). It also fails on a file that do
 decode (`invalid-syntax`). Warnings (slower code, or a bug that is rarely
 harmful) and heuristic reports, which can be wrong about the code, are reported without failing
 it by default, unless `lint.severity` or a failing configuration makes them an `error`. In test
-code, the reports of the default rules and `invalid-syntax` are warnings too. To fail on them, name
-them in [`lint.fail`](configuration.md#rule-selection-toolhekilint)
-(`fail = ["EFF109", "invalid-syntax"]`).
+code, the reports of the default rules are warnings too. To fail on them, name the rules in
+[`lint.fail`](configuration.md#rule-selection-toolhekilint) (`fail = ["EFF109"]`).
 A contract table makes the reports of its contract fail the run unless it sets `fail = false`, and
 `fail-on = "warning"` in `[tool.heki.lint]` (or `--fail-on warning`) makes every one of them fail it.
 [`heki recommend --all`](recommend.md) says how many reports fail the run now.
@@ -852,8 +846,7 @@ A `warning` titled `heki` at no file says that heki did not follow the imports o
 directory that is no source root ([Module names follow the source roots](configuration.md#module-names-follow-the-source-roots)).
 
 The level of an annotation is its report's severity, as in the JSON, SARIF, and text formats.
-A heuristic report, and in test code a report of a default rule or of a file that does not
-parse, is a `warning` unless `lint.severity` sets its severity or the
+A heuristic report, and in test code a report of a default rule, is a `warning` unless `lint.severity` sets its severity or the
 configuration makes it fail (`lint.fail`, or a contract with `fail = true`), which makes it an
 `error`. With `fail-on = "warning"`, a heuristic report stays a warning that fails the run. The reports of a contract with
 [`fail = true`](contracts/index.md#failing-on-a-contract) and of a rule
@@ -901,16 +894,16 @@ note: 2 report(s) were there at `origin/main` and do not fail this run
 ```
 
 A new exact report outside test code fails the run also when its rule is a warning by default, such
-as a query in a loop (`EFF102`). To let one pass, set its severity
-(`severity = { EFF102 = "warning" }` under `[tool.heki.lint]`).
+as a query in a loop (`EFF103`). To let one pass, set its severity
+(`severity = { EFF103 = "warning" }` under `[tool.heki.lint]`).
 
 To know them, heki also analyzes the project as it was at the merge base of `<ref>` and `HEAD`, in
 memory: the files Git has in that commit, with the text they had. The configuration, the ignore
 files, the Python environment and the files Git ignores are those of the run. It does so only when
 the project has a finding to compare, and such a run takes up to twice as long. When it has only
 comments for other tools to compare, heki analyzes just the changed files of the base, which takes
-little time. In a project without contracts, heki analyzes nothing when no Python file, ignore file or
-settings file changed, moved or was deleted. The two sides are matched as a [Ratchet baseline](#ratchet-baselines) matches its
+little time. In a project without contracts, heki analyzes nothing when no file was deleted or moved
+and no Python file, ignore file or settings file changed. The two sides are matched as a [Ratchet baseline](#ratchet-baselines) matches its
 entries: by rule, path, function, target, the number of sites, and exact against heuristic. So a
 second blocking call of the same kind in a function is new and shows both, a finding that turns from
 heuristic to exact is new, and renaming a function brings its findings back. A file that Git shows
@@ -944,15 +937,16 @@ comment is reported.
 On a project with no heki configuration, run without a baseline, the line
 `Not shown: N heuristic report(s)` counts the heuristic reports `<ref>` did not have. With `--since`
 it is printed on stderr in every output format. heki does not analyze the base for this line alone:
-when the project has no other finding, it counts those in and through the changed files, and the
-line says that `--heuristic` lists only the ones `<ref>` did not have.
+when the project has no other finding, it counts those in and through the changed files, also ones
+`<ref>` had, and the line says that `--heuristic` lists only the new ones.
 
 #### A change that edits its own check
 
 A pull request may edit `heki.toml` or the baseline together with the code: an `ignore`, an
 `inline-suppressions = "allow"`, a baseline entry for its own report, a line in `.hekiignore`. The run
 uses the edited files and says so in a note. With `--locked-config` it reads the settings as `<ref>`
-has them:
+has them, at the merge base of `<ref>` and `HEAD`: one that `<ref>` got since then counts once the
+branch has it.
 
 ```console
 $ heki check --since origin/main --locked-config
@@ -960,9 +954,11 @@ $ heki check --since origin/main --locked-config
 
 They are the configuration (`heki.toml`, `.heki.toml`, `[tool.heki]` and the other tables heki reads
 in `pyproject.toml`) with the files its `include` lists, pytest's settings files, the baseline, the
-summary snapshot, and the ignore files. Of files `--config`, `--baseline` and `--snapshot` name in
+summary snapshot, and the ignore files. `setup.cfg` is that of `<ref>` too, and so are the manifests
+of workspace members, where it has them. Of files `--config`, `--baseline` and `--snapshot` name in
 the repository, heki also reads the version of `<ref>`. What the change does to them counts once it is
-merged, and a note names the ones it edits. So:
+merged, and a note names the ones it edits. A run that cannot read one of them from Git (a partial
+clone without its remote) ends with exit code 2. So:
 
 - A pull request that adds heki to a project is checked with the default settings, since `<ref>` has
   none.
@@ -1141,8 +1137,8 @@ heki is pre-1.0, and any release can change what it reports, its options, and it
    the project, which import walls the code keeps, and which keys to add. With `--all` it also says
    what heki could not see, and lists the other contracts the code already keeps. It writes no file.
 2. Start with the default rules and a baseline, or `--select` one family at a time. Only the
-   default rules, which are exact, run by default. Name the heuristic rules you want in
-   `extend-select`.
+   default rules, which are exact, run by default. `--select ALL` shows the exact reports of every
+   rule that is not experimental. Name the heuristic rules you want in `extend-select`.
    Their reports can be wrong about the code, and every output labels them `heuristic`
    ([Rule Precision](precision.md)).
 3. Declare [contracts](contracts/index.md) for the shared state and the operations you
@@ -1174,9 +1170,6 @@ exact ones that are not opt-in do ([Getting Started](getting-started.md#run-it) 
   exception. `MUT109` is now `MUT208` and the old code is no alias, so an entry with rule `MUT109`
   no longer matches: its report counts as a regression. Change `rule_code = "MUT109"` to
   `"MUT208"` in those entries, or record the baseline anew.
-- `heki check --fix` applies the proven fixes of `OPT101` and `OPT102` where the selection names
-  the rules: 0.1 applied them by default, as every release up to 0.35 did
-  ([From heki 0.35 and earlier](#from-heki-035-and-earlier)).
 
 ### From heki 0.2 and 0.3
 
@@ -1251,18 +1244,29 @@ Two contract defaults changed, so a configuration can report more than before:
 
 ### From heki 0.35 and earlier
 
-The rules that report slower code are opt-in, so a run without a selection shows fewer reports
-and applies none of their fixes:
+`OPT113` ran by default up to 0.35 and is opt-in now. `OPT101`, `OPT102`, and `DATA101`, which 0.36
+and 0.37 left out of the default rules too, run by default again.
 
-- `OPT101`, `OPT102`, `OPT113`, and `DATA101` ran by default up to 0.35. To keep them, name them:
-  `extend-select = ["OPT101", "OPT102", "OPT113", "DATA101"]` under `[tool.heki.lint]`, or
-  `--extend-select OPT101,OPT102,OPT113,DATA101`. A prefix (`OPT`, `DATA`) or `ALL` does not
-  select them ([Rule selection](configuration.md#rule-selection-toolhekilint)).
-- `heki check --fix` applies the rewrites of `OPT101` and `OPT102` only when the selection names
-  them.
-- A baseline's entries of these rules match no report while the rules do not run:
-  `heki check` notes that each can shrink, and `heki baseline upgrade` removes them. To keep the
-  entries, select the rules before you run the upgrade.
+- To keep `OPT113`, name it: `extend-select = ["OPT113"]` under `[tool.heki.lint]`, or
+  `--extend-select OPT113` ([Rule selection](configuration.md#rule-selection-toolhekilint)).
+- A baseline's entries of a rule match no report while the rule does not run: `heki check` notes
+  that each can shrink, and `heki baseline upgrade` removes them. To keep the entries, select the
+  rule before you run the upgrade.
+
+### From heki 0.37 and earlier
+
+- `ALL` and a prefix in `select` and `extend-select` select every rule they match that is not
+  experimental, where they selected the default rules only. `select = ["EFF"]` now also runs
+  `EFF105`, whose new reports fail `heki check --since`: add `ignore = ["EFF105"]` to keep the old
+  output. The heuristic reports of the rules they add show with `heuristic = true`.
+- `OPT101`, `OPT102`, and `DATA101` run by default, as warnings. A baseline has no entry for their
+  reports: run `heki baseline upgrade` once ([After upgrading heki](#after-upgrading-heki)). `heki
+  check --fix` applies the rewrites of `OPT101` and `OPT102` without a selection. To keep them off,
+  add `ignore = ["OPT101", "OPT102", "DATA101"]`.
+- A file in test code that does not parse or decode is an `error` and fails the run. For files
+  broken on purpose, leave them out with `extend-exclude`, set
+  `severity = { invalid-syntax = "warning" }`, or record them in a
+  [baseline](#ratchet-baselines).
 
 ## Effect snapshots (`MUT103`)
 

@@ -429,14 +429,15 @@ fn mut110_runs_by_default_and_mut108_does_not() {
     assert_eq!(diags[0]["rule_code"], "MUT110");
     assert_eq!(diags[0]["rule_slug"], "readonly-param-mutation");
     assert!(diags[0]["fix"].is_null());
-    // The `MUT` prefix selects it; the two rules of one analysis report separately.
-    assert_eq!(found(&diagnostics(&p, &["--select", "MUT"])).len(), 1);
-    let both = diagnostics(&p, &["--extend-select", "MUT108"]);
-    let codes: Vec<&str> = both
-        .iter()
-        .map(|d| d["rule_code"].as_str().unwrap())
-        .collect();
-    assert_eq!(codes, vec!["MUT110", "MUT108"]);
+    // The `MUT` prefix selects both; the two rules of one analysis report separately.
+    for args in [["--select", "MUT"], ["--extend-select", "MUT108"]] {
+        let both = diagnostics(&p, &args);
+        let codes: Vec<&str> = both
+            .iter()
+            .map(|d| d["rule_code"].as_str().unwrap())
+            .collect();
+        assert_eq!(codes, vec!["MUT110", "MUT108"], "{args:?}");
+    }
     assert_eq!(
         found(&diagnostics(&p, &["--select", "MUT108"])),
         vec![d("pkg/both.py", 20, "configure", "Config.tags")]

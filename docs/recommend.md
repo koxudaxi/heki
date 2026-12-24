@@ -55,8 +55,9 @@ what that the code keeps.
 
 - **The project**: the root, and the files and functions analyzed.
 - **Reports now**: what `heki check` prints with the configuration, as exact and heuristic
-  reports (reports sharing a root cause count once, as `heki check` folds them), the heuristic
-  reports of exact rules that `lint.heuristic = false` withholds. With a baseline, the reports it allows and the regressions.
+  reports (reports sharing a root cause count once, as `heki check` folds them), and the
+  heuristic reports that `lint.heuristic = false` withholds (those of the rules that run and that
+  no selection names). With a baseline, the reports it allows and the regressions.
 - **Read-only parameters**: the [suggestions](#suggestions), counted exact and
   heuristic, and whether heki found a type checker's configuration (without one, half of each
   guard is missing). Every group is listed by rank, each on one line with its
@@ -392,7 +393,7 @@ order of this table. A key of a wall has few patterns, so that a person can revi
 | `role` | `app.*.repository` never imports `app.*.service` | the modules named `service` make at least 20 imports of those named `repository` and none goes back, with at least 10 modules on each side |
 | `foundation` | `app.core.*` imports only itself from `app`. What it imports from outside `app` is not judged | at least 20 modules, or a third of the others, import the package, and it imports at most two other places |
 | `private` | a private module (`_name`) is imported only inside its own package ([Private modules](contracts/imports.md#private-modules)) | packages make at least 5 imports of their own private modules, and nothing imports one from outside its package. A private module of the top package belongs to all of it and does not count |
-| `tests` | `app` never imports `tests.*`. The test code inside `app` is left out | the package `tests` or `test` beside the project's package has at least 3 test modules, the project's package at least 5 modules, and none of them imports it |
+| `tests` | `app` never imports `tests.*`. The test code inside `app` is left out | the package `tests` or `test` beside the project's package has at least 3 test modules, the project's package at least 5 modules, and none of them imports it. At most three names cover the test code inside the package |
 
 The contract trial below declares the walls too. A wall it reports nothing for goes into the block,
 and `heki init --contracts high` enables it. A wall that imports in at most three files cross is
@@ -673,10 +674,13 @@ are counted in the text and in `suggestions.narrowed_out` (`exact`, `heuristic`)
 [schemas/recommend-4.json](schemas/recommend-4.json), the URL its `$schema` field names, which
 `heki recommend --output-format-json-schema` prints. Version 3 lists contracts as blocks, with
 `targets` in place of one `target`. In version 4, the `form` of an import wall can be `private` or
-`tests` too.
-Within a `version`, fields are only added; the `version` changes when a field is removed or
-changes meaning. A new value of an enumeration, such as a contract kind or a run, counts as an
-added field: read a value you do not know as unknown.
+`tests` too, and `reports_now.withheld_heuristic` counts the withheld reports of every rule that
+runs, not of the exact rules alone.
+
+The `version` changes when a field is removed, renamed, or changes meaning, and when a field whose
+values the schema lists can have a new one, such as the `form` of an import wall, the `kind` of a
+contract, or the name of a run. A new field does not change the `version`: ignore a field you do
+not know.
 
 | Field | Content |
 | ----- | ------- |

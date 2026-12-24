@@ -10,7 +10,7 @@ use std::process::Command;
 
 const POLICY: &str = "Experimental features can still change in behavior or precision, or be \
     removed, in any release, and each change is listed in the release notes. An opt-in rule that is \
-    not experimental is stable and runs when its code or name is selected.";
+    not experimental is stable, and a prefix and `ALL` select it too.";
 
 #[test]
 fn rule_command_says_that_a_rule_is_experimental() {
@@ -440,7 +440,7 @@ fn docs_check_fails_on_a_stale_recommend_example_or_schema() {
     let page = docs.0.read("docs/recommend.md");
     assert!(
         page.contains("```console\n$ heki recommend app\nheki recommend (experimental) on .: ")
-            && page.contains("were not analyzed (tests/test_users.py)"),
+            && page.contains("\n\nRules to turn on\n  MUT106 "),
         "{page}"
     );
     let schema: Value =

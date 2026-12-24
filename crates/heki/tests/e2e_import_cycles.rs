@@ -140,7 +140,7 @@ fn modules_importing_each_other_while_they_load_are_reported_once() {
     );
 }
 
-/// `--select ALL` and a prefix never run the opt-in rule.
+/// `--select ALL` and a prefix never run an experimental rule.
 #[test]
 fn only_its_code_selects_the_rule() {
     let p = h7();

@@ -293,14 +293,17 @@ the installed release changed, and the changelog on GitHub lists every release.
   A pattern of `exclude` matches the path or any of its components (`app.py` also leaves out
   `pkg/app.py`); a leading `./` anchors it to the project root (`./app.py` leaves out the root file only), and a
   leading `/` is an absolute path (`/app.py` leaves out nothing), as in Ruff.
-- Files that cannot be parsed or decoded are reported as `invalid-syntax`, an `error`, and in
-  test code a `warning`, which does not fail the run (`severity` and `fail` in
-  [`[tool.heki.lint]`](#rule-selection-toolhekilint) take the name `invalid-syntax`). In text output (`full`
-  and `concise`), when more than five files of one severity fail to parse or decode, heki collapses
-  them into a single summary line on stderr, which says so when they fail the run, so real findings
-  stay visible; pass `--show-parse-errors` to list every parse error individually, or exclude
-  intentionally broken fixture directories with `extend-exclude`. Machine formats (`json`, `sarif`, `github`) always include every
-  `invalid-syntax` report.
+- Files that cannot be parsed or decoded are reported as `invalid-syntax`, an `error` in test
+  code too: a test file with a syntax error runs no test. In text output (`full` and `concise`),
+  when more than five files fail to parse or decode, heki collapses them into a single summary
+  line on stderr, which says so when they fail the run, so real findings stay visible; pass
+  `--show-parse-errors` to list every parse error individually. Machine formats (`json`, `sarif`,
+  `github`) always include every `invalid-syntax` report.
+- A project that keeps such files on purpose, the fixtures of a parser for example, has three ways
+  to say so: leave them out with `extend-exclude`, make every such report a warning with
+  `severity = { invalid-syntax = "warning" }` in [`[tool.heki.lint]`](#rule-selection-toolhekilint),
+  or record them in a [baseline](adoption.md#ratchet-baselines), which still reports a file that
+  breaks later.
 - Ignore files apply from the top of the Git working tree that holds the project root down, as
   Git reads them: `.gitignore`, `.git/info/exclude`, and the global excludes file
   (`core.excludesFile`) only inside a working tree, and a nested working tree with its own.
@@ -383,12 +386,12 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 | `extend-select` | `[]` | Rules to add. |
 | `ignore` | `[]` | Rules to disable. |
 | `per-file-ignores` | `{}` | Glob → rules disabled in matching files (project-relative POSIX paths). As in Ruff, `*` also matches `/`: `scripts/*.py` covers `scripts/tools/worker.py` too, and a glob starting with `!` matches every file the rest of it does not: `"!src/**" = ["EFF"]` turns `EFF` off everywhere but below `src/`. |
-| `severity` | `"warning"` for the rules that report slower code (`EFF102`, `EFF103`, `EFF105`, `DATA101`, and the `OPT` rules) and for `MUT110`, which reports a bug that is rarely harmful; `"error"` for the others, which report bugs that can be critical (`EFF101`: a blocked event loop holds up every other task). In test code, found as `relax-async-in-tests` finds it, `"warning"` for every default rule and for `invalid-syntax`, the report of a file that does not parse or decode. The opt-in rules and the contract rules keep their severity there | Rule → `"error"` or `"warning"`, the severity of every report of the rule, exact or heuristic, in every output, in test code too. `invalid-syntax` is accepted as a name. Without it, a heuristic report is a `warning` whatever the rule's default, unless `lint.fail` or a contract with `fail = true` makes it fail, which makes it an `error` even when this key says `"warning"`. An `error` makes `heki check` fail, so `"error"` on a rule makes its heuristic reports fail the run too. `fail-on = "warning"` makes warnings fail it. |
+| `severity` | `"warning"` for the rules that report slower code (`EFF102`, `EFF103`, `EFF105`, `DATA101`, and the `OPT` rules) and for `MUT110`, which reports a bug that is rarely harmful; `"error"` for the others, which report bugs that can be critical (`EFF101`: a blocked event loop holds up every other task). In test code, found as `relax-async-in-tests` finds it, `"warning"` for every default rule. The opt-in rules, the contract rules, and `invalid-syntax`, the report of a file that does not parse or decode, an `"error"`, keep their severity there | Rule → `"error"` or `"warning"`, the severity of every report of the rule, exact or heuristic, in every output, in test code too. `invalid-syntax` is accepted as a name. Without it, a heuristic report is a `warning` whatever the rule's default, unless `lint.fail` or a contract with `fail = true` makes it fail, which makes it an `error` even when this key says `"warning"`. An `error` makes `heki check` fail, so `"error"` on a rule makes its heuristic reports fail the run too. `fail-on = "warning"` makes warnings fail it. |
 | `relax-async-in-tests` | `true` | Skip `EFF101`, `EFF105`, and `EFF106` in test code as pytest finds it: the functions of `test_*.py` and `*_test.py` files, `conftest.py` files, files under `test/` or `tests/`, `tests.py` files (Django's test runner), and the files the `python_files` setting of the project's pytest settings names, below its `testpaths`. |
 | `relax-slowdown-in-tests` | `true` | Skip the rules that report slower code (`EFF102`, `EFF103`, `EFF105`, `DATA101`, and the `OPT` rules) in test code, found as `relax-async-in-tests` finds it. A rule that reports a bug is not affected. `false` reports slower code in tests too. |
-| `heuristic` | `false` | Whether the rules that run without their code or name being selected also show their heuristic reports (an `EFF101` report of a blocking call that only some paths make). It runs no other rule. `--heuristic` and `--no-heuristic` override it. |
+| `heuristic` | `false` | Whether the rules whose code or name is not selected also show their heuristic reports (an `EFF101` report of a blocking call that only some paths make). It runs no other rule. `--heuristic` and `--no-heuristic` override it. |
 | `fail-on` | `"error"` | The least severity whose reports make `heki check` (and `--watch`) exit with code 1: `"error"`, or `"warning"` to fail on warnings too. A report of a default rule in test code and a heuristic report are warnings unless `lint.severity` sets the rule's severity, or the configuration makes them fail (`lint.fail`, or a contract with `fail = true`), in which case they are an `error`. A heuristic report can be wrong about the code, so otherwise it does not fail the run at `"error"`. Warnings are reported either way, and the language server shows them. `--fail-on` overrides it. A report of a contract with [`fail = true`](contracts/index.md#failing-on-a-contract) fails the run at either value. |
-| `fail` | `[]` | Rules whose reports fail `heki check` (and `--watch`) with exit code 1 whatever their tier, named as `select` names them (`["IMP101", "EFF"]`), in test code too. `invalid-syntax` is accepted as a name and makes every file that does not parse or decode fail the run; `ALL` names the rules only. A rule that is not selected reports nothing, so nothing fails on it. Like [`fail = true`](contracts/index.md#failing-on-a-contract) on a contract, it makes the severity of those reports `error` (a heuristic one shows `[error, heuristic]`) and leaves `fail-on` and the tiers as they are, and a report a [baseline](adoption.md#ratchet-baselines) records or an inline [suppression](#inline-suppressions) hides does not fail the run. An unknown rule is a configuration error. |
+| `fail` | `[]` | Rules whose reports fail `heki check` (and `--watch`) with exit code 1 whatever their tier, named as `select` names them (`["IMP101", "EFF"]`), in test code too. `invalid-syntax` is accepted as a name; `ALL` names the rules only. A rule that is not selected reports nothing, so nothing fails on it. Like [`fail = true`](contracts/index.md#failing-on-a-contract) on a contract, it makes the severity of those reports `error` (a heuristic one shows `[error, heuristic]`) and leaves `fail-on` and the tiers as they are, and a report a [baseline](adoption.md#ratchet-baselines) records or an inline [suppression](#inline-suppressions) hides does not fail the run. An unknown rule is a configuration error. |
 | `unfixable` | `[]` | Rules whose fixes `heki check --fix`, `--diff`, and `--unsafe-fixes` do not apply, named as `ignore` names them (a prefix covers every rule it matches). Their reports are still shown, and the language server still offers their fixes as code actions. Selecting a [size-dependent](fixes.md#profitability) rule (`OPT110`) and listing it here shows its reports and leaves the code as it is. An unknown rule is a configuration error. |
 | `report-unused-suppressions` | `false` | Report the codes of suppression comments that suppressed no report, and the baseline entries that matched none. See [Unused suppressions](#unused-suppressions). |
 | `require-suppression-codes` | `false` | Report the `# heki: ignore` comments that name no rule. See [Suppressions that name no rule](#suppressions-that-name-no-rule). |
@@ -408,31 +411,38 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 - Every rule is exact or heuristic ([Rule Precision](precision.md)), and its activation is
   `default`, `opt-in`, or `contract` (`heki rule --all` lists it). The default rules are exact.
   A heuristic rule is opt-in or a contract rule.
-- A code or name selects its rule whatever its activation, and the rule then shows every report.
-- The defaults, a prefix, and `ALL` select the default rules and the contract rules, and never
-  an opt-in rule. `select = ["ALL"]` selects the same rules as no `select`. `heki check` warns
-  about `ALL` in `select` or `extend-select`, and about a prefix that matches opt-in rules and
-  no default rule (`IMP3`).
+- What runs, and which reports show, depends on how the rule is selected:
+
+  | Written | Runs | Shows |
+  | --- | --- | --- |
+  | nothing | the default rules | their exact reports |
+  | `ALL`, or a prefix (`OPT`, `EFF1`) | every rule it matches that is not experimental | their exact reports; `heuristic = true` adds the others |
+  | a code or a name | that rule, an experimental one too | every report |
+
+  The contract rules also run without a selection, and for `ALL` or a prefix that matches them.
+  They report only for a declared contract, and show every report.
 - An experimental rule's behavior may still change
-  ([Experimental Features](experimental.md)). Its `experimental` field in
-  `heki rule --output-format json` says why.
-- A default rule's report that did not establish every premise of its claim (an `EFF101` report
-  of a blocking call that only some paths make) is heuristic, and is shown with `heuristic = true`
-  or when the rule's code or name is selected.
-- On a project with no heki configuration, run without a baseline, a run of `full` or `concise`
-  output that leaves heuristic reports out says how many. `heki recommend --all` counts them on any
-  project.
-- A prefix or `ALL` never enables the opt-in rules (`DATA101`, `DATA102`, `DATA103`, `DATA104`, `DATA105`, `EFF105`,
+  ([Experimental Features](experimental.md)), so only its code or name selects it. `heki check`
+  warns about a prefix that matches no other rule (`IMP3`). The `experimental` field in
+  `heki rule --output-format json` says why a rule is experimental.
+- A report that did not establish every premise of its claim (an `EFF101` report of a blocking
+  call that only some paths make) is heuristic.
+- A run of `full` or `concise` output that leaves heuristic reports out says how many, when the
+  project has no heki configuration and the run no baseline, or when the command line has
+  `--select` or `--extend-select`. `heki recommend --all` counts them on any project.
+- The opt-in rules (`DATA102`, `DATA103`, `DATA104`, `DATA105`, `EFF105`,
   `EFF106`, `EFF107`, `EFF110`, `EFF112`, `EFF114`, `EFF115`, `EFF117`, `EFF118`, `EFF119`, `EFF121`, `EFF124`, `EFF125`, `IMP101`,
   `IMP102`, `IMP104`, `IMP105`, `IMP106`, `IMP107`, `IMP302`, `MUT101`, `MUT103`, `MUT106`, `MUT107`, `MUT108`,
-  `MUT111`, `MUT112`, `MUT113`, `MUT115`, `MUT118`, `MUT120`, `MUT121`, `OPT101`, `OPT102`, `OPT103`, `OPT110`, `OPT111`,
-  `OPT112`, `OPT113`, `OPT120`, `OPT121`, `OPT130`): they need their exact code or name. In `ignore`, a prefix covers every rule it matches.
+  `MUT111`, `MUT112`, `MUT113`, `MUT115`, `MUT118`, `MUT120`, `MUT121`, `OPT103`, `OPT110`, `OPT111`,
+  `OPT112`, `OPT113`, `OPT120`, `OPT121`, `OPT130`) run only when they are selected. In `ignore`,
+  a prefix covers every rule it matches, the experimental ones included.
 - The command line wins: `--select` replaces `select`, `--extend-select` and `--ignore` add to the
   configured lists, and `--heuristic` / `--no-heuristic` replace `heuristic`.
 
 ```toml
 [tool.heki.lint]
-heuristic = true   # also the heuristic reports of the default rules
+select = ["ALL"]   # every rule that is not experimental
+heuristic = true   # with their heuristic reports
 ```
 
 ## Contracts
@@ -735,7 +745,7 @@ a.py:6:12: unused-suppression [error] No `EFF101` report on this line to suppres
 - A code is judged only when its rule ran on the file. A rule that did not run reported nothing a
   suppression could match, so its codes are never reported: an opt-in rule not selected, a
   rule `--select` leaves out or `per-file-ignores` turns off in the file, and `MUT103` without
-  its summary snapshot.
+  a summary snapshot that holds effect summaries.
 - A code that names no heki rule is another tool's and stays: `F401` in `# noqa: F401, EFF101`.
   A suppression without codes is never reported as unused: a bare `# heki: ignore` covers rules
   that did not run, and a bare `# noqa` belongs to Ruff as much as to heki.

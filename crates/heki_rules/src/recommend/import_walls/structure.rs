@@ -225,19 +225,15 @@ impl<'a> Structure<'a> {
 
     /// The private modules, when each is imported only inside the package that owns it.
     fn private_modules(&self) -> Option<Shown> {
-        let mut inside = 0;
-        for &(a, b) in &self.imports {
-            // A private module of the top package is the whole package's.
-            let owner = private_owner(self.name(b)).filter(|owner| owner.contains('.'));
-            if let Some(owner) = owner {
-                let importer = self.name(a);
-                if importer != owner && !is_below(importer, owner) {
-                    return None;
-                }
-                inside += 1;
-            }
-        }
-        (inside >= PRIVATE_IMPORTS).then(|| Shown {
+        // A private module of the top package is the whole package's.
+        let owned = self.imports.iter().filter_map(|&(a, b)| {
+            let owner = private_owner(self.name(b)).filter(|owner| owner.contains('.'))?;
+            Some((self.name(a), owner))
+        });
+        let (inside, crossing): (Vec<_>, Vec<_>) =
+            owned.partition(|&(importer, owner)| importer == owner || is_below(importer, owner));
+        let kept = crossing.is_empty() && inside.len() >= PRIVATE_IMPORTS;
+        kept.then(|| Shown {
             form: WallForm::Private,
             about: "private modules".to_owned(),
             besides: Vec::new(),
@@ -246,7 +242,7 @@ impl<'a> Structure<'a> {
                 ..ImportBoundaryRule::default()
             },
             modules: self.modules.len(),
-            evidence: inside,
+            evidence: inside.len(),
             crossings: 0,
         })
     }
@@ -261,7 +257,7 @@ impl<'a> Structure<'a> {
         let (top, evidence) = (TEST_PACKAGES.map(|top| (top, modules(top))).into_iter())
             .find(|&(_, n)| n >= TEST_MODULES)?;
         let about = format!("{top}.*");
-        let exclude = self.tests_inside().into_iter();
+        let exclude = self.tests_inside()?.into_iter();
         Some(Shown {
             form: WallForm::Tests,
             rule: ImportBoundaryRule {
@@ -278,24 +274,22 @@ impl<'a> Structure<'a> {
         })
     }
 
-    /// Patterns of the test code inside the root package: its test packages, and the test modules
-    /// beside the code when they are few.
-    fn tests_inside(&self) -> Vec<String> {
-        let (mut packages, mut modules) = (BTreeSet::new(), BTreeSet::new());
+    /// The test packages and the test modules beside the code inside the root package, each by its
+    /// name: a pattern for several could name a module of the program too. `None` when they are
+    /// more than a wall lists.
+    fn tests_inside(&self) -> Option<Vec<String>> {
+        let mut found = BTreeSet::new();
         for test in self.tests.iter().filter(|t| is_below(t, &self.root)) {
-            let below = &test[self.root.len() + 1..];
-            let package =
-                (below.split('.').enumerate()).find(|(_, segment)| TEST_PACKAGES.contains(segment));
-            match package {
-                Some((0, name)) => packages.insert(self.below_root(&format!("{name}.*"))),
-                Some((_, name)) => packages.insert(self.below_root(&format!("*.{name}.*"))),
-                None => modules.insert(test.clone()),
-            };
+            let parts: Vec<&str> = test.split('.').collect();
+            let package = parts[self.depth..]
+                .iter()
+                .position(|part| TEST_PACKAGES.contains(part));
+            found.insert(match package {
+                Some(at) => format!("{}.*", parts[..=self.depth + at].join(".")),
+                None => test.clone(),
+            });
         }
-        if packages.len() + modules.len() <= MAX_PATTERNS {
-            packages.extend(modules);
-        }
-        packages.into_iter().collect()
+        (found.len() <= MAX_PATTERNS).then(|| found.into_iter().collect())
     }
 
     /// The packages only the modules assembling the program import, each importing the rest: the

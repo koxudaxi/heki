@@ -24,16 +24,16 @@
       "type": "object"
     },
     "Activation": {
-      "description": "When a rule runs without being named by its code or name.",
+      "description": "What makes a rule run.",
       "oneOf": [
         {
           "const": "default",
-          "description": "In the default selection, and matched by a prefix or `ALL`. Only an exact rule is a\n`Default` one.",
+          "description": "In the default selection. Only an exact rule is a `Default` one.",
           "type": "string"
         },
         {
           "const": "opt-in",
-          "description": "Only by its exact code or name.",
+          "description": "Only when `select` or `extend-select` selects it: by its code or name, or, unless it is\nexperimental, by a prefix or `ALL`.",
           "type": "string"
         },
         {
@@ -1802,7 +1802,7 @@
           "type": "integer"
         },
         "withheld_heuristic": {
-          "description": "The heuristic reports of exact rules that `lint.heuristic = false` leaves out.",
+          "description": "The heuristic reports that `lint.heuristic = false` leaves out: those of the rules that\nrun and that no selection names by code or name.",
           "format": "uint",
           "minimum": 0,
           "type": "integer"
@@ -2846,7 +2846,7 @@
       "type": "array"
     },
     "version": {
-      "description": "The version of the object's fields: it changes when a field is removed or changes\nmeaning; fields are only added within a version.",
+      "description": "The version of the object's fields: it changes when a field is removed or changes\nmeaning, or when a field whose values this schema lists can have a new one. A new field\ndoes not change it.",
       "format": "uint32",
       "maximum": 4,
       "minimum": 4,

@@ -44,13 +44,13 @@ silently drops the value.
 
 ## Example
 ```python
-def write_default(schema):
+def write_default(schema: Schema) -> str:
     return f" = {schema.default!r}" if schema.default else ""  # DATA103: `false` is written as no default
 ```
 
 Use instead:
 ```python
-def write_default(schema):
+def write_default(schema: Schema) -> str:
     return "" if schema.default is None else f" = {schema.default!r}"
 ```
 

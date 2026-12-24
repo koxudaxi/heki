@@ -2,7 +2,7 @@
 
 # set-dict-quadratic-merge (OPT102)
 
-Family: Complexity Rewrites (OPT) · Exact · Opt-in · Severity `warning` (slower code) · Safe fix (`--fix`)
+Family: Complexity Rewrites (OPT) · Exact · Default · Severity `warning` (slower code) · Safe fix (`--fix`)
 
 Unconditionally profitable `set`/`dict` quadratic merge (`{**d, ...}` with `d` first).
 
@@ -14,8 +14,8 @@ Checks loops that rebuild a dict or set every iteration and rewrites them in pla
 - `d = {**d, **other}` → `d.update(other)`.
 - `s = s | {e}` → `s |= {e}` (also `d = d | other` for dicts).
 
-Opt-in: it runs when `extend-select` names it, and `--fix` then applies its proven rewrites
-(`lint.unfixable` keeps them out).
+Runs by default, and `heki check --fix` applies its proven rewrites (`lint.unfixable` keeps them
+out).
 
 ## What a report states
 
@@ -57,7 +57,7 @@ Use instead:
 def squares(n: int) -> dict[int, int]:
     d = {}
     for i in range(n):
-        d.update({i: i * i})
+        d.update({i: i * i})  # for keys without an `__eq__` of their own, such as `int` or `str`
     return d
 ```
 

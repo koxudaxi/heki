@@ -8,7 +8,7 @@ A literal `__all__` listing a name that only the module's `__getattr__` (PEP 562
 
 !!! note "Heuristic"
 
-    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs only when `select` or `extend-select` names its code or name. It has not been measured yet. See [Rule Precision](../precision.md).
+    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when `select` or `extend-select` selects it. Its reports show when they name its code or name, and for a prefix or `ALL` with `--heuristic`. It has not been measured yet. See [Rule Precision](../precision.md).
 
 ## What it does
 Reports the literal `__all__` of a module with a `__getattr__` (PEP 562) when it names a name that
@@ -57,7 +57,7 @@ def __getattr__(name):
     raise AttributeError(name)
 ```
 
-## Use instead:
+Use instead:
 Read one table in both hooks:
 
 ```python

@@ -10,6 +10,7 @@ mod sources;
 pub mod stored;
 mod style;
 mod suppression;
+mod withheld;
 
 pub use fix::{PythonFixPass, apply_fixes, fix_python_source, unified_diff};
 pub use json::{ReportContract, WrittenDiagnostic, json_text, render_json};
@@ -19,6 +20,7 @@ pub use suppression::{
     Directive, DirectiveForm, InlineIgnores, Reach, Suppression, SuppressionForm,
     parse_inline_ignores, ruff_code_parts, tool_code_keys, tool_directives,
 };
+pub use withheld::HeldBack;
 
 use heki_ast::text::{KeyText, Sources, Text};
 use heki_ast::{Place, Span};
@@ -2187,10 +2189,12 @@ impl RatchetBaseline {
     /// that shares modules with it and that it does not hold is a regression that names it.
     /// Another key regresses when it has more sites than its entry allows, or more exact ones.
     pub fn compare(&self, current: &BTreeMap<BaselineKey, Tally>) -> RatchetComparison {
-        let mut out = RatchetComparison {
-            regressions: self.regressions(current),
-            stale_entries: Vec::new(),
-        };
+        self.compare_beside(current, &HeldBack::default())
+    }
+
+    /// The stale entries of [`Self::compare`].
+    fn stale_entries(&self, current: &BTreeMap<BaselineKey, Tally>) -> Vec<StaleEntry> {
+        let mut out = Vec::new();
         let mut held = current.clone();
         for (report, entry, moved) in self.family_moves(current) {
             let left = held.entry(report).or_default();
@@ -2214,7 +2218,7 @@ impl RatchetBaseline {
                 (allowed.shrinks_to(found, self.version), Vec::new())
             };
             if stale {
-                out.stale_entries.push(StaleEntry {
+                out.push(StaleEntry {
                     key: key.clone(),
                     allowed,
                     found,
@@ -2285,14 +2289,6 @@ impl RatchetBaseline {
             }
         }
         out
-    }
-
-    /// Whether the stale entry `entry` ([`Self::compare`]) still allows more than `found`, the
-    /// sites of its key with others the comparison did not see (reports a run withholds): in
-    /// this baseline's terms for a key of one place; a group entry can shrink to the groups of
-    /// [`StaleEntry::within`] whatever else is found.
-    pub fn shrinks(&self, entry: &StaleEntry, found: Tally) -> bool {
-        entry.key.is_group() || entry.allowed.shrinks_to(found, self.version)
     }
 
     /// The entries of the other code of the family of `key` at its site that `key` matches: for

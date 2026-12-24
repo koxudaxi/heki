@@ -63,7 +63,7 @@ def allowed(items: list[int]) -> list[int]:
 Use instead:
 ```python
 def allowed(items: list[int]) -> list[int]:
-    ok = set(range(0, 1000, 3))
+    ok = set(range(0, 1000, 3))  # the values must be hashable
     return [i for i in items if i in ok]
 ```
 

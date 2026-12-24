@@ -8,7 +8,6 @@ macro_rules! log {
 }
 
 mod baseline;
-mod baseline_compare;
 mod cache;
 mod check;
 mod color;
@@ -254,9 +253,9 @@ struct CheckArgs {
     /// and every report shown. A file outside any project is analyzed alone.
     #[arg(default_value = ".")]
     paths: Vec<PathBuf>,
-    /// Apply the safe fixes of the rules that run: the proven rewrites of the opt-in rules a
-    /// selection names (`OPT101`, `OPT102`, `OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130`).
-    /// `lint.unfixable` keeps the rules it names out.
+    /// Apply the safe fixes of the rules that run: `OPT101` and `OPT102`, and the proven rewrites
+    /// of the size-dependent rules a selection adds (`OPT110`, `OPT111`, `OPT120`, `OPT121`,
+    /// `OPT130`). `lint.unfixable` keeps the rules it names out.
     #[arg(long)]
     fix: bool,
     /// Removed in 0.25.0: selecting a size-dependent rule is what lets `--fix` apply its
@@ -320,7 +319,7 @@ struct CheckArgs {
     analysis: AnalysisArgs,
     /// Exit with code 1 on reports of this severity or higher: `error` (the default), or
     /// `warning` to fail on warnings too (`lint.fail-on`). A heuristic report, and in test code any
-    /// report of a default rule or of a file that does not parse, is a warning unless
+    /// report of a default rule, is a warning unless
     /// `lint.severity` sets its severity or the configuration makes it fail (`lint.fail`,
     /// or a contract with `fail = true`), which makes it an error. A report of a contract with
     /// `fail = true` fails the run at either.
@@ -997,7 +996,7 @@ impl RuleRecord {
 }
 
 /// The line under the `heki rule --all` table: what each word of its `Activation` column means.
-const ACTIVATION_LEGEND: &str = "default: runs by default and for a prefix or `ALL`. opt-in: runs only when its code or name is selected, for example with `--extend-select`. contract: runs when a declared contract selects it.";
+const ACTIVATION_LEGEND: &str = "default: runs without a selection. opt-in: runs when a code, a name, a prefix, or `ALL` selects it; an experimental one only by its code or name. contract: runs when a declared contract selects it.";
 
 /// When a rule runs, as `heki rule --all` lists it: the word of its activation, with
 /// `, experimental` for an experimental rule.

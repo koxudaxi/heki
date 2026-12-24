@@ -1141,17 +1141,61 @@ fn test_code_inside_the_package_is_no_crossing() {
             ],
             "walls_tests_nested"
         ),
-        serde_json::json!(["app.*.test.*", "app.*.tests.*"])
+        serde_json::json!(["app.a.test.*", "app.a.tests.*", "app.b.c.tests.*"])
     );
-    // Four test modules beside the code are too many to name.
-    let mut tree = tested("tests", 5, 3);
-    for name in names("app.test_", 4) {
-        tree.module(&name, &[]);
-    }
-    let report = recommended(&tree.write("walls_tests_beside"));
+    // A wall names at most three of them, and leaves none out in silence.
+    let more = |inside: &[&str], name: &str| {
+        let mut tree = tested("tests", 5, 3);
+        for module in inside {
+            tree.module(module, &[]);
+        }
+        tree.walls(name)
+    };
+    let modules = ["app.test_0", "app.test_1", "app.test_2", "app.test_3"];
+    assert_eq!(more(&modules[..3], "walls_tests_three"), clean("tests"));
+    assert_eq!(more(&modules, "walls_tests_beside"), []);
+    let packages = ["app.a.tests.t", "app.b.tests.t", "app.c.tests.t"];
     assert_eq!(
-        report["import_walls"]["walls"][0]["entry"]["exclude"],
-        Value::Null
+        more(
+            &[&packages[..], &["app.conftest"]].concat(),
+            "walls_tests_four"
+        ),
+        []
+    );
+}
+
+/// `app/foo/test.py` is code of the program for heki: only a directory is named `test` for tests.
+#[test]
+fn a_tests_wall_excludes_no_module_of_the_program() {
+    let with = |packages: &[&str], imports: &[String]| {
+        let mut tree = tested("tests", 5, 3);
+        tree.module("app.foo.test", imports);
+        for package in packages {
+            tree.module(&format!("{package}.test_a"), &["tests.test_0".to_owned()]);
+        }
+        tree
+    };
+    let one = ["app.bar.test"];
+    let crossed = with(&one, &["tests.test_2".to_owned()]);
+    let p = crossed.write("walls_test_module_crossed");
+    assert_eq!(
+        recommended(&p)["import_walls"]["walls"],
+        serde_json::json!([])
+    );
+    assert!(!enabled(&p).contains("import-boundaries"));
+    // Without the import the wall names the test package alone, so that a later import fails.
+    let p = with(&one, &[]).write("walls_test_module");
+    assert!(
+        enabled(&p).contains("\nexclude = [\"app.bar.test.*\"]\n"),
+        "{}",
+        p.read("heki.toml")
+    );
+    p.write("app/foo/test.py", "import tests.test_2\n");
+    let (code, stdout) = concise(&p);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(
+        stdout.starts_with("app/foo/test.py:1:8: IMP201 "),
+        "{stdout}"
     );
 }
 

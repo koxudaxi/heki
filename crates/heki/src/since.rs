@@ -9,22 +9,22 @@ mod base;
 mod locked;
 
 use crate::check::project_wide_files;
-use crate::{CheckArgs, OutputFormat};
-use anyhow::Result;
+use crate::{AnalysisArgs, CheckArgs, OutputFormat};
+use anyhow::{Result, bail};
 use base::Base;
 use heki_ast::LineIndex;
 use heki_diagnostics::{Diagnostic, FileLines, RatchetBaseline, TextEdit};
-use heki_effect::ProjectTree;
 use heki_env::{
     Docs, HekiConfig, InlineSuppressionTable, InlineSuppressionWord, InlineSuppressions,
-    LintConfig, Problem,
+    LintConfig, Problem, settings_files,
 };
 use heki_rules::inline_policy::is_on_heki_comment;
 use heki_rules::project::{
     FileError, IGNORE_FILES, INLINE_SUPPRESSION, Project, ProjectEnv, ProjectSources, canonical,
     own_path, regressed,
 };
-use heki_rules::{FoldedCount, RuleSelection, SummarySnapshot};
+use heki_rules::{FoldedCount, RuleSelection, SNAPSHOT_RULES, SummarySnapshot};
+use locked::Lock;
 use rustc_hash::FxHashMap;
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -129,13 +129,19 @@ pub(crate) struct SinceDiff {
     files: FxHashMap<PathBuf, LineSet>,
     /// Every file that differs, whatever its kind, the ones only one side has included.
     changed: Rc<BTreeSet<PathBuf>>,
+    /// Whether one of them is gone or was something else, such as a submodule.
+    loses_files: bool,
     base: Rc<Base>,
 }
 
 impl SinceDiff {
     /// The diff `--since` of `args` asks for.
     pub(crate) fn of(args: &CheckArgs, analyzed_paths: &[PathBuf]) -> Result<Option<Self>> {
-        let collect = |git_ref| collect(git_ref, analyzed_paths, args.locked_config);
+        let lock = |base: &Base| -> Result<_> {
+            let lock = args.locked_config.then(|| Lock::on(base.commit()?));
+            Ok(lock.transpose()?.map(Rc::new))
+        };
+        let collect = |git_ref| collect(git_ref, analyzed_paths, lock);
         args.since.as_deref().map(collect).transpose()
     }
 
@@ -143,7 +149,8 @@ impl SinceDiff {
     /// A fix may change which files git takes for renamed, and the reports of the base are kept
     /// under the names of the files then: they are kept while the renames are the same.
     pub(crate) fn again(&self, analyzed_paths: &[PathBuf], root: &Path) -> Result<Self> {
-        let now = collect(&self.git_ref, analyzed_paths, self.base.locked)?;
+        let lock = |_: &Base| Ok(self.base.lock.clone());
+        let now = collect(&self.git_ref, analyzed_paths, lock)?;
         let base = Rc::clone(match self.base.renamed.get() {
             Some(renamed) if now.base.renamed_files(root)? != *renamed => &now.base,
             _ => &self.base,
@@ -151,30 +158,31 @@ impl SinceDiff {
         Ok(Self { base, ..now })
     }
 
-    /// Whether the run may have a report the base did not have: a Python file, a submodule, an
-    /// ignore file or a settings file ([`project_wide_files`]) changed, moved or is gone. A run
+    /// Whether the run may have a report the base did not have: a Python file, one a link of the
+    /// project leads to, a submodule, an ignore file or a settings file ([`project_wide_files`])
+    /// changed or moved, or any file is gone: only the base knows whether it was, say, the manifest of a workspace member. A run
     /// also has a report of its own when it compares a snapshot or judges the entries of
     /// contracts. Says whose settings the run uses ([`Self::note_settings`]).
     pub(crate) fn moves_reports<C>(
         &self,
         args: &CheckArgs,
-        env: &ProjectEnv<C>,
-        compares_snapshot: bool,
+        project: &ProjectSources<C>,
+        selection: &RuleSelection,
     ) -> bool {
-        self.note_settings(&args.analysis, env, args.output_format);
-        let settings: BTreeSet<PathBuf> = (project_wide_files(&args.analysis, env).iter())
-            .map(|path| own_place(path))
-            .collect();
+        let compares_snapshot = SNAPSHOT_RULES.iter().any(|code| selection.is_enabled(code));
+        let env = &project.env;
+        self.note_settings(args, env, compares_snapshot);
+        let settings = settings_places(&args.analysis, env);
         let moves = |path: &PathBuf| {
             is_python_path(path) || is_ignore_file(path) || settings.contains(path) || path.is_dir()
         };
-        compares_snapshot || env.cfg.declares_contracts() || self.changed.iter().any(moves)
-    }
-
-    /// The disk with the files the run analyzes whatever its ignore files say, when they changed
-    /// under a locked run.
-    pub(crate) fn tree(&self) -> Option<ProjectTree> {
-        (self.base.kept.as_ref()).map(|kept| ProjectTree::keeping(kept.files.clone()))
+        compares_snapshot
+            || env.cfg.declares_contracts()
+            || self.loses_files
+            || self.changed.iter().any(moves)
+            || !self.changed.is_empty()
+                && (project.files.iter())
+                    .any(|file| canonical(&file.path).is_ok_and(|at| self.changed.contains(&at)))
     }
 
     /// Remap a file's added lines after an in-memory fix pass changes line numbers.
@@ -201,6 +209,21 @@ impl SinceDiff {
             left_out: Cell::default(),
         }
     }
+}
+
+/// An error when a locked run has not read a settings file the base has.
+pub(crate) fn settings_were_read() -> Result<()> {
+    match settings_files::unreadable() {
+        Some(cause) => bail!("`--locked-config`: {cause}"),
+        None => Ok(()),
+    }
+}
+
+/// The files that hold settings of the run `analysis` of `env`, and those their links lead to.
+fn settings_places<C>(analysis: &AnalysisArgs, env: &ProjectEnv<C>) -> BTreeSet<PathBuf> {
+    (project_wide_files(analysis, env).iter())
+        .flat_map(|path| [own_place(path), settings_files::identity(path)])
+        .collect()
 }
 
 /// The one path of a file that may be gone, by which git's list of changed files knows it.
@@ -354,24 +377,26 @@ impl ResolvedSince {
         }
     }
 
-    /// How many of `withheld`, which the run of `all` withholds, the base did not have, counted as
-    /// output prints them. A base that was not analyzed for other reports is not for these: they
-    /// are then those of the changed files. Empty when the run does not print the count (`told`).
+    /// How many of `past`, the reports of `withheld` no baseline entry allows, the base did not
+    /// have, counted as output prints them. The run of `all` withholds `withheld`. A base that was
+    /// not analyzed for other reports is not for these: they are then those of the changed files.
+    /// Empty when the run does not print the count (`told`).
     pub(crate) fn withheld(
         &self,
-        withheld: &[Diagnostic],
+        (mut past, withheld): (Vec<Diagnostic>, &[Diagnostic]),
         all: &[Diagnostic],
         project: &ProjectSources<()>,
         told: bool,
     ) -> FoldedCount {
-        let mut new = withheld.to_vec();
-        new.retain(|_| told);
-        if let Some(Ok([_, old])) = self.base.reports.get() {
-            self.leave_out(&mut new, &[all, withheld].concat(), old, project);
-        } else {
-            new.retain(|d| self.in_changed_files(d));
+        if !told || past.is_empty() {
+            return FoldedCount::default();
         }
-        FoldedCount::of(new.iter())
+        if let Some(Ok([_, old])) = self.base.reports.get() {
+            self.leave_out(&mut past, &[all, withheld].concat(), old, project);
+        } else {
+            past.retain(|d| self.in_changed_files(d));
+        }
+        FoldedCount::of(past.iter())
     }
 }
 
@@ -387,10 +412,10 @@ pub(crate) fn apply_inline_policy(lint: &mut LintConfig) {
 
 /// Collect what differs from `git_ref` in the git repository containing `analyzed_paths`.
 /// `locked` runs use the settings of the base ([`locked`]).
-pub(crate) fn collect(
+fn collect(
     git_ref: &str,
     analyzed_paths: &[PathBuf],
-    locked: bool,
+    lock: impl FnOnce(&Base) -> Result<Option<Rc<Lock>>>,
 ) -> Result<SinceDiff> {
     if git_ref.is_empty() || git_ref.starts_with('-') {
         return Err(
@@ -433,17 +458,23 @@ pub(crate) fn collect(
     ];
     let diff_out = run_git(&repo_root, &diff_args)?;
     let mut raw_files = parse_unified_zero_diff(&diff_out);
-    let untracked = ["ls-files", "--others", "--exclude-standard", "-z"];
-    let untracked = run_git(&repo_root, &untracked)?;
-    let untracked = untracked.split_terminator('\0').map(Path::new);
+    let mut base = Base::new(repo_root.clone(), base_oid);
+    base.lock = lock(&base)?;
+    let untracked = locked::untracked(&repo_root, base.lock.as_deref())?;
+    let untracked = untracked.iter().map(Path::new);
     raw_files.extend(
         (untracked.clone().filter(|rel| is_python_path(rel)))
             .map(|rel| (rel.to_path_buf(), LineSet::All)),
     );
-    let differing = ["diff", "--name-only", "--no-renames", "-z", "--no-ext-diff"];
-    let differing = run_git(&repo_root, &[&differing[..], &[&base_oid, "--"]].concat())?;
-    let differing = differing.split_terminator('\0').map(Path::new);
-    let changed: BTreeSet<PathBuf> = (differing.chain(untracked))
+    let differing = base.differing("--no-renames --ignore-submodules=none", &[])?;
+    // `:<mode of the base> <mode now> <blob of the base> <blob now> <status>`, then the path.
+    let mut fields = differing.split_terminator('\0');
+    let (mut paths, mut loses_files) = (Vec::new(), false);
+    while let (Some(entry), Some(path)) = (fields.next(), fields.next()) {
+        loses_files |= entry.ends_with(['D', 'T']) || entry[1..].starts_with(base::SUBMODULE);
+        paths.push(Path::new(path));
+    }
+    let changed: BTreeSet<PathBuf> = (paths.into_iter().chain(untracked))
         .map(|rel| own_path(&repo_root.join(rel)))
         .collect();
     let mut files = FxHashMap::default();
@@ -456,19 +487,11 @@ pub(crate) fn collect(
             files.insert(canon, added);
         }
     }
-    let mut base = Base::new(repo_root, base_oid);
-    if locked {
-        locked::lock_settings(&base.repo_root, &base.oid)?;
-        base.kept = locked::kept_files(&base.repo_root, &base.oid, &changed)?;
-        base.locked = true;
-        for path in base.kept.iter().flat_map(|kept| &kept.new) {
-            files.entry(path.clone()).or_insert(LineSet::All);
-        }
-    }
     Ok(SinceDiff {
         git_ref: git_ref.to_owned(),
         files,
         changed: Rc::new(changed),
+        loses_files,
         base: Rc::new(base),
     })
 }
