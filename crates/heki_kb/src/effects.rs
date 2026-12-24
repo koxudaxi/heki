@@ -83,6 +83,9 @@ impl ExecEffectKind {
     /// to [`Self::BLOCKING`], which say that it holds the calling thread.
     pub const CATEGORIES: &[Self] = &[Self::Net, Self::Db, Self::Fs, Self::Subprocess, Self::Wait];
 
+    /// The starts of a party beside the code ([`crate::Party`]).
+    pub const STARTS: &[Self] = &[Self::ProcessStart, Self::ThreadStart, Self::TaskStart];
+
     /// The effect's name in the catalogs and in `[[tool.heki.ecosystem]]` (`blocking_net`).
     pub const fn name(self) -> &'static str {
         match self {
@@ -108,18 +111,20 @@ impl ExecEffectKind {
         }
     }
 
-    /// Whether the effect is a start of a party ([`Self::ProcessStart`], [`Self::ThreadStart`],
-    /// [`Self::TaskStart`]).
-    pub const fn is_start(self) -> bool {
-        matches!(
-            self,
-            Self::ProcessStart | Self::ThreadStart | Self::TaskStart
-        )
+    /// Whether the effect is one of [`Self::STARTS`].
+    pub fn is_start(self) -> bool {
+        Self::STARTS.contains(&self)
     }
 
     /// Whether the effect is one of [`Self::CATEGORIES`].
     pub fn is_category(self) -> bool {
         Self::CATEGORIES.contains(&self)
+    }
+
+    /// Whether the effect says what a call does whichever thread runs it and whoever waits for
+    /// it: a category, a start, a write to the output.
+    pub fn on_any_thread(self) -> bool {
+        self.is_category() || self.is_start() || self == Self::Output
     }
 
     /// The category a call with the effect has too: what blocks on the network talks to the

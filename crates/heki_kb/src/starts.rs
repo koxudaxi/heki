@@ -64,13 +64,15 @@ pub enum StdoutAt {
 }
 
 impl Starts {
-    /// The effects a call of the row has ([`ExecEffectKind::is_start`]).
+    /// The effects a call of the row has: the start ([`ExecEffectKind::is_start`]) and, where
+    /// that may be of a process, the category of what uses one.
     pub fn effects(&self) -> &'static [ExecEffectKind] {
+        use ExecEffectKind::{ProcessStart, Subprocess, TaskStart, ThreadStart};
         match self.party {
-            Party::Process => &[ExecEffectKind::ProcessStart],
-            Party::Thread => &[ExecEffectKind::ThreadStart],
-            Party::ThreadOrProcess => &[ExecEffectKind::ThreadStart, ExecEffectKind::ProcessStart],
-            Party::Task => &[ExecEffectKind::TaskStart],
+            Party::Process => &[ProcessStart, Subprocess],
+            Party::Thread => &[ThreadStart],
+            Party::ThreadOrProcess => &[ThreadStart, ProcessStart, Subprocess],
+            Party::Task => &[TaskStart],
         }
     }
 }
@@ -91,6 +93,16 @@ pub enum Party {
 }
 
 impl Party {
+    /// The party a start effect starts ([`ExecEffectKind::STARTS`]).
+    pub const fn started_by(effect: ExecEffectKind) -> Option<Self> {
+        match effect {
+            ExecEffectKind::ProcessStart => Some(Self::Process),
+            ExecEffectKind::ThreadStart => Some(Self::Thread),
+            ExecEffectKind::TaskStart => Some(Self::Task),
+            _ => None,
+        }
+    }
+
     /// The party's name in the JSON output.
     pub const fn name(self) -> &'static str {
         match self {

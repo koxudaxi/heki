@@ -6271,7 +6271,7 @@ fn a_started_process_or_thread_makes_the_function_impure() {
     let r = report(&p, "m.either");
     assert_eq!(
         r["purity"]["because"],
-        json!(["thread_start", "unresolved-calls"]),
+        json!(["thread_start", "subprocess", "unresolved-calls"]),
         "{r:#}"
     );
     assert_eq!(r["starts"][0]["party"], "thread_or_process", "{r:#}");

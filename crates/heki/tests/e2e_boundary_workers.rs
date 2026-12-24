@@ -469,8 +469,8 @@ def returns_a_copy(m: Model):
 
 /// A callable a worker runs that heki resolves to no function is a call heki is blind to, named
 /// by the variable or the method; run on a worker, it holds up no event loop. One a builtin
-/// calls once per item runs on the caller's thread. A library function a worker runs is no blind
-/// call (the library call itself is not made here).
+/// calls once per item runs on the caller's thread. A library function a worker runs that the
+/// catalog says nothing of is a blind call too, off the event loop.
 #[test]
 fn a_worker_function_heki_cannot_resolve_is_a_blind_call_off_the_event_loop() {
     let p = Project::new("boundary_workers_blind_calls");
@@ -532,6 +532,13 @@ async def offload(job, runner) -> None:
         ],
         "{facts:#}"
     );
-    let uncatalogued = facts["blind_spots"]["uncatalogued"].as_array();
-    assert!(uncatalogued.is_none_or(Vec::is_empty), "{facts:#}");
+    let uncatalogued = facts["blind_spots"]["uncatalogued"].as_array().unwrap();
+    assert_eq!(uncatalogued.len(), 1, "{facts:#}");
+    let symbol = &uncatalogued[0]["symbols"][0];
+    assert_eq!(symbol["symbol"], "thirdparty.run");
+    assert_eq!(symbol["sites"][0]["line"], 10);
+    assert_eq!(
+        (&symbol["awaited"], &symbol["on_event_loop"]),
+        (&1.into(), &0.into())
+    );
 }

@@ -5682,7 +5682,7 @@ pub(crate) mod tests {
                 tagged(ProcessStateWrite::Fd(slot(1, "fd2"))),
             ),
             (
-                s(&["os.chdir", "contextlib.chdir"]),
+                s(&["os.chdir", "os.fchdir", "contextlib.chdir"]),
                 tagged(ProcessStateWrite::Cwd),
             ),
             (s(&["os.umask"]), tagged(ProcessStateWrite::Umask)),
@@ -9564,10 +9564,9 @@ pub(crate) mod tests {
         }
         for (symbol, entry) in &kb.entries {
             assert!(entry.opaque_to_layer3, "{symbol}");
-            assert!(
-                kb.is_opaque_to_layer3(top_level_package(symbol)),
-                "{symbol}: package not listed in opaque_packages"
-            );
+            let package = top_level_package(symbol);
+            let listed = kb.is_opaque_to_layer3(package) || heki_env::is_stdlib_module(package);
+            assert!(listed, "{symbol}: package not listed in opaque_packages");
         }
         assert!(!kb.is_opaque_to_layer3("mypkg"));
         // Only exact top-level package names match.
