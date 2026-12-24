@@ -3,19 +3,22 @@
 //! `range` with a step do where a loop steps through one itself. Pass 1 records the fact, and a
 //! rule asks it of a call ([`TypeCtx::gives_batches`]).
 
-use super::binding::own_param;
+use super::binding::{Arguments, Bound, own_param};
 use super::returns::returned_values;
 use super::{ModuleDecls, TypeCtx, is_generator_function};
 use crate::FuncKey;
 use crate::fs_paths::call_operands;
 use crate::infer::Passed;
+use crate::lambdas::name_path;
 use heki_ir::walk::{Answer, Budget};
 use heki_ir::{
-    BasicBlock, BuiltinKind, ConstLiteral, FnIndex, FunctionId, Inst, InstKind, IrFunction,
-    ItemOrigins, ItemSource, ModuleIr, NaturalLoop, Terminator, UnaryOpKind, VarId,
+    BasicBlock, BinOpKind, BlockId, BuiltinKind, ConstLiteral, FnIndex, FunctionId, Inst, InstKind,
+    IrFunction, ItemOrigins, ItemSource, ModuleIr, NaturalLoop, Terminator, UnaryOpKind, VarId,
     comprehension_id,
 };
+use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 /// The library calls whose items are batches of the items they are passed, `n` in each.
 const BATCHING_CALLS: &[&str] = &[
@@ -53,6 +56,10 @@ fn is_one(n: i64) -> bool {
     matches!(n, 1 | -1)
 }
 
+/// What a function yields (under `None`) and appends to each list (under the root of its copies),
+/// each in its block. An item is `None` where the function gives no single one.
+type Given = FxHashMap<Option<VarId>, Vec<(BlockId, Option<VarId>)>>;
+
 /// What one definition gives, read with the origins of the items its module's functions return.
 pub(super) struct Batching<'r, 'i> {
     pub f: &'i IrFunction,
@@ -69,22 +76,29 @@ impl Batching<'_, '_> {
         let budget = Budget::of_function("resolver::batches", self.f);
         let mut sizes = Vec::new();
         if is_generator_function(self.f, self.decls) {
-            sizes = self.slices(&budget, self.f.id, None)?;
+            sizes = self.slices(&budget, self.f.id, None, &self.given(self.f.id))?;
         } else {
-            let returned = returned_values(self.decls, self.f)?;
-            for (g, value) in returned.into_iter().flat_map(|v| self.collected(v)) {
+            let returned: BTreeSet<(FunctionId, VarId)> = returned_values(self.decls, self.f)?
+                .into_iter()
+                .flat_map(|v| self.collected(v))
+                .collect();
+            let mut appended: FxHashMap<FunctionId, Given> = FxHashMap::default();
+            for (g, root) in returned {
                 let ix = self.origins.index(g);
-                let root = ix.shape.copy_root(value);
                 let inst = ix.shape.inst(root)?;
                 match &inst.kind {
                     InstKind::MakeGenExpr { func_id, .. } => {
-                        sizes.extend(self.slices(&budget, (*func_id)?, None)?);
+                        let g = (*func_id)?;
+                        sizes.extend(self.slices(&budget, g, None, &self.given(g))?);
                     }
                     InstKind::AllocBuiltin {
                         kind: BuiltinKind::List,
                         elems,
                         ..
-                    } if elems.is_empty() => sizes.extend(self.slices(&budget, g, Some(root))?),
+                    } if elems.is_empty() => {
+                        let given = appended.entry(g).or_insert_with(|| self.given(g));
+                        sizes.extend(self.slices(&budget, g, Some(root), given)?);
+                    }
                     _ => {
                         let callee = self.imported_callee(&ix, inst)?;
                         let size = batch_size(&callee, inst, |v| ix.fixed_int(v))?;
@@ -100,20 +114,22 @@ impl Batching<'_, '_> {
     }
 
     /// `value` of the definition, or what a comprehension with a function of its own (before
-    /// Python 3.12) gives for it.
+    /// Python 3.12) gives for it, each the root of its copies.
     fn collected(&self, value: VarId) -> Vec<(FunctionId, VarId)> {
         let shape = &self.origins.index(self.f.id).shape;
-        let own = match shape.inst(shape.copy_root(value)).map(|i| &i.kind) {
+        let root = shape.copy_root(value);
+        let own = match shape.inst(root).map(|i| &i.kind) {
             Some(InstKind::Call {
                 callee_var, callee, ..
             }) => comprehension_id(*callee_var, callee).map(FunctionId),
             _ => None,
         };
         let Some(own) = own else {
-            return vec![(self.f.id, value)];
+            return vec![(self.f.id, root)];
         };
+        let shape = &self.origins.index(own).shape;
         let returned = |b: &BasicBlock| match b.terminator {
-            Terminator::Return(value) => Some((own, value?)),
+            Terminator::Return(value) => Some((own, shape.copy_root(value?))),
             _ => None,
         };
         (self.ir.function(own).blocks.iter())
@@ -121,14 +137,37 @@ impl Batching<'_, '_> {
             .collect()
     }
 
-    /// The sizes of the batches the function `g` yields, or appends to `list`, which it does
-    /// nothing else to: each a slice cut where the loop around it steps through a `range` with a
-    /// step, or yielded as [`Self::taken`] says. `None` when it gives anything else.
+    fn given(&self, g: FunctionId) -> Given {
+        let ix = self.origins.index(g);
+        let mut given = Given::default();
+        for block in &ix.f.blocks {
+            for inst in &block.insts {
+                let (to, item) = match &inst.kind {
+                    InstKind::Yield { value, .. } => (None, *value),
+                    InstKind::YieldFrom { .. } => (None, None),
+                    InstKind::MethodCall {
+                        recv, method, args, ..
+                    } => (
+                        Some(ix.shape.copy_root(*recv)),
+                        args.first().copied().filter(|_| method == "append"),
+                    ),
+                    _ => continue,
+                };
+                given.entry(to).or_default().push((block.id, item));
+            }
+        }
+        given
+    }
+
+    /// The sizes of the batches among what `given` says the function `g` yields, or appends to
+    /// `list`, which it does nothing else to: each cut as [`Self::cut`] says, or yielded as
+    /// [`Self::taken`] says. `None` when it gives anything else.
     fn slices(
         &self,
         budget: &Budget,
         g: FunctionId,
         list: Option<VarId>,
+        given: &Given,
     ) -> Option<Vec<Option<(u8, bool)>>> {
         let ix = self.origins.index(g);
         let sources = |v| match self.origins.bounds_of(budget, g, v) {
@@ -139,50 +178,135 @@ impl Batching<'_, '_> {
             sources(list)?;
         }
         let mut sizes = Vec::new();
-        for block in &ix.f.blocks {
-            for inst in &block.insts {
-                let item = match (&inst.kind, list) {
-                    (InstKind::Yield { value, .. }, None) => (*value)?,
-                    (InstKind::YieldFrom { .. }, None) => return None,
-                    (
-                        InstKind::MethodCall {
-                            recv, method, args, ..
-                        },
-                        Some(list),
-                    ) if ix.shape.copy_root(*recv) == list => {
-                        *args.first().filter(|_| method == "append")?
-                    }
-                    _ => continue,
+        for (block, item) in given.get(&list).into_iter().flatten() {
+            let batch = ix.shape.copy_root((*item)?);
+            let around = ix.shape.innermost(*block)?;
+            let Some(step) = self.cut(&ix, batch, around) else {
+                let size = self.taken(&ix, batch, around).filter(|_| list.is_none())?;
+                sizes.push(self.size_param(g, size));
+                continue;
+            };
+            for o in sources(ix.loop_iterable(around)?)? {
+                let ItemSource::Call { block, index } = o.source else {
+                    return None;
                 };
-                let batch = ix.shape.copy_root(item);
-                let around = ix.shape.innermost(block.id)?;
-                let made = &ix.shape.inst(batch)?.kind;
-                if !matches!(made, InstKind::SubscriptLoad { is_slice: true, .. }) {
-                    let size = self.taken(&ix, batch, around).filter(|_| list.is_none())?;
-                    sizes.push(self.size_param(g, size));
-                    continue;
+                let range = &self.ir.function(o.function).block(block).insts[index as usize];
+                let size = self.origins.batch_step(o.function, range)?;
+                if !self.same((g, step), (o.function, size)) {
+                    return None;
                 }
-                for o in sources(ix.loop_iterable(around)?)? {
-                    let ItemSource::Call { block, index } = o.source else {
-                        return None;
-                    };
-                    let range = &self.ir.function(o.function).block(block).insts[index as usize];
-                    let step = self.origins.batch_step(o.function, range)?;
-                    sizes.push(self.size_param(o.function, step));
-                }
+                sizes.push(self.size_param(o.function, size));
             }
         }
         Some(sizes)
+    }
+
+    /// `n` of `batch`, a slice `xs[i : i + n]` or `xs[i : min(i + n, len(xs))]` where `i` is the
+    /// variable of the loop `lp` and `xs` no item of another collection.
+    fn cut(&self, ix: &FnIndex<'_>, batch: VarId, lp: &NaturalLoop) -> Option<VarId> {
+        let shape = &ix.shape;
+        let made = |v| Some(&shape.inst(shape.copy_root(v))?.kind);
+        let InstKind::SubscriptLoad {
+            obj: xs,
+            index,
+            is_slice: true,
+            ..
+        } = made(batch)?
+        else {
+            return None;
+        };
+        let [lower, upper, step] = made(*index)?.operands()[..] else {
+            return None;
+        };
+        let is_item = |v| match ix.f.block(lp.header).insts.first().map(|i| &i.kind) {
+            Some(InstKind::IterNext { dst, .. }) => *dst == shape.copy_root(v),
+            _ => false,
+        };
+        let builtin = |v, name| match made(v)? {
+            InstKind::Call {
+                callee_var,
+                callee,
+                args,
+                ..
+            } => (ix.builtin(*callee_var, callee) == Some(name)).then_some(&args[..]),
+            _ => None,
+        };
+        let is_len = |v| matches!(builtin(v, "len"), Some([of]) if self.same((ix.f.id, *of), (ix.f.id, *xs)));
+        let end = match builtin(upper, "min") {
+            Some([end, len] | [len, end]) if is_len(*len) => *end,
+            _ => upper,
+        };
+        let InstKind::BinOp {
+            op: BinOpKind::Add,
+            lhs,
+            rhs,
+            ..
+        } = made(end)?
+        else {
+            return None;
+        };
+        let part = matches!(
+            made(*xs),
+            Some(
+                InstKind::IterNext { .. }
+                    | InstKind::SubscriptLoad {
+                        is_slice: false,
+                        ..
+                    }
+            )
+        );
+        let whole = matches!(
+            made(step)?,
+            InstKind::Const {
+                literal: ConstLiteral::None,
+                ..
+            }
+        );
+        let size = if is_item(*lhs) { rhs } else { lhs };
+        (is_item(lower) && (is_item(*lhs) || is_item(*rhs)) && whole && !part).then_some(*size)
+    }
+
+    /// Whether the value `a` of one function and `b` of another, or of the same, are one: a
+    /// variable, a name both load, an attribute of one, or an integer the code fixes.
+    fn same(&self, (f, a): (FunctionId, VarId), (g, b): (FunctionId, VarId)) -> bool {
+        let (x, y) = (self.origins.index(f), self.origins.index(g));
+        let fixed = x.fixed_int(a);
+        if fixed.is_some() && fixed == y.fixed_int(b) {
+            return true;
+        }
+        let read = |ix: &FnIndex<'_>, v: VarId| {
+            let (value, attrs) = name_path(&ix.shape, v)?;
+            let root = ix.shape.copy_root(value);
+            let name = match ix.shape.inst(root).map(|i| &i.kind) {
+                Some(
+                    InstKind::LoadGlobal { name, .. }
+                    | InstKind::LoadDeref { name, .. }
+                    | InstKind::LoadCell { name, .. },
+                ) => Ok(name.clone()),
+                _ if f == g => Err(root),
+                _ => Ok((ix.f.var_name(value).or_else(|| ix.f.var_name(root)))?.to_owned()),
+            };
+            Some((name, attrs.join(".")))
+        };
+        let (a, b) = (read(&x, a), read(&y, b));
+        a.is_some() && a == b
     }
 
     /// The size `n` of `batch`, a list or a tuple of `islice(items, n)`, where the loop `lp` takes
     /// each from the same `items` and ends on an empty one.
     fn taken(&self, ix: &FnIndex<'_>, batch: VarId, lp: &NaturalLoop) -> Option<VarId> {
         let shape = &ix.shape;
-        let InstKind::Call { callee, args, .. } = &shape.inst(batch)?.kind else {
+        let InstKind::Call {
+            callee_var,
+            callee,
+            args,
+            ..
+        } = &shape.inst(batch)?.kind
+        else {
             return None;
         };
-        let copied = (args.first()).filter(|_| matches!(callee.as_str(), "list" | "tuple"))?;
+        let copies = matches!(ix.builtin(*callee_var, callee), Some("list" | "tuple"));
+        let copied = args.first().filter(|_| copies)?;
         let cut = shape.inst(shape.copy_root(*copied))?;
         let [items, size] = *call_operands(&cut.kind)?.1 else {
             return None;
@@ -255,21 +379,24 @@ impl TypeCtx<'_> {
     ) -> bool {
         let several = |key: &FuncKey| {
             let (_, args, kwargs, star_from) = call_operands(&inst.kind)?;
-            let passed = Passed::new(args, kwargs, star_from);
             let decl = self.project.function_decl(key)?;
             let batches = decl.returns.as_ref()?.batches?;
             let Some((param, defaults_to_one)) = batches.size else {
                 return Some(true);
             };
-            let param = usize::from(param);
-            let bound = usize::from(binds_recv && !decl.is_staticmethod);
-            let named = |name: &str| decl.keyword_param(name) == Some(param);
-            Some(
-                match passed.bound_argument(param.checked_sub(bound)?, named) {
-                    Some(size) => !fixed_int(size).is_some_and(is_one),
-                    None => !defaults_to_one,
-                },
-            )
+            let call = Arguments {
+                positional: star_from.map_or(args.len(), usize::from),
+                first: u8::from(binds_recv && !decl.is_staticmethod),
+                keywords: kwargs,
+                unpacked: star_from.is_some() || kwargs.iter().any(|(k, _)| k.is_none()),
+            };
+            let passed = match call.bound(decl, param) {
+                Bound::Position(at) => args[at],
+                Bound::Keyword(at) => kwargs[at].1,
+                Bound::Unbound => return Some(!defaults_to_one),
+                Bound::Unpacked | Bound::Twice => return Some(true),
+            };
+            Some(!fixed_int(passed).is_some_and(is_one))
         };
         !keys.is_empty() && keys.iter().all(|key| several(key) == Some(true))
     }

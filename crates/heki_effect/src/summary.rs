@@ -12290,8 +12290,7 @@ impl<'a> Extractor<'a> {
                 }
                 for validator in self.validators_of(bb, symbol, call) {
                     let target = CallTarget::Project(vec![validator]);
-                    let mut site = self.site(bb, target, false, call.span);
-                    site.complete = false;
+                    let site = self.site(bb, (target, Targets::Incomplete), false, call.span);
                     self.sites.push(site);
                 }
                 if self.opt_in.unawaited_handoffs {
@@ -12670,7 +12669,8 @@ impl<'a> Extractor<'a> {
                             .push((self.pos.0, self.pos.1, invalidates));
                     }
                 }
-                let site = self.site(bb, CallTarget::Project(callees), call.is_awaited, call.span);
+                let target = (CallTarget::Project(callees), self.site_targets());
+                let site = self.site(bb, target, call.is_awaited, call.span);
                 if call.recv_is_self && self.f.block(bb).exc_target.is_some() {
                     self.summary
                         .caught_self_calls
@@ -13206,7 +13206,8 @@ impl<'a> Extractor<'a> {
                 .calls
                 .push((self.pos.0, self.pos.1, self.sites.len()));
         }
-        let site = self.site(bb, CallTarget::Project(callees), false, call.span);
+        let target = (CallTarget::Project(callees), self.site_targets());
+        let site = self.site(bb, target, false, call.span);
         self.sites.push(CallSite {
             recv_is_self: call.recv_is_self,
             runner: Runner::Worker,
@@ -14327,31 +14328,30 @@ impl<'a> Extractor<'a> {
         out
     }
 
-    fn site(&self, bb: BlockId, target: CallTarget, is_awaited: bool, span: Span) -> CallSite {
+    /// What heki knows of the targets of a site made at [`Self::pos`], where a rule asks.
+    fn site_targets(&self) -> Targets {
+        let known = (self.opt_in.site_paths()).then(|| self.targets_at(self.pos));
+        known.unwrap_or(Targets::Incomplete)
+    }
+
+    fn site(&self, bb: BlockId, to: (CallTarget, Targets), awaited: bool, span: Span) -> CallSite {
+        let (target, targets) = to;
         let cx = self.guard_inputs();
         let lazy = self.guards.once_per_at(&cx, bb);
-        let (complete, unlocked, on_every_return) = if self.opt_in.site_paths() {
-            // A site made at an instruction that is no call (a `with` entering a catalogued
-            // manager, the creation of a generator expression) has only its reachability.
-            let placed = OnEveryReturn {
-                unreached: self.dead_blocks.contains(&self.pos.0),
-                ..OnEveryReturn::default()
-            };
-            let targets = self.targets_at(self.pos);
-            (
-                targets == Targets::Complete,
-                targets == Targets::Unlocked,
-                self.must_run.get(&self.pos).copied().unwrap_or(placed),
-            )
-        } else {
-            (false, false, OnEveryReturn::default())
+        // A site made at an instruction that is no call (a `with` entering a catalogued
+        // manager, the creation of a generator expression) has only its reachability.
+        let placed = OnEveryReturn {
+            unreached: self.dead_blocks.contains(&self.pos.0),
+            ..OnEveryReturn::default()
         };
+        let placed = self.must_run.get(&self.pos).copied().unwrap_or(placed);
+        let on_every_return = self.opt_in.site_paths().then_some(placed);
         let drops_last =
             matches!(target, CallTarget::Project(_)) && self.guards.drops_last(&cx, self.pos);
         CallSite {
             caller: self.key.clone(),
             target,
-            is_awaited,
+            is_awaited: awaited,
             span,
             loop_depth: self.shape.loop_depth(bb),
             recv_is_self: false,
@@ -14407,9 +14407,9 @@ impl<'a> Extractor<'a> {
                 None
             },
             shield: self.shield_here(),
-            complete,
-            unlocked,
-            on_every_return,
+            complete: targets == Targets::Complete,
+            unlocked: targets == Targets::Unlocked,
+            on_every_return: on_every_return.unwrap_or_default(),
             made_by: None,
             module_member: None,
             one_of: None,
@@ -15979,7 +15979,7 @@ impl<'a> Extractor<'a> {
             async_safe: entry.async_safe,
             unconditional,
         };
-        let mut site = self.site(bb, target, is_awaited, span);
+        let mut site = self.site(bb, (target, self.site_targets()), is_awaited, span);
         site.complete &= own;
         site.left_out = left_out;
         if let Some(hop) = hop {

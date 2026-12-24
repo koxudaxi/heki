@@ -157,7 +157,7 @@ pub fn build_module_ir(
     class_bases.sort_by_key(|&(function, _, _)| function);
     class_bases.shrink_to_fit();
     let mut statement_uses = ctx.statement_uses;
-    statement_uses.sort_by_key(|&(function, _, _)| function);
+    statement_uses.sort_by_key(|&(function, _, span)| (function, span.start));
     statement_uses.shrink_to_fit();
     let mut annotations = ctx.annotations;
     annotations.sort_unstable_by_key(|&(function, span)| (function, span.start));
