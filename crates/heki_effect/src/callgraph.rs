@@ -2287,17 +2287,17 @@ fn target_steps<G: FnMut(MustGap) -> ControlFlow<()>>(
                 {
                     return None;
                 }
-                // A summary without facts has none.
                 let must = callee.and_then(|c| c.must_exec.as_deref());
-                // The chain, and the calls the callee's own implementations end in when they
-                // differ.
+                let as_written = callee.is_some_and(|c| !c.decorator_may_replace());
+                // The chain, and the calls the callee's implementations end in when they differ.
                 let found = match must.and_then(|m| Some((m.chain(e)?, m))) {
                     Some((chain, m)) => {
                         let ends = m.alternatives.get(&e).map_or(&[][..], Vec::as_slice);
                         Some((Vec::new(), chain, ends))
                     }
+                    // A decorator may hand the body other arguments than the call binds.
                     None => must
-                        .filter(|m| !m.bound_twice)
+                        .filter(|m| !m.bound_twice && as_written)
                         .and_then(|m| given_chain(m, e, bc, caller_binds))
                         .map(|(needs, g)| (needs, g.chain.as_slice(), g.witnesses.as_slice())),
                 };

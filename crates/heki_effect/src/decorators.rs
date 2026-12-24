@@ -5,7 +5,6 @@
 //! table does not name may replace the function, so a premise it touches is open.
 
 use crate::{EffectSummary, ModuleDecls};
-use heki_ast::{Applied, Argument};
 use serde::{Deserialize, Serialize};
 
 /// One decorator heki knows, and which premises about the function it keeps.
@@ -27,8 +26,10 @@ pub(crate) struct Decorator {
     /// Every call runs the body and returns what it returns, a new object each time
     /// ([`keeps_returned_value`]); a cache hands out one object instead.
     pub keeps_return: bool,
-    /// Whether a call that returns has run the body ([`ThroughDecorators::RunsBody`]).
-    pub runs: BodyRuns,
+    /// A call that returns has run the body on the caller's thread (awaited it, in the caller's
+    /// task, for a coroutine function) at least once, unless the decorator is called with one of
+    /// these options, `""` for one by position ([`Self::runs_body`]). `None`: it may not have.
+    pub runs: Option<&'static [&'static str]>,
     /// Reading the attribute on an instance runs the function (a getter).
     pub getter: bool,
     /// A `functools` cache beside it still keeps the function's own results (`MUT114`): it
@@ -37,93 +38,39 @@ pub(crate) struct Decorator {
     /// What it reads of the annotations of the function or class it decorates and of a class's
     /// methods (`heki recommend`'s read-only parameters, assumption T1).
     pub annotations: ReadsAnnotations,
-    /// The forms in which it decorates the function.
-    pub written: Written,
+    /// Called with arguments, it gives a decorator of the same row (`@dataclass(frozen=True)`).
+    pub takes_arguments: bool,
     /// It hands what it decorates to code heki does not see, which calls it on its own: pytest
     /// runs a fixture for the tests that request it.
     pub hands_on: bool,
 }
 
-/// How a decorator of the table is written. In another form it is handed something else than the
-/// function, or gives something else than a function that calls it (`@functools.wraps` over a
-/// `def` gives a decorator that nobody applied).
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Written {
-    /// `@property`
-    Bare,
-    /// `@field_validator("name")`
-    Called,
-    /// `@dataclass` and `@dataclass(frozen=True)`
-    Either,
-}
-
 impl Decorator {
-    /// Whether it decorates in the form with a call (`called`), or in the one without.
-    pub(crate) fn applies(&self, called: bool) -> bool {
-        let other = if called {
-            Written::Bare
-        } else {
-            Written::Called
+    /// Whether a call through the decorator that returns has run the body, for one written `text`
+    /// in the module `decls` describes: each option it passes is a literal, or a name of the
+    /// decorator's own library or a call of one. Any other object may be code that changes what
+    /// the library does.
+    pub(crate) fn runs_body(&self, text: &str, decls: &ModuleDecls) -> bool {
+        let (Some(without), Some([module, ..])) = (self.runs, self.modules) else {
+            return false;
         };
-        self.written != other
-    }
-}
-
-/// Whether a call through a decorator of the table that returns normally has run the body to its
-/// normal end, on the caller's thread (awaited it, in the caller's task, for a coroutine
-/// function).
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum BodyRuns {
-    /// It may not have: a cache, a context manager, a fixture.
-    May,
-    Always,
-    /// It has, unless the decorator is called with an option that changes it.
-    Unless(&'static RetryCall),
-}
-
-/// The options of a retry decorator.
-#[derive(PartialEq, Eq)]
-pub(crate) struct RetryCall {
-    /// The parameters of the decorator, in their order: a call passing another keyword may do
-    /// anything.
-    pub params: &'static [&'static str],
-    /// The parameters that must be left out, or have this value, for each call that returns to
-    /// have run the body.
-    pub needs: &'static [(&'static str, Argument)],
-    /// The hooks handed the dict that holds the keywords of every later run, which they may
-    /// change.
-    pub hooks: &'static [&'static str],
-    /// The options handed it too, which are most often what a function of the library gives
-    /// (`stop=stop_after_attempt(3)`) and then read none of it.
-    pub strategies: &'static [&'static str],
-}
-
-impl RetryCall {
-    /// Whether each option the decorator `text` passes is `fine`.
-    fn all_passed(&self, text: &str, fine: impl Fn(&&'static str, Argument) -> bool) -> bool {
-        match heki_ast::call_arguments(text, self.params, &|_| None) {
-            Some(Applied::Directly) => true,
-            Some(Applied::Called(passed)) => (self.params.iter().zip(passed))
-                .all(|(p, arg)| arg == Argument::Absent || fine(p, arg)),
-            None => false,
-        }
+        let known = |keyword: Option<&str>| !without.contains(&keyword.unwrap_or_default());
+        let of_library = |name: &str| {
+            let first = name.split('.').next().unwrap_or(name);
+            (decls
+                .imports
+                .contains_key(first)
+                .then(|| decls.resolve_dotted(name, false))
+                .flatten())
+            .is_some_and(|object| object.split('.').next() == module.split('.').next())
+        };
+        heki_ast::passes_only(text, &known, &of_library)
     }
 
-    /// Whether the decorator `text` passes none of the options that change it.
-    fn runs_body(&self, text: &str) -> bool {
-        self.all_passed(text, |p, arg| {
-            (self.needs.iter()).all(|(name, value)| name != p || arg == *value)
-        })
-    }
-
-    /// Whether every run gets the arguments of the call: no function the code passes sees the
-    /// dict of its keywords.
-    fn keeps_arguments(&self, text: &str) -> bool {
-        self.all_passed(text, |p, arg| {
-            arg == Argument::None
-                || !(self.hooks.contains(p)
-                    || self.strategies.contains(p) && arg == Argument::Function)
-        })
+    /// Whether what it gives is no function, but an object a read of the attribute binds:
+    /// anything written above it is handed that object.
+    pub(crate) fn gives_descriptor(&self) -> bool {
+        self.getter || matches!(self.name, "staticmethod" | "classmethod")
     }
 }
 
@@ -133,8 +80,8 @@ pub enum ThroughDecorators {
     /// Each hands out what the body returns, each time ([`keeps_returned_value`]).
     #[default]
     AsWritten,
-    /// A call that returns has run the body ([`BodyRuns`]), and may return another object (a
-    /// retry, a logging wrapper).
+    /// A call that returns has run the body ([`Decorator::runs`]), and may return another object,
+    /// or have run it with other arguments (a retry, a logging wrapper).
     RunsBody,
     /// The body may not run, or not there.
     MayReplace,
@@ -178,11 +125,11 @@ const KEEPS: Decorator = Decorator {
     keeps_call: true,
     keeps_arguments: true,
     keeps_return: true,
-    runs: BodyRuns::Always,
+    runs: Some(&[]),
     getter: false,
     beside_cache: false,
     annotations: ReadsAnnotations::Nothing,
-    written: Written::Bare,
+    takes_arguments: false,
     hands_on: false,
 };
 
@@ -191,129 +138,8 @@ const REPLACES: Decorator = Decorator {
     keeps_call: false,
     keeps_arguments: false,
     keeps_return: false,
-    runs: BodyRuns::May,
+    runs: None,
     ..KEEPS
-};
-
-/// A retry decorator, whose row says when it runs the body.
-const RETRIES: Decorator = Decorator {
-    keeps_arguments: true,
-    annotations: ReadsAnnotations::Unknown,
-    written: Written::Called,
-    ..REPLACES
-};
-
-/// A pydantic validator: the class holds a proxy whose attributes are those of the function, or
-/// of the `classmethod` pydantic makes of it, so a call on the class may bind `cls` too.
-const VALIDATES: Decorator = Decorator {
-    keeps_arguments: false,
-    annotations: ReadsAnnotations::Unknown,
-    written: Written::Called,
-    ..KEEPS
-};
-
-const BACKOFF: &[&str] = &["backoff", "backoff._decorator"];
-
-/// The modules pydantic hands its validator decorators out of, those of version 1 included.
-pub(crate) const PYDANTIC_VALIDATORS: &[&str] = &[
-    "pydantic",
-    "pydantic.functional_validators",
-    "pydantic.class_validators",
-    "pydantic.deprecated.class_validators",
-    "pydantic.v1",
-    "pydantic.v1.class_validators",
-];
-
-/// `sleep` may be a coroutine function, which makes the wrapper of a plain function a coroutine
-/// function too, and `retry_error_callback` gives a call that failed each time a result.
-const TENACITY_RETRY: RetryCall = RetryCall {
-    params: &[
-        "sleep",
-        "stop",
-        "wait",
-        "retry",
-        "before",
-        "after",
-        "before_sleep",
-        "reraise",
-        "retry_error_cls",
-        "retry_error_callback",
-        "name",
-        "enabled",
-    ],
-    needs: &[
-        ("sleep", Argument::Absent),
-        ("retry_error_callback", Argument::None),
-    ],
-    hooks: &["before", "after", "before_sleep"],
-    strategies: &["stop", "wait", "retry"],
-};
-
-/// The keywords after the options are those of backoff's wait generators. With
-/// `raise_on_giveup=False`, a call that failed each time returns `None`.
-const BACKOFF_ON_EXCEPTION: RetryCall = RetryCall {
-    params: &[
-        "wait_gen",
-        "exception",
-        "max_tries",
-        "max_time",
-        "jitter",
-        "giveup",
-        "on_success",
-        "on_backoff",
-        "on_giveup",
-        "raise_on_giveup",
-        "logger",
-        "backoff_log_level",
-        "giveup_log_level",
-        "base",
-        "factor",
-        "max_value",
-        "interval",
-        "value",
-    ],
-    needs: &[("raise_on_giveup", Argument::Bool(true))],
-    hooks: &["on_backoff"],
-    strategies: &[],
-};
-
-const BACKOFF_ON_PREDICATE: RetryCall = RetryCall {
-    params: &[
-        "wait_gen",
-        "predicate",
-        "max_tries",
-        "max_time",
-        "jitter",
-        "on_success",
-        "on_backoff",
-        "on_giveup",
-        "logger",
-        "backoff_log_level",
-        "giveup_log_level",
-        "base",
-        "factor",
-        "max_value",
-        "interval",
-        "value",
-    ],
-    needs: &[],
-    hooks: &["on_backoff"],
-    strategies: &[],
-};
-
-const STAMINA_RETRY: RetryCall = RetryCall {
-    params: &[
-        "on",
-        "attempts",
-        "timeout",
-        "wait_initial",
-        "wait_max",
-        "wait_jitter",
-        "wait_exp_base",
-    ],
-    needs: &[],
-    hooks: &[],
-    strategies: &[],
 };
 
 pub(crate) const DECORATORS: &[Decorator] = &[
@@ -378,7 +204,7 @@ pub(crate) const DECORATORS: &[Decorator] = &[
         name: "dataclass",
         modules: Some(&["dataclasses"]),
         annotations: ReadsAnnotations::ConstructorWithoutDocstring,
-        written: Written::Either,
+        takes_arguments: true,
         ..REPLACES
     },
     Decorator {
@@ -419,7 +245,7 @@ pub(crate) const DECORATORS: &[Decorator] = &[
         modules: Some(&["functools"]),
         beside_cache: true,
         annotations: ReadsAnnotations::Unknown,
-        written: Written::Called,
+        takes_arguments: true,
         ..KEEPS
     },
     // A fixture: pytest runs the generator to its `yield` before each test requesting it and
@@ -429,7 +255,7 @@ pub(crate) const DECORATORS: &[Decorator] = &[
         name: "fixture",
         modules: Some(&["pytest", "_pytest.fixtures", "pytest_asyncio"]),
         annotations: ReadsAnnotations::Unknown,
-        written: Written::Either,
+        takes_arguments: true,
         hands_on: true,
         ..REPLACES
     },
@@ -451,8 +277,8 @@ pub(crate) const DECORATORS: &[Decorator] = &[
         modules: Some(&["django.db.transaction"]),
         keeps_arguments: true,
         annotations: ReadsAnnotations::Unknown,
-        written: Written::Either,
-        runs: BodyRuns::Always,
+        takes_arguments: true,
+        runs: Some(&[]),
         ..REPLACES
     },
     // OpenTelemetry's `Tracer.start_as_current_span(name, ...)`, applied as a decorator
@@ -470,83 +296,52 @@ pub(crate) const DECORATORS: &[Decorator] = &[
         ]),
         keeps_arguments: true,
         annotations: ReadsAnnotations::Unknown,
-        written: Written::Called,
-        runs: BodyRuns::Always,
+        takes_arguments: true,
         ..REPLACES
     },
-    // tenacity, backoff and stamina call the function on the caller's thread (await it in the
-    // caller's task) with the call's arguments, at least once, and raise when they give up. A
-    // retried call may return the result of a later run.
+    // tenacity's `retry` calls the function at least once and raises when it gives up. `sleep` may
+    // be a coroutine function, which makes the wrapper of a plain function a coroutine function
+    // too, `retry_error_callback` gives a call that failed each time a result, and a callable
+    // passed by position is taken for the function.
     Decorator {
         name: "retry",
         modules: Some(&["tenacity"]),
-        runs: BodyRuns::Unless(&TENACITY_RETRY),
-        written: Written::Either,
-        ..RETRIES
-    },
-    Decorator {
-        name: "on_exception",
-        modules: Some(BACKOFF),
-        runs: BodyRuns::Unless(&BACKOFF_ON_EXCEPTION),
-        ..RETRIES
-    },
-    Decorator {
-        name: "on_predicate",
-        modules: Some(BACKOFF),
-        runs: BodyRuns::Unless(&BACKOFF_ON_PREDICATE),
-        ..RETRIES
-    },
-    Decorator {
-        name: "retry",
-        modules: Some(&["stamina", "stamina._core"]),
-        runs: BodyRuns::Unless(&STAMINA_RETRY),
-        ..RETRIES
+        runs: Some(&["", "sleep", "retry_error_callback"]),
+        annotations: ReadsAnnotations::Unknown,
+        takes_arguments: true,
+        ..REPLACES
     },
     // pydantic's `computed_field` makes a property of a function, and hands on a property it is
-    // given: a read of the attribute runs the getter.
+    // given.
     Decorator {
         name: "computed_field",
         modules: Some(&["pydantic", "pydantic.fields"]),
-        keeps_call: false,
+        keeps_arguments: true,
         getter: true,
         annotations: ReadsAnnotations::Unknown,
-        written: Written::Either,
-        ..KEEPS
-    },
-    Decorator {
-        name: "field_validator",
-        modules: Some(PYDANTIC_VALIDATORS),
-        ..VALIDATES
-    },
-    Decorator {
-        name: "model_validator",
-        modules: Some(PYDANTIC_VALIDATORS),
-        ..VALIDATES
-    },
-    Decorator {
-        name: "validator",
-        modules: Some(PYDANTIC_VALIDATORS),
-        ..VALIDATES
-    },
-    Decorator {
-        name: "root_validator",
-        modules: Some(PYDANTIC_VALIDATORS),
-        written: Written::Either,
-        ..VALIDATES
+        takes_arguments: true,
+        ..REPLACES
     },
 ];
 
 /// The decorator of the table that `decorator` (its source text, on a function of the module
 /// `decls` describes) is: the one its head is bound to there, written without a call
 /// (`@final()` decorates with what calling `final` returns).
-fn entry(decorator: &str, decls: &ModuleDecls) -> Option<&'static Decorator> {
+pub(crate) fn entry(decorator: &str, decls: &ModuleDecls) -> Option<&'static Decorator> {
     resolved_entry(decorator, &decls.decorator_symbol(decorator)?)
 }
 
 /// Match a decorator after the caller has resolved its head in the enclosing scope.
 pub(crate) fn resolved_entry(decorator: &str, symbol: &str) -> Option<&'static Decorator> {
     let found = of_symbol(symbol)?;
-    found.applies(decorator.contains('(')).then_some(found)
+    // `@functools.wraps` without a call makes the function the one that is wrapped.
+    let called = decorator.contains('(');
+    let applies = if called {
+        found.takes_arguments
+    } else {
+        found.name != "wraps"
+    };
+    applies.then_some(found)
 }
 
 /// Whether `decorator` (its source text, on a function of the module `decls` describes) keeps
@@ -559,11 +354,7 @@ pub(crate) fn entry_keeps_call(decorator: &str, decls: &ModuleDecls) -> Option<b
 /// function the arguments of each call as written: a decorator of the table that keeps them, or a
 /// `functools` cache, which calls the function with them when it holds no result for them.
 pub(crate) fn keeps_arguments(decorator: &str, decls: &ModuleDecls) -> bool {
-    let of_table = |d: &Decorator| match d.runs {
-        BodyRuns::Unless(call) => call.keeps_arguments(decorator),
-        BodyRuns::May | BodyRuns::Always => d.keeps_arguments,
-    };
-    is(decorator, decls, of_table) || is_functools_cache(decorator, decls)
+    is(decorator, decls, |d| d.keeps_arguments) || is_functools_cache(decorator, decls)
 }
 
 /// Whether `decorator` is `functools.cache` or `functools.lru_cache`, applied directly or called
@@ -587,29 +378,6 @@ pub(crate) fn of_symbol(symbol: &str) -> Option<&'static Decorator> {
 /// decorator of the table that has `keep`.
 pub(crate) fn is(decorator: &str, decls: &ModuleDecls, keep: impl Fn(&Decorator) -> bool) -> bool {
     entry(decorator, decls).is_some_and(keep)
-}
-
-/// Whether reading `f`, a method of the module `decls` describes, on an instance runs it: a
-/// decorator makes a getter of it, not of a `classmethod` or `staticmethod`, which
-/// `computed_field` hands on.
-pub(crate) fn makes_getter(f: &heki_ir::IrFunction, decls: &ModuleDecls) -> bool {
-    let mut decorators = f.decorators.iter();
-    decorators.any(|d| is(d, decls, |k| k.getter))
-        && !decorators.any(|d| {
-            is(d, decls, |k| {
-                matches!(k.name, "classmethod" | "staticmethod")
-            })
-        })
-}
-
-/// Whether a call through `decorator`, a decorator of the table written with no conditional
-/// expression, that returns has run the body; `None` for a decorator outside the table.
-pub(crate) fn runs_body(decorator: &str, decls: &ModuleDecls) -> Option<bool> {
-    entry(decorator, decls).map(|d| match d.runs {
-        BodyRuns::May => false,
-        BodyRuns::Always => true,
-        BodyRuns::Unless(call) => call.runs_body(decorator),
-    })
 }
 
 /// Whether every decorator of `decorators` (their source text, on a function of the module
