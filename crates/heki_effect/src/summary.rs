@@ -2473,7 +2473,7 @@ impl<'a> Extractor<'a> {
                 .then_some(ResultCache::Decorator),
             owner_class_qualname: f.owner_class_qualname.clone(),
             decorators: f.decorators.clone(),
-            through_decorators: cx.through_decorators(f, key),
+            through_decorators: cx.through_decorators(f),
             // `eval`, `exec`, `locals()`, frame introspection (Assumption A1): code heki cannot
             // follow runs here, or reads and changes this frame's state.
             unknown_calls: !f.a1_hazards.is_empty(),
@@ -12288,11 +12288,10 @@ impl<'a> Extractor<'a> {
                         ..CallSite::project(key, call.span, loop_depth, Vec::new(), Some(class))
                     });
                 }
-                // Each validator runs, so none is an alternative of another.
-                for (validator, always) in self.validators_of(bb, symbol, call) {
+                for validator in self.validators_of(bb, symbol, call) {
                     let target = CallTarget::Project(vec![validator]);
                     let mut site = self.site(bb, target, false, call.span);
-                    site.complete &= always;
+                    site.complete = false;
                     self.sites.push(site);
                 }
                 if self.opt_in.unawaited_handoffs {
