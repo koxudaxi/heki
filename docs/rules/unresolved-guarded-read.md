@@ -53,7 +53,7 @@ classes that no class outside them has is reported as with `"report"`.
 
 The help names up to three allowed readers that read a target of the attribute's name
 themselves, as for `MUT203`, after the contract's `message`:
-``allowed readers of `children`: ...``.
+``allowed readers of `children`, as examples only: ...``.
 
 `heki inspect --contracts` counts the reads of each contract that heki cannot tie to a class, also
 those `"unique"` passes over and those of a contract with `"ignore"`

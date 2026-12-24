@@ -55,9 +55,11 @@ The help starts with the contract's `message` and then names up to three announc
 the target the report names: public functions and methods that write it themselves and announce
 every write of it, their own and their helpers', on every path, and `allowed-writers` that write it
 themselves, by fully qualified name
-(``announcing writers of `DataModel.fields`: `pkg.passes.narrow` ``). Private functions (`_name`)
+(``announcing writers of `DataModel.fields`, as examples only: `pkg.passes.narrow` ``). Private functions (`_name`)
 and special methods do not count. JSON output gives them with their files as `allowed_examples`
 (`fqn`, `path`).
+They are examples of the owner's API: when none does what the code means, a new function belongs
+where the contract allows it.
 
 A method that writes its own object's attribute (`self.x = ...`) and may leave a `cached_property`
 stale is reported by the opt-in `MUT101` too, once per property.

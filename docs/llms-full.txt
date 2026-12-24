@@ -2625,13 +2625,13 @@ Each diagnostic has:
 | `help` | what to do about it (`null` when the rule has no advice for the report) |
 | `qualname`, `target` | the function and the object involved |
 | `related` | every hop of the call chain behind the finding |
-| `contracts` | for a contract report, the `kind` and `name` of each contract it is of |
+| `contracts` | for a contract report, the `kind` and `name` of each contract it is of, with its `rationale` (why it exists and what may change it) and its `owner` (whom to ask) when the table sets them |
 | `evidence` | what was established (for `OPT` rules: the proof obligations) |
 | `blocker` | the obligation that blocks an automatic fix, if any |
 | `fix` | byte-span edits for proven-safe rewrites |
 | `sites` | the violation sites a contract report stands for, when more than one |
 | `unresolved_sites` | for an effect boundary's `unresolved-calls`, `unresolved-writes`, or `unresolved-reads` report, every site it stands for, with why heki cannot judge it ([Output Formats](https://heki.koxudaxi.dev/output-formats/#what-an-effect-boundary-cannot-judge)) |
-| `allowed_examples` | for a contract report, up to three public functions (`fqn`, `path`) that do the same from a place the contract allows, which `help` names |
+| `allowed_examples` | for a contract report, up to three public functions (`fqn`, `path`) that do the same kind of access from a place the contract allows, which `help` names. They are examples of the owner's API, not a replacement for the reported code. One may mean something else (`pay` for a refund). When none fits, a new function belongs in the owner's module, or the owner decides |
 
 A text run ends with one line per reported rule: `heki rule <CODE>` and the rule's page.
 
@@ -2787,9 +2787,11 @@ Without a baseline, write `heki check --since origin/main` in the first line.
 
 The `message` of a contract is what the agent reads as the fix, so write it as an instruction.
 Say in it why the wall exists and where the code goes instead: heki adds up to three allowed
-functions that do the same to the help (`allowed_examples`), and the reason lets an agent pick the
-fix the design intends. Leave advice on tests out of it, since an agent follows a report's help
-word for word.
+functions to the help, as examples (`allowed_examples`), and the reason lets an agent pick the
+fix the design intends. An agent follows a report's help word for word, so advice on tests goes into
+`test-message`, which replaces the help in test code. `rationale` says when a new function of the
+owner or a change of the contract is right, and `owner` whom the agent names to you when it stops
+([Why, whom to ask, and what tests do](https://heki.koxudaxi.dev/contracts/#why-whom-to-ask-and-what-tests-do)).
 
 A contract table fails the run unless it sets `fail = false`, so `heki check` exits with 1 on a
 crossed wall and every other warning stays advisory. A warning leaves the exit code at 0, so the check at the end does not hand it to
@@ -3519,7 +3521,7 @@ app/checkout.py:7:5: MUT201 (write-owner-violation) [error, heuristic] `add_gift
 7 |     append_to(order.items, "gift-wrap")
   |     ^
   = related: app/checkout.py:7:5: `add_gift_wrap` calls `app.util.append_to`
-  = help: change Order.items through app.store; allowed writers of `app.models.Order.items`: `app.store.add_item`
+  = help: change Order.items through app.store; allowed writers of `app.models.Order.items`, as examples only: `app.store.add_item`. When none does what this code means, add a function where the contract allows it, or ask the contract's owner
 
 Found 1 error(s) in 4 file(s) (1 heuristic).
 ```
@@ -4952,6 +4954,9 @@ private names included.
 | --- | ------- | ------- |
 | `name` | its subject | The contract's name in reports and baselines ([below](https://heki.koxudaxi.dev/contracts/#naming-a-contract)). |
 | `message` | none | The help of every report of the contract, such as the function to call instead. |
+| `test-message` | none | The help of the reports in test code, in place of the whole help ([below](https://heki.koxudaxi.dev/contracts/#why-whom-to-ask-and-what-tests-do)). |
+| `rationale` | none | Why the contract exists and what may change it ([below](https://heki.koxudaxi.dev/contracts/#why-whom-to-ask-and-what-tests-do)). |
+| `owner` | none | Whom to ask about it, a team or a channel ([below](https://heki.koxudaxi.dev/contracts/#why-whom-to-ask-and-what-tests-do)). |
 | `fail` | `true` | `false` keeps the contract advisory ([below](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract)). |
 | `baseline` | `"allow"` | `"never"` keeps the reports of the contract out of a baseline ([Keeping a contract out of the baseline](https://heki.koxudaxi.dev/contracts/governance/#keeping-a-contract-out-of-the-baseline)). |
 
@@ -4983,6 +4988,42 @@ assign `Order.status`, and three functions of the module `shop.web`: `cancel_vie
 
 [Where an access is judged](https://heki.koxudaxi.dev/contracts/ownership/#where-an-access-is-judged) says why the first table
 reports `set_status` and not `refund_view`.
+
+### Why, whom to ask, and what tests do
+
+`message` tells the author of a change where the code goes instead. Three more keys hold what a
+person or an agent needs when that is not enough. None of them changes what heki reports.
+
+```toml
+[[write-owners]]
+name = "payment-status"
+targets = ["shop.models.Payment.status"]
+allowed-writers = ["shop.store.Store.*"]
+message = "status changes only in shop.store, which writes the ledger entry too"
+rationale = "A status without its ledger entry breaks the monthly report. A new way to change it is a new method of Store."
+owner = "payments team, #payments"
+test-message = "build the payment with tests.factories.paid_payment() instead of setting status"
+```
+
+- `rationale` says why the contract exists, and when the answer to a report is a new function of
+  the owner or a change of the contract.
+- `owner` is free text. heki does not check it.
+- The text output of `heki check` ends with both, once for each contract it reports:
+
+  ```text
+  write-owners `payment-status`  owner: payments team, #payments
+    why: A status without its ledger entry breaks the monthly report. A new way to change it is a new method of Store.
+  ```
+
+  JSON output has them in `contracts` of each report, and `heki inspect --contracts` shows them too.
+- `test-message` replaces the whole help of a report in test code: a fixture that sets
+  `payment.status` needs a factory, and the functions of the owner are the wrong hint there. Test
+  code is the files pytest collects tests or reads fixtures from: files below `tests/`, `test_*.py`,
+  `*_test.py`, `tests.py`, `conftest.py`, and what `python_files` of the pytest settings names. When
+  a report is of several contracts, the first that sets the key gives the help.
+
+A [defaults table](https://heki.koxudaxi.dev/contracts/advanced/#defaults-for-the-tables-of-a-kind) can set each of them for a kind,
+and an empty text (`owner = ""`) in a table takes the default back.
 
 ## Naming a contract
 
@@ -6279,8 +6320,9 @@ These hold for `write-owners`, `read-owners`, and `call-owners`:
   report shows from a place the contract allows (an `allowed-*` pattern names them, or the
   `forbidden-*` patterns leave them out. For `invalidation`, the functions announcing every
   write of the target on every path and the `allowed-writers`), by fully qualified name:
-  ``add entries through `Store`; allowed writers of `Registry.entries`: `pkg.store.Store.add` ``.
-  Private functions (`_name`) and special methods (`__init__`) are not named.
+  ``add entries through `Store`; allowed writers of `Registry.entries`, as examples only: `pkg.store.Store.add`. When none does what this code means, add a function where the contract allows it, or ask the contract's owner``.
+  They show the API of the owner. One may mean something else than the reported code, such as `pay`
+  for a refund. Private functions (`_name`) and special methods (`__init__`) are not named.
   JSON output gives them with their files as `allowed_examples` (`fqn`, `path`).
 
 ## When an object counts as new
@@ -8298,12 +8340,15 @@ Modules named one function at a time:
   of its own file first, then from the main file's. The last line names the keys most of their
   tables set another value for, each with the place of its defaults table: with that value in
   the defaults table, those tables could leave the key out.
+- The [`rationale` and the `owner`](https://heki.koxudaxi.dev/contracts/#why-whom-to-ask-and-what-tests-do) of the contracts in
+  the second table are below it, for those that set one.
 - The first table shows 20 contracts, those that checked nothing first, then those with the
   largest share of unresolved places.
 - The second table shows the 20 contracts with the most entries, at most 10 entries of each, and the
   lists naming at least 3 functions or methods of one module one at a time. JSON output
   (`--output-format json`, [inspect-contracts-1](https://heki.koxudaxi.dev/schemas/inspect-contracts-1.json)) gives
-  every contract with its counts (`matched_definitions`, `checked_sites`, `unresolved_sites`, and
+  every contract with the `message`, `rationale`, `owner`, and `test_message` it sets, its counts
+  (`matched_definitions`, `checked_sites`, `unresolved_sites`, and
   `violations` among them) and `named_by_module`, every entry with its `key`,
   `entry`, `at` (file, line, group, and reason), `granularity`, `used`, `matches`,
   `covered_by`, and `package_glob`, the `names` of a table with a
@@ -8734,7 +8779,8 @@ contract with its value:
   With `--output-format json` each contract with names has them as `names`, and every value in
   `instances` (`{ "values": { "domain": "billing" } }`).
 - **Every key.** A name has the same value in the whole table, also in selector tables and in
-  `message`. Text in braces that is no name of the table stays as it is in `message`.
+  `message`. Text in braces that is no name of the table stays as it is in `message`. `rationale`,
+  `owner`, and `test-message` are shown as they are written, with the name in braces.
 - **Several names.** `org.{domain}.{part}.*` is a contract for each pair that the modules have. A
   report writes it as `` `parts[orders, model]` ``.
 - **`layers`.** `layers = ["org.{domain}.api.*", "org.{domain}.store.*"]` orders the layers of each
@@ -10440,7 +10486,7 @@ first line of the file:
 `heki check --output-format-json-schema config-1` prints the schema of the heki you run. A key
 without a `default` has no schema default. heki derives the value from the project
 (`target-version`, `src`), applies built-in behavior when the key is omitted (`exclude` keeps the
-built-in exclusions), or the key does nothing until it is set (`message`).
+built-in exclusions), or the key does nothing until it is set (`message`, `owner`).
 
 ## Where heki finds the configuration
 
@@ -12656,7 +12702,10 @@ another file whose call chain passes through them. The cache makes the next run 
   `certainty` alone. `fail = false` on a contract makes its reports warnings
   ([Failing on a contract](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract)).
 - `contracts` names each contract the report is of, by its `kind` (`write-owners`,
-  `effect-boundaries`, ...) and its `name`. A report of no contract has no such field.
+  `effect-boundaries`, ...) and its `name`, with the `rationale` and the `owner` its table sets. A
+  report of no contract has no such field.
+- `allowed_examples` lists functions of the project that do the same kind of access from a place the
+  contract allows. They are examples, not a replacement for the reported code.
 - `fix` holds the edits of a rewrite, and is `null` for a rule or a report that has none. Its
   `span`s are byte offsets into the analyzed file, so run the check again after any edit before you
   apply another fix.

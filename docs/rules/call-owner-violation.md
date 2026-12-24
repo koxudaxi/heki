@@ -191,10 +191,12 @@ subprotocols of the protocols it matches too.
 The help starts with the contract's `message` and then names up to three allowed callers that
 make the call the report names themselves: public functions and methods an `allowed-callers`
 pattern names (with `forbidden-callers`, every function outside them), by fully qualified name
-(``allowed callers of `DataType.replace_reference`: `pkg.store.GenerationStore.replace_ref` ``).
+(``allowed callers of `DataType.replace_reference`, as examples only: `pkg.store.GenerationStore.replace_ref` ``).
 A reference handing a target on, the targets calling each other, private functions (`_name`),
 and special methods do not count. JSON output gives them with their files as
 `allowed_examples` (`fqn`, `path`).
+They are examples of the owner's API: when none does what the code means, a new function belongs
+where the contract allows it.
 
 ## What a report states
 

@@ -650,6 +650,14 @@
             ],
             "type": "string"
           },
+          "owner": {
+            "description": "Whom to ask about the contract, a team or a channel: shown with its reports, never judged.",
+            "type": "string"
+          },
+          "rationale": {
+            "description": "Why the contract exists and what may change it: shown with its reports, never judged.",
+            "type": "string"
+          },
           "references": {
             "default": "ignore",
             "description": "`\"calls\"`: a reference to a target that hands it on to be called later (`[decide]`,\n`return decide`, `partial(decide)`, `field(default_factory=Rule)`) counts as a call of\nit; `\"calls-and-bases\"` also a class statement naming a class target among its bases;\n`\"all\"` also every other use of a target's value (`Keys.of(...)`, `isinstance(x,\nKeys)`); `\"ignore\"` (default) none of them.",
@@ -890,6 +898,10 @@
               "allow",
               "report"
             ],
+            "type": "string"
+          },
+          "test-message": {
+            "description": "The help of its reports in test code, in place of the whole help: the fixture or factory to\nuse there.",
             "type": "string"
           },
           "unresolved": {
@@ -1240,6 +1252,14 @@
           ],
           "type": "string"
         },
+        "owner": {
+          "description": "Whom to ask about the contract, a team or a channel: shown with its reports, never judged.",
+          "type": "string"
+        },
+        "rationale": {
+          "description": "Why the contract exists and what may change it: shown with its reports, never judged.",
+          "type": "string"
+        },
         "references": {
           "default": "ignore",
           "description": "`\"calls\"`: a reference to a target that hands it on to be called later (`[decide]`,\n`return decide`, `partial(decide)`, `field(default_factory=Rule)`) counts as a call of\nit; `\"calls-and-bases\"` also a class statement naming a class target among its bases;\n`\"all\"` also every other use of a target's value (`Keys.of(...)`, `isinstance(x,\nKeys)`); `\"ignore\"` (default) none of them.",
@@ -1263,6 +1283,10 @@
             "allow",
             "report"
           ],
+          "type": "string"
+        },
+        "test-message": {
+          "description": "The help of its reports in test code, in place of the whole help: the fixture or factory to\nuse there.",
           "type": "string"
         },
         "unresolved": {
@@ -2361,6 +2385,14 @@
             "default": "",
             "type": "string"
           },
+          "owner": {
+            "description": "Whom to ask about the contract, a team or a channel: shown with its reports, never judged.",
+            "type": "string"
+          },
+          "rationale": {
+            "description": "Why the contract exists and what may change it: shown with its reports, never judged.",
+            "type": "string"
+          },
           "references": {
             "default": "ignore",
             "description": "`\"calls\"`, `\"calls-and-bases\"`, `\"all\"`, or `\"ignore\"` (default), as for `call-owners`:\nwhether a reference handing a `forbid-calls` entry on (or using it otherwise) counts as a\ncall of it.",
@@ -2487,6 +2519,10 @@
               "description": "An entry of the `scopes` of an effect boundary: an entry of a list of functions (a pattern or\na function table) naming code, or a passed-to table."
             },
             "type": "array"
+          },
+          "test-message": {
+            "description": "The help of its reports in test code, in place of the whole help: the fixture or factory to\nuse there.",
+            "type": "string"
           },
           "unresolved": {
             "default": "ignore",
@@ -3425,6 +3461,14 @@
           "description": "The help of every `EFF201` report of this contract.",
           "type": "string"
         },
+        "owner": {
+          "description": "Whom to ask about the contract, a team or a channel: shown with its reports, never judged.",
+          "type": "string"
+        },
+        "rationale": {
+          "description": "Why the contract exists and what may change it: shown with its reports, never judged.",
+          "type": "string"
+        },
         "references": {
           "default": "ignore",
           "description": "`\"calls\"`, `\"calls-and-bases\"`, `\"all\"`, or `\"ignore\"` (default), as for `call-owners`:\nwhether a reference handing a `forbid-calls` entry on (or using it otherwise) counts as a\ncall of it.",
@@ -3551,6 +3595,10 @@
             "description": "An entry of the `scopes` of an effect boundary: an entry of a list of functions (a pattern or\na function table) naming code, or a passed-to table."
           },
           "type": "array"
+        },
+        "test-message": {
+          "description": "The help of its reports in test code, in place of the whole help: the fixture or factory to\nuse there.",
+          "type": "string"
         },
         "unresolved": {
           "default": "ignore",
@@ -4423,6 +4471,14 @@
             "default": "",
             "type": "string"
           },
+          "owner": {
+            "description": "Whom to ask about the contract, a team or a channel: shown with its reports, never judged.",
+            "type": "string"
+          },
+          "rationale": {
+            "description": "Why the contract exists and what may change it: shown with its reports, never judged.",
+            "type": "string"
+          },
           "reach": {
             "default": "statement",
             "description": "`\"statement\"` (default): each import statement or call is judged; `\"import-time\"`: what\nloading an importer loads while it loads; `\"all\"`: what any chain of imports that run\nleads to.",
@@ -4440,6 +4496,10 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "test-message": {
+            "description": "The help of its reports in test code, in place of the whole help: the fixture or factory to\nuse there. Test code is free to import `<private>` modules, so nothing shows it for them.",
+            "type": "string"
           },
           "type-checking": {
             "default": "ignore",
@@ -4586,6 +4646,14 @@
           ],
           "type": "string"
         },
+        "owner": {
+          "description": "Whom to ask about the contract, a team or a channel: shown with its reports, never judged.",
+          "type": "string"
+        },
+        "rationale": {
+          "description": "Why the contract exists and what may change it: shown with its reports, never judged.",
+          "type": "string"
+        },
         "reach": {
           "default": "statement",
           "description": "`\"statement\"` (default): each import statement or call is judged; `\"import-time\"`: what\nloading an importer loads while it loads; `\"all\"`: what any chain of imports that run\nleads to.",
@@ -4603,6 +4671,10 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "test-message": {
+          "description": "The help of its reports in test code, in place of the whole help: the fixture or factory to\nuse there. Test code is free to import `<private>` modules, so nothing shows it for them.",
+          "type": "string"
         },
         "type-checking": {
           "default": "ignore",
@@ -4907,6 +4979,14 @@
             "default": "",
             "type": "string"
           },
+          "owner": {
+            "description": "Whom to ask about the contract, a team or a channel: shown with its reports, never judged.",
+            "type": "string"
+          },
+          "rationale": {
+            "description": "Why the contract exists and what may change it: shown with its reports, never judged.",
+            "type": "string"
+          },
           "targets": {
             "default": [],
             "description": "`Class.attr` targets whose writes must be announced (subclasses included).",
@@ -4914,6 +4994,10 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "test-message": {
+            "description": "The help of its reports in test code, in place of the whole help: the fixture or factory to\nuse there.",
+            "type": "string"
           },
           "unused-allowances": {
             "default": "ignore",
@@ -5152,6 +5236,18 @@
         },
         "message": {
           "description": "The help of every `MUT208` report of this contract.",
+          "type": "string"
+        },
+        "owner": {
+          "description": "Whom to ask about the contract, a team or a channel: shown with its reports, never judged.",
+          "type": "string"
+        },
+        "rationale": {
+          "description": "Why the contract exists and what may change it: shown with its reports, never judged.",
+          "type": "string"
+        },
+        "test-message": {
+          "description": "The help of its reports in test code, in place of the whole help: the fixture or factory to\nuse there.",
           "type": "string"
         },
         "unused-allowances": {
@@ -5943,6 +6039,14 @@
             ],
             "type": "string"
           },
+          "owner": {
+            "description": "Whom to ask about the contract, a team or a channel: shown with its reports, never judged.",
+            "type": "string"
+          },
+          "rationale": {
+            "description": "Why the contract exists and what may change it: shown with its reports, never judged.",
+            "type": "string"
+          },
           "targets": {
             "default": [],
             "description": "`Class.attr` targets (subclasses included), or selector tables naming members of\nclasses, as for `WriteOwnerRule`.",
@@ -6108,6 +6212,10 @@
               "description": "An entry of a list of attributes (the owner `targets`, the read and write lists of an effect\nboundary): a target pattern, as the list takes it (`Class.attr`, `Class.attr[\"key\"]`), a\nselector table naming members of classes, or a table of module names."
             },
             "type": "array"
+          },
+          "test-message": {
+            "description": "The help of its reports in test code, in place of the whole help: the fixture or factory to\nuse there.",
+            "type": "string"
           },
           "unresolved": {
             "default": "unique",
@@ -6461,6 +6569,18 @@
           ],
           "type": "string"
         },
+        "owner": {
+          "description": "Whom to ask about the contract, a team or a channel: shown with its reports, never judged.",
+          "type": "string"
+        },
+        "rationale": {
+          "description": "Why the contract exists and what may change it: shown with its reports, never judged.",
+          "type": "string"
+        },
+        "test-message": {
+          "description": "The help of its reports in test code, in place of the whole help: the fixture or factory to\nuse there.",
+          "type": "string"
+        },
         "unresolved": {
           "default": "unique",
           "description": "`\"report\"`: also report (`MUT206`) reads of an attribute named like a target on an\nobject of unknown class; `\"unique\"` (default): only of a name of the targets' project\nclasses that no project class outside them has, or of an object a caller passes an\ninstance of a target's class; `\"ignore\"` does not.",
@@ -6534,12 +6654,24 @@
             "default": "",
             "type": "string"
           },
+          "owner": {
+            "description": "Whom to ask about the contract, a team or a channel: shown with its reports, never judged.",
+            "type": "string"
+          },
           "producers": {
             "default": [],
             "items": {
               "type": "string"
             },
             "type": "array"
+          },
+          "rationale": {
+            "description": "Why the contract exists and what may change it: shown with its reports, never judged.",
+            "type": "string"
+          },
+          "test-message": {
+            "description": "The help of its reports in test code, in place of the whole help: the fixture or factory to\nuse there.",
+            "type": "string"
           }
         },
         "type": "object"
@@ -6579,12 +6711,24 @@
           "description": "The help of every `MUT202` report of this contract, before heki's own.",
           "type": "string"
         },
+        "owner": {
+          "description": "Whom to ask about the contract, a team or a channel: shown with its reports, never judged.",
+          "type": "string"
+        },
         "producers": {
           "default": [],
           "items": {
             "type": "string"
           },
           "type": "array"
+        },
+        "rationale": {
+          "description": "Why the contract exists and what may change it: shown with its reports, never judged.",
+          "type": "string"
+        },
+        "test-message": {
+          "description": "The help of its reports in test code, in place of the whole help: the fixture or factory to\nuse there.",
+          "type": "string"
         }
       },
       "type": "object"
@@ -6863,6 +7007,18 @@
           "name": {
             "default": "",
             "type": "string"
+          },
+          "owner": {
+            "description": "Whom to ask about the contract, a team or a channel: shown with its reports, never judged.",
+            "type": "string"
+          },
+          "rationale": {
+            "description": "Why the contract exists and what may change it: shown with its reports, never judged.",
+            "type": "string"
+          },
+          "test-message": {
+            "description": "The help of its reports in test code, in place of the whole help: the fixture or factory to\nuse there.",
+            "type": "string"
           }
         },
         "type": "object"
@@ -7121,6 +7277,18 @@
             "description": "A walk of a `walk-mirrors` contract: a function whose first parameter (after `self` or `cls`)\nholds the root of the document, or a table saying more."
           },
           "type": "array"
+        },
+        "owner": {
+          "description": "Whom to ask about the contract, a team or a channel: shown with its reports, never judged.",
+          "type": "string"
+        },
+        "rationale": {
+          "description": "Why the contract exists and what may change it: shown with its reports, never judged.",
+          "type": "string"
+        },
+        "test-message": {
+          "description": "The help of its reports in test code, in place of the whole help: the fixture or factory to\nuse there.",
+          "type": "string"
         }
       },
       "type": "object"
@@ -7456,6 +7624,14 @@
             ],
             "type": "string"
           },
+          "owner": {
+            "description": "Whom to ask about the contract, a team or a channel: shown with its reports, never judged.",
+            "type": "string"
+          },
+          "rationale": {
+            "description": "Why the contract exists and what may change it: shown with its reports, never judged.",
+            "type": "string"
+          },
           "targets": {
             "default": [],
             "description": "`Class.attr` targets (subclasses included), or selector tables naming members of classes\n(`{ classes = { modules = [\"pkg.*\"] }, attributes = \"_[!_]*\" }`).",
@@ -7621,6 +7797,10 @@
               "description": "An entry of a list of attributes (the owner `targets`, the read and write lists of an effect\nboundary): a target pattern, as the list takes it (`Class.attr`, `Class.attr[\"key\"]`), a\nselector table naming members of classes, or a table of module names."
             },
             "type": "array"
+          },
+          "test-message": {
+            "description": "The help of its reports in test code, in place of the whole help: the fixture or factory to\nuse there.",
+            "type": "string"
           },
           "unresolved": {
             "default": "unique",
@@ -7981,6 +8161,18 @@
             "report",
             "allow"
           ],
+          "type": "string"
+        },
+        "owner": {
+          "description": "Whom to ask about the contract, a team or a channel: shown with its reports, never judged.",
+          "type": "string"
+        },
+        "rationale": {
+          "description": "Why the contract exists and what may change it: shown with its reports, never judged.",
+          "type": "string"
+        },
+        "test-message": {
+          "description": "The help of its reports in test code, in place of the whole help: the fixture or factory to\nuse there.",
           "type": "string"
         },
         "unresolved": {
