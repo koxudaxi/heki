@@ -256,3 +256,6 @@ Known limitation: a read through a parameter without a project-class annotation
 (`def helper(ref): return ref.children`) is not seen, since the read object's class is unknown
 there; unlike a write, a read is not handed to the caller that knows it. With
 `unresolved = "report"`, `MUT206` reports it.
+- `select` does not turn this rule off while a contract needs it, and `ignore` does, with a warning
+  for each contract it leaves unchecked
+  ([Contracts a run does not check](../contracts/governance.md#contracts-a-run-does-not-check)).

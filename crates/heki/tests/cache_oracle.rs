@@ -1120,3 +1120,40 @@ fn a_cached_run_warns_about_an_import_contract_whose_walks_stop_early() {
     assert!(way.starts_with("warm"), "{way}");
     assert!(!err.contains(warning), "{err}");
 }
+
+/// A file an ignore file leaves out is no part of the result a cache keeps: the run that takes the
+/// result looks up the files the imports name, so it says of one created since what a run with no
+/// cache says.
+#[test]
+fn a_cached_run_names_an_imported_file_left_out_since() {
+    let p = Project::new("cache_oracle_left_out");
+    p.write(
+        "heki.toml",
+        "[[import-boundaries]]\nname = \"w\"\nimporters = [\"c.a\"]\nforbid-imports = [\"json\"]\n",
+    )
+    .write(".hekiignore", "config.py\n")
+    .write("c/__init__.py", "")
+    .write("c/a.py", "import c.config\n");
+    let cache = p.dir.join(".heki_cache");
+    let said = "`c.config` (c/config.py, by an ignore file)";
+    let ((_, _, err), way) = p.heki_incrementally(&cache, &["check"]);
+    assert!(
+        way.starts_with("cold") && !err.contains(said),
+        "{way}: {err}"
+    );
+    p.write("c/config.py", "");
+    let ((_, _, err), way) = p.heki_incrementally(&cache, &["check"]);
+    assert!(way == "hit" && err.contains(said), "{way}: {err}");
+    // One file is analyzed again, and the package binds the name of the file left out.
+    for (package, importer, named) in [
+        ("", "import c\n", false),
+        ("", "__import__('c.config')\n", true),
+        ("", "from c import config\n", true),
+        ("config = 1\n", "from c import config\n", false),
+    ] {
+        p.write("c/__init__.py", package).write("c/a.py", importer);
+        let ((_, _, err), way) = p.heki_incrementally(&cache, &["check"]);
+        assert!(way.starts_with("warm"), "{way}: {err}");
+        assert_eq!(err.contains(said), named, "{package}{importer}: {err}");
+    }
+}

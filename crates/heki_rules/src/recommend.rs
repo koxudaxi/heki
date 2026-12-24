@@ -25,14 +25,14 @@ mod screen;
 pub mod source_roots;
 pub mod types;
 
-pub use commands::recommend_command;
+pub use commands::{option_arg, recommend_command};
 pub use narrowing::{NarrowedOut, Narrowing};
 
 use crate::project::{
     Facts, Indexed, ParsedFile, Project, ProjectError, RulesRun, baseline_key, paths_leave_out,
-    regressed, retain_unsuppressed,
+    retain_unsuppressed,
 };
-use crate::selection::{RuleSelection, SelectionError, Selectors, not_failing_note};
+use crate::selection::{RuleSelection, SelectionError, not_failing_note};
 use crate::{CORE_RULES, Certainty, RuleConfigError, SummarySnapshot, fold_root_causes};
 use heki_diagnostics::{Diagnostic, RatchetBaseline, Stylesheet};
 use heki_effect::ProjectDeclarations;
@@ -678,7 +678,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     // the block, it runs with it, and counts the reports through the imports the new source
     // roots resolve.
     // The verification run reads no table's mark.
-    let verification = additions(&rules, &section, &current, &|_| false);
+    let verification = additions(&rules, &section, &|_| false);
     let verified = verification != block::Additions::default();
     if verified {
         phase("Checking the proposed keys");
@@ -723,7 +723,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     };
     let mut additions = block::Additions {
         src,
-        ..additions(&rules, &section, &current, &needs_src)
+        ..additions(&rules, &section, &needs_src)
     };
     let mut short = block::Additions {
         src: additions.src.clone(),
@@ -740,15 +740,8 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         if wall.crossings.is_empty() {
             for keys in [&mut additions, &mut short] {
                 keys.contracts.push(table.clone());
-                if !current.is_enabled(import_walls::RULE) {
-                    keys.extend_select.push(import_walls::RULE.to_owned());
-                }
             }
         }
-    }
-    for keys in [&mut additions, &mut short] {
-        keys.extend_select.sort();
-        keys.extend_select.dedup();
     }
     let block = block::render(&additions, &user, layout);
     let mut notes = Vec::new();
@@ -824,7 +817,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     })
 }
 
-/// The selection of the discovery run: every rule by its code ([`selection_of`]). `MUT103`
+/// The selection of the discovery run: every rule by its code ([`RuleSelection::of_codes`]). `MUT103`
 /// and `IMP107` run only when the current selection runs them: they compare with a snapshot the
 /// user saves.
 fn discovery_selection(
@@ -836,25 +829,7 @@ fn discovery_selection(
         .filter(|r| !crate::SNAPSHOT_RULES.contains(&r.code) || current.is_enabled(r.code))
         .map(|r| r.code.to_owned())
         .collect();
-    selection_of(lint, every_rule)
-}
-
-/// The selection of the rules `codes` by their codes, so that no heuristic report of theirs is
-/// withheld, with the configuration's `per-file-ignores`.
-fn selection_of(lint: &LintConfig, codes: Vec<String>) -> Result<RuleSelection, SelectionError> {
-    let lint = LintConfig {
-        select: Some(Vec::new()),
-        extend_select: Vec::new(),
-        ignore: Vec::new(),
-        ..lint.clone()
-    };
-    let selectors = Selectors {
-        select: codes,
-        extend_select: Vec::new(),
-        ignore: Vec::new(),
-        heuristic: Some(true),
-    };
-    RuleSelection::resolve(&lint, &selectors)
+    RuleSelection::of_codes(lint, every_rule)
 }
 
 /// `project` analyzed as `heki check` would with the configuration `cfg` in place of its own
@@ -871,7 +846,7 @@ fn analyze(
 ) -> Result<(Project, Vec<Diagnostic>, Vec<Diagnostic>), RecommendError> {
     let own = project.set_config(cfg)?;
     let codes = codes.iter().map(|c| (*c).to_owned()).collect();
-    let selection = selection_of(&project.env.cfg.lint, codes)?;
+    let selection = RuleSelection::of_codes(&project.env.cfg.lint, codes)?;
     let indexed = Indexed::build_declared(project, selection, None, Facts::Check, declarations)?;
     let rules = heki_ir::walk::phase("rules");
     let (kept, suppressed) = indexed.diagnose_with_suppressed()?;
@@ -958,16 +933,11 @@ fn rule_additions(rules: &[rules::RuleAdvice]) -> block::Additions {
 fn additions(
     rules: &[rules::RuleAdvice],
     section: &contracts::Section,
-    current: &RuleSelection,
     needs_src: &dyn Fn(&HekiConfig) -> bool,
 ) -> block::Additions {
-    let mut added = rule_additions(rules);
-    (added.extend_select).extend(section.rules_to_select(current));
-    added.extend_select.sort();
-    added.extend_select.dedup();
     block::Additions {
         contracts: section.proposed(needs_src),
-        ..added
+        ..rule_additions(rules)
     }
 }
 
@@ -993,7 +963,7 @@ fn reports_now(
     let failing = |judged: &[Diagnostic]| judged.iter().filter(|d| d.fails_run(fail_on)).count();
     // With a baseline, `heki check` judges the regressions only.
     let split = baseline.map(|baseline| {
-        let regressed = regressed(baseline, &now, &baseline_key(files));
+        let regressed = baseline.regressed(&now, &baseline_key(files));
         let (regressions, allowed): (Vec<_>, Vec<_>) = now
             .iter()
             .cloned()

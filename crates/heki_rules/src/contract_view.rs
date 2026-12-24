@@ -10,7 +10,7 @@ use crate::mut_rules::{FunctionMatcher, Overrides};
 use crate::patterns::ProjectModules;
 use crate::project::ProjectEnv;
 use crate::selection::RuleSelection;
-use crate::unmatched::{UnmatchedEntry, judges_entries_of};
+use crate::unmatched::UnmatchedEntry;
 use crate::{CheckContext, RuleConfigError, contract_table_of_rule, has_glob_syntax};
 use heki_diagnostics::{BaselineVersion, Cell, EntryContract, RatchetBaseline, Stylesheet};
 use heki_effect::{FuncKey, ProjectDecls, ProjectIndex};
@@ -320,7 +320,8 @@ pub fn contracts_report(
         let place = contract.place(config);
         // A kind without allowing keys (`readonly-returns`) has nothing to judge.
         let has_keys = !contract.kind.keys.is_empty();
-        let names_judged = has_keys && judges_entries_of(contract.kind.kind, selection);
+        let runs = |kind| crate::unchecked::runs(config, kind, contract.index, selection);
+        let names_judged = has_keys && runs(contract.kind.kind);
         let unmatched = unmatched.as_ref().filter(|_| names_judged);
         // A run over the whole project judges every contract whose rule runs, as
         // [`AllowanceUses::of_every_contract`] does.

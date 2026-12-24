@@ -4,12 +4,14 @@ mod config_schema;
 mod declared;
 mod defaults;
 pub mod discovery;
+mod empty;
 pub mod environment;
 pub mod flags;
 mod fold;
 pub mod glob;
 mod inline_suppressions;
 mod layers;
+mod levels;
 mod markers;
 pub mod modes;
 pub mod problem;
@@ -28,14 +30,17 @@ pub use declared::{
     requirement_name, setup_cfg_builds,
 };
 pub use defaults::with_defaults;
+pub use empty::EmptyContract;
 pub use fold::{
-    ConfigSources, DefinedAt, EntryPlace, FoldProblem, UnusedGroup, included_files, shown_path,
+    ConfigSources, DefinedAt, EntryPlace, FoldProblem, UnusedDefaults, UnusedGroup, included_files,
+    shown_path,
 };
 pub use inline_suppressions::{
     AllowTable, DeniedTools, EveryTool, InlineSuppressionTable, InlineSuppressionWord,
     InlineSuppressions, SuppressionTool, SuppressionTools, ToolGroup, ToolSet,
 };
 pub use layers::{Layer, LayerTable, LayersFault};
+pub use levels::{BaselineMode, Reasons, UnmatchedEntries, UnusedAllowances};
 pub use problem::{Docs, Explain, Problem, RemovedEntry, Setting};
 pub use published::{SCHEMA_SITE, published_schema};
 pub use pytest_settings::{
@@ -222,6 +227,11 @@ pub struct LintConfig {
     /// Unset, a run over the whole project fails on an entry of `targets`, `scopes`,
     /// `importers`, or `producers`, and warns about the others.
     pub unmatched_contract_entries: Option<UnmatchedEntries>,
+    /// What `heki check` does with a declared contract it does not check: one whose rule `ignore`
+    /// names, one whose importers it cannot all judge, and code that analyzed files import and
+    /// `exclude` or an ignore file leaves out. Unset, the first two are warnings and the last is a
+    /// note.
+    pub unchecked_contracts: Option<UnmatchedEntries>,
     /// `true`: `EFF112` (`set-order-output`) also counts the text of `warnings.warn` as an
     /// output, as it counts the message of a raised exception. Defaults to `false`.
     #[schemars(extend("default" = false))]
@@ -271,62 +281,6 @@ impl LintConfig {
             .as_ref()
             .and_then(InlineSuppressions::table)
     }
-}
-
-/// `lint.unmatched-contract-entries`: how `heki check` reports a contract entry that names no
-/// definition, attribute, method, or `__dict__` key in the analyzed files.
-#[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
-)]
-#[serde(rename_all = "lowercase")]
-pub enum UnmatchedEntries {
-    /// A warning: the run does not fail.
-    #[default]
-    Warning,
-    /// An error: the run fails.
-    Error,
-    /// Not reported.
-    Ignore,
-}
-
-/// Whether the entries of a baseline must state a reason (`lint.baseline-reasons`).
-#[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
-)]
-#[serde(rename_all = "lowercase")]
-pub enum Reasons {
-    #[default]
-    Optional,
-    Required,
-}
-
-/// Whether a Ratchet baseline may hold the findings of a contract (`baseline`).
-#[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
-)]
-#[serde(rename_all = "lowercase")]
-pub enum BaselineMode {
-    /// A baseline records the findings like any other report.
-    #[default]
-    Allow,
-    /// The findings stay out of a baseline: the contract lists every allowed site itself.
-    Never,
-}
-
-/// Whether `heki check` reports the entries of a contract's allowing keys that allowed no access
-/// in a run over the whole project (`unused-allowances`).
-#[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
-)]
-#[serde(rename_all = "lowercase")]
-pub enum UnusedAllowances {
-    /// Not reported.
-    #[default]
-    Ignore,
-    /// A warning: the run does not fail.
-    Warning,
-    /// An error: the run fails.
-    Error,
 }
 
 /// A group of `[groups]`: a list of entries, or a table of them with the reason they are
@@ -1464,6 +1418,13 @@ pub enum ConfigError {
     /// The `layers` of an import boundary, with a key they replace or too few of them.
     #[error("{fault} in import-boundaries `{name}`")]
     Layers { name: String, fault: LayersFault },
+    /// A contract that no code can break ([`empty`]), at its table.
+    #[error("{contract}")]
+    Empty {
+        path: PathBuf,
+        position: Option<(u32, u32)>,
+        contract: EmptyContract,
+    },
 }
 
 impl Explain for ConfigError {
@@ -1577,6 +1538,11 @@ impl Explain for ConfigError {
                     .setting(setting)
             }
             Self::Layers { name, fault } => fault.explain(name, problem),
+            Self::Empty {
+                path,
+                position,
+                contract,
+            } => contract.explain(at(problem, path, position)),
             Self::SourceRoot { path, entry, .. } => problem
                 .help("list directories relative to the project root: `src = [\"src\"]`")
                 .docs(Docs::SourceRoots)
@@ -1684,6 +1650,7 @@ impl ConfigLayout {
         }
         modes::check(&config)?;
         layers::check(&config)?;
+        empty::check(&config)?;
         Ok(config)
     }
 

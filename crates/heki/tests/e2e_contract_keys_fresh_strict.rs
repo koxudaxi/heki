@@ -13,7 +13,7 @@ fn diagnostics(p: &Project, args: &[&str]) -> Vec<Value> {
     all.extend_from_slice(args);
     let (code, stdout, stderr) = p.check(&all);
     assert!(code == 0 || code == 1, "{stdout}{stderr}");
-    serde_json::from_str(&stdout).unwrap()
+    common::of_rules(serde_json::from_str(&stdout).unwrap())
 }
 
 /// `(path, line, code, qualname, target)` of every diagnostic.
@@ -157,6 +157,7 @@ name = "t"
 
 [tool.heki.lint]
 select = ["MUT201", "MUT203"]
+ignore = ["MUT205", "MUT206"]
 
 [[tool.heki.write-owners]]
 name = "store"
@@ -1874,6 +1875,7 @@ fn strict_mode_walks_callers_and_honors_the_contract_scopes() {
             // A parameter left to its default, and `object()`: no project class.
             d(u, 22, "MUT205", "_defaulted", "fields"),
             d(u, 30, "MUT205", "_set", "fields"),
+            d(u, 42, "MUT201", "typed_caller", "DataModel.name"),
         ]
     );
     assert!(
@@ -5823,6 +5825,7 @@ fn a_class_call_heki_does_not_type_as_a_new_instance_keeps_its_contract_reports(
             d(u, 6, "MUT207", "change", "work"),
             d(u, 12, "EFF201", "made", "pure:A.x"),
             d(u, 12, "MUT201", "made", "A.x"),
+            d(u, 19, "MUT204", "boxed", "A.work"),
             d(u, 24, "EFF201", "iterated", "pure:A.x"),
             d(u, 24, "MUT201", "iterated", "A.x"),
             d(u, 25, "MUT201", "iterated", "A.x"),

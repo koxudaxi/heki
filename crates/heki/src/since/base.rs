@@ -2,22 +2,23 @@
 //!
 //! The base is analyzed in memory, from the tree git holds of it: the files that differ from it
 //! leave the project, return to it or take the text they had. The disk gives the rest, with what
-//! git does not track, and the settings, the rules and the contracts are those of the run.
-//! Nothing is checked out. What git cannot tell of the base stops the analysis, and every report
-//! of the run is shown.
+//! git does not track. The contracts are those the base had, and the other settings and the rules
+//! those of the run. Nothing is checked out. What git cannot tell of the base stops the analysis,
+//! and every report of the run is shown.
 
-use super::locked::{AtCommit, Lock, untracked};
+use super::contracts::{self, Which, by_contract};
+use super::locked::{AtCommit, IgnoreFiles, untracked};
 use super::{ResolvedSince, SinceRun, run_git};
 use crate::check::add_file_reports;
 use anyhow::{Context as _, Result, bail};
 use heki_diagnostics::{
-    BaselineKey, BaselineVersion, Diagnostic, RatchetBaseline, baseline_counts, path_text,
+    BaselineKey, Diagnostic, RatchetBaseline, ReportContract, Tally, path_text,
 };
 use heki_effect::code_kind::is_test_module;
 use heki_effect::{ProjectDecls, ProjectTree, module_prefix};
-use heki_env::TestFiles;
+use heki_env::{HekiConfig, TestFiles};
 use heki_rules::matching_code_families;
-use heki_rules::project::{Facts, Indexed, ProjectSources, is_suppression_report, own_path};
+use heki_rules::project::{Facts, Indexed, ProjectSources, own_path};
 use rustc_hash::FxHashMap;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,14 +34,33 @@ pub(super) struct Base {
     pub(super) repo_root: PathBuf,
     /// The commit or tree the diff is taken against.
     pub(super) oid: String,
-    /// Given when the run reads its settings from the base.
-    pub(super) lock: Option<Rc<Lock>>,
+    /// Those of the base, when a run asks for its settings and the disk has others.
+    pub(super) ignore_files: Option<Rc<IgnoreFiles>>,
     commit: OnceCell<Arc<AtCommit>>,
-    /// The reports as a Ratchet baseline would record them, those a run shows and those with the
-    /// heuristic ones it withholds, or why there are none.
-    pub(super) reports: OnceCell<Result<[RatchetBaseline; 2], String>>,
+    /// The configuration the base had, or why it cannot be read, when the change may edit it.
+    pub(super) configuration: OnceCell<Result<HekiConfig, String>>,
+    /// The entries of the Ratchet baseline the base had, when the run compares them.
+    pub(super) recorded: OnceCell<BTreeMap<BaselineKey, Tally>>,
+    /// What its analysis found, or why there is none.
+    pub(super) reports: OnceCell<Result<BaseReports, String>>,
     /// The renames ([`Self::renamed_files`]) the reports follow.
     pub(super) renamed: OnceCell<FxHashMap<String, String>>,
+}
+
+/// The reports of each contract, and of none under `None`, as a Ratchet baseline would record them.
+pub(super) type Reports = BTreeMap<Option<Which>, RatchetBaseline>;
+
+/// What the analysis of the base finds, by the names its files, modules and contracts have now.
+#[derive(Debug)]
+pub(super) struct BaseReports {
+    /// The reports a run shows.
+    pub(super) shown: Reports,
+    /// Those with the heuristic ones it withholds.
+    pub(super) all: Reports,
+    /// The contracts of the run that the base had.
+    pub(super) contracts: BTreeSet<ReportContract>,
+    /// The entries of [`Base::recorded`].
+    pub(super) recorded: BTreeMap<BaselineKey, Tally>,
 }
 
 impl Base {
@@ -48,8 +68,10 @@ impl Base {
         Self {
             repo_root,
             oid,
-            lock: None,
+            ignore_files: None,
             commit: OnceCell::new(),
+            configuration: OnceCell::new(),
+            recorded: OnceCell::new(),
             reports: OnceCell::new(),
             renamed: OnceCell::new(),
         }
@@ -64,8 +86,8 @@ impl Base {
         Ok(self.commit.get().expect("just set"))
     }
 
-    /// The reports of the base under the settings of the run.
-    pub(super) fn reports(&self, run: SinceRun<'_>) -> Option<&[RatchetBaseline; 2]> {
+    /// The reports of the base under its contracts and the other settings of the run.
+    pub(super) fn reports(&self, run: SinceRun<'_>) -> Option<&BaseReports> {
         let reports = self.reports.get_or_init(|| {
             let reports = self.analyze(run, None);
             reports.map_err(|cause| format!("{cause:#}"))
@@ -79,10 +101,14 @@ impl Base {
         &self,
         (project, selection, snapshot): SinceRun<'_>,
         changed: Option<&ResolvedSince>,
-    ) -> Result<[RatchetBaseline; 2]> {
+    ) -> Result<BaseReports> {
         let _phase = heki_ir::walk::phase("base");
         let tree = self.tree()?;
         let mut sources = ProjectSources::read_in(&tree, project)?;
+        if let Some(of_base) = self.configuration.get() {
+            let cfg = std::mem::take(&mut sources.env.cfg);
+            sources.env.cfg = contracts::with_contracts(cfg, of_base.as_ref().ok());
+        }
         if let Some(unread) = sources.errors.iter().find(|e| !e.kind.is_report()) {
             bail!("git cannot read its `{}`", path_text(&unread.path));
         }
@@ -104,18 +130,37 @@ impl Base {
         let (mut diags, withheld) = indexed.diagnose()?;
         add_file_reports(&mut diags, &indexed.project.errors);
         let names = NamesNow::of(&indexed, project, renamed);
-        let key_path = indexed.project.baseline_key();
-        let recorded = |diags: &mut [Diagnostic]| {
-            judge_all(diags, |_| false);
-            let counts = baseline_counts(diags, &key_path, BaselineVersion::default());
+        let cfg = &indexed.project.env.cfg;
+        let (then, now) = (contracts::named(cfg), contracts::named(&project.env.cfg));
+        // A name heki derived from an entry follows the module in it when the change edits it.
+        let pairs = contracts::paired(&then, &now, &|name| names.names_in(name, true));
+        let (key_path, ordinals) = (indexed.project.baseline_key(), contracts::ordinals(cfg));
+        let called_now = |counts: BTreeMap<BaselineKey, Tally>| {
             let counts = counts.into_iter();
-            let counts = counts.filter_map(|(key, sites)| Some((names.key(key)?, sites)));
-            let recorded = RatchetBaseline::from_counts(counts.collect(), BTreeMap::new());
-            matching_code_families(recorded)
+            counts.filter_map(|(key, sites)| Some((names.key(key)?, sites)))
         };
-        let shown = recorded(&mut diags);
+        let recorded = |diags: &[Diagnostic]| {
+            let (mut reports, none) = (Reports::new(), RatchetBaseline::default());
+            let diags = diags.iter().enumerate();
+            for (contract, found) in by_contract(cfg, &ordinals, diags, |_| &none, &key_path) {
+                let now = (contract.as_ref())
+                    .and_then(|(ordinal, contract)| Some((*ordinal, pairs.get(contract)?.clone())));
+                if now.is_some() || contract.is_none() {
+                    let counts = called_now(found.0).collect();
+                    let of_it = RatchetBaseline::from_counts(counts, BTreeMap::new());
+                    reports.insert(now, matching_code_families(of_it));
+                }
+            }
+            reports
+        };
+        let shown = recorded(&diags);
         diags.extend(withheld);
-        Ok([shown, recorded(&mut diags)])
+        Ok(BaseReports {
+            shown,
+            all: recorded(&diags),
+            recorded: called_now(self.recorded.get().cloned().unwrap_or_default()).collect(),
+            contracts: pairs.into_values().collect(),
+        })
     }
 
     /// The files of the base.
@@ -159,7 +204,7 @@ impl Base {
                 there.insert(place);
             }
         }
-        let untracked = untracked(&self.repo_root, self.lock.as_deref())?;
+        let untracked = untracked(&self.repo_root, self.ignore_files.as_deref())?;
         gone.extend((untracked.iter()).map(|path| own_path(&self.repo_root.join(path))));
         let blobs = Blobs::of(&self.repo_root)?;
         let contents = move |path: &Path| Some(blobs.read(texts.get(path)?));
@@ -290,18 +335,6 @@ impl<'b> NamesNow<'b> {
                 now.unwrap_or_else(|| part.to_owned())
             })
             .collect()
-    }
-}
-
-/// Let the comparison judge every report but the `new` ones, which no base holds: also one of a
-/// contract that no recorded baseline may hold, and one on a suppression comment by its message,
-/// which says how far the comment reaches.
-pub(super) fn judge_all(diags: &mut [Diagnostic], new: impl Fn(&Diagnostic) -> bool) {
-    for d in diags {
-        d.baseline_never = new(d);
-        if is_suppression_report(&d.rule_code) {
-            d.key_target = Some(d.message.to_string());
-        }
     }
 }
 

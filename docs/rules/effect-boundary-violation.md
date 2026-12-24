@@ -427,3 +427,6 @@ No automatic fix.
   - `unused-allowances`: `"ignore"` (default), `"warning"`, or `"error"`: whether `heki check`
     over the whole project reports each entry of `allow-calls`, `allow-writes`, and
     `allow-reads` that allowed no effect the boundary forbids.
+- `select` does not turn this rule off while a contract needs it, and `ignore` does, with a warning
+  for each contract it leaves unchecked
+  ([Contracts a run does not check](../contracts/governance.md#contracts-a-run-does-not-check)).

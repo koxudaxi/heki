@@ -441,7 +441,15 @@ async def own_method(client: Client) -> None:
 
 /// The `EFF101` reports of `p`, each as its line and its tier ([`common::tiered_code`]).
 fn eff101_reports(p: &Project) -> BTreeSet<(u64, String)> {
-    let (_, out, err) = p.check(&["--select", "EFF101", "--output-format", "json", "pkg"]);
+    let (_, out, err) = p.check(&[
+        "--select",
+        "EFF101",
+        "--ignore",
+        "MUT201,MUT205",
+        "--output-format",
+        "json",
+        "pkg",
+    ]);
     assert!(!err.contains("error:"), "{err}");
     let reports: Vec<serde_json::Value> =
         serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"));

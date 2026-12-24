@@ -258,7 +258,7 @@ fn project(name: &str, config: &str) -> Project {
 fn reports(p: &Project) -> Vec<Value> {
     let (code, stdout, stderr) = p.check(&["--output-format", "json"]);
     assert!(code == 0 || code == 1, "{code}: {stdout}{stderr}");
-    serde_json::from_value(without_places(&stdout)).unwrap()
+    common::of_rules(serde_json::from_value(without_places(&stdout)).unwrap())
 }
 
 /// `qualname target` of the reports of `code`, sorted.
@@ -319,11 +319,16 @@ fn every_contract_kind_has_a_defaults_table_and_the_reports_are_the_expanded_tab
             "{code}: {longhand:#?}"
         );
     }
-    // A defaults table matters: the tables alone report something else.
-    let tables_alone: String = KINDS.iter().map(bare).collect();
+    // A defaults table matters: the tables alone report something else. The boundaries alone
+    // forbid nothing, which is an error.
+    let boundaries = "effect-boundaries";
+    let others = KINDS.iter().filter(|kind| kind.key != boundaries);
+    let tables_alone: String = others.map(bare).collect();
+    let mut without_boundaries = longhand;
+    without_boundaries.retain(|d| d["rule_code"] != "EFF201");
     assert_ne!(
         reports(&project("defaults_absent", &tables_alone)),
-        longhand
+        without_boundaries
     );
 }
 

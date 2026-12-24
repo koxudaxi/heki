@@ -5015,9 +5015,10 @@ impl<'u, K: ReportKey> MergedReports<'u, K> {
     /// `names_at` while the place is reported), each with the number of the place's accesses it
     /// names, so the reports of one place that stand for some of the same accesses, or for
     /// accesses of one name, name and count them alike, and the fold of the reports of a place
-    /// counts each access once (`gates::fold_reports`). `known` holds what reports of the same members, sites, and
-    /// groups reached at a place standing for the same (`place`, the calls of one function each
-    /// stand for its groups), so a group's sites are walked once.
+    /// counts each access once (`gates::fold_reports`), and with the number of their own.
+    /// `known` holds what reports of the same members, sites, and groups reached at a place
+    /// standing for the same (`place`, the calls of one function each stand for its groups), so a
+    /// group's sites are walked once.
     fn reached<'r>(
         &'r self,
         (place, at, names_at): (usize, &[&'r MergedReport<'_>], &mut Option<NamesAt<'r>>),
@@ -5031,18 +5032,17 @@ impl<'u, K: ReportKey> MergedReports<'u, K> {
         let names_at = names_at.get_or_insert_with(|| self.names_at(at));
         let (own, groups) = &of.1;
         let grouped = groups.iter().flat_map(|g| &self.groups[g.0]);
-        let named: BTreeSet<&String> = (own.iter())
+        let accesses: BTreeSet<(&SiteId, &str)> = (own.iter())
             .flat_map(|((access, _), sites)| sites.iter().map(move |&site| (site, access)))
             .chain(grouped.flat_map(|(site, reaching)| {
                 reaching.iter().map(move |(access, _)| (site, access))
             }))
-            .map(|(site, access)| &names_at.of[&(site, access.as_str())])
+            .map(|(site, access)| (site, access.as_str()))
             .collect();
+        let mut named: BTreeMap<&String, u32> = BTreeMap::new();
+        (accesses.iter()).for_each(|of| *named.entry(&names_at.of[of]).or_default() += 1);
         let reached: Vec<Reached> = (named.into_iter())
-            .map(|name| Reached {
-                name: name.clone(),
-                sites: names_at.sites[name],
-            })
+            .map(|(name, own)| Reached::new(name.clone(), names_at.sites[name], own))
             .collect();
         known.insert(of, reached.clone());
         reached

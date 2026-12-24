@@ -19587,11 +19587,10 @@ fn steps_package_names() -> Vec<Step> {
     ]
 }
 
-/// `import-boundaries`: an import added to the importer, a module created that turns a `from`
-/// import of a name into an import of the submodule, with `reach`, an import added to, moved
-/// in, and removed from a module the importer imports, a relative import rewritten with the
-/// package's full name and back, and for `<private>` a private submodule created and deleted
-/// under a `from` import of its name.
+/// `import-boundaries`: an import added to the importer, a submodule created and deleted under a
+/// `from` import that takes it, with `reach`, an import added to, moved in, and removed from a
+/// module the importer imports, a relative import rewritten with the package's full name and back,
+/// and for `<private>` a private submodule created and deleted under a `from` import of its name.
 fn steps_import_boundaries() -> Vec<Step> {
     vec![
         Step::new(
@@ -19599,13 +19598,18 @@ fn steps_import_boundaries() -> Vec<Step> {
             vec![
                 Action::Create("pkg/imp_db.py", String::new()),
                 Action::Create("pkg/imp_pkg/__init__.py", String::new()),
-                Action::Create(
-                    "pkg/imp_user.py",
-                    "import json\nfrom pkg.imp_pkg import sub\n".to_owned(),
-                ),
+                Action::Create("pkg/imp_user.py", "import json\n".to_owned()),
             ],
         )
         .absent(&[("pkg/imp_user.py", "IMP201")]),
+        Step::new(
+            "it imports a forbidden submodule that no file defines",
+            vec![save(
+                "pkg/imp_user.py",
+                "import json\nfrom pkg.imp_pkg import sub\n",
+            )],
+        )
+        .present(&[("pkg/imp_user.py", "IMP201")]),
         Step::new(
             "the package gets the submodule the from-import names",
             vec![Action::Create("pkg/imp_pkg/sub.py", String::new())],
@@ -19615,7 +19619,7 @@ fn steps_import_boundaries() -> Vec<Step> {
             "the submodule is gone again",
             vec![Action::Delete("pkg/imp_pkg/sub.py")],
         )
-        .absent(&[("pkg/imp_user.py", "IMP201")]),
+        .present(&[("pkg/imp_user.py", "IMP201")]),
         Step::new(
             "the module imports a forbidden module",
             vec![save("pkg/imp_user.py", "import json\nimport pkg.imp_db\n")],
@@ -19843,14 +19847,14 @@ fn steps_entry_packages() -> Vec<Step> {
     );
     vec![
         Step::new(
-            "a module imports a submodule the entry package does not have",
+            "a module imports a submodule below the entry package, which does not have it",
             vec![
                 Action::Configure(config),
                 Action::Create("pkg/ep_pkg/__init__.py", String::new()),
                 Action::Create("pkg/ep_user.py", "import pkg.ep_pkg.new\n".to_owned()),
             ],
         )
-        .absent(&[("pkg/ep_user.py", "IMP201")]),
+        .reported("pkg/ep_user.py", &[(1, "IMP201")]),
         Step::new(
             "the entry package gets the submodule",
             vec![Action::Create("pkg/ep_pkg/new.py", String::new())],
@@ -19860,7 +19864,7 @@ fn steps_entry_packages() -> Vec<Step> {
             "the submodule is gone again",
             vec![Action::Delete("pkg/ep_pkg/new.py")],
         )
-        .absent(&[("pkg/ep_user.py", "IMP201")]),
+        .reported("pkg/ep_user.py", &[(1, "IMP201")]),
         Step::new(
             "the files and the contracts are restored",
             vec![
@@ -19870,6 +19874,189 @@ fn steps_entry_packages() -> Vec<Step> {
             ],
         )
         .absent(&[("pkg/ep_user.py", "IMP201")]),
+    ]
+}
+
+/// A contract is checked whatever `select` lists, and is not while `ignore` lists its rule.
+fn steps_ignored_contract_rule() -> Vec<Step> {
+    let config = |lint: &str| {
+        format!(
+            "{}\n[[tool.heki.import-boundaries]]\nname = \"low\"\nimporters = [\"pkg.ign_low\"]\nforbid-imports = [\"pkg.ign_high\"]\n",
+            CONFIG.replace("[tool.heki.lint]\n", &format!("[tool.heki.lint]\n{lint}\n"))
+        )
+    };
+    let low: &[(&str, &str)] = &[("pkg/ign_low.py", "IMP201")];
+    vec![
+        Step::new(
+            "`ignore` lists the rule of a contract that is broken, and that of effect boundaries",
+            vec![
+                Action::Configure(config("ignore = [\"IMP2\", \"EFF201\"]")),
+                Action::Create("pkg/ign_high.py", String::new()),
+                Action::Create("pkg/ign_low.py", "import pkg.ign_high\n".to_owned()),
+            ],
+        )
+        .absent(low),
+        Step::new(
+            "the imported module changes while both rules are ignored",
+            vec![save("pkg/ign_high.py", "LIMITS = []\n")],
+        )
+        .absent(low),
+        Step::new(
+            "`select` lists other rules only",
+            vec![Action::Configure(config("select = [\"EFF101\"]"))],
+        )
+        .present(low),
+        Step::new(
+            "the files and the contract are removed",
+            vec![
+                Action::Delete("pkg/ign_low.py"),
+                Action::Delete("pkg/ign_high.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        )
+        .absent(low),
+    ]
+}
+
+/// An import of a module that an ignore file leaves out breaks the wall naming it, as it does
+/// while the module is analyzed and while there is none.
+fn steps_left_out_import() -> Vec<Step> {
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.import-boundaries]]\nname = \"left\"\nimporters = [\"pkg.left_core\"]\nforbid-imports = [\"pkg.left_web\"]\n"
+    );
+    let allowing = format!(
+        "{CONFIG}\n[[tool.heki.import-boundaries]]\nname = \"left\"\nimporters = [\"pkg.left_core\"]\nallow-imports = [\"json\"]\n"
+    );
+    let naming = format!(
+        "{CONFIG}\n[[tool.heki.import-boundaries]]\nname = \"left\"\nimporters = [\"pkg.left_core\"]\nforbid-imports = [\"pkg.left_gone.sec*\"]\n"
+    );
+    let submodule = |forbidden: &str, reach: &str| {
+        format!(
+            "{CONFIG}\n[[tool.heki.import-boundaries]]\nname = \"left\"\nimporters = [\"pkg.left_core\"]\nforbid-imports = [\"{forbidden}\"]\nreach = \"{reach}\"\n"
+        )
+    };
+    let core: &[(&str, &str)] = &[("pkg/left_core.py", "IMP201")];
+    vec![
+        Step::new(
+            "a module imports one that is not there",
+            vec![
+                Action::Configure(config),
+                Action::Create("pkg/left_core.py", "import pkg.left_web\n".to_owned()),
+            ],
+        )
+        .present(core),
+        Step::new(
+            "the imported module is created",
+            vec![Action::Create("pkg/left_web.py", String::new())],
+        )
+        .present(core),
+        Step::new(
+            "an ignore file leaves it out",
+            vec![Action::Write(".hekiignore", "left_web.py\n".to_owned())],
+        )
+        .present(core),
+        Step::new(
+            "the import is of a missing module no wall names",
+            vec![save("pkg/left_core.py", "import pkg.left_gone\n")],
+        )
+        .absent(core),
+        Step::new(
+            "a contract that lists what it allows says nothing of a missing module",
+            vec![Action::Configure(allowing)],
+        )
+        .absent(core),
+        Step::new(
+            "the missing module is created",
+            vec![Action::Create("pkg/left_gone.py", String::new())],
+        )
+        .present(core),
+        Step::new("it is gone again", vec![Action::Delete("pkg/left_gone.py")]).absent(core),
+        Step::new(
+            "the contract forbids a name of the missing module, which the import takes",
+            vec![
+                Action::Configure(naming),
+                save("pkg/left_core.py", "from pkg.left_gone import secret\n"),
+            ],
+        )
+        .present(core),
+        Step::new(
+            "the missing module is created with the name",
+            vec![Action::Create(
+                "pkg/left_gone.py",
+                "secret = 1\nshown = 2\n".to_owned(),
+            )],
+        )
+        .present(core),
+        Step::new(
+            "the import takes another name",
+            vec![save(
+                "pkg/left_core.py",
+                "from pkg.left_gone import shown\n",
+            )],
+        )
+        .absent(core),
+        Step::new(
+            "the module is missing again",
+            vec![Action::Delete("pkg/left_gone.py")],
+        )
+        .absent(core),
+        Step::new(
+            "the contract forbids a submodule that its package imports and that is not there",
+            vec![
+                Action::Configure(submodule("pkg.left_pkg.gone", "statement")),
+                Action::Create(
+                    "pkg/left_pkg/__init__.py",
+                    "from . import gone\n".to_owned(),
+                ),
+                save("pkg/left_core.py", "import pkg.left_pkg.gone\n"),
+            ],
+        )
+        .present(core),
+        Step::new(
+            "the submodule is created",
+            vec![Action::Create("pkg/left_pkg/gone.py", String::new())],
+        )
+        .present(core),
+        Step::new(
+            "it is gone, and a walk reaches it over another module and by the import itself",
+            vec![
+                Action::Delete("pkg/left_pkg/gone.py"),
+                Action::Configure(submodule("pkg.left_pkg.gone", "all")),
+                Action::Create("pkg/left_way.py", "import pkg.left_pkg.gone\n".to_owned()),
+                save(
+                    "pkg/left_core.py",
+                    "import pkg.left_way\nimport pkg.left_pkg.gone\n",
+                ),
+            ],
+        )
+        .present(core),
+        Step::new(
+            "the package above the missing submodule imports a forbidden module",
+            vec![
+                Action::Configure(submodule("pkg.left_low", "all")),
+                Action::Create("pkg/left_low.py", String::new()),
+                save("pkg/left_pkg/__init__.py", "import pkg.left_low\n"),
+            ],
+        )
+        .present(core),
+        Step::new(
+            "it imports nothing",
+            vec![save("pkg/left_pkg/__init__.py", "")],
+        )
+        .absent(core),
+        Step::new(
+            "the files, the ignore file, and the contract are removed",
+            vec![
+                Action::Delete("pkg/left_low.py"),
+                Action::Delete("pkg/left_way.py"),
+                Action::Delete("pkg/left_pkg/__init__.py"),
+                Action::Write(".hekiignore", String::new()),
+                Action::Delete("pkg/left_web.py"),
+                Action::Delete("pkg/left_core.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        )
+        .absent(core),
     ]
 }
 
@@ -20171,7 +20358,8 @@ fn cli_of(
     let diags: Vec<Value> = if error.is_some() {
         Vec::new()
     } else {
-        serde_json::from_value(out).unwrap()
+        // The server logs the settings that fail a run, and publishes the reports of rules.
+        common::of_rules(serde_json::from_value(out).unwrap())
     };
     let mut by_file: BTreeMap<String, Vec<Diag>> = BTreeMap::new();
     for d in diags {
@@ -21324,6 +21512,8 @@ sessions!(editing, Session::start, {
     module_reads: steps_module_reads,
     entry_packages: steps_entry_packages,
     layers: steps_layers,
+    left_out_import: steps_left_out_import,
+    ignored_contract_rule: steps_ignored_contract_rule,
 });
 
 // ------------------------------------------------------- files, layout, and buffers (session 2)

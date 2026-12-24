@@ -18,7 +18,10 @@ own:
 
 A rule runs as soon as the configuration has a table of its kind, an experimental one too, and
 needs no `select`. The rules of the `unresolved` modes (`MUT205`, `MUT206`, `MUT207`, `IMP202`)
-run by default too: a `select` that leaves one out, or an `ignore` naming it, turns it off. The
+run by default too. A `select` or `--select` that leaves them out does not turn them off, so
+`heki check --select EFF101` checks every contract. `ignore` turns a rule off, and the run then
+warns about each contract it does not check
+([Contracts a run does not check](governance.md#contracts-a-run-does-not-check)). The
 page of each kind ([Ownership contracts](ownership.md), [Effect boundaries](effects.md),
 [Import contracts](imports.md), [Walk mirrors](walk-mirrors.md)) gives all of its keys and says
 what the kind reports and what it does not see. [Advanced keys](advanced.md) lists the keys that

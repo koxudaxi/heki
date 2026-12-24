@@ -707,8 +707,9 @@ fn bad_environment_boundary_entries_are_configuration_errors() {
         let (code, stdout, stderr) = p.check(&[]);
         assert_eq!(code, 2, "{stdout}{stderr}");
         assert!(stderr.contains(error), "{stderr}");
+        assert_eq!(p.check(&["--select", "MUT201"]).0, 2);
         // A boundary whose rule does not run is not validated, as for the other contracts.
-        let (code, stdout, stderr) = p.check(&["--select", "MUT201"]);
+        let (code, stdout, stderr) = p.check(&["--ignore", "EFF201"]);
         assert_eq!(code, 0, "{stdout}{stderr}");
     }
 }

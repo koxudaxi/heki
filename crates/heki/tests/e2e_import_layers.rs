@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 fn diagnostics(p: &Project, args: &[&str]) -> Vec<Value> {
     let (code, out, err) = p.check(&[&["--output-format", "json"], args].concat());
     assert!(code == 0 || code == 1, "{code}: {out}\n{err}");
-    serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"))
+    common::of_rules(serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}")))
 }
 
 /// The reports of `heki check`, each as `path:line target`.
@@ -860,6 +860,36 @@ fn a_name_that_is_no_module_is_in_no_layer() {
     p.write("pkg/api/__init__.py", "");
     for reach in ["statement", "all"] {
         assert_eq!(found(&p, reach), ["IMP202"], "{reach}");
+    }
+}
+
+/// A module that no analyzed file defines is in the layer its name says where a statement names it
+/// whole. In `from pkg import api` it may be a name of the package.
+#[test]
+fn a_module_left_out_is_in_the_layer_of_its_name() {
+    let p = layered(
+        "layers_left_out",
+        "",
+        &[
+            ("pkg/__init__.py", ""),
+            ("pkg/api.py", ""),
+            (".hekiignore", "api.py\n"),
+        ],
+    );
+    for reach in ["statement", "all"] {
+        contract(
+            &p,
+            &format!("layers = [\"*.api\", \"low\"]\nreach = \"{reach}\""),
+        );
+        for (import, found) in [
+            ("import pkg.api", Some("low.py:1 pkg.api")),
+            ("from pkg.api import load", Some("low.py:1 pkg.api.load")),
+            ("from pkg import api", None),
+        ] {
+            p.write("low.py", &format!("{import}\n"));
+            let found = found.map(str::to_owned).into_iter().collect();
+            assert_eq!(reports(&p), found, "{reach}: {import}");
+        }
     }
 }
 

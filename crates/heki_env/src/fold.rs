@@ -103,6 +103,17 @@ pub struct UnusedGroup {
     pub line: u32,
 }
 
+/// A `<contract>-defaults` table no contract takes a key from.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct UnusedDefaults {
+    pub kind: &'static str,
+    /// Where it is written, as [`UnusedGroup::file`] and [`UnusedGroup::line`].
+    pub file: String,
+    pub line: u32,
+    /// Whether a file `include` lists holds it, whose tables alone take it.
+    pub included: bool,
+}
+
 /// What the fold read besides the main configuration file, and where the entries it wrote into
 /// the contracts come from.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
@@ -111,6 +122,8 @@ pub struct ConfigSources {
     pub included: Vec<PathBuf>,
     /// The groups no contract uses, in the order they are defined.
     pub unused_groups: Vec<UnusedGroup>,
+    /// The defaults tables no contract takes a key from, in the order of the files.
+    pub unused_defaults: Vec<UnusedDefaults>,
     /// By contract kind, position of the table among those of its kind, and key: the place of
     /// each entry, `None` for an entry a contract table of the main file holds.
     places: BTreeMap<(String, usize, String), Vec<Option<EntryPlace>>>,
@@ -1151,6 +1164,7 @@ pub(crate) fn fold(files: &[File], root: &Path) -> Result<Folded, ConfigError> {
         main_defaults,
         every_defaults,
         used,
+        taken_from,
     } = merge(files, &settings, &groups)?;
     let kinds = HekiConfig::CONTRACT_KEYS;
     let mut sources = ConfigSources {
@@ -1165,6 +1179,7 @@ pub(crate) fn fold(files: &[File], root: &Path) -> Result<Folded, ConfigError> {
                     .map_or(1, |o| line_column(&files[group.file].text, o).0),
             })
             .collect(),
+        unused_defaults: Vec::new(),
         places: BTreeMap::new(),
         contracts: BTreeMap::new(),
         lambda_tables: Vec::new(),
@@ -1175,6 +1190,21 @@ pub(crate) fn fold(files: &[File], root: &Path) -> Result<Folded, ConfigError> {
         starts: files.iter().map(|f| LineStarts::of(&f.text)).collect(),
         shown: &shown,
     };
+    for (f, s) in settings.iter().enumerate() {
+        for (k, kind) in kinds.iter().enumerate() {
+            if let Some((_, origin)) = &s.defaults[k]
+                && !taken_from.contains(&(f, k))
+            {
+                let at = defined.written(f, origin.offset).place;
+                sources.unused_defaults.push(UnusedDefaults {
+                    kind,
+                    file: at.file,
+                    line: at.line,
+                    included: f != 0,
+                });
+            }
+        }
+    }
     // In the order the folded text writes the tables ([`written_out`]).
     sources.lambda_tables = (settings.iter().enumerate())
         .flat_map(|(file, s)| s.lambda_tables.iter().map(move |&at| (file, at)))
@@ -1291,6 +1321,8 @@ struct Merged {
     every_defaults: Vec<Vec<(Table, Origin)>>,
     /// The groups a table uses.
     used: BTreeSet<usize>,
+    /// The defaults tables a table takes a key from, by file and kind.
+    taken_from: BTreeSet<(usize, usize)>,
 }
 
 fn merge(files: &[File], settings: &[Settings], groups: &Groups) -> Result<Merged, ConfigError> {
@@ -1320,6 +1352,7 @@ fn merge(files: &[File], settings: &[Settings], groups: &Groups) -> Result<Merge
     let mut merged: Vec<Vec<Table>> = vec![Vec::new(); kinds.len()];
     let mut origins: Vec<Vec<Origin>> = vec![Vec::new(); kinds.len()];
     let mut subjects: Vec<Vec<_>> = vec![Vec::new(); kinds.len()];
+    let mut taken_from = BTreeSet::new();
     for (f, s) in settings.iter().enumerate() {
         for (k, tables) in s.tables.iter().enumerate() {
             origins[k].extend(s.origins[k].iter().cloned());
@@ -1344,10 +1377,10 @@ fn merge(files: &[File], settings: &[Settings], groups: &Groups) -> Result<Merge
                     expanded.insert(key.clone(), groups.expand_field(files, field, &mut used)?);
                 }
                 // A table's own key, else its file's default, else the main file's.
-                let defaults_of_table = [&defaults[f][k], &defaults[0][k]];
-                for keys in defaults_of_table.into_iter().flatten() {
-                    for (key, (field, groups_of_key)) in keys {
+                for file in [f, 0] {
+                    for (key, (field, groups_of_key)) in defaults[file][k].iter().flatten() {
                         if !expanded.contains_key(key) {
+                            taken_from.insert((file, k));
                             expanded.insert(key.clone(), field.clone());
                             used.extend(groups_of_key.iter().copied());
                         }
@@ -1376,6 +1409,7 @@ fn merge(files: &[File], settings: &[Settings], groups: &Groups) -> Result<Merge
         main_defaults,
         every_defaults,
         used,
+        taken_from,
     })
 }
 

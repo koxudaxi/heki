@@ -162,7 +162,7 @@ fn watch_exits_with_the_last_reports_status() {
     assert_eq!(out.status.code(), Some(2));
 }
 
-/// A walking `import-boundaries` contract no selected rule judges is never read: with only `IMP101`
+/// A walking `import-boundaries` contract whose rules are ignored is never read: with only `IMP101`
 /// reading the import facts, an edit changing imports re-checks the file without the contract,
 /// whose invalid pattern `heki check` does not read either.
 #[test]
@@ -170,7 +170,7 @@ fn watch_reads_no_walking_contract_its_rules_do_not_judge() {
     let p = Project::new("watch_unjudged_import_walks");
     p.write(
         "heki.toml",
-        "[lint]\nselect = [\"IMP101\"]\n\n[[import-boundaries]]\nreach = \"all\"\nforbid-imports = [\"[\"]\n",
+        "[lint]\nselect = [\"IMP101\"]\nignore = [\"IMP2\"]\n\n[[import-boundaries]]\nreach = \"all\"\nforbid-imports = [\"[\"]\n",
     )
     .write("pkg/__init__.py", "")
     .write("pkg/app.py", "def run():\n    return 1\n");
@@ -559,6 +559,101 @@ fn watch_writes_one_line_of_json_per_check() {
     assert_eq!(next(), Vec::<[u64; 4]>::new());
     assert!(common::wait_or_hang(&mut child, "the watch").success());
     assert_eq!(rx.recv().ok(), None);
+}
+
+/// The line of a check a setting fails has the notice, as the output of `heki check` has.
+#[test]
+fn watch_writes_the_notice_that_fails_a_check_into_its_line() {
+    let p = Project::new("watch_json_notice");
+    p.write("app.py", "def go() -> None: ...\n").write(
+        "heki.toml",
+        "[lint]\nignore = [\"MUT204\"]\nunchecked-contracts = \"error\"\n\n[[call-owners]]\nname = \"go\"\ntargets = [\"app.go\"]\nallowed-callers = []\n",
+    );
+    let (code, check, _) = p.heki(&["check", "--output-format", "json"]);
+    let out = common::heki_command()
+        .args(["check", "--watch", "--output-format", "json"])
+        .current_dir(&p.dir)
+        .env("HEKI_WATCH_MAX_RUNS", "0")
+        .output()
+        .unwrap();
+    assert_eq!((code, out.status.code()), (1, Some(1)));
+    let line: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(line[0]["rule_code"], "unchecked-contracts");
+    let check: serde_json::Value = serde_json::from_str(&check).unwrap();
+    assert_eq!(line, check);
+}
+
+/// What a check leaves unchecked fails the watch as it fails `heki check`, with the same records:
+/// the imported files left out, and the importers whose walks stop at their budget.
+#[test]
+fn watch_fails_for_what_the_check_leaves_unchecked() {
+    let p = Project::new("watch_unchecked");
+    let config = |level: &str| {
+        format!(
+            "[lint]\nunchecked-contracts = \"{level}\"\n\n[[import-boundaries]]\nname = \"no-json\"\nimporters = [\"c.*\"]\nforbid-imports = [\"json\"]\nreach = \"all\"\nfail = false\n"
+        )
+    };
+    p.write("c/__init__.py", "")
+        .write("c/m399.py", "import json\n");
+    for i in 0..399 {
+        p.write(&format!("c/m{i}.py"), &format!("import c.m{}\n", i + 1));
+    }
+    let both = |level: &str, count: usize| {
+        p.write("heki.toml", &config(level));
+        let (code, check, _) = p.heki(&["check", "--output-format", "json"]);
+        let out = common::heki_command()
+            .args(["check", "--watch", "--output-format", "json"])
+            .current_dir(&p.dir)
+            .env("HEKI_WATCH_MAX_RUNS", "0")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(code), "{level}: {check}");
+        let watch: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).unwrap();
+        let check: Vec<serde_json::Value> = serde_json::from_str(&check).unwrap();
+        assert_eq!(watch, check, "{level}");
+        let unchecked = check
+            .iter()
+            .filter(|r| r["rule_code"] == "unchecked-contracts");
+        let found = (code, unchecked.count());
+        assert_eq!(found, (i32::from(count > 0), count), "{level}");
+        String::from_utf8(out.stderr).unwrap()
+    };
+    both("error", 1);
+    p.write("generated.py", "")
+        .write(".hekiignore", "generated.py\n")
+        .write("app.py", "import generated\n");
+    both("error", 2);
+    let err = both("warning", 0);
+    assert_eq!(err.matches("warning: ").count(), 2, "{err}");
+}
+
+/// A file change is judged as a check judges it: the import of a file left out fails the results
+/// from then on, and a warning is said once until the configuration is loaded again.
+#[test]
+fn watch_says_what_is_left_unchecked_after_each_change() {
+    for (level, first, later, code) in [("error", 1, 1, 1), ("warning", 1, 0, 0)] {
+        let p = Project::new(&format!("watch_unchecked_change_{level}"));
+        p.write("generated.py", "")
+            .write(".hekiignore", "generated.py\n")
+            .write("app.py", "def go() -> None: ...\n")
+            .write(
+                "heki.toml",
+                &format!("[lint]\nunchecked-contracts = \"{level}\"\n\n[[call-owners]]\nname = \"go\"\ntargets = [\"app.go\"]\nallowed-callers = []\n"),
+            );
+        let said = |lines: &[String]| {
+            let start = format!("{level}: the analyzed files import 1 project file(s)");
+            lines.iter().filter(|l| l.starts_with(&start)).count()
+        };
+        let (child, rx) = spawn_watch(&p, &[], "2");
+        let done = "[heki watch] 0 diagnostic(s)";
+        assert_eq!(said(&wait_for(&rx, done)), 0);
+        p.write("app.py", "import generated\n\n\ndef go() -> None: ...\n");
+        assert_eq!(said(&wait_for(&rx, done)), first, "{level}");
+        p.write("app.py", "import generated\n\n\ndef go() -> int: ...\n");
+        assert_eq!(said(&wait_for(&rx, done)), later, "{level}");
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(code), "{level}");
+    }
 }
 
 /// An error that keeps the watch from starting is one line too, with the object `heki check`
@@ -1276,28 +1371,28 @@ fn watch_notices_an_included_file_created_after_the_include_failed_the_load() {
     assert_eq!(out.status.code(), Some(1));
 }
 
-/// A contract's `unresolved = "report"` through a rule that is not selected is warned about as
+/// A contract's `unresolved = "report"` through a rule that is ignored is warned about as
 /// `heki check` warns: on start, and once on each configuration reload, not on a file change.
 #[test]
-fn watch_warns_about_an_unresolved_setting_whose_rule_is_not_selected() {
+fn watch_warns_about_an_unresolved_setting_whose_rule_is_ignored() {
     let p = Project::new("watch_unresolved_unselected");
-    let toml = |name: &str, select: &str| {
+    let toml = |name: &str, ignore: &str| {
         format!(
-            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [{select}]\n\n\
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nignore = [{ignore}]\n\n\
              [[tool.heki.read-owners]]\nname = \"{name}\"\ntargets = [\"pkg.m.Parser.results\"]\n\
              allowed-readers = [\"pkg.m.Parser\"]\nunresolved = \"report\"\n"
         )
     };
     let warning = |name: &str| {
         format!(
-            "warning: `read-owners` contract `{name}` sets `unresolved = \"report\"`, which \
-             reports through `MUT206`, but `MUT206` does not run: select it in `select` or \
-             `extend-select` (and do not ignore it) to get those reports"
+            "warning: `lint.ignore` turns off `MUT206`, so `unresolved = \"report\"` of the \
+             read-owners contract `{name}` reports nothing: take `MUT206` out of `lint.ignore`, \
+             or set `unresolved = \"ignore\"`"
         )
     };
     p.write("pkg/__init__.py", "")
         .write("pkg/m.py", "class Parser:\n    results: list[int] = []\n")
-        .write("pyproject.toml", &toml("r", "\"MUT201\""));
+        .write("pyproject.toml", &toml("r", "\"MUT206\""));
     let (child, rx) = spawn_watch(&p, &[], "2");
     let lines = wait_for(&rx, " diagnostic(s) in 2 file(s)");
     assert_eq!(
@@ -1316,7 +1411,7 @@ fn watch_warns_about_an_unresolved_setting_whose_rule_is_not_selected() {
         "{lines:#?}"
     );
     // A reload warns once more, for the contract as it is now.
-    p.write("pyproject.toml", &toml("second", "\"MUT201\""));
+    p.write("pyproject.toml", &toml("second", "\"MUT206\""));
     let lines = wait_for(&rx, " diagnostic(s) in 2 file(s)");
     assert_eq!(
         lines.iter().filter(|l| **l == warning("second")).count(),

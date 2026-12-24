@@ -394,7 +394,8 @@ def cli_page(heki: Path) -> str:
         "such a file would leave its records out.",
         "",
         "The configuration and baseline entries a setting judges (`unmatched-contract-entries`, "
-        "`unused-allowances`, `report-unused-suppressions`, `baseline-exact`, `baseline-reasons`) "
+        "`unchecked-contracts`, `unused-allowances`, `report-unused-suppressions`, "
+        "`baseline-exact`, `baseline-reasons`) "
         "are written to stderr in every format, as annotations at the entry in GitHub output, and "
         "as notifications in SARIF output (`invocations[0].toolConfigurationNotifications`, with "
         "the setting as `descriptor.id`). An `error` among them fails the run (exit code `1`), "
@@ -403,7 +404,8 @@ def cli_page(heki: Path) -> str:
         "([`reach`](contracts/imports.md#import-boundaries)) is a warning of the run, written to "
         "stderr in every format, as an annotation at the contract in GitHub output, and as a "
         "`warning` notification in SARIF output (`invocations[0].toolExecutionNotifications`). "
-        "JSON output holds the diagnostics only.",
+        "`unchecked-contracts = \"error\"` makes it an error. JSON output holds the diagnostics, "
+        "then one record for each of these conditions that fails the run.",
         "",
     ]
     for args, title in CLI_COMMANDS:

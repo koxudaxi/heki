@@ -320,3 +320,6 @@ No automatic fix.
     through a value typed with one that declares the method, itself or through its protocol
     bases, is allowed, also through a class object typed `type[P]` of one, `type(h)` of a value
     typed with one included (`MUT207` where heki cannot tie it to a class).
+- `select` does not turn this rule off while a contract needs it, and `ignore` does, with a warning
+  for each contract it leaves unchecked
+  ([Contracts a run does not check](../contracts/governance.md#contracts-a-run-does-not-check)).

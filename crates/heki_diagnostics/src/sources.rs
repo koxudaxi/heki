@@ -70,7 +70,8 @@ pub(super) fn end_of(
     span: Span,
     start: (u32, u32),
 ) -> (u32, u32) {
-    if sources.position(path, span.start) != start {
+    // A notice of the configuration has a place and no span, and its file may read once only.
+    if span.start == span.end || sources.position(path, span.start) != start {
         return start;
     }
     sources.position(path, span.end)

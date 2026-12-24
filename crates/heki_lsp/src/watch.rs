@@ -7,6 +7,7 @@ use tower_lsp::lsp_types::{
     Registration,
 };
 
+use heki_env::Severity;
 use heki_rules::project::IGNORE_FILES;
 
 use crate::engine::{CONFIG_FILES, Workspace};
@@ -99,9 +100,9 @@ impl From<String> for Log {
     }
 }
 
-/// The warnings of `heki check` on the contract entries that match nothing in the project `ws`
-/// indexes and on the groups no contract uses (`lint.unmatched-contract-entries`), in the texts
-/// `heki check` uses. A folder that is not the project's root is a run over part of the project
+/// The notices of `heki check` on the contract entries that match nothing in the project `ws`
+/// indexes and on the groups and defaults tables no contract uses
+/// (`lint.unmatched-contract-entries`), in the texts `heki check` uses. A folder that is not the project's root is a run over part of the project
 /// (`heki check` over a subdirectory), which judges none by default; a run whose checks fail, or
 /// a contract that does not compile, is logged by the checks.
 pub(crate) fn unmatched_entries(ws: &Workspace, folder: &Path) -> Vec<Log> {
@@ -111,21 +112,17 @@ pub(crate) fn unmatched_entries(ws: &Workspace, folder: &Path) -> Vec<Log> {
     }
     let found =
         heki_rules::unmatched_entries(&ws.env, ws.index(), ws.declarations(), ws.selection());
-    let groups = (ws.env.cfg.sources.unused_groups.iter()).map(heki_rules::unused_group_message);
-    // The level of `heki check`'s notice for the setting.
-    let level = match ws
-        .env
-        .cfg
-        .lint
-        .unmatched_contract_entries
-        .unwrap_or_default()
-    {
-        heki_env::UnmatchedEntries::Error => MessageType::ERROR,
-        _ => MessageType::WARNING,
+    // The level of `heki check`'s notice.
+    let log = |fails_by_default: bool, text: String| Log {
+        level: match heki_rules::unmatched_severity(&ws.env.cfg, fails_by_default) {
+            Severity::Error => MessageType::ERROR,
+            _ => MessageType::WARNING,
+        },
+        text,
     };
-    groups
-        .chain(found.into_iter().flatten().map(|entry| entry.message()))
-        .map(|text| Log { level, text })
+    let unused = heki_rules::unused_tables(&ws.env.cfg.sources);
+    (unused.into_iter().map(|(_, _, text)| log(false, text)))
+        .chain((found.into_iter().flatten()).map(|e| log(e.fails_by_default(), e.message())))
         .collect()
 }
 

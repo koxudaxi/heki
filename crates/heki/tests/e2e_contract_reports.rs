@@ -23,8 +23,9 @@ fn reports(p: &Project, rule: &str) -> Vec<(u64, String, u64)> {
     let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
     diags
         .iter()
+        // The other contracts are checked beside the selected rule.
+        .filter(|d| d["rule_code"] == rule)
         .map(|d| {
-            assert_eq!(d["rule_code"], rule, "{d:#}");
             (
                 d["line"].as_u64().unwrap(),
                 d["target"].as_str().unwrap().to_owned(),
@@ -91,7 +92,7 @@ fn a_boundary_forbidding_reads_and_writes_of_one_field_reports_both() {
 fn standing_for(p: &Project, rule: &str, kind: &str) -> Vec<Vec<String>> {
     let (_, stdout, stderr) = p.check(&["--select", rule, "--output-format", "json"]);
     let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("{e}{stderr}"));
-    (diags.iter())
+    (diags.iter().filter(|d| d["rule_code"] == rule))
         .map(|d| {
             (d["contract_locations"].as_array().unwrap().iter())
                 .filter_map(|l| l["message"].as_str())
@@ -609,7 +610,8 @@ fn an_access_matching_several_targets_of_one_contract_is_reported_once() {
 /// The message of the one `MUT201` report of `p`.
 fn mut201_message(p: &Project) -> String {
     let (_, stdout, stderr) = p.check(&["--select", "MUT201", "--output-format", "json"]);
-    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("{e}{stderr}"));
+    let diags = serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("{e}{stderr}"));
+    let diags = common::of_rules(diags);
     let [d] = diags.as_slice() else {
         panic!("{stdout}{stderr}")
     };

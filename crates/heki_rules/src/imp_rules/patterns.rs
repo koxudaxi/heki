@@ -135,6 +135,8 @@ pub(super) struct Imported<'n> {
     pub(super) name: &'n str,
     /// One of the project's modules (`<project>`).
     pub(super) project: bool,
+    /// Whether an analyzed file defines it, so that heki knows its names.
+    pub(super) analyzed: bool,
     /// The name a `from` import of this module takes (`n` of `from name import n`), when the
     /// import takes a name of the module and not a submodule.
     pub(super) taken: Option<&'n str>,
@@ -146,13 +148,19 @@ pub(super) struct Imported<'n> {
 
 impl<'n> Imported<'n> {
     pub(super) fn of(graph: &'n ImportGraph<'_>, m: ModuleRef) -> Self {
-        Self::named(graph.name(m), matches!(m, ModuleRef::Project(_)))
+        let project = matches!(m, ModuleRef::Project(_));
+        Self {
+            analyzed: project,
+            ..Self::named(graph.name(m), project)
+        }
     }
 
+    /// The module `name`, of which no more is known.
     pub(super) fn named(name: &'n str, project: bool) -> Self {
         Self {
             name,
             project,
+            analyzed: false,
             taken: None,
             importer: None,
         }
@@ -189,9 +197,9 @@ pub(super) fn taken_name<'s>(site: &'s ImportSite, module: &str) -> Option<&'s s
 /// names the modules strictly below the packages it names imported from outside them. A dotted
 /// name is read as Python reads `from a.b import c`, which takes a name or a submodule: the
 /// name `Invoice` of the project module `app.billing` for `app.billing.Invoice`, when the module
-/// may bind it (a star import included) and that is no module of the project. A glob, and a name of a module outside the project, whose names
-/// heki does not know, are both: the module and the name a `from` import takes
-/// (`yaml.safe_load`, `pkg.*._[!_]*`).
+/// may bind it (a star import included) and that is no module of the project. A glob, and a name
+/// of a module no analyzed file defines, whose names heki does not know, are both: the module and
+/// the name a `from` import takes (`yaml.safe_load`, `pkg.*._[!_]*`).
 #[derive(Debug, Clone)]
 pub(super) enum ImportPattern {
     Module(NamePart),
@@ -242,25 +250,31 @@ impl ImportPattern {
         Ok(Self::Module(NamePart::new(text, text, context)?))
     }
 
+    /// Whether the pattern names the import of `module`. A name of a package is its submodule too
+    /// where no analyzed file defines that (`from . import sub`).
     pub(super) fn matches(&self, module: Imported<'_>) -> bool {
         match self {
             Self::Module(part) => part.is_match(module.name),
             Self::Group(group) => group.matches(module),
-            Self::Name { .. } => self.names(module),
+            Self::Name { module: part, name } => {
+                let is = |(package, last)| name.is_match(last) && part.is_match(package);
+                self.names(module)
+                    || !module.analyzed && module.name.rsplit_once('.').is_some_and(is)
+            }
             Self::Entry(part) => entered_package(part, module).is_some(),
         }
     }
 
     /// Whether the pattern is a name of a module that the import of `module` takes: a name
     /// of a module, or a module pattern naming the dotted name the import takes, a glob or of a
-    /// module outside the project ([`Self::Module`] reads both ways).
+    /// module no analyzed file defines ([`Self::Module`] reads both ways).
     pub(super) fn names(&self, module: Imported<'_>) -> bool {
         match self {
             Self::Name { module: part, name } => {
                 module.taken.is_some_and(|taken| name.is_match(taken)) && part.is_match(module.name)
             }
             Self::Module(part) => module.taken.is_some_and(|taken| {
-                (part.glob().is_some() || !module.project)
+                (part.glob().is_some() || !module.analyzed)
                     && part.is_match(&format!("{}.{taken}", module.name))
             }),
             Self::Group(_) | Self::Entry(_) => false,

@@ -477,7 +477,7 @@ fn a_rebinding_of_the_member_a_factory_calls_drops_the_class_it_returns() {
     let messages = |p: &Project| -> Vec<String> {
         let (code, stdout, stderr) = p.check(&["--output-format", "json"]);
         assert!(code == 0 || code == 1, "exit {code}: {stdout}{stderr}");
-        let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+        let diags: Vec<Value> = common::of_rules(serde_json::from_str(&stdout).unwrap());
         diags
             .iter()
             .map(|d| d["message"].as_str().unwrap().to_owned())

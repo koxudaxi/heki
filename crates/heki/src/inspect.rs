@@ -26,8 +26,7 @@ use heki_rules::inspect::{
     MAX_CANDIDATES, Resolution, Symbol, render_text, resolve_line,
 };
 use heki_rules::project::{
-    CommandPaths, Facts, FileError, Indexed, ParsedFile, canonical, regressed, rel_posix,
-    unread_module,
+    CommandPaths, Facts, FileError, Indexed, ParsedFile, canonical, rel_posix, unread_module,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
@@ -1114,7 +1113,7 @@ fn with_baseline(
         return Ok(diags.into_iter().map(|d| (d, None)).collect());
     };
     let baseline = heki_rules::load_baseline(&path)?;
-    let regressed = regressed(&baseline, &diags, &indexed.project.baseline_key());
+    let regressed = baseline.regressed(&diags, &indexed.project.baseline_key());
     Ok(diags
         .into_iter()
         .zip(regressed)

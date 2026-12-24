@@ -5531,6 +5531,26 @@
           "default": {},
           "type": "object"
         },
+        "unchecked-contracts": {
+          "description": "How `heki check` reports a contract entry that names no definition, attribute, method, or\n`__dict__` key in the analyzed files (`lint.unmatched-contract-entries`), or a contract it does\nnot check (`lint.unchecked-contracts`).",
+          "oneOf": [
+            {
+              "const": "warning",
+              "description": "A warning: the run does not fail.",
+              "type": "string"
+            },
+            {
+              "const": "error",
+              "description": "An error: the run fails.",
+              "type": "string"
+            },
+            {
+              "const": "ignore",
+              "description": "Not reported.",
+              "type": "string"
+            }
+          ]
+        },
         "unfixable": {
           "default": [],
           "description": "Rules (codes, names, or prefixes, as `select` takes them) whose fixes `--fix`, `--diff`,\nand `--unsafe-fixes` do not apply. Their reports are still shown, and the language server\nstill offers their fixes.",
@@ -5540,7 +5560,7 @@
           "type": "array"
         },
         "unmatched-contract-entries": {
-          "description": "`lint.unmatched-contract-entries`: how `heki check` reports a contract entry that names no\ndefinition, attribute, method, or `__dict__` key in the analyzed files.",
+          "description": "How `heki check` reports a contract entry that names no definition, attribute, method, or\n`__dict__` key in the analyzed files (`lint.unmatched-contract-entries`), or a contract it does\nnot check (`lint.unchecked-contracts`).",
           "oneOf": [
             {
               "const": "warning",

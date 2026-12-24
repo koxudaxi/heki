@@ -8,6 +8,7 @@ use crate::contracts::contract_table_of_rule;
 use crate::{CheckContext, find_rule};
 use heki_diagnostics::{
     BaselineKey, Certainty, ContractLocation, Diagnostic, EntryContract, Reached, ReportContract,
+    Tally,
 };
 use heki_effect::code_kind::is_test_module;
 use heki_env::{BaselineMode, DefinedAt, HekiConfig};
@@ -48,7 +49,7 @@ fn stances_of(config: &HekiConfig, kind: &str) -> Vec<Stance> {
 }
 
 /// `name` of the contract at `index` of `kind`.
-fn name_of<'c>(config: &'c HekiConfig, kind: &str, index: usize) -> Option<&'c str> {
+pub(crate) fn name_of<'c>(config: &'c HekiConfig, kind: &str, index: usize) -> Option<&'c str> {
     let name = match kind {
         "write-owners" => &config.write_owners.get(index)?.name,
         "read-owners" => &config.read_owners.get(index)?.name,
@@ -62,14 +63,11 @@ fn name_of<'c>(config: &'c HekiConfig, kind: &str, index: usize) -> Option<&'c s
     Some(name)
 }
 
-/// Whether a contract of `config`, of any kind, has the name `name`: the one it writes, or the
-/// one heki derives for it.
-pub fn names_contract(config: &HekiConfig, name: &str) -> bool {
-    (HekiConfig::CONTRACT_KEYS.iter()).any(|kind| {
-        (0..)
-            .map_while(|i| name_of(config, kind, i))
-            .any(|n| n == name)
-    })
+/// The contracts of `config`: the kind of each, its place among those of the kind, and its name,
+/// the one it writes or the one heki derives for it.
+pub fn contract_names(config: &HekiConfig) -> impl Iterator<Item = (&'static str, usize, &str)> {
+    (HekiConfig::CONTRACT_KEYS.iter())
+        .flat_map(move |&kind| (0..).map_while(move |i| Some((kind, i, name_of(config, kind, i)?))))
 }
 
 /// The contracts of `config` the report `d` is of ([`Diagnostic::contracts`]).
@@ -143,7 +141,7 @@ pub fn renamed_entry_targets(
 /// function reaching it, so a site found by contracts that report it apart counts once. A
 /// `MUT201`, `MUT203`, or `MUT204` report counts the sites every contract finds at its place
 /// ([`crate::mut_rules::MergedReports`]), so the most sites one of them gives a member are all
-/// of them.
+/// of them. What each contract finds by itself stays apart ([`Reached::found`]).
 /// `diags` are sorted ([`heki_diagnostics::sort_diagnostics`]): the reports of one place and
 /// rule are next to each other.
 pub(crate) fn fold_reports(diags: &mut Vec<Diagnostic>) {
@@ -153,7 +151,11 @@ pub(crate) fn fold_reports(diags: &mut Vec<Diagnostic>) {
     let mut out: Vec<Diagnostic> = Vec::with_capacity(diags.len());
     // Where the reports of the current place start in `out`.
     let mut start = 0;
-    for d in diags.drain(..) {
+    for mut d in diags.drain(..) {
+        for r in &mut d.reached {
+            let own = Tally::of(std::mem::take(&mut r.own), d.certainty);
+            r.found = d.contracts.iter().map(|&of| (of, own)).collect();
+        }
         if out.last().is_some_and(|last| !same_place(last, &d)) {
             count_reached_once(&mut out[start..]);
             start = out.len();
@@ -182,15 +184,12 @@ fn same_of(a: &Diagnostic, b: &Diagnostic) -> bool {
 /// sites of the one that gives it more. A report of no contract adds nothing. The report names
 /// each contract as broken, so it is exact only when it is for all of them.
 fn stand_for(kept: &mut Diagnostic, mut other: Diagnostic) {
-    let mut reached: BTreeMap<String, u32> = (kept.reached.drain(..))
-        .map(|r| (r.name, r.sites))
-        .collect();
-    for r in other.reached {
-        let sites = reached.entry(r.name).or_default();
-        *sites = (*sites).max(r.sites);
+    let mut reached: BTreeMap<String, Reached> = BTreeMap::new();
+    for r in kept.reached.drain(..).chain(other.reached) {
+        reached.entry(r.name.clone()).or_default().join(&r);
     }
     kept.reached = (reached.into_iter())
-        .map(|(name, sites)| Reached { name, sites })
+        .map(|(name, r)| Reached { name, ..r })
         .collect();
     // A target two folded reports name counts as one report of it did, with the sites of the
     // one that gives it more.
@@ -215,25 +214,29 @@ fn stand_for(kept: &mut Diagnostic, mut other: Diagnostic) {
     kept.contract_entries.sort_unstable_by_key(|e| e.contract);
 }
 
-/// Count each member the reports of one place reach once per function: the first report
-/// reaching it counts the most sites any of them gives it, the others none.
+/// Count each member the reports of one place reach once per function, and once for each
+/// contract: the first report reaching it counts the most sites any of them gives it, the others
+/// none.
 fn count_reached_once(reports: &mut [Diagnostic]) {
     if reports.len() < 2 {
         return;
     }
-    let mut most: BTreeMap<(String, String), u32> = BTreeMap::new();
+    let mut most: BTreeMap<(String, String), Reached> = BTreeMap::new();
     for d in reports.iter() {
         for r in &d.reached {
-            let sites = (most.entry((d.qualname.clone(), r.name.clone()))).or_default();
-            *sites = (*sites).max(r.sites);
+            let most = most.entry((d.qualname.clone(), r.name.clone()));
+            most.or_default().join(r);
         }
     }
     for d in reports.iter_mut() {
         for r in &mut d.reached {
             // The first report reaching the member takes its count, which leaves none for the
             // others.
-            let of = (d.qualname.clone(), r.name.clone());
-            r.sites = most.insert(of, 0).unwrap_or_default();
+            let most = (most.entry((d.qualname.clone(), r.name.clone()))).or_default();
+            r.sites = std::mem::take(&mut most.sites);
+            for (contract, sites) in &mut r.found {
+                *sites = most.found.remove(contract).unwrap_or_default();
+            }
         }
     }
 }

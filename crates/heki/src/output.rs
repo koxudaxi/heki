@@ -30,7 +30,10 @@ pub(crate) fn print_reports(
     let format = match args.output_format {
         OutputFormat::Json => {
             let contracts = |d: &Diagnostic| heki_rules::contracts_of(cfg, d);
-            return print!("{}", render_json(diags, sources, &contracts, args.watch));
+            return print!(
+                "{}",
+                render_json(diags, notices, sources, &contracts, args.watch)
+            );
         }
         OutputFormat::Full => Format::Full,
         OutputFormat::Concise => Format::Concise,

@@ -79,7 +79,7 @@ type Report = (String, String, u64, String, u64);
 fn reports(p: &Project) -> (Vec<Report>, Vec<String>) {
     let (code, stdout, stderr) = p.check(&["--output-format", "json"]);
     assert!(code == 0 || code == 1, "{stdout}{stderr}");
-    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let diags: Vec<Value> = common::of_rules(serde_json::from_str(&stdout).unwrap());
     let found = (diags.iter())
         .map(|d| {
             let file = d["path"].as_str().unwrap().replace('\\', "/");

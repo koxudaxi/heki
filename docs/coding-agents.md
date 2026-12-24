@@ -411,8 +411,8 @@ To stop agents from copying a legacy API into new code, see
 3. The maintainer approves the change to `heki.toml`, which is protected by `CODEOWNERS`.
 4. The maintainer records the violations that exist today in the baseline with one command:
    `heki check --baseline heki-baseline.toml --update-baseline --record-contract <name>` over a
-   baseline that exists, such as the one `heki init` wrote, adds only the new wall's findings and
-   refuses any other new finding. Without a baseline yet, the same command without
+   baseline that exists, such as the one `heki init` wrote, adds only the new wall's findings,
+   names each in a `recorded:` line, and refuses any other new finding. Without a baseline yet, the same command without
    `--record-contract` writes the first one.
 
 The agent presents the change as a small diff: what each wall protects, why, and how many old
@@ -459,6 +459,8 @@ Name the default branch and not `HEAD`: a commit moves `HEAD`, and a loosening t
 would count. When you edit `heki.toml` yourself, the hook goes on with the settings of `origin/main`
 until the edit is merged, and a note says which files it did not use. `heki check` without the option
 tries the edit. Give a change of the settings a pull request of its own.
+[`--deny-wall-changes`](adoption.md#a-change-that-edits-its-own-check) in place of `--locked-config`
+fails the run on each edit of the settings, and checks the contracts the change adds.
 
 ```sh
 #!/bin/sh

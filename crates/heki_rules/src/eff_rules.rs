@@ -1263,10 +1263,16 @@ pub(crate) fn forbid_table(boundary: &str) -> String {
     }
 }
 
-/// Validate every `forbid` token across all `effect-boundaries` contracts and defaults tables.
-pub(crate) fn validate_forbid_tokens(config: &HekiConfig) -> Result<(), RuleConfigError> {
+/// Whether every `forbid` token is known, and every contract that allows accesses forbids some.
+pub(crate) fn validate_boundaries(config: &HekiConfig) -> Result<(), RuleConfigError> {
     for b in &config.effect_boundaries {
         forbidden_effects(b)?;
+        if !b.allow_writes.is_empty() && b.forbid_writes.is_empty() {
+            return Err(RuleConfigError::AllowWritesWithoutForbid(b.name.clone()));
+        }
+        if !b.allow_reads.is_empty() && b.forbid_reads.is_empty() {
+            return Err(RuleConfigError::AllowReadsWithoutForbid(b.name.clone()));
+        }
     }
     for b in &config.defaults_tables().effect_boundaries {
         forbidden_effects(b)?;
@@ -2407,12 +2413,6 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
     let parse = |&(index, b): &(usize, &EffectBoundaryRule)| {
         let effects = forbidden_effects(b)?;
         let position = |token: &str| b.forbid.iter().position(|t| t == token);
-        if !b.allow_writes.is_empty() && b.forbid_writes.is_empty() {
-            return Err(RuleConfigError::AllowWritesWithoutForbid(b.name.clone()));
-        }
-        if !b.allow_reads.is_empty() && b.forbid_reads.is_empty() {
-            return Err(RuleConfigError::AllowReadsWithoutForbid(b.name.clone()));
-        }
         let external_reads = (b.forbid_reads.iter())
             .map(|t| {
                 FunctionMatcher::outside_names(
@@ -3737,9 +3737,7 @@ impl Found {
         for called in self.called.values() {
             *sites.entry(format!("calls:{called}")).or_default() += 1;
         }
-        let reached = sites
-            .into_iter()
-            .map(|(name, sites)| Reached { name, sites });
+        let reached = (sites.into_iter()).map(|(name, sites)| Reached::new(name, sites, sites));
         (!self.called.is_empty()).then(|| reached.collect())
     }
 }
@@ -6570,7 +6568,7 @@ impl<'a> Reach<'a> {
         // version 8 keys the report by.
         let reaching = |d: &mut Diagnostic, name: String| {
             let sites = d.sites.max(1);
-            d.reached = vec![Reached { name, sites }];
+            d.reached = vec![Reached::new(name, sites, sites)];
         };
         let mut emit = |found: &Found, target: String, message: String, entry| {
             let span = found.chain.first().map_or(found.span, |h| h.span);
@@ -6589,12 +6587,8 @@ impl<'a> Reach<'a> {
                 d.unresolved_sites = listed_sites(found);
                 of_boundary(d, entry);
                 let sites = d.sites.max(1);
-                d.reached = (found.called_reached()).unwrap_or_else(|| {
-                    vec![Reached {
-                        name: target,
-                        sites,
-                    }]
-                });
+                d.reached = (found.called_reached())
+                    .unwrap_or_else(|| vec![Reached::new(target, sites, sites)]);
             }
         };
         let forbid = |position: Option<usize>| position.map(|p| ("forbid", p));

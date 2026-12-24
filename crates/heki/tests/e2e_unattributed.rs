@@ -855,7 +855,7 @@ fn listed_project(name: &str) -> Project {
 fn by_report(p: &Project) -> BTreeMap<(String, String), Value> {
     let (code, stdout, stderr) = p.check(&["--output-format", "json"]);
     assert!(code == 0 || code == 1, "{stdout}{stderr}");
-    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let diags: Vec<Value> = common::of_rules(serde_json::from_str(&stdout).unwrap());
     let key = |d: &Value| {
         let text = |field: &str| d[field].as_str().unwrap().to_owned();
         (text("qualname"), text("target"))

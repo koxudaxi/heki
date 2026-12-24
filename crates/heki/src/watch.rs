@@ -7,7 +7,7 @@
 //! workspace. A reload that fails, a path that disappears, and a check that fails on a rule option are
 //! reported while the watch goes on.
 
-use crate::check::{BaselineRun, Notices, Unparsed};
+use crate::check::{BaselineRun, Notices, Unparsed, not_checked};
 use crate::{CheckArgs, OutputFormat};
 use anyhow::Result;
 use heki_diagnostics::{Diagnostic, FileLines, Stylesheet, sort_diagnostics};
@@ -175,15 +175,6 @@ impl Watcher<'_> {
     fn load(&self, earlier: (&Stamps, &Stamps)) -> Result<Loaded> {
         let env = ProjectEnv::load(&self.opts())?;
         crate::library_env::warn(&env, self.args.output_format);
-        // As `heki check` warns: once per load (a configuration reload loads again). A selection
-        // that does not resolve is the workspace's error below.
-        let selectors = crate::check::selectors(&self.args.analysis);
-        if let Ok(selection) = heki_rules::RuleSelection::resolve(&env.cfg.lint, &selectors) {
-            crate::check::warn_each(
-                self.args.output_format,
-                heki_rules::unselected_unresolved_warnings(&env.cfg, &selection),
-            );
-        }
         let config_files = crate::check::project_wide_files(&self.args.analysis, &env);
         let config = stamps_of(&config_files, earlier.1);
         let files = self.scan(&env, earlier.0)?;
@@ -279,13 +270,15 @@ impl Watcher<'_> {
     /// Print `report` of `ws` and return the exit code the watch ends with after it. While a
     /// check fails on a rule option ([`Workspace::check_failure`]), the error is printed alone,
     /// as a configuration that fails to load is: `heki check` fails with it and reports nothing.
-    fn show(&self, report: &Report, ws: Option<&Workspace>) -> ExitCode {
+    fn show(&self, report: &mut Report, ws: Option<&Workspace>) -> ExitCode {
         let format = self.args.output_format;
         let mut notices = Notices::new(format);
         let shown = match ws {
             Some(ws) => match ws.check_failure() {
                 Some(failure) => Err(failure),
-                None => (judged(report, ws, &mut notices)).map_err(|e| crate::failure::explain(&e)),
+                None => note_not_checked(report, ws, &mut notices)
+                    .and_then(|()| judged(report, ws, &mut notices))
+                    .map_err(|e| crate::failure::explain(&e)),
             },
             None => Ok(report.diags.values().flatten().cloned().collect()),
         };
@@ -300,6 +293,20 @@ impl Watcher<'_> {
             }
         }
     }
+}
+
+/// What the check of `ws` leaves unchecked of the declared contracts, as `heki check` says it of
+/// the whole project.
+fn note_not_checked(report: &mut Report, ws: &Workspace, notices: &mut Notices) -> Result<()> {
+    let (env, index, decls) = (&ws.env, ws.index(), ws.declarations());
+    let files =
+        || (ws.modules().filter(|(_, _, read)| *read)).map(|(path, module, _)| (path, module));
+    let imports = heki_rules::project::import_candidates(env, index, decls, true);
+    let left = heki_rules::unjudged_importers(env, index, decls, ws.selection())?;
+    let unjudged = heki_rules::UnjudgedImporters::messages_for(&left, files(), None);
+    let found = not_checked(env, ws.selection(), files(), &imports, unjudged)?;
+    notices.not_checked(&env.root, found, false, &mut report.said);
+    Ok(())
 }
 
 /// The reports of `report` the run shows, compared as one project with the Ratchet baseline of
@@ -358,6 +365,8 @@ struct Report {
     /// Why nothing is checked: the configuration became invalid, or the files could not be
     /// listed. Reported until a change fixes it.
     failure: Option<Problem>,
+    /// The warnings and notes the log has since the configuration was loaded.
+    said: BTreeSet<String>,
 }
 
 impl Report {
@@ -374,7 +383,7 @@ impl Report {
         Self {
             diags,
             errors: errors.into_iter().map(|e| (e.path.clone(), e)).collect(),
-            failure: None,
+            ..Self::default()
         }
     }
 
@@ -492,7 +501,7 @@ pub(crate) fn run(args: &CheckArgs, styles: &Stylesheet) -> Result<ExitCode> {
         (loaded.files, loaded.config_files, loaded.config);
     let mut ws = Some(loaded.ws);
     let mut report = Report::of(ws.as_mut().expect("just loaded"), loaded.errors);
-    let mut code = w.show(&report, ws.as_ref());
+    let mut code = w.show(&mut report, ws.as_ref());
     let mut runs = 0;
     while max_runs.is_none_or(|m| runs < m) {
         std::thread::sleep(POLL);
@@ -539,7 +548,7 @@ pub(crate) fn run(args: &CheckArgs, styles: &Stylesheet) -> Result<ExitCode> {
                     if report.failure != failure {
                         report.failure = failure;
                         runs += 1;
-                        code = w.show(&report, Some(&*ws));
+                        code = w.show(&mut report, Some(&*ws));
                     }
                     continue;
                 }
@@ -564,7 +573,7 @@ pub(crate) fn run(args: &CheckArgs, styles: &Stylesheet) -> Result<ExitCode> {
             continue;
         }
         runs += 1;
-        code = w.show(&report, ws.as_ref());
+        code = w.show(&mut report, ws.as_ref());
     }
     Ok(code)
 }

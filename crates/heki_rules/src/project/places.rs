@@ -104,6 +104,14 @@ impl<'t> RulesRead<'t> {
         Arc::clone(rules)
     }
 
+    /// The rules a walk of the directory `dir` (canonical) judges its entries by, `root` being
+    /// the project root, with the way to `dir` from the scope they start at.
+    pub(super) fn judging(&mut self, dir: &Path, root: &Path) -> (Arc<Mutex<ScopeRules>>, PathBuf) {
+        let (scope, in_working_tree) = ignore_scope(dir, root);
+        let above = self.above(dir, scope, in_working_tree, true);
+        above.unwrap_or_else(|| (self.of_scope(dir, in_working_tree, true), PathBuf::new()))
+    }
+
     /// The ignore files that apply to a walk of the directory `dir` (canonical) besides those of
     /// `dir` and below: those of `scope` ([`ignore_scope`]) and of the directories on the way from
     /// it to `dir`, with that way. A directory on the way, or `dir`, that those ignore files leave
@@ -147,12 +155,7 @@ pub(super) fn restored_files(
     let mut found = Vec::new();
     for path in paths {
         let dir = canonical_or_given(path);
-        let (scope, in_working_tree) = ignore_scope(&dir, root);
-        let above = read.above(&dir, scope, in_working_tree, true);
-        let (rules, on_the_way) = above.unwrap_or_else(|| {
-            let own = read.of_scope(&dir, in_working_tree, true);
-            (own, PathBuf::new())
-        });
+        let (rules, on_the_way) = read.judging(&dir, root);
         let mut rules = rules.lock().unwrap_or_else(PoisonError::into_inner);
         for place in tree.restored(&dir) {
             let below = place.strip_prefix(&dir).unwrap_or(place);

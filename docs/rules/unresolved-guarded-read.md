@@ -124,3 +124,6 @@ No automatic fix.
   - `unresolved`: `"unique"` (default), `"ignore"`, or `"report"`.
   - `targets`, `allowed-readers`, `forbidden-readers`, `attribution`,
     `message`: as for `MUT203`.
+- `select` does not turn this rule off while a contract needs it, and `ignore` does, with a warning
+  for each contract it leaves unchecked
+  ([Contracts a run does not check](../contracts/governance.md#contracts-a-run-does-not-check)).

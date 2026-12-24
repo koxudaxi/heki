@@ -181,9 +181,38 @@ error: `allowed-writers` entry `app.old.migrate` of write-owners `config-writes`
 - The files `exclude` and `extend-exclude` remove are not part of the project. To judge in a
   run over `src` only, exclude the files no contract is about, such as tests and scripts:
   `extend-exclude = ["tests", "scripts"]` makes `heki check src` a run over the whole project.
-  Every other check of that configuration leaves them out too. A contract whose rule does not run (`MUT201`, `MUT203`, `MUT204`,
-  `IMP201`, `MUT208`, or `EFF201` left out of the selection) is not judged. `--watch` and the
+  Every other check of that configuration leaves them out too. A contract whose rule `ignore` lists (`MUT201`, `MUT203`, `MUT204`,
+  `IMP201`, `MUT208`, or `EFF201`) is not judged. `--watch` and the
   language server do not report them.
+
+## Contracts a run does not check
+
+A run with no reports says that the declared contracts were checked (`Checked 6 file(s) (10
+function(s)) with 8 rule(s) and the declared contracts for ...: no reports.`). When one was not,
+it says so:
+
+- `select`, `--select`, and `extend-select` turn no contract off. `ignore` and `--ignore` do. The
+  run warns at the table of each contract they turn off, and the last line counts the others
+  (`and 1 of the 2 declared contracts`), or names no contract when none was checked:
+  ``warning: `lint.ignore` turns off `MUT201`, so the write-owners contract `order-status` is not checked: take `MUT2` out of `lint.ignore`, or remove the contract``.
+- A contract that reports what heki cannot resolve (`unresolved`, on by default for owner
+  contracts) has a second rule for it: `MUT205`, `MUT206`, `MUT207`, or `IMP202`. While `ignore`
+  lists one of its two rules, the last line counts the contract as checked in part
+  (`(1 in part)`). The warning names the rule that still runs when the main one is off. When the
+  second is off, it comes only if the contract sets `unresolved`.
+- `per-file-ignores` exempts the files it names, as written in the configuration, so there is no
+  warning. The last line adds `(except where lint.per-file-ignores says)`.
+- An `import-boundaries` contract whose walks reached their budget before every importer was
+  judged gets a warning that counts them ([`reach`](imports.md#import-boundaries)).
+- No contract is checked in a file `exclude` or an ignore file leaves out. A note names those the
+  analyzed files import ([Which files are checked](../configuration.md#which-files-are-checked)).
+
+`unchecked-contracts = "error"` in `[tool.heki.lint]` makes each of them fail the run (exit code
+`1`), and `"ignore"` hides the warnings and the note. `--watch` says the same of each result as
+`heki check` does, and writes a warning once until the configuration changes. It sees that a file
+left out was added or removed when an analyzed file changes. `--diff` and a baseline update print
+them as warnings and fail on none. `heki inspect` and `heki recommend` do so for the contracts
+`ignore` turns off.
 
 ## Several configuration files
 
@@ -259,6 +288,24 @@ baseline = "never"
   to every table of the kind that does not set `baseline` itself. Any other value is a
   configuration error.
 
+## Contracts that check nothing
+
+A contract that guards nothing, judges no code, or forbids nothing passes whatever the code does,
+so it is an error of the configuration (exit code 2), whatever `unmatched-contract-entries` says:
+
+- `targets` or `producers` that lists nothing, `scopes` of an effect boundary that lists nothing,
+  and `importers = []`. A key that is left out lists nothing too, except `importers`: an import
+  boundary without it judges every module.
+- An effect boundary with none of `forbid`, `forbid-writes`, `forbid-reads`, and `forbid-calls`.
+
+The lists of [groups](#named-groups) and the [defaults of a kind](advanced.md#defaults-for-the-tables-of-a-kind)
+count, as they are written out first. An allowing list may be empty (`allowed-writers = []` allows
+no writer).
+
+Take such a contract out in a change of its own. heki cannot read the contracts of a `<ref>` that
+has one, so `heki check --since <ref>` shows every report of a contract and says why, and
+`--deny-wall-changes` fails.
+
 ## Entries that match nothing
 
 A contract entry that names nothing guards nothing: renaming or removing what it named leaves the
@@ -314,7 +361,10 @@ error: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-cach
   module, so one starting at a module below it (`store.Store.save`) names nothing. Other entries are not judged
   (`sys.platform`, `Gone.save` where the project has no `Gone`, `<stdlib>`, `tests.*` where
   `tests` is not analyzed). Neither are entries starting with a standard library module or a
-  module the analyzed files import from outside the project. A producer names a function, a
+  module the analyzed files import from outside the project. An entry of two names or more whose
+  first name is close to a module of the project is judged when the entry with that module in its
+  place names something: `forbid-imports = ["shpo.web.*"]` names no module, and `shop.web.*`
+  exists. A producer names a function, a
   method, or an attribute of a class. A module pattern names a module of the analyzed files or a package holding one, a namespace package
   without `__init__.py` included. In `importers` and `layers`, whose modules a contract judges, it needs a module with a file. A name of a module (`pkg.db.Session`) needs the module to bind it, in the lists that take names.
 - Only project modules can match the `importers`, `layers`, and `relative-imports` of
@@ -431,7 +481,9 @@ error: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-cach
   analyzed files``. JSON output of `heki recommend` gives them as `entry_at` and
   `contracts_at`, and the places in the files `include` lists and in groups also as
   `written_at`. A group that no contract uses is reported under the same setting:
-  ``warning: the group `old` (pyproject.toml:12) is used by no contract``.
+  ``warning: the group `old` (pyproject.toml:12) is used by no contract``. So is a
+  [`<kind>-defaults` table](advanced.md#defaults-for-the-tables-of-a-kind) that no table takes a
+  key from, as the defaults of an included file apply to the tables of that file alone.
 - `--watch` does not report them. The language server logs them when it loads a folder or the
   configuration changes; an edit of the code does not log them again.
 

@@ -28,7 +28,10 @@ What an import loads is decided as Python decides it:
 - `importlib.import_module("pkg.db")` and `__import__("pkg.db")` with a constant name, or a name
   heki establishes, import that module. With several possible names, the call is reported only
   when every one of them breaks the contract, and the report gives each name's reason.
-- An import of a module the project lacks below one of its packages fails, and is no import.
+- An import of a module below a package of the project that no analyzed file defines (left out of
+  the run, or missing) is reported when the contract forbids that module by `forbid-imports`,
+  `layers`, `entry-packages`, or `relative-imports`. A contract that only lists the modules it
+  allows does not judge it.
 
 A module pattern is a whole module name or a glob whose `*` spans dots (`pkg.backend.*` names
 `pkg.backend` and every module below it), or a group: `<stdlib>`,
@@ -230,3 +233,6 @@ No automatic fix.
   `forbid-imports`, `entry-packages`, `relative-imports`, `type-checking`, `reach`,
   `unresolved`, `module-reads`, `message`
   ([configuration](../contracts/imports.md#import-boundaries)).
+- `select` does not turn this rule off while a contract needs it, and `ignore` does, with a warning
+  for each contract it leaves unchecked
+  ([Contracts a run does not check](../contracts/governance.md#contracts-a-run-does-not-check)).

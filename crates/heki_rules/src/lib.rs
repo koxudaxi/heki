@@ -38,19 +38,20 @@ mod selector;
 mod severity;
 mod sites;
 pub mod snapshot;
+mod unchecked;
 mod unit;
 pub mod unmatched;
 
 pub use contracts::{
     ContractRoles, MAX_INVALIDATIONS, contract_table_of_rule, declares_ownership, import_facts,
     inspect_facts, keyed_anew_in_version_8, opt_in_facts, recommend_facts, summary_contracts,
-    typed_writes, unselected_unresolved_warnings,
+    typed_writes,
 };
 pub use eff_rules::{
     FoldedCount, GuardedView, ROOT_CAUSE_GROUP_THRESHOLD, fold_root_causes,
     modules_checked_against_options,
 };
-pub use gates::{contracts_of, entry_contracts, names_contract, renamed_entry_targets};
+pub use gates::{contract_names, contracts_of, entry_contracts, renamed_entry_targets};
 pub use heki_diagnostics::{Certainty, Consequence};
 pub use imp_rules::{
     UnjudgedImporters, circular_failure_files, dependency_report_files, development_import_files,
@@ -66,13 +67,16 @@ pub use mut_rules::{
 };
 pub use run_texts::{FileText, RunTexts};
 pub use selection::{
-    EffectiveSelectors, RuleSelection, SelectionError, Selectors, checked_line, heuristic_hint,
-    next_step, not_failing_note, shows_next_steps,
+    EffectiveSelectors, IgnoredBy, RuleSelection, SelectionError, Selectors, checked_line,
+    heuristic_hint, next_step, not_failing_note, shows_next_steps,
 };
 pub(crate) use sites::{FnSites, SitesBySpan};
 pub use snapshot::{
     ApiSnapshot, SNAPSHOT_FILE, SNAPSHOT_RULES, SnapshotError, SummarySnapshot, directories_asked,
     has_snapshot, placed_report_files, runs_on,
+};
+pub use unchecked::{
+    ContractOff, ContractsRun, contracts_off, judges_unmatched, unmatched_severity, unused_tables,
 };
 pub use unit::ModuleUnit;
 
@@ -2079,13 +2083,8 @@ impl ProjectShared {
             if cx.selection.is_enabled("EFF201") {
                 mut_rules::shared_holders(cx);
             }
-            let reports = match given {
-                Some(reports) => reports,
-                None => par::each(PROJECT_RULES, judge)
-                    .into_iter()
-                    .flatten()
-                    .collect(),
-            };
+            let judged = || par::each(PROJECT_RULES, judge).into_iter().flatten();
+            let reports = given.unwrap_or_else(|| judged().collect());
             Judged {
                 reports,
                 guarded,
@@ -2118,6 +2117,8 @@ fn recorded<T>(decls: &ProjectDecls, kept: bool, build: impl FnOnce() -> T) -> (
 fn by_file(reports: Vec<Diagnostic>) -> FxHashMap<PathBuf, Vec<Diagnostic>> {
     let mut out: FxHashMap<PathBuf, Vec<Diagnostic>> = FxHashMap::default();
     for d in reports {
+        // The cache keeps neither, and no check of a restored judgment fills them again.
+        debug_assert!(d.open_records.is_empty() && d.contract_entries.is_empty());
         out.entry(d.path.clone()).or_default().push(d);
     }
     out
@@ -2252,7 +2253,6 @@ pub fn check_project(
     };
     let cx = check_context(units, config, kb, index, selection, extras, (decls, shared));
     shared.ambiguity.answer(&cx)?;
-    eff_rules::validate_forbid_tokens(config)?;
     eff_rules::lambda_parameter_classes(&cx)?;
     // A file checked again marks anew: the marks of its check before are forgotten.
     if let Some(uses) = extras.allowance_uses {
@@ -2459,24 +2459,6 @@ pub fn unmatched_entries(
     let config_file = env.config_file.as_deref();
     unmatched::place_inline_scopes(&mut found, &env.root, config_file, &config.lint);
     Ok(found)
-}
-
-/// Whether a run reports the contract entries that match nothing
-/// (`lint.unmatched-contract-entries`): always when the key is set, and by default in a run over
-/// the whole project only (`whole_project`), since an entry naming code in a file the paths leave
-/// out would look unmatched. `heki check` and the language server decide with this.
-pub fn judges_unmatched(cfg: &heki_env::HekiConfig, whole_project: bool) -> bool {
-    let configured = cfg.lint.unmatched_contract_entries;
-    let reported = configured.unwrap_or_default() != heki_env::UnmatchedEntries::Ignore;
-    reported && (configured.is_some() || whole_project)
-}
-
-/// The warning for a group no contract uses, as `heki check` and the language server say it.
-pub fn unused_group_message(group: &heki_env::UnusedGroup) -> String {
-    format!(
-        "the group `{}` ({}:{}) is used by no contract",
-        group.name, group.file, group.line
-    )
 }
 
 /// The `import-boundaries` contracts of `env`'s configuration whose walks leave importers of the

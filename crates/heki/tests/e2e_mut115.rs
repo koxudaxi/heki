@@ -3275,3 +3275,20 @@ fn mut115_reports_a_helper_changing_the_inner_lists_of_a_copy_it_iterates() {
         "{diags:#?}"
     );
 }
+
+#[test]
+fn mut115_reports_the_same_while_ignore_lists_the_rules_on_read_only_values() {
+    let p = Project::new("mut115_alone");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/pairs.py", INNER_LISTS);
+    let concise = ["--select", "MUT115", "--output-format", "concise"];
+    let (_, all, stderr) = p.check(&concise);
+    assert!(all.contains("pkg/pairs.py:34"), "{all}{stderr}");
+    let ignoring = [&concise[..], &["--ignore", "MUT202,MUT114"]].concat();
+    let (_, alone, stderr) = p.check(&ignoring);
+    let reports = |out: &str| -> Vec<String> {
+        let lines = out.lines().filter(|line| line.contains("MUT115"));
+        lines.map(str::to_owned).collect()
+    };
+    assert_eq!(reports(&alone), reports(&all), "{stderr}");
+}

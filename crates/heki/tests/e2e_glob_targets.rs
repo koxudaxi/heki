@@ -116,7 +116,7 @@ fn project(name: &str) -> Project {
 fn reports(p: &Project) -> Vec<(u64, String, String)> {
     let (code, stdout, stderr) = p.check(&["--output-format", "json"]);
     assert_eq!(code, 1, "{stdout}{stderr}");
-    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let diags = common::of_rules(serde_json::from_str(&stdout).unwrap());
     diags
         .iter()
         .map(|d| {
@@ -865,6 +865,7 @@ fn a_name_written_on_an_object_of_unknown_class_is_no_glob_member() {
     assert_eq!(
         placed_codes(&p),
         placed(&[
+            ("pkg/fill.py", 9, "MUT201"),
             ("pkg/use.py", 6, "MUT206"),
             ("pkg/use.py", 10, "MUT206"),
             ("pkg/use.py", 18, "MUT207"),

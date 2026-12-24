@@ -333,19 +333,8 @@ pub struct EditOutcome {
     /// The heuristic reports of exact rules the check withheld
     /// (`RuleSelection::withhold_heuristic`), set where `diagnostics` come from a check.
     pub withheld: Vec<Diagnostic>,
-    /// What the check of a file [`Workspace::refresh_all`] re-analyzed read of its own module
-    /// besides the index.
-    pub unit: Option<UnitFacts>,
-}
-
-/// What `heki check` reads of a module it checks besides the index ([`EditOutcome::unit`]).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct UnitFacts {
-    /// The number of its functions.
-    pub functions: usize,
-    /// The modules its import statements may load
-    /// ([`heki_rules::project::imported_modules`]).
-    pub imported: Vec<[Option<String>; 2]>,
+    /// The number of functions of a file [`Workspace::refresh_all`] checked.
+    pub functions: Option<usize>,
 }
 
 /// What a check of one file finds ([`Workspace::checked`]), reduced on its own thread to what
@@ -2668,13 +2657,9 @@ impl Workspace {
         let explainer = heki_effect::MustExplainer::new(&this.index);
         let check = |(path, text): (PathBuf, String)| {
             let checked = this.parse(&path, &text).map(|parsed| {
-                let unit = UnitFacts {
-                    functions: parsed.analysis.ir.functions.len(),
-                    imported: heki_rules::project::imported_modules(&parsed).collect(),
-                };
                 (
                     this.checked(&parsed, texts, (sites.as_ref(), Some(&explainer))),
-                    unit,
+                    parsed.analysis.ir.functions.len(),
                 )
             });
             (path, checked)
@@ -2682,10 +2667,10 @@ impl Workspace {
         let checked: Vec<_> = unchecked.into_par_iter().map(check).collect();
         drop((explainer, sites));
         for (path, checked) in checked {
-            let (diagnostics, withheld, unit) = match checked {
-                Ok((checked, unit)) => {
+            let (diagnostics, withheld, functions) = match checked {
+                Ok((checked, functions)) => {
                     let (diagnostics, withheld) = self.take_check(&path, checked);
-                    (diagnostics, withheld, Some(unit))
+                    (diagnostics, withheld, Some(functions))
                 }
                 Err(e) => (self.file_report(&e), Vec::new(), None),
             };
@@ -2693,7 +2678,7 @@ impl Workspace {
             let outcome = outcome.expect("a file the round re-analyzed has an outcome");
             outcome.diagnostics = diagnostics;
             outcome.withheld = withheld;
-            outcome.unit = unit;
+            outcome.functions = functions;
         }
         out
     }

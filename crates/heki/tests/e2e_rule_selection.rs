@@ -150,15 +150,16 @@ fn heuristic_reports_show_when_named_or_with_lint_heuristic_and_contract_rules_w
     // rules.
     assert_eq!(plain(&p, &[]).1, ["MUT201"]);
     // A prefix or `ALL` shows no heuristic report without `lint.heuristic`, except those of the
-    // contract rules it matches.
-    assert_eq!(plain(&p, &["--select", "EFF"]).1, Vec::<String>::new());
+    // contract rules, which run whatever `select` names.
+    assert_eq!(plain(&p, &["--select", "EFF"]).1, ["MUT201"]);
     assert_eq!(plain(&p, &["--select", "ALL"]).1, ["MUT201"]);
     // An exact code or name shows them.
-    assert_eq!(plain(&p, &["--select", "EFF101"]).1, ["EFF101 [heuristic]"]);
-    assert_eq!(
-        plain(&p, &["--extend-select", "async-blocking-call"]).1,
-        ["EFF101 [heuristic]", "MUT201"]
-    );
+    for by_name in [
+        ["--select", "EFF101"],
+        ["--extend-select", "async-blocking-call"],
+    ] {
+        assert_eq!(plain(&p, &by_name).1, ["EFF101 [heuristic]", "MUT201"]);
+    }
     // `--heuristic` shows them, by default and for prefixes.
     assert_eq!(
         plain(&p, &["--heuristic"]).1,
@@ -166,7 +167,7 @@ fn heuristic_reports_show_when_named_or_with_lint_heuristic_and_contract_rules_w
     );
     assert_eq!(
         plain(&p, &["--heuristic", "--select", "EFF"]).1,
-        ["EFF101 [heuristic]"]
+        ["EFF101 [heuristic]", "MUT201"]
     );
     // The last of `--heuristic` / `--no-heuristic` wins.
     assert_eq!(plain(&p, &["--heuristic", "--no-heuristic"]).1, ["MUT201"]);
@@ -987,10 +988,10 @@ fn the_text_output_counts_errors_and_warnings_in_the_report_order() {
 }
 
 /// Each contract kind with an `unresolved` key reports the unresolved accesses through a rule of
-/// its own: `select` leaving that rule out makes the setting do nothing, and the run says so.
+/// its own: `ignore` naming that rule makes the setting do nothing, and the run says so.
 #[test]
-fn an_unresolved_setting_whose_rule_is_not_selected_is_warned_about() {
-    let p = Project::new("unresolved_unselected");
+fn an_unresolved_setting_whose_rule_is_ignored_is_warned_about() {
+    let p = Project::new("unresolved_ignored");
     p.write("pkg/__init__.py", "").write(
         "pkg/m.py",
         "class Parser:\n    results: list[int] = []\n\n\ndef f(p):\n    return p.results\n",
@@ -1001,30 +1002,28 @@ fn an_unresolved_setting_whose_rule_is_not_selected_is_warned_about() {
 [[tool.heki.call-owners]]\ntargets = [\"pkg.m.Parser.results\"]\nallowed-callers = [\"pkg.m.Parser\"]\nunresolved = \"report\"\n\n\
 [[tool.heki.import-boundaries]]\nname = \"i\"\nimporters = [\"pkg.*\"]\nforbid-imports = [\"os\"]\nunresolved = \"report\"\n\n\
 [[tool.heki.read-owners]]\nname = \"quiet\"\ntargets = [\"pkg.m.Parser.results\"]\nallowed-readers = [\"pkg.m.Parser\"]\n";
-    let toml = |select: &str| {
-        format!("[project]\nname = \"t\"\n\n[tool.heki.lint]\n{select}\n\n{contracts}")
-    };
-    p.write("pyproject.toml", &toml("select = [\"MUT201\", \"MUT203\"]"));
+    let toml =
+        |lint: &str| format!("[project]\nname = \"t\"\n\n[tool.heki.lint]\n{lint}\n\n{contracts}");
+    p.write(
+        "pyproject.toml",
+        &toml("ignore = [\"MUT205\", \"MUT206\", \"MUT207\", \"IMP202\"]"),
+    );
     let (_, _, err) = p.check(&["--no-cache"]);
     let warnings: Vec<&str> = err.lines().filter(|l| l.starts_with("warning:")).collect();
     assert_eq!(
         warnings,
         [
-            "warning: `write-owners` contract `w` sets `unresolved = \"unique\"`, which reports through `MUT205`, but `MUT205` does not run: select it in `select` or `extend-select` (and do not ignore it) to get those reports",
-            "warning: `read-owners` contract `r` sets `unresolved = \"report\"`, which reports through `MUT206`, but `MUT206` does not run: select it in `select` or `extend-select` (and do not ignore it) to get those reports",
-            "warning: `call-owners` contract `pkg.m.Parser.results` sets `unresolved = \"report\"`, which reports through `MUT207`, but `MUT207` does not run: select it in `select` or `extend-select` (and do not ignore it) to get those reports",
-            "warning: `import-boundaries` contract `i` sets `unresolved = \"report\"`, which reports through `IMP202`, but `IMP202` does not run: select it in `select` or `extend-select` (and do not ignore it) to get those reports",
+            "warning: `lint.ignore` turns off `MUT205`, so `unresolved = \"unique\"` of the write-owners contract `w` reports nothing: take `MUT205` out of `lint.ignore`, or set `unresolved = \"ignore\"`",
+            "warning: `lint.ignore` turns off `MUT206`, so `unresolved = \"report\"` of the read-owners contract `r` reports nothing: take `MUT206` out of `lint.ignore`, or set `unresolved = \"ignore\"`",
+            "warning: `lint.ignore` turns off `MUT207`, so `unresolved = \"report\"` of the call-owners contract `pkg.m.Parser.results` reports nothing: take `MUT207` out of `lint.ignore`, or set `unresolved = \"ignore\"`",
+            "warning: `lint.ignore` turns off `IMP202`, so `unresolved = \"report\"` of the import-boundaries contract `i` reports nothing: take `IMP202` out of `lint.ignore`, or set `unresolved = \"ignore\"`",
         ],
         "{err}"
     );
-    // Selecting the rules, or selecting none (the default rules and the contract rules run),
-    // leaves nothing to warn about.
-    for select in [
-        "select = [\"MUT205\", \"MUT206\", \"MUT207\", \"IMP202\"]",
-        "extend-select = [\"MUT201\"]",
-    ] {
-        p.write("pyproject.toml", &toml(select));
+    // The rules run whatever `select` names.
+    for lint in ["select = [\"EFF101\"]", "extend-select = [\"MUT201\"]"] {
+        p.write("pyproject.toml", &toml(lint));
         let (_, _, err) = p.check(&["--no-cache"]);
-        assert!(!err.contains("does not run"), "{select}: {err}");
+        assert!(!err.contains("reports nothing"), "{lint}: {err}");
     }
 }

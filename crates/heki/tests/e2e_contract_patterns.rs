@@ -113,7 +113,7 @@ fn reports(p: &Project, rule: &str, config: &str) -> Vec<(String, u64, String, S
     );
     let (code, stdout, stderr) = p.check(&["--select", rule, "--output-format", "json"]);
     assert!(code == 0 || code == 1, "{config}: {stdout}{stderr}");
-    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let diags: Vec<Value> = common::of_selected(serde_json::from_str(&stdout).unwrap(), rule);
     diags
         .iter()
         .map(|d| {

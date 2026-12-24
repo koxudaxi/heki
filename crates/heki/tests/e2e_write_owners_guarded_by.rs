@@ -193,7 +193,7 @@ fn a_write_holding_no_lock_of_the_contract_is_reported() {
 fn eff117_leaves_the_state_of_a_lock_contract_to_it() {
     let plain = CONTRACTS.replace("guarded-by = \"pkg.cache.Cache._lock\"\n", "");
     let p = project("guarded_by_eff117", &plain);
-    let diags = diagnostics(&p, &["--select", "EFF117"]);
+    let diags = diagnostics(&p, &["--select", "EFF117", "--ignore", "MUT201"]);
     assert_eq!(
         found(&diags),
         [d("EFF117", "pkg/cache.py", 46, "Cache.reset")],
@@ -492,7 +492,10 @@ fn eff117_leaves_a_class_attribute_of_a_lock_contract_to_it() {
          threading.Thread(target=work).start()\n    threading.Thread(target=reset).start()\n",
     );
     assert_eq!(
-        found(&diagnostics(&p, &["--select", "EFF117"])),
+        found(&diagnostics(
+            &p,
+            &["--select", "EFF117", "--ignore", "MUT201"]
+        )),
         [d("EFF117", "pkg/stats.py", 11, "work")]
     );
     assert_eq!(

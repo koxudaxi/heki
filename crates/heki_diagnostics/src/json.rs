@@ -1,12 +1,12 @@
 //! The array `heki check --output-format json` writes (the format check-1).
 
 use crate::sources::end_of;
-use crate::{Diagnostic, RelatedLocation};
+use crate::{Diagnostic, RelatedLocation, RunNotice};
 use heki_ast::text::Sources;
 use serde::Serialize;
 
 /// A contract a report is of.
-#[derive(Serialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, schemars::JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct ReportContract {
     /// The kind of the contract: the key of its tables in the configuration (`write-owners`).
@@ -45,14 +45,17 @@ pub struct WrittenDiagnostic<'d> {
     contracts: Vec<ReportContract>,
 }
 
-/// `diags` as a JSON array ([`json_text`]).
+/// `diags` as a JSON array ([`json_text`]), then the `notices` that fail the run
+/// ([`RunNotice::report`]).
 pub fn render_json(
     diags: &[Diagnostic],
+    notices: &[RunNotice],
     sources: &dyn Sources,
     contracts_of: &dyn Fn(&Diagnostic) -> Vec<ReportContract>,
     on_one_line: bool,
 ) -> String {
-    let written = diags.iter().map(|d| {
+    let failing: Vec<Diagnostic> = notices.iter().filter_map(RunNotice::report).collect();
+    let written = diags.iter().chain(&failing).map(|d| {
         let related = d.related.iter().map(|r| {
             let (end_line, end_column) = end_of(sources, &r.path, r.span, (r.line, r.column));
             WrittenRelated {

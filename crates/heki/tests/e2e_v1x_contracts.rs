@@ -15,7 +15,7 @@ fn diagnostics(p: &Project, args: &[&str]) -> Vec<Value> {
     all.extend_from_slice(args);
     let (code, stdout, stderr) = p.check(&all);
     assert!(code == 0 || code == 1, "{stdout}{stderr}");
-    serde_json::from_str(&stdout).unwrap()
+    common::of_rules(serde_json::from_str(&stdout).unwrap())
 }
 
 /// `(path, line, qualname, target)` of every diagnostic.
@@ -349,7 +349,17 @@ fn mut203_reads_aliases_getattr_dict_and_private_delegation() {
         .write("pkg/__init__.py", "")
         .write("pkg/model.py", MUT203_MODEL)
         .write("pkg/app.py", MUT203_APP);
-    let diags = diagnostics(&p, &["--config", "cfg/heki.toml", "--select", "MUT203"]);
+    let diags = diagnostics(
+        &p,
+        &[
+            "--config",
+            "cfg/heki.toml",
+            "--select",
+            "MUT203",
+            "--ignore",
+            "MUT206",
+        ],
+    );
     let (a, m, t) = ("pkg/app.py", "pkg/model.py", "Reference.children");
     // Not reported: other attributes (`getattr(r, "name")`, `__dict__.get("name")`); a read
     // through an unannotated parameter (`untyped`, a known limitation); the private helpers

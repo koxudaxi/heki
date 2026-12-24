@@ -13,7 +13,7 @@ fn diagnostics(p: &Project, args: &[&str]) -> Vec<Value> {
     all.extend_from_slice(args);
     let (code, stdout, stderr) = p.check(&all);
     assert!(code == 0 || code == 1, "{stdout}{stderr}");
-    serde_json::from_str(&stdout).unwrap()
+    common::of_rules(serde_json::from_str(&stdout).unwrap())
 }
 
 /// `(path, line, rule, qualname)` of every diagnostic.
@@ -255,7 +255,7 @@ def choose(a: Model, b: Model, flag):
             setattr_through(16, "chain_long"),
         ),
     );
-    let diags = diagnostics(&p, &["--select", "MUT201"]);
+    let diags = diagnostics(&p, &["--select", "MUT201", "--ignore", "MUT205"]);
     let a = "app.py";
     assert_eq!(
         found(&diags),

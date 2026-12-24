@@ -1788,13 +1788,14 @@ fn layers_module(name: &str) -> String {
 }
 
 #[test]
-fn a_selection_without_the_contract_rules_gets_them_from_the_block() {
+fn the_block_selects_no_rule_of_its_contracts() {
     let p = owners("recommend_contract_selection");
     let report = recommend_json(&p, &["--select", "EFF101", "--ignore", "EFF201"]);
-    assert_eq!(
-        report["config"]["lint"],
-        json!({"extend-select": ["MUT201", "MUT203", "MUT205", "MUT206"]})
-    );
+    // They run whatever the selection lists.
+    assert_eq!(report["config"]["lint"], Value::Null);
+    for kind in ["write-owners", "read-owners"] {
+        assert!(report["config"][kind].is_array(), "{kind}: {report:#}");
+    }
 }
 
 #[test]

@@ -25,7 +25,7 @@ fn diagnostics(p: &Project, args: &[&str]) -> Vec<Value> {
     all.extend_from_slice(args);
     let (code, stdout, stderr) = p.check(&all);
     assert!(code == 0 || code == 1, "{stdout}{stderr}");
-    serde_json::from_str(&stdout).unwrap()
+    common::of_rules(serde_json::from_str(&stdout).unwrap())
 }
 
 /// `(path, line, rule, qualname)` of every diagnostic.
@@ -2022,15 +2022,15 @@ fn mut208_configuration_errors() {
         "invalid glob `[a` in invalidation.targets",
     );
     fails(
-        "[[tool.heki.invalidation]]\nname = \"x\"\ninvalidators = [\"a.[b\"]\n",
+        "[[tool.heki.invalidation]]\nname = \"x\"\ntargets = [\"M.a\"]\ninvalidators = [\"a.[b\"]\n",
         "invalid glob `a.[b` in invalidation.invalidators",
     );
     fails(
-        "[[tool.heki.invalidation]]\nname = \"x\"\nallowed-writers = [\"a.[b\"]\n",
+        "[[tool.heki.invalidation]]\nname = \"x\"\ntargets = [\"M.a\"]\nallowed-writers = [\"a.[b\"]\n",
         "invalid glob `a.[b` in invalidation.allowed-writers",
     );
     let many: String = (0..65)
-        .map(|i| format!("[[tool.heki.invalidation]]\nname = \"c{i}\"\n"))
+        .map(|i| format!("[[tool.heki.invalidation]]\nname = \"c{i}\"\ntargets = [\"M.a\"]\n"))
         .collect();
     fails(
         &many,

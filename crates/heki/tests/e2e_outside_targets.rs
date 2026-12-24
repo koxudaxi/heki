@@ -14,7 +14,7 @@ use serde_json::Value;
 fn found(p: &Project) -> (Vec<(u64, String, String, String)>, String) {
     let (code, stdout, stderr) = p.check(&["--output-format", "json"]);
     assert!(code == 0 || code == 1, "{stdout}{stderr}");
-    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let diags: Vec<Value> = common::of_rules(serde_json::from_str(&stdout).unwrap());
     let mut out: Vec<(u64, String, String, String)> = diags
         .iter()
         .map(|d| {

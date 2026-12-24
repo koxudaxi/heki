@@ -179,6 +179,7 @@ mod tests {
         "param",
         "sorted-by",
         "unmatched-contract-entries",
+        "unchecked-contracts",
         // An allow table of `lint.inline-suppressions`: without `scopes` or `codes`, every place
         // or code, which no value of the key says. `tools` is required.
         "scopes",

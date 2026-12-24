@@ -247,7 +247,7 @@ enum Commands {
     DumpPrecision,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args)]
 struct CheckArgs {
     /// Directories to analyze, and files to report on: a file is checked in its project, as
     /// `--touched` does from the project root. With directories, every path given is analyzed
@@ -299,7 +299,6 @@ struct CheckArgs {
         conflicts_with_all = [
             "touched",
             "watch",
-            "update_baseline",
             "generate_prompt",
             "report_suppressed"
         ]
@@ -309,8 +308,24 @@ struct CheckArgs {
     /// `include` lists, the baseline, the summary snapshot, and the ignore files. A change cannot
     /// loosen its own check then; what it does to them counts once it is merged. A REF without a
     /// heki configuration is checked with the default settings.
-    #[arg(long, requires = "since", visible_alias = "config-from-base")]
+    #[arg(
+        long,
+        requires = "since",
+        visible_alias = "config-from-base",
+        conflicts_with = "update_baseline"
+    )]
     locked_config: bool,
+    /// With `--since`, fail when the change edits the walls REF has: a contract it edits or
+    /// removes, any other setting, a baseline entry it adds or lets grow, a pattern of an ignore
+    /// file, the summary snapshot. A contract it adds, with the baseline entries of that
+    /// contract, passes. Whether an edit loosens a wall is for a person to say: run the check
+    /// without the option once the edit is reviewed.
+    #[arg(
+        long,
+        requires = "since",
+        conflicts_with_all = ["locked_config", "update_baseline", "diff"]
+    )]
+    deny_wall_changes: bool,
     /// Show every individual `invalid-syntax` diagnostic in text output even when more than five
     /// files fail to parse or decode (by default, larger bursts are collapsed into a 1-line
     /// summary).
@@ -356,11 +371,14 @@ struct CheckArgs {
     /// reports of the same rule and target (a renamed function, a moved file), one site for one,
     /// and print a `moved:` line for each. A report no entry can give sites to still refuses the
     /// update.
-    #[arg(long, requires = "update_baseline")]
+    #[arg(long, requires = "update_baseline", conflicts_with = "since")]
     accept_moves: bool,
     /// With `--update-baseline`: record the reports of the contract NAME too, the old violations
-    /// of a contract added to a project that has a baseline (repeat it for several). A report of
-    /// any other contract or rule still refuses the update. A NAME no contract has is an error.
+    /// of a contract added to a project that has a baseline (repeat it for several), and print a
+    /// `recorded:` line for each. A contract the baseline has entries of, or may have, as they name
+    /// none, is not new: with `--since REF`, the reports the code of REF has under it are recorded,
+    /// after an edit of the contract, and no others. A report of any other contract or rule still
+    /// refuses the update. A NAME no contract has is an error.
     #[arg(long, value_name = "NAME", requires = "update_baseline")]
     record_contract: Vec<String>,
     /// Compare with no Ratchet baseline, not the one the configuration names either: the run
@@ -430,6 +448,7 @@ impl CheckArgs {
             touched: Vec::new(),
             since: None,
             locked_config: false,
+            deny_wall_changes: false,
             show_parse_errors: false,
             analysis: args.analysis,
             fail_on: None,
@@ -512,9 +531,10 @@ struct BaselineUpgradeArgs {
 /// The options that decide what `heki check` computes: the rule selection (whether typed writes
 /// propagate), the configuration (the contracts), the target version, and the baseline (the
 /// status of each report). Every command that reports from `heki check`'s analysis takes them.
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args)]
 struct AnalysisArgs {
-    /// Comma-separated rule codes, prefixes, or slugs to enable.
+    /// Comma-separated rule codes, prefixes, or slugs to enable. The declared contracts are checked
+    /// besides them (`--ignore` turns a contract's rule off).
     #[arg(long, value_delimiter = ',')]
     select: Vec<String>,
     /// Additional rules to enable on top of defaults/config.
@@ -546,7 +566,7 @@ struct AnalysisArgs {
 }
 
 /// The Python environment library types are read from, over `[tool.heki.library-types]`.
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args)]
 struct EnvironmentArgs {
     /// The Python environment library types are read from, over `library-types.python`: a
     /// virtual environment or prefix directory, or a Python executable inside one, read from
@@ -595,7 +615,7 @@ struct LibraryTypesShowArgs {
 }
 
 /// The cache of the commands that keep their result between runs over unchanged files.
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args)]
 struct CacheArgs {
     /// Read and write no cache: analyze the project again, and keep nothing of the run.
     #[arg(short = 'n', long, env = "HEKI_NO_CACHE")]
@@ -604,7 +624,7 @@ struct CacheArgs {
     dir: CacheDirArgs,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args)]
 struct CacheDirArgs {
     /// The cache folder (default: `cache-dir` of the configuration, else `.heki_cache` in the
     /// project root).
@@ -840,7 +860,7 @@ struct ServerArgs {
 }
 
 /// `--heuristic` / `--no-heuristic` over `lint.heuristic`: the last one given wins.
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args)]
 struct RuleModeArgs {
     /// Also show the heuristic reports, which can be wrong about the code, of the rules that run
     /// without their code or name being selected (`lint.heuristic = true`). It runs no other
