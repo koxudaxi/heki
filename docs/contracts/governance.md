@@ -266,7 +266,7 @@ contract silent. `heki check` reports each such entry, once per kind, key, and t
 the contracts that hold it and the existing names one part away (the same holder and a like
 last part, or the same last part and a like holder), and
 [`heki recommend --all`](../recommend.md) lists them. An entry of what a contract guards or confines,
-its `targets`, `scopes`, `importers`, or `producers`, is an error, which fails the run. An entry
+its `targets`, `scopes`, `importers`, `layers`, `entry-packages`, or `producers`, is an error, which fails the run. An entry
 of the other keys (`allowed-writers`, `forbid-calls`, `exclude`, and the like) is a warning,
 which leaves the exit code as the reports make it:
 
@@ -303,9 +303,8 @@ error: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-cach
   their bases, and for `read-owners`, also the `__dict__` keys the code reads on them. When one of the classes may be given names computed at run time, which heki
   cannot list, it claims no absence unless `unmatched-contract-entries = "error"`.
 - The `forbid-reads`, `allow-reads`, `forbid-calls`, and `allow-calls` of an effect boundary, the
-  `producers` of `readonly-returns`, and the keys of `import-boundaries` (`importers`,
-  `exclude`, `allow-imports`, `forbid-imports`, `relative-imports`, and both sides of an
-  import pair) may name code outside the project by its full name
+  `producers` of `readonly-returns`, and the `exclude`, `allow-imports`, and `forbid-imports` of
+  `import-boundaries`, both sides of an import pair included, may name code outside the project by its full name
   (`os.getenv`, `sys.platform`, `<stdlib>`). Their entries are judged when the first name is a
   module of the project (`pkg` of `pkg.store.run` or `pkg.db.Session`). The keys naming
   functions, methods, or attributes (`forbid-reads`, `allow-reads`, `forbid-calls`, `allow-calls`, and
@@ -317,10 +316,16 @@ error: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-cach
   `tests` is not analyzed). Neither are entries starting with a standard library module or a
   module the analyzed files import from outside the project. A producer names a function, a
   method, or an attribute of a class. A module pattern names a module of the analyzed files or a package holding one, a namespace package
-  without `__init__.py` included. A name of a module (`pkg.db.Session`) needs the module to bind it, in the lists that take names.
+  without `__init__.py` included. In `importers` and `layers`, whose modules a contract judges, it needs a module with a file. A name of a module (`pkg.db.Session`) needs the module to bind it, in the lists that take names.
+- Only project modules can match the `importers`, `layers`, and `relative-imports` of
+  `import-boundaries`, so an entry is judged whatever its first name (`shpo.api.*`), unless that
+  name is a glob (`*.api`). An entry for files the run does not analyze (`tests.*` with `tests`
+  in `exclude`) names nothing.
 - An `entry-packages` entry of `import-boundaries` names project packages, and is judged
   whatever its first name: it needs a package of the analyzed files with a module below it
   ("names no package with modules below it").
+- A `layers` entry that names a module an earlier layer holds is an error, since a module has one
+  layer. Until you fix it, heki judges the module as in both.
 - A `call-owners` or `read-owners` target, or an `invalidators` entry of `invalidation`, whose
   first name is no module of the project may name code outside it (`importlib.invalidate_caches`).
   It is matched when the analyzed files call or read a symbol outside the project it names, and
@@ -394,11 +399,20 @@ error: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-cach
   package whose `__init__.py` holds no code (it is empty, or holds a docstring or comments:
   it binds, imports, and calls nothing) names nothing: `importers = ["plug.plugins"]` guards
   no import of `plug/plugins/a.py`, and the report says that `plug.plugins.*` names the package
-  and the modules below it.
+  and the modules below it. The same holds for a package without an `__init__.py`. An empty
+  package can be imported, so it can be a layer (`"plug.plugins.__init__"` in `layers`).
+- An entry that names a package alone, and leaves out the modules below it, is a warning in the
+  keys where that leaves reports out: `forbidden-writers`, `forbidden-readers`,
+  `forbidden-callers`, `scopes`, `importers`, `layers`, `forbid-imports`, and `relative-imports`:
+  ``warning: `importers` entry `shop.api` of import-boundaries `api` (from heki.toml:3; contract at heki.toml:1) names only `shop/api/__init__.py`, not the 2 modules below it: write `shop.api.*` for all of them, or `shop.api.__init__` if only the package is meant``.
+  In a list of functions or scopes, `{ modules = ["shop.api"] }` says that only the package is
+  meant. The modules that another entry of the list names, such as `shop.*.views`, are not
+  counted, and there is no warning when none is left. There is none either when an entry of the list
+  starts with `shop.api.`, or when another key of the contract names `shop.api.*`.
 - A target naming a submodule of a package (`pkg.api`) names it: an import binds the submodule
   on its package. A namespace package (no `__init__.py`) has no namespace heki reads, so
   `pkg.api` under one names an attribute of a class `pkg`.
-- An entry of `targets`, `scopes`, `importers`, or `producers` is an error when it names nothing
+- An entry of `targets`, `scopes`, `importers`, `layers`, `entry-packages`, or `producers` is an error when it names nothing
   wholly or in part (a name of its `{...}` group, an `exclude` entry of its table). The warnings
   do not fail the run. With `unmatched-contract-entries = "error"` every entry is an error, with
   `"warning"` every entry a warning, and `"ignore"` turns them off. A suppression comment or a
@@ -506,7 +520,8 @@ Modules named one function at a time:
   (`--output-format json`, [inspect-contracts-1](../schemas/inspect-contracts-1.json)) gives
   every contract with its counts and `named_by_module`, every entry with its `key`,
   `entry`, `at` (file, line, group, and reason), `granularity`, `used`, `matches`,
-  `covered_by`, and `package_glob`, and every defaults table with its `kind`, `at`, `tables`,
+  `covered_by`, and `package_glob`, the `layers` of an import boundary with their number of
+  `modules`, the modules `in_no_layer`, and every defaults table with its `kind`, `at`, `tables`,
   and `keys` (each with its `value`, `tables`, `take`, and `others`).
 
 A test over the JSON output can hold the configuration to a rule of the project: each allowance

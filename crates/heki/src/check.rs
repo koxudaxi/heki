@@ -27,8 +27,7 @@ use heki_diagnostics::{
 use heki_effect::{ProjectIndex, ProjectTree};
 use heki_env::problem::INVALID_SYNTAX;
 use heki_env::{
-    Docs, HekiConfig, LintConfig, Problem, Reasons, Setting, Severity, UnmatchedEntries,
-    settings_files,
+    Docs, LintConfig, Problem, Reasons, Setting, Severity, UnmatchedEntries, settings_files,
 };
 use heki_rules::project::{
     CommandPaths, Facts, FileError, Hidden, IndexFacts, Indexed, LeftOutImport, ParsedModule,
@@ -179,9 +178,10 @@ fn read_with_policy(
     overrides: Option<&FxHashMap<PathBuf, String>>,
     since: Option<&SinceDiff>,
 ) -> Result<(ProjectSources, RuleSelection, Option<SummarySnapshot>)> {
+    let config = settings_files::known(analysis.config.as_deref());
     let mut project = Project::read(&ProjectOptions {
         paths,
-        config: settings_files::known(analysis.config.as_deref()),
+        config,
         working_dir: None,
         target_version: analysis.target_version.as_deref(),
         overrides,
@@ -191,7 +191,8 @@ fn read_with_policy(
     if since.is_some() {
         crate::since::apply_inline_policy(&mut project.env.cfg.lint);
     }
-    warn_missing_source_roots(&project.env.cfg, &project.env.root, format);
+    let env = &project.env;
+    crate::settings_notes::warn(&env.cfg, &env.root, config.is_some(), format);
     crate::library_env::warn(&project.env, format);
     let mut selection = selection(selectors, &project)?;
     selection.fail_on_exact = since.is_some();
@@ -205,21 +206,6 @@ fn read_with_policy(
     project.note_data_directories(&selection, snapshot.as_ref(), ProjectTree::disk());
     crate::since::settings_were_read()?;
     Ok((project, selection, snapshot))
-}
-
-/// A warning for each `src` entry that names no path under `root`: module names are taken
-/// below the source roots, so a misspelled entry silently drops the links between files.
-fn warn_missing_source_roots(cfg: &HekiConfig, root: &Path, format: OutputFormat) {
-    for (entry, place) in cfg.src.iter().flatten().zip(&cfg.src_places) {
-        if !entry.is_empty() && !root.join(entry).exists() {
-            log!(
-                format,
-                "warning: `src` entry `{entry}` (from {}:{}) names no path under the project root",
-                place.file,
-                place.line
-            );
-        }
-    }
 }
 
 /// [`load`] with the index `heki check` builds for `analysis`, with `facts`.

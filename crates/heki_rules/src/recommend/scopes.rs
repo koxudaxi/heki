@@ -9,7 +9,7 @@ use heki_env::{
     CallOwnerRule, EffectBoundaryRule, FunctionEntry, FunctionTable, HekiConfig, ReadOwnerRule,
     WriteOwnerRule,
 };
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 /// Whether `function` is a module body (`<module>`), which a scope names only by that name.
 pub(super) fn is_module_body(function: &FuncKey) -> bool {
@@ -28,10 +28,19 @@ pub(super) fn body_reaches_no_blocking_call(m: &&ModuleUse<'_>) -> bool {
     !m.body_blocking
 }
 
+/// The packages above the modules `names`.
+pub(super) fn packages_above<'m>(names: impl Iterator<Item = &'m str>) -> FxHashSet<&'m str> {
+    names
+        .flat_map(|name| name.match_indices('.').map(|(end, _)| &name[..end]))
+        .collect()
+}
+
 /// The `scopes` of a boundary around `members`, the modules at or below `scope`: `scope.*`, the
 /// package with every module below it and their bodies, also those added later, or, when test
 /// code lives below the package, each member by its name, which names its own code and not its
-/// submodules; a member without code (a package with an empty `__init__.py`) has none to name.
+/// submodules. One of `packages`, those with modules below them, is a table
+/// (`{ modules = ["pkg.api"] }`), which says that the modules below it are left out on purpose.
+/// A member without code (a package with an empty `__init__.py`) has none to name.
 /// `bodies` says whether a member's body keeps the wall: a body that does what the wall forbids
 /// (reads the environment, or blocks as the module is imported) is left out by the `exclude` of
 /// a function table (`{ modules = ["pkg.*"], exclude = ["pkg.settings.<module>"] }`), which
@@ -40,7 +49,7 @@ pub(super) fn scope_patterns(
     index: &ProjectIndex,
     scope: &str,
     members: &[&ModuleUse<'_>],
-    holding_tests: bool,
+    (holding_tests, packages): (bool, &FxHashSet<&str>),
     bodies: fn(&&ModuleUse<'_>) -> bool,
 ) -> Vec<FunctionEntry> {
     let modules: Vec<String> = if holding_tests {
@@ -58,10 +67,17 @@ pub(super) fn scope_patterns(
         .map(|m| format!("{}.<module>", m.module))
         .collect();
     if bodies_out.is_empty() {
-        return modules.into_iter().map(FunctionEntry::from).collect();
+        let entry = |module: String| match packages.contains(module.as_str()) {
+            true => table_of(&[module], &[]),
+            false => FunctionEntry::from(module),
+        };
+        return modules.into_iter().map(entry).collect();
     }
-    let table = FunctionTable::of_modules(&modules, &bodies_out);
-    vec![FunctionEntry::Table(Box::new(table))]
+    vec![table_of(&modules, &bodies_out)]
+}
+
+fn table_of(modules: &[String], exclude: &[String]) -> FunctionEntry {
+    FunctionEntry::Table(Box::new(FunctionTable::of_modules(modules, exclude)))
 }
 
 /// Checks generated contract candidates against [`crate::unmatched::ambiguous_entry`], caching

@@ -634,6 +634,16 @@ fn the_pyproject_table_is_added_or_written_in_place_of_the_old_one() {
         "{stderr}"
     );
     assert_eq!(p.read("pyproject.toml"), text);
+    for table in [
+        "# Ours.\n[tool.heki]\n",
+        "[[tool.heki]]\nbaseline = \"old.toml\"\n",
+    ] {
+        p.write("pyproject.toml", table);
+        let (code, _, stderr) = p.heki(&["init", "--yes", "--config", "pyproject.toml"]);
+        assert_eq!(code, 2, "{table}: {stderr}");
+        assert_eq!(p.read("pyproject.toml"), table);
+    }
+    p.write("pyproject.toml", text);
     // The default answer keeps the configuration in the file that holds it.
     let (code, _, stderr) = p.heki(&["init", "--yes", "--force", "--no-recommend"]);
     assert_eq!(code, 0, "{stderr}");

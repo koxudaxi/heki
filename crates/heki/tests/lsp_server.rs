@@ -1873,6 +1873,43 @@ fn lsp_logs_a_contract_entry_that_matches_nothing() {
     lsp.stop(true);
 }
 
+/// A second configuration of the root, which heki does not read, is logged as a warning, as
+/// `heki check` prints it, when the folder loads and when the file appears.
+#[test]
+fn lsp_logs_a_configuration_it_does_not_read() {
+    let p = Project::new("lsp_two_configurations");
+    p.write("heki.toml", "").write("m.py", "x = 1\n");
+    let mut lsp = ready_server(
+        &p,
+        json!({"workspace": {"didChangeWatchedFiles": {"dynamicRegistration": true}}}),
+    );
+    lsp.settle();
+    p.write("pyproject.toml", "[tool.heki.lint]\nselect = []\n");
+    lsp.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({"changes": [{"uri": uri(&p.dir.join("pyproject.toml")), "type": 1}]}),
+    );
+    let log = lsp.log("heki reads `heki.toml` and not the `[tool.heki]` table of `pyproject.toml`");
+    assert_eq!(log["params"]["type"], 2, "{log}");
+    lsp.stop(true);
+}
+
+/// A file the configuration includes is read, however its path is written: only the other one is
+/// logged.
+#[test]
+fn lsp_logs_no_included_file_as_unread() {
+    let p = Project::new("lsp_included_configuration");
+    p.write("app/m.py", "x = 1\n")
+        .write("heki.toml", "include = [\"app/../.heki.toml\"]\n")
+        .write(".heki.toml", "")
+        .write("pyproject.toml", "[tool.heki.lint]\nselect = []\n");
+    let mut lsp = ready_server(&p, json!({}));
+    let log = lsp.log("heki reads `heki.toml` and not");
+    let text = log["params"]["message"].as_str().unwrap();
+    assert!(!text.contains("`.heki.toml`"), "{text}");
+    lsp.stop(true);
+}
+
 /// `lint.unmatched-contract-entries = "error"` logs the entry as an error, as `heki check`
 /// reports it.
 #[test]
