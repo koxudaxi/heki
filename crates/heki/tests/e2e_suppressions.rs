@@ -477,7 +477,7 @@ fn several_unused_codes_of_one_comment_are_one_report() {
         UNUSED,
         "async def handler():\n    return 1  # heki: ignore[EFF101, DATA101]\n",
     );
-    // `DATA101` is opt-in: the run names it, so its code in the comment is judged too.
+    // `DATA101` runs, so its code in the comment is judged too.
     let (code, stdout, _) = p.heki(&[
         "check",
         "--extend-select",

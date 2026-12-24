@@ -31,7 +31,7 @@ A list of diagnostics. Each one has:
 `severity` is `error` for a bug that can be critical (a wrong result, an exception, a lost
 update, a deadlock, an event loop held up for every other task, a broken contract) and `warning`
 for slower code or a bug that is rarely harmful. A heuristic report, and in test code a report of a
-default rule or of a file that does not parse (`invalid-syntax`), is a `warning` unless
+default rule, is a `warning` unless
 `lint.severity` names it, and a report of a contract with `fail = true` or of a rule
 `lint.fail` lists is an `error`. An `error` fails the run.
 

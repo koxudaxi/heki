@@ -45,13 +45,13 @@ def fetch(url, refresh):
 
 ```console
 $ heki check .
-Checked 1 file(s) (3 function(s)) with 8 rule(s) for changes to objects other code holds and blocking calls and other side effects: no reports.
+Checked 1 file(s) (3 function(s)) with 11 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no reports.
 Not shown: 1 heuristic report(s), which may be wrong about the code (`--heuristic` lists them).
 ...
 $ heki check --heuristic .
 app.py:11:12: EFF101 (async-blocking-call) [warning, heuristic] `handler` reaches the blocking call `requests.get` on the event loop
 ...
-Checked 1 file(s) (3 function(s)) with 8 rule(s) for changes to objects other code holds and blocking calls and other side effects: no errors, 1 warning(s) (1 heuristic).
+Checked 1 file(s) (3 function(s)) with 11 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no errors, 1 warning(s) (1 heuristic).
 
 heki check does not fail on 1 report(s) shown now: warnings. `fail-on = "warning"` in the lint settings makes them fail it.
 ...
@@ -68,7 +68,7 @@ async def handler(url, callback):
 
 ```console
 $ heki check --heuristic .
-Checked 1 file(s) (2 function(s)) with 8 rule(s) for changes to objects other code holds and blocking calls and other side effects: no reports.
+Checked 1 file(s) (2 function(s)) with 11 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no reports.
 ...
 $ heki recommend .
 ...
@@ -112,14 +112,15 @@ rewrite there to the author. By default heki shows the exact reports of the defa
 and every violation of a declared contract, the heuristic ones included.
 
 - A heuristic rule is opt-in or a contract rule. An opt-in rule runs when `select` or
-  `extend-select` names its code or name, and then shows every report.
-- The heuristic reports of a default rule are shown with `lint.heuristic = true`
-  (`--heuristic`), or when its code or name is selected.
+  `extend-select` selects it: by its code or name, or by a prefix or `ALL` unless it is
+  experimental.
+- The heuristic reports of a rule are shown with `lint.heuristic = true` (`--heuristic`), or when
+  its code or name is selected.
 - A contract rule runs when its contract is declared, whatever its certainty.
 - On a project with no heki configuration, run without a baseline, a run of `full` or `concise`
   output that leaves heuristic reports out ends with a note saying how many. Once heki is set up,
-  what a run shows is the maintainers' choice, and [`heki recommend`](recommend.md) counts the
-  reports withheld.
+  what a run shows is the maintainers' choice, and the note comes only with `--select` or
+  `--extend-select`. [`heki recommend`](recommend.md) counts the reports withheld on any project.
 - Only an exact report fails a run by default, and in test code no report of a default rule does:
   it is a `warning` there, exact or heuristic. A heuristic report is a `warning`, whatever its
   rule's default severity, and fails the run only with
@@ -133,7 +134,7 @@ and every violation of a declared contract, the heuristic ones included.
 See [Rule selection](configuration.md#rule-selection-toolhekilint). `EFF101`, `EFF102`,
 `EFF103`, `EFF105`, `EFF109`, `EFF116`, `DATA101`, `IMP107`, `MUT101`, `MUT110`, `MUT111`, `MUT114`, `MUT119`, the proven tier of the eight `OPT`
 rewrite rules, and the exact tier of `OPT113` are exact (certified below); the other rules are
-heuristic. `MUT101`, `MUT111`, and the six size-dependent `OPT` rules (`OPT103`, `OPT110`,
+heuristic. `MUT101`, `MUT111`, `OPT113`, and the six size-dependent `OPT` rules (`OPT103`, `OPT110`,
 `OPT111`, `OPT120`, `OPT121`, `OPT130`) are exact and opt-in, for their share of real harm
 (below); `EFF105` is exact and opt-in, as local file I/O is usually fast; `IMP107` is exact,
 experimental, and opt-in.
@@ -331,17 +332,24 @@ Each checked report gets one class:
 | F (false) | The report is wrong about the code. |
 
 "Right about the code" is C, P, and B together; "real harm" is C and P. Real harm is published
-for each rule. It decides only whether an exact rule that reports a bug, or I/O repeated in a
-loop, runs by default: it does when its share of real harm is worth the line it prints, and is
-opt-in otherwise.
+for each rule. It decides only whether an exact rule runs by default. A new exact report of a
+default rule fails `heki check --since`, so the rule has to be worth failing a pull request for:
+at least 10% of its judged reports did real harm, or it has a safe fix that is faster for every
+input, so that `heki check --fix` clears the report.
 
-- `DATA101` and the `OPT` rules are opt-in whatever their share. They report code that is slower
-  in memory and gives the same result, and a run without configuration reports bugs and I/O
-  repeated in a loop. With one of them selected, `heki check --fix` applies its proven rewrites
-  ([Fixes and Safety](fixes.md)). For the `OPT` rules the share is that of their exact reports in
-  their certification runs ([Harm of the exact reports](#harm-of-the-exact-reports)): of the
-  exact reports of the six size-dependent rules, only 2 of the 203 the census classified, and 1
-  of the 233 of the holdout run, were of real harm.
+- `OPT101` and `OPT102` run by default for their fix. None of the 9 reports their certification
+  classed did harm, and none was false.
+- `DATA101` runs by default on narrower evidence. None of its 6 certified exact reports was false,
+  but their harm was not classed. The 40% of real harm in
+  [its measurement](#measurements-of-heuristic-reports) (20 of 50 reports) is of the same loop with
+  a premise open. Each iteration copies the whole frame.
+- `OPT113` is opt-in. Its measurement also gives 40%, but only 2 of its 14 certified exact reports did
+  harm, and it has no fix.
+- The six size-dependent `OPT` rules are opt-in
+  ([Harm of the exact reports](#harm-of-the-exact-reports)): of their exact reports, only 2 of the
+  203 the census classified, and 1 of the 233 of the holdout run, were of real harm.
+- `EFF105` is opt-in although 36% of its exact reports did harm. It reports every local file call
+  in a coroutine, and would be most of what a default run prints.
 - A rule with fewer than 10 exact reports in its certification runs by default on the real bugs
   it found instead: [Rare failures](#rare-failures).
 

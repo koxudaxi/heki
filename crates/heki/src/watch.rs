@@ -13,11 +13,11 @@ use anyhow::Result;
 use heki_diagnostics::{Diagnostic, FileLines, Stylesheet, sort_diagnostics};
 use heki_env::{HekiConfig, Problem};
 use heki_lsp::{EditOutcome, Source, Workspace};
-use heki_rules::RunTexts;
 use heki_rules::project::{
     Facts, FileError, ProjectEnv, ProjectOptions, RunScope, collect_files, display_path,
     exclude_set, rel_posix,
 };
+use heki_rules::{FoldedCount, RunTexts};
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -262,14 +262,12 @@ impl Watcher<'_> {
                 all.len(),
                 report.diags.len()
             );
-            let note = ws.and_then(|ws| {
-                heki_rules::heuristic_hint(
-                    &ws.withheld_heuristic(),
-                    &ws.env.cfg,
-                    ws.baseline_path().is_some(),
-                    None,
-                )
-            });
+            let told = |ws: &&Workspace| {
+                heki_rules::shows_next_steps(&ws.env.cfg, ws.baseline_path().is_some())
+                    || crate::check::selectors(&self.args.analysis).chosen()
+            };
+            let note = (ws.filter(told))
+                .and_then(|ws| heki_rules::heuristic_hint(&withheld_shown(report, ws), true, None));
             crate::color::print_part(note);
         }
         if matches!(self.args.output_format, OutputFormat::Full) {
@@ -313,7 +311,9 @@ fn judged(report: &Report, ws: &Workspace, notices: &mut Notices) -> Result<Vec<
     };
     let root = &ws.env.root;
     let key_path = |p: &Path| rel_posix(p, root);
-    let (cmp, _) = crate::check::compare_with_baseline(bp, baseline, &mut all, &key_path)?;
+    let withheld: Vec<Diagnostic> = ws.withheld_reports().cloned().collect();
+    let reports = (&mut all, &withheld[..]);
+    let (cmp, _) = crate::check::compare_with_baseline(bp, baseline, reports, &key_path)?;
     // A file that cannot be read fails the run: only one that does not parse is a report.
     let (parsed, unparsed): (Vec<_>, Vec<_>) = (ws.modules())
         .filter(|(path, _, _)| !report.errors.contains_key(*path))
@@ -322,17 +322,28 @@ fn judged(report: &Report, ws: &Workspace, notices: &mut Notices) -> Result<Vec<
     let files = (parsed.iter()).map(|(rel, module, _)| (rel.as_str(), *module));
     let scope = RunScope::new(root, ws.walked(), files);
     let unparsed = (unparsed.into_iter()).map(|(rel, module, _)| (module.to_owned(), rel));
-    let withheld: Vec<Diagnostic> = ws.withheld_reports().cloned().collect();
     let run = BaselineRun {
         path: bp,
         baseline,
-        key_path: &key_path,
         run: ws.rules_run(),
         scope: &scope,
         unparsed: &Unparsed::new(unparsed),
     };
-    run.judge(&cmp, &withheld, &|_, _| true, notices);
+    run.judge(&cmp, &|_, _| true, notices);
     Ok(all)
+}
+
+/// The reports `ws` withholds that the watch would show beside those of `report` if it withheld
+/// none.
+fn withheld_shown(report: &Report, ws: &Workspace) -> FoldedCount {
+    let counted = ws.withheld_heuristic();
+    let Some((_, baseline)) = ws.baseline().filter(|_| counted.shown() > 0) else {
+        return counted;
+    };
+    let all: Vec<Diagnostic> = report.diags.values().flatten().cloned().collect();
+    let withheld: Vec<Diagnostic> = ws.withheld_reports().cloned().collect();
+    let key_path = |p: &Path| rel_posix(p, &ws.env.root);
+    FoldedCount::of(&baseline.past_entries(&all, &withheld, &key_path))
 }
 
 /// The error of each file that could not be read, parsed, or checked when it was last looked at:

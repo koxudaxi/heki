@@ -36,6 +36,7 @@ pub enum RulePolicy {
 /// The reason of a rule the configuration ignores: `ignore` wins over `extend-select`, so naming
 /// it shows none of its reports.
 const IGNORED: &str = "the configuration ignores it";
+const NO_REPORTS: &str = "no reports here";
 
 /// The least share of real harm, in percent, a published measurement of a rule the block
 /// enables may show.
@@ -224,6 +225,11 @@ pub(super) fn recount(rules: &mut [RuleAdvice], inputs: &Inputs<'_>) {
             advice.exact = verified.exact;
             advice.heuristic = verified.heuristic;
             advice.baseline = verified.baseline;
+        } else {
+            // The rule runs already, and with the block it withholds nothing to name it for.
+            (advice.reports, advice.exact, advice.heuristic) = (Some(0), 0, 0);
+            advice.baseline = (inputs.baseline).map(|b| split(b, inputs.files, &[], &[]));
+            (advice.in_block, advice.reason) = (false, NO_REPORTS.to_owned());
         }
     }
     order(rules);
@@ -233,8 +239,7 @@ fn advice(inputs: &Inputs<'_>, rule: &'static RuleMeta) -> Option<RuleAdvice> {
     let current = inputs.current;
     let enabled_now = current.is_enabled(rule.code);
     let policy = policy(rule.code);
-    // A rule comparing with the summary snapshot that runs now has nothing more to show.
-    let shows_all = policy == RulePolicy::Snapshot || !current.withholds_heuristic(rule.code);
+    let shows_all = !current.withholds_heuristic(rule.code);
     if policy == RulePolicy::Contract || (enabled_now && shows_all) {
         return None;
     }
@@ -256,10 +261,6 @@ fn advice(inputs: &Inputs<'_>, rule: &'static RuleMeta) -> Option<RuleAdvice> {
         reason: String::new(),
         caveats: Vec::new(),
     };
-    if policy == RulePolicy::Snapshot {
-        advice.reason = snapshot_reason(current, rule.code, inputs.snapshot_state);
-        return Some(advice);
-    }
     // What naming the rule adds: all its reports, or the heuristic ones it withholds now.
     let (shown, added): (Vec<&Diagnostic>, Vec<&Diagnostic>) = inputs
         .discovery
@@ -268,6 +269,10 @@ fn advice(inputs: &Inputs<'_>, rule: &'static RuleMeta) -> Option<RuleAdvice> {
         .partition(|d| enabled_now && d.certainty == Certainty::Exact);
     if enabled_now && added.is_empty() {
         return None;
+    }
+    if policy == RulePolicy::Snapshot {
+        advice.reason = snapshot_reason(current, rule.code, inputs.snapshot_state);
+        return Some(advice);
     }
     let added_printed = printed(added.iter().map(|d| (*d).clone()));
     advice.exact = added_printed
@@ -372,7 +377,7 @@ fn decide(
         return out("experimental");
     }
     if advice.reports == Some(0) {
-        return out("no reports here");
+        return out(NO_REPORTS);
     }
     if policy != RulePolicy::Enable {
         return match rule.consequence {

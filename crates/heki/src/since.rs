@@ -379,26 +379,26 @@ impl ResolvedSince {
         }
     }
 
-    /// How many of `withheld`, which the run of `all` withholds, the base did not have, counted as
-    /// output prints them. A base that was not analyzed for other reports is not for these: they
-    /// are then those of the changed files. Empty when the run does not print the count (`told`).
+    /// How many of `past`, the reports of `withheld` no baseline entry allows, the base did not
+    /// have, counted as output prints them. The run of `all` withholds `withheld`. A base that was
+    /// not analyzed for other reports is not for these: they are then those of the changed files.
+    /// Empty when the run does not print the count (`told`).
     pub(crate) fn withheld(
         &self,
-        withheld: &[Diagnostic],
+        (mut past, withheld): (Vec<Diagnostic>, &[Diagnostic]),
         all: &[Diagnostic],
         project: &ProjectSources<()>,
         told: bool,
     ) -> FoldedCount {
-        if !told || withheld.is_empty() {
+        if !told || past.is_empty() {
             return FoldedCount::default();
         }
-        let mut new = withheld.to_vec();
         if let Some(Ok([_, old])) = self.base.reports.get() {
-            self.leave_out(&mut new, &[all, withheld].concat(), old, project);
+            self.leave_out(&mut past, &[all, withheld].concat(), old, project);
         } else {
-            new.retain(|d| self.in_changed_files(d));
+            past.retain(|d| self.in_changed_files(d));
         }
-        FoldedCount::of(new.iter())
+        FoldedCount::of(past.iter())
     }
 }
 

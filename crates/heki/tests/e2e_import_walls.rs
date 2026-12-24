@@ -64,7 +64,7 @@ fn recommended(p: &Project) -> Value {
     let (code, stdout, stderr) = p.heki(&["recommend", "--output-format", "json"]);
     assert_eq!(code, 0, "{stderr}");
     let report = serde_json::from_str(&stdout).unwrap();
-    let schema = serde_json::from_str(&repo_file("docs/schemas/recommend-3.json")).unwrap();
+    let schema = serde_json::from_str(&repo_file("docs/schemas/recommend-4.json")).unwrap();
     assert_eq!(common::schema::errors(&schema, &report), [""; 0]);
     report
 }

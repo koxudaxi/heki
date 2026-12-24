@@ -39,7 +39,7 @@ use std::ops::ControlFlow;
 use std::path::Path;
 
 /// The [`fix_note`] of a rewrite `heki check --fix` applies whenever its rule is selected.
-const DEFAULT_FIX_NOTE: &str = " [safe fix: `heki check --fix` with the rule selected]";
+const DEFAULT_FIX_NOTE: &str = " [safe fix: `heki check --fix`]";
 /// The [`fix_note`] of a proven-safe rewrite heki applies under no option.
 const BY_HAND_NOTE: &str = " [proven safe; rewrite it by hand]";
 

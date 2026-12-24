@@ -309,7 +309,7 @@ fn a_symbol_naming_no_single_function_exits_2_with_an_error_object() {
 fn a_file_that_does_not_parse_leaves_the_report_incomplete() {
     let p = users_project("inspect_incomplete");
     p.write("pkg/broken.py", "def f(:\n");
-    let report = "pkg/broken.py:1:7: invalid-syntax [error] syntax error: Expected a parameter or the end of the parameter list (2 error(s))\n  |\n1 | def f(:\n  |       ^\n  = help: fix the syntax error, or exclude the file with `extend-exclude`\n";
+    let report = "pkg/broken.py:1:7: invalid-syntax [error] syntax error: Expected a parameter or the end of the parameter list (2 error(s))\n  |\n1 | def f(:\n  |       ^\n  = help: fix the syntax error\n";
     let (code, v, err) = inspect(&p, &["fetch"]);
     assert_eq!(code, 0, "{err}");
     assert_eq!(v["complete"], false);
