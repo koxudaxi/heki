@@ -20382,10 +20382,11 @@ fn steps_independent() -> Vec<Step> {
 /// an attribute that only the packages have is one of the table.
 fn steps_named_siblings() -> Vec<Step> {
     let config = format!(
-        "{CONFIG}\n[[tool.heki.import-boundaries]]\nname = \"apart\"\nindependent = [\"pkg.kin.{{domain}}.*\"]\n\n[[tool.heki.write-owners]]\nname = \"kin-state\"\ntargets = [\"pkg.kin.{{domain}}.model.State.*\"]\nallowed-writers = [\"pkg.kin.{{domain}}.store.*\"]\n"
+        "{CONFIG}\n[[tool.heki.import-boundaries]]\nname = \"apart\"\nindependent = [\"pkg.kin.{{domain}}.*\"]\nunresolved = \"report\"\n\n[[tool.heki.write-owners]]\nname = \"kin-state\"\ntargets = [\"pkg.kin.{{domain}}.model.State.*\"]\nallowed-writers = [\"pkg.kin.{{domain}}.store.*\"]\n"
     );
     let model = "class State:\n    kin_total = 0\n".to_owned();
     let store = "import pkg.kin.b.model\n\n\ndef put(state) -> None:\n    state.kin_total = 1\n";
+    let load = "def load(name):\n    return __import__(name)\n".to_owned();
     let loose = "def reset(state) -> None:\n    state.kin_total = 0\n".to_owned();
     vec![
         Step::new(
@@ -20393,12 +20394,14 @@ fn steps_named_siblings() -> Vec<Step> {
             vec![
                 Action::Create("pkg/kin/a/model.py", model.clone()),
                 Action::Create("pkg/kin/a/store.py", store.to_owned()),
+                Action::Create("pkg/kin/a/load.py", load),
                 Action::Create("pkg/kin_loose.py", loose),
                 Action::Configure(config),
             ],
         )
         .reported("pkg/kin_loose.py", &[(2, "MUT205")])
         .absent(&[
+            ("pkg/kin/a/load.py", "IMP202"),
             ("pkg/kin/a/store.py", "IMP201"),
             ("pkg/kin/a/store.py", "MUT205"),
         ]),
@@ -20407,7 +20410,10 @@ fn steps_named_siblings() -> Vec<Step> {
             vec![Action::Create("pkg/kin/b/model.py", model.clone())],
         )
         .reported("pkg/kin/a/store.py", &[(1, "IMP201")])
-        .present(&[("pkg/kin_loose.py", "MUT205")]),
+        .present(&[
+            ("pkg/kin/a/load.py", "IMP202"),
+            ("pkg/kin_loose.py", "MUT205"),
+        ]),
         Step::new(
             "a class outside the packages has it",
             vec![Action::Create("pkg/kin_other.py", model)],
@@ -20421,12 +20427,16 @@ fn steps_named_siblings() -> Vec<Step> {
             ],
         )
         .reported("pkg/kin_loose.py", &[(2, "MUT205")])
-        .absent(&[("pkg/kin/a/store.py", "IMP201")]),
+        .absent(&[
+            ("pkg/kin/a/load.py", "IMP202"),
+            ("pkg/kin/a/store.py", "IMP201"),
+        ]),
         Step::new(
             "the files and the contracts are restored",
             vec![
                 Action::Delete("pkg/kin/a/model.py"),
                 Action::Delete("pkg/kin/a/store.py"),
+                Action::Delete("pkg/kin/a/load.py"),
                 Action::Delete("pkg/kin_loose.py"),
                 Action::Configure(CONFIG.to_owned()),
             ],

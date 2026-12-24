@@ -682,6 +682,29 @@ message = \"ask {domain}\"
     assert_eq!(apart["violations"], 2, "{apart:#}");
 }
 
+/// One entry has nothing to be apart from, so an import heki cannot name breaks nothing there. A
+/// name may have one value so far, in `independent` alone: `layers` are two or more as written.
+#[test]
+fn one_entry_is_independent_of_nothing() {
+    let p = Project::new("names_one_entry");
+    let load = [(
+        "open.py",
+        "def load(name: str) -> object:\n    return __import__(name)\n",
+    )];
+    let list = |key: &str| {
+        format!(
+            "[[import-boundaries]]\nname = \"apart\"\n{key} = [\"org.{{domain}}.*\"]\nunresolved = \"report\"\n"
+        )
+    };
+    p.write("heki.toml", &list("independent"));
+    packages(&p, &["a"], &load);
+    assert_eq!(told(&p), [""; 0]);
+    packages(&p, &["b"], &load);
+    assert_eq!(told(&p).len(), 2);
+    let said = error(&p, &list("layers"));
+    assert!(said.contains("list two layers or more"), "{said}");
+}
+
 /// A module that two of the entries name, also two that a name stands for, is an error, told once;
 /// and so is an entry that holds only some of the names.
 #[test]

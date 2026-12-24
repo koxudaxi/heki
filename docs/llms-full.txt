@@ -7196,7 +7196,8 @@ shop/sales/order.py:1:8: IMP201 (import-boundary-violation) [error] `<module>` i
 - An entry is written as one of `layers` is, and a table or a group that lists several modules is
   one entry. The table stands for one contract for each entry: its modules as `importers`, the
   modules of all other entries as `forbid-imports`.
-- `independent = ["shop.{domain}.*"]` lists every package below `shop`, a new one too. An entry with
+- `independent = ["shop.{domain}.*"]` lists every package below `shop`, a new one too. While there is
+  one package, no import breaks the contract. An entry with
   a name between two dots stands for one entry for each package at its place, in `allow-imports` and
   `exclude` as well, and entries without a name may stand beside it. All of them are independent of
   each other: `["shop.{domain}.api.*", "shop.{domain}.jobs.*"]` also keeps the `api` of one package

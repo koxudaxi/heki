@@ -204,7 +204,8 @@ impl LayerStep {
         };
         let (relation, first) = match layers.list {
             LAYERS => (Relation::Above, 1),
-            _ => (Relation::Others, 0),
+            // The one entry a name gives so far has no other to import.
+            _ => (Relation::Others, usize::from(layers.contracts.len() == 1)),
         };
         let step = |(layer, &(contract, place))| {
             let step = Self {
