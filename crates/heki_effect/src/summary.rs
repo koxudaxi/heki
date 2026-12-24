@@ -12288,11 +12288,10 @@ impl<'a> Extractor<'a> {
                         ..CallSite::project(key, call.span, loop_depth, Vec::new(), Some(class))
                     });
                 }
-                // Each validator runs, so none is an alternative of another.
-                for (validator, always) in self.validators_of(bb, symbol, call) {
+                for validator in self.validators_of(bb, symbol, call) {
                     let target = CallTarget::Project(vec![validator]);
                     let mut site = self.site(bb, target, false, call.span);
-                    site.complete &= always;
+                    site.complete = false;
                     self.sites.push(site);
                 }
                 if self.opt_in.unawaited_handoffs {

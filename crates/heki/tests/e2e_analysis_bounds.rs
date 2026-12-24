@@ -26553,46 +26553,6 @@ fn many_returns_of_one_wrapper_stay_linear() {
     );
 }
 
-/// Two validators of many fields, on a model built at many calls: the fields are compared once
-/// for the class.
-#[test]
-fn many_constructions_of_a_model_with_many_validated_fields_stay_linear() {
-    let shape = |n: usize| {
-        let fields = |prefix: &str| {
-            let named: Vec<String> = (0..n).map(|i| format!("\"{prefix}{i}\"")).collect();
-            named.join(", ")
-        };
-        let mut lines = vec![
-            "import time".to_owned(),
-            "from pydantic import BaseModel, field_validator".to_owned(),
-            "class Wide(BaseModel):".to_owned(),
-        ];
-        for prefix in ["a", "b"] {
-            for i in 0..n {
-                lines.push(format!("    {prefix}{i}: str"));
-            }
-            lines.push(format!("    @field_validator({})", fields(prefix)));
-            lines.push("    @classmethod".to_owned());
-            lines.push(format!("    def check_{prefix}(cls, value):"));
-            lines.push("        time.sleep(1)".to_owned());
-            lines.push("        return value".to_owned());
-        }
-        for i in 0..n {
-            lines.push(format!("async def build_{i}(data):"));
-            lines.push("    Wide(**data)".to_owned());
-        }
-        let p = Project::new(&format!("bounds_validated_fields_{n}"));
-        p.write("m.py", &(lines.join("\n") + "\n"));
-        p
-    };
-    let found = check_linear(2000, shape);
-    assert!(
-        found
-            .iter()
-            .any(|d| d["rule_code"] == "EFF101" && d["certainty"] == "exact")
-    );
-}
-
 /// A model with as many validators as heki follows, built at many calls.
 #[test]
 fn many_constructions_of_a_model_with_many_validators_stay_linear() {

@@ -203,26 +203,7 @@ const RETRIES: Decorator = Decorator {
     ..REPLACES
 };
 
-/// A pydantic validator: the class holds a proxy whose attributes are those of the function, or
-/// of the `classmethod` pydantic makes of it, so a call on the class may bind `cls` too.
-const VALIDATES: Decorator = Decorator {
-    keeps_arguments: false,
-    annotations: ReadsAnnotations::Unknown,
-    written: Written::Called,
-    ..KEEPS
-};
-
 const BACKOFF: &[&str] = &["backoff", "backoff._decorator"];
-
-/// The modules pydantic hands its validator decorators out of, those of version 1 included.
-pub(crate) const PYDANTIC_VALIDATORS: &[&str] = &[
-    "pydantic",
-    "pydantic.functional_validators",
-    "pydantic.class_validators",
-    "pydantic.deprecated.class_validators",
-    "pydantic.v1",
-    "pydantic.v1.class_validators",
-];
 
 /// `sleep` may be a coroutine function, which makes the wrapper of a plain function a coroutine
 /// function too, and `retry_error_callback` gives a call that failed each time a result.
@@ -512,27 +493,6 @@ pub(crate) const DECORATORS: &[Decorator] = &[
         annotations: ReadsAnnotations::Unknown,
         written: Written::Either,
         ..KEEPS
-    },
-    Decorator {
-        name: "field_validator",
-        modules: Some(PYDANTIC_VALIDATORS),
-        ..VALIDATES
-    },
-    Decorator {
-        name: "model_validator",
-        modules: Some(PYDANTIC_VALIDATORS),
-        ..VALIDATES
-    },
-    Decorator {
-        name: "validator",
-        modules: Some(PYDANTIC_VALIDATORS),
-        ..VALIDATES
-    },
-    Decorator {
-        name: "root_validator",
-        modules: Some(PYDANTIC_VALIDATORS),
-        written: Written::Either,
-        ..VALIDATES
     },
 ];
 

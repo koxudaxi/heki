@@ -167,8 +167,8 @@ use models::{
     ClassBinds, MODEL_CONFIG, PYDANTIC_MODELS, field_is_frozen, len_caps, record_validators,
     runs_no_subclass_check,
 };
-pub use models::{ClassValidators, FirstParam, RequiredField, Validator, ValidatorRuns};
-pub(crate) use models::{MODEL_BASES, ModelInput, ValidatorRun, first_param};
+pub use models::{FirstParam, Validator};
+pub(crate) use models::{MODEL_BASES, first_param};
 pub use returns::{CallItems, NoItems, PassedArgument, PassedItems, ReturnFact, ReturnedItems};
 pub use sentinels::object_sentinel_calls;
 pub(crate) use type_names::{dotted_text, type_expression_text};
@@ -3496,7 +3496,7 @@ pub struct SparseDecls {
     /// The validators the module's pydantic models declare, sorted by class
     /// ([`ProjectDecls::validators_run`]).
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
-    pub validators: Box<[ClassValidators]>,
+    pub validators: Box<[Validator]>,
 }
 
 /// A member the code of a module reads off an object it names (`Store.export`), to bind it in a
@@ -17343,7 +17343,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     // `init_step` reads which `def`s of a class body run (`ClassDecl::defined_on`).
     class_body_facts(input, &mut decls);
     len_caps(input, &mut decls);
-    record_validators(input, &mut decls);
+    record_validators(input.ir, &mut decls);
     init_containers::init_containers(input, &mut decls);
     chained_methods::chained_methods(input, &mut decls, kb);
     let rebinding = class_attrs_rebound(input, &decls, &import_targets, kb);

@@ -6782,57 +6782,36 @@ fn steps_decorator_name_bound_in_a_class() -> Vec<Step> {
     ]
 }
 
-/// The validators of a model of another module (`SparseDecls::validators`), its fields'
-/// defaults, and its bases.
+/// The validators of a model of another module (`SparseDecls::validators`), and its bases.
 fn steps_validators_of_a_model() -> Vec<Step> {
     const MODEL: &str = "import time\n\nfrom pydantic import BaseModel, field_validator\n\n\nclass Base(BaseModel):\n    pass\n\n\nclass User(Base):\n    email: str\n\n    @field_validator(\"email\")\n    @classmethod\n    def check(cls, value):\n        time.sleep(1)\n        return value\n";
     const USE: &str =
         "from pkg.valmod_model import User\n\n\nasync def handler(email):\n    User(email=email)\n";
-    let defaulted = MODEL.replace("email: str", "email: str = \"\"");
     let removed = MODEL.replace("    @field_validator(\"email\")\n", "");
     let no_model = MODEL.replace("class Base(BaseModel):", "class Base:");
-    let assigned = MODEL.replace(
-        "    pass\n",
-        "    _skip = field_validator(\"email\", mode=\"wrap\")(print)\n",
-    );
     let overriding = format!(
-        "{}\n\nclass User(Full):\n    def check(cls, value):\n        time.sleep(1)\n        return value\n",
+        "{}\n\nclass User(Full):\n    def check(cls, value):\n        return value\n",
         MODEL.replace("class User(", "class Full(")
     );
+    const WAITS: Reported = &[(5, "EFF101 [heuristic]")];
     let is = |label, text: &str, reported| {
         Step::new(label, vec![save("pkg/valmod_model.py", text)])
             .reported("pkg/valmod_use.py", reported)
     };
     vec![
         Step::new(
-            "the field is required",
+            "the validator waits",
             vec![
                 Action::Create("pkg/valmod_model.py", MODEL.to_owned()),
                 Action::Create("pkg/valmod_use.py", USE.to_owned()),
             ],
         )
-        .reported("pkg/valmod_use.py", &[(5, "EFF101")]),
-        is(
-            "the field gets a default",
-            &defaulted,
-            &[(5, "EFF101 [heuristic]")],
-        ),
-        is("the field is required again", MODEL, &[(5, "EFF101")]),
+        .reported("pkg/valmod_use.py", WAITS),
         is("the method is no validator", &removed, &[]),
-        is("the method is a validator again", MODEL, &[(5, "EFF101")]),
+        is("the method is a validator again", MODEL, WAITS),
         is("the base is no model", &no_model, &[]),
-        is("the base is a model again", MODEL, &[(5, "EFF101")]),
-        is(
-            "the base binds another validator of the field",
-            &assigned,
-            &[(5, "EFF101 [heuristic]")],
-        ),
-        is("the base binds none again", MODEL, &[(5, "EFF101")]),
-        is(
-            "a subclass overrides the validator without a decorator",
-            &overriding,
-            &[(5, "EFF101 [heuristic]")],
-        ),
+        is("the base is a model again", MODEL, WAITS),
+        is("a subclass overrides the validator", &overriding, &[]),
     ]
 }
 
