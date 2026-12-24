@@ -67,9 +67,6 @@ const FUNCTION: &str = "function";
 /// imported module pattern, which take import pair tables.
 const PAIR_LISTS: [(&str, &str); 1] = [("import-boundaries", EXCLUDE)];
 
-/// The key of the import boundaries whose entries are layers, module patterns and tables of them.
-pub(crate) const LAYERS: (&str, &str) = ("import-boundaries", "layers");
-
 /// The key whose entries are entries of the table's own list, removed from its selection.
 pub(crate) const EXCLUDE: &str = "exclude";
 
@@ -121,8 +118,8 @@ pub(crate) fn takes_tables(key: &str) -> bool {
         .chain(&FUNCTION_LISTS)
         .chain(&ATTRIBUTE_LISTS)
         .chain(&PAIR_LISTS)
-        .chain([&LAYERS])
         .any(|&(_, k)| k == key)
+        || crate::layers::holds_layers(key)
 }
 
 /// Whether the key `key` of a `contract` table (or its defaults table) takes tables: selector
@@ -131,7 +128,7 @@ pub(crate) fn takes_tables(key: &str) -> bool {
 pub(crate) fn takes_tables_in(contract: &str, key: &str) -> bool {
     kind_of(contract, key).is_some()
         || PAIR_LISTS.contains(&(contract, key))
-        || LAYERS == (contract, key)
+        || holds_layers(contract, key)
 }
 
 /// Whether the key `key` of a `contract` table takes tables of module names: a list of
@@ -143,6 +140,12 @@ pub fn takes_names_tables(contract: &str, key: &str) -> bool {
 /// Whether the key `key` of a `contract` table takes function tables.
 pub fn takes_function_tables(contract: &str, key: &str) -> bool {
     kind_of(contract, key) == Some(Kind::Function)
+}
+
+/// Whether the entries of the key `key` of a `contract` table are layers, module patterns and
+/// tables of them.
+fn holds_layers(contract: &str, key: &str) -> bool {
+    contract == "import-boundaries" && crate::layers::holds_layers(key)
 }
 
 /// What the entries of the key `key` of a `contract` table (or its defaults table) select,
@@ -173,7 +176,7 @@ pub(crate) fn check_table(contract: &str, key: &str, table: &toml::Table) -> Res
         Some(Kind::Function) => function_table(table).map(drop),
         Some(Kind::Attribute) if is_names_table(table) => names_table(table).map(drop),
         Some(Kind::Attribute) => attribute_table(table).map(drop),
-        None if LAYERS == (contract, key) => crate::layers::layer_table(table).map(drop),
+        None if holds_layers(contract, key) => crate::layers::layer_table(table).map(drop),
         None => PAIR_LISTS
             .contains(&(contract, key))
             .then_some(table)

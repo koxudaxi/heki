@@ -1,0 +1,798 @@
+//! What `heki inspect --contracts` says each contract checked: the definitions it guards, the places
+//! heki tied to it, those it could not tie, and those that break it.
+
+mod common;
+
+use common::Project;
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+
+/// The JSON of `heki inspect --contracts ARGS`.
+fn inspected(p: &Project, args: &[&str]) -> Value {
+    let mut all = vec!["inspect", "--contracts", "--output-format", "json"];
+    all.extend(args);
+    let (code, out, err) = p.heki(&all);
+    assert_eq!(code, 0, "{out}{err}");
+    serde_json::from_str(&out).unwrap()
+}
+
+/// `[definitions, checked, unresolved, violations]` of `counts`, a contract or the total.
+fn numbers(counts: &Value) -> [Value; 4] {
+    [
+        "matched_definitions",
+        "checked_sites",
+        "unresolved_sites",
+        "violations",
+    ]
+    .map(|key| {
+        let count = counts.get(key);
+        count.unwrap_or_else(|| panic!("{key}: {counts}")).clone()
+    })
+}
+
+/// [`numbers`] of the only contract of the project.
+fn counted(p: &Project) -> [Value; 4] {
+    let report = inspected(p, &[]);
+    assert_eq!(report["contracts"].as_array().unwrap().len(), 1);
+    numbers(&report["contracts"][0])
+}
+
+/// The reports of `code` in a `heki check` of the project.
+fn reports(p: &Project, code: &str) -> Vec<Value> {
+    let args = [
+        "--output-format",
+        "json",
+        "--extend-select",
+        "MUT205,MUT206,MUT207,IMP202",
+    ];
+    let (exit, out, err) = p.check(&args);
+    assert!(exit == 0 || exit == 1, "{exit}: {out}{err}");
+    let mut found: Vec<Value> = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"));
+    found.retain(|d| d["rule_code"] == code);
+    found
+}
+
+/// The places the reports of `code` stand for in a `heki check` of the project.
+fn reported(p: &Project, code: &str) -> u64 {
+    (reports(p, code).iter())
+        .map(|d| d.get("sites").map_or(1, |sites| sites.as_u64().unwrap()))
+        .sum()
+}
+
+/// Where the reports of `code` in a `heki check` of the project are, each place once.
+fn reported_at(p: &Project, code: &str) -> BTreeSet<(String, u64)> {
+    (reports(p, code).iter())
+        .map(|d| {
+            let start = d["span"]["start"].as_u64().unwrap();
+            (d["path"].as_str().unwrap().to_owned(), start)
+        })
+        .collect()
+}
+
+/// A small generator of numbers, the same for the same seed.
+struct Drawn(u64);
+
+impl Drawn {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 = (self.0.wrapping_mul(6_364_136_223_846_793_005))
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) as usize % n
+    }
+}
+
+const MODEL: &str = "\
+class Order:
+    def __init__(self) -> None:
+        self.status = 'new'
+        self._fill()
+
+    def _fill(self) -> None:
+        self.status = 'filled'
+        print(self.status)
+        self.close()
+
+    def reset(self) -> None:
+        self.status = 'new'
+        print(self.status)
+
+    def close(self) -> None:
+        print('closed')
+
+    def finish(self) -> None:
+        self.close()
+
+
+class Cart:
+    def __init__(self) -> None:
+        self.status = 'open'
+
+    def close(self) -> None:
+        print('closed')
+";
+
+/// Functions that write, read, and call what the contracts guard, each on an object heki knows or
+/// does not know. A private helper has one caller, so that each place is reported once.
+const FUNCTIONS: [&str; 12] = [
+    "def f@(o: Order) -> None:\n    o.status = 'x'\n",
+    "def f@(o):\n    o.status = 'x'\n",
+    "def f@(o: Order) -> None:\n    print(o.status)\n    o.close()\n",
+    "def f@(o):\n    print(o.status)\n    o.close()\n",
+    "def f@() -> Order:\n    o = Order()\n    o.status = 'x'\n    return o\n",
+    "def _h@(o: Order) -> None:\n    o.status = 'x'\n    o.status = 'y'\n    print(o.status)\n    o.close()\n\n\ndef f@(o: Order) -> None:\n    _h@(o)\n",
+    "def _h@(o):\n    o.status = 'x'\n    print(o.status)\n    o.close()\n\n\ndef f@(o: Order) -> None:\n    _h@(o)\n",
+    "def f@(orders: list[Order]) -> None:\n    for o in orders:\n        o.status = 'x'\n        o.close()\n",
+    "def f@(o: Cart) -> None:\n    o.status = 'x'\n    print(o.status)\n    o.close()\n",
+    "def f@(orders) -> None:\n    for o in orders:\n        o.status += 'x'\n",
+    "def f@(o: Order) -> None:\n    def inner() -> None:\n        o.status = 'x'\n        o.close()\n\n    inner()\n",
+    "def _h@(o):\n    o.status = 'x'\n    o.close()\n\n\ndef f@(o) -> None:\n    _h@(o)\n",
+];
+
+/// A project of functions drawn from [`FUNCTIONS`] in four modules.
+fn drawn(name: &str, seed: u64) -> Project {
+    let p = Project::new(name);
+    p.write("app/__init__.py", "").write("app/model.py", MODEL);
+    let mut next = Drawn(seed);
+    for m in 0..4 {
+        let mut text = "from app.model import Cart, Order\n".to_owned();
+        for f in 0..5 {
+            let function = FUNCTIONS[next.below(FUNCTIONS.len())];
+            text += &format!("\n\n{}", function.replace('@', &f.to_string()));
+        }
+        p.write(&format!("app/m{m}.py"), &text);
+    }
+    p
+}
+
+/// `checked_sites` of an owner contract are the places it reports when it allows nobody, and
+/// `unresolved_sites` those it reports with `unresolved = "report"`: over drawn projects, for each
+/// kind and each setting that decides which place is judged where.
+#[test]
+fn the_places_counted_are_those_a_contract_reports() {
+    let kinds = [
+        (
+            "write-owners",
+            "app.model.Order.status",
+            "writers",
+            ["MUT201", "MUT205"],
+        ),
+        (
+            "read-owners",
+            "app.model.Order.status",
+            "readers",
+            ["MUT203", "MUT206"],
+        ),
+        (
+            "call-owners",
+            "app.model.Order.close",
+            "callers",
+            ["MUT204", "MUT207"],
+        ),
+    ];
+    let mut all = [0, 0, 0];
+    for seed in 0..6 {
+        let p = drawn("coverage_oracle", seed);
+        for (kind, target, who, [tied, untied]) in kinds {
+            for unresolved in ["unique", "ignore", "report"] {
+                let config = |keys: &str, unresolved: &str| {
+                    p.write(
+                        "heki.toml",
+                        &format!(
+                            "[[{kind}]]\nname = \"guard\"\ntargets = [\"{target}\"]\nunresolved = \"{unresolved}\"\n{keys}\n"
+                        ),
+                    );
+                };
+                let judged = ["", "attribution = \"lexical\"\n"][next_of(seed, unresolved)];
+                let allowed = format!(
+                    "{judged}allowed-{who} = [\"app.m0.*\", \"app.m1.f1\"]\nown-receiver = \"allow\""
+                );
+                config(judged, unresolved);
+                let checked = reported(&p, tied);
+                config(&allowed, "report");
+                let unseen = reported(&p, untied);
+                config(&allowed, unresolved);
+                let broken = reported(&p, tied);
+                let what = format!("seed {seed} {kind} {unresolved} {judged}");
+                assert_eq!(
+                    counted(&p),
+                    [json!(1), json!(checked), json!(unseen), json!(broken)],
+                    "{what}"
+                );
+                // A contract that forbids some functions judges the others too.
+                config(
+                    &format!("{judged}forbidden-{who} = [\"app.m2.*\"]"),
+                    unresolved,
+                );
+                assert_eq!(counted(&p)[1], json!(checked), "{what}");
+                for (sum, count) in all.iter_mut().zip([checked, unseen, broken]) {
+                    *sum += count;
+                }
+            }
+        }
+    }
+    assert!(all.iter().all(|&sum| sum > 100), "{all:?}");
+}
+
+/// Which attribution a drawn project is judged by.
+fn next_of(seed: u64, unresolved: &str) -> usize {
+    (seed as usize + unresolved.len()) % 2
+}
+
+/// The import statements a contract judges are those it reports when it allows none, less those
+/// whose module heki cannot name. One that follows the imports judges the same statements of its
+/// importers, and by what they lead to too: a statement may be both judged and unresolved.
+#[test]
+fn the_imports_counted_are_those_a_contract_judges() {
+    let imports = [
+        "import json",
+        "import app.m0",
+        "from app.m1 import f",
+        "from app import m2",
+        "import importlib\n\n\ndef load(name: str) -> None:\n    importlib.import_module(name)\n    importlib.import_module('app.' + name)\n    importlib.import_module('json.' + name)",
+        "def late() -> None:\n    import app.m3",
+        "import typing\n\nif typing.TYPE_CHECKING:\n    import app.m0",
+        "import app.free",
+    ];
+    let mut all = [0, 0, 0];
+    for seed in 0..8 {
+        let p = Project::new("coverage_imports");
+        p.write("app/__init__.py", "")
+            .write("app/free.py", "import app.m2\n");
+        let mut next = Drawn(seed);
+        for m in 0..5 {
+            let text: Vec<&str> = (0..3).map(|_| imports[next.below(imports.len())]).collect();
+            p.write(
+                &format!("app/m{m}.py"),
+                &(text.join("\n") + "\n\n\nf = 1\n"),
+            );
+        }
+        let config = |keys: &str| {
+            p.write(
+                "heki.toml",
+                &format!("[[import-boundaries]]\nname = \"guard\"\n{keys}\n"),
+            );
+        };
+        let importers = "importers = [\"app.m*\"]\nexclude = [\"app.m4\"]";
+        config(&format!("{importers}\nunresolved = \"report\""));
+        let every = &reported_at(&p, "IMP201") | &reported_at(&p, "IMP202");
+        for keys in [
+            "forbid-imports = [\"app.m2.*\", \"app.m0.*\"]\nallow-imports = [\"app.m2\"]",
+            "allow-imports = [\"<stdlib>\", \"app.m1\", \"app.m0\"]",
+        ] {
+            let keys = format!("{importers}\n{keys}");
+            config(&format!("{keys}\nunresolved = \"report\""));
+            let named = &every - &reported_at(&p, "IMP202");
+            for reach in ["statement", "all"] {
+                let keys = format!("{keys}\nreach = \"{reach}\"");
+                config(&format!("{keys}\nunresolved = \"report\""));
+                let open = reported_at(&p, "IMP202");
+                config(&keys);
+                let broken = reported_at(&p, "IMP201");
+                let judged = &named | &broken;
+                let sizes = [4, judged.len(), open.len(), broken.len()];
+                assert_eq!(counted(&p), sizes.map(|n| json!(n)), "seed {seed} {keys}");
+                let both = judged.intersection(&open).count();
+                assert!(both == 0 || reach == "all", "seed {seed} {keys}");
+                for (sum, count) in all.iter_mut().zip([open.len(), broken.len(), both]) {
+                    *sum += count;
+                }
+            }
+        }
+    }
+    assert!(all.iter().all(|&sum| sum > 20), "{all:?}");
+}
+
+/// The project of `files` with one contract, a table of `kind` holding `keys`.
+fn guarded(name: &str, (kind, keys): (&str, &str), files: &[(&str, &str)]) -> Project {
+    let p = Project::new(name);
+    p.write("heki.toml", &format!("[[{kind}]]\nname = \"c\"\n{keys}\n"));
+    for (path, text) in files {
+        p.write(path, text);
+    }
+    p
+}
+
+/// The first import of a chain a contract reports is an import it checked.
+#[test]
+fn an_import_is_judged_by_what_it_leads_to() {
+    let keys = |more: &str| format!("importers = [\"a\"]\nreach = \"all\"\n{more}");
+    let open = "import importlib\n\nimportlib.import_module(input())\n";
+    // Which name of `pkg` the import takes is open, and `pkg` loads a module not allowed.
+    let files = [
+        ("a.py", "from pkg import foo\n"),
+        ("pkg/__init__.py", "import json\n"),
+    ];
+    let p = guarded(
+        "coverage_both",
+        ("import-boundaries", &keys("allow-imports = [\"pkg\"]")),
+        &files,
+    );
+    assert_eq!(counted(&p), [json!(1), json!(1), json!(1), json!(1)]);
+    assert!(!text_of(&p).contains("checked nothing"));
+    // The module `a` imports is known, and what that one loads is not.
+    let p = guarded(
+        "coverage_open_behind",
+        ("import-boundaries", &keys("forbid-imports = [\"json\"]")),
+        &[("a.py", "import b\n"), ("b.py", open)],
+    );
+    assert_eq!(counted(&p), [json!(1), json!(1), json!(1), json!(0)]);
+}
+
+/// The importers the walks of a contract leave when they reach their budget are not judged: their
+/// imports count nothing, and the view says how many they are in the words of the check.
+#[test]
+fn importers_left_unjudged_are_told_apart() {
+    let p = guarded(
+        "coverage_left",
+        (
+            "import-boundaries",
+            "importers = [\"c.*\"]\nforbid-imports = [\"json\"]\nreach = \"all\"",
+        ),
+        &[("c/__init__.py", ""), ("c/m499.py", "import json\n")],
+    );
+    for i in 0..499 {
+        p.write(&format!("c/m{i}.py"), &format!("import c.m{}\n", i + 1));
+    }
+    // Each module of the chain imports one module, and each judged breaks the contract.
+    let broken = reported_at(&p, "IMP201").len();
+    assert_eq!(
+        counted(&p),
+        [json!(501), json!(broken), json!(0), json!(broken)]
+    );
+    let left = 500 - broken;
+    assert!(left > 0);
+    let judged = broken + 1;
+    let warning = format!(
+        "the `import-boundaries` contract `c` judged {judged} of its 501 importers before its walks reached their budget: the {left} left ("
+    );
+    for (_, out, err) in [p.check(&[]), p.heki(&["inspect", "--contracts"])] {
+        assert!(err.contains(&warning), "{out}{err}");
+    }
+}
+
+/// The run that counts what heki cannot resolve takes more steps than the check: what it left is
+/// told where its count is shown, though the check judged every importer.
+#[test]
+fn importers_left_by_a_count_alone_are_told() {
+    let keys = "importers = [\"c.*\"]\nforbid-imports = [\"json\"]\nreach = \"all\"";
+    let files = [
+        ("c/__init__.py", ""),
+        ("c/m499.py", "__import__(input())\n"),
+    ];
+    let p = guarded("coverage_left_open", ("import-boundaries", keys), &files);
+    for i in 0..499 {
+        p.write(&format!("c/m{i}.py"), &format!("import c.m{}\n", i + 1));
+    }
+    let [importers, checked, unresolved, _] = counted(&p);
+    assert_eq!([importers, checked], [json!(501), json!(499)]);
+    assert!(unresolved.as_u64().unwrap() < 499, "{unresolved}");
+    let left = |args: &[&str]| {
+        let (code, _, err) = p.heki(args);
+        assert_eq!(code, 0, "{err}");
+        let told = |line: &&str| line.contains("before its walks reached their budget");
+        err.lines().filter(told).map(str::to_owned).collect()
+    };
+    let told: Vec<String> = left(&["inspect", "--contracts"]);
+    let [line] = &told[..] else {
+        panic!("{told:?}");
+    };
+    let start = "warning: incomplete counts: in a run that counts places, the `import-boundaries` contract `c` judged ";
+    assert!(line.starts_with(start), "{line}");
+    let none: Vec<String> = Vec::new();
+    assert_eq!(left(&["check"]), none);
+    assert_eq!(
+        left(&["inspect", "--contracts", "--ignore", "IMP202"]),
+        none
+    );
+}
+
+/// An import of a module the project does not have is judged by nothing.
+#[test]
+fn an_import_of_a_missing_module_is_not_checked() {
+    let files = [("a.py", "import pkg.missing\n"), ("pkg/__init__.py", "")];
+    for reach in ["statement", "all"] {
+        let keys = format!("importers = [\"a\"]\nreach = \"{reach}\"");
+        let p = guarded("coverage_missing", ("import-boundaries", &keys), &files);
+        assert_eq!(p.check(&[]).0, 0);
+        assert_eq!(counted(&p), [json!(1), json!(0), json!(0), json!(0)]);
+    }
+}
+
+/// The modules of a boundary are those whose imports it judges.
+#[test]
+fn the_modules_of_a_boundary_are_those_it_judges() {
+    let files = [("a.py", ""), ("b.py", ""), ("c.py", "")];
+    let cases = [
+        ("independent = [\"a\", \"b\"]", 2),
+        ("independent = [\"a\", \"b\"]\nexclude = [\"a\"]", 1),
+        ("independent = [\"a\", \"b\"]\nexclude = [\"a\", \"b\"]", 0),
+        // Nothing the highest layer imports breaks the order.
+        ("layers = [\"a\", \"b\", \"c\"]", 2),
+        (
+            "importers = [\"*\"]\nexclude = [\"c\"]\nforbid-imports = [\"a\"]",
+            2,
+        ),
+    ];
+    for (keys, modules) in cases {
+        let p = guarded("coverage_modules", ("import-boundaries", keys), &files);
+        assert_eq!(counted(&p)[0], json!(modules), "{keys}");
+    }
+}
+
+const ORDER_CONFIG: &str = r#"[[write-owners]]
+name = "order-status"
+targets = ["shop.model.Order.status"]
+allowed-writers = ["shop.store.*"]
+"#;
+
+/// A project whose `shop.model.Order` has a `status` one contract guards, with `files` beside it.
+fn orders(name: &str, more: &str, files: &[(&str, &str)]) -> Project {
+    let p = Project::new(name);
+    p.write("heki.toml", &format!("{ORDER_CONFIG}{more}"))
+        .write("shop/__init__.py", "")
+        .write(
+            "shop/model.py",
+            "class Order:\n    def __init__(self) -> None:\n        self.status = 'new'\n",
+        );
+    for (path, text) in files {
+        p.write(path, text);
+    }
+    p
+}
+
+const CART: (&str, &str) = (
+    "shop/cart.py",
+    "class Cart:\n    def __init__(self) -> None:\n        self.status = 'open'\n",
+);
+
+/// The text of `heki inspect --contracts`.
+fn text_of(p: &Project) -> String {
+    let (code, out, err) = p.heki(&["inspect", "--contracts"]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    out
+}
+
+#[test]
+fn a_contract_over_objects_of_unknown_type_checked_nothing() {
+    let save = "def save(order):\n    order.status = 'saved'\n";
+    let views = "def cancel(order):\n    order.status = 'gone'\n";
+    let files = [CART, ("shop/api.py", save), ("shop/views.py", views)];
+    let p = orders("coverage_untyped", "", &files);
+    let (code, out, _) = p.check(&[]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(counted(&p), [json!(1), json!(0), json!(2), json!(0)]);
+    let out = text_of(&p);
+    let expected = "
+Contract                      Definitions  Checked  Unresolved  Violations  Baseline sites
+write-owners  `order-status`            1        0           2           0               -
+";
+    assert!(out.contains(expected), "{out}");
+    let expected = "
+Contracts that checked nothing:
+  write-owners `order-status` (heki.toml:1): 2 place(s) are on objects of unknown type
+";
+    assert!(out.contains(expected), "{out}");
+}
+
+#[test]
+fn a_contract_that_reports_nothing_checked_the_writes_it_allows() {
+    let store = "from shop.model import Order\n\n\ndef save(order: Order) -> None:\n    order.status = 'saved'\n";
+    let p = orders("coverage_typed", "", &[("shop/store.py", store)]);
+    assert_eq!(counted(&p), [json!(1), json!(1), json!(0), json!(0)]);
+    assert!(!text_of(&p).contains("checked nothing"));
+}
+
+#[test]
+fn a_contract_that_ignores_what_it_cannot_tie_counts_it() {
+    let kinds = [
+        (
+            "write-owners",
+            "shop.model.Order.status",
+            "order.status = 1",
+        ),
+        (
+            "read-owners",
+            "shop.model.Order.status",
+            "print(order.status)",
+        ),
+        ("call-owners", "shop.model.Order.ship", "order.ship()"),
+    ];
+    for (kind, target, code) in kinds {
+        let save = format!("def save(order):\n    {code}\n");
+        let p = orders("coverage_ignored", "", &[("shop/api.py", &save)]);
+        let model = "class Order:\n    def __init__(self) -> None:\n        self.status = 'new'\n\n    def ship(self) -> None:\n        pass\n";
+        p.write("shop/model.py", model).write(
+            "heki.toml",
+            &format!(
+                "[[{kind}]]\nname = \"c\"\ntargets = [\"{target}\"]\nunresolved = \"ignore\"\n"
+            ),
+        );
+        assert_eq!(p.check(&[]).0, 0);
+        assert_eq!(
+            counted(&p),
+            [json!(1), json!(0), json!(1), json!(0)],
+            "{kind}"
+        );
+    }
+}
+
+/// An entry that `heki check` reports as naming nothing, since the contract ignores the accesses
+/// that may be of it, names nothing for the counts either.
+#[test]
+fn what_the_counts_read_more_names_no_entry() {
+    let p = orders(
+        "coverage_ignored_name",
+        "\n[[read-owners]]\nname = \"gone\"\ntargets = [\"shop.model.Order.gone\"]\nunresolved = \"ignore\"\n",
+        &[("shop/api.py", "def show(order):\n    print(order.gone)\n")],
+    );
+    let (code, _, err) = p.check(&[]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("`shop.model.Order.gone`"), "{err}");
+    let report = inspected(&p, &[]);
+    assert_eq!(
+        numbers(&report["contracts"][1]),
+        [json!(0), json!(0), json!(1), json!(0)]
+    );
+}
+
+#[test]
+fn a_write_in_a_helper_counts_where_it_is_and_once() {
+    let api = "from shop.model import Order\n\n\ndef _set(order: Order) -> None:\n    order.status = 'x'\n\n\ndef a(order: Order) -> None:\n    _set(order)\n\n\ndef b(order: Order) -> None:\n    _set(order)\n\n\ndef made() -> Order:\n    order = Order()\n    order.status = 'made'\n    return order\n";
+    let p = orders("coverage_helper", "", &[("shop/api.py", api)]);
+    // Two reports of one place, and neither the initialization nor the write of a new object.
+    assert_eq!(reported(&p, "MUT201"), 2);
+    assert_eq!(counted(&p), [json!(1), json!(1), json!(0), json!(1)]);
+}
+
+#[test]
+fn violations_leave_out_what_a_comment_suppresses_and_hold_the_baseline() {
+    let api = "from shop.model import Order\n\n\ndef a(order: Order) -> None:\n    order.status = 'x'  # heki: ignore[MUT201]\n\n\ndef b(order: Order) -> None:\n    order.status = 'y'\n\n\ndef c(order: Order) -> None:\n    order.status = 'z'\n";
+    let p = orders("coverage_violations", "", &[("shop/api.py", api)]);
+    let baseline = ["--update-baseline", "--baseline", "b.toml"];
+    assert_eq!(p.check(&baseline).0, 0);
+    let report = inspected(&p, &["--baseline", "b.toml"]);
+    let contract = &report["contracts"][0];
+    assert_eq!(numbers(contract), [json!(1), json!(3), json!(0), json!(2)]);
+    assert_eq!(contract["baseline_sites"], json!(2));
+    assert_eq!(numbers(&report["total"]), numbers(contract));
+}
+
+#[test]
+fn a_run_that_cannot_count_gives_no_number() {
+    let save = "def save(order):\n    order.status = 'saved'\n";
+    let p = orders("coverage_partial", "", &[("shop/web/api.py", save)]);
+    let none = Value::Null;
+    let nothing = [none.clone(), none.clone(), none.clone(), none.clone()];
+    let part = inspected(&p, &["shop/web"]);
+    assert_eq!(numbers(&part["contracts"][0]), nothing);
+    let (_, out, _) = p.heki(&["inspect", "--contracts", "shop/web"]);
+    assert!(!out.contains("Checked"), "{out}");
+    let no_strict = inspected(&p, &["--ignore", "MUT205"]);
+    assert_eq!(
+        numbers(&no_strict["contracts"][0]),
+        [json!(1), json!(0), none.clone(), json!(0)]
+    );
+    let neither = inspected(&p, &["--ignore", "MUT201,MUT205"]);
+    assert_eq!(numbers(&neither["contracts"][0]), nothing);
+    // The other kinds are not counted.
+    p.write(
+        "heki.toml",
+        "[[invalidation]]\nname = \"i\"\ntargets = [\"shop.model.Order.status\"]\ninvalidators = [\"shop.web.api.save\"]\nallowed-writers = [\"shop.web.*\"]\n",
+    );
+    assert_eq!(counted(&p), nothing);
+    let entry = inspected(&p, &[])["contracts"][0]["entries"][0].clone();
+    assert_eq!(entry["used"], json!(false));
+    assert!(!text_of(&p).contains("Checked:"));
+}
+
+#[test]
+fn definitions_are_what_the_targets_name() {
+    let p = Project::new("coverage_definitions");
+    let model = "LIMIT = 1\nLIMITS = {}\n\n\nclass Base:\n    def __init__(self) -> None:\n        self._a = 1\n        self._b = 2\n\n    def run(self) -> None:\n        pass\n\n\nclass Child(Base):\n    def __init__(self) -> None:\n        super().__init__()\n        self._c = 3\n\n    def run(self) -> None:\n        pass\n\n\nclass Items(dict):\n    pass\n\n\nclass Other(Base):\n    pass\n\n\nclass Left:\n    def __init__(self) -> None:\n        self._d = 4\n\n\nclass Right:\n    def __init__(self) -> None:\n        self._d = 5\n\n\nclass Both(Left, Right):\n    pass\n";
+    let api = "import os\nimport sys\n\nimport app.model\n\n\ndef f() -> None:\n    os.environ = {}\n    app.model.LIMIT = 2\n    print(sys.argv)\n    sys.exit(1)\n";
+    p.write("app/__init__.py", "")
+        .write("app/model.py", model)
+        .write("app/api.py", api);
+    let cases = [
+        // `_a` and `_b` of the base, `_c` of the subclass; an attribute two targets name once.
+        (
+            "write-owners",
+            r#""app.model.Base._[!_]*", "app.model.Child._a""#,
+            3,
+        ),
+        // Two classes inherit `_a`, which the base declares, whether a target names it or not.
+        (
+            "write-owners",
+            r#""app.model.Child._a", "app.model.Other._a""#,
+            1,
+        ),
+        (
+            "write-owners",
+            r#""app.model.Child._a", "app.model.Other._b""#,
+            2,
+        ),
+        ("write-owners", r#""app.model.Left._d""#, 1),
+        ("write-owners", r#""app.model.Base._a[\"k\"]""#, 1),
+        ("write-owners", r#""app.model.Items[*]""#, 1),
+        ("write-owners", r#""app.model.LIMIT""#, 1),
+        ("write-owners", r#""app.model.LIMIT*""#, 2),
+        (
+            "write-owners",
+            r#"{ modules = ["app.*"], names = ["LIMIT*"] }, "app.model""#,
+            3,
+        ),
+        ("write-owners", r#""os.environ""#, 1),
+        ("read-owners", r#""sys.argv", "app.model.Base._b""#, 2),
+        ("call-owners", r#""app.model.Base.run""#, 2),
+        ("call-owners", r#""app.model.Items""#, 1),
+        ("call-owners", r#""sys.exit""#, 1),
+    ];
+    for (kind, targets, definitions) in cases {
+        p.write(
+            "heki.toml",
+            &format!("[[{kind}]]\nname = \"c\"\ntargets = [{targets}]\n"),
+        );
+        assert_eq!(counted(&p)[0], json!(definitions), "{kind} {targets}");
+    }
+}
+
+/// A module is a name of its package whatever characters its file name has.
+#[test]
+fn a_submodule_with_glob_characters_is_a_name_of_its_package() {
+    let files = [
+        ("pkg/__init__.py", ""),
+        ("pkg/[slug].py", ""),
+        (
+            "use.py",
+            "import pkg\n\n\ndef f() -> object:\n    return getattr(pkg, \"[slug]\")\n",
+        ),
+    ];
+    let keys = "targets = [{ modules = [\"pkg\"], names = [\"*\"] }]";
+    let p = guarded("coverage_slug", ("read-owners", keys), &files);
+    assert_eq!(counted(&p), [json!(1), json!(1), json!(0), json!(1)]);
+    let (_, out, err) = p.check(&[]);
+    assert!(!err.contains("names no name"), "{out}{err}");
+    // No entry can name it alone, so none is told to.
+    p.write("pkg/slug].py", "").write(
+        "heki.toml",
+        "[[import-boundaries]]\nname = \"c\"\nimporters = [\"pkg.slug\"]\nforbid-imports = [\"json\"]\n",
+    );
+    let (_, out, err) = p.check(&[]);
+    assert!(err.contains("`pkg.slug`"), "{out}{err}");
+    assert!(!err.contains("slug]"), "{out}{err}");
+}
+
+/// The definitions of a `call-owners` contract are those its rule matches a call against, under each
+/// name the rule takes: a contract that checked a place names one.
+#[test]
+fn definitions_are_what_a_call_is_matched_against() {
+    let files = [
+        (
+            "a/__init__.py",
+            "import os\nfrom json import dumps\n\nfrom b import K, LIMIT, foo\nfrom b import foo as renamed\n\nother = foo\n",
+        ),
+        (
+            "b.py",
+            "LIMIT = 1\n\n\nclass Base:\n    def run(self) -> None:\n        pass\n\n\nclass K(Base):\n    pass\n\n\ndef foo() -> None:\n    pass\n\n\nbar = lambda: 1\n",
+        ),
+        ("empty.py", ""),
+        (
+            "use.py",
+            "import a\nimport unittest\n\nfrom b import K\n\n\nclass Test(unittest.TestCase):\n    pass\n\n\ndef f(k: K) -> None:\n    k.run()\n    a.K()\n    a.foo()\n    a.other()\n    a.renamed()\n    a.dumps(1)\n\n    def inner() -> None:\n        pass\n\n    inner()\n",
+        ),
+    ];
+    let bases = "references = \"calls-and-bases\"";
+    let cases = [
+        // Inherited, and under a name of another module.
+        ("\"b.K.run\"", "", 1, true),
+        ("\"a.foo\"", "", 1, true),
+        ("\"a.other\"", "", 1, true),
+        ("\"a.renamed\", \"a.foo\"", "", 1, true),
+        ("\"a.K\"", "", 1, true),
+        // `K` and `foo`, neither the module, the constant, nor the library's function.
+        ("\"a.*\"", "", 2, true),
+        // A class of a library that only a class statement names.
+        ("\"unittest.TestCase\"", bases, 1, true),
+        ("\"unittest.TestCase\"", "", 0, false),
+        // Neither a module body nor a lambda is a definition.
+        ("\"empty.*\"", "", 0, false),
+        ("\"b.*\"", "", 4, true),
+        ("\"use.*\"", "", 4, false),
+        ("\"use.f.<locals>.inner\"", "", 1, true),
+    ];
+    for (targets, more, definitions, checks) in cases {
+        let keys = format!("targets = [{targets}]\n{more}");
+        let p = guarded("coverage_named", ("call-owners", &keys), &files);
+        let [found, checked, ..] = counted(&p);
+        assert_eq!(found, json!(definitions), "{keys}");
+        assert_eq!(checked != json!(0), checks, "{keys}");
+    }
+}
+
+#[test]
+fn the_text_says_why_a_contract_checked_nothing() {
+    let p = Project::new("coverage_why");
+    p.write("app/__init__.py", "")
+        .write("app/model.py", "class A:\n    x: int\n")
+        .write(
+            "app/dyn.py",
+            "import importlib\n\nname = input()\nimportlib.import_module(name)\n",
+        )
+        .write(
+            "app/skipped.py",
+            "import json\n\nfrom app.model import A\n\n\ndef f(a: A) -> None:\n    a.x = 1\n",
+        );
+    let owner = |name: &str, target: &str| {
+        format!("[[write-owners]]\nname = \"{name}\"\ntargets = [\"{target}\"]\n\n")
+    };
+    let imports = |name: &str, importers: &str, more: &str| {
+        format!(
+            "[[import-boundaries]]\nname = \"{name}\"\nimporters = [\"{importers}\"]\nforbid-imports = [\"json\"]\n{more}\n"
+        )
+    };
+    let mut config = "[lint]\nunmatched-contract-entries = \"ignore\"\n\n".to_owned();
+    config += &owner("unused", "app.model.A.x");
+    config += &owner("gone", "app.model.A.gone");
+    config += &imports("none", "app.gone", "");
+    config += &imports("quiet", "app.skipped", "");
+    config += "[lint.per-file-ignores]\n\"app/skipped.py\" = [\"MUT201\", \"IMP201\"]\n";
+    p.write("heki.toml", &config);
+    let out = text_of(&p);
+    for line in [
+        "write-owners `unused` (heki.toml:4): no checked place uses the targets, with the rules and the per-file ignores of this run",
+        "write-owners `gone` (heki.toml:8): its targets name nothing in the analyzed files",
+        "import-boundaries `none` (heki.toml:12): it judges no module of the analyzed files",
+        "import-boundaries `quiet` (heki.toml:17): the modules it judges have no checked import, with the rules and the per-file ignores of this run",
+    ] {
+        assert!(out.contains(&format!("\n  {line}\n")), "{line}\n{out}");
+    }
+    p.write("app/dyn.py", "__import__(input())\n")
+        .write("app/skipped.py", "")
+        .write("heki.toml", &imports("dyn", "app.dyn", ""));
+    let line = "import-boundaries `dyn` (heki.toml:1): 1 import(s) load a module heki cannot name";
+    let out = text_of(&p);
+    assert!(out.contains(&format!("\n  {line}\n")), "{out}");
+    // The ones that checked nothing first, at most ten of them listed, twenty rows in a table.
+    let mut config: String = (0..22)
+        .map(|i| owner(&format!("c{i}"), "app.model.A.x"))
+        .collect();
+    config += &owner("written", "app.model.A.y");
+    p.write("heki.toml", &config).write(
+        "app/model.py",
+        "class A:\n    x: int\n    y: int\n\n\ndef f(a: A) -> None:\n    a.y = 1\n",
+    );
+    let out = text_of(&p);
+    let table = out.split("\n\n").nth(1).unwrap();
+    assert!(!table.contains("written"), "{table}");
+    assert!(
+        table.ends_with("... and 3 more contract(s): `--output-format json` lists every contract")
+    );
+    let more = "\n  ... and 12 more: `checked_sites` is 0 in `--output-format json`\n";
+    assert!(out.contains(more), "{out}");
+}
+
+/// What `per-file-ignores` turns off for a file is not checked there, and a module read by value
+/// counts where the contract counts it.
+#[test]
+fn imports_are_counted_where_the_rule_runs() {
+    let p = Project::new("coverage_import_files");
+    p.write("app/__init__.py", "")
+        .write("app/a.py", "import json\n")
+        .write("app/b.py", "import json\n")
+        .write(
+            "app/c.py",
+            "import app\nimport app._impl\n\n\ndef f(use) -> None:\n    use(app._impl)\n",
+        )
+        .write("app/_impl.py", "");
+    let config = |more: &str| {
+        format!(
+            "[[import-boundaries]]\nname = \"c\"\nimporters = [\"app.*\"]\nforbid-imports = [\"json\"]\n{more}"
+        )
+    };
+    p.write("heki.toml", &config(""));
+    assert_eq!(counted(&p), [json!(5), json!(4), json!(0), json!(2)]);
+    p.write("heki.toml", &config("module-reads = \"report\"\n"));
+    assert_eq!(counted(&p)[1], json!(5));
+    let ignored = "\n[lint.per-file-ignores]\n\"app/b.py\" = [\"IMP201\"]\n";
+    p.write("heki.toml", &config(ignored));
+    assert_eq!(counted(&p), [json!(5), json!(3), json!(0), json!(1)]);
+}

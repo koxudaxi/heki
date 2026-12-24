@@ -126,6 +126,10 @@ The help names up to three allowed writers that write a target of the attribute'
 themselves, as for `MUT201`, after the contract's `message`:
 ``allowed writers of `fields`: ...``.
 
+`heki inspect --contracts` counts the writes of each contract that heki cannot tie to a class, also
+those `"unique"` passes over and those of a contract with `"ignore"`
+([A summary of the contracts](../contracts/governance.md#a-summary-of-the-contracts)).
+
 ## What a report states
 
 A report states that, outside the write owners, the function writes an attribute named like a target

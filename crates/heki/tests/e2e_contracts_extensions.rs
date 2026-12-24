@@ -1402,10 +1402,9 @@ fn extension_configuration_errors_exit_2() {
         "[[tool.heki.read-owners]]\nname = \"r\"\ntargets = [\"Model.fields\"]\nforbidden-readers = [\"[r\"]\n",
         "invalid glob `[r` in read-owners.forbidden-readers",
     );
-    // Globs that each compile but are too many to match together in one set.
-    let globs: Vec<String> = (0..20_000)
-        .map(|i| format!("\"*X{i}?[ab]*{{c,d}}*._*\""))
-        .collect();
+    // Long globs that each compile but not together, few as they are.
+    let long = "?[ab]*{c,d}".repeat(30);
+    let globs: Vec<String> = (0..2_000).map(|i| format!("\"*X{i}{long}*._*\"")).collect();
     fails(
         &owners(&format!("targets = [{}]\n", globs.join(", "))),
         "the globs of call-owners.targets are too many to match together",

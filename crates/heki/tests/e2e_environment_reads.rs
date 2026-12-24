@@ -671,11 +671,10 @@ def star_of_other_errors() -> bool:
     assert_eq!(lines_and_messages(&found), expected);
 }
 
-/// Read targets whose globs each compile but are too many to match together in one set.
+/// Read targets whose long globs each compile but not together, few as they are.
 fn many_globs() -> String {
-    let globs: Vec<String> = (0..20_000)
-        .map(|i| format!("\"*X{i}?[ab]*{{c,d}}*._*\""))
-        .collect();
+    let long = "?[ab]*{c,d}".repeat(30);
+    let globs: Vec<String> = (0..2_000).map(|i| format!("\"*X{i}{long}*._*\"")).collect();
     globs.join(", ")
 }
 

@@ -4,13 +4,17 @@
 //! too, the old violations of each contract a Ratchet baseline records, and the value each key
 //! of a `<kind>-defaults` table gives the tables that leave it out.
 
+mod coverage;
+pub(crate) mod sites;
+pub use sites::ContractSites;
+
 use crate::allowance_uses::{AllowanceUses, Allowing, Contract, contracts};
 use crate::imp_rules::layers::Layers;
 use crate::mut_rules::{FunctionMatcher, Overrides};
 use crate::patterns::ProjectModules;
 use crate::project::ProjectEnv;
 use crate::selection::RuleSelection;
-use crate::unmatched::UnmatchedEntry;
+use crate::unmatched::{UnmatchedEntry, matched_definitions};
 use crate::{CheckContext, RuleConfigError, contract_table_of_rule, has_glob_syntax};
 use heki_diagnostics::{BaselineVersion, Cell, EntryContract, RatchetBaseline, Stylesheet};
 use heki_effect::{FuncKey, ProjectDecls, ProjectIndex};
@@ -164,6 +168,28 @@ pub struct Counts {
     /// another entry of the same list names. None in a run over part of the project, and for a
     /// contract without such a list (`allow-calls` also names functions outside the project).
     pub covered: Option<u64>,
+    /// The definitions the contract guards or judges in the analyzed files: the attributes, items,
+    /// and module names the `targets` of `write-owners` and `read-owners` name, the functions and
+    /// classes those of `call-owners` name, under the name of a subclass or of a module importing
+    /// them too (each with the names outside the project the files use), and the modules whose
+    /// imports an import boundary judges. None in a run over part of the project, for a contract
+    /// whose rules do not run, and for the other kinds.
+    pub matched_definitions: Option<u64>,
+    /// The places heki tied to the contract and judged, allowed ones too: the writes, reads, and
+    /// calls of its targets, and the import statements it came to a verdict on. A write
+    /// constructing its object that `fresh-objects` allows, a class's own initialization, and an
+    /// import of a module the project does not have are not counted, nor is a place in a file
+    /// whose per-file ignores name the rule. None as `matched_definitions`, and for a contract
+    /// whose rule (`MUT201`, `MUT203`, `MUT204`, `IMP201`) does not run.
+    pub checked_sites: Option<u64>,
+    /// The places that may be of the contract, where heki cannot tell the type of the object, or
+    /// the module an import loads, with `reach` also further along the chain: those of code the
+    /// contract does not allow, whatever its `unresolved` says. None as `matched_definitions`, and
+    /// for a contract whose rule (`MUT205`, `MUT206`, `MUT207`, `IMP202`) does not run.
+    pub unresolved_sites: Option<u64>,
+    /// The checked places the contract reports, those of the baseline too, without those a comment
+    /// suppresses. None as `checked_sites`.
+    pub violations: Option<u64>,
     /// The violation sites of the contract that the baseline records. None without a baseline,
     /// or with one before version 7.
     pub baseline_sites: Option<u64>,
@@ -189,23 +215,27 @@ pub struct ContractReport {
     /// The layers of an import boundary with `layers`, the top one first. Left out of the others.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub layers: Vec<LayerReport>,
-    /// The modules of the project in none of `layers`, which the contract does not judge. Left
-    /// out when there is none.
+    /// The entries of an import boundary with `independent`, in their order. Left out of the
+    /// others.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub independent: Vec<LayerReport>,
+    /// The modules of the project in none of `layers` or `independent`, which the contract does
+    /// not judge. Left out when there is none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub in_no_layer: Option<InNoLayer>,
 }
 
-/// A layer of an import boundary.
+/// A layer or independent entry of an import boundary.
 #[derive(Debug, Serialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct LayerReport {
-    /// The entry of `layers`: a pattern, or a table in its inline form.
+    /// The entry of `layers` or `independent`: a pattern, or a table in its inline form.
     pub entry: String,
     /// The modules of the project it names.
     pub modules: u64,
 }
 
-/// The modules that no layer names.
+/// The modules that no layer, or no independent entry, names.
 #[derive(Debug, Serialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct InNoLayer {
@@ -286,6 +316,8 @@ pub struct Judged<'r> {
     /// The marks the rules made, in a run over the whole project that judges them
     /// ([`AllowanceUses::of_every_contract`]).
     pub uses: Option<&'r AllowanceUses>,
+    /// The places the contracts checked, in a run over the whole project.
+    pub sites: Option<&'r ContractSites>,
     /// The entries that name nothing, in a run that judges them.
     pub unmatched: Option<&'r [UnmatchedEntry]>,
     /// Whether the run analyzed every Python file of the project.
@@ -311,6 +343,7 @@ pub fn contracts_report(
     let unmatched = judged.unmatched.map(unmatched_names);
     let (written, made) = (config.as_written(), contracts(config));
     let all = contracts(written);
+    let definitions = (judged.sites.map(|_| matched_definitions(&cx))).transpose()?;
     let sites = judged
         .baseline
         .as_ref()
@@ -385,6 +418,18 @@ pub fn contracts_report(
         }
         let mut contract_report =
             contract_report(contract, (place, lists), &code, (columns, sites.as_ref()));
+        let counted = (kind, contract.index);
+        let places = (judged.sites).map(|s| s.of(counted.0, counted.1));
+        let places = places.unwrap_or_default();
+        contract_report.counts = Counts {
+            matched_definitions: (definitions.as_ref())
+                .and_then(|d| d.get(&counted).copied())
+                .or(places.importers),
+            checked_sites: places.checked,
+            unresolved_sites: places.unresolved,
+            violations: places.violations,
+            ..contract_report.counts
+        };
         if kind == "import-boundaries" {
             let rules = &config.import_boundaries[range];
             let written = &written.import_boundaries[contract.index];
@@ -414,22 +459,22 @@ pub fn contracts_report(
     })
 }
 
-/// Write into `report` the modules of `index` that each layer of the table `written` names in
-/// one of `rules`, the contracts it stands for, and those none does.
+/// Write into `report` the modules of `index` that each layer or independent entry of the table
+/// `written` names in one of `rules`, the contracts it stands for, and those none does.
 fn count_layers(
     report: &mut ContractReport,
     (written, rules): (&ImportBoundaryRule, &[ImportBoundaryRule]),
     index: &ProjectIndex,
 ) -> Result<(), RuleConfigError> {
-    report.layers = (written.layers.iter().flatten())
+    let Some((_, entries)) = written.apart() else {
+        return Ok(());
+    };
+    let mut counted: Vec<LayerReport> = (entries.iter())
         .map(|layer| LayerReport {
             entry: layer.text().to_owned(),
             modules: 0,
         })
         .collect();
-    if written.layers.is_none() {
-        return Ok(());
-    }
     let layers = (rules.iter())
         .filter_map(|rule| Layers::of(rule).transpose())
         .collect::<Result<Vec<_>, _>>()?;
@@ -441,7 +486,12 @@ fn count_layers(
         if holding.is_empty() {
             outside.push(module.clone());
         }
-        (holding.iter()).for_each(|&layer| report.layers[layer].modules += 1);
+        (holding.iter()).for_each(|&layer| counted[layer].modules += 1);
+    }
+    if written.layers.is_some() {
+        report.layers = counted;
+    } else {
+        report.independent = counted;
     }
     report.in_no_layer = (!outside.is_empty()).then(|| InNoLayer {
         modules: outside.len() as u64,
@@ -679,6 +729,7 @@ fn contract_report(
             let key = (contract.kind.kind, contract.index);
             s.by_contract.get(&key).copied().unwrap_or_default()
         }),
+        ..Counts::default()
     };
     ContractReport {
         kind: contract.kind.kind,
@@ -688,6 +739,7 @@ fn contract_report(
         entries,
         named_by_module,
         layers: Vec::new(),
+        independent: Vec::new(),
         in_no_layer: None,
     }
 }
@@ -722,6 +774,10 @@ fn sum(contracts: impl Iterator<Item = Counts>) -> Counts {
         allow_nothing: add(a.allow_nothing, b.allow_nothing),
         name_nothing: add(a.name_nothing, b.name_nothing),
         covered: add(a.covered, b.covered),
+        matched_definitions: add(a.matched_definitions, b.matched_definitions),
+        checked_sites: add(a.checked_sites, b.checked_sites),
+        unresolved_sites: add(a.unresolved_sites, b.unresolved_sites),
+        violations: add(a.violations, b.violations),
         baseline_sites: None,
     })
 }
@@ -1115,25 +1171,18 @@ pub fn render_contracts_text(report: &ContractsReport, styles: &Stylesheet) -> S
             report.total.tables
         ))
     );
+    coverage::coverage(&mut out, styles, &report.contracts);
     let mut shown: Vec<&ContractReport> = report.contracts.iter().collect();
     shown.sort_by_key(|c| Reverse(c.counts.allowing));
-    let hidden = shown.len().saturating_sub(MAX_TABLE_ROWS);
-    shown.truncate(MAX_TABLE_ROWS);
     if !shown.is_empty() {
         out.push('\n');
         contracts_table(&mut out, styles, &shown);
-        if hidden > 0 {
-            let _ = writeln!(
-                out,
-                "... and {hidden} more contract(s): `--output-format json` lists every contract"
-            );
-        }
         out.push('\n');
         for line in LEGEND {
             let _ = writeln!(out, "{}", styles.dim(line));
         }
     }
-    for contract in shown {
+    for contract in shown.into_iter().take(MAX_TABLE_ROWS) {
         listed_entries(&mut out, styles, contract);
     }
     layers_listed(&mut out, styles, &report.contracts);
@@ -1143,14 +1192,13 @@ pub fn render_contracts_text(report: &ContractsReport, styles: &Stylesheet) -> S
 }
 
 /// What the columns of the table count.
-const LEGEND: [&str; 8] = [
+const LEGEND: [&str; 7] = [
     "Allowing: the entries of the allowing keys, groups, included files, and defaults written out.",
     "Modules: a module or package (`pkg.*`). Named: one function, method, class, or attribute.",
     "Patterns: other globs (`Store.*`) and tables.",
     "Allow nothing: allowed no access in this run, as `unused-allowances` judges.",
     "Name nothing: names nothing in the analyzed files, as `unmatched-contract-entries` judges.",
     "Covered: another entry of the same list of code names everything it names, so heki reports the same without it.",
-    "Baseline sites: the old violations of the contract that the baseline records.",
     "Allow nothing, Name nothing, and Covered overlap (a covered entry may allow nothing too): they do not add up.",
 ];
 
@@ -1162,11 +1210,19 @@ fn label(contract: &ContractReport) -> (String, String) {
     )
 }
 
-/// The table of `contracts`, with a title row.
+/// Where the table of `contract` is written, in brackets after its name.
+fn place_suffix(contract: &ContractReport) -> String {
+    (contract.at.as_ref()).map_or_else(String::new, |at| format!(" ({}:{})", at.file, at.line))
+}
+
+/// A judged number, `-` for one the run does not give.
+fn judged(count: Option<u64>) -> String {
+    count.map_or_else(|| "-".to_owned(), |n| n.to_string())
+}
+
+/// The table of what the entries of `contracts` name and allow, with a title row.
 fn contracts_table(out: &mut String, styles: &Stylesheet, contracts: &[&ContractReport]) {
     let titles = [
-        "Contract",
-        "",
         "Allowing",
         "Modules",
         "Named",
@@ -1174,15 +1230,9 @@ fn contracts_table(out: &mut String, styles: &Stylesheet, contracts: &[&Contract
         "Allow nothing",
         "Name nothing",
         "Covered",
-        "Baseline sites",
     ];
-    let mut rows: Vec<Vec<(Cell, String)>> =
-        vec![titles.map(|t| (Cell::Heading, t.to_owned())).to_vec()];
-    let judged = |n: Option<u64>| n.map_or_else(|| "-".to_owned(), |n| n.to_string());
-    for contract in contracts {
-        let (kind, name) = label(contract);
-        let c = &contract.counts;
-        let counts = [
+    counted_table(out, styles, &titles, contracts, |c| {
+        vec![
             c.allowing.to_string(),
             c.modules.to_string(),
             c.named.to_string(),
@@ -1190,15 +1240,37 @@ fn contracts_table(out: &mut String, styles: &Stylesheet, contracts: &[&Contract
             judged(c.allow_nothing),
             judged(c.name_nothing),
             judged(c.covered),
-            judged(c.baseline_sites),
-        ];
+        ]
+    });
+}
+
+/// A table of the first [`MAX_TABLE_ROWS`] of `contracts` under `titles`, with the numbers `of`
+/// each, and how many it leaves out.
+fn counted_table(
+    out: &mut String,
+    styles: &Stylesheet,
+    titles: &[&str],
+    contracts: &[&ContractReport],
+    of: impl Fn(&Counts) -> Vec<String>,
+) {
+    let heading = ["Contract", ""].iter().chain(titles);
+    let mut rows: Vec<Vec<(Cell, String)>> =
+        vec![heading.map(|&t| (Cell::Heading, t.to_owned())).collect()];
+    for contract in contracts.iter().take(MAX_TABLE_ROWS) {
+        let (kind, name) = label(contract);
         let mut row = vec![(Cell::Plain, kind), (Cell::Plain, name)];
-        row.extend(counts.map(|n| (Cell::Count, n)));
+        row.extend((of(&contract.counts).into_iter()).map(|n| (Cell::Count, n)));
         rows.push(row);
     }
     for line in styles.rows(&rows) {
-        out.push_str(&line);
-        out.push('\n');
+        let _ = writeln!(out, "{line}");
+    }
+    let hidden = contracts.len().saturating_sub(MAX_TABLE_ROWS);
+    if hidden > 0 {
+        let _ = writeln!(
+            out,
+            "... and {hidden} more contract(s): `--output-format json` lists every contract"
+        );
     }
 }
 
@@ -1213,8 +1285,7 @@ fn listed_entries(out: &mut String, styles: &Stylesheet, contract: &ContractRepo
         return;
     }
     let (kind, name) = label(contract);
-    let at =
-        (contract.at.as_ref()).map_or_else(String::new, |at| format!(" ({}:{})", at.file, at.line));
+    let at = place_suffix(contract);
     let _ = writeln!(
         out,
         "\n{}",
@@ -1274,18 +1345,24 @@ fn flags(entry: &EntryReport) -> Vec<String> {
     out
 }
 
-/// The layers of each contract that has some, the top one first, with the number of modules each
-/// names, and the modules in none.
+/// The layers of each contract that has some, the top one first, or its independent entries, with
+/// the number of modules each names, and the modules in none.
 fn layers_listed(out: &mut String, styles: &Stylesheet, contracts: &[ContractReport]) {
-    for contract in contracts.iter().filter(|c| !c.layers.is_empty()) {
+    for contract in contracts {
         let (kind, name) = label(contract);
-        let _ = writeln!(
-            out,
-            "\n{}",
-            styles.heading(format_args!("Layers of {kind} {name}, the top one first:"))
-        );
-        for layer in &contract.layers {
-            let _ = writeln!(out, "  `{}`: {} module(s)", layer.entry, layer.modules);
+        let (entries, heading, none) = if contract.layers.is_empty() {
+            let heading = format!("Independent entries of {kind} {name}:");
+            (&contract.independent, heading, "entry")
+        } else {
+            let heading = format!("Layers of {kind} {name}, the top one first:");
+            (&contract.layers, heading, "layer")
+        };
+        if entries.is_empty() {
+            continue;
+        }
+        let _ = writeln!(out, "\n{}", styles.heading(heading));
+        for entry in entries {
+            let _ = writeln!(out, "  `{}`: {} module(s)", entry.entry, entry.modules);
         }
         if let Some(outside) = &contract.in_no_layer {
             let mut named: Vec<String> =
@@ -1295,7 +1372,7 @@ fn layers_listed(out: &mut String, styles: &Stylesheet, contracts: &[ContractRep
             }
             let _ = writeln!(
                 out,
-                "  in no layer, not judged: {} module(s) ({})",
+                "  in no {none}, not judged: {} module(s) ({})",
                 outside.modules,
                 named.join(", ")
             );

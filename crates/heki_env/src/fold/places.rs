@@ -550,7 +550,7 @@ fn index_value_tables(
         record_table(table, table.span(), path, starts, text, wanted, ctx, out);
         index_tables(table, path, starts, text, wanted, ctx, out);
     } else if value.as_str().is_some_and(|name| name.starts_with('@')) {
-        // An `@name` entry of `layers` is the table of one layer.
+        // An `@name` entry of `layers` or `independent` is the table of one layer.
         let modules = toml_edit::Array::from_iter([value.clone()]);
         let layer = toml_edit::InlineTable::from_iter([("modules", modules)]);
         record_table(&layer, value.span(), path, starts, text, wanted, ctx, out);

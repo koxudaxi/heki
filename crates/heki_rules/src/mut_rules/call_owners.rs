@@ -992,6 +992,71 @@ fn add_call_report<'c>(
     );
 }
 
+/// How many definitions the targets of each contract name, by what matches a call of one: the
+/// functions and methods of the project (of `functions`), under the name of a class inheriting
+/// one or of a module importing one too, the classes they construct, and the names outside the
+/// project among those the code calls (`outside`) or, where class statements count, subclasses.
+pub(crate) fn call_definitions(
+    cx: &CheckContext<'_>,
+    classes: &ContractClasses,
+    (functions, outside): (&[&FuncKey], &FxHashSet<&str>),
+) -> Result<Vec<u64>, RuleConfigError> {
+    let (rules, context) = (&cx.config.call_owners, "call-owners.targets");
+    let mut parsed = Vec::new();
+    for rule in rules {
+        let subclasses = Subclasses::of(rule.subclasses, flags::SUBCLASSES);
+        let texts = call_owner_targets(cx, &rule.targets, context)?;
+        let targets = parse_call_targets(cx, classes, &texts, context, subclasses)?;
+        parsed.push(targets);
+    }
+    let calls = ContractCalls::new(parsed.iter())?;
+    let mut named: Vec<FxHashSet<String>> = vec![FxHashSet::default(); rules.len()];
+    let mut name = |matchers: Vec<usize>, definition: &str| {
+        for m in matchers {
+            named[calls.owners[m].0].insert(definition.to_owned());
+        }
+    };
+    for key in functions {
+        // No call is of a module body or a lambda, whose names heki makes up.
+        if !last_name(&key.qualname).starts_with('<') {
+            name(calls.functions.matching(key), &key.fqn());
+        }
+    }
+    for (m, matcher) in calls.functions.matchers.iter().enumerate() {
+        (matcher.methods_looked_up()).for_each(|key| name(vec![m], &key.fqn()));
+    }
+    for file in cx.index.files.values() {
+        for bound in file.decls.imports.keys().chain(file.decls.aliases.keys()) {
+            let member = FuncKey {
+                module: file.module_name.clone(),
+                qualname: bound.clone(),
+            };
+            let naming = calls.functions.naming_module_member(&member);
+            let object = || cx.decls.object_named(&member.fqn(), Asker::Tests);
+            let definition = (!naming.is_empty()).then(object);
+            // A target judges a name bound to a function or class of the project alone.
+            if let Some(d) = definition.filter(|d| cx.decls.parameter_names(d).is_some()) {
+                name(naming, &d);
+            }
+        }
+    }
+    for symbol in outside {
+        name(calls.functions.naming_external(symbol), symbol);
+    }
+    for base in cx.decls.outside_bases() {
+        let mut naming = calls.functions.naming_external(base);
+        naming.retain(|&m| {
+            let references = rules[calls.owners[m].0].references.as_deref();
+            counts_references(references) >= References::CallsAndBases
+        });
+        name(naming, base);
+    }
+    for (class, owners) in &calls.constructors {
+        (owners.iter()).for_each(|&(contract, _)| _ = named[contract].insert(class.clone()));
+    }
+    Ok(named.iter().map(|names| names.len() as u64).collect())
+}
+
 pub(super) struct CallOwnerRule<'r> {
     /// How a report names the contract ([`heki_env::contract_label`]).
     pub(super) label: String,

@@ -313,9 +313,9 @@ contract silent. `heki check` reports each such entry, once per kind, key, and t
 the contracts that hold it and the existing names one part away (the same holder and a like
 last part, or the same last part and a like holder), and
 [`heki recommend --all`](../recommend.md) lists them. An entry of what a contract guards or confines,
-its `targets`, `scopes`, `importers`, `layers`, `entry-packages`, or `producers`, is an error, which fails the run. An entry
-of the other keys (`allowed-writers`, `forbid-calls`, `exclude`, and the like) is a warning,
-which leaves the exit code as the reports make it:
+its `targets`, `scopes`, `importers`, `layers`, `independent`, `entry-packages`, or `producers`,
+is an error, which fails the run. An entry of the other keys (`allowed-writers`, `forbid-calls`,
+`exclude`, and the like) is a warning, which leaves the exit code as the reports make it:
 
 ```console
 $ heki check
@@ -366,8 +366,10 @@ error: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-cach
   place names something: `forbid-imports = ["shpo.web.*"]` names no module, and `shop.web.*`
   exists. A producer names a function, a
   method, or an attribute of a class. A module pattern names a module of the analyzed files or a package holding one, a namespace package
-  without `__init__.py` included. In `importers` and `layers`, whose modules a contract judges, it needs a module with a file. A name of a module (`pkg.db.Session`) needs the module to bind it, in the lists that take names.
-- Only project modules can match the `importers`, `layers`, and `relative-imports` of
+  without `__init__.py` included. In `importers`, `layers`, and `independent`, whose modules a
+  contract judges, it needs a module with a file. A name of a module (`pkg.db.Session`) needs the
+  module to bind it, in the lists that take names.
+- Only project modules can match the `importers`, `layers`, `independent`, and `relative-imports` of
   `import-boundaries`, so an entry is judged whatever its first name (`shpo.api.*`), unless that
   name is a glob (`*.api`). An entry for files the run does not analyze (`tests.*` with `tests`
   in `exclude`) names nothing.
@@ -375,7 +377,7 @@ error: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-cach
   whatever its first name: it needs a package of the analyzed files with a module below it
   ("names no package with modules below it").
 - A `layers` entry that names a module an earlier layer holds is an error, since a module has one
-  layer. Until you fix it, heki judges the module as in both.
+  layer. Until you fix it, heki judges the module as in both. The same holds for `independent`.
 - A `call-owners` or `read-owners` target, or an `invalidators` entry of `invalidation`, whose
   first name is no module of the project may name code outside it (`importlib.invalidate_caches`).
   It is matched when the analyzed files call or read a symbol outside the project it names, and
@@ -453,7 +455,8 @@ error: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-cach
   package can be imported, so it can be a layer (`"plug.plugins.__init__"` in `layers`).
 - An entry that names a package alone, and leaves out the modules below it, is a warning in the
   keys where that leaves reports out: `forbidden-writers`, `forbidden-readers`,
-  `forbidden-callers`, `scopes`, `importers`, `layers`, `forbid-imports`, and `relative-imports`:
+  `forbidden-callers`, `scopes`, `importers`, `layers`, `independent`, `forbid-imports`, and
+  `relative-imports`:
   ``warning: `importers` entry `shop.api` of import-boundaries `api` (from heki.toml:3; contract at heki.toml:1) names only `shop/api/__init__.py`, not the 2 modules below it: write `shop.api.*` for all of them, or `shop.api.__init__` if only the package is meant``.
   In a list of functions or scopes, `{ modules = ["shop.api"] }` says that only the package is
   meant. The modules that another entry of the list names, such as `shop.*.views`, are not
@@ -462,11 +465,11 @@ error: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-cach
 - A target naming a submodule of a package (`pkg.api`) names it: an import binds the submodule
   on its package. A namespace package (no `__init__.py`) has no namespace heki reads, so
   `pkg.api` under one names an attribute of a class `pkg`.
-- An entry of `targets`, `scopes`, `importers`, `layers`, `entry-packages`, or `producers` is an error when it names nothing
-  wholly or in part (a name of its `{...}` group, an `exclude` entry of its table). The warnings
-  do not fail the run. With `unmatched-contract-entries = "error"` every entry is an error, with
-  `"warning"` every entry a warning, and `"ignore"` turns them off. A suppression comment or a
-  baseline does not hide them.
+- An entry of `targets`, `scopes`, `importers`, `layers`, `independent`, `entry-packages`, or
+  `producers` is an error when it names nothing wholly or in part (a name of its `{...}` group, an
+  `exclude` entry of its table). The warnings do not fail the run. With
+  `unmatched-contract-entries = "error"` every entry is an error, with `"warning"` every entry a
+  warning, and `"ignore"` turns them off. A suppression comment or a baseline does not hide them.
 - Without the key, only a run over the whole project judges: one whose paths leave out Python
   files below the project root (`heki check pkg/stores`) would find unmatched the entries naming
   code in the others, and a run over some paths that cannot tell (the count of the files below
@@ -489,22 +492,32 @@ error: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-cach
 
 ## A summary of the contracts
 
-`heki inspect --contracts` (experimental) prints every contract of the configuration with the
-entries of its allowing keys, counted by what they name, lists the entries that allow
-nothing, that name nothing, and that another entry of their list covers, and shows the
-`<kind>-defaults` tables with how many tables take each key. It takes the
-options of `heki check` that choose the files, the configuration, the rules, and the baseline,
-changes no file, and exits with 0, or 2 when the configuration has an error or a file could not
-be read. For a `write-owners` contract that names each method of `Store` beside `Store.*`, and a
-`call-owners` contract that still allows a package the project no longer has:
+`heki inspect --contracts` (experimental) prints every contract of the configuration with how
+many places it checked and the entries of its allowing keys, counted by what they name, lists the
+entries that allow nothing, that name nothing, and that another entry of their list covers, and
+shows the `<kind>-defaults` tables with how many tables take each key. It takes the options of
+`heki check` that choose the files, the configuration, the rules, and the baseline, changes no
+file, and exits with 0, or 2 when the configuration has an error or a file could not be read. For
+a `write-owners` contract that names each method of `Store` beside `Store.*`, and a `call-owners`
+contract that still allows a package the project no longer has:
 
 ```console
 $ heki inspect --contracts
 Contracts of heki.toml: 2 table(s), 10 allowing entry(ies) (1 module(s), 7 named, 2 pattern(s)), judged over the whole project
 
-Contract                      Allowing  Modules  Named  Patterns  Allow nothing  Name nothing  Covered  Baseline sites
-write-owners  `order-status`         8        0      7         1              1             0        6               1
-call-owners   `commit`               2        1      0         1              1             1        0               2
+Contract                      Definitions  Checked  Unresolved  Violations  Baseline sites
+write-owners  `order-status`            1        7           0           1               1
+call-owners   `commit`                  1        3           0           2               2
+
+Definitions: what the contract guards or judges in the analyzed files.
+Checked: the places heki tied to the contract and judged, allowed ones too.
+Unresolved: places that may be of the contract, where heki cannot tell the type of the object or the module.
+Violations: the checked places the contract reports now, those of the baseline too.
+Baseline sites: the old violations of the contract that the baseline records.
+
+Contract                      Allowing  Modules  Named  Patterns  Allow nothing  Name nothing  Covered
+write-owners  `order-status`         8        0      7         1              1             0        6
+call-owners   `commit`               2        1      0         1              1             1        0
 
 Allowing: the entries of the allowing keys, groups, included files, and defaults written out.
 Modules: a module or package (`pkg.*`). Named: one function, method, class, or attribute.
@@ -512,7 +525,6 @@ Patterns: other globs (`Store.*`) and tables.
 Allow nothing: allowed no access in this run, as `unused-allowances` judges.
 Name nothing: names nothing in the analyzed files, as `unmatched-contract-entries` judges.
 Covered: another entry of the same list of code names everything it names, so heki reports the same without it.
-Baseline sites: the old violations of the contract that the baseline records.
 Allow nothing, Name nothing, and Covered overlap (a covered entry may allow nothing too): they do not add up.
 
 write-owners `order-status` (heki.toml:1):
@@ -530,6 +542,32 @@ Modules named one function at a time:
   write-owners `order-status`: 7 of the 7 functions of `shop.core.store`
 ```
 
+- Checked counts the places heki tied to the contract, whether it allows them or not: the writes,
+  reads, and calls of its targets, and the import statements of the modules an import boundary
+  judges. They are the places the contract would report if it allowed nobody. A place in a private
+  helper counts there, not at the callers. A class's own initialization is not counted, nor is a
+  write to an object being built that `fresh-objects` allows: no contract judges them. An import of
+  a module the project does not have is not counted either.
+- Unresolved counts the places that may be of the contract, where heki cannot tell the type of the
+  object, or the module an import loads. They are the places it would report with
+  `unresolved = "report"`, whatever its `unresolved` says, so the number is an upper bound: such an
+  object may be of another class. Annotations move places from Unresolved to Checked. A place in a
+  helper that one caller hands a typed object and another an untyped one is in both. So is, with
+  `reach`, an import of a known module that leads to an import heki cannot name.
+- Violations counts the checked places the contract reports in this run, those of the baseline
+  too, and leaves out those a comment suppresses.
+- Definitions counts what the targets name in the analyzed files: attributes, module names,
+  functions, and classes, with the names outside the project that the files use. An attribute or a
+  function counts once, also when the targets name it through subclasses that inherit it or a
+  module that imports it. For an import boundary it counts the modules whose imports the contract
+  judges: not those `exclude` names, nor the highest layer.
+- When the walks of an import boundary with `reach` reach their budget, a warning says how many
+  modules they left. The other columns may then leave out imports of those modules. Counting
+  Unresolved takes more steps than `heki check` does, so the warning may come without one there.
+- A contract with Checked 0 guards nothing in this run: no checked place uses its targets, with the
+  rules and the per-file ignores of the run, or heki does not know the type of the objects. The
+  list "Contracts that checked nothing" says which. `invalidation`, `effect-boundaries`, and
+  `readonly-returns` contracts show `-` in these columns.
 - Every entry of an allowing key (`allowed-writers`, `allowed-readers`, `allowed-callers`,
   `allowed-protocols`, `allow-imports`, the `exclude` of `import-boundaries`, `allow-calls`,
   `allow-writes`, `allow-reads`) counts once in each contract that holds it, with groups,
@@ -552,10 +590,10 @@ Modules named one function at a time:
   [Ratchet baseline](../adoption.md#ratchet-baselines) records for each contract. Only a
   baseline of version 7 names the contracts of its entries: with an older one the column is
   `-`, and a note says that `heki baseline upgrade` rewrites it.
-- Only a run over the whole project judges Allow nothing and Covered, and Name nothing without
-  `unmatched-contract-entries` set, as `heki check` judges them. Another run shows `-` and
-  prints the note `heki check` prints, and tells modules from other names only by the files it
-  analyzes. A contract whose rules do not run shows `-` too.
+- Only a run over the whole project counts places and judges Allow nothing and Covered, and Name
+  nothing without `unmatched-contract-entries` set, as `heki check` judges them. Another run shows
+  `-` and prints the note `heki check` prints, and tells modules from other names only by the
+  files it analyzes. A contract whose rules do not run shows `-` too.
 - An entry of a list of code that names a package by its dotted name (`shop.core`) names the
   code of the package's `__init__.py`, not the modules below it. When it allows nothing, the
   package has modules, and the entry names no other code, the text says so: ``heki.toml:25  `shop.core` (module): allows nothing, names only the code of
@@ -567,14 +605,23 @@ Modules named one function at a time:
   of its own file first, then from the main file's. The last line names the keys most of their
   tables set another value for, each with the place of its defaults table: with that value in
   the defaults table, those tables could leave the key out.
-- The text shows the 20 contracts with the most entries, at most 10 entries of each, and the
+- The first table shows 20 contracts, those that checked nothing first, then those with the
+  largest share of unresolved places.
+- The second table shows the 20 contracts with the most entries, at most 10 entries of each, and the
   lists naming at least 3 functions or methods of one module one at a time. JSON output
   (`--output-format json`, [inspect-contracts-1](../schemas/inspect-contracts-1.json)) gives
-  every contract with its counts and `named_by_module`, every entry with its `key`,
+  every contract with its counts (`matched_definitions`, `checked_sites`, `unresolved_sites`, and
+  `violations` among them) and `named_by_module`, every entry with its `key`,
   `entry`, `at` (file, line, group, and reason), `granularity`, `used`, `matches`,
-  `covered_by`, and `package_glob`, the `layers` of an import boundary with their number of
-  `modules`, the modules `in_no_layer`, and every defaults table with its `kind`, `at`, `tables`,
-  and `keys` (each with its `value`, `tables`, `take`, and `others`).
+  `covered_by`, and `package_glob`, the `layers` or `independent` entries of an import boundary
+  with their number of `modules`, the modules `in_no_layer`, and every defaults table with its
+  `kind`, `at`, `tables`, and `keys` (each with its `value`, `tables`, `take`, and `others`).
+
+A line of CI can fail when a contract checks nothing:
+
+```console
+$ heki inspect --contracts --output-format json | jq -e 'all(.contracts[]; .checked_sites != 0)'
+```
 
 A test over the JSON output can hold the configuration to a rule of the project: each allowance
 has a reason (see [Reasons for allowances](#reasons-for-allowances)), or the entries naming one

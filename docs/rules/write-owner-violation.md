@@ -304,6 +304,10 @@ a write that constructs the object it writes (with `fresh-objects = "allow"`), p
 them with their files as `allowed_examples` (`fqn`, `path`); a report without one has no such
 field.
 
+`heki inspect --contracts` counts the writes each contract checked, allowed ones too. A contract
+that checked none guards nothing now
+([A summary of the contracts](../contracts/governance.md#a-summary-of-the-contracts)).
+
 ## What a report states
 
 A report states that the function writes a target of a `write-owners` contract (an attribute, or the

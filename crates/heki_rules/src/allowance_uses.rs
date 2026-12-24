@@ -5,6 +5,7 @@
 //! the whole project. An entry that names code no access goes through allows nothing, whatever
 //! else it names.
 
+use crate::contract_view::sites::SiteNotes;
 use crate::selection::RuleSelection;
 use heki_env::{
     AttributeEntry, EntryPlace, FunctionEntry, HekiConfig, ImportExclusion, UnusedAllowances,
@@ -433,6 +434,8 @@ struct KeyMarks {
 pub struct AllowanceUses {
     keys: Vec<KeyMarks>,
     attribution: Option<Arc<Attribution>>,
+    /// Where the rules note the sites their reports stand for, in a run that counts them.
+    sites: Option<SiteNotes>,
 }
 
 impl AllowanceUses {
@@ -445,9 +448,29 @@ impl AllowanceUses {
     }
 
     /// The marks of every contract of `config` whose rule `selection` runs, whatever its
-    /// `unused-allowances` says (`heki inspect --contracts`).
-    pub fn of_every_contract(config: &HekiConfig, selection: &RuleSelection) -> Option<Self> {
-        Self::of_contracts(config, selection, |_| true)
+    /// `unused-allowances` says, and the sites of its reports (`heki inspect --contracts`).
+    pub fn of_every_contract(config: &HekiConfig, selection: &RuleSelection) -> Self {
+        Self {
+            sites: Some(SiteNotes::default()),
+            ..Self::of_contracts(config, selection, |_| true).unwrap_or_default()
+        }
+    }
+
+    /// No marks: the rules only note the sites their reports stand for.
+    pub(crate) fn noting_sites() -> Self {
+        Self {
+            sites: Some(SiteNotes::default()),
+            ..Self::default()
+        }
+    }
+
+    /// Whether there is an entry to mark.
+    pub(crate) fn has_entries(&self) -> bool {
+        !self.keys.is_empty()
+    }
+
+    pub(crate) fn site_notes(&self) -> Option<&SiteNotes> {
+        self.sites.as_ref()
     }
 
     /// The marks of the contracts of `config` whose rule `selection` runs and whose
@@ -479,9 +502,9 @@ impl AllowanceUses {
                 }
             }
         }
-        (!keys.is_empty()).then_some(Self {
+        (!keys.is_empty()).then(|| Self {
             keys,
-            attribution: None,
+            ..Self::default()
         })
     }
 

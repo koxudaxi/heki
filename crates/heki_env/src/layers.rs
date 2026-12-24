@@ -1,5 +1,5 @@
-//! The `layers` of an import boundary: the entries of the list, and what the rest of the
-//! contract must leave out.
+//! The `layers` and `independent` of an import boundary: the entries of the lists, and what the
+//! rest of the contract must leave out.
 
 use crate::problem::{Docs, Problem};
 use crate::selector::{globs, written};
@@ -7,11 +7,20 @@ use crate::{ConfigError, HekiConfig, ImportBoundaryRule, Setting};
 use serde::de::{Error as _, value::MapAccessDeserializer};
 use serde::{Deserialize, Serialize};
 
+/// The keys whose entries are [`Layer`]s.
+pub(crate) const LAYERS: &str = "layers";
+pub(crate) const INDEPENDENT: &str = "independent";
+
+/// Whether the entries of `key` are [`Layer`]s.
+pub(crate) fn holds_layers(key: &str) -> bool {
+    [LAYERS, INDEPENDENT].contains(&key)
+}
+
 /// The key of the module patterns of a table that writes one layer.
 const MODULES: &str = "modules";
 
-/// A layer: a module pattern, or a table of the module patterns whose modules are one layer. An
-/// `@name` entry is one layer too, the entries of the group.
+/// A layer, or one entry of `independent`: a module pattern, or a table of the module patterns
+/// whose modules are one layer. An `@name` entry is one layer too, the entries of the group.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(untagged)]
 pub enum Layer {
@@ -79,12 +88,12 @@ impl<'de> Deserialize<'de> for Layer {
 pub(crate) fn layer_table(table: &toml::Table) -> Result<LayerTable, String> {
     if let Some(key) = table.keys().find(|key| *key != MODULES) {
         return Err(format!(
-            "unknown key `{key}` in the table of a layer, which takes `{MODULES}`"
+            "unknown key `{key}` in a table of modules, which takes `{MODULES}`"
         ));
     }
     let modules = globs(table, MODULES)?;
     if modules.is_empty() {
-        return Err(format!("the table of a layer takes `{MODULES}`"));
+        return Err(format!("a table of modules takes `{MODULES}`"));
     }
     Ok(LayerTable {
         modules,
@@ -92,51 +101,67 @@ pub(crate) fn layer_table(table: &toml::Table) -> Result<LayerTable, String> {
     })
 }
 
-/// The table that writes the `@name` entry `text` of `layers`: the group is one layer, and not a
-/// layer for each of its entries.
+/// The table that writes the `@name` entry `text` of a list of layers: the group is one layer,
+/// and not a layer for each of its entries.
 pub(crate) fn of_group(text: &str) -> toml::Table {
     let modules = toml::Value::Array(vec![text.into()]);
     toml::Table::from_iter([(MODULES.to_owned(), modules)])
 }
 
-/// Why the `layers` of a contract say nothing heki can judge.
+/// Why the `layers` or `independent` of a contract say nothing heki can judge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LayersFault {
-    /// The contract sets this key too, which says itself what the layers say.
+pub struct LayersFault {
+    /// The key of the list.
+    list: &'static str,
+    fault: Fault,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fault {
+    /// The contract sets this key too, which says itself what the list says.
     Beside(&'static str),
-    /// Fewer layers than two.
+    /// Fewer entries than two.
     Few(usize),
 }
 
 impl LayersFault {
     fn of(rule: &ImportBoundaryRule) -> Option<Self> {
-        let layers = rule.layers.as_ref()?;
+        let (list, entries) = rule.apart()?;
         let beside = [
+            (INDEPENDENT, list == LAYERS && rule.independent.is_some()),
             ("importers", rule.importers.is_some()),
             ("forbid-imports", !rule.forbid_imports.is_empty()),
             ("entry-packages", !rule.entry_packages.is_empty()),
             ("relative-imports", !rule.relative_imports.is_empty()),
         ];
-        (beside.into_iter().find(|(_, set)| *set))
-            .map(|(key, _)| Self::Beside(key))
-            .or_else(|| (layers.len() < 2).then_some(Self::Few(layers.len())))
+        let fault = (beside.into_iter().find(|(_, set)| *set))
+            .map(|(key, _)| Fault::Beside(key))
+            .or_else(|| (entries.len() < 2).then_some(Fault::Few(entries.len())))?;
+        Some(Self { list, fault })
     }
 
     /// The error of the contract `name`, `problem` holding its first line.
     pub(crate) fn explain(self, name: &str, problem: Problem) -> Problem {
-        let (help, key) = match self {
-            Self::Beside(key) => (
+        let list = self.list;
+        let (help, key) = match self.fault {
+            Fault::Beside(key) => (
                 format!(
-                    "`layers` says which modules the contract judges and what they may not \
+                    "`{list}` says which modules the contract judges and what they may not \
                      import: remove `{key}`, or write it in a table of its own"
                 ),
                 key,
             ),
-            Self::Few(_) => (
+            Fault::Few(_) if list == LAYERS => (
                 "list two layers or more, the top one first: `layers = [\"pkg.api.*\", \
                  \"pkg.store.*\"]`"
                     .to_owned(),
-                "layers",
+                list,
+            ),
+            Fault::Few(_) => (
+                "list two entries or more, whose modules do not import each other: \
+                 `independent = [\"pkg.billing.*\", \"pkg.sales.*\"]`"
+                    .to_owned(),
+                list,
             ),
         };
         problem
@@ -153,15 +178,17 @@ impl LayersFault {
 
 impl std::fmt::Display for LayersFault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Beside(key) => write!(f, "`{key}` beside `layers`"),
-            Self::Few(0) => f.write_str("no layer in `layers`"),
-            Self::Few(_) => f.write_str("only one layer in `layers`"),
+        let list = self.list;
+        let one = if list == LAYERS { "layer" } else { "entry" };
+        match self.fault {
+            Fault::Beside(key) => write!(f, "`{key}` beside `{list}`"),
+            Fault::Few(0) => write!(f, "no {one} in `{list}`"),
+            Fault::Few(_) => write!(f, "only one {one} in `{list}`"),
         }
     }
 }
 
-/// The contracts of `config` whose `layers` heki cannot judge.
+/// The contracts of `config` whose `layers` or `independent` heki cannot judge.
 pub(crate) fn check(config: &HekiConfig) -> Result<(), ConfigError> {
     let fault = (config.import_boundaries.iter())
         .find_map(|rule| Some((LayersFault::of(rule)?, rule.name.clone())));

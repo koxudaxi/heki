@@ -19,10 +19,13 @@
 //! table is judged as the passed-to table it names, as one in the `scopes` of an effect boundary
 //! is.
 
+mod definitions;
 mod entries;
 mod migration;
 mod modules;
 mod outside;
+use definitions::bound_names;
+pub(crate) use definitions::matched_definitions;
 use entries::{judge_entry, keys_of, missed_by_all};
 pub use migration::{AmbiguousAt, OldForm, OldFormKind, removed_forms};
 use migration::{
@@ -36,7 +39,7 @@ use modules::{
     modules_in_two_layers, nearest_modules, packages_alone,
 };
 
-use crate::imp_rules::own_module;
+use crate::imp_rules::{layers::context_of, own_module};
 use crate::mut_rules::{
     Allowance, AllowanceKeys, ContractClasses, ContractTarget, FunctionMatcher, Overrides,
     Subclasses, class_set, items_target, namespace_form, parse_targets, project_classes,
@@ -49,10 +52,11 @@ use crate::selector::{
 };
 use crate::{
     CheckContext, DottedPattern, GLOB_SYNTAX, RuleConfigError, def_spellings, has_glob_syntax,
-    last_name, split_last_dot,
+    last_name, split_last_dot, summary_contracts,
 };
 use heki_effect::{
-    AccessKind, ContractClass, FuncKey, ProjectDecls, ReadKind, Unresolved, resolver::FromImport,
+    Access, AccessKind, ContractClass, FuncKey, ProjectDecls, ReadKind, Unresolved,
+    UnresolvedAccessSite, resolver::FromImport,
 };
 use heki_env::glob::AnyGlob;
 use heki_env::{
@@ -138,11 +142,12 @@ pub struct UnmatchedEntry {
 
 /// The keys of a contract's subject, what it guards or confines: an entry of one that names
 /// nothing leaves the contract guarding nothing there.
-const SUBJECT_KEYS: [&str; 6] = [
+const SUBJECT_KEYS: [&str; 7] = [
     "targets",
     "scopes",
     "importers",
     "layers",
+    "independent",
     "producers",
     "entry-packages",
 ];
@@ -372,7 +377,7 @@ enum Listed<'c> {
     Attributes(&'c [AttributeEntry]),
     /// The `exclude` of an import boundary: module patterns and import pair tables.
     ImportExclusions(&'c [ImportExclusion]),
-    /// The `layers` of an import boundary: module patterns and tables of them.
+    /// The `layers` or `independent` of an import boundary: module patterns and tables of them.
     Layers(&'c [Layer]),
     Scopes(&'c [ScopeEntry]),
 }
@@ -769,17 +774,14 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
         push(&mut out, (i, &r.name), &lists);
     }
     for (i, r) in config.import_boundaries.iter().enumerate() {
+        let (apart, layers) = r.apart().unwrap_or(("layers", &[]));
         let lists = [
             (
                 "import-boundaries.importers",
                 Listed::Texts(r.importers.as_deref().unwrap_or_default()),
                 Module,
             ),
-            (
-                "import-boundaries.layers",
-                Listed::Layers(r.layers.as_deref().unwrap_or_default()),
-                Module,
-            ),
+            (context_of(apart), Listed::Layers(layers), Module),
             (
                 "import-boundaries.exclude",
                 Listed::ImportExclusions(&r.exclude),
@@ -986,8 +988,18 @@ impl<'a> ProjectNames<'a> {
         let mut dict_read: FxHashMap<&str, FxHashSet<&str>> = FxHashMap::default();
         let (mut on_unknown, mut computed) = (FxHashSet::default(), FxHashSet::default());
         let mut fqns = Vec::with_capacity(defined.len());
+        // `heki inspect --contracts` keeps the accesses its counts need too, of which no contract
+        // reports any.
+        let own = summary_contracts(cx.config, cx.kb).ok().flatten();
+        let reported = |a: &&UnresolvedAccessSite| {
+            own.as_ref().is_some_and(|own| match a.access {
+                Access::Read(_) => own.unresolved_read(&a.name),
+                Access::Call => own.unresolved_call(&a.name),
+            })
+        };
         for (at, &(key, s)) in defined.iter().enumerate() {
-            on_unknown.extend(s.unresolved_access_sites.iter().map(|a| a.name.as_str()));
+            let unseen = s.unresolved_access_sites.iter().filter(reported);
+            on_unknown.extend(unseen.map(|a| a.name.as_str()));
             for w in &s.unresolved_write_sites {
                 match &w.what {
                     Unresolved::Receiver(attr) => {
@@ -2133,7 +2145,7 @@ fn names_definition<'a>(
         Definition::CallTarget => {
             let m = FunctionMatcher::new(cx, &names.classes, name, context)?;
             functions.iter().any(|k| m.matches(k))
-                || m.looks_up_any()
+                || m.methods_looked_up().next().is_some()
                 || classes().any(|c| m.names_def(&c.fqn, c.qualname.as_deref().unwrap_or(&c.fqn)))
                 || binds_imported_name(cx, &m)
         }
@@ -2314,33 +2326,18 @@ fn judge_attribute<'a>(
 /// has a submodule of that name, which an import binds on it. The modules are those of the
 /// analyzed files and the packages holding them ([`ProjectNames::modules`]), so a namespace
 /// package, which has no file and no declarations, names its direct submodules.
-fn judge_namespace(
-    cx: &CheckContext<'_>,
-    names: &ProjectNames<'_>,
+fn judge_namespace<'a>(
+    cx: &CheckContext<'a>,
+    names: &mut ProjectNames<'a>,
     context: &'static str,
     (entry, written): (&str, &str),
 ) -> Result<Option<Missing>, RuleConfigError> {
     let pattern = DottedPattern::new(entry, context)?;
     let module_part = (pattern.module()).expect("a namespace target has a module part");
-    let named_modules: Vec<&str> = (names.modules.iter().copied())
-        .filter(|m| module_part.is_match(m))
-        .collect();
+    let named_modules = names.modules_like(module_part);
     let mut known: Vec<&str> = Vec::new();
     for &module in &named_modules {
-        // A module without declarations binds no name.
-        let bound = cx.decls.module(module).into_iter().flat_map(|decls| {
-            let defined =
-                (decls.classes.keys().chain(decls.functions.keys())).filter(|q| !q.contains('.'));
-            (decls.imports.keys().chain(decls.aliases.keys()))
-                .chain(&decls.unknown_globals)
-                .chain(defined)
-                .map(String::as_str)
-        });
-        let submodules = names.modules.iter().filter_map(|m| {
-            let rest = m.strip_prefix(module)?.strip_prefix('.')?;
-            (!rest.contains('.')).then_some(rest)
-        });
-        for name in bound.chain(submodules) {
+        for name in bound_names(cx, names, module) {
             if pattern.matches_def(&format!("{module}.{name}"), name) {
                 return Ok(None);
             }

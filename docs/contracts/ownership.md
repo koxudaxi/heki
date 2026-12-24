@@ -832,7 +832,9 @@ class's member: `_entries` of a `Cache` target and of an `Index`, or `reset` of 
 `unresolved = "report"`, such an access is reported whichever class the object is of. With
 `unresolved = "unique"`, the default, it is reported only when no project class outside the
 classes of the targets it matches has the name, counting the names the classes have as globs
-count them above:
+count them above. The column Unresolved of
+[`heki inspect --contracts`](governance.md#a-summary-of-the-contracts) also counts the accesses
+that `"unique"` and `"ignore"` pass over. An example of one:
 
 ```toml
 [[tool.heki.read-owners]]

@@ -73,6 +73,10 @@ import of a module of a higher layer than the importer's is a forbidden import. 
 layer, of a lower one, and of modules in no layer are free. With `reach`, a chain is followed through
 modules in no layer only: past a module of a layer, that module's own imports are judged.
 
+`independent` lists packages that may not import each other, in the same way: an import of a module
+of another entry than the importer's is a forbidden import. Imports within an entry, and of modules
+in no entry, are free.
+
 With `module-reads = "report"`, a module the importer reaches by value without importing it
 counts as an import of it, reported as a read: a submodule read through its package
 (`pkg._impl.helper()`, `register(pkg._impl)`), `getattr(pkg, "_impl")`, and
@@ -129,7 +133,7 @@ Its premises:
       `with` statement, or class body, after no statement that may return from the function, and it
       is not `lazy`.
 - **Breaks the contract**: the module matches `forbid-imports` (with `layers`, a layer above the
-  importer's) and neither `allow-imports`
+  importer's, with `independent`, another entry than the importer's) and neither `allow-imports`
   nor `relative-imports`, or misses both when `forbid-imports` is not set, or it matches
   `relative-imports` and the importer's own import names it by its full name. For `<private>`:
   the module's first private segment and the importer's module name place the importer
@@ -211,27 +215,42 @@ from app.infra import db  # a lower layer: allowed
 from app.api import views  # IMP201: the layer above
 ```
 
+Packages that may not import each other, except through what each offers:
+
+```toml
+[[tool.heki.import-boundaries]]
+name = "domains"
+independent = ["shop.billing.*", "shop.sales.*"]
+allow-imports = ["shop.*.api"]
+```
+
+```python
+# shop/sales/orders.py
+from shop.billing import api  # allowed
+from shop.billing import model  # IMP201: independent of `shop.sales.*`
+```
+
 ## How to fix
 The help is the contract's `message`. Without one, a report of `entry-packages` names the
-package to import from, and a report of `layers` the layer of the importer. With `reach = "import-time"`, when one import carries
-every chain from the importer to the forbidden module, the help adds it, the one nearest the
-forbidden module: moved into the functions that use it, or made `lazy` on Python 3.15 and later,
-it takes the report away. heki adds it only after one search of what the importer loads without
-it no longer reaches the module, and adds no import whose name code running while its module
-loads may read, or another module takes while that module loads, as `IMP101` says. A read of
-another module in a function, or an annotation outside the module's functions naming the
-import's name, rules out the move into functions only, leaving `lazy`. The
-searches for one importer share one budget, past which a report has the message alone. The
-other `reach` values count the imports in functions and the lazy ones, so they name no such
-import.
+package to import from, a report of `layers` the layer of the importer, and one of
+`independent` says to import what `allow-imports` lists. With `reach = "import-time"`, when one
+import carries every chain from the importer to the forbidden module, the help adds it, the one
+nearest the forbidden module: moved into the functions that use it, or made `lazy` on Python 3.15
+and later, it takes the report away. heki adds it only after one search of what the importer loads
+without it no longer reaches the module, and adds no import whose name code running while its
+module loads may read, or another module takes while that module loads, as `IMP101` says. A read
+of another module in a function, or an annotation outside the module's functions naming the
+import's name, rules out the move into functions only, leaving `lazy`. The searches for one
+importer share one budget, past which a report has the message alone. The other `reach` values
+count the imports in functions and the lazy ones, so they name no such import.
 
 ## Fix safety
 No automatic fix.
 
 ## Options
-- `[[tool.heki.import-boundaries]]`: `importers`, `layers`, `exclude`, `allow-imports`,
-  `forbid-imports`, `entry-packages`, `relative-imports`, `type-checking`, `reach`,
-  `unresolved`, `module-reads`, `message`
+- `[[tool.heki.import-boundaries]]`: `importers`, `layers`, `independent`, `exclude`,
+  `allow-imports`, `forbid-imports`, `entry-packages`, `relative-imports`, `type-checking`,
+  `reach`, `unresolved`, `module-reads`, `message`
   ([configuration](../contracts/imports.md#import-boundaries)).
 - `select` does not turn this rule off while a contract needs it, and `ignore` does, with a warning
   for each contract it leaves unchecked

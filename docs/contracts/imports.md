@@ -42,6 +42,7 @@ keeps `heki check` from
 | `name` | its first importer | The contract's name in reports ([Naming a contract](index.md#naming-a-contract)). |
 | `importers` | every module | The modules judged. |
 | `layers` | none | The layers of the project from top to bottom, in place of `importers` and `forbid-imports`: a module of a layer may not import a module of a higher one ([Layers](#layers)). |
+| `independent` | none | Packages of the project that may not import each other, in place of `importers` and `forbid-imports` ([Independent packages](#independent-packages)). |
 | `exclude` | `[]` | What the contract leaves out. A module pattern names modules of `importers` that are not judged. An import pair, a table of the importing and the imported modules (`{ importer = "pkg.cli", imported = "pkg.db" }`), names imports the contract accepts. `imported = "pkg.db.Session"` accepts one name of the module, as in `allow-imports`. With `reach`, an import accepted or allowed by a name is not followed. |
 | `allow-imports` | `[]` | The modules the importers may import: every other import is reported, but those of `relative-imports`. `"pkg.db.Session"` allows one name the module `pkg.db` binds: only `from pkg.db import Session` imports it, and another name of `pkg.db` is still reported. A glob, and a dotted name of a module outside the project (`"yaml.safe_load"`), name the modules they match and the names a `from` import takes alike. |
 | `forbid-imports` | `[]` | When set, only imports of these modules are reported, less the allowed ones, as in [Allowed and forbidden functions](ownership.md#allowed-and-forbidden-functions). `"pkg.parser._*"` forbids the names and the submodules of `pkg.parser` that match, as Python reads `pkg.parser._x` either way: `from pkg.parser.base import _helper` is reported through `"pkg.parser.*._*"`, and `from pkg.parser import jsonschema` and `from pkg.parser.base import Parser` are not. A contract setting none of `allow-imports`, `forbid-imports`, `entry-packages`, and `relative-imports` allows no imports. |
@@ -170,6 +171,41 @@ app/domain/order.py:1:8: IMP201 (import-boundary-violation) [error] `<module>` i
 The `layers` contract of import-linter differs in three points: it counts chains of imports always
 (here with `reach = "all"`), it takes a package with the modules below it (here `app.api.*`), and
 it lists exceptions under `ignore_imports` (here `allow-imports` and `exclude`).
+
+### Independent packages
+
+`independent` lists packages of a project that may not import each other, such as its domains. A
+module may import the modules of its own entry and those in no entry. An import of a module of
+another entry is reported:
+
+```toml
+[[tool.heki.import-boundaries]]
+name = "domains"
+independent = ["shop.billing.*", "shop.sales.*", "shop.stock.*"]
+allow-imports = ["shop.*.api"]
+```
+
+```text
+shop/sales/order.py:1:8: IMP201 (import-boundary-violation) [error] `<module>` imports `shop.billing.model` while `shop.sales.order` loads, in `shop.billing.*`, which is independent of `shop.sales.*`, a forbidden import of `domains`
+  |
+1 | import shop.billing.model
+  |        ^
+  = help: import what `allow-imports` lists, or move what both need to a module outside them
+```
+
+- An entry is written as one of `layers` is, and a table or a group that lists several modules is
+  one entry. The table stands for one contract for each entry: its modules as `importers`, the
+  modules of all other entries as `forbid-imports`.
+- `allow-imports` lists the modules every entry offers to the others. `exclude` accepts one import
+  with a pair, or takes modules out of the contract.
+- `reach`, `unresolved`, and `heki inspect --contracts` work as for `layers`: a chain of imports
+  is followed through modules in no entry, and ends at the entry it enters. With `reach = "all"`
+  or `"import-time"`, `import shop.billing.api` also loads the package `shop.billing`, whose
+  `__init__.py` runs first, so the table allows both:
+  `allow-imports = ["shop.billing", "shop.billing.api"]`.
+- A module that two entries name is an error, and so are an entry that names no module, fewer than
+  two entries, and the keys `importers`, `layers`, `forbid-imports`, `entry-packages`, and
+  `relative-imports` in the same table. The defaults table takes no `independent`.
 
 ### Modules reached by value
 

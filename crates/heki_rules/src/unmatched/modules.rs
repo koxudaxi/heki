@@ -3,7 +3,7 @@
 //! package alone: one without code of its own, or one whose modules they leave out.
 
 use super::{Key, MAX_NAMED, Missing, ProjectNames, Shape, TableOf, UnmatchedEntry, Values};
-use crate::imp_rules::layers::{LAYERS_CONTEXT, Layers};
+use crate::imp_rules::layers::Layers;
 use crate::patterns::PartIndex;
 use crate::{CheckContext, NamePart, RuleConfigError, has_glob_syntax, names_module_literally};
 use heki_effect::FileSummary;
@@ -13,13 +13,14 @@ use rustc_hash::{FxHashMap, FxHashSet};
 /// The keys in which an entry naming a package alone, without the modules below it, leaves
 /// reports out: what a contract judges, and what it forbids. In a key that allows code or
 /// imports it leaves more to report.
-const RESTRICTING_KEYS: [&str; 8] = [
+const RESTRICTING_KEYS: [&str; 9] = [
     "write-owners.forbidden-writers",
     "read-owners.forbidden-readers",
     "call-owners.forbidden-callers",
     "effect-boundaries.scopes",
     "import-boundaries.importers",
     "import-boundaries.layers",
+    "import-boundaries.independent",
     "import-boundaries.forbid-imports",
     "import-boundaries.relative-imports",
 ];
@@ -27,14 +28,19 @@ const RESTRICTING_KEYS: [&str; 8] = [
 /// The keys of module patterns that only modules of the project can match: a module outside it
 /// imports nothing heki judges, and a relative import stays in its package. An entry is judged
 /// whatever its first name, unless that is a glob, which may match a module to come.
-pub(super) const PROJECT_MODULES_ONLY: [&str; 3] = [
+pub(super) const PROJECT_MODULES_ONLY: [&str; 4] = [
     "import-boundaries.importers",
     "import-boundaries.layers",
+    "import-boundaries.independent",
     "import-boundaries.relative-imports",
 ];
 
 /// The keys whose modules a contract judges: a package without a file imports nothing.
-pub(super) const OF_FILES: [&str; 2] = ["import-boundaries.importers", LAYERS_CONTEXT];
+pub(super) const OF_FILES: [&str; 3] = [
+    "import-boundaries.importers",
+    "import-boundaries.layers",
+    "import-boundaries.independent",
+];
 
 impl ProjectNames<'_> {
     /// What an entry naming nothing names none of when it names a package that has no code of its
@@ -65,17 +71,29 @@ impl ProjectNames<'_> {
 }
 
 /// The modules of the analyzed files by the package above them (`""` for the top-level ones) and
-/// by their last name, each list in the order of the names: those an entry can name, as a
-/// directory may be named `old[1]`.
+/// by their last name, each list in the order of the names: by their last name those alone that
+/// an entry can name, as a directory may be named `old[1]`.
 pub(super) struct ModuleNames<'a> {
     below: FxHashMap<&'a str, Vec<&'a str>>,
     by_last: FxHashMap<&'a str, Vec<&'a str>>,
 }
 
+impl<'a> ProjectNames<'a> {
+    /// The modules `part`, the module part of a name, names.
+    pub(super) fn modules_like(&self, part: &NamePart) -> Vec<&'a str> {
+        let modules = &self.modules;
+        match part.glob() {
+            None => modules.get(part.text()).copied().into_iter().collect(),
+            Some(glob) => (modules.iter().copied())
+                .filter(|m| glob.is_match(m))
+                .collect(),
+        }
+    }
+}
+
 impl<'a> ModuleNames<'a> {
-    fn new(modules: &FxHashSet<&'a str>) -> Self {
-        let names = modules.iter().copied();
-        let mut sorted: Vec<&'a str> = names.filter(|name| names_module_literally(name)).collect();
+    pub(super) fn new(modules: &FxHashSet<&'a str>) -> Self {
+        let mut sorted: Vec<&'a str> = modules.iter().copied().collect();
         sorted.sort_unstable();
         let mut out = Self {
             below: FxHashMap::default(),
@@ -84,9 +102,16 @@ impl<'a> ModuleNames<'a> {
         for module in sorted {
             let (package, last) = module.rsplit_once('.').unwrap_or(("", module));
             out.below.entry(package).or_default().push(last);
-            out.by_last.entry(last).or_default().push(module);
+            if names_module_literally(module) {
+                out.by_last.entry(last).or_default().push(module);
+            }
         }
         out
+    }
+
+    /// The last names of the modules directly below `package`.
+    pub(super) fn directly_below(&self, package: &str) -> &[&'a str] {
+        self.below.get(package).map_or(&[], Vec::as_slice)
     }
 }
 
@@ -121,7 +146,8 @@ pub(super) fn nearest_modules<'a>(
             let package = entry[..start].trim_end_matches('.');
             let siblings = known.below.get(package).map_or(&[][..], Vec::as_slice);
             like.extend((names.nearest_left).offer(siblings.len(), || {
-                let near = heki_env::problem::nearest(part, siblings.iter().copied());
+                let named = (siblings.iter().copied()).filter(|name| names_module_literally(name));
+                let near = heki_env::problem::nearest(part, named);
                 (near.into_iter())
                     .map(|name| format!("{}{name}{}", &entry[..start], &entry[end..]))
                     .collect()
@@ -278,7 +304,8 @@ fn patterns_of(key: &Key<'_>, values: Values<'_>) -> Vec<Pattern> {
 
 /// What `package`, an entry of the key `context` naming it alone, names none of, when nothing in
 /// that key can name it ([`ProjectNames::names_no_code_of_package`]). A key of imported modules
-/// may name a package without code, and so may a layer, unless it has no module at all.
+/// may name a package without code, and so may a layer or an independent entry, unless it has no
+/// module at all.
 pub(super) fn lacking_code(
     cx: &CheckContext<'_>,
     names: &ProjectNames<'_>,
@@ -287,7 +314,9 @@ pub(super) fn lacking_code(
 ) -> Option<Missing> {
     let nameable = match context {
         "import-boundaries.forbid-imports" | "import-boundaries.relative-imports" => true,
-        "import-boundaries.layers" => cx.decls.module(package).is_some(),
+        "import-boundaries.layers" | "import-boundaries.independent" => {
+            cx.decls.module(package).is_some()
+        }
         _ => false,
     };
     if nameable {
@@ -407,18 +436,23 @@ pub(super) fn unmatched_layer<'a>(
     Ok(out)
 }
 
-/// Add to `found` the layers that name a module a layer before them holds, one for each such pair
-/// of a table, with the first module: a module has one layer.
+/// Add to `found` the layers and independent entries that name a module an entry before them
+/// holds, one for each such pair of a table, with the first module: a module has one place.
 pub(super) fn modules_in_two_layers(
     cx: &CheckContext<'_>,
     keys: &[(Key<'_>, Vec<Key<'_>>)],
     names: &ProjectNames<'_>,
     found: &mut Vec<UnmatchedEntry>,
 ) -> Result<(), RuleConfigError> {
-    // By table and pair of its layers.
+    // By table and pair of its entries.
     let mut told: FxHashSet<(usize, usize, usize)> = FxHashSet::default();
-    let layers = keys.iter().filter(|(key, _)| key.context == LAYERS_CONTEXT);
-    for (key, own) in layers.flat_map(|(key, made)| made.iter().map(move |own| (key, own.index))) {
+    let each = (keys.iter()).flat_map(|(key, made)| made.iter().map(move |own| (key, own.index)));
+    for (key, own) in each {
+        let (named_by, one) = match key.context {
+            "import-boundaries.layers" => ("the layer", "one layer"),
+            "import-boundaries.independent" => ("the entry", "one entry of `independent`"),
+            _ => continue,
+        };
         let Some(layers) = Layers::of(&cx.config.import_boundaries[own])? else {
             continue;
         };
@@ -433,8 +467,7 @@ pub(super) fn modules_in_two_layers(
                     continue;
                 }
                 let why = format!(
-                    "names `{module}`, which the layer `{named}` holds already: a module has one \
-                     layer"
+                    "names `{module}`, which {named_by} `{named}` holds already: a module has {one}"
                 );
                 let missing = Missing {
                     names_something: true,

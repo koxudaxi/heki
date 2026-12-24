@@ -60,6 +60,15 @@
             "null"
           ]
         },
+        "checked_sites": {
+          "description": "The places heki tied to the contract and judged, allowed ones too: the writes, reads, and\ncalls of its targets, and the import statements it came to a verdict on. A write\nconstructing its object that `fresh-objects` allows, a class's own initialization, and an\nimport of a module the project does not have are not counted, nor is a place in a file\nwhose per-file ignores name the rule. None as `matched_definitions`, and for a contract\nwhose rule (`MUT201`, `MUT203`, `MUT204`, `IMP201`) does not run.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "covered": {
           "description": "The entries of a list of the code an access is judged in (`allowed-writers`,\n`allowed-readers`, `allowed-callers`) whose every function, class body, and module body\nanother entry of the same list names. None in a run over part of the project, and for a\ncontract without such a list (`allow-calls` also names functions outside the project).",
           "format": "uint64",
@@ -85,7 +94,14 @@
               "type": "null"
             }
           ],
-          "description": "The modules of the project in none of `layers`, which the contract does not judge. Left\nout when there is none."
+          "description": "The modules of the project in none of `layers` or `independent`, which the contract does\nnot judge. Left out when there is none."
+        },
+        "independent": {
+          "description": "The entries of an import boundary with `independent`, in their order. Left out of the\nothers.",
+          "items": {
+            "$ref": "#/$defs/LayerReport"
+          },
+          "type": "array"
         },
         "kind": {
           "description": "The contract's kind, the table it is written in (`write-owners`).",
@@ -97,6 +113,15 @@
             "$ref": "#/$defs/LayerReport"
           },
           "type": "array"
+        },
+        "matched_definitions": {
+          "description": "The definitions the contract guards or judges in the analyzed files: the attributes, items,\nand module names the `targets` of `write-owners` and `read-owners` name, the functions and\nclasses those of `call-owners` name, under the name of a subclass or of a module importing\nthem too (each with the names outside the project the files use), and the modules whose\nimports an import boundary judges. None in a run over part of the project, for a contract\nwhose rules do not run, and for the other kinds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "modules": {
           "description": "The entries naming a module or a package (`pkg.*`).",
@@ -135,6 +160,24 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "unresolved_sites": {
+          "description": "The places that may be of the contract, where heki cannot tell the type of the object, or\nthe module an import loads, with `reach` also further along the chain: those of code the\ncontract does not allow, whatever its `unresolved` says. None as `matched_definitions`, and\nfor a contract whose rule (`MUT205`, `MUT206`, `MUT207`, `IMP202`) does not run.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "violations": {
+          "description": "The checked places the contract reports, those of the baseline too, without those a comment\nsuppresses. None as `checked_sites`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [
@@ -148,6 +191,10 @@
         "allow_nothing",
         "name_nothing",
         "covered",
+        "matched_definitions",
+        "checked_sites",
+        "unresolved_sites",
+        "violations",
         "baseline_sites",
         "entries",
         "named_by_module"
@@ -358,7 +405,7 @@
     },
     "InNoLayer": {
       "additionalProperties": false,
-      "description": "The modules that no layer names.",
+      "description": "The modules that no layer, or no independent entry, names.",
       "properties": {
         "examples": {
           "description": "The first of them by name, at most three.",
@@ -382,10 +429,10 @@
     },
     "LayerReport": {
       "additionalProperties": false,
-      "description": "A layer of an import boundary.",
+      "description": "A layer or independent entry of an import boundary.",
       "properties": {
         "entry": {
-          "description": "The entry of `layers`: a pattern, or a table in its inline form.",
+          "description": "The entry of `layers` or `independent`: a pattern, or a table in its inline form.",
           "type": "string"
         },
         "modules": {
@@ -477,8 +524,26 @@
             "null"
           ]
         },
+        "checked_sites": {
+          "description": "The places heki tied to the contract and judged, allowed ones too: the writes, reads, and\ncalls of its targets, and the import statements it came to a verdict on. A write\nconstructing its object that `fresh-objects` allows, a class's own initialization, and an\nimport of a module the project does not have are not counted, nor is a place in a file\nwhose per-file ignores name the rule. None as `matched_definitions`, and for a contract\nwhose rule (`MUT201`, `MUT203`, `MUT204`, `IMP201`) does not run.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "covered": {
           "description": "The entries of a list of the code an access is judged in (`allowed-writers`,\n`allowed-readers`, `allowed-callers`) whose every function, class body, and module body\nanother entry of the same list names. None in a run over part of the project, and for a\ncontract without such a list (`allow-calls` also names functions outside the project).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "matched_definitions": {
+          "description": "The definitions the contract guards or judges in the analyzed files: the attributes, items,\nand module names the `targets` of `write-owners` and `read-owners` name, the functions and\nclasses those of `call-owners` name, under the name of a subclass or of a module importing\nthem too (each with the names outside the project the files use), and the modules whose\nimports an import boundary judges. None in a run over part of the project, for a contract\nwhose rules do not run, and for the other kinds.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -518,6 +583,24 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "unresolved_sites": {
+          "description": "The places that may be of the contract, where heki cannot tell the type of the object, or\nthe module an import loads, with `reach` also further along the chain: those of code the\ncontract does not allow, whatever its `unresolved` says. None as `matched_definitions`, and\nfor a contract whose rule (`MUT205`, `MUT206`, `MUT207`, `IMP202`) does not run.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "violations": {
+          "description": "The checked places the contract reports, those of the baseline too, without those a comment\nsuppresses. None as `checked_sites`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [
@@ -529,6 +612,10 @@
         "allow_nothing",
         "name_nothing",
         "covered",
+        "matched_definitions",
+        "checked_sites",
+        "unresolved_sites",
+        "violations",
         "baseline_sites"
       ],
       "type": "object"

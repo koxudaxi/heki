@@ -20322,6 +20322,62 @@ fn steps_layers() -> Vec<Step> {
     ]
 }
 
+/// Two entries of `independent`: a module imports the other one's, by itself or through code in
+/// neither, and what the import may name appears and goes.
+fn steps_independent() -> Vec<Step> {
+    let config = |reach: &str| {
+        format!(
+            "{CONFIG}\n[[tool.heki.import-boundaries]]\nname = \"apart\"\nindependent = [\"pkg.apart_a.*\", \"pkg.apart_b.*\"]\nreach = \"{reach}\"\n"
+        )
+    };
+    let user = "pkg/apart_a/user.py";
+    vec![
+        Step::new(
+            "a module imports one of another independent entry",
+            vec![
+                Action::Configure(config("statement")),
+                Action::Create("pkg/apart_a/own.py", String::new()),
+                Action::Create("pkg/apart_b/model.py", String::new()),
+                Action::Create("pkg/apart_glue.py", String::new()),
+                Action::Create(user, "import pkg.apart_b.model\n".to_owned()),
+            ],
+        )
+        .reported("pkg/apart_a/user.py", &[(1, "IMP201")]),
+        Step::new(
+            "the other entry imports the first one",
+            vec![save("pkg/apart_b/model.py", "import pkg.apart_a.own\n")],
+        )
+        .reported("pkg/apart_b/model.py", &[(1, "IMP201")]),
+        Step::new(
+            "it imports a module of its own entry, and one of neither",
+            vec![save(
+                user,
+                "import pkg.apart_a.own\nimport pkg.apart_glue\n",
+            )],
+        )
+        .absent(&[("pkg/apart_a/user.py", "IMP201")]),
+        Step::new(
+            "the contract follows the imports, and the module of neither imports the other entry",
+            vec![
+                Action::Configure(config("all")),
+                save("pkg/apart_glue.py", "import pkg.apart_b.model\n"),
+            ],
+        )
+        .reported("pkg/apart_a/user.py", &[(2, "IMP201")]),
+        Step::new(
+            "the files and the contracts are restored",
+            vec![
+                Action::Delete("pkg/apart_a/user.py"),
+                Action::Delete("pkg/apart_a/own.py"),
+                Action::Delete("pkg/apart_b/model.py"),
+                Action::Delete("pkg/apart_glue.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/apart_b/model.py", "IMP201")]),
+    ]
+}
+
 const STAR_IMPL: &str = "import time\n\n__all__ = [\"fetch\"]\n\n\ndef fetch(url):\n    time.sleep(1)\n    return url\n";
 const STAR_USER: &str =
     "from pkg.star import fetch\n\n\nasync def handle(url):\n    return fetch(url)\n";
@@ -21662,6 +21718,7 @@ sessions!(editing, Session::start, {
     left_out_import: steps_left_out_import,
     ignored_contract_rule: steps_ignored_contract_rule,
     contract_names: steps_contract_names,
+    independent: steps_independent,
 });
 
 // ------------------------------------------------------- files, layout, and buffers (session 2)

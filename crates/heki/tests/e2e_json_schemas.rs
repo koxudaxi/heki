@@ -1270,6 +1270,9 @@ allow-imports = ["pkg.model"]
 [[tool.heki.import-boundaries]]
 layers = ["pkg.store", { modules = ["pkg.model"] }]
 
+[[tool.heki.import-boundaries]]
+independent = ["pkg.model", "pkg.store"]
+
 [tool.heki.readonly-returns-defaults]
 deep = false
 
