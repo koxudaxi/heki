@@ -11,15 +11,17 @@ use crate::invalidation::{
 };
 use crate::resolver::{Callee, FunctionDecl};
 use crate::{FuncKey, guarded};
-use heki_ir::walk::{Budget, Def, Visit, reach};
+use heki_ir::walk::{Budget, Closure, Def, Join, Visit, reach};
 use heki_ir::{InstKind, IrFunction, VarId};
 use rustc_hash::FxHashMap;
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeSet;
 
 /// What telling the objects of a function apart keeps.
 pub(super) struct Kept {
     budget: Budget,
+    /// [`Extractor::roots_of`].
+    roots: Closure<VarId, Roots>,
     /// [`Extractor::contents`].
     contents: OnceCell<FxHashMap<Root, Holders>>,
     /// `Contracts::speaks_for_receiver`, by class.
@@ -30,9 +32,45 @@ impl Kept {
     pub(super) fn new(f: &IrFunction) -> Self {
         Self {
             budget: Budget::of_function("summary::objects", f),
+            roots: Closure::new(),
             contents: OnceCell::new(),
             of_receiver: RefCell::default(),
         }
+    }
+}
+
+/// The roots a value is read from, `None` for any object or for more than [`MAX_HOLDERS`], and
+/// whether an attribute, an item or an iteration of one is read.
+#[derive(Clone, PartialEq)]
+struct Roots {
+    on: Holders,
+    read: bool,
+}
+
+impl Default for Roots {
+    fn default() -> Self {
+        Self {
+            on: Some(BTreeSet::new()),
+            read: false,
+        }
+    }
+}
+
+impl Join for Roots {
+    fn join(&mut self, other: &Self) -> bool {
+        let before = (self.on.as_ref().map(BTreeSet::len), self.read);
+        let all = self.on.take().zip(other.on.as_ref());
+        let all = all.map(|(mut all, more)| {
+            all.extend(more.iter().cloned());
+            all
+        });
+        self.on = all.filter(|all| all.len() <= MAX_HOLDERS);
+        self.read |= other.read;
+        before != (self.on.as_ref().map(BTreeSet::len), self.read)
+    }
+
+    fn weight(&self) -> usize {
+        self.on.as_ref().map_or(1, |on| on.len().max(1))
     }
 }
 
@@ -234,38 +272,37 @@ impl Extractor<'_> {
     /// read; `None` when one is the result of another call, which may be any object, or past the
     /// budget.
     fn roots_of(&self, var: VarId) -> Option<(BTreeSet<Root>, bool)> {
-        let mut roots: BTreeSet<Root> = BTreeSet::new();
-        let read = Cell::new(false);
         let shape = self.shape;
+        let through = |v: VarId| {
+            let inst = shape
+                .inst(v)
+                .filter(|_| !self.same_objects.contains_key(&v))?;
+            super::reached_through(&inst.kind).map(|(_, src)| (&inst.kind, src))
+        };
+        let own = |v: VarId| Roots {
+            on: match self.root(v) {
+                Found::Root(root) => Some(BTreeSet::from([root])),
+                Found::Any => None,
+                Found::Through | Found::NoObject => Some(BTreeSet::new()),
+            },
+            read: through(v).is_some_and(|(kind, _)| !matches!(kind, InstKind::Copy { .. })),
+        };
         let sources = |v: VarId, out: &mut Vec<VarId>| {
             if let Def::Phi(b, i) = shape.def(v) {
                 let phi = &self.f.block(b).phis[i as usize];
                 out.extend(phi.incoming.iter().map(|(_, v)| *v));
-            } else if let Some(src) = self.same_objects.get(&v) {
-                out.push(*src);
-            } else if let Some(inst) = shape.inst(v)
-                && let Some((_, src)) = super::reached_through(&inst.kind)
-            {
-                read.set(read.get() || !matches!(inst.kind, InstKind::Copy { .. }));
-                out.push(src);
+            } else {
+                out.extend(
+                    self.same_objects
+                        .get(&v)
+                        .copied()
+                        .or(through(v).map(|t| t.1)),
+                );
             }
         };
-        let found = reach(&self.objects.budget, [var], sources, |v| {
-            let known = match self.root(v) {
-                Found::Root(root) => {
-                    roots.insert(root);
-                    roots.len() <= MAX_HOLDERS
-                }
-                Found::Any => false,
-                Found::Through | Found::NoObject => true,
-            };
-            if known {
-                Visit::Expand
-            } else {
-                Visit::Stop(())
-            }
-        });
-        (found.open_means(Some(())).is_none()).then(|| (roots, read.get()))
+        let found = (self.objects.roots).ask(&self.objects.budget, var, own, sources);
+        let found = found.map(Some).open_means(None)?;
+        found.on.clone().map(|on| (on, found.read))
     }
 
     fn root(&self, v: VarId) -> Found {

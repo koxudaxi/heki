@@ -11968,6 +11968,45 @@ fn writes_under_many_branches_of_a_loop_decide_each_block_a_few_times() {
     assert_eq!(found, source(2_000).1);
 }
 
+/// Two thousand calls, each handed what the one before returns, or a value two thousand names
+/// were given in a chain, before a write that the function announces for another object
+/// (`MUT208`): the object a value holds is answered once per value, not walked to again from each.
+#[test]
+fn one_object_handed_along_a_chain_is_found_once_per_value() {
+    let shape = |by_calls: bool, links: usize| {
+        let mut lines = vec![
+            "class Model:".to_owned(),
+            "    def __init__(self):".to_owned(),
+            "        self.value = 0".to_owned(),
+            "    def renew(self):".to_owned(),
+            "        self.shown = None".to_owned(),
+            "def same(model):".to_owned(),
+            "    return model".to_owned(),
+            "def touch(a: Model, b: Model):".to_owned(),
+            "    m0 = a".to_owned(),
+        ];
+        if by_calls {
+            lines.extend((0..links).map(|i| format!("    m{} = same(m{i})", i + 1)));
+        } else {
+            lines.extend((0..links).map(|i| format!("    m{} = m{i}", i + 1)));
+            lines.extend((0..links).map(|i| format!("    same(m{i})")));
+        }
+        lines.extend(["    a.value = 1".to_owned(), "    b.renew()".to_owned()]);
+        let p = Project::new(&format!("bounds_handed_along_{by_calls}_{links}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[[tool.heki.invalidation]]\nname = \"m\"\ntargets = [\"Model.value\"]\ninvalidators = [\"m.Model.renew\"]\nallowed-writers = [\"m.Model.__init__\"]\n",
+        )
+        .write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    for by_calls in [true, false] {
+        let found = check_linear(2_000, |links| shape(by_calls, links));
+        let found = found.iter().filter(|d| d["rule_code"] == "MUT208");
+        assert_eq!(found.count(), 1, "by calls: {by_calls}");
+    }
+}
+
 /// A function that writes one object a thousand times, each time announcing the change of
 /// another one, itself and through a helper, and changes and announces a thousand others
 /// (`MUT208`): the flow is solved for a bounded number of objects, and the function a report
