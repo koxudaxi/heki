@@ -939,13 +939,13 @@ fn a_validator_made_by_the_project_leaves_the_others_heuristic() {
         )
     );
     let views = format!(
-        "from app.base import Base\nfrom app.made import whole\n\n\nclass Kept(Base):\n    size: int = 0\n\n\nclass M(Base):\n{WHOLE}\n\nasync def handler(value):\n    Kept(name=value){EXACT}\n    M(name=value){HEURISTIC}\n"
+        "from app.base import Base\nfrom app.made import LIMIT, applied, whole\n\n\nclass Kept(Base):\n    size: int = LIMIT\n\n\nclass M(Base):\n{WHOLE}\n\nclass Bound(Base):\n    _skip = applied\n\n\nasync def handler(value):\n    Kept(name=value){EXACT}\n    M(name=value){HEURISTIC}\n    Bound(name=value){HEURISTIC}\n"
     );
     let files = [
         ("app/base.py", &*base),
         (
             "app/made.py",
-            "from pydantic import model_validator\n\nwhole = model_validator(mode=\"wrap\")\n",
+            "from pydantic import field_validator, model_validator\n\nLIMIT = 3\nwhole = model_validator(mode=\"wrap\")\napplied = field_validator(\"name\", mode=\"wrap\")(print)\n",
         ),
         ("app/views.py", &*views),
     ];

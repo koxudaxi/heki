@@ -697,6 +697,7 @@ impl ProjectDecls {
                 decl.map_or(PLAIN_BASES.contains(&c.as_str()), |d| {
                     !(VALIDATION_HOOKS.iter()).any(|hook| d.members.contains(*hook))
                         && (input == ModelInput::New || is_model(c))
+                        && (d.named_attrs.values()).all(|a| a.body.is_none() || a.annotated)
                 })
             });
         let mut found: Vec<(FuncKey, &Validator, bool)> = Vec::new();
