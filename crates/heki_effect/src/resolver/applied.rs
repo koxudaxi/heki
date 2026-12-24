@@ -19,8 +19,9 @@ use heki_ir::{
     BlockId, FnIndex, FunctionId, FunctionKind, GlobalStores, InstKind, IrFunction, ModuleIr,
     PathReader, Paths, Progress, Terminator, VarId,
 };
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 
 /// A module function that gives one wrapper of the function it decorates, and what a call of the
 /// wrapper runs ([`super::SparseDecls::wrappers`]).
@@ -102,17 +103,17 @@ impl<'a> TypeCtx<'a> {
     pub(super) fn record_decorators(&self, decls: &mut ModuleDecls) {
         let defined = |f: &&IrFunction| is_summarized_function(f) && !is_overload(f);
         for f in self.ir.functions.iter().filter(defined) {
-            let Some(decl) = decls.functions.get_mut(&f.qualname) else {
-                continue;
-            };
-            for d in self.applied(f) {
-                let (object, called) = d.as_ref().map_or(("", false), |d| (&d.object, d.called));
-                let object = object.into();
-                let one = DecoratorUse { object, called };
-                if !decorators::keeps_arguments(&one.object, called)
-                    && !decl.call_arguments.contains(&one)
-                {
-                    decl.call_arguments.push(one);
+            if let Some(decl) = decls.functions.get_mut(&f.qualname) {
+                for d in self.applied(f) {
+                    let (object, called) =
+                        (d.as_ref()).map_or(("", false), |d| (&d.object, d.called));
+                    let object = object.into();
+                    let one = DecoratorUse { object, called };
+                    if !decorators::keeps_arguments(&one.object, called)
+                        && !decl.call_arguments.contains(&one)
+                    {
+                        decl.call_arguments.push(one);
+                    }
                 }
             }
         }
@@ -125,16 +126,24 @@ impl<'a> TypeCtx<'a> {
 
     fn apply_all(&self) -> AppliedByFunction {
         let stores = GlobalStores::of(&self.ir.functions);
-        let mut scopes: FxHashMap<FunctionId, FnShape<'a>> = FxHashMap::default();
+        let module = FnShape::new(self.ir.function(self.ir.module_fn));
+        let bound_again = names_bound_again(&module, &stores);
+        let mut scopes = FxHashMap::default();
         let decorated = (self.ir.functions.iter()).filter(|f| !f.decorators.is_empty());
         let read = |f: &'a IrFunction| {
             let holder = f.enclosing.unwrap_or(self.ir.module_fn);
-            let scope =
-                (scopes.entry(holder)).or_insert_with(|| FnShape::new(self.ir.function(holder)));
+            let (scope, budget, runs) = &*scopes.entry(holder).or_insert_with(|| {
+                let f = self.ir.function(holder);
+                let budget = Budget::of_function("resolver::applied", f);
+                (FnShape::new(f), budget, RefCell::default())
+            });
             let names = Names {
                 cx: self,
                 scope,
+                budget,
+                runs,
                 stores: &stores,
+                bound_again: &bound_again,
             };
             let apply = |at| match decorator_value(self.ir, f, at) {
                 Some(value) => names.decorators(value),
@@ -147,7 +156,8 @@ impl<'a> TypeCtx<'a> {
 
     /// [`super::SparseDecls::wrappers`] of the module: the functions no decorator and no other
     /// definition of the name replaces, each `return` of which gives one function defined in it.
-    /// Only `functools.wraps` may stand on that, which hands it back.
+    /// Only `functools.wraps(fn)` of the function decorated may stand on that, which hands it back;
+    /// of another object it may copy the mark of a coroutine function, which a retry above reads.
     fn wrappers(&self) -> Box<[Wrapper]> {
         let ir = self.ir;
         let mut cells = Cells::new(ir);
@@ -159,7 +169,11 @@ impl<'a> TypeCtx<'a> {
         let mut found: Vec<Wrapper> = (ir.functions.iter().filter(own))
             .filter_map(|f| {
                 let (w, name) = wrapper_of(f, ir, &mut cells)?;
-                if w.decorators.len() > 1 || !self.all_keep(w, |row| row.name == "wraps") {
+                let of_the_function = |d: &String| d.ends_with(&format!("({name})"));
+                if w.decorators.len() > 1
+                    || !w.decorators.iter().all(of_the_function)
+                    || !self.all_keep(w, |row| row.name == "wraps")
+                {
                     return None;
                 }
                 let (runs_plain, runs_coroutine) = runs_wrapped(w, name, ir);
@@ -179,27 +193,30 @@ impl<'a> TypeCtx<'a> {
 struct Names<'c, 'a> {
     cx: &'c TypeCtx<'a>,
     scope: &'c FnShape<'a>,
+    budget: &'c Budget,
+    /// [`Self::library_runs`] of each decorator value of the scope.
+    runs: &'c RefCell<FxHashMap<VarId, bool>>,
     stores: &'c GlobalStores<'a>,
+    bound_again: &'c FxHashSet<&'a str>,
 }
 
 impl Names<'_, '_> {
+    /// What makes the value `v`, none under a name of the module that may hold another object when
+    /// a decorator runs (`patient = retry(...)`, which a function binds again).
     fn made(&self, v: VarId) -> Option<&InstKind> {
-        Some(&self.scope.inst(self.scope.copy_root(v))?.kind)
+        let held = self.scope.f.is_module_body && self.scope.f.var_name(v).is_some();
+        let certain = !held || self.named_object(v, None)?.1;
+        Some(&self.scope.inst(self.scope.copy_root(v))?.kind).filter(|_| certain)
     }
 
     /// The decorator `value` holds, or each of a conditional one (`@a if c else b`), which is one
     /// of them.
     fn decorators(&self, value: VarId) -> Vec<Option<Applied>> {
+        let f = self.scope.f;
         match self.scope.def(value) {
             // The builder names the value of one itself (`.ifexpr_3`).
-            Def::Phi(b, i)
-                if self
-                    .scope
-                    .f
-                    .var_name(value)
-                    .is_some_and(|n| n.starts_with('.')) =>
-            {
-                let branches = self.scope.f.block(b).phis[i as usize].incoming.iter();
+            Def::Phi(b, i) if f.var_name(value).is_some_and(|n| n.starts_with('.')) => {
+                let branches = f.block(b).phis[i as usize].incoming.iter();
                 let branch = |v| {
                     Some(Applied {
                         known: None,
@@ -217,18 +234,19 @@ impl Names<'_, '_> {
         let call = self.made(value).filter(|k| callee(k).is_some());
         let (name, member) = call.and_then(callee).unwrap_or((value, None));
         let (object, certain) = self.named_object(name, member)?;
+        let runs = |row| {
+            let find = || self.library_runs(&object, call, row);
+            *(self.runs.borrow_mut().entry(self.scope.copy_root(value))).or_insert_with(find)
+        };
         let known = match self.cx.called_symbol(&object) {
             _ if !certain => None,
             Symbol::External => decorators::applied_symbol(&object, call.is_some())
-                .map(|row| Known::Library(row, self.library_runs(&object, call, row))),
+                .map(|row| Known::Library(row, runs(row))),
             _ if call.is_none() => (self.cx.project.wrapper(&object).cloned()).map(Known::Project),
             _ => None,
         };
         let (_, args, options, _) = call.and_then(call_operands).unwrap_or_default();
-        let passed = args
-            .iter()
-            .map(|v| (None, *v))
-            .chain(options.iter().cloned());
+        let passed = (args.iter().map(|v| (None, *v))).chain(options.iter().cloned());
         let text = |(name, v)| Some((name, self.scope.str_const(v)?.to_owned()));
         Some(Applied {
             object,
@@ -242,15 +260,13 @@ impl Names<'_, '_> {
     /// whether a call runs that object for certain. A decorator may run while the module loads: a
     /// name the module binds twice may hold either object then.
     fn named_object(&self, v: VarId, member: Option<&str>) -> Option<(String, bool)> {
+        let f = self.scope.f;
         let (value, attrs) = name_path(self.scope, v)?;
         let root = self.scope.copy_root(value);
         let made = self.scope.inst(root);
         let name = match made.map(|i| &i.kind) {
             Some(InstKind::LoadGlobal { name, .. }) => name,
-            _ if self.scope.f.is_module_body => {
-                let named = self.scope.f.var_name(value);
-                named.or_else(|| self.scope.f.var_name(root))?
-            }
+            _ if f.is_module_body => f.var_name(value).or_else(|| f.var_name(root))?,
             Some(InstKind::Import { .. }) => "",
             _ => return None,
         };
@@ -276,25 +292,34 @@ impl Names<'_, '_> {
             read = object(&self.cx.named(&read), &read);
             spelled = format!("{spelled}.{attr}");
         }
-        let bound = self.stores.binds(name);
+        let held = f.var_name(v).filter(|_| f.is_module_body);
+        let once = ([held, Some(name)].iter().flatten()).all(|n| !self.bound_again.contains(*n));
         let project = self.cx.project;
-        let certain = (!bound && read.strip_prefix("builtins.") == Some(name))
-            || (!bound || self.stores.once(name))
-                && project.is_only(&spelled, !name.is_empty(), &read, self.cx.asker());
+        let certain = (!self.stores.binds(name) && read.strip_prefix("builtins.") == Some(name))
+            || once && project.is_only(&spelled, !name.is_empty(), &read, self.cx.asker());
         Some((read, certain))
     }
 
     /// Whether a call through the row `row`, the library decorator `named` with the options of
-    /// `call`, that returns has run the body: each option is one that leaves it so, and is a
-    /// constant, or a name of the decorator's own library or a call of one with such arguments.
-    /// Any other object may be code that changes what the library does.
+    /// `call`, that returns has run the body: the row lists each option, and one the library uses
+    /// before that is a constant, or a name of the decorator's own library or a call of one with
+    /// such arguments. Any other object may be code that changes what the library does.
     fn library_runs(&self, named: &str, call: Option<&InstKind>, row: &Decorator) -> bool {
-        let Some(without) = row.runs else {
+        let Some(first) = row.runs else {
             return false;
         };
         let Some((_, args, options, unpacked)) = call.and_then(call_operands) else {
             return true;
         };
+        let by_index = (args.iter().enumerate()).map(|(at, v)| (at.to_string(), *v));
+        let by_name = (options.iter()).map(|(k, v)| (k.clone().unwrap_or_default(), *v));
+        let listed = |names: &str, o: &str| names.split_whitespace().any(|name| name == o);
+        let used_first: Vec<(String, VarId)> = (by_index.chain(by_name))
+            .filter(|(option, _)| !listed(row.any_value, option))
+            .collect();
+        if unpacked.is_some() || !used_first.iter().all(|(o, _)| listed(first, o)) {
+            return false;
+        }
         let own = |v, member| {
             self.named_object(v, member)
                 .is_some_and(|(object, certain)| {
@@ -303,16 +328,12 @@ impl Names<'_, '_> {
                         && matches!(self.cx.called_symbol(&object), Symbol::External)
                 })
         };
-        let passed = |args: &[VarId], options: &[(Option<String>, VarId)]| -> Vec<VarId> {
-            let named = options.iter().map(|(_, v)| *v);
-            args.iter().copied().chain(named).collect()
-        };
         let foreign = reach(
-            &Budget::of_function("resolver::applied", self.scope.f),
-            passed(args, options),
+            self.budget,
+            used_first.iter().map(|(_, v)| *v),
             |v, next| {
                 if let Some((_, args, options, _)) = self.made(v).and_then(call_operands) {
-                    next.extend(passed(args, options));
+                    next.extend(args.iter().chain(options.iter().map(|(_, v)| v)));
                 }
             },
             |v| match self.made(v) {
@@ -324,12 +345,27 @@ impl Names<'_, '_> {
                 _ => Visit::Stop(()),
             },
         );
-        let named = (options.iter()).map(|(k, _)| k.as_deref().unwrap_or_default());
-        let mut taken = named.chain((!args.is_empty()).then_some(""));
-        unpacked.is_none()
-            && taken.all(|option| !without.contains(&option))
-            && matches!(foreign, Answer::Known(None))
+        matches!(foreign, Answer::Known(None))
     }
+}
+
+/// The names of the module with the body `body` that may hold another object while it loads: those
+/// it binds twice or deletes, and those given what such a name holds (`other = patient`).
+pub(super) fn names_bound_again<'i>(
+    body: &FnShape<'i>,
+    stores: &GlobalStores<'i>,
+) -> FxHashSet<&'i str> {
+    let mut again: FxHashSet<&str> = stores.names().filter(|n| !stores.once(n)).collect();
+    for inst in body.f.blocks.iter().flat_map(|b| &b.insts) {
+        if let InstKind::StoreGlobal { name, value } = &inst.kind
+            && let Some((root, _)) = name_path(body, *value)
+            && ([*value, root].iter())
+                .any(|v| body.f.var_name(*v).is_some_and(|n| again.contains(n)))
+        {
+            again.insert(name);
+        }
+    }
+    again
 }
 
 impl ProjectDecls {

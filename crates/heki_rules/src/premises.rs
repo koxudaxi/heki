@@ -214,7 +214,7 @@ pub const NOT_RUN_AT_THE_CALL: OpenCause = OpenCause {
 pub const DECORATED: OpenCause = OpenCause {
     id: "decorated",
     premise: &EVERY_IMPLEMENTATION,
-    states: "a decorator of a target may not run its body on every call, or not at the call. Known to are `staticmethod`, `classmethod`, `property`, `abstractmethod`, `override`, `final`, and `functools.wraps`, `tenacity.retry` and Django's `transaction.atomic` with options of their own library, and a project decorator returning one wrapper that calls the function on every path to a return (awaits it, for an `async def`), each by a name the module binds once",
+    states: "a decorator of a target may not run its body on every call, or not at the call. Known to are `staticmethod`, `classmethod`, `property`, `abstractmethod`, `override`, `final`, `functools.wraps`, and with options that let the function run `tenacity.retry`, `backoff.on_exception`, `backoff.on_predicate`, `stamina.retry` and Django's `transaction.atomic`, and a project decorator returning one wrapper that calls the function on every path to a return (awaits it, for an `async def`), each by a name the module binds once",
     closer: Closer::None,
 };
 
