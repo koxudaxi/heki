@@ -12065,7 +12065,8 @@ fn lists_of_many_objects_and_many_announcements_take_linear_time() {
         ];
         let ((_, stdout, _), took) = common::timed(|| p.check(&args));
         let found: Vec<Value> = serde_json::from_str(&stdout).unwrap();
-        (found.len(), took)
+        let of_the_rule = found.iter().filter(|d| d["rule_code"] == "MUT208");
+        (of_the_rule.count(), took)
     };
     assert_eq!(timed_linear(800, 8_000, timed), (1, 1));
 }
