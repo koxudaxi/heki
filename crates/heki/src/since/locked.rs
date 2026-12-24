@@ -84,13 +84,18 @@ impl AtCommit {
         self.blobs.read(&entry.blob).map_err(unread)
     }
 
-    /// Whether the commit has a file below the directory `dir`.
-    fn has_directory(&self, dir: &Path) -> bool {
-        let Ok(Ok(place)) = self.resolve(dir) else {
-            return false;
-        };
-        let next = self.files.range(place.clone()..).next();
-        next.is_some_and(|(file, _)| file.starts_with(&place))
+    /// Whether `path` is a `pyproject.toml` the commit does not have in a directory it has. It
+    /// would change how the run reads the code that was there.
+    fn leaves_out(&self, path: &Path) -> bool {
+        let place = self.resolve(path).ok().and_then(Result::ok);
+        path.ends_with("pyproject.toml")
+            && place.is_some_and(|place| {
+                let dir = place.parent().unwrap_or(&place);
+                let after = (Bound::Excluded(dir), Bound::Unbounded);
+                let next = self.files.range::<Path, _>(after).next();
+                !self.files.contains_key(&place)
+                    && next.is_some_and(|(file, _)| file.starts_with(dir))
+            })
     }
 
     /// What [`settings_files::AtCommit::text`] decodes.
@@ -198,11 +203,8 @@ impl Lock {
         let manifests = move |path: &Path| {
             let text = is_manifest(path).then(|| settings_files::locked(path))??;
             let missing = (text.as_ref()).is_err_and(|e| e.kind() == ErrorKind::NotFound);
-            // The change may add a package, with its manifest. One in a directory the commit has
-            // would change how the run reads the code that was there.
-            let is_added = missing
-                && path.ends_with("pyproject.toml")
-                && !path.parent().is_some_and(|dir| at.has_directory(dir));
+            // The change may add a package, with its manifest.
+            let is_added = missing && path.ends_with("pyproject.toml") && !at.leaves_out(path);
             (!is_added).then(|| text.map(String::into_bytes))
         };
         let shown = (ignore_files.as_ref()).map(|files| (commit.top.clone(), files.0.clone()));
@@ -357,6 +359,10 @@ impl SinceDiff {
         let mut files = settings_places(&args.analysis, env);
         files.retain(|path| snapshot || !path.ends_with(SNAPSHOT_FILE));
         files.extend(self.changed.iter().filter(|p| is_ignore_file(p)).cloned());
+        if let (Some(_), Ok(commit)) = (&self.base.lock, self.base.commit()) {
+            let left_out = self.changed.iter().filter(|path| commit.leaves_out(path));
+            files.extend(left_out.cloned());
+        }
         files.retain(|path| self.changed.contains(path) && self.changes_heki(path));
         let cwd = std::env::current_dir()
             .ok()
