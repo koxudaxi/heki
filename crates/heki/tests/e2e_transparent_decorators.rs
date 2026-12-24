@@ -450,10 +450,6 @@ const OPEN: &[(&str, &str)] = &[
         "class Tools:\n    @classmethod\n    def d(cls, fn):\n        return cls\n\nd = Tools.d\n",
     ),
     (
-        "returning_the_class_under_an_alias",
-        "cm = classmethod\n\n\nclass Tools:\n    @cm\n    def d(cls, fn=None):\n        return cls\n\nd = Tools.d\n",
-    ),
-    (
         "a_class",
         "class d:\n    def __init__(self, fn):\n        self.fn = fn\n    def __call__(self, *a):\n        return self.fn(*a)\n",
     ),
@@ -474,6 +470,17 @@ fn a_decorator_that_may_not_run_the_function_leaves_the_report_heuristic() {
             ("app/views.py", &views),
         ];
         check(&format!("deco_open_{name}"), "EFF101", &files);
+    }
+    // The class comes first there, whatever name `classmethod` goes by.
+    for (name, alias) in [
+        ("assigned", "cm = classmethod"),
+        ("imported", "from builtins import classmethod as cm"),
+    ] {
+        let views = format!(
+            "import requests\n\n{alias}\n\n\nclass Tools:\n    @cm\n    def d(cls, fn=None):\n        return cls\n\n\nd = Tools.d\n{TAIL}"
+        );
+        let files = [("app/views.py", &*views)];
+        check(&format!("deco_open_{name}_classmethod"), "EFF101", &files);
     }
 }
 
