@@ -11,7 +11,7 @@ use crate::contracts::{ConfiguredName, configured_names, first_name_change};
 use crate::project::{
     FileError, ParsedFile, Project, ProjectEnv, display_path, module_of, parse_source, rel_posix,
 };
-use by_path::{ByPath, PROJECT_ROOT};
+pub use by_path::ImportsByPath;
 use heki_ast::LineIndex;
 use heki_diagnostics::RatchetBaseline;
 use heki_effect::{
@@ -19,7 +19,7 @@ use heki_effect::{
     is_stub, module_name_for_path, module_precedence, module_prefix,
 };
 use heki_env::HekiConfig;
-use heki_semantic::{ModuleImport, StarImport};
+use heki_semantic::ModuleImport;
 use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -31,12 +31,6 @@ use std::path::{Path, PathBuf};
 /// The share of the project's own imports (one in a hundred) that those heki does not follow are
 /// at least for `heki check` to say a line about them.
 const MISSED_SHARE: usize = 100;
-
-/// Whether `count` imports that heki does not follow, beside `followed` ones, are enough for a
-/// line ([`MISSED_SHARE`]).
-fn missed(count: usize, followed: usize) -> bool {
-    count > 0 && count * MISSED_SHARE >= followed + count
-}
 
 /// Where a key goes in a project without heki settings, as the line says it.
 const SETTINGS_PLACE: &str = " in `heki.toml`, or under `[tool.heki]` in `pyproject.toml`";
@@ -91,10 +85,10 @@ impl<'p> Searched<'p> {
 }
 
 /// The line of `heki check` on the imports it does not follow because the files they name are
-/// below directories that are no source root, or are named by their path from the project root
-/// ([`by_path`]): how many, the directories, and the `src` key the trial proposes, or why it
-/// proposes none. `None` with `src` set, and when they are few ([`MISSED_SHARE`]): the trial does
-/// not run then.
+/// below directories that are no source root: how many, the directories, and the `src` key the
+/// trial proposes, or why it proposes none; then on those that name files by their path from the
+/// project root ([`ImportsByPath`]). `None` with `src` set. Those of a kind that are few
+/// ([`MISSED_SHARE`]) are left out, and the trial does not run for few.
 pub fn missed_line(
     project: Searched<'_>,
     decls: &ProjectDecls,
@@ -104,39 +98,25 @@ pub fn missed_line(
     if project.env.cfg.src.is_some() {
         return None;
     }
-    let missed = Missed::of(project, Some(&[]));
-    let imports: usize = missed.ranked.iter().map(|(_, imports)| imports.len()).sum();
     // A project with settings has one file they are read from.
     let place = if project.env.cfg.configured {
         ""
     } else {
         SETTINGS_PLACE
     };
-    let by_path = (missed.misses_by_path()).then(|| {
-        let ByPath { named, roots, .. } = &missed.by_path;
-        (named[0].clone(), format!("`{}`", roots.join("`, `")))
-    });
-    if by_path.is_none() && !self::missed(imports, missed.resolved_now.len()) {
-        return None;
+    let missed = Missed::of(project, Some(&[]));
+    let followed = missed.resolved_now.len();
+    let tells = |count: usize| count > 0 && count * MISSED_SHARE >= followed + count;
+    let by_path = (missed.by_path.iter().filter(|b| tells(b.imports))).map(|b| b.line(place));
+    let mut lines: Vec<String> = by_path.collect();
+    if tells(missed.ranked.iter().map(|(_, imports)| imports.len()).sum()) {
+        lines.insert(0, below_line(&missed.tried(decls, baseline, shown), place));
     }
-    let roots = missed.tried(decls, baseline, shown);
-    if let Some((named, below)) = by_path {
-        let SourceRoot {
-            imports,
-            in_block,
-            reason,
-            ..
-        } = &roots.candidates[0];
-        let key = "`src = [\".\"]`";
-        let end = match in_block {
-            true => format!(": set {key}{place}"),
-            false => format!(". `heki recommend` does not propose {key}: {reason}"),
-        };
-        return Some(format!(
-            "{imports} import(s) name files below {below} by their path from the project root \
-             (`{named}`), so heki did not follow them{end}"
-        ));
-    }
+    (!lines.is_empty()).then(|| lines.join(". "))
+}
+
+/// What [`missed_line`] says of the directories that are no source root, of which `roots` has one.
+fn below_line(roots: &SourceRoots, place: &str) -> String {
     let (proposed, refused): (Vec<&SourceRoot>, Vec<&SourceRoot>) =
         roots.candidates.iter().partition(|root| root.in_block);
     let told = if roots.src.is_some() {
@@ -167,21 +147,27 @@ pub fn missed_line(
         } = refused[0];
         line += &format!(". `heki recommend` keeps `{directory}` out of `src`: {reason}");
     }
-    Some(line)
+    line
 }
 
 /// How many imports name the files of `roots`, and the first of the directories.
 fn imports_below(roots: &[&SourceRoot]) -> (usize, String) {
-    let mut named: Vec<String> = (roots.iter().take(MAX_EXAMPLES))
-        .map(|root| format!("`{}`", root.directory))
-        .collect();
-    if roots.len() > MAX_EXAMPLES {
-        named.push("...".to_owned());
-    }
+    let directories: Vec<&str> = roots.iter().map(|root| root.directory.as_str()).collect();
     (
         roots.iter().map(|root| root.imports).sum(),
-        named.join(", "),
+        listed(&directories),
     )
+}
+
+/// The first of `directories`, as a line names them.
+fn listed(directories: &[&str]) -> String {
+    let mut named: Vec<String> = (directories.iter().take(MAX_EXAMPLES))
+        .map(|directory| format!("`{directory}`"))
+        .collect();
+    if directories.len() > MAX_EXAMPLES {
+        named.push("...".to_owned());
+    }
+    named.join(", ")
 }
 
 /// What the source-root trial found: each candidate directory, and the source roots the block
@@ -194,16 +180,18 @@ pub(super) struct SourceRoots {
     pub(super) total: usize,
     /// `src` as the block sets it: the source roots now, then the directories added.
     pub src: Option<Vec<String>>,
+    pub(super) by_path: Option<ImportsByPath>,
     /// The dotted paths of the project's files below the candidate directories that imports
-    /// name (`config.env` of `backend/config/env.py`).
+    /// name (`config.env` of `backend/config/env.py`), and of those they name by the path from
+    /// the project root.
     below: FxHashSet<String>,
     /// The files `src` names otherwise than heki names them now.
     pub(super) renamed: Renamed,
 }
 
 impl SourceRoots {
-    /// Whether the dotted name `name` is under a dotted path of a project file below a
-    /// candidate directory.
+    /// Whether the dotted name `name` is under a dotted path by which imports heki does not
+    /// follow name a project file.
     pub fn names_project_file(&self, name: &str) -> bool {
         !self.below.is_empty() && module_prefix(name, |p| self.below.contains(p)).is_some()
     }
@@ -353,15 +341,6 @@ impl TreeFile<'_> {
         }
     }
 
-    /// The `from m import *` statements, which [`Self::imports`] leaves out.
-    fn star_imports(&self) -> &[StarImport] {
-        match &self.read {
-            Read::Analyzed(f) => &f.semantic.star_imports,
-            Read::LeftOut(facts) => &facts.star_imports,
-            Read::Unread => &[],
-        }
-    }
-
     /// The qualnames of its functions (its body, `<module>`, included) and classes.
     fn definitions(&self) -> Vec<&str> {
         match &self.read {
@@ -380,7 +359,6 @@ pub struct LeftOutFacts {
     pub(super) rel: String,
     pub(super) source: String,
     imports: Vec<ModuleImport>,
-    star_imports: Vec<StarImport>,
     names: Vec<String>,
 }
 
@@ -407,7 +385,6 @@ impl LeftOutFile {
             Some(LeftOutFacts {
                 names: file_definitions(&f).map(str::to_owned).collect(),
                 imports: f.analysis.semantic.imports,
-                star_imports: f.analysis.semantic.star_imports,
                 path: f.path,
                 rel: f.rel,
                 source,
@@ -526,18 +503,6 @@ impl Names {
             self.layout.root_package.as_deref(),
         )
     }
-
-    /// The module the star import `star` of file `i` takes the names of.
-    fn star_imported(&self, i: usize, star: &StarImport) -> Option<String> {
-        let (module, is_package) = &self.files[i];
-        heki_semantic::loaded_module(
-            module,
-            *is_package,
-            star.level,
-            star.module.as_deref(),
-            self.layout.root_package.as_deref(),
-        )
-    }
 }
 
 /// What a dotted name names under a module layout ([`Names::target`]).
@@ -571,6 +536,13 @@ fn holds_fixture_data(dir: &str) -> bool {
     dir.split('/').any(|part| FIXTURE_DATA_DIRS.contains(&part))
 }
 
+/// Whether an import of `module`, which no file of the project has as its name, is one of the
+/// standard library or of a package the catalog covers.
+fn outside(env: &ProjectEnv, module: &str) -> bool {
+    let top = module.split('.').next().unwrap_or(module);
+    heki_env::is_stdlib_module(top) || env.kb.is_opaque_to_layer3(top)
+}
+
 /// One import of a file that names no project module now.
 struct Unresolved {
     file: usize,
@@ -592,8 +564,7 @@ pub(super) struct Missed<'p> {
     ranked: Vec<(String, Vec<Unresolved>)>,
     /// The imports that name a project module now, by file, then index among its imports.
     resolved_now: Vec<(usize, usize)>,
-    /// The imports of files below a source root by their path from the project root.
-    by_path: ByPath,
+    by_path: Option<ImportsByPath>,
     /// [`SourceRoots::below`].
     below: FxHashSet<String>,
 }
@@ -633,7 +604,6 @@ impl<'p> Missed<'p> {
         let mut named_below: FxHashSet<String> = FxHashSet::default();
         let mut by_dir: BTreeMap<String, Vec<Unresolved>> = BTreeMap::new();
         let mut resolved_now: Vec<(usize, usize)> = Vec::new();
-        let mut by_path = ByPath::of(project);
         for (i, f) in tree.iter().enumerate() {
             for (k, imp) in f.imports().iter().enumerate() {
                 let Some(name) = current.imported(i, imp) else {
@@ -643,22 +613,11 @@ impl<'p> Missed<'p> {
                     resolved_now.push((i, k));
                     continue;
                 }
-                let top = name.split('.').next().unwrap_or(&name);
                 // Only the files analyzed make candidates; the others are checked.
-                if !matches!(f.read, Read::Analyzed(_))
-                    || imp.level > 0
-                    || heki_env::is_stdlib_module(top)
-                    || env.kb.is_opaque_to_layer3(top)
-                {
+                if !matches!(f.read, Read::Analyzed(_)) || imp.level > 0 || outside(env, &name) {
                     continue;
                 }
-                let unresolved = |name| Unresolved {
-                    file: i,
-                    import: k,
-                    name,
-                };
                 let Some(dotted) = module_prefix(&name, |p| below.contains_key(p)) else {
-                    by_path.offer(unresolved(name));
                     continue;
                 };
                 let (count, first) = &below[dotted];
@@ -675,8 +634,11 @@ impl<'p> Missed<'p> {
                         .find(|dir| pairs.contains(&(dotted.to_owned(), dir.clone())))
                 };
                 if let Some(dir) = dir {
-                    let imports = by_dir.entry(dir).or_default();
-                    imports.push(unresolved(name.clone()));
+                    by_dir.entry(dir).or_default().push(Unresolved {
+                        file: i,
+                        import: k,
+                        name: name.clone(),
+                    });
                 }
             }
         }
@@ -684,6 +646,7 @@ impl<'p> Missed<'p> {
         ranked.sort_by(|a, b| {
             (std::cmp::Reverse(a.1.len()), &a.0).cmp(&(std::cmp::Reverse(b.1.len()), &b.0))
         });
+        let by_path = ImportsByPath::of(project, (&tree, &current), &mut named_below);
         Self {
             project,
             left_out,
@@ -711,9 +674,7 @@ impl<'p> Missed<'p> {
     /// same module of the same file, and the configuration's contracts and `baseline`'s entries name
     /// what they name now, by the matchers the rules use. The block is then judged whole: a
     /// candidate under which an import no candidate taken was taken for would name a file below
-    /// another root than the importing file's stays out, and the others are tried again. Where the
-    /// project misses its imports by path ([`Self::misses_by_path`]), the project root is tried
-    /// before them, as the only source root.
+    /// another root than the importing file's stays out, and the others are tried again.
     pub(super) fn tried(
         mut self,
         decls: &ProjectDecls,
@@ -722,14 +683,10 @@ impl<'p> Missed<'p> {
     ) -> SourceRoots {
         let mut out = SourceRoots {
             total: self.ranked.len(),
+            by_path: self.by_path.take(),
             below: std::mem::take(&mut self.below),
             ..SourceRoots::default()
         };
-        let by_path = self.misses_by_path();
-        if by_path {
-            out.total += 1;
-            out.below.extend(std::mem::take(&mut self.by_path.named));
-        }
         self.ranked.truncate(MAX_LISTED);
         let (tree, current, ranked) = (&self.tree, &self.current, &self.ranked);
         let trial = SourceRootTrial {
@@ -742,20 +699,7 @@ impl<'p> Missed<'p> {
         // The block, judged whole: a candidate taken that makes an import no candidate taken was
         // taken for resolve into a file below another root than the importing file's is left out,
         // and the others are tried again without it.
-        let unverifiable = self.left_out.is_none();
-        let root = by_path.then(|| match unverifiable {
-            true => Err(Block::unverifiable_reason()),
-            false => trial.attempt(
-                current,
-                &[PROJECT_ROOT.to_owned()],
-                &self.by_path.imports,
-                &self.resolved_now,
-            ),
-        });
-        let refused = root.as_ref().map(|root| root.as_ref().err().cloned());
-        let block = if let Some(Ok(names)) = root {
-            Block::of_project_root(names, ranked.len())
-        } else if unverifiable {
+        let block = if self.left_out.is_none() {
             Block::unverifiable(ranked.len())
         } else {
             let mut kept_out: BTreeMap<usize, String> = BTreeMap::new();
@@ -769,22 +713,17 @@ impl<'p> Missed<'p> {
                 }
             }
         };
-        let examples = |imports: &[Unresolved]| -> Vec<ImportAt> {
-            (imports.iter().take(MAX_LISTED))
+        for (n, (dir, imports)) in ranked.iter().enumerate() {
+            let examples = imports
+                .iter()
+                .take(MAX_LISTED)
                 .map(|u| ImportAt {
                     path: shown(&tree[u.file].path),
                     line: LineIndex::from_source(&self.project.files[u.file].source)
                         .line(self.tree[u.file].imports()[u.import].span.start),
                     name: u.name.clone(),
                 })
-                .collect()
-        };
-        if let Some(refused) = refused {
-            let examples = examples(&self.by_path.imports);
-            let root = self.project_root(examples, refused.as_ref());
-            out.candidates.push(root);
-        }
-        for (n, (dir, imports)) in ranked.iter().enumerate() {
+                .collect();
             let verdict = block.verdicts.get(n).cloned().unwrap_or_else(|| {
                 Some(format!(
                     "not tried: only the first {MAX_SOURCE_ROOT_TRIALS} directories by imports are"
@@ -793,7 +732,7 @@ impl<'p> Missed<'p> {
             out.candidates.push(SourceRoot {
                 directory: dir.clone(),
                 imports: imports.len(),
-                examples: examples(imports),
+                examples,
                 in_block: verdict.is_none(),
                 reason: verdict.unwrap_or_else(|| {
                     "its imports resolve, and no import, contract, or baseline entry loses its \
@@ -802,7 +741,6 @@ impl<'p> Missed<'p> {
                 }),
             });
         }
-        out.candidates.truncate(MAX_LISTED);
         if let Some(names) = &block.names {
             let renamed = renamed_files(tree, current, current, names).into_iter();
             out.renamed = Renamed::of(
@@ -868,74 +806,52 @@ impl SourceRootTrial<'_> {
             let mut with: Vec<String> = roots.clone();
             with.extend(accepted.iter().map(|d| (*d).to_owned()));
             with.push(dir.clone());
-            let prev = block.names.as_ref().unwrap_or(&self.missed.current);
-            let reason = match self.attempt(prev, &with, imports, &kept) {
-                Ok(next) => {
-                    accepted.push(dir);
-                    block.src = Some(with);
-                    kept.extend(imports.iter().map(|u| (u.file, u.import)));
-                    block.names = Some(next);
-                    None
-                }
-                Err(reason) => Some(reason),
+            // A configured `src` replaces the detection, the workspace members' packages
+            // included ([`ModuleLayout::detect`]): the block's layout names those files below
+            // its roots, and the imports resolved now that it would change keep it out.
+            let layout = ModuleLayout {
+                source_roots: with.clone(),
+                ..ModuleLayout::default()
             };
+            let next = Names::under(&self.missed.tree, &layout);
+            let prev = block.names.as_ref().unwrap_or(&self.missed.current);
+            let reason = self.refusal(prev, &next, &layout, dir, imports, &kept);
+            if reason.is_none() {
+                accepted.push(dir);
+                block.src = Some(with);
+                kept.extend(imports.iter().map(|u| (u.file, u.import)));
+                block.names = Some(next);
+            }
             block.verdicts.push(reason);
         }
         block.kept = kept.into_iter().collect();
         block
     }
 
-    /// The module names with the source roots `src`, the last of which is tried for `imports`, or
-    /// why it stays out of the block. `prev` are the names without it, under which each import of
-    /// `kept` names what it must keep naming.
-    fn attempt(
-        &self,
-        prev: &Names,
-        src: &[String],
-        imports: &[Unresolved],
-        kept: &[(usize, usize)],
-    ) -> Result<Names, String> {
-        let mut source_roots = Vec::new();
-        for directory in src {
-            let root = heki_env::source_root(directory);
-            source_roots
-                .push(root.map_err(|_| format!("`src` would read `{directory}` as a glob"))?);
-        }
-        let env = self.missed.project.env;
-        // A configured `src` replaces the detection, the workspace members' packages included:
-        // the layout names those files below its roots, and the imports resolved now that it
-        // would change keep the directory out.
-        let configured = HekiConfig {
-            src: Some(source_roots),
-            ..env.cfg.clone()
-        };
-        let layout = ModuleLayout::detect(&env.root, &configured);
-        let next = Names::under(&self.missed.tree, &layout);
-        let dir = src.last().map_or(PROJECT_ROOT, String::as_str);
-        match self.refusal(prev, &next, dir, imports, kept) {
-            Some(reason) => Err(reason),
-            None => Ok(next),
-        }
-    }
-
-    /// Why the layout of `next` stays out of the block, or `None` when it may enter it
-    /// ([`Self::attempt`]).
+    /// Why the layout `next`, that of `prev` with `dir` a source root too, stays out of the
+    /// block, or `None` when it may enter it. `imports` are the imports `dir` is tried for, and
+    /// under `prev` each import of `kept` names what it must keep naming.
     fn refusal(
         &self,
         prev: &Names,
         next: &Names,
+        layout: &ModuleLayout,
         dir: &str,
         imports: &[Unresolved],
         kept: &[(usize, usize)],
     ) -> Option<String> {
         let (tree, shown) = (&self.missed.tree, self.shown);
+        let glob = (layout.source_roots.iter()).find(|root| heki_env::source_root(root).is_err());
+        if let Some(root) = glob {
+            return Some(format!("`src` would read `{root}` as a glob"));
+        }
         // Each import the directory is tried for names one of its files, the one whose path
         // below it the import spells.
         for u in imports {
             let Some(t) = next.target(&u.name) else {
                 return Some(format!("`{}` would still name no project module", u.name));
             };
-            if next.root_of(tree, t.file).unwrap_or(PROJECT_ROOT) != dir {
+            if next.root_of(tree, t.file) != Some(dir) {
                 return Some(format!(
                     "`{}` in {} would name {}, not a file below `{dir}`",
                     u.name,
@@ -960,32 +876,27 @@ impl SourceRootTrial<'_> {
         // a candidate was taken for name: a later, deeper source root may rename those files. A
         // prefix still being a module is not enough (`backend` of `backend.lib.config.env` once
         // `backend/lib` is a source root): heki would follow the name into another file.
-        let moved = |i: usize, named: &dyn Fn(&Names) -> Option<String>| {
-            let (name, renamed) = (named(prev)?, named(next));
-            let was = prev.target(&name)?;
-            let now = renamed.as_deref().and_then(|n| next.target(n));
-            (now != Some(was)).then(|| {
+        let moved = kept.iter().find_map(|&(i, k)| {
+            let imp = &tree[i].imports()[k];
+            let name = prev.imported(i, imp)?;
+            let moved = next.imported(i, imp);
+            let was = prev.target(&name);
+            let now = moved.as_deref().and_then(|n| next.target(n));
+            (now != was).then(|| {
                 format!(
                     "`{name}` in {} would name {}, not {}",
                     shown(&tree[i].path),
                     Target::describe(now, tree, shown),
-                    Target::describe(Some(was), tree, shown)
+                    Target::describe(was, tree, shown)
                 )
             })
-        };
-        (kept.iter())
-            .find_map(|&(i, k)| moved(i, &|names| names.imported(i, &tree[i].imports()[k])))
-            .or_else(|| {
-                (tree.iter().enumerate()).find_map(|(i, f)| {
-                    (f.star_imports().iter())
-                        .find_map(|star| moved(i, &|names| names.star_imported(i, star)))
-                })
-            })
-            .or_else(|| self.contract_change(prev, next))
+        });
+        moved
+            .or_else(|| self.contract_change(prev, next, layout))
             .or_else(|| self.baseline_change(next))
     }
 
-    fn contract_change(&self, prev: &Names, next: &Names) -> Option<String> {
+    fn contract_change(&self, prev: &Names, next: &Names, layout: &ModuleLayout) -> Option<String> {
         let uses_decls =
             !self.configured.is_empty() && crate::contracts::uses_declarations(self.configured);
         let picked = (0..self.missed.tree.len())
@@ -1001,7 +912,7 @@ impl SourceRootTrial<'_> {
         let ctx = uses_decls.then_some((
             self.missed.project,
             self.missed.left_out.unwrap_or_default(),
-            &next.layout,
+            layout,
         ));
         contract_change_text(self.configured, &rows, self.decls, ctx)
     }
@@ -1032,30 +943,14 @@ impl Block {
     /// The verdicts when the paths given leave out Python files heki does not read: no
     /// candidate is tried, as heki cannot check what the block changes for them.
     fn unverifiable(candidates: usize) -> Self {
-        let reason = Self::unverifiable_reason();
+        let reason = format!(
+            "not tried: the paths given leave out more Python files below the project root \
+             than heki reads ({MAX_LISTED}), and a source root may change what those import"
+        );
         Self {
             verdicts: vec![Some(reason); candidates.min(MAX_SOURCE_ROOT_TRIALS)],
             src: None,
             names: None,
-            kept: FxHashSet::default(),
-        }
-    }
-
-    fn unverifiable_reason() -> String {
-        format!(
-            "not tried: the paths given leave out more Python files below the project root \
-             than heki reads ({MAX_LISTED}), and a source root may change what those import"
-        )
-    }
-
-    /// The project root as the only source root, which gives the files `names`: none of the
-    /// `candidates` is one beside it.
-    fn of_project_root(names: Names, candidates: usize) -> Self {
-        let reason = "not tried: the project root is the only source root of the block";
-        Self {
-            verdicts: vec![Some(reason.to_owned()); candidates],
-            src: Some(vec![PROJECT_ROOT.to_owned()]),
-            names: Some(names),
             kept: FxHashSet::default(),
         }
     }

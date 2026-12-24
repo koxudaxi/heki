@@ -153,17 +153,17 @@ are relative to the project root.
   leave out Python files of the project do not have it. `--touched`, `--since`, and a file given as
   a path analyze the whole project, so their output has it.
 - heki does not follow an import that names a file below a detected source root by its path from
-  the project root (`from src.store import load` for `src/store.py`, which heki names `store`). A
-  project that writes its imports this way sets `src = ["."]`, and `heki check` says so under the
-  same conditions as above:
+  the project root (`from src.store import load` for `src/store.py`, which heki names `store`).
+  `heki check` says so under the same conditions as above, and `heki recommend` and `heki init` say
+  it for any number of such imports:
 
   ```text
-  12 import(s) name files below `src` by their path from the project root (`src.store.db`), so heki did not follow them: set `src = ["."]` in `heki.toml`, or under `[tool.heki]` in `pyproject.toml`
+  12 import(s) name files below `src` by their path from the project root (`src.store.db`), and heki does not follow them. With `src = ["."]` in `heki.toml`, or under `[tool.heki]` in `pyproject.toml`, it does, and names every module by that path: `store.db` is then `src.store.db`, also in contracts and baselines
   ```
 
-  When an import heki follows now would name another file or none with `src = ["."]`, two files would
-  get one module name, or a name in a contract or the baseline would change, the line gives that
-  reason in place of the key.
+  No command proposes the key. With it, heki does not follow an import that names such a file
+  without the directory (`import store.db`), so first look at how the project writes the others,
+  and change the names in contracts and in the baseline with it.
 
 #### A project root that is a package
 

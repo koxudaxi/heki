@@ -2120,42 +2120,6 @@ const PRICING_BOUNDARY: &str = "\n# [[effect-boundaries]]\n# name = \"pricing wi
      reaches a blocking call: await an async client or move the call out of these modules, or ask \
      a maintainer to change this contract\"\n";
 
-/// Imports that name the files below `src` by their path from the project root: the project root
-/// is the only source root the configuration sets, and the contracts name the modules so.
-#[test]
-fn the_project_root_is_the_source_root_of_imports_by_path() {
-    let p = Project::new("init_contracts_src_root");
-    let mut main = String::new();
-    for i in 0..5 {
-        let imports: String = (0..4)
-            .map(|k| {
-                format!(
-                    "import src.{}{}\n",
-                    ["services.s", "stores.t"][k % 2],
-                    (i + k) % 5
-                )
-            })
-            .collect();
-        p.write(&format!("src/api/r{i}.py"), &imports)
-            .write(&format!("src/services/s{i}.py"), "")
-            .write(&format!("src/stores/t{i}.py"), "");
-        let _ = writeln!(main, "import src.api.r{i}");
-    }
-    p.write("src/main.py", &main);
-    let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high"]);
-    assert_eq!(code, 0, "{stderr}");
-    let text = p.read("heki.toml");
-    assert!(
-        text.contains(&BACKEND_SRC.replace("backend", ".")),
-        "{text}"
-    );
-    assert!(
-        text.contains("\nimporters = [\"src.*\"]\nexclude = [\"src.api.*\", \"src.main\"]\n"),
-        "{text}"
-    );
-    assert_eq!(concise(&p), (0, String::new()));
-}
-
 #[test]
 fn high_enables_the_proposed_src_with_the_contracts_and_the_baseline_is_read_with_it() {
     // A report `heki check` shows now, and one it shows only once `src` resolves `config.env`.

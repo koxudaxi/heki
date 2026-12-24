@@ -1430,6 +1430,9 @@ fn advice_lines(
             ));
         }
     }
+    if let Some(by_path) = &advice.report.blind_spots.imports_by_path {
+        lines.push(format!("{}.", by_path.line("")));
+    }
     let (exact, _) = advice.report.suggestions.totals();
     if exact > 0 {
         lines.push(format!(

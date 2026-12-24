@@ -644,14 +644,8 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
             runs.push(Run {
                 label: RunLabel::SourceRootDiscovery,
             });
-            // As a configuration is read: the project root, written `.`, is the empty path.
-            // The trial takes no other directory.
-            let roots = roots
-                .iter()
-                .filter_map(|root| heki_env::source_root(root).ok())
-                .collect();
             let (project, generated, decls_after) =
-                under_source_roots(project.with_src(roots), &current)?;
+                under_source_roots(project.with_src(roots.clone()), &current)?;
             (project, generated, Some(decls), decls_after)
         }
         None => (project, (generated, walls), None, decls),

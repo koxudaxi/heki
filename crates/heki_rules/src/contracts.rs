@@ -10,7 +10,6 @@
 use crate::eff_rules::{
     BoundaryScopes, CatalogToken, forbidden_effects, names_function, scope_entries,
 };
-use crate::imp_rules::own_module;
 use crate::inspect::ContractRole;
 use crate::mut_rules::{
     Allowance, AllowanceKeys, ContractClasses, ContractTarget, EXTERNAL, FunctionMatcher,
@@ -29,13 +28,11 @@ use heki_effect::{
     OverrideRoles, ProjectDecls, TypedWrites,
 };
 use heki_env::{
-    AttributeEntry, CallOwnerTarget, ClassEntry, FunctionEntry, HekiConfig, ImportExclusion, Layer,
-    PassedTo, ScopeEntry,
+    AttributeEntry, CallOwnerTarget, ClassEntry, FunctionEntry, HekiConfig, PassedTo, ScopeEntry,
 };
 use heki_kb::{EffectiveEcosystemKb, EnvironmentAccess, EnvironmentWrite};
 use heki_semantic::mangling;
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::borrow::Cow;
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// The most `invalidation` contracts a configuration may declare (one bit each).
@@ -1371,7 +1368,7 @@ fn pattern_name_change<'a, S: AsRef<str>>(
 /// by (effects and messages are no names).
 pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
     /// An entry as written, the pattern it reads as, or a whole selector table evaluated together.
-    type Named<'c> = (&'c str, Cow<'c, str>, Option<&'c heki_env::FunctionTable>);
+    type Named<'c> = (&'c str, &'c str, Option<&'c heki_env::FunctionTable>);
     fn add<'c>(
         out: &mut Vec<ConfiguredName<'c>>,
         kind: &'static str,
@@ -1380,7 +1377,7 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
     ) {
         for (key, entries) in lists {
             let key = *key;
-            for (text, pattern, table) in entries {
+            for &(text, pattern, table) in entries {
                 if let Some(table) = table {
                     if let (Ok(selector), Ok(placeholder)) = (
                         crate::selector::FunctionSelector::new(table, key),
@@ -1404,7 +1401,7 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
                     }
                     continue;
                 }
-                let base = split_item(pattern).map_or(&**pattern, |(base, _)| base);
+                let base = split_item(pattern).map_or(pattern, |(base, _)| base);
                 let base = base.strip_suffix(ITEMS_ATTR).unwrap_or(base);
                 let holder = split_last_dot(base).map(|(holder, _)| holder);
                 let patterns = std::iter::once(base)
@@ -1422,82 +1419,76 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
             }
         }
     }
-    /// Each entry by every text in it: its pattern, or what a table holds, the names of modules
-    /// and definitions among it.
-    fn written<'c, T: serde::Serialize>(
-        entries: &'c [T],
-        text: fn(&'c T) -> &'c str,
-    ) -> Vec<Named<'c>> {
-        fn collect<'c>(text: &'c str, value: toml::Value, out: &mut Vec<Named<'c>>) {
-            match value {
-                toml::Value::String(name) => out.push((text, name.into(), None)),
-                toml::Value::Array(values) => {
-                    values.into_iter().for_each(|v| collect(text, v, out));
-                }
-                value => (value.as_table().into_iter().flatten())
-                    .for_each(|(_, v)| collect(text, v.clone(), out)),
-            }
-        }
-        let mut out = Vec::new();
-        for entry in entries {
-            let value = toml::Value::try_from(entry).expect("an entry read from TOML");
-            collect(text(entry), value, &mut out);
-        }
-        out
-    }
     fn texts(entries: &[String]) -> Vec<Named<'_>> {
         entries
             .iter()
-            .map(|t| (t.as_str(), t.as_str().into(), None))
+            .map(|t| (t.as_str(), t.as_str(), None))
+            .collect()
+    }
+    fn collect_function<'c>(entry: &'c FunctionEntry, out: &mut Vec<Named<'c>>) {
+        match entry {
+            FunctionEntry::Pattern(text) => out.push((text.as_str(), text.as_str(), None)),
+            FunctionEntry::Table(table) => out.push((entry.text(), "", Some(table))),
+        }
+    }
+    fn scopes(entries: &[ScopeEntry]) -> Vec<Named<'_>> {
+        let mut out = Vec::new();
+        for entry in entries {
+            if let Some(code) = entry.code() {
+                collect_function(code, &mut out);
+            }
+        }
+        out
+    }
+    fn targets(entries: &[AttributeEntry]) -> Vec<Named<'_>> {
+        (entries.iter())
+            .filter_map(|e| Some((e.text(), e.pattern()?, None)))
             .collect()
     }
     fn functions(entries: &[FunctionEntry]) -> Vec<Named<'_>> {
+        let mut out = Vec::new();
+        for entry in entries {
+            collect_function(entry, &mut out);
+        }
+        out
+    }
+    fn call_targets(entries: &[CallOwnerTarget]) -> Vec<Named<'_>> {
         (entries.iter())
-            .map(|entry| match entry {
-                FunctionEntry::Pattern(text) => (text.as_str(), text.as_str().into(), None),
-                FunctionEntry::Table(table) => (entry.text(), "".into(), Some(&**table)),
-            })
+            .filter_map(|e| Some((e.text(), e.pattern()?, None)))
             .collect()
     }
-    fn scopes(entries: &[ScopeEntry]) -> Vec<Named<'_>> {
+    // A selector table gives no single name.
+    fn patterns(entries: &[ClassEntry]) -> Vec<Named<'_>> {
         (entries.iter())
-            .flat_map(|entry| match entry.code() {
-                Some(code) => functions(std::slice::from_ref(code)),
-                None => written(std::slice::from_ref(entry), ScopeEntry::text),
-            })
+            .filter(|e| matches!(e, ClassEntry::Pattern(_)))
+            .map(|e| (e.text(), e.text(), None))
             .collect()
-    }
-    fn attributes(entries: &[AttributeEntry]) -> Vec<Named<'_>> {
-        written(entries, AttributeEntry::text)
-    }
-    fn classes(entries: &[ClassEntry]) -> Vec<Named<'_>> {
-        written(entries, ClassEntry::text)
     }
     let mut out = Vec::new();
     for r in &config.write_owners {
         let lists = [
-            ("targets", attributes(&r.targets)),
+            ("targets", targets(&r.targets)),
             ("allowed-writers", functions(&r.allowed_writers)),
             ("forbidden-writers", functions(&r.forbidden_writers)),
-            ("allowed-protocols", classes(&r.allowed_protocols)),
+            ("allowed-protocols", patterns(&r.allowed_protocols)),
         ];
         add(&mut out, "write-owners", &r.name, &lists);
     }
     for r in &config.read_owners {
         let lists = [
-            ("targets", attributes(&r.targets)),
+            ("targets", targets(&r.targets)),
             ("allowed-readers", functions(&r.allowed_readers)),
             ("forbidden-readers", functions(&r.forbidden_readers)),
-            ("allowed-protocols", classes(&r.allowed_protocols)),
+            ("allowed-protocols", patterns(&r.allowed_protocols)),
         ];
         add(&mut out, "read-owners", &r.name, &lists);
     }
     for r in &config.call_owners {
         let lists = [
-            ("targets", written(&r.targets, CallOwnerTarget::text)),
+            ("targets", call_targets(&r.targets)),
             ("allowed-callers", functions(&r.allowed_callers)),
             ("forbidden-callers", functions(&r.forbidden_callers)),
-            ("allowed-protocols", classes(&r.allowed_protocols)),
+            ("allowed-protocols", patterns(&r.allowed_protocols)),
         ];
         add(&mut out, "call-owners", &r.name, &lists);
     }
@@ -1505,11 +1496,11 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
         let lists = [
             ("scopes", scopes(&r.scopes)),
             ("exclude", functions(&r.exclude)),
-            ("forbid-writes", attributes(&r.forbid_writes)),
-            ("forbid-reads", attributes(&r.forbid_reads)),
+            ("forbid-writes", targets(&r.forbid_writes)),
+            ("forbid-reads", targets(&r.forbid_reads)),
             ("forbid-calls", texts(&r.forbid_calls)),
-            ("allow-writes", attributes(&r.allow_writes)),
-            ("allow-reads", attributes(&r.allow_reads)),
+            ("allow-writes", targets(&r.allow_writes)),
+            ("allow-reads", targets(&r.allow_reads)),
             ("allow-calls", functions(&r.allow_calls)),
         ];
         add(&mut out, "effect-boundaries", &r.name, &lists);
@@ -1530,32 +1521,9 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
         ];
         add(&mut out, "invalidation", &r.name, &lists);
     }
-    for r in &config.import_boundaries {
-        // An entry package is entered below it.
-        let below = (r.entry_packages.iter()).map(|entry| {
-            let package = own_module(entry).unwrap_or(entry);
-            (entry.as_str(), format!("{package}.*").into(), None)
-        });
-        let lists = [
-            (
-                "importers",
-                texts(r.importers.as_deref().unwrap_or_default()),
-            ),
-            (
-                "layers",
-                written(r.layers.as_deref().unwrap_or_default(), Layer::text),
-            ),
-            ("entry-packages", below.collect()),
-            ("forbid-imports", texts(&r.forbid_imports)),
-            ("relative-imports", texts(&r.relative_imports)),
-            ("allow-imports", texts(&r.allow_imports)),
-            ("exclude", written(&r.exclude, ImportExclusion::text)),
-        ];
-        add(&mut out, "import-boundaries", &r.name, &lists);
-    }
     for r in &config.walk_mirrors {
         let walks: Vec<Named<'_>> = (r.home.iter().chain(&r.mirrors))
-            .map(|e| (e.function(), e.function().into(), None))
+            .map(|e| (e.function(), e.function(), None))
             .collect();
         let lists = [("home", walks), ("ends-at", functions(&r.ends_at))];
         add(&mut out, "walk-mirrors", &r.name, &lists);

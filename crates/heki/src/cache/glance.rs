@@ -36,7 +36,10 @@ pub(super) fn imports_digest(file: &ParsedFile) -> u64 {
     let imports: Vec<_> = (file.semantic.imports.iter())
         .map(|i| (i.level, i.is_from, &i.module, &i.imported_name))
         .collect();
-    short_digest(format!("{imports:?}").as_bytes())
+    let stars: Vec<_> = (file.semantic.star_imports.iter())
+        .map(|i| (i.level, &i.module))
+        .collect();
+    short_digest(format!("{imports:?}{stars:?}").as_bytes())
 }
 
 fn short_digest(bytes: &[u8]) -> u64 {

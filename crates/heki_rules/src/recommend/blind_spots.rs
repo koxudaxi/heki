@@ -8,7 +8,7 @@
 //! source root enters it only after its trial.
 
 use super::any_slots::{self, AnySlot, short};
-use super::source_roots::{SourceRoot, SourceRoots};
+use super::source_roots::{ImportsByPath, SourceRoot, SourceRoots};
 use super::{ISSUES_URL, MAX_EXAMPLES, MAX_LISTED, RecommendError, analyze, printed};
 use crate::blind_spots::{BlindSite, BlindSpots, CallCounts};
 use crate::project::{ParsedFile, Project};
@@ -58,6 +58,9 @@ pub struct BlindSpotsSection {
     /// Directories that resolve imports naming no project module once they are source roots,
     /// the most imports first: at most 50.
     pub source_roots: Vec<SourceRoot>,
+    /// Absent when no import names a file so, and with `src` set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub imports_by_path: Option<ImportsByPath>,
     pub a1_hazards: A1Hazards,
     pub totals: Totals,
     /// Whether a list holds fewer entries than there are.
@@ -505,8 +508,8 @@ pub(super) fn hypothetical_catalog(
 impl Discovered {
     /// The section, with what `trial` found for the names it tried, the source roots `roots`
     /// tried, and the functions with an A1 hazard in `files`. The calls of names of the
-    /// project's files below a directory of `roots` are left out of the library names: heki
-    /// takes them for a library's only because the directory is not a source root.
+    /// project's files that `roots` knows are left out of the library names: heki takes them for
+    /// a library's only because the source roots give the files other names.
     pub fn finish(
         self,
         trial: &Trial,
@@ -601,6 +604,7 @@ impl Discovered {
             catalog_may_miss,
             unresolved: self.unresolved,
             source_roots: roots.candidates,
+            imports_by_path: roots.by_path,
             a1_hazards,
             totals,
             truncated,
@@ -634,9 +638,8 @@ pub(super) fn notes(section: &BlindSpotsSection, trial: &Trial) -> Vec<String> {
     }
     if section.totals.below_source_roots > 0 {
         notes.push(format!(
-            "{} call(s) of names of the project's files below a directory under \"source root\" \
-             are not counted as library calls: heki takes them for a library's only because the \
-             directory is not a source root.",
+            "{} call(s) of names of the project's files are not counted as library calls: heki \
+             takes them for a library's only because the source roots give the files other names.",
             section.totals.below_source_roots
         ));
     }
@@ -1118,6 +1121,10 @@ pub(super) fn render(out: &mut String, section: &BlindSpotsSection, styles: &Sty
             "  and {} more source-root candidate(s)",
             t.source_root_candidates - shown_roots
         );
+    }
+    if let Some(by_path) = &section.imports_by_path {
+        empty = false;
+        let _ = writeln!(out, "  {}", by_path.line(""));
     }
     if t.uncatalogued_symbols > 0 {
         empty = false;
