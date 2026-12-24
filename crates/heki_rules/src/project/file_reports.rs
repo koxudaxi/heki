@@ -1,9 +1,9 @@
 //! The reports of the files that do not parse or decode (`invalid-syntax`).
 
 use super::{FileError, FileErrorKind, ProjectEnv};
-use heki_ast::Span;
-use heki_diagnostics::{Certainty, Diagnostic};
+use heki_diagnostics::Diagnostic;
 use heki_env::Severity;
+use heki_env::problem::INVALID_SYNTAX;
 use std::path::PathBuf;
 
 impl<C> ProjectEnv<C> {
@@ -55,43 +55,12 @@ impl FileError {
             }
             _ => self.message.clone(),
         };
-        let (line, column) = self.position.unwrap_or((1, 1));
-        let name = heki_env::problem::INVALID_SYNTAX;
+        let at = (self.path.clone(), self.position.unwrap_or((1, 1)));
+        let report = Diagnostic::of_no_rule(INVALID_SYNTAX, at, self.severity, &message);
         Some(Diagnostic {
-            path: self.path.clone(),
-            line,
-            column,
-            span: self.span.unwrap_or(Span { start: 0, end: 0 }),
-            qualname: String::new(),
-            rule_code: name.to_owned(),
-            rule_slug: name.to_owned(),
-            target: Default::default(),
-            severity: self.severity,
-            certainty: Certainty::Exact,
-            consequence: None,
-            message: message.into(),
+            span: self.span.unwrap_or(report.span),
             help: Some(help.into()),
-            evidence: None,
-            blocker: None,
-            related: Vec::new(),
-            contract_locations: Vec::new(),
-            fix: None,
-            sites: 1,
-            unresolved_sites: Vec::new(),
-            fold_key: None,
-            open_records: Vec::new(),
-            heuristic_reason: None,
-            contracts: Vec::new(),
-            contract_entries: Vec::new(),
-            allowed_examples: Vec::new(),
-            group: false,
-            key_target: None,
-            key_module: None,
-            reached: Vec::new(),
-            key_qualname: None,
-            folded: Vec::new(),
-            fails_run_by_config: false,
-            baseline_never: false,
+            ..report
         })
     }
 }

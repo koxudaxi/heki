@@ -75,6 +75,12 @@ another file whose call chain passes through them. The cache makes the next run 
   `span`s are byte offsets into the analyzed file, so run the check again after any edit before you
   apply another fix.
 - A file saved in the middle of an edit gives an `invalid-syntax` report until it parses again.
+- A problem of the configuration or the baseline that makes the exit code 1 is a record too, after
+  the reports and in the shape of an `invalid-syntax` one: `path` and `line` are where the entry is
+  written, and `rule_code` is the setting that judges it (`unmatched-contract-entries`,
+  `unused-allowances`, `unchecked-contracts`, `report-unused-suppressions`, `baseline-exact`,
+  `baseline-reasons`), or `baseline-not-updated` for a refused `--update-baseline`. So `[]` with
+  exit code 1 does not occur. What only warns is on stderr alone, as in every format.
 
 For a program that stays open, `heki check --watch --output-format json` checks again after each
 change and prints the whole array each time, on one line (JSON Lines): read one result per line.

@@ -823,6 +823,7 @@ fn namespace_and_outside_writes_are_no_environment_reads() {
         "namespace_environment",
         r#"[tool.heki.lint]
 select = ["EFF201"]
+ignore = ["MUT2"]
 
 [[tool.heki.effect-boundaries]]
 name = "env"

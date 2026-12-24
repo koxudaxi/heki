@@ -14,7 +14,7 @@ type Report = (String, u64, String, String);
 fn run(p: &Project) -> (Vec<Report>, Vec<String>) {
     let (code, stdout, stderr) = p.check(&["--output-format", "json"]);
     assert!(code == 0 || code == 1, "{stdout}{stderr}");
-    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let diags: Vec<Value> = common::of_rules(serde_json::from_str(&stdout).unwrap());
     let mut out: Vec<Report> = diags
         .iter()
         .map(|d| {

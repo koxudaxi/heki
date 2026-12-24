@@ -172,11 +172,6 @@ pub(super) fn withheld(
         Some(format!("`per-file-ignores` hides {RULE} in {}", file.rel))
     } else if env.cfg.import_boundaries_defaults.is_some() {
         Some(format!("`{KIND}-defaults` changes what a contract judges"))
-    } else if !current.is_enabled(RULE) && !env.cfg.import_boundaries.is_empty() {
-        // Selecting the rule for a wall would enable the project's own contracts too.
-        Some(format!(
-            "the project's own {KIND} do not run without {RULE}"
-        ))
     } else {
         None
     }

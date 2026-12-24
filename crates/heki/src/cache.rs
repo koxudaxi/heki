@@ -84,8 +84,8 @@ pub(crate) struct Findings {
     /// The notes on the attribute hooks that dropped reports (`check::attr_hook_notes`).
     #[serde(default)]
     pub hook_notes: Vec<String>,
-    /// Import candidates whose targets may be outside a partial run's paths.
-    pub imports: Vec<[Option<String>; 2]>,
+    /// The modules its imports may load ([`heki_rules::project::import_candidates`]).
+    pub imports: Vec<Vec<String>>,
     /// The diagnostics after inline suppressions.
     #[serde(with = "heki_diagnostics::stored")]
     pub diags: Vec<Diagnostic>,
@@ -562,8 +562,6 @@ pub(crate) struct FileEntry<S, D> {
     example_digest: u64,
     /// The number of its functions.
     functions: usize,
-    /// The modules its import statements may load ([`heki_rules::project::imported_modules`]).
-    imported: Vec<[Option<String>; 2]>,
 }
 
 /// What the check of one file found, as a run's state holds it ([`FileAt`]).
@@ -887,9 +885,6 @@ fn entries_of<'a>(indexed: &'a Indexed, key: &Key) -> Option<Vec<KeptFile<'a>>> 
                 shown_places: digested[path.as_path()].0,
                 example_digest: examples.get(path.as_path()).copied().unwrap_or(0),
                 functions: file.map_or(0, |f| f.analysis.ir.functions.len()),
-                imported: (file.into_iter())
-                    .flat_map(|f| heki_rules::project::imported_modules(f))
-                    .collect(),
             };
             let glance = Glance {
                 digest: entry.digest.clone(),
@@ -2350,7 +2345,6 @@ def run(points: list[Point], *args: int, **kwargs: str) -> dict[str, int]:
                 shown_places: Some(7),
                 example_digest: 0,
                 functions: 3,
-                imported: Vec::new(),
             }
         }
         let stored = StoredSummary::of(&summaries[0]);

@@ -15,6 +15,7 @@ use heki_diagnostics::{
     BaselineKey, Certainty, Diagnostic, InlineIgnores, RatchetBaseline, Suppression,
     SuppressionForm,
 };
+use heki_effect::imports::ImportGraph;
 use heki_effect::library_types::store::EnvironmentStore;
 use heki_effect::resolver::RootPackage;
 use heki_effect::{
@@ -29,7 +30,6 @@ use heki_env::{
     RuntimeProfile, Setting, Severity,
 };
 use heki_ir::ModuleIr;
-use heki_ir::walk::Answer;
 use heki_kb::{EcosystemPatch, EffectiveEcosystemKb, EffectiveSoundnessKb, KbError};
 use heki_semantic::SemanticModel;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -39,7 +39,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use thiserror::Error;
 
 mod file_reports;
+mod left_out;
 mod places;
+pub use left_out::{
+    IgnoredBy, IgnoredImport, LeftOutImport, ignored_imports, imports_left_out, loaded_left_out,
+    paths_leave_out,
+};
 pub use places::own_path;
 use places::{RulesRead, place_in, restored_files};
 
@@ -73,6 +78,8 @@ pub enum ProjectError {
     Config(#[from] ConfigError),
     #[error(transparent)]
     Kb(#[from] KbError),
+    #[error(transparent)]
+    Contracts(#[from] Box<crate::RuleConfigError>),
     #[error("unknown target version `{0}` (expected py311..py315)")]
     TargetVersion(String),
     #[error("invalid {what} glob `{pattern}`: {cause}")]
@@ -99,6 +106,7 @@ impl Explain for ProjectError {
         match self {
             Self::Config(e) => e.explain(),
             Self::Kb(e) => e.explain(),
+            Self::Contracts(e) => e.explain(),
             Self::TargetVersion(version) => {
                 let versions: Vec<String> =
                     PythonVersion::SUPPORTED.iter().map(|v| v.tag()).collect();
@@ -865,245 +873,6 @@ fn discovered_files(
     Ok(files)
 }
 
-/// The Python files below `root` that [`collect_files`] over it finds and `analyzed` does not
-/// hold (by project-relative path), in the order of a walk sorted by name: at most `limit` of
-/// them, among the first `max_entries` entries of the walk. Returns them with whether the walk
-/// saw every entry: an entry it cannot read leaves them a lower bound.
-/// Each comes with its project-relative path.
-fn files_left_out(
-    root: &Path,
-    exclude: &ExcludeSet,
-    analyzed: &dyn Fn(&str) -> bool,
-    limit: usize,
-    max_entries: usize,
-) -> (Vec<(PathBuf, String)>, bool) {
-    let mut found = Vec::new();
-    let mut complete = true;
-    let walked = walk_project(root, root, exclude, true, ProjectTree::disk());
-    for (seen, entry) in walked.enumerate() {
-        if seen == max_entries || found.len() == limit {
-            return (found, false);
-        }
-        let Ok(entry) = entry else {
-            complete = false;
-            continue;
-        };
-        let path = entry.path();
-        if !path.extension().is_some_and(|e| e == "py" || e == "pyi")
-            || !(entry.file_type().is_some_and(|t| t.is_file()) || path.is_file())
-        {
-            continue;
-        }
-        let rel = walked_rel(&entry, root);
-        if !is_excluded(&rel, exclude) && !analyzed(&rel) {
-            found.push((path.to_path_buf(), rel));
-        }
-    }
-    (found, complete)
-}
-
-/// [`rel_posix`] of an entry of a walk of `root`, which is canonical (the project root): the
-/// walk follows no symbolic link, so an entry that is not one is its own canonical path and
-/// needs no lookup in the file system.
-fn walked_rel(entry: &ignore::DirEntry, root: &Path) -> String {
-    let path = entry.path();
-    if entry.path_is_symlink() || !path.starts_with(root) {
-        return rel_posix(path, root);
-    }
-    relative_path(path, path, root)
-}
-
-/// The Python files that discovery from the root of `project` finds (with the same ignore files
-/// and `exclude`) and the paths it was loaded from leave out ([`files_left_out`]: at most
-/// `limit`, among the first `max_entries` entries of the walk, with whether it saw every entry).
-/// Paths that hold the root leave nothing out.
-pub fn paths_leave_out<T, C>(
-    project: &Project<T, C>,
-    limit: usize,
-    max_entries: usize,
-) -> Result<(Vec<PathBuf>, bool), ProjectError> {
-    let (found, complete) = paths_left_out_rel(project, limit, max_entries)?;
-    Ok((found.into_iter().map(|(path, _)| path).collect(), complete))
-}
-
-/// [`paths_leave_out`], each file with its project-relative path.
-fn paths_left_out_rel<T, C>(
-    project: &Project<T, C>,
-    limit: usize,
-    max_entries: usize,
-) -> Result<(Vec<(PathBuf, String)>, bool), ProjectError> {
-    let env = &project.env;
-    if project.scope().covered()("") {
-        return Ok((Vec::new(), true));
-    }
-    let analyzed: FxHashSet<String> = project
-        .files
-        .iter()
-        .map(|f| f.rel.clone())
-        .chain(project.errors.iter().map(|e| rel_posix(&e.path, &env.root)))
-        .collect();
-    let exclude = exclude_set(&env.cfg)?;
-    let analyzed = |rel: &str| analyzed.contains(rel);
-    Ok(files_left_out(
-        &env.root,
-        &exclude,
-        &analyzed,
-        limit,
-        max_entries,
-    ))
-}
-
-/// A project module that an analyzed file imports and the paths of the run leave out.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LeftOutImport {
-    pub module: String,
-    /// Keyed like [`ParsedFile::path`].
-    pub path: PathBuf,
-}
-
-/// The project modules that the analyzed files of `project` import (`imports`, the
-/// [`Project::import_candidates`] of the analysis: an import outside `if TYPE_CHECKING:`,
-/// wherever it runs) and its paths leave out ([`paths_leave_out`], among the first
-/// `max_entries` entries of the walk), sorted by name: code the run's own files run and the run
-/// did not analyze. A run over a chosen set of files (`src` without `tests`) imports none of the
-/// others. The walk is of the files on disk now, so imports stored with a result still meet a
-/// file created since. Whether the walk saw every entry comes with them: a module past the
-/// first `max_entries` entries is not among them.
-pub fn imports_left_out<T, C>(
-    project: &Project<T, C>,
-    max_entries: usize,
-    imports: &[[Option<String>; 2]],
-) -> Result<(Vec<LeftOutImport>, bool), ProjectError> {
-    left_out_modules(project, max_entries, imports, false)
-}
-
-/// [`imports_left_out`] with the packages above each imported module too: importing `a.b.c`
-/// runs `a/__init__.py` and `a/b/__init__.py` first, whatever the import binds.
-pub fn loaded_left_out<T, C>(
-    project: &Project<T, C>,
-    max_entries: usize,
-    imports: &[[Option<String>; 2]],
-) -> Result<(Vec<LeftOutImport>, bool), ProjectError> {
-    left_out_modules(project, max_entries, imports, true)
-}
-
-fn left_out_modules<T, C>(
-    project: &Project<T, C>,
-    max_entries: usize,
-    imports: &[[Option<String>; 2]],
-    with_packages: bool,
-) -> Result<(Vec<LeftOutImport>, bool), ProjectError> {
-    let (left_out, complete) = paths_left_out_rel(project, usize::MAX, max_entries)?;
-    if left_out.is_empty() {
-        return Ok((Vec::new(), complete));
-    }
-    let env = &project.env;
-    let left_out: FxHashMap<String, PathBuf> = left_out
-        .into_iter()
-        .map(|(path, rel)| {
-            let (module, _) = module_of(&rel, &path, &env.layout);
-            (module, display_path(&path))
-        })
-        .collect();
-    let analyzed: FxHashSet<&str> = project
-        .files
-        .iter()
-        .map(|f| f.module_name.as_str())
-        .collect();
-    let mut found = std::collections::BTreeMap::new();
-    for candidates in imports {
-        // The deepest name that is a module of the project: `pkg.sub` of `from pkg import
-        // sub` when it is a module, else `pkg`.
-        let Some(module) = candidates
-            .iter()
-            .flatten()
-            .map(String::as_str)
-            .find(|&name| analyzed.contains(name) || left_out.contains_key(name))
-        else {
-            continue;
-        };
-        let packages: Vec<&str> = if with_packages {
-            (module.match_indices('.'))
-                .map(|(dot, _)| &module[..dot])
-                .collect()
-        } else {
-            Vec::new()
-        };
-        for name in packages.into_iter().chain([module]) {
-            if let Some((module, path)) = left_out.get_key_value(name) {
-                found.entry(module).or_insert(path);
-            }
-        }
-    }
-    let found = (found.into_iter())
-        .map(|(module, path)| LeftOutImport {
-            module: module.clone(),
-            path: path.clone(),
-        })
-        .collect();
-    Ok((found, complete))
-}
-
-/// For each import of `file` that runs (not under `if TYPE_CHECKING:`), the modules it may
-/// load, deepest first: `a.b` of `import a.b`, `m.name` then `m` of `from m import name`, with
-/// relative imports resolved. `None` for a relative import climbing past the top-level package.
-pub fn imported_modules(file: &ParsedFile) -> impl Iterator<Item = [Option<String>; 2]> + '_ {
-    let base = |level: u32, module: Option<&str>| {
-        heki_effect::resolver::loaded_module(
-            &file.module_name,
-            file.is_package,
-            level,
-            module,
-            file.root_package.as_deref(),
-        )
-    };
-    let semantic = &file.semantic;
-    let imports = semantic
-        .imports
-        .iter()
-        .filter(|i| !i.in_type_checking)
-        .map(move |i| {
-            let named = heki_semantic::imported_name(
-                &file.module_name,
-                file.is_package,
-                i,
-                file.root_package.as_deref(),
-            );
-            let from = (i.is_from).then(|| base(i.level, i.module.as_deref()));
-            [named, from.flatten()]
-        });
-    let stars = semantic
-        .star_imports
-        .iter()
-        .filter(|s| !s.in_type_checking)
-        .map(move |s| [base(s.level, s.module.as_deref()), None]);
-    imports.chain(stars)
-}
-
-/// The modules each by-name import of `imports` that runs (`importlib.import_module("a.b")`,
-/// `__import__("a.b")`) names with constant text, made absolute, each as a candidate like an
-/// `import a.b` statement's. A name the code does not fix (an f-string, a call heki cannot tell
-/// is one) gives none: it may be any module, and naming each would refuse every partial write.
-fn imported_by_name(
-    imports: &heki_effect::imports::ModuleImports,
-) -> impl Iterator<Item = [Option<String>; 2]> + '_ {
-    use heki_effect::imports::{ImportForm, Named, Timing};
-    imports
-        .sites
-        .iter()
-        .filter(|site| site.form == ImportForm::ByName)
-        .filter(|site| site.timing != Answer::Known(Timing::TypeChecking))
-        .filter_map(|site| match &site.modules {
-            Answer::Known(named) => Some(named),
-            Answer::Open => None,
-        })
-        .flatten()
-        .filter_map(|named| match named {
-            Named::Module(module) => Some([Some(module.clone()), None]),
-            Named::Under(_) => None,
-        })
-}
-
 /// Whether [`collect_files`] over the directory `dir` finds `file` (both absolute): the same
 /// walk, entering only the directories on the way to `file`. Of a file that does not exist (an
 /// unsaved document, maybe in a directory that does not exist either), the walk judges the part
@@ -1376,6 +1145,7 @@ impl ProjectEnv<CatalogInputs> {
             let problem = crate::unmatched::removed_forms(removed, &root, config_file.as_deref());
             return Err(ProjectError::RemovedForms(Box::new(problem)));
         }
+        crate::eff_rules::validate_boundaries(&cfg).map_err(Box::new)?;
         let cfg = HekiConfig {
             test_files: heki_env::TestFiles::read(&root),
             ..cfg
@@ -1895,14 +1665,6 @@ impl Project {
         (sources, parsed)
     }
 
-    /// Distinct runtime imports whose possible targets a partial-project check must look up:
-    /// the import statements of each file, and the by-name imports of `index`
-    /// ([`imported_by_name`]) when it holds the import facts ([`OptInFacts::imports`]).
-    pub fn import_candidates(&self, index: &ProjectIndex) -> Vec<[Option<String>; 2]> {
-        let files = (self.files.iter()).map(|file| (file.path.as_path(), imported_modules(file)));
-        import_candidates_of(files, index)
-    }
-
     pub fn inputs(&self) -> Vec<ModuleInput<'_>> {
         self.files.iter().map(ParsedFile::input).collect()
     }
@@ -1994,27 +1756,20 @@ impl Project {
     }
 }
 
-/// [`Project::import_candidates`] of the files `imported` lists, each with the modules its import
-/// statements may load ([`imported_modules`]).
-pub fn import_candidates_of<'f, I>(
-    imported: impl IntoIterator<Item = (&'f Path, I)>,
+/// The modules the imports of the files of `index` may load ([`ImportGraph::loadable`]), for a run
+/// that names the imported files it does not analyze: one over part of the project, and one that
+/// checks contracts. Its index holds the import facts ([`IndexFacts::of`]).
+pub fn import_candidates<C>(
+    env: &ProjectEnv<C>,
     index: &ProjectIndex,
-) -> Vec<[Option<String>; 2]>
-where
-    I: IntoIterator<Item = [Option<String>; 2]>,
-{
-    let by_name = |path: &Path| {
-        (index.files.get(path))
-            .and_then(heki_effect::FileSummary::imports)
-            .into_iter()
-            .flat_map(imported_by_name)
-    };
-    imported
-        .into_iter()
-        .flat_map(|(path, modules)| modules.into_iter().chain(by_name(path)))
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect()
+    decls: &ProjectDecls,
+    whole_project: bool,
+) -> Vec<Vec<String>> {
+    if whole_project && !env.cfg.declares_contracts() {
+        return Vec::new();
+    }
+    let found = ImportGraph::loadable(index.files.values(), decls);
+    found.into_iter().collect()
 }
 
 /// Which facts an index holds besides those the selected rules read.
@@ -2028,8 +1783,7 @@ pub enum Facts {
     /// Also what `heki recommend` reads ([`crate::recommend_facts`]).
     Recommend,
     /// Also the import facts ([`crate::import_facts`]): `heki inspect --imports`, and a `heki
-    /// check` that leaves files out, whose by-name imports may load them
-    /// ([`Project::import_candidates`]).
+    /// check` that leaves files out, whose imports may load them ([`import_candidates`]).
     Imports,
     /// Also every access a contract could name, and the typed writes each function reaches
     /// through its callees ([`crate::contracts::observing_contracts`]): `heki inspect
@@ -2071,10 +1825,12 @@ impl IndexFacts {
         // A scope can supply a method's receiver even when the boundary skips unknown calls.
         opt_in.parameter_methods =
             selection.is_enabled("EFF201") && !config.effect_boundaries.is_empty();
-        // `IMP201` and `IMP202` read the import facts of every file once a contract is declared.
-        // `IMP107` reads them for the modules the snapshot records and the project lacks.
-        opt_in.imports |= crate::judges_imports(config, selection)
-            || crate::snapshot::compares_interface(selection, snapshot);
+        // What a run says of its contracts reads the import facts of every file: `IMP201` and
+        // `IMP202`, the entries that name a library no file imports, and the imported files it
+        // leaves out. `IMP107` reads them for the modules the snapshot records and the project
+        // lacks.
+        opt_in.imports |=
+            config.declares_contracts() || crate::snapshot::compares_interface(selection, snapshot);
         // A `write-owners` or `read-owners` contract naming a lock reads the locks held at writes/calls.
         opt_in.guards_writes |= crate::mut_rules::guards_writes(config, selection);
         opt_in.guarded |= opt_in.guards_writes || crate::mut_rules::guards_reads(config, selection);

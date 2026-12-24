@@ -1575,12 +1575,12 @@ fn the_default_text_names_no_ownership_contract() {
     for (path, text) in OWNED {
         p.write(path, text);
     }
-    // The selection leaves the rule of the contract off, so the keys of the object select it.
+    // A contract runs whatever the selection lists, so no key selects its rule.
     let args = ["--select", "EFF101"];
     let (_, report, _) = recommend_json(&p, &args);
     let keys = report["config_toml"].as_str().unwrap();
     assert!(
-        keys.contains("[[tool.heki.write-owners]]") && keys.contains("\"MUT201\""),
+        keys.contains("[[tool.heki.write-owners]]") && !keys.contains("MUT201"),
         "{keys}"
     );
     let contracts = report["contracts"].as_array().unwrap().len();

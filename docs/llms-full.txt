@@ -1176,7 +1176,8 @@ upgrade`): those kept entries could not take the keys of the version it is writt
 shown, and a baseline records every report of what a run covers.
 
 A run that leaves a rule off (not selected, `per-file-ignores`) updates only the entries of the rules it ran:
-`heki check --select OPT101 --update-baseline` keeps the `EFF101` entries as they are. Of an entry
+`heki check --select OPT101 --update-baseline` keeps the `EFF101` entries as they are, and updates
+those of the declared contracts, which `--select` does not turn off. Of an entry
 of the other code of a family, it keeps what the reports of the run did not take.
 [`--fix` and `--diff`](https://heki.koxudaxi.dev/fixes/#fix-commands) rewrite only what a check shows: a report the
 baseline holds is not fixed.
@@ -1677,7 +1678,8 @@ For code scanning, write SARIF:
   `unmatched-contract-entries`, an unused allowance, a baseline entry that matched no report) is a
   notification of the run at the entry (`invocations[0].toolConfigurationNotifications`, the
   setting as `descriptor.id`). An `error` one fails the step (exit code `1`), and the run reads
-  `executionSuccessful: false`.
+  `executionSuccessful: false`. In JSON output such an error is a record of the array
+  ([Reading heki from a program](https://heki.koxudaxi.dev/output-formats/#reading-heki-from-a-program)).
 - results carry the message, the location, the call chain (`relatedLocations`), and the help
   (`properties.help`). SARIF's `rules[].help` is one text per rule, and a report's help can name
   the object it is about.
@@ -3365,7 +3367,7 @@ Some rules belong to your project, not to Python: only `app.store` may append to
 | Nobody changes a shared value that a producer returns | `readonly-returns` | [`MUT202`](https://heki.koxudaxi.dev/rules/readonly-return-mutation/) | heuristic, contract |
 | Every change of an attribute is followed by a call that announces it | `invalidation` | [`MUT208`](https://heki.koxudaxi.dev/rules/write-without-invalidation/) | heuristic, contract |
 
-The second rule of each owner contract (`MUT205`, `MUT206`, `MUT207`) is its strict mode. It reports what heki cannot place: an attribute named like a target that is written on an object of unknown class. By default (`unresolved = "unique"`) it leaves out the names other project classes have too, the names of targets no project class has (a member of a class outside the project), and a new attribute name no project class has ([Names other classes have](https://heki.koxudaxi.dev/contracts/ownership/#names-other-classes-have)). `unresolved = "report"` reports those too, and `"ignore"` none. The rule runs by default. A contract that sets `"unique"` or `"report"` while a `select` leaves its rule out, or an `ignore` names it, makes `heki check` warn, naming the code to select.
+The second rule of each owner contract (`MUT205`, `MUT206`, `MUT207`) is its strict mode. It reports what heki cannot place: an attribute named like a target that is written on an object of unknown class. By default (`unresolved = "unique"`) it leaves out the names other project classes have too, the names of targets no project class has (a member of a class outside the project), and a new attribute name no project class has ([Names other classes have](https://heki.koxudaxi.dev/contracts/ownership/#names-other-classes-have)). `unresolved = "report"` reports those too, and `"ignore"` none. The rule runs by default. A contract that sets `"unique"` or `"report"` while `ignore` names its rule makes `heki check` warn.
 
 A write under a name computed at run time (`setattr(obj, name, value)`) may be a write of any attribute a contract guards, and `MUT205` reports it. Constant text at the start or end of the name (`f"visit_{op}"`) leaves the targets whose names fit it. A name taken from the functions an object has and written back on that object (`for name, f in inspect.getmembers(cls, inspect.isfunction): setattr(cls, name, wrap(f))`) leaves the targets that may hold a function: an annotation on the attribute (`self.results: list[str] = []`) removes the report.
 
@@ -4584,7 +4586,10 @@ own:
 
 A rule runs as soon as the configuration has a table of its kind, an experimental one too, and
 needs no `select`. The rules of the `unresolved` modes (`MUT205`, `MUT206`, `MUT207`, `IMP202`)
-run by default too: a `select` that leaves one out, or an `ignore` naming it, turns it off. The
+run by default too. A `select` or `--select` that leaves them out does not turn them off, so
+`heki check --select EFF101` checks every contract. `ignore` turns a rule off, and the run then
+warns about each contract it does not check
+([Contracts a run does not check](https://heki.koxudaxi.dev/contracts/governance/#contracts-a-run-does-not-check)). The
 page of each kind ([Ownership contracts](https://heki.koxudaxi.dev/contracts/ownership/), [Effect boundaries](https://heki.koxudaxi.dev/contracts/effects/),
 [Import contracts](https://heki.koxudaxi.dev/contracts/imports/), [Walk mirrors](https://heki.koxudaxi.dev/contracts/walk-mirrors/)) gives all of its keys and says
 what the kind reports and what it does not see. [Advanced keys](https://heki.koxudaxi.dev/contracts/advanced/) lists the keys that
@@ -6966,10 +6971,13 @@ module body of the importer that runs it.
   `__import__` with a constant name count as imports of that module.
 - `import a.b.c` imports `a.b.c`, not `a` or `a.b`, which it loads first. `from a.b import c`
   imports the submodule `a.b.c` when the package has one and binds no `c` before importing it,
-  and `a.b` otherwise. An import of a module the project lacks below one of its packages fails,
-  and is no import. `from a.b import c` of a name `a.b` binds nowhere still imports `a.b`, and
-  may import a module `a.b.c` outside the project's files (a compiled extension module). When
-  the package binds `c` to an object of its submodule after importing it (`from .c import c`),
+  and `a.b` otherwise. A module below a package of the project that no analyzed file defines is
+  left out of the run or missing. Its import breaks a contract that forbids that module, or a name
+  the import takes of it, by `forbid-imports`, `layers`, `entry-packages`, or `relative-imports`,
+  and none that only lists the modules it allows. `from a.b import c` of a name `a.b` binds nowhere
+  still imports `a.b`, and may import a module `a.b.c` outside the project's files (a compiled
+  extension module). A contract that forbids `a.b.c` reports the import either way. When the
+  package binds `c` to an object of its submodule after importing it (`from .c import c`),
   `from a.b import c` imports `a.b`, and also `a.b.c` while the package has not run that binding
   yet.
 - One report per import and module. A report's target, which a
@@ -6977,13 +6985,14 @@ module body of the importer that runs it.
 - With `reach = "import-time"` or `"all"`, each module reached is reported once per importer, at
   the import of the importer that starts a shortest chain to it, with the other steps as related
   locations. A step through a parent package counts: loading `pkg.models.base` runs
-  `pkg/models/__init__.py` first. The packages holding the importer load before it and are never
-  reached. The importers of one contract share their walks, and the chains of their reports share
-  a budget proportional to the import graph, spent in the order of the modules. A long chain of
-  imports whose every module is an importer can use it up, as each report holds the rest of the
-  chain. Past it, the importers left get no report, and `heki check` gives a warning at the
-  contract with the number of importers judged, the number left, and the first of those left. The
-  language server logs the warning when it loads the project.
+  `pkg/models/__init__.py` first, also when no analyzed file defines `pkg.models.base`. The
+  packages holding the importer load before it and are never reached. The importers of one contract
+  share their walks, and the chains of their reports share a budget proportional to the import
+  graph, spent in the order of the modules. A long chain of imports whose every module is an
+  importer can use it up, as each report holds the rest of the chain. Past it, the importers left
+  get no report, and `heki check` gives a warning at the contract with the number of importers
+  judged, the number left, and the first of those left. The language server logs the warning when
+  it loads the project.
 - Definitions are not import targets: who may use a class or a function is a
   [`call-owners`](https://heki.koxudaxi.dev/contracts/ownership/#call-owners) or [`read-owners`](https://heki.koxudaxi.dev/contracts/ownership/#read-owners) contract.
 
@@ -7702,9 +7711,38 @@ error: `allowed-writers` entry `app.old.migrate` of write-owners `config-writes`
 - The files `exclude` and `extend-exclude` remove are not part of the project. To judge in a
   run over `src` only, exclude the files no contract is about, such as tests and scripts:
   `extend-exclude = ["tests", "scripts"]` makes `heki check src` a run over the whole project.
-  Every other check of that configuration leaves them out too. A contract whose rule does not run (`MUT201`, `MUT203`, `MUT204`,
-  `IMP201`, `MUT208`, or `EFF201` left out of the selection) is not judged. `--watch` and the
+  Every other check of that configuration leaves them out too. A contract whose rule `ignore` lists (`MUT201`, `MUT203`, `MUT204`,
+  `IMP201`, `MUT208`, or `EFF201`) is not judged. `--watch` and the
   language server do not report them.
+
+## Contracts a run does not check
+
+A run with no reports says that the declared contracts were checked (`Checked 6 file(s) (10
+function(s)) with 8 rule(s) and the declared contracts for ...: no reports.`). When one was not,
+it says so:
+
+- `select`, `--select`, and `extend-select` turn no contract off. `ignore` and `--ignore` do. The
+  run warns at the table of each contract they turn off, and the last line counts the others
+  (`and 1 of the 2 declared contracts`), or names no contract when none was checked:
+  ``warning: `lint.ignore` turns off `MUT201`, so the write-owners contract `order-status` is not checked: take `MUT2` out of `lint.ignore`, or remove the contract``.
+- A contract that reports what heki cannot resolve (`unresolved`, on by default for owner
+  contracts) has a second rule for it: `MUT205`, `MUT206`, `MUT207`, or `IMP202`. While `ignore`
+  lists one of its two rules, the last line counts the contract as checked in part
+  (`(1 in part)`). The warning names the rule that still runs when the main one is off. When the
+  second is off, it comes only if the contract sets `unresolved`.
+- `per-file-ignores` exempts the files it names, as written in the configuration, so there is no
+  warning. The last line adds `(except where lint.per-file-ignores says)`.
+- An `import-boundaries` contract whose walks reached their budget before every importer was
+  judged gets a warning that counts them ([`reach`](https://heki.koxudaxi.dev/contracts/imports/#import-boundaries)).
+- No contract is checked in a file `exclude` or an ignore file leaves out. A note names those the
+  analyzed files import ([Which files are checked](https://heki.koxudaxi.dev/configuration/#which-files-are-checked)).
+
+`unchecked-contracts = "error"` in `[tool.heki.lint]` makes each of them fail the run (exit code
+`1`), and `"ignore"` hides the warnings and the note. `--watch` says the same of each result as
+`heki check` does, and writes a warning once until the configuration changes. It sees that a file
+left out was added or removed when an analyzed file changes. `--diff` and a baseline update print
+them as warnings and fail on none. `heki inspect` and `heki recommend` do so for the contracts
+`ignore` turns off.
 
 ## Several configuration files
 
@@ -7780,6 +7818,20 @@ baseline = "never"
   to every table of the kind that does not set `baseline` itself. Any other value is a
   configuration error.
 
+## Contracts that check nothing
+
+A contract that guards nothing, judges no code, or forbids nothing passes whatever the code does,
+so it is an error of the configuration (exit code 2), whatever `unmatched-contract-entries` says:
+
+- `targets` or `producers` that lists nothing, `scopes` of an effect boundary that lists nothing,
+  and `importers = []`. A key that is left out lists nothing too, except `importers`: an import
+  boundary without it judges every module.
+- An effect boundary with none of `forbid`, `forbid-writes`, `forbid-reads`, and `forbid-calls`.
+
+The lists of [groups](https://heki.koxudaxi.dev/contracts/governance/#named-groups) and the [defaults of a kind](https://heki.koxudaxi.dev/contracts/advanced/#defaults-for-the-tables-of-a-kind)
+count, as they are written out first. An allowing list may be empty (`allowed-writers = []` allows
+no writer).
+
 ## Entries that match nothing
 
 A contract entry that names nothing guards nothing: renaming or removing what it named leaves the
@@ -7835,7 +7887,10 @@ error: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-cach
   module, so one starting at a module below it (`store.Store.save`) names nothing. Other entries are not judged
   (`sys.platform`, `Gone.save` where the project has no `Gone`, `<stdlib>`, `tests.*` where
   `tests` is not analyzed). Neither are entries starting with a standard library module or a
-  module the analyzed files import from outside the project. A producer names a function, a
+  module the analyzed files import from outside the project. An entry of two names or more whose
+  first name is close to a module of the project is judged when the entry with that module in its
+  place names something: `forbid-imports = ["shpo.web.*"]` names no module, and `shop.web.*`
+  exists. A producer names a function, a
   method, or an attribute of a class. A module pattern names a module of the analyzed files or a package holding one, a namespace package
   without `__init__.py` included. In `importers` and `layers`, whose modules a contract judges, it needs a module with a file. A name of a module (`pkg.db.Session`) needs the module to bind it, in the lists that take names.
 - Only project modules can match the `importers`, `layers`, and `relative-imports` of
@@ -7952,7 +8007,9 @@ error: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-cach
   analyzed files``. JSON output of `heki recommend` gives them as `entry_at` and
   `contracts_at`, and the places in the files `include` lists and in groups also as
   `written_at`. A group that no contract uses is reported under the same setting:
-  ``warning: the group `old` (pyproject.toml:12) is used by no contract``.
+  ``warning: the group `old` (pyproject.toml:12) is used by no contract``. So is a
+  [`<kind>-defaults` table](https://heki.koxudaxi.dev/contracts/advanced/#defaults-for-the-tables-of-a-kind) that no table takes a
+  key from, as the defaults of an included file apply to the tables of that file alone.
 - `--watch` does not report them. The language server logs them when it loads a folder or the
   configuration changes; an edit of the code does not log them again.
 
@@ -8112,7 +8169,7 @@ These three settings change what a contract reports more than their names sugges
 - These rules report nothing until a contract exists. The results of `functools.lru_cache` /
   `functools.cache` functions, and of functions that keep their results in a memo they fill
   themselves, are checked without one by `MUT114` (`cached-result-mutation`).
-- Declaring a contract selects its rule, whatever its certainty.
+- Declaring a contract selects its rule, whatever its certainty and whatever `select` lists.
 - A broken contract fails `heki check`, the pre-commit hook, and CI, whatever the tier of its
   reports. `fail = false` in its table keeps it advisory: its reports are then warnings for
   [`fail-on`](https://heki.koxudaxi.dev/configuration/#rule-selection-toolhekilint) ([below](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract)).
@@ -9723,7 +9780,7 @@ not see every access on objects of unknown class (in the files left out or not p
 that the rule of such accesses would report. A high one leaves `unresolved` out, so it takes the
 default, `"unique"` (written out when a `<kind>-defaults` table of the configuration sets another
 value), unless the configuration ignores that rule (`MUT205`, `MUT206`, `MUT207`): it stays
-ignored, so the entry sets `unresolved = "ignore"` and the block does not select the rule. A candidate on a subclass is
+ignored, so the entry sets `unresolved = "ignore"`. A candidate on a subclass is
 left out when the one on its base class is kept: a target covers the subclasses of its class.
 Every candidate carries the caveat that accesses inside code heki cannot follow are not seen.
 
@@ -9747,15 +9804,13 @@ The contract trial below declares the walls too. A wall it reports nothing for g
 and `heki init --contracts high` enables it. A wall that imports in at most three files cross is
 nearly kept (a `private` or `tests` wall that anything crosses is not shown at all): it stays out of the block, and the section of `--all` shows each crossing by file and line, how to
 remove them, and the table. An import that an inline suppression hides is a crossing too. Once
-nothing crosses the wall, `heki recommend` proposes its table in the block, with the `src` and the
-rule selection it needs. A wall crossed in more files, or with a module name the project reads two
+nothing crosses the wall, `heki recommend` proposes its table in the block, with the `src` it
+needs. A wall crossed in more files, or with a module name the project reads two
 ways, is listed as rejected. A wall is a description of today: enable it when the team means it.
 
 A configuration that hides what crosses a wall, or changes what one judges, gets none, and a note
 says why: it ignores `IMP201`, in `ignore` or for a file of the project's own code in
-`per-file-ignores`, it has an `import-boundaries-defaults` table, or it declares
-`import-boundaries` contracts and does not run the rule. Selecting `IMP201` for a wall would enable
-those contracts too.
+`per-file-ignores`, or it has an `import-boundaries-defaults` table.
 
 The `exclude` of an entry wall names the modules that import the package now, and no test modules.
 When tests inside the package import it, add them (`"app.tests.*"`).
@@ -10386,6 +10441,13 @@ the installed release changed, and the changelog on GitHub lists every release.
   and a working tree below the root brings its own Git files.
   Ignore files in the directories above never hide files. When the directory given, or one on the way to it, is itself left out
   by the ignore files or hidden, they apply from that directory down.
+- No contract is checked in a file that `exclude` or an ignore file leaves out, a file Git tracks
+  too. In a project that declares contracts, a run says which of these files the analyzed files
+  import, and what brings one back:
+  ``note: the analyzed files import 1 project file(s) that are left out, so no contract is checked in them: `cogs.config` (cogs/config.py, by an ignore file); add `!cogs/config.py` to `.hekiignore` to check one, or leave it if no contract is about it``.
+  Imports under `if TYPE_CHECKING:` do not count. The run does not fail for them unless
+  [`unchecked-contracts`](https://heki.koxudaxi.dev/configuration/#rule-selection-toolhekilint) is `"error"`. An `import-boundaries`
+  contract still judges the import of such a file.
 - Directories given are analyzed as given: heki takes the files it finds there as the whole
   program, so a chosen set such as `src` without `tests` keeps the claims of the tests out.
 - A file given is checked in its project. Whether a report in it holds depends on its callers,
@@ -10457,9 +10519,9 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 
 | Key | Default | Meaning |
 | --- | ------- | ------- |
-| `select` | the default rules, and the contract rules | Rules to enable instead of the defaults. An empty list enables no rule before `extend-select`, as in Ruff. |
+| `select` | the default rules, and the contract rules | Rules to enable instead of the defaults. An empty list enables no rule before `extend-select`, as in Ruff. The rules of the contracts the configuration declares run whatever it lists, so `[]` runs the contracts alone. |
 | `extend-select` | `[]` | Rules to add. |
-| `ignore` | `[]` | Rules to disable. |
+| `ignore` | `[]` | Rules to disable. It is the switch for contracts too: a run warns about each declared contract whose rule it lists (`unchecked-contracts`). |
 | `per-file-ignores` | `{}` | Glob → rules disabled in matching files (project-relative POSIX paths). As in Ruff, `*` also matches `/`: `scripts/*.py` covers `scripts/tools/worker.py` too, and a glob starting with `!` matches every file the rest of it does not: `"!src/**" = ["EFF"]` turns `EFF` off everywhere but below `src/`. |
 | `severity` | `"warning"` for the rules that report slower code (`EFF102`, `EFF103`, `EFF105`, `DATA101`, and the `OPT` rules) and for `MUT110`, which reports a bug that is rarely harmful; `"error"` for the others, which report bugs that can be critical (`EFF101`: a blocked event loop holds up every other task). In test code, found as `relax-async-in-tests` finds it, `"warning"` for every default rule. The opt-in rules, the contract rules, and `invalid-syntax`, the report of a file that does not parse or decode, an `"error"`, keep their severity there | Rule → `"error"` or `"warning"`, the severity of every report of the rule, exact or heuristic, in every output, in test code too. `invalid-syntax` is accepted as a name. Without it, a heuristic report is a `warning` whatever the rule's default, unless `lint.fail` or a contract with `fail = true` makes it fail, which makes it an `error` even when this key says `"warning"`. An `error` makes `heki check` fail, so `"error"` on a rule makes its heuristic reports fail the run too. `fail-on = "warning"` makes warnings fail it. |
 | `relax-async-in-tests` | `true` | Skip `EFF101`, `EFF105`, and `EFF106` in test code as pytest finds it: the functions of `test_*.py` and `*_test.py` files, `conftest.py` files, files under `test/` or `tests/`, `tests.py` files (Django's test runner), and the files the `python_files` setting of the project's pytest settings names, below its `testpaths`. |
@@ -10473,6 +10535,7 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
 | `inline-suppressions` | `"allow"` | `"report"`: every comment that suppresses heki rules is reported, so that the exceptions stay in the baseline. A table denies the suppression comments of other tools too (`# noqa`, `# type: ignore`, `# pragma: no cover`), except where its `allow` tables allow them. See [Denying inline suppressions](https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions). |
 | `unmatched-paths` | `"warning"` | `"warning"` or `"error"`: what `heki check` does with a path it is given to report on, in [`--touched`](https://heki.koxudaxi.dev/cli-reference/#heki-check) or as a file among PATHS, that names no analyzed file: a missing file, a directory, a file that is not Python, one outside the directories given, or an excluded one. A directory among PATHS with no analyzed file below it (no Python file, or every one excluded) counts too, so a mistyped `extend-exclude` cannot turn a CI check into a run over nothing. A warning names the paths and the run goes on, and passes when nothing it shows fails it. An error stops the run with exit code 2 before it reports, prints a diff or a prompt, or rewrites a file, so that a CI job given a wrong path fails. A TOML file that is no configuration file is passed over either way, as the pre-commit hook passes every staged one. `--unmatched-paths` overrides it. |
 | `unmatched-contract-entries` | in a run over the whole project, an error for an entry of `targets`, `scopes`, `importers`, or `producers`, else a warning | `"warning"`, `"error"`, or `"ignore"`: what `heki check` does with a contract entry that matches nothing in the analyzed files, and with a `scopes` entry of an [inline-suppression `allow` table](https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions) that does, which the default makes a warning. An error fails the run. See [Entries that match nothing](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing). |
+| `unchecked-contracts` | a warning | `"warning"`, `"error"`, or `"ignore"`: what `heki check` does with a declared contract it does not check. That is a contract with a rule that `ignore` or `--ignore` lists, the importers an `import-boundaries` contract could not judge before its walks reached their budget, and the [files left out](https://heki.koxudaxi.dev/configuration/#which-files-are-checked) that the analyzed files import, which are a note unless the key is set. An error fails the run. See [Contracts a run does not check](https://heki.koxudaxi.dev/contracts/governance/#contracts-a-run-does-not-check). |
 | `set-order-output-warnings` | `false` | `true`: [`EFF112`](https://heki.koxudaxi.dev/rules/set-order-output/) also counts the text of `warnings.warn` as an output, as it counts the message of a raised exception: a warning built from a set's order is reported where it is written. |
 | `baseline-exact` | `false` | `true`: a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) entry that can shrink fails `heki check` with exit code 1, as one that matched no report does with `report-unused-suppressions`: a smaller count, fewer exact sites, a group of fewer modules. See [Exact baselines](https://heki.koxudaxi.dev/adoption/#exact-baselines). |
 | `baseline-reasons` | `"optional"` | `"required"`: a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) entry in no group fails `heki check` with exit code 1. Groups of version 4 baselines give entries a reason. See [Reasons for entries](https://heki.koxudaxi.dev/adoption/#reasons-for-entries). |
@@ -11232,7 +11295,7 @@ Exit codes: `0` no diagnostic that fails the run (warnings are reported without 
 
 A file that cannot be read or does not parse does not stop the run: `heki check` checks and reports the other files. A file that does not parse or decode is a report of its own, `invalid-syntax` (exact, an `error`). A file that cannot be read is an error of the run, which exits with `2`, also when it reports diagnostics. A run over given files (file PATHS, or `--touched`) reports and fails on only the errors of those files, as it does with diagnostics, and names the other files it could not analyze in a note. A file that does not parse cannot run either, so nothing it would do is assumed; a name in its module resolves to nothing, while a module below it that parses (`pkg.users` below a `pkg/__init__.py` that does not) is still known. GitHub output writes a file that cannot be read as an `error` annotation, and SARIF output lists it as an `error` notification of a run that did not execute successfully (`invocations[0].toolExecutionNotifications`, `executionSuccessful: false`). `heki recommend`, `heki inspect`, `heki dump-open-premises`, `heki snapshot`, `heki assumptions`, and `heki dump-recommend-facts` name a file that does not parse by its report on stderr and go on as without it. `heki snapshot --write` writes nothing while such a file would leave its records out.
 
-The configuration and baseline entries a setting judges (`unmatched-contract-entries`, `unused-allowances`, `report-unused-suppressions`, `baseline-exact`, `baseline-reasons`) are written to stderr in every format, as annotations at the entry in GitHub output, and as notifications in SARIF output (`invocations[0].toolConfigurationNotifications`, with the setting as `descriptor.id`). An `error` among them fails the run (exit code `1`), which then did not execute successfully. An `import-boundaries` contract whose walks stop at their budget before every importer is judged ([`reach`](https://heki.koxudaxi.dev/contracts/imports/#import-boundaries)) is a warning of the run, written to stderr in every format, as an annotation at the contract in GitHub output, and as a `warning` notification in SARIF output (`invocations[0].toolExecutionNotifications`). JSON output holds the diagnostics only.
+The configuration and baseline entries a setting judges (`unmatched-contract-entries`, `unchecked-contracts`, `unused-allowances`, `report-unused-suppressions`, `baseline-exact`, `baseline-reasons`) are written to stderr in every format, as annotations at the entry in GitHub output, and as notifications in SARIF output (`invocations[0].toolConfigurationNotifications`, with the setting as `descriptor.id`). An `error` among them fails the run (exit code `1`), which then did not execute successfully. An `import-boundaries` contract whose walks stop at their budget before every importer is judged ([`reach`](https://heki.koxudaxi.dev/contracts/imports/#import-boundaries)) is a warning of the run, written to stderr in every format, as an annotation at the contract in GitHub output, and as a `warning` notification in SARIF output (`invocations[0].toolExecutionNotifications`). `unchecked-contracts = "error"` makes it an error. JSON output holds the diagnostics, then one record for each of these conditions that fails the run.
 
 ## `heki`
 
@@ -11339,7 +11402,7 @@ Options:
           Show every individual `invalid-syntax` diagnostic in text output even when more than five files fail to parse or decode (by default, larger bursts are collapsed into a 1-line summary)
 
       --select <SELECT>
-          Comma-separated rule codes, prefixes, or slugs to enable
+          Comma-separated rule codes, prefixes, or slugs to enable. The declared contracts are checked besides them (`--ignore` turns a contract's rule off)
 
       --extend-select <EXTEND_SELECT>
           Additional rules to enable on top of defaults/config
@@ -11757,7 +11820,7 @@ Options:
           [possible values: auto, always, never]
 
       --select <SELECT>
-          Comma-separated rule codes, prefixes, or slugs to enable
+          Comma-separated rule codes, prefixes, or slugs to enable. The declared contracts are checked besides them (`--ignore` turns a contract's rule off)
 
       --extend-select <EXTEND_SELECT>
           Additional rules to enable on top of defaults/config
@@ -11871,7 +11934,7 @@ Options:
           [possible values: auto, always, never]
 
       --select <SELECT>
-          Comma-separated rule codes, prefixes, or slugs to enable
+          Comma-separated rule codes, prefixes, or slugs to enable. The declared contracts are checked besides them (`--ignore` turns a contract's rule off)
 
       --extend-select <EXTEND_SELECT>
           Additional rules to enable on top of defaults/config
@@ -12046,7 +12109,7 @@ Arguments:
 
 Options:
       --select <SELECT>
-          Comma-separated rule codes, prefixes, or slugs to enable
+          Comma-separated rule codes, prefixes, or slugs to enable. The declared contracts are checked besides them (`--ignore` turns a contract's rule off)
       --extend-select <EXTEND_SELECT>
           Additional rules to enable on top of defaults/config
       --ignore <IGNORE>
@@ -12307,6 +12370,12 @@ another file whose call chain passes through them. The cache makes the next run 
   `span`s are byte offsets into the analyzed file, so run the check again after any edit before you
   apply another fix.
 - A file saved in the middle of an edit gives an `invalid-syntax` report until it parses again.
+- A problem of the configuration or the baseline that makes the exit code 1 is a record too, after
+  the reports and in the shape of an `invalid-syntax` one: `path` and `line` are where the entry is
+  written, and `rule_code` is the setting that judges it (`unmatched-contract-entries`,
+  `unused-allowances`, `unchecked-contracts`, `report-unused-suppressions`, `baseline-exact`,
+  `baseline-reasons`), or `baseline-not-updated` for a refused `--update-baseline`. So `[]` with
+  exit code 1 does not occur. What only warns is on stderr alone, as in every format.
 
 For a program that stays open, `heki check --watch --output-format json` checks again after each
 change and prints the whole array each time, on one line (JSON Lines): read one result per line.

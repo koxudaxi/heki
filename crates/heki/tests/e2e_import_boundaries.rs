@@ -3062,6 +3062,26 @@ fn import_walk_budget_warning_counts_only_reported_paths() {
     let notice = &sarif["runs"][0]["invocations"][0]["toolExecutionNotifications"][0];
     assert_eq!(notice["message"]["text"], one_left, "{out}");
 
+    // `lint.unchecked-contracts` decides what the importers left do to the run.
+    let settings = p.read("pyproject.toml");
+    let judged_as = |level: &str| {
+        let lint = format!("[tool.heki.lint]\nunchecked-contracts = \"{level}\"\n");
+        p.write("pyproject.toml", &format!("{settings}\n{lint}"));
+        let (code, out, err) = p.check(&["other.py", "c/m311.py", "--output-format", "json"]);
+        let records: Vec<Value> = serde_json::from_str(&out).unwrap();
+        let notices = records
+            .into_iter()
+            .filter(|r| r["path"] == "pyproject.toml");
+        (code, notices.collect::<Vec<_>>(), err)
+    };
+    let (code, notices, err) = judged_as("error");
+    assert_eq!((code, notices.len()), (1, 1), "{err}");
+    assert_eq!(notices[0]["rule_code"], "unchecked-contracts");
+    assert_eq!(notices[0]["message"], one_left);
+    let (_, notices, err) = judged_as("ignore");
+    assert!(notices.is_empty() && !err.contains("judged"), "{err}");
+    p.write("pyproject.toml", &settings);
+
     // With a Ratchet baseline active, regressions are checked project-wide, so the whole-project
     // walk-budget warning is kept even when naming a single file.
     let (code, _, err) = p.check(&["--update-baseline", "--baseline", "base.toml"]);

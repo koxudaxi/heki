@@ -1599,11 +1599,12 @@ fn a_contract_naming_a_cached_function_leaves_its_report_as_it_is() {
         "17 MUT202 heuristic error",
         "25 MUT202 heuristic warning",
     ];
-    assert_eq!(found(&["--select", "MUT114"]), cached);
+    let without_contracts = ["--select", "MUT114", "--ignore", "MUT202"];
+    assert_eq!(found(&without_contracts), cached);
     assert_eq!(found(&["--select", "MUT202"]), declared);
     let mut both = [&cached[..], &declared].concat();
     both.sort_unstable();
-    assert_eq!(found(&["--select", "MUT114,MUT202"]), both);
+    assert_eq!(found(&["--select", "MUT114"]), both);
     // The error `fail = false` leaves to `MUT114` fails a run with no option.
     assert_eq!(p.heki(&["check"]).0, 1);
 }
@@ -1876,11 +1877,9 @@ fn a_memo_function_returning_a_declared_producers_value_keeps_both_origins() {
         reported(&diagnostics(&p, &["--select", "MUT202"])),
         contract
     );
-    assert_eq!(reported(&diagnostics(&p, &["--select", "MUT114"])), memo);
-    assert_eq!(
-        reported(&diagnostics(&p, &["--select", "MUT114,MUT202"])),
-        both
-    );
+    let without_contracts = ["--select", "MUT114", "--ignore", "MUT202"];
+    assert_eq!(reported(&diagnostics(&p, &without_contracts)), memo);
+    assert_eq!(reported(&diagnostics(&p, &["--select", "MUT114"])), both);
     // The chain of the contract's report reaches the producer through the memo function.
     let diags = diagnostics(&p, &["--select", "MUT202"]);
     let related: Vec<&str> = (diags[1]["related"].as_array().unwrap().iter())

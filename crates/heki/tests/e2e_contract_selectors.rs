@@ -15,7 +15,7 @@ use serde_json::Value;
 fn reports(p: &Project, select: &str) -> Vec<(String, u64, String)> {
     let (code, stdout, stderr) = p.check(&["--select", select, "--output-format", "json"]);
     assert!(code == 0 || code == 1, "{stdout}{stderr}");
-    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let diags: Vec<Value> = common::of_selected(serde_json::from_str(&stdout).unwrap(), select);
     let mut out: Vec<(String, u64, String)> = (diags.iter())
         .map(|d| {
             let message = d["message"].as_str().unwrap();
@@ -705,7 +705,7 @@ fn writes(p: &Project) -> Vec<String> {
 fn reports_lines(p: &Project, select: &str) -> Vec<(String, u64)> {
     let (code, stdout, stderr) = p.check(&["--select", select, "--output-format", "json"]);
     assert!(code == 0 || code == 1, "{stdout}{stderr}");
-    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let diags: Vec<Value> = common::of_selected(serde_json::from_str(&stdout).unwrap(), select);
     let mut out: Vec<(String, u64)> = (diags.iter())
         .map(|d| {
             (
@@ -1846,7 +1846,7 @@ fn redefined(name: &str, rule: &str, contract: &str) -> Vec<String> {
         .write("pkg/use.py", &format!("from pkg import m\n{users}"));
     let (code, stdout, stderr) = p.check(&["--select", rule, "--output-format", "json"]);
     assert!(code == 0 || code == 1, "{stdout}{stderr}");
-    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let diags: Vec<Value> = common::of_selected(serde_json::from_str(&stdout).unwrap(), rule);
     let mut out: Vec<String> = (diags.iter())
         .map(|d| d["qualname"].as_str().unwrap().to_owned())
         .collect();
@@ -2497,7 +2497,7 @@ allowed-writers = ["pkg.model.Field.__init__"]
     );
     let (code, stdout, stderr) = p.check(&["--select", "MUT201", "--output-format", "json"]);
     assert_eq!(code, 1, "{stdout}{stderr}");
-    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let diags: Vec<Value> = common::of_selected(serde_json::from_str(&stdout).unwrap(), "MUT201");
     let found: Vec<(&str, u64)> = (diags.iter())
         .map(|d| (d["path"].as_str().unwrap(), d["line"].as_u64().unwrap()))
         .collect();

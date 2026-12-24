@@ -4,9 +4,15 @@
 //! are reported), a baseline update refused, or pending `--diff` changes, 2 configuration / I/O /
 //! unknown rule errors.
 
+mod notices;
 mod upgradable;
 mod withheld;
 
+pub(crate) use self::notices::{Notices, judges_allowances, not_checked};
+use self::notices::{
+    analyzes_whole_project, note_imports_left_out, refuse_update, report_unmatched_entries,
+    report_unused_allowances, shown_modules, shown_root, warn_contracts_off,
+};
 use self::upgradable::upgradable;
 use crate::cache::{BaselineInput, Cache, Captured, Command, Findings, Key};
 use crate::color::{print_part, stderr_styles, stdout_styles};
@@ -26,18 +32,16 @@ use heki_diagnostics::{
 };
 use heki_effect::{ProjectIndex, ProjectTree};
 use heki_env::problem::INVALID_SYNTAX;
-use heki_env::{
-    Docs, LintConfig, Problem, Reasons, Setting, Severity, UnmatchedEntries, settings_files,
-};
+use heki_env::{Docs, LintConfig, Problem, Reasons, Setting, Severity, settings_files};
 use heki_rules::project::{
-    CommandPaths, Facts, FileError, Hidden, IndexFacts, Indexed, LeftOutImport, ParsedModule,
-    Project, ProjectEnv, ProjectOptions, ProjectSources, RulesRun, RunScope, canonical,
-    canonical_allowing_missing, imports_left_out, loaded_left_out, paths_leave_out, rel_posix,
+    CommandPaths, Facts, FileError, Hidden, IndexFacts, Indexed, ParsedModule, Project, ProjectEnv,
+    ProjectOptions, ProjectSources, RulesRun, RunScope, canonical, canonical_allowing_missing,
+    import_candidates, imports_left_out, rel_posix,
 };
 use heki_rules::recommend::source_roots::{Searched, missed_line};
 use heki_rules::{
-    ProjectLayout, RuleSelection, SNAPSHOT_FILE, SNAPSHOT_RULES, Selectors, SummarySnapshot,
-    find_rule, fixes_unconditionally, fold_root_causes, recommend,
+    ContractsRun, ProjectLayout, RuleSelection, SNAPSHOT_FILE, SNAPSHOT_RULES, Selectors,
+    SummarySnapshot, find_rule, fixes_unconditionally, fold_root_causes, recommend,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
@@ -167,7 +171,9 @@ pub(crate) fn read(
     format: OutputFormat,
     overrides: Option<&FxHashMap<PathBuf, String>>,
 ) -> Result<(ProjectSources, RuleSelection, Option<SummarySnapshot>)> {
-    read_with_policy(paths, analysis, selectors, format, overrides, None)
+    let read = read_with_policy(paths, analysis, selectors, format, overrides, None)?;
+    warn_contracts_off(&read.0.env.cfg, &read.1, format);
+    Ok(read)
 }
 
 fn read_with_policy(
@@ -197,10 +203,6 @@ fn read_with_policy(
     let mut selection = selection(selectors, &project)?;
     selection.fail_on_exact = since.is_some();
     warn_each(format, selection.warnings());
-    warn_each(
-        format,
-        heki_rules::unselected_unresolved_warnings(&project.env.cfg, &selection),
-    );
     let named = settings_files::known(analysis.snapshot.as_deref());
     let snapshot = snapshot_for(&selection, &project.env.root, named, format)?;
     project.note_data_directories(&selection, snapshot.as_ref(), ProjectTree::disk());
@@ -338,8 +340,8 @@ fn analyze(
         );
         (cache, key)
     });
-    // A run that leaves files out reads the by-name imports of the import facts: the modules
-    // they load may be among the files left out ([`note_imports_left_out`]).
+    // A run that leaves files out reads the import facts: the modules the imports load may be
+    // among those files ([`note_imports_left_out`]).
     let facts = if whole_project {
         Facts::Check
     } else {
@@ -428,7 +430,7 @@ fn analyze(
         if let Some((cache, key)) = keeps {
             scope.spawn(|_| entries = cache.write_entries(&indexed, key));
         }
-        find(args, &indexed, judges_unmatched)
+        find(args, &indexed, judges_unmatched, whole_project)
     });
     let (mut found, hidden) = judged?;
     found.missed_roots = missed_roots;
@@ -478,6 +480,7 @@ fn find(
     args: &CheckArgs,
     indexed: &Indexed,
     judges_unmatched: bool,
+    whole_project: bool,
 ) -> Result<(Findings, Vec<Hidden>)> {
     let env = &indexed.project.env;
     let (diags, withheld, hidden) = if args.report_suppressed.is_some() {
@@ -495,11 +498,10 @@ fn find(
     let unused_allowances = (indexed.allowance_uses.as_ref()).map(|uses| uses.unused(&env.cfg));
     let unjudged_importers =
         heki_rules::unjudged_importers(env, &indexed.index, &indexed.decls, &indexed.selection)?;
-    let imports = indexed.project.import_candidates(&indexed.index);
     let hook_notes = attr_hook_notes(indexed);
     let found = Findings {
         hook_notes,
-        imports,
+        imports: import_candidates(env, &indexed.index, &indexed.decls, whole_project),
         diags,
         withheld,
         unused_allowances,
@@ -637,74 +639,6 @@ pub(crate) fn shown_failures<'a>(
             message: e.message.clone(),
         })
         .collect()
-}
-
-/// The notices of a run besides its file errors: the configuration and baseline entries its
-/// settings judge, and a refused baseline update. Each is written to stderr as it is found, in
-/// every format; GitHub and SARIF output carry them too, and an `error` among them fails the run.
-pub(crate) struct Notices {
-    format: OutputFormat,
-    /// The directory the notices' paths are relative to ([`output_base`]).
-    base: PathBuf,
-    pub(crate) found: Vec<RunNotice>,
-}
-
-impl Notices {
-    pub(crate) fn new(format: OutputFormat) -> Self {
-        Self {
-            format,
-            base: output_base(format),
-            found: Vec::new(),
-        }
-    }
-
-    /// A notice of an entry `setting` judges, at the entry's `place` (relative to `root`).
-    fn entry(
-        &mut self,
-        setting: &'static str,
-        level: Severity,
-        place: Option<(&Path, &str, u32)>,
-        message: String,
-    ) {
-        self.at(NoticeKind::Configuration(setting), level, place, message);
-    }
-
-    /// A notice at `place` in the configuration (relative to `root`).
-    fn at(
-        &mut self,
-        kind: NoticeKind,
-        level: Severity,
-        place: Option<(&Path, &str, u32)>,
-        message: String,
-    ) {
-        let notice = RunNotice {
-            kind,
-            level,
-            path: place.map(|(root, file, _)| shown_path_from(&root.join(file), &self.base)),
-            position: place.map(|(_, _, line)| (line, 1)),
-            message,
-        };
-        log_line(self.format, &notice.line());
-        self.found.push(notice);
-    }
-
-    /// A notice of a baseline entry `setting` judges, in the baseline file at `path`.
-    fn baseline_entry(&mut self, setting: &'static str, path: &Path, message: String) {
-        let notice = RunNotice {
-            kind: NoticeKind::Configuration(setting),
-            level: Severity::Error,
-            path: Some(shown_path_from(path, &self.base)),
-            position: None,
-            message,
-        };
-        log_line(self.format, &notice.line());
-        self.found.push(notice);
-    }
-
-    /// Whether one of them fails the run.
-    pub(crate) fn fail(&self) -> bool {
-        self.found.iter().any(RunNotice::fails)
-    }
 }
 
 /// The files `--touched` names, and the files PATHS name in a project ([`CommandPaths`]), among
@@ -1236,7 +1170,11 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
     let first = analyze(args, &paths, read, &baseline, since_diff.as_ref())?;
     if args.diff {
         let run = fix_in_memory(args, &paths, first, &baseline, since_diff.as_ref())?;
-        if let Some(touched) = &run.last.touched {
+        let last = &run.last;
+        let unchecked = last.not_checked(baseline.recorded.is_none())?;
+        let root = &last.project.env.root;
+        Notices::new(args.output_format).not_checked(root, unchecked, true, &mut BTreeSet::new());
+        if let Some(touched) = &last.touched {
             touched.warn(args.output_format);
         }
         for f in &run.files {
@@ -1981,6 +1919,9 @@ fn report(
     let found = diags.len() - left_out;
     let mut regressions = 0;
     let mut notices = Notices::new(fmt);
+    let unchecked = analyzed.not_checked(recorded.is_none())?;
+    let root = &project.env.root;
+    notices.not_checked(root, unchecked, args.update_baseline, &mut BTreeSet::new());
     let since = (analyzed.since.as_ref()).map(|since| (since, diags.clone()));
     let withheld = &analyzed.found.withheld;
     let text = matches!(fmt, OutputFormat::Full | OutputFormat::Concise);
@@ -2145,7 +2086,6 @@ fn report(
 
     report_unmatched_entries(analyzed, &mut notices);
     report_unused_allowances(analyzed, &mut notices)?;
-    report_unjudged_importers(analyzed, recorded.is_none(), &mut notices);
     if !analyzed.whole_project {
         note_imports_left_out(project, &analyzed.found.imports, fmt)?;
     }
@@ -2245,198 +2185,6 @@ pub(crate) fn failures<'e>(
     errors.into_iter().filter(|e| !e.kind.is_report())
 }
 
-/// A `--update-baseline` the run refused: it fails whatever the reports' severity.
-fn refuse_update(fmt: OutputFormat, notices: &mut Notices, baseline: &Path, refused: &Problem) {
-    failure::print(fmt, refused);
-    notices.found.push(RunNotice {
-        kind: NoticeKind::Execution,
-        level: Severity::Error,
-        path: Some(shown_path_from(baseline, &notices.base)),
-        position: None,
-        message: refused.message.clone(),
-    });
-}
-
-/// The contract entries that match nothing in the analyzed files, and the groups no contract
-/// uses, as `lint.unmatched-contract-entries` says, each at the place it is written. Unset, an
-/// entry of a contract's subject is an error ([`heki_rules::unmatched::UnmatchedEntry::fails_by_default`])
-/// and any other a warning.
-fn report_unmatched_entries(analyzed: &Analyzed, notices: &mut Notices) {
-    let env = &analyzed.project.env;
-    let configured = env.cfg.lint.unmatched_contract_entries;
-    let severity = |fails_by_default: bool| match configured {
-        Some(UnmatchedEntries::Error) => Severity::Error,
-        None if fails_by_default => Severity::Error,
-        _ => Severity::Warning,
-    };
-    if configured == Some(UnmatchedEntries::Ignore) {
-        return;
-    }
-    let root = env.root.as_path();
-    const SETTING: &str = "unmatched-contract-entries";
-    // A group no contract uses names nothing whatever the paths are.
-    for group in &env.cfg.sources.unused_groups {
-        notices.entry(
-            SETTING,
-            severity(false),
-            Some((root, &group.file, group.line)),
-            heki_rules::unused_group_message(group),
-        );
-    }
-    for entry in analyzed.found.unmatched_entries.iter().flatten() {
-        let at = entry.entry_at.iter().chain(&entry.contracts_at).next();
-        let place = at.map(|at| (root, at.file.as_str(), at.line));
-        let severity = severity(entry.fails_by_default());
-        notices.entry(SETTING, severity, place, entry.message());
-    }
-}
-
-/// The `import-boundaries` contracts whose walks left importers unjudged, each at its table: a
-/// warning, since the importers left get no report however they break the contract.
-fn report_unjudged_importers(analyzed: &Analyzed, scoped: bool, notices: &mut Notices) {
-    let p = &analyzed.project;
-    let only = Touched::selecting(analyzed.touched.as_ref())
-        .filter(|_| scoped)
-        .map(|t| &t.files);
-    let found = &analyzed.found.unjudged_importers;
-    for (at, msg) in heki_rules::UnjudgedImporters::messages_for_project(found, p, only) {
-        let place = at.map(|at| (p.env.root.as_path(), at.file.as_str(), at.line));
-        notices.at(NoticeKind::Execution, Severity::Warning, place, msg);
-    }
-}
-
-/// The allowance entries that allowed no access (`unused-allowances`), in a run over the whole
-/// project only: a file the paths leave out may hold the access an entry allows, or change what
-/// the analyzed code reaches. Another run says in a note that it judged none.
-fn report_unused_allowances(analyzed: &Analyzed, notices: &mut Notices) -> Result<()> {
-    let Some(unused) = &analyzed.found.unused_allowances else {
-        return Ok(());
-    };
-    let project = &analyzed.project;
-    let max = recommend::MAX_CENSUS_ENTRIES;
-    let (left_out, complete) = paths_leave_out(project, recommend::MAX_EXAMPLES + 1, max)?;
-    if !left_out.is_empty() || !complete {
-        note_allowances_unjudged(project, &left_out, notices.format);
-        return Ok(());
-    }
-    let root = analyzed.project.env.root.as_path();
-    for entry in unused {
-        let severity = if entry.error {
-            Severity::Error
-        } else {
-            Severity::Warning
-        };
-        let at = entry.entry_at.as_ref().or(entry.contract_at.as_ref());
-        let place = at.map(|at| (root, at.file.as_str(), at.line));
-        notices.entry("unused-allowances", severity, place, entry.message());
-    }
-    Ok(())
-}
-
-/// Note that the run judged no allowance: it leaves out the files `left_out` names (the first
-/// [`recommend::MAX_EXAMPLES`], and one more when there are more), or its count of the files
-/// stopped before it could tell.
-fn note_allowances_unjudged<T, C>(
-    project: &Project<T, C>,
-    left_out: &[PathBuf],
-    format: OutputFormat,
-) {
-    let root = &project.env.root;
-    let why = if left_out.is_empty() {
-        "the count of the files below the root stopped before its end, so the run cannot tell whether PATHS leave a file out".to_owned()
-    } else {
-        let mut shown: Vec<String> = (left_out.iter())
-            .take(recommend::MAX_EXAMPLES)
-            .map(|path| format!("`{}`", rel_posix(path, root)))
-            .collect();
-        if left_out.len() > recommend::MAX_EXAMPLES {
-            shown.push("...".to_owned());
-        }
-        format!("PATHS leave out project files ({})", shown.join(", "))
-    };
-    log!(
-        format,
-        "note: `unused-allowances` judged no entry: {why}, and code there may use an entry. Check the project root `{}`, or exclude the files no contract is about (`extend-exclude`)",
-        shown_root(root)
-    );
-}
-
-/// Whether a run over `project` judges allowances: it analyzes every Python file of the project
-/// ([`analyzes_whole_project`]). A run that does not says so in a note
-/// ([`note_allowances_unjudged`]).
-pub(crate) fn judges_allowances<T, C>(
-    project: &Project<T, C>,
-    format: OutputFormat,
-) -> Result<bool> {
-    let max = recommend::MAX_CENSUS_ENTRIES;
-    let (left_out, complete) = paths_leave_out(project, recommend::MAX_EXAMPLES + 1, max)?;
-    let whole = left_out.is_empty() && complete;
-    if !whole {
-        note_allowances_unjudged(project, &left_out, format);
-    }
-    Ok(whole)
-}
-
-/// Whether the run analyzes every Python file of the project: its paths leave none out, and
-/// the census of the files saw every entry below the root (one that stops at its cap or at an
-/// entry it cannot read may have missed a file the paths leave out).
-fn analyzes_whole_project<T, C>(project: &Project<T, C>) -> Result<bool> {
-    let (left_out, complete) = paths_leave_out(project, 1, recommend::MAX_CENSUS_ENTRIES)?;
-    Ok(left_out.is_empty() && complete)
-}
-
-/// Note the project modules the analyzed files import and the paths of the run leave out
-/// ([`imports_left_out`]): reports that need their code are missing, and an exact report may
-/// not hold for the project.
-fn note_imports_left_out(
-    project: &ProjectSources<()>,
-    imports: &[[Option<String>; 2]],
-    format: OutputFormat,
-) -> Result<()> {
-    let (left_out, _) = loaded_left_out(project, recommend::MAX_CENSUS_ENTRIES, imports)?;
-    if left_out.is_empty() {
-        return Ok(());
-    }
-    let root = &project.env.root;
-    log!(
-        format,
-        "note: the analyzed files import {} project module(s) that PATHS leave out: {}; reports that need their code are missing: check the project root `{}`, with `--touched` for the files to report on",
-        left_out.len(),
-        shown_modules(&left_out, root),
-        shown_root(root)
-    );
-    Ok(())
-}
-
-/// The first [`recommend::MAX_EXAMPLES`] of `left_out`, each with its file.
-fn shown_modules(left_out: &[LeftOutImport], root: &Path) -> String {
-    let mut modules: Vec<String> = left_out
-        .iter()
-        .take(recommend::MAX_EXAMPLES)
-        .map(|m| format!("`{}` ({})", m.module, rel_posix(&m.path, root)))
-        .collect();
-    if left_out.len() > recommend::MAX_EXAMPLES {
-        modules.push("...".to_owned());
-    }
-    modules.join(", ")
-}
-
-/// [`shown_dir`] of the project root, written `..` for each level the working directory is
-/// below it.
-fn shown_root(root: &Path) -> String {
-    let cwd = std::env::current_dir()
-        .ok()
-        .and_then(|d| canonical(&d).ok());
-    let depth = cwd
-        .as_deref()
-        .and_then(|cwd| cwd.strip_prefix(root).ok())
-        .map(|below| below.components().count());
-    match depth {
-        Some(depth) if depth > 0 => vec![".."; depth].join("/"),
-        _ => shown_dir(root),
-    }
-}
-
 /// `heki snapshot [PATHS...] [--write]`: print or save the normalized summaries (`MUT103`).
 pub(crate) fn run_snapshot(args: &SnapshotArgs) -> Result<ExitCode> {
     // `heki snapshot summary --write` is accepted as an alias.
@@ -2480,7 +2228,7 @@ pub(crate) fn run_snapshot(args: &SnapshotArgs) -> Result<ExitCode> {
             let problems = failure::of_unanalyzed(&project.errors);
             return finish(OutputFormat::Full, &problems, ExitCode::from(2));
         }
-        let imports = project.import_candidates(&index);
+        let imports = import_candidates(&project.env, &index, &index.project_decls(), false);
         let (left_out, complete) =
             imports_left_out(&project, recommend::MAX_CENSUS_ENTRIES, &imports)?;
         if !complete {
@@ -2581,12 +2329,11 @@ fn checked_note(analyzed: &Analyzed) -> String {
                 && heki_rules::has_snapshot(analyzed.snapshot.as_ref(), r.code)
         })
         .collect();
-    let contracts = analyzed.project.env.cfg.declares_contracts();
     heki_rules::checked_line(
         analyzed.project.files.len(),
         analyzed.found.functions,
         &rules,
-        contracts,
+        &ContractsRun::of(&analyzed.project.env.cfg, &analyzed.selection),
     )
 }
 

@@ -11,7 +11,7 @@ pub mod schema;
 pub use paths::repo_root;
 
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -21,6 +21,31 @@ use std::time::{Duration, Instant};
 /// usual time fails correct runs. `e2e_analysis_bounds.rs` bounds the cost of a shape by its
 /// growth from a smaller one instead.
 pub const HANG: Duration = Duration::from_secs(300);
+
+/// The `rule_code` of a record that `heki check --output-format json` adds for a setting that fails
+/// the run.
+const SETTINGS: [&str; 7] = [
+    "baseline-exact",
+    "baseline-not-updated",
+    "baseline-reasons",
+    "report-unused-suppressions",
+    "unchecked-contracts",
+    "unmatched-contract-entries",
+    "unused-allowances",
+];
+
+/// The reports on code among the records of `heki check --output-format json`.
+pub fn of_rules(mut records: Vec<serde_json::Value>) -> Vec<serde_json::Value> {
+    records.retain(|r| !SETTINGS.contains(&r["rule_code"].as_str().unwrap()));
+    records
+}
+
+/// The records of the rules `select` lists, among those of a run with `--select`: the rules of the
+/// declared contracts run beside them.
+pub fn of_selected(mut records: Vec<serde_json::Value>, select: &str) -> Vec<serde_json::Value> {
+    records.retain(|r| select.split(',').any(|code| r["rule_code"] == code));
+    records
+}
 
 /// How many times [`least_time`] runs a timed shape at most.
 const TIMED_RUNS: usize = 3;
@@ -95,6 +120,39 @@ pub fn wait_or_hang(child: &mut Child, what: &str) -> ExitStatus {
 
 pub struct Project {
     pub dir: PathBuf,
+}
+
+/// `heki <args>` in `dir` with the cache on, while a thread writes `text` into the FIFO `fifo`
+/// once. A run that opens the FIFO twice waits for a second writer, and fails as hung.
+#[cfg(unix)]
+pub fn from_fifo(dir: &Path, args: &[&str], fifo: &Path, text: &str) -> (i32, String, String) {
+    let writer = {
+        let (fifo, text) = (fifo.to_path_buf(), text.to_owned());
+        std::thread::spawn(move || std::fs::write(fifo, text))
+    };
+    let mut child = heki_command()
+        .args(args)
+        .current_dir(dir)
+        .env_remove("HEKI_NO_CACHE")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_or_hang(&mut child, &format!("heki {args:?}"));
+    let out = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    // A run that read to the end let the writer finish.
+    let started = Instant::now();
+    while !writer.is_finished() {
+        assert!(
+            started.elapsed() < HANG,
+            "heki {args:?} left the FIFO unread: {stderr}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    writer.join().unwrap().unwrap();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    (out.status.code().unwrap(), stdout, stderr)
 }
 
 /// Links to `packs` as they are now, for [`taken`]: a run that takes a pack marks it used, which

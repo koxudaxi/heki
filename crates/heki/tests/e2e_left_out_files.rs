@@ -1,0 +1,537 @@
+//! What a run says of the project files its files import and `exclude` or an ignore file leaves
+//! out: no contract is checked in them, and an import wall still judges the import of one.
+
+mod common;
+
+use common::{Project, init_repository};
+use std::process::Command;
+
+/// A write-owners contract that `cogs/config.py` breaks, and a wall no file breaks.
+const CONTRACTS: &str = "\
+[[write-owners]]
+name = \"status\"
+targets = [\"app.Order.status\"]
+allowed-writers = [\"app\"]
+
+[[import-boundaries]]
+name = \"app-alone\"
+importers = [\"other\"]
+forbid-imports = [\"cogs.*\"]
+";
+
+fn bot(name: &str, config: &str) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "app.py",
+        "from cogs import config\nimport cogs.views\nimport yaml\n\n\nclass Order:\n    status = 'new'\n\n\ndef main() -> object:\n    return config, cogs.views, yaml\n",
+    )
+    .write("other.py", "")
+    .write("cogs/__init__.py", "")
+    .write("cogs/views.py", "")
+    .write(
+        "cogs/config.py",
+        "from app import Order\n\n\ndef reset(order: Order) -> None:\n    order.status = 'new'\n",
+    )
+    .write("heki.toml", &format!("{config}{CONTRACTS}"));
+    p
+}
+
+/// The exit code of `heki check` and the lines of stderr that name files left out.
+fn told(p: &Project) -> (i32, Vec<String>) {
+    let (code, out, err) = p.heki(&["check"]);
+    assert_eq!(out, "", "{err}");
+    let lines = err.lines().filter(|l| l.contains("left out"));
+    (code, lines.map(str::to_owned).collect())
+}
+
+const BY_IGNORE_FILE: &str = "note: the analyzed files import 1 project file(s) that are left \
+     out, so no contract is checked in them: `cogs.config` (cogs/config.py, by an ignore file); add \
+     `!cogs/config.py` to `.hekiignore` to check one, or leave it if no contract is about it";
+
+#[test]
+fn a_run_names_the_imported_files_an_ignore_file_leaves_out() {
+    let p = bot("left_out_ignored", "");
+    // Analyzed, the file is a violation.
+    let (code, out, _) = p.heki(&["check"]);
+    assert!(code == 1 && out.contains("cogs/config.py:5:"), "{out}");
+
+    p.write(".hekiignore", "config.py\n");
+    assert_eq!(told(&p), (0, vec![BY_IGNORE_FILE.to_owned()]));
+    p.write(".hekiignore", "config.py\n!cogs/config.py\n");
+    assert_eq!(p.heki(&["check"]).0, 1);
+
+    // Git's own files count inside a working tree, also for a file Git tracks.
+    p.write(".hekiignore", "")
+        .write(".gitignore", "config.py\n");
+    init_repository(&p.dir);
+    let add = ["add", "-f", "cogs/config.py"];
+    let added = Command::new("git").current_dir(&p.dir).args(add).status();
+    assert!(added.unwrap().success());
+    assert_eq!(told(&p), (0, vec![BY_IGNORE_FILE.to_owned()]));
+
+    // A pattern brings a file back only when no directory above it stays left out.
+    p.write(".gitignore", "cogs/\n");
+    let (code, lines) = told(&p);
+    assert_eq!((code, lines.len()), (0, 1), "{lines:?}");
+    assert!(
+        lines[0].contains("import 2 project file(s)") && lines[0].contains("add `!cogs/` to"),
+        "{lines:?}"
+    );
+    p.write(".hekiignore", "!cogs/\n");
+    assert_eq!(p.heki(&["check"]).0, 1);
+}
+
+#[test]
+fn a_run_names_the_imported_files_exclude_leaves_out() {
+    let line = "note: the analyzed files import 1 project file(s) that are left out, so no contract \
+         is checked in them: `cogs.config` (cogs/config.py, by `exclude`); change `exclude` or \
+         `extend-exclude` (Ruff's count where heki sets no `exclude`) to check one, or leave it if \
+         no contract is about it";
+    for (i, exclude) in [
+        "extend-exclude = [\"cogs/config.py\"]",
+        "exclude = [\"./cogs/config.py\"]",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let p = bot(&format!("left_out_exclude_{i}"), &format!("{exclude}\n"));
+        assert_eq!(told(&p), (0, vec![line.to_owned()]), "{exclude}");
+    }
+    // Ruff's lists are inherited.
+    let p = bot("left_out_ruff", "");
+    p.write(
+        "pyproject.toml",
+        "[tool.ruff]\nextend-exclude = [\"cogs/config.py\"]\n",
+    );
+    assert_eq!(told(&p), (0, vec![line.to_owned()]));
+    // One way for each kind, three examples, and the count of all.
+    p.write("pyproject.toml", "")
+        .write(
+            "heki.toml",
+            &format!("extend-exclude = [\"cogs/config.py\"]\n{CONTRACTS}"),
+        )
+        .write(".hekiignore", "gen_*.py\n")
+        .write("other.py", "import gen_a\nimport gen_b\nimport gen_c\n");
+    for name in ["gen_a.py", "gen_b.py", "gen_c.py"] {
+        p.write(name, "");
+    }
+    let (_, lines) = told(&p);
+    assert!(
+        lines[0].contains("import 4 project file(s)")
+            && lines[0].contains("`gen_b` (gen_b.py, by an ignore file), ...; add `!gen_a.py` to `.hekiignore`, or change `exclude`"),
+        "{lines:?}"
+    );
+}
+
+/// A run that names no contract, a file the analyzed code does not import, one that defines
+/// another module than the import asks for, and a run told not to look say nothing.
+#[test]
+fn files_no_contract_could_be_about_are_not_named() {
+    let p = bot("left_out_quiet", "");
+    p.write(".hekiignore", "config.py\n").write("heki.toml", "");
+    assert_eq!(told(&p), (0, vec![]));
+    p.write(
+        "heki.toml",
+        &format!("[lint]\nunchecked-contracts = \"ignore\"\n\n{CONTRACTS}"),
+    );
+    assert_eq!(told(&p), (0, vec![]));
+    // The import of `yaml` finds the library, not a file no source root holds.
+    p.write(".hekiignore", "tools/\nunused.py\n")
+        .write("cogs/config.py", "")
+        .write("heki.toml", CONTRACTS)
+        .write("unused.py", "")
+        .write("tools/yaml.py", "");
+    assert_eq!(told(&p), (0, vec![]));
+    // A file only the paths leave out has a note of its own.
+    p.write("shell/run.py", "import app\n");
+    let (code, _, err) = p.heki(&["check", "shell"]);
+    assert!(
+        code == 0
+            && err.contains("that PATHS leave out")
+            && !err.contains("no contract is checked"),
+        "{err}"
+    );
+}
+
+#[test]
+fn unchecked_contracts_makes_a_left_out_file_fail_the_run() {
+    let p = bot(
+        "left_out_strict",
+        "[lint]\nunchecked-contracts = \"error\"\n\n",
+    );
+    p.write(".hekiignore", "config.py\n");
+    let (code, out, err) = p.heki(&["check", "--output-format", "json"]);
+    let records: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let place = ["rule_code", "path", "severity"].map(|key| records[0][key].as_str().unwrap());
+    assert_eq!(
+        (code, records.as_array().unwrap().len(), place),
+        (1, 1, ["unchecked-contracts", "cogs/config.py", "error"]),
+        "{err}"
+    );
+}
+
+/// Source roots and packages of workspace members are where imports find their modules. A
+/// directory of data beside `gen.pyi` is no package that hides it.
+#[test]
+fn a_left_out_file_is_found_below_each_source_root() {
+    let p = bot("left_out_roots", "src = [\"src\", \"lib\"]\n");
+    p.write("src/one/__init__.py", "import two.gen\nimport two.made\n")
+        .write("lib/two/__init__.py", "")
+        .write("lib/two/gen.pyi", "")
+        .write("lib/two/made/__init__.py", "")
+        .write("lib/two/gen/data.json", "{}")
+        .write("cogs/config.py", "")
+        .write(".hekiignore", "gen.pyi\nmade/\n");
+    let (_, lines) = told(&p);
+    assert!(
+        lines.len() == 1
+            && lines[0].contains(
+                "`two.gen` (lib/two/gen.pyi, by an ignore file), `two.made` \
+                 (lib/two/made/__init__.py, by an ignore file)"
+            ),
+        "{lines:?}"
+    );
+}
+
+/// The wall names a module that no analyzed file defines: the import of it breaks the wall
+/// whether the module is there or not.
+#[test]
+fn an_import_wall_judges_the_import_of_a_file_left_out() {
+    let p = Project::new("left_out_wall");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/web/__init__.py", "")
+        .write("pkg/web/views.py", "")
+        .write(
+            "pkg/core.py",
+            "import importlib\n\nimport pkg.web.views\nfrom pkg.web.views import show\n\n\ndef load(flag: bool) -> object:\n    return importlib.import_module('pkg.web.views' if flag else 'pkg.web.gone'), show\n",
+        )
+        .write(".hekiignore", "views.py\n");
+    let wall = |keys: &str| {
+        format!("[[import-boundaries]]\nname = \"w\"\nimporters = [\"pkg.core\"]\n{keys}\n")
+    };
+    let found = |keys: &str| {
+        p.write("heki.toml", &wall(keys));
+        let (_, out, err) = p.heki(&["check", "--output-format", "concise"]);
+        assert!(err.contains("no contract is checked in them"), "{err}");
+        let lines = out.lines().filter(|l| l.contains(" IMP20"));
+        let places = lines.map(|l| {
+            let mut parts = l.splitn(3, ' ');
+            (
+                parts.next().unwrap().to_owned(),
+                parts.next().unwrap().to_owned(),
+            )
+        });
+        places.collect::<Vec<_>>()
+    };
+    let all = [
+        ("pkg/core.py:3:8:".to_owned(), "IMP201".to_owned()),
+        ("pkg/core.py:4:27:".to_owned(), "IMP201".to_owned()),
+        ("pkg/core.py:8:12:".to_owned(), "IMP201".to_owned()),
+    ];
+    assert_eq!(found("forbid-imports = [\"pkg.web.*\"]"), all);
+    // A walk reports a module once for each importer, and the package it loads first.
+    let walked = found("forbid-imports = [\"pkg.web.*\"]\nreach = \"all\"");
+    assert_eq!(walked, [&all[0], &all[0], &all[2]].map(Clone::clone));
+    // Neither what the contract does not name nor what it does not list as allowed is a claim
+    // about a module heki does not see.
+    for keys in [
+        "forbid-imports = [\"pkg.db\"]",
+        "allow-imports = [\"importlib\"]",
+        "forbid-imports = [\"pkg.web.*\"]\nallow-imports = [\"pkg.web.*\"]",
+    ] {
+        assert_eq!(found(keys), [], "{keys}");
+    }
+    // A module allowed only through a relative import.
+    let relative = found("allow-imports = [\"importlib\"]\nrelative-imports = [\"pkg.web.views\"]");
+    assert_eq!(relative, all[..2]);
+}
+
+/// What a `from` import takes of a module counts for the wall as it does while the module is
+/// analyzed: the names a contract allows, forbids, or excludes.
+#[test]
+fn a_wall_judges_the_names_an_import_takes_of_a_file_left_out() {
+    let p = Project::new("left_out_names");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/config.py", "x = 1\nsecret = 2\n")
+        .write(
+            "pkg/core.py",
+            "from pkg.config import x\nfrom pkg.config import secret\n\nboth = [x, secret]\n",
+        );
+    let found = |keys: &str, ignored: &str| {
+        let wall = "[[import-boundaries]]\nname = \"w\"\nimporters = [\"pkg.core\"]\n";
+        p.write("heki.toml", &format!("{wall}{keys}\n"))
+            .write(".hekiignore", ignored);
+        let (_, out, err) = p.heki(&["check", "--output-format", "json"]);
+        assert_eq!(
+            err.contains("no contract is checked in them"),
+            !ignored.is_empty()
+        );
+        let records: Vec<serde_json::Value> = serde_json::from_str(&out).unwrap();
+        let of_wall = records.iter().filter(|r| r["path"] == "pkg/core.py");
+        of_wall
+            .map(|r| (r["rule_code"].to_string(), r["line"].as_u64().unwrap()))
+            .collect::<Vec<_>>()
+    };
+    for keys in [
+        "forbid-imports = [\"pkg.*\"]\nallow-imports = [\"pkg.config.x*\"]",
+        "forbid-imports = [\"pkg.*\"]\nallow-imports = [\"pkg.config.x\"]",
+        "forbid-imports = [\"pkg.config.sec*\"]",
+        "forbid-imports = [\"pkg.config.secret\"]",
+        "forbid-imports = [\"pkg.*\"]\nexclude = [{ importer = \"pkg.core\", imported = \"pkg.config.x*\" }]",
+    ] {
+        for reach in ["", "\nreach = \"all\""] {
+            let keys = format!("{keys}{reach}");
+            let analyzed = found(&keys, "");
+            assert_eq!(analyzed, [("\"IMP201\"".to_owned(), 2)], "{keys}");
+            assert_eq!(found(&keys, "config.py\n"), analyzed, "{keys}");
+        }
+    }
+}
+
+/// The reports of a wall on `app.py`, the same while `sub*` below `pkg` is analyzed and while it is
+/// left out, where no file proves what the import loads.
+fn alike(p: &Project, keys: &str, app: &str) -> Vec<String> {
+    p.write("app.py", app).write(
+        "heki.toml",
+        &format!("[[import-boundaries]]\nname = \"w\"\nimporters = [\"app\"]\n{keys}\n"),
+    );
+    let [analyzed, left_out] = ["", "sub*\n"].map(|ignored| {
+        p.write(".hekiignore", ignored);
+        let (_, out, _) = p.heki(&["check", "--output-format", "concise"]);
+        let lines = out.lines().filter(|l| l.starts_with("app.py:"));
+        lines
+            .map(|l| l.replace("[error, heuristic]", "[error]"))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(left_out, analyzed, "{keys}\n{app}");
+    analyzed
+}
+
+/// An entry of a submodule names it once its file is left out, whether the package imports the
+/// submodule, which binds its name, or knows nothing of it.
+#[test]
+fn an_entry_of_a_submodule_names_the_file_left_out() {
+    let p = Project::new("left_out_submodule");
+    p.write("pkg/sub.py", "x = 1\n");
+    for (init, app) in [
+        "import pkg.sub\n",
+        "from pkg import sub\n",
+        "from pkg.sub import x\n",
+        "import importlib\n\nsub = importlib.import_module('pkg.sub')\n",
+    ]
+    .iter()
+    .flat_map(|app| ["from . import sub\n", ""].map(|init| (init, app)))
+    {
+        p.write("pkg/__init__.py", init);
+        for (keys, broken) in [
+            ("", true),
+            ("allow-imports = [\"pkg.sub\"]", false),
+            (
+                "exclude = [{ importer = \"app\", imported = \"pkg.sub\" }]",
+                false,
+            ),
+        ] {
+            for (forbidden, reach) in [
+                ("pkg.*", "statement"),
+                ("pkg.s*", "statement"),
+                ("pkg.s*", "all"),
+                ("pkg.sub", "statement"),
+                ("pkg.sub", "all"),
+            ] {
+                let keys =
+                    format!("forbid-imports = [\"{forbidden}\"]\nreach = \"{reach}\"\n{keys}");
+                let found = alike(&p, &keys, app);
+                assert_eq!(!found.is_empty(), broken, "{keys}\n{init}\n{app}");
+            }
+        }
+    }
+}
+
+/// Importing a module runs the packages above it first, also when its file is left out: a walk
+/// follows what they import, past a file the contract allows too.
+#[test]
+fn a_walk_enters_the_packages_above_a_file_left_out() {
+    let p = Project::new("left_out_below_a_package");
+    p.write("web.py", "")
+        .write("pkg/__init__.py", "import web\nfrom . import sub\n")
+        .write("pkg/sub.py", "x = 1\n")
+        .write("pkg/subs/__init__.py", "")
+        .write("pkg/subs/deep.py", "");
+    let checking = "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    import pkg.sub\n";
+    for reach in ["all", "import-time"] {
+        for forbidden in ["web", "pkg.__init__"] {
+            let keys = format!(
+                "forbid-imports = [\"{forbidden}\"]\nallow-imports = [\"pkg.sub\"]\nreach = \"{reach}\""
+            );
+            for app in [
+                "import pkg.subs.deep\n",
+                "import importlib\n\nsub = importlib.import_module('pkg.sub')\n",
+                "from pkg.sub import x\n",
+                "import pkg.sub\n",
+            ] {
+                assert!(!alike(&p, &keys, app).is_empty(), "{keys}\n{app}");
+            }
+            assert!(alike(&p, &keys, checking).is_empty(), "{keys}");
+        }
+    }
+}
+
+/// A walk reports a file left out once for each importer, at the nearest import of it, as it does
+/// an analyzed one. Names of it that a contract forbids are reported where an import takes them.
+#[test]
+fn a_walk_reports_a_file_left_out_once() {
+    let p = Project::new("left_out_walk");
+    p.write("pkg/__init__.py", "")
+        .write("pkg/sub.py", "x = 1\ny = 2\n")
+        .write("pkg/bridge.py", "import pkg.sub\n")
+        .write("pkg/more.py", "from pkg.sub import y\n");
+    for reach in ["all", "import-time"] {
+        for (forbidden, app, lines) in [
+            (
+                "\"pkg.sub\"",
+                "import pkg.bridge\nimport pkg.sub\n",
+                &[2][..],
+            ),
+            ("\"pkg.sub\"", "import pkg.bridge\nimport pkg.more\n", &[1]),
+            ("\"pkg.sub\"", "import pkg.more\n", &[1]),
+            (
+                "\"pkg.sub\"",
+                "import pkg.sub\nfrom pkg.sub import x\n",
+                &[1],
+            ),
+            (
+                "\"pkg.sub.x\", \"pkg.sub.y\"",
+                "import pkg.more\nfrom pkg.sub import x\nfrom pkg.sub import y\n",
+                &[1, 2, 3],
+            ),
+        ] {
+            let keys = format!("forbid-imports = [{forbidden}]\nreach = \"{reach}\"");
+            let mut found: Vec<usize> = (alike(&p, &keys, app).iter())
+                .map(|l| l.split(':').nth(1).unwrap().parse().unwrap())
+                .collect();
+            found.sort_unstable();
+            assert_eq!(found, lines, "{keys}\n{app}");
+        }
+    }
+}
+
+/// A name the package binds itself is that name, whatever file of the same name is beside it; an
+/// analyzed stub is not the implementation, whose code no run checked; and a directory is no file.
+#[test]
+fn only_a_file_an_import_loads_is_named() {
+    let p = bot("left_out_resolved", "");
+    p.write(".hekiignore", "config.py\n")
+        .write("cogs/__init__.py", "config = 42\n");
+    assert_eq!(told(&p), (0, vec![]));
+    // A name it binds for type checkers alone is the submodule when the code runs.
+    p.write(
+        "cogs/__init__.py",
+        "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    from . import config\n",
+    );
+    assert_eq!(told(&p), (0, vec![BY_IGNORE_FILE.to_owned()]));
+    p.write("cogs/__init__.py", "config = 42\n");
+    // The import inside a function loads the submodule all the same.
+    p.write(
+        "more.py",
+        "def load() -> object:\n    import cogs.config\n\n    return cogs\n",
+    );
+    assert_eq!(told(&p), (0, vec![BY_IGNORE_FILE.to_owned()]));
+
+    p.write("more.py", "import gen\nimport generated\n")
+        .write(".hekiignore", "gen.py\ngenerated.py\n")
+        .write("cogs/config.py", "")
+        .write("gen.pyi", "")
+        .write("gen.py", "")
+        .write("generated.py/data.txt", "");
+    let (code, lines) = told(&p);
+    assert!(
+        code == 0
+            && lines.len() == 1
+            && lines[0].contains("import 1 project file(s)")
+            && lines[0].contains("`gen` (gen.py, by an ignore file)"),
+        "{lines:?}"
+    );
+}
+
+/// The imports by name are looked up whatever rules run, in a run the cache answers too.
+#[test]
+fn a_left_out_file_an_import_by_name_loads_fails_the_run() {
+    let p = Project::new("left_out_by_name");
+    p.write(
+        "app.py",
+        "import importlib\n\n\nclass Order:\n    status = 'new'\n\n\ndef load() -> object:\n    return importlib.import_module('generated')\n",
+    )
+    .write("generated.py", "")
+    .write(".hekiignore", "generated.py\n")
+    .write(
+        "heki.toml",
+        "[lint]\nunchecked-contracts = \"error\"\n\n[[write-owners]]\nname = \"status\"\ntargets = [\"app.Order.status\"]\nallowed-writers = [\"app\"]\n",
+    );
+    for args in [&["check"][..], &["check", "--select", "IMP101"]] {
+        let (code, _, err) = p.heki(args);
+        assert!(
+            code == 1 && err.contains("error: the analyzed files import 1 project file(s)"),
+            "{args:?}: {err}"
+        );
+    }
+}
+
+/// A preview and a baseline update say what the run did not check, and fail for none of it.
+#[test]
+fn a_preview_and_an_update_name_the_files_left_out() {
+    let p = bot(
+        "left_out_preview",
+        "[lint]\nunchecked-contracts = \"error\"\n\n",
+    );
+    p.write(".hekiignore", "config.py\n");
+    let said = BY_IGNORE_FILE.replacen("note", "warning", 1);
+    for args in [
+        &["check", "--diff"][..],
+        &["check", "--baseline", "b.toml", "--update-baseline"],
+    ] {
+        let (code, _, err) = p.heki(args);
+        assert_eq!(
+            (code, err.matches(&said).count()),
+            (0, 1),
+            "{args:?}: {err}"
+        );
+    }
+    assert_eq!(p.heki(&["check"]).0, 1);
+}
+
+/// The lookups are bounded by the imports and the source roots, not by their product, where the
+/// roots share the packages the imports name, and a run that stops there says so.
+#[test]
+fn a_run_that_cannot_look_up_every_import_says_so() {
+    let p = Project::new("left_out_bound");
+    let roots: Vec<String> = (0..210).map(|i| format!("root_{i}")).collect();
+    let listed: Vec<String> = roots.iter().map(|root| format!("\"{root}\"")).collect();
+    let imports: String = (0..210).map(|i| format!("import ns.gone_{i}\n")).collect();
+    for root in &roots {
+        p.write(&format!("{root}/ns/{root}_module.py"), "");
+    }
+    p.write(".hekiignore", "gone_*.py\n")
+        .write(
+            "heki.toml",
+            &format!("src = [{}]\n{CONTRACTS}", listed.join(", ")),
+        )
+        .write(
+            "app.py",
+            &format!("class Order:\n    status = 'new'\n\n\n{imports}"),
+        )
+        .write("other.py", "")
+        .write("cogs/__init__.py", "")
+        .write("cogs/views.py", "");
+    let stopped = "the imports of the analyzed files name more modules than heki looks up, so \
+                   files left out may be missing here";
+    let note = |p: &Project| told(p).1.join("\n");
+    assert_eq!(note(&p), format!("note: {stopped}"));
+    // The files found before are named.
+    p.write("root_0/ns/gone_0.py", "");
+    let said = note(&p);
+    assert!(
+        said.contains("`ns.gone_0` (root_0/ns/gone_0.py, by an ignore file)")
+            && said.ends_with(stopped),
+        "{said}"
+    );
+}

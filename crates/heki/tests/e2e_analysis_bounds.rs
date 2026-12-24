@@ -7372,7 +7372,9 @@ fn call_targets_are_looked_up_not_tried_one_by_one() {
                 .write("pkg/use.py", &usage);
                 p
             });
-            // Only the forbidden caller's ten calls of `C0._m` are reported.
+            // Only the forbidden caller's ten calls of `C0._m` are reported, beside the targets
+            // that name nothing.
+            let diags = common::of_rules(diags);
             assert_eq!(diags.len(), 10, "{name}: {diags:#?}");
             assert!(diags.iter().all(|d| d["qualname"] == "f0"), "{name}");
         }
@@ -26874,4 +26876,52 @@ fn many_returns_of_a_list_of_batches_stay_linear() {
             .any(|d| d["rule_code"] == "EFF103" && d["certainty"] == "heuristic"),
         "{found:#?}"
     );
+}
+
+/// Thousands of imports of modules that are nowhere, in a project of many source roots and a
+/// contract: each is looked up once below each root, for the files left out of the run.
+#[test]
+fn imports_of_missing_modules_are_looked_up_once_below_each_source_root() {
+    let shape = |imports: usize| {
+        let p = Project::new(&format!("bounds_left_out_{imports}"));
+        let roots: Vec<String> = (0..50).map(|i| format!("\"root_{i}\"")).collect();
+        for i in 0..50 {
+            p.write(&format!("root_{i}/module_{i}.py"), "");
+        }
+        let missing: String = (0..imports).map(|i| format!("import gone_{i}\n")).collect();
+        p.write("root_0/user.py", &missing);
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "[tool.heki]\nsrc = [{}]\n\n[[tool.heki.import-boundaries]]\nname = \"w\"\nimporters = [\"module_0\"]\nforbid-imports = [\"user\"]\n",
+                roots.join(", ")
+            ),
+        );
+        p
+    };
+    check_linear(20_000, shape);
+}
+
+/// Many source roots that share the package the imports name, and as many imports of modules that
+/// are nowhere: the lookups end with their budget, which grows with the roots and the imports and
+/// not with their product.
+#[test]
+fn lookups_of_missing_modules_end_with_their_budget() {
+    let shape = |n: usize| {
+        let p = Project::new(&format!("bounds_left_out_roots_{n}"));
+        let roots: Vec<String> = (0..n).map(|i| format!("\"root_{i}\"")).collect();
+        for i in 0..n {
+            p.write(&format!("root_{i}/ns/module_{i}.py"), "");
+        }
+        let missing: String = (0..n).map(|i| format!("import ns.gone_{i}\n")).collect();
+        p.write("user.py", &missing).write(
+            "pyproject.toml",
+            &format!(
+                "[tool.heki]\nsrc = [{}]\n\n[[tool.heki.import-boundaries]]\nname = \"w\"\nimporters = [\"ns.module_0\"]\nforbid-imports = [\"user\"]\n",
+                roots.join(", ")
+            ),
+        );
+        p
+    };
+    check_past_budgets(1200, &["heki_rules::project::ignored_imports"], shape);
 }

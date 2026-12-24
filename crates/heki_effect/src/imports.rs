@@ -12,6 +12,7 @@ mod distributions;
 mod established;
 mod handlers;
 mod imported;
+mod loadable;
 mod loading;
 
 pub use circular::CircularFailure;
@@ -1111,7 +1112,6 @@ fn tests_truth(shape: &FnShape<'_>, b: &BasicBlock) -> bool {
     }
 }
 
-/// The site of the import `statement` of `input`, placed `at`.
 /// The level and the module an import statement names: `a.b` of `import a.b`, and `.a` of `from
 /// .a import b`.
 fn module_part(imp: &heki_semantic::ModuleImport) -> (u32, Option<&str>) {

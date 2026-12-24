@@ -6,6 +6,8 @@
 //! - `select` (CLI over config) replaces the default set (an empty `select` in the
 //!   configuration selects no rule); `extend-select` adds; `ignore` and
 //!   `per-file-ignores` remove.
+//! - The `Contract` rules run whatever `select` says, as they report only for the contracts the
+//!   configuration declares: only `ignore` and `per-file-ignores` turn them off.
 //! - A selector is a code (`EFF105`), a slug (`async-blocking-fs`), or a code prefix
 //!   (`EFF`, `MUT2`, `ALL`). A prefix enables every matching rule that is not experimental: an
 //!   experimental rule needs its exact code or slug, and the run warns about a prefix that
@@ -18,11 +20,12 @@
 use crate::experimental::experimental_rule;
 use crate::inline_policy::InlinePolicy;
 use crate::severity::names_invalid_syntax;
-use crate::{CORE_RULES, Certainty, RuleMeta, find_rule, removed_rule};
+use crate::unchecked::ContractsRun;
+use crate::{Activation, CORE_RULES, Certainty, RuleMeta, find_rule, removed_rule};
 use heki_diagnostics::Diagnostic;
 use heki_env::glob::FileSelector;
 use heki_env::{Docs, Explain, HekiConfig, LintConfig, Problem, Setting};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -191,8 +194,9 @@ pub struct RuleSelection {
     exact_reports_only: BTreeSet<&'static str>,
     /// `lint.heuristic`, the command line's over the configuration's.
     heuristic: bool,
-    /// The rules `ignore` names (by code, slug, or prefix).
-    ignored: BTreeSet<&'static str>,
+    /// The rules `ignore` names (by code, slug, or prefix), each with the first selector that
+    /// does.
+    ignored: BTreeMap<&'static str, IgnoredBy>,
     /// The rules `lint.fail` names (by code, slug, or prefix): their reports fail the run.
     fail: BTreeSet<&'static str>,
     /// The rules `lint.unfixable` names (by code, slug, or prefix): `--fix` and `--diff` apply
@@ -205,6 +209,15 @@ pub struct RuleSelection {
     /// Whether an exact report fails the run also when its rule's default severity is `warning`:
     /// `heki check --since` shows only what a change adds.
     pub fail_on_exact: bool,
+}
+
+/// What turns a rule off in every file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IgnoredBy {
+    /// The selector as written (`MUT2`).
+    pub selector: String,
+    /// The list that holds it: `lint.ignore` or `--ignore`.
+    pub origin: &'static str,
 }
 
 /// The selectors a run applies: the command line's `select` over the configuration's (`None`:
@@ -349,6 +362,26 @@ fn enabled_before_ignore(
     Ok(enabled)
 }
 
+/// The rules `ignore` of the configuration and of the command line name.
+fn ignored_rules(
+    rules: &'static [RuleMeta],
+    lint: &LintConfig,
+    cli: &Selectors,
+) -> Result<BTreeMap<&'static str, IgnoredBy>, SelectionError> {
+    let mut ignored = BTreeMap::new();
+    for (selectors, origin) in [(&lint.ignore, "lint.ignore"), (&cli.ignore, "--ignore")] {
+        for selector in selectors {
+            for code in codes(rules, (std::slice::from_ref(selector), origin), Takes::Any)? {
+                ignored.entry(code).or_insert_with(|| IgnoredBy {
+                    selector: selector.clone(),
+                    origin,
+                });
+            }
+        }
+    }
+    Ok(ignored)
+}
+
 /// The rules `select` / `extend-select` name by their code or slug.
 fn named_rules(
     rules: &'static [RuleMeta],
@@ -385,6 +418,26 @@ impl RuleSelection {
         Self::resolve_in(CORE_RULES, lint, cli)
     }
 
+    /// Exactly the rules `codes`, given by their codes so that no heuristic report of theirs is
+    /// withheld, with the `per-file-ignores` of `lint`: what a trial run needs, where a rule of
+    /// the project's contracts runs only when it is among `codes`.
+    pub fn of_codes(lint: &LintConfig, codes: Vec<String>) -> Result<Self, SelectionError> {
+        let lint = LintConfig {
+            select: Some(Vec::new()),
+            extend_select: Vec::new(),
+            ignore: Vec::new(),
+            ..lint.clone()
+        };
+        let selectors = Selectors {
+            select: codes,
+            heuristic: Some(true),
+            ..Selectors::default()
+        };
+        let mut selection = Self::resolve(&lint, &selectors)?;
+        selection.enabled.clone_from(&selection.named);
+        Ok(selection)
+    }
+
     /// [`Self::resolve`] over the rule table `rules`.
     fn resolve_in(
         rules: &'static [RuleMeta],
@@ -393,11 +446,12 @@ impl RuleSelection {
     ) -> Result<Self, SelectionError> {
         let heuristic = cli.heuristic.or(lint.heuristic).unwrap_or(false);
         let mut enabled = enabled_before_ignore(rules, lint, cli)?;
-        let ignored = codes(rules, (&lint.ignore, "lint.ignore"), Takes::Any)?
-            .into_iter()
-            .chain(codes(rules, (&cli.ignore, "--ignore"), Takes::Any)?)
-            .collect::<BTreeSet<_>>();
-        enabled.retain(|code| !ignored.contains(code));
+        let of_contracts = rules
+            .iter()
+            .filter(|r| r.activation == Activation::Contract);
+        enabled.extend(of_contracts.map(|r| r.code));
+        let ignored = ignored_rules(rules, lint, cli)?;
+        enabled.retain(|code| !ignored.contains_key(code));
         let named_codes = named_rules(rules, lint, cli);
         let exact_reports_only = enabled
             .iter()
@@ -500,7 +554,17 @@ impl RuleSelection {
 
     /// Whether `ignore` (of the configuration or the command line) names the rule `code`.
     pub fn is_ignored(&self, code: &str) -> bool {
-        self.ignored.contains(code)
+        self.ignored.contains_key(code)
+    }
+
+    /// The `ignore` selector that names the rule `code`.
+    pub fn ignored_by(&self, code: &str) -> Option<&IgnoredBy> {
+        self.ignored.get(code)
+    }
+
+    /// Whether `per-file-ignores` names the enabled rule `code` for some files.
+    pub fn is_ignored_in_files(&self, code: &str) -> bool {
+        self.is_enabled(code) && self.per_file.iter().any(|(_, rules)| rules.contains(code))
     }
 
     /// Whether the enabled rule `code` shows only its exact reports ([`Self::withhold_heuristic`]).
@@ -583,13 +647,13 @@ fn family_words(family: crate::RuleFamily) -> &'static str {
 
 /// What a run checked, as the first line of a text run that shows no report starts: the `files`
 /// and `functions` analyzed, and the `rules` that ran by their families in plain words, with
-/// `contracts` when the configuration declares some (the contract rules report only for those,
-/// so they are not counted among the rules).
+/// `contracts` the run checked (the contract rules report only for those, so they are not counted
+/// among the rules).
 pub fn checked_line(
     files: usize,
     functions: usize,
     rules: &[&crate::RuleMeta],
-    contracts: bool,
+    contracts: &ContractsRun,
 ) -> String {
     let mut families: Vec<crate::RuleFamily> = Vec::new();
     for family in [
@@ -604,11 +668,7 @@ pub fn checked_line(
         }
     }
     let mut words: Vec<&str> = families.into_iter().map(family_words).collect();
-    let contracts = if contracts {
-        " and the declared contracts"
-    } else {
-        ""
-    };
+    let contracts = contracts.words();
     let checked = format!("Checked {files} file(s) ({functions} function(s))");
     match words.len() {
         0 => format!("{checked} with no rule{contracts}"),
@@ -697,7 +757,12 @@ mod tests {
                 assert!(selected.is_enabled(code), "{code} by {selector}");
             }
         }
-        assert!(!sel(&lint, &["EFF"], &[], &[]).is_enabled("MUT201"));
+        // `select` replaces the default rules and leaves those of the declared contracts on.
+        for select in [&["EFF"][..], &["OPT101"]] {
+            let selected = sel(&lint, select, &[], &[]);
+            assert!(selected.is_enabled("MUT201") && !selected.is_enabled("MUT119"));
+        }
+        assert!(!sel(&lint, &["EFF"], &[], &["MUT2"]).is_enabled("MUT201"));
 
         let ign = sel(&lint, &["ALL"], &[], &["MUT", "async-blocking-fs"]);
         assert!(!ign.is_enabled("MUT101") && !ign.is_enabled("EFF105") && ign.is_enabled("EFF101"));
@@ -784,7 +849,7 @@ mod tests {
             per_file: Vec::new(),
             exact_reports_only: BTreeSet::from(["OPT110"]),
             heuristic: false,
-            ignored: BTreeSet::new(),
+            ignored: BTreeMap::new(),
             fail: BTreeSet::new(),
             unfixable: BTreeSet::new(),
             selects_no_rule: Vec::new(),
@@ -824,33 +889,51 @@ mod tests {
         let rules = |codes: &[&str]| -> Vec<&'static crate::RuleMeta> {
             codes.iter().map(|c| crate::find_rule(c).unwrap()).collect()
         };
+        let run = |declared, off, except_files| ContractsRun {
+            declared,
+            off,
+            except_files,
+            ..ContractsRun::default()
+        };
+        let (none, both) = (ContractsRun::default(), run(2, 0, false));
         for (codes, contracts, line) in [
             (
                 &[][..],
-                true,
+                both,
                 "Checked 2 file(s) (5 function(s)) with no rule and the declared contracts",
             ),
             (
+                &[],
+                run(2, 1, true),
+                "Checked 2 file(s) (5 function(s)) with no rule and 1 of the 2 declared contracts \
+                 (except where `lint.per-file-ignores` says)",
+            ),
+            (
+                &[],
+                run(2, 2, false),
+                "Checked 2 file(s) (5 function(s)) with no rule",
+            ),
+            (
                 &["EFF101"],
-                false,
+                none,
                 "Checked 2 file(s) (5 function(s)) with 1 rule(s) for blocking calls and other \
                  side effects",
             ),
             (
                 &["OPT101", "EFF101"],
-                true,
+                both,
                 "Checked 2 file(s) (5 function(s)) with 2 rule(s) and the declared contracts for \
                  blocking calls and other side effects and slow code in loops",
             ),
             (
                 &["IMP101", "OPT101", "DATA101", "EFF101", "MUT110"],
-                false,
+                none,
                 "Checked 2 file(s) (5 function(s)) with 5 rule(s) for changes to objects other code \
                  holds, blocking calls and other side effects, slow pandas and NumPy building, \
                  slow code in loops, and imports",
             ),
         ] {
-            assert_eq!(checked_line(2, 5, &rules(codes), contracts), line);
+            assert_eq!(checked_line(2, 5, &rules(codes), &contracts), line);
         }
     }
 
@@ -862,10 +945,10 @@ mod tests {
             ..with_heuristic()
         };
         let cfg_only = sel(&lint, &[], &[], &[]);
-        assert!(cfg_only.is_enabled("MUT201") && !cfg_only.is_enabled("EFF101"));
+        assert!(cfg_only.is_enabled("MUT119") && !cfg_only.is_enabled("EFF101"));
         assert!(cfg_only.is_enabled("EFF105"));
         let cli = sel(&lint, &["EFF"], &[], &[]);
-        assert!(cli.is_enabled("EFF101") && !cli.is_enabled("MUT201"));
+        assert!(cli.is_enabled("EFF101") && !cli.is_enabled("MUT119"));
     }
 
     #[test]

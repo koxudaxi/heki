@@ -592,7 +592,8 @@ fn a_wall_imports_in_up_to_three_files_cross_is_written_commented_out_with_them(
 
 #[test]
 fn a_nearly_kept_wall_is_proposed_with_the_keys_it_needs_once_nothing_crosses_it() {
-    // The package is below a source root, and the configuration does not run the rule.
+    // The package is below a source root, and the configuration selects other rules, which leaves
+    // the rule of a declared wall on.
     let mut tree = entry(5, 20);
     tree.module("app.services.s0", &["app.api.r0".to_owned()]);
     let p = tree.write_below("backend/", "walls_near_recommend");
@@ -637,7 +638,7 @@ fn a_nearly_kept_wall_is_proposed_with_the_keys_it_needs_once_nothing_crosses_it
         .collect();
     assert_eq!(keys.trim_end(), proposed.trim_end());
     assert!(proposed.contains("src = [\"backend\"]"), "{proposed}");
-    assert!(proposed.contains("IMP201"), "{proposed}");
+    assert!(!proposed.contains("IMP201"), "{proposed}");
     p.write("heki.toml", &proposed);
     assert_eq!(concise(&p), (0, String::new()));
     p.write("backend/app/services/s0.py", "import app.api.r0\n");
@@ -707,10 +708,6 @@ fn no_wall_is_proposed_where_the_configuration_changes_what_it_reports() {
             "[import-boundaries-defaults]\nunresolved = \"report\"\n".to_owned(),
             "`import-boundaries-defaults` changes what a contract judges",
         ),
-        (
-            format!("[lint]\nselect = [\"EFF101\"]\n\n{own}"),
-            "the project's own import-boundaries do not run without IMP201",
-        ),
     ] {
         p.write("heki.toml", &config);
         let report = recommended(&p);
@@ -724,6 +721,7 @@ fn no_wall_is_proposed_where_the_configuration_changes_what_it_reports() {
         "[lint.per-file-ignores]\n\"tests/**\" = [\"IMP\"]\n",
         own,
         "[lint]\nselect = [\"EFF101\"]\n",
+        &format!("[lint]\nselect = [\"EFF101\"]\n\n{own}"),
     ] {
         p.write("heki.toml", config)
             .write("tests/test_a.py", "import app.core.a\n");
@@ -750,10 +748,8 @@ fn recommend_puts_a_kept_wall_in_the_block_and_leaves_out_a_declared_one() {
     assert_eq!(report["config"]["import-boundaries"][0], wall["entry"]);
     let block = report["config_toml"].as_str().unwrap();
     assert!(block.contains(wall["toml"].as_str().unwrap()), "{block}");
-    let selected = report["config"]["lint"]["extend-select"]
-        .as_array()
-        .unwrap();
-    assert!(selected.iter().any(|rule| rule == "IMP201"), "{selected:?}");
+    // The rule of a declared wall runs whatever `select` names.
+    assert!(!block.contains("IMP201"), "{block}");
     // With the wall declared, it is not proposed again, and nothing says there is none.
     p.write("heki.toml", wall["toml"].as_str().unwrap());
     let report = recommended(&p);

@@ -2791,16 +2791,6 @@ impl Section {
         }
     }
 
-    /// The rules the block's contracts need that `current` does not run: the rule of each kind
-    /// it declares, and the rule of the accesses an ownership contract cannot tie to a class
-    /// where one sets `unresolved = "unique"`.
-    pub(super) fn rules_to_select(&self, current: &RuleSelection) -> Vec<String> {
-        self.rules()
-            .filter(|r| !current.is_enabled(r))
-            .map(str::to_owned)
-            .collect()
-    }
-
     /// Every rule the block's contracts report under.
     pub(super) fn rules(&self) -> impl Iterator<Item = &'static str> + '_ {
         let mut rules = BTreeSet::new();

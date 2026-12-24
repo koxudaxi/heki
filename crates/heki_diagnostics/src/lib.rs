@@ -6,6 +6,7 @@ mod full;
 mod heuristic_reason;
 mod json;
 mod moves;
+mod notice;
 mod sources;
 pub mod stored;
 mod style;
@@ -14,6 +15,7 @@ mod withheld;
 
 pub use fix::{PythonFixPass, apply_fixes, fix_python_source, unified_diff};
 pub use json::{ReportContract, WrittenDiagnostic, json_text, render_json};
+pub use notice::{NoticeKind, RunNotice};
 pub use sources::{FileLines, file_line};
 pub use style::{Cell, HelpPalette, Stylesheet};
 pub use suppression::{
@@ -750,48 +752,6 @@ fn artifact_location(path: &Path) -> serde_json::Value {
     }
 }
 
-/// What a [`RunNotice`] is about, as SARIF 2.1.0 tells conditions of a run apart: a condition
-/// met while running (3.20.21, `toolExecutionNotifications`), or one of the tool's
-/// configuration (3.20.22, `toolConfigurationNotifications`), which is meant for whoever
-/// configures heki rather than for the developers of the analyzed code.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NoticeKind {
-    /// A file the run could not read or parse, a baseline update it refused, or an analysis it
-    /// could not finish.
-    Execution,
-    /// An entry of the configuration or of the baseline that a setting judges, named by the
-    /// setting (`unmatched-contract-entries`).
-    Configuration(&'static str),
-}
-
-/// A condition of the run rather than a report on the analyzed code. An `error` fails the run:
-/// GitHub output writes it as an annotation, SARIF as a notification of the run's invocation,
-/// which then did not execute successfully; the other formats leave it to the lines the caller
-/// writes to stderr ([`RunNotice::line`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RunNotice {
-    pub kind: NoticeKind,
-    pub level: Severity,
-    /// The file the condition is in, when it has one: the analyzed file, or the configuration or
-    /// baseline file that holds the entry.
-    pub path: Option<PathBuf>,
-    /// The 1-based line and byte column in `path`, when the condition has one.
-    pub position: Option<(u32, u32)>,
-    pub message: String,
-}
-
-impl RunNotice {
-    /// The notice as one line of the log, `error: <message>`.
-    pub fn line(&self) -> String {
-        format!("{}: {}", self.level.word(), self.message)
-    }
-
-    /// Whether the notice fails the run.
-    pub fn fails(&self) -> bool {
-        self.level == Severity::Error
-    }
-}
-
 /// Render diagnostics, and in GitHub and SARIF output the `notices` of the run. `sources` reads
 /// the files by the paths of the reports. Only the text formats (`full` and `concise`) take
 /// `styles`; the others are read by programs and never hold escape codes.
@@ -989,7 +949,7 @@ fn render_github(diags: &[Diagnostic], notices: &[RunNotice]) -> String {
     }
     for n in notices {
         let title = match n.kind {
-            NoticeKind::Execution => "heki".to_owned(),
+            NoticeKind::Execution | NoticeKind::BaselineUpdate => "heki".to_owned(),
             NoticeKind::Configuration(setting) => format!("heki {setting}"),
         };
         let mut params: Vec<String> = (n.path.iter())
@@ -1111,12 +1071,12 @@ pub fn sarif(
     let mut invocation = json!({
         "executionSuccessful": !notices.iter().any(RunNotice::fails),
         "toolExecutionNotifications": (notices.iter())
-            .filter(|n| n.kind == NoticeKind::Execution)
+            .filter(|n| !n.kind.is_configuration())
             .map(notification)
             .collect::<Vec<_>>(),
     });
     let configuration: Vec<serde_json::Value> = (notices.iter())
-        .filter(|n| n.kind != NoticeKind::Execution)
+        .filter(|n| n.kind.is_configuration())
         .map(notification)
         .collect();
     if !configuration.is_empty() {
@@ -3310,7 +3270,7 @@ mod tests {
     }
 
     fn json(diags: &[Diagnostic]) -> String {
-        render_json(diags, &FileLines::default(), &|_| Vec::new(), false)
+        render_json(diags, &[], &FileLines::default(), &|_| Vec::new(), false)
     }
 
     /// `text` as the file of [`diag`]'s report.
@@ -3776,7 +3736,7 @@ mod tests {
         let places = |text: &str| {
             let lines = LineIndex::from_source(text);
             let (of, diags) = (sources(text, &lines), std::slice::from_ref(&d));
-            let written = render_json(diags, &of, &|_| Vec::new(), true);
+            let written = render_json(diags, &[], &of, &|_| Vec::new(), true);
             let written: serde_json::Value = serde_json::from_str(&written).unwrap();
             let end = |of: &serde_json::Value| {
                 ["end_line", "end_column"].map(|key| of[key].as_u64().unwrap())

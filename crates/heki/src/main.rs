@@ -514,7 +514,8 @@ struct BaselineUpgradeArgs {
 /// status of each report). Every command that reports from `heki check`'s analysis takes them.
 #[derive(Debug, Args)]
 struct AnalysisArgs {
-    /// Comma-separated rule codes, prefixes, or slugs to enable.
+    /// Comma-separated rule codes, prefixes, or slugs to enable. The declared contracts are checked
+    /// besides them (`--ignore` turns a contract's rule off).
     #[arg(long, value_delimiter = ',')]
     select: Vec<String>,
     /// Additional rules to enable on top of defaults/config.

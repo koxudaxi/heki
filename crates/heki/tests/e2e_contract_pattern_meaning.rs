@@ -518,7 +518,7 @@ error: heki.toml:6:11: effect-boundaries.scopes entry `shop.core` names both the
 "
     );
     let both = format!(
-        "{}\n[[effect-boundaries]]\nscopes = [\"shop.core\"]\nforbid = [\"log\"]\n",
+        "{}\n[[effect-boundaries]]\nscopes = [\"shop.core\"]\nforbid = [\"blocking\"]\n",
         boundary("{ modules = [\"shop.core\"] }")
     );
     let (code, stderr, _) = check_config(&p, &both, "concise");
@@ -866,7 +866,7 @@ fn rows_of(p: &Project, config: &str) -> Vec<String> {
     p.write("heki.toml", config);
     let (code, stdout, stderr) = p.heki(&["check", "--no-cache", "--output-format", "json"]);
     assert!(code == 0 || code == 1, "{config}\n{stdout}{stderr}");
-    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let diags = common::of_rules(serde_json::from_str(&stdout).unwrap());
     let mut rows: Vec<(&str, u64, &str)> = (diags.iter())
         .map(|d| {
             let text = |key: &str| d[key].as_str().unwrap();

@@ -1,9 +1,9 @@
 //! Conditions of a run that are not reports on the analyzed code, in every output format: the
 //! configuration and baseline entries a setting judges (`unmatched-contract-entries`,
 //! `unused-allowances`, `report-unused-suppressions`) and the files a run could not parse.
-//! Text and JSON output write them to stderr; GitHub output writes an annotation at the entry;
-//! SARIF lists them as notifications of the run's invocation, which did not execute
-//! successfully when one of them is an error.
+//! Every format writes them to stderr. JSON output also has a record for each that fails the run,
+//! GitHub output writes an annotation at the entry, and SARIF lists them as notifications of the
+//! run's invocation, which did not execute successfully when one of them is an error.
 
 mod common;
 
@@ -96,11 +96,21 @@ fn an_unmatched_contract_entry_is_an_annotation_in_github_output() {
 }
 
 #[test]
-fn text_and_json_output_keep_the_reports_on_stdout_and_the_notices_on_stderr() {
+fn json_output_has_the_failing_notices_and_text_output_keeps_them_on_stderr() {
     let p = unmatched_project("notices_unmatched_text_json");
     let (code, stdout, stderr) = p.heki(&["check", "--output-format", "json"]);
     assert_eq!(code, 1, "{stdout}{stderr}");
-    assert_eq!(serde_json::from_str::<Value>(&stdout).unwrap(), json!([]));
+    let records: Value = serde_json::from_str(&stdout).unwrap();
+    let place = |r: &Value| (r["rule_code"].clone(), r["path"].clone(), r["line"].clone());
+    let notice = |line: u32| {
+        (
+            json!("unmatched-contract-entries"),
+            json!("pyproject.toml"),
+            json!(line),
+        )
+    };
+    let places: Vec<_> = records.as_array().unwrap().iter().map(place).collect();
+    assert_eq!(places, [notice(8), notice(11)], "{stdout}");
     assert!(stderr.contains("error: `targets` entry"), "{stderr}");
     let (code, stdout, stderr) = p.heki(&["check", "--output-format", "concise"]);
     assert_eq!(code, 1, "{stdout}{stderr}");

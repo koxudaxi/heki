@@ -14,7 +14,7 @@ use serde_json::Value;
 fn diagnostics(p: &Project) -> Vec<Value> {
     let (code, stdout, stderr) = p.check(&["--output-format", "json"]);
     assert!(code == 0 || code == 1, "{stdout}{stderr}");
-    serde_json::from_str(&stdout).unwrap()
+    common::of_rules(serde_json::from_str(&stdout).unwrap())
 }
 
 /// `(path, line, code, qualname)` of every diagnostic.
@@ -459,6 +459,7 @@ name = "t"
 
 [tool.heki.lint]
 select = ["MUT201", "EFF201"]
+ignore = ["MUT205"]
 
 [[tool.heki.write-owners]]
 name = "field-set"

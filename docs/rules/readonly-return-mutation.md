@@ -176,3 +176,6 @@ No automatic fix.
 - `[[tool.heki.readonly-returns]]`: `name`, `producers` (function names or globs), `deep`
   (protect nested values too), `message` (the help of every report, before the advice to change
   a copy).
+- `select` does not turn this rule off while a contract needs it, and `ignore` does, with a warning
+  for each contract it leaves unchecked
+  ([Contracts a run does not check](../contracts/governance.md#contracts-a-run-does-not-check)).

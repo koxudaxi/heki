@@ -375,7 +375,8 @@ upgrade`): those kept entries could not take the keys of the version it is writt
 shown, and a baseline records every report of what a run covers.
 
 A run that leaves a rule off (not selected, `per-file-ignores`) updates only the entries of the rules it ran:
-`heki check --select OPT101 --update-baseline` keeps the `EFF101` entries as they are. Of an entry
+`heki check --select OPT101 --update-baseline` keeps the `EFF101` entries as they are, and updates
+those of the declared contracts, which `--select` does not turn off. Of an entry
 of the other code of a family, it keeps what the reports of the run did not take.
 [`--fix` and `--diff`](fixes.md#fix-commands) rewrite only what a check shows: a report the
 baseline holds is not fixed.
@@ -876,7 +877,8 @@ For code scanning, write SARIF:
   `unmatched-contract-entries`, an unused allowance, a baseline entry that matched no report) is a
   notification of the run at the entry (`invocations[0].toolConfigurationNotifications`, the
   setting as `descriptor.id`). An `error` one fails the step (exit code `1`), and the run reads
-  `executionSuccessful: false`.
+  `executionSuccessful: false`. In JSON output such an error is a record of the array
+  ([Reading heki from a program](output-formats.md#reading-heki-from-a-program)).
 - results carry the message, the location, the call chain (`relatedLocations`), and the help
   (`properties.help`). SARIF's `rules[].help` is one text per rule, and a report's help can name
   the object it is about.

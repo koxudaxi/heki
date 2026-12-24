@@ -513,7 +513,12 @@ fn a_run_without_a_question_contracts_configuration_or_diagnostics_says_so() {
         .iter()
         .map(|r| r["code"].as_str().unwrap())
         .collect();
-    assert_eq!(codes, ["EFF101", "EFF105", "OPT101"]);
+    // The rules of contracts run whatever the selection lists.
+    let contracts =
+        |code: &&str| code.starts_with("MUT20") || ["EFF201", "IMP201", "IMP202"].contains(code);
+    let (of_contracts, selected): (Vec<&str>, Vec<&str>) = codes.into_iter().partition(contracts);
+    assert_eq!(selected, ["EFF101", "EFF105", "OPT101"]);
+    assert_eq!(of_contracts.len(), 12);
 }
 
 #[test]

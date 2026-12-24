@@ -19,6 +19,7 @@ target-version = "py311"
 
 [tool.heki.lint]
 select = ["MUT201", "MUT203"]
+ignore = ["MUT205", "MUT206"]
 
 [[tool.heki.write-owners]]
 name = "store"
@@ -2637,6 +2638,7 @@ name = "t"
 
 [tool.heki.lint]
 select = ["MUT201"]
+ignore = ["MUT205"]
 
 [[tool.heki.write-owners]]
 name = "values"
@@ -3251,7 +3253,11 @@ fn a_store_a_class_lets_through_again_is_a_write() {
         "MUT108".to_owned(),
     )]);
     assert_eq!(
-        reported(&p, &["--select", "MUT108"], "pkg/let.py"),
+        reported(
+            &p,
+            &["--select", "MUT108", "--ignore", "MUT201"],
+            "pkg/let.py"
+        ),
         in_place
     );
 }

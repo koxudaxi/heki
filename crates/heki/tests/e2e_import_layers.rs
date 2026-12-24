@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 fn diagnostics(p: &Project, args: &[&str]) -> Vec<Value> {
     let (code, out, err) = p.check(&[&["--output-format", "json"], args].concat());
     assert!(code == 0 || code == 1, "{code}: {out}\n{err}");
-    serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"))
+    common::of_rules(serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}")))
 }
 
 /// The reports of `heki check`, each as `path:line target`.

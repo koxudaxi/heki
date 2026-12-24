@@ -52,7 +52,7 @@ These three settings change what a contract reports more than their names sugges
 - These rules report nothing until a contract exists. The results of `functools.lru_cache` /
   `functools.cache` functions, and of functions that keep their results in a memo they fill
   themselves, are checked without one by `MUT114` (`cached-result-mutation`).
-- Declaring a contract selects its rule, whatever its certainty.
+- Declaring a contract selects its rule, whatever its certainty and whatever `select` lists.
 - A broken contract fails `heki check`, the pre-commit hook, and CI, whatever the tier of its
   reports. `fail = false` in its table keeps it advisory: its reports are then warnings for
   [`fail-on`](../configuration.md#rule-selection-toolhekilint) ([below](index.md#failing-on-a-contract)).

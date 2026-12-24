@@ -99,7 +99,7 @@ impl<'a> ModuleNames<'a> {
 pub(super) fn nearest_modules<'a>(
     names: &mut ProjectNames<'a>,
     entry: &str,
-    names_some: impl Fn(&ProjectNames<'a>, &str) -> Result<bool, RuleConfigError>,
+    names_some: impl Fn(&mut ProjectNames<'a>, &str) -> Result<bool, RuleConfigError>,
 ) -> Vec<String> {
     let literal = entry.split('.').take_while(|part| !has_glob_syntax(part));
     let literal: Vec<&str> = literal.collect();
@@ -361,7 +361,7 @@ pub(super) fn judge_module<'a>(
     if names_some(names, entry)? {
         return Ok(None);
     }
-    let nearest = nearest_modules(names, entry, names_some);
+    let nearest = nearest_modules(names, entry, |names, like| names_some(names, like));
     Ok(Some(Missing::new("module".to_owned(), nearest)))
 }
 
@@ -445,7 +445,7 @@ pub(super) fn judge_package(
     if names_some(names, entry)? {
         return Ok(None);
     }
-    let nearest = nearest_modules(names, entry, names_some);
+    let nearest = nearest_modules(names, entry, |names, like| names_some(names, like));
     let names_no = "package with modules below it".to_owned();
     Ok(Some(Missing::new(names_no, nearest)))
 }

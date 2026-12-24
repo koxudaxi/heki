@@ -13,7 +13,7 @@ fn diagnostics(p: &Project, args: &[&str]) -> Vec<Value> {
     all.extend_from_slice(args);
     let (code, stdout, stderr) = p.check(&all);
     assert!(code == 0 || code == 1, "{stdout}{stderr}");
-    serde_json::from_str(&stdout).unwrap()
+    common::of_rules(serde_json::from_str(&stdout).unwrap())
 }
 
 /// `(path, line, code, target)` of every diagnostic.

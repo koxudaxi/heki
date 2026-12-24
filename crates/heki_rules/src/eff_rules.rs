@@ -1263,10 +1263,16 @@ pub(crate) fn forbid_table(boundary: &str) -> String {
     }
 }
 
-/// Validate every `forbid` token across all `effect-boundaries` contracts and defaults tables.
-pub(crate) fn validate_forbid_tokens(config: &HekiConfig) -> Result<(), RuleConfigError> {
+/// Whether every `forbid` token is known, and every contract that allows accesses forbids some.
+pub(crate) fn validate_boundaries(config: &HekiConfig) -> Result<(), RuleConfigError> {
     for b in &config.effect_boundaries {
         forbidden_effects(b)?;
+        if !b.allow_writes.is_empty() && b.forbid_writes.is_empty() {
+            return Err(RuleConfigError::AllowWritesWithoutForbid(b.name.clone()));
+        }
+        if !b.allow_reads.is_empty() && b.forbid_reads.is_empty() {
+            return Err(RuleConfigError::AllowReadsWithoutForbid(b.name.clone()));
+        }
     }
     for b in &config.defaults_tables().effect_boundaries {
         forbidden_effects(b)?;
@@ -2407,12 +2413,6 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
     let parse = |&(index, b): &(usize, &EffectBoundaryRule)| {
         let effects = forbidden_effects(b)?;
         let position = |token: &str| b.forbid.iter().position(|t| t == token);
-        if !b.allow_writes.is_empty() && b.forbid_writes.is_empty() {
-            return Err(RuleConfigError::AllowWritesWithoutForbid(b.name.clone()));
-        }
-        if !b.allow_reads.is_empty() && b.forbid_reads.is_empty() {
-            return Err(RuleConfigError::AllowReadsWithoutForbid(b.name.clone()));
-        }
         let external_reads = (b.forbid_reads.iter())
             .map(|t| {
                 FunctionMatcher::outside_names(

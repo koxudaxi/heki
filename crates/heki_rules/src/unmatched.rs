@@ -21,6 +21,7 @@
 
 mod migration;
 mod modules;
+mod outside;
 pub use migration::{AmbiguousAt, OldForm, OldFormKind, removed_forms};
 use migration::{
     FormSource, NewForm, class_body_note, exception_entry_form, field_path, lambda_form,
@@ -36,8 +37,8 @@ use modules::{
 use crate::imp_rules::own_module;
 use crate::mut_rules::{
     Allowance, AllowanceKeys, ContractClasses, ContractTarget, FunctionMatcher, Overrides,
-    Subclasses, class_set, items_target, named_part, namespace_form, parse_targets,
-    project_classes, split_item,
+    Subclasses, class_set, items_target, namespace_form, parse_targets, project_classes,
+    split_item,
 };
 use crate::patterns::ProjectModules;
 use crate::selection::RuleSelection;
@@ -54,7 +55,6 @@ use heki_env::{
     FunctionEntry, FunctionTable, HekiConfig, ImportExclusion, Layer, LayerTable, NamesTable,
     PairTable, PassedTo, RemovedEntry, ScopeEntry, Setting, UnmatchedEntries, WalkEntry,
 };
-use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -310,6 +310,18 @@ const JUDGED_BY_FIRST_NAME: [&str; 8] = [
     "import-boundaries.forbid-imports",
 ];
 
+impl Shape {
+    /// What an entry that names nothing names none of.
+    fn names_no(self) -> &'static str {
+        match self {
+            Self::Definition(definition) => definition.names_no(),
+            Self::Producer => "function, method, or attribute",
+            Self::Attribute => "attribute",
+            Self::Module | Self::Imported | Self::ModulePair | Self::Package => "module",
+        }
+    }
+}
+
 /// How an entry naming a definition is matched.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Definition {
@@ -562,18 +574,8 @@ impl<'c> Key<'c> {
     }
 }
 
-/// Whether the entries of the contracts of `kind` are judged when the rules `selection` runs:
-/// one of the rules reporting for the kind ([`crate::contract_table_of_rule`]) runs. A contract
-/// whose rules do not run guards nothing either way, and is not validated.
-pub(crate) fn judges_entries_of(kind: &str, selection: &RuleSelection) -> bool {
-    (crate::CORE_RULES.iter()).any(|r| {
-        crate::contract_table_of_rule(r.code) == Some(kind) && selection.is_enabled(r.code)
-    })
-}
-
 /// Every key of the contracts of `config` whose entries are judged, in configuration order, of
-/// the kinds whose rules `selection` runs: a contract whose rules do not run guards nothing
-/// either way, and is not validated.
+/// the contracts that `selection` runs a rule of ([`crate::unchecked::runs`]).
 fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) -> Vec<Key<'c>> {
     use Definition::{CallTarget, Class, Function, Scope};
     use Shape::{Attribute, Definition as Def, Imported, Module, Package, Producer};
@@ -592,21 +594,8 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
             });
         }
     }
-    // The contracts of a kind, when one of its rules runs.
-    fn running<'c, T>(
-        contracts: &'c [T],
-        kind: &str,
-        selection: Option<&RuleSelection>,
-    ) -> &'c [T] {
-        if selection.is_none_or(|s| judges_entries_of(kind, s)) {
-            contracts
-        } else {
-            &[]
-        }
-    }
     let mut out = Vec::new();
-    let write_owners = running(&config.write_owners, "write-owners", selection);
-    for (i, r) in write_owners.iter().enumerate() {
+    for (i, r) in config.write_owners.iter().enumerate() {
         let lists = [
             (
                 "write-owners.targets",
@@ -636,8 +625,7 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
         ];
         push(&mut out, (i, &r.name), &lists);
     }
-    let read_owners = running(&config.read_owners, "read-owners", selection);
-    for (i, r) in read_owners.iter().enumerate() {
+    for (i, r) in config.read_owners.iter().enumerate() {
         let lists = [
             (
                 "read-owners.targets",
@@ -667,8 +655,7 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
         ];
         push(&mut out, (i, &r.name), &lists);
     }
-    let call_owners = running(&config.call_owners, "call-owners", selection);
-    for (i, r) in call_owners.iter().enumerate() {
+    for (i, r) in config.call_owners.iter().enumerate() {
         let lists = [
             (
                 "call-owners.targets",
@@ -693,8 +680,7 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
         ];
         push(&mut out, (i, &r.name), &lists);
     }
-    let boundaries = running(&config.effect_boundaries, "effect-boundaries", selection);
-    for (i, r) in boundaries.iter().enumerate() {
+    for (i, r) in config.effect_boundaries.iter().enumerate() {
         let lists = [
             (
                 "effect-boundaries.scopes",
@@ -739,8 +725,7 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
         ];
         push(&mut out, (i, &r.name), &lists);
     }
-    let returns = running(&config.readonly_returns, "readonly-returns", selection);
-    for (i, r) in returns.iter().enumerate() {
+    for (i, r) in config.readonly_returns.iter().enumerate() {
         let lists = [(
             "readonly-returns.producers",
             Listed::Texts(&r.producers),
@@ -748,8 +733,7 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
         )];
         push(&mut out, (i, &r.name), &lists);
     }
-    let invalidation = running(&config.invalidation, "invalidation", selection);
-    for (i, r) in invalidation.iter().enumerate() {
+    for (i, r) in config.invalidation.iter().enumerate() {
         let lists = [
             ("invalidation.targets", Listed::Texts(&r.targets), Attribute),
             (
@@ -765,8 +749,7 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
         ];
         push(&mut out, (i, &r.name), &lists);
     }
-    let walks = running(&config.walk_mirrors, "walk-mirrors", selection);
-    for (i, r) in walks.iter().enumerate() {
+    for (i, r) in config.walk_mirrors.iter().enumerate() {
         let lists = [
             (
                 "walk-mirrors.home",
@@ -786,8 +769,7 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
         ];
         push(&mut out, (i, &r.name), &lists);
     }
-    let imports = running(&config.import_boundaries, "import-boundaries", selection);
-    for (i, r) in imports.iter().enumerate() {
+    for (i, r) in config.import_boundaries.iter().enumerate() {
         let lists = [
             (
                 "import-boundaries.importers",
@@ -827,6 +809,9 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
         ];
         push(&mut out, (i, &r.name), &lists);
     }
+    out.retain(|key| {
+        selection.is_none_or(|s| crate::unchecked::runs(config, key.kind(), key.index, s))
+    });
     out
 }
 
@@ -1083,11 +1068,7 @@ impl<'a> ProjectNames<'a> {
             modules.insert(module);
             modules.extend(module.match_indices('.').map(|(at, _)| &module[..at]));
         }
-        let imported_outside = (cx.index.files.values())
-            .flat_map(|f| f.decls.imports.values())
-            .map(|fqn| top_level(fqn))
-            .filter(|m| !project_modules.contains(m))
-            .collect();
+        let imported_outside = outside::imported(cx.index, &project_modules);
         let definitions = defined.len() + classes.len();
         Self {
             project_modules,
@@ -1144,102 +1125,6 @@ impl<'a> ProjectNames<'a> {
         let written = (self.class_forms)
             .get_or_insert_with(|| WrittenForms::new(classes.iter().map(written_forms)));
         nearest_written(entry, written, &mut self.nearest_left)
-    }
-
-    /// Whether `entry` of the `call-owners` or `read-owners` targets or of the `invalidators`
-    /// (`context`) names code outside the project: a symbol outside the project the analyzed files call or read, or any
-    /// symbol of a module outside the project, which heki cannot list. An `<external>` entry, or
-    /// one whose first name is a module of the standard library or a module the analyzed files
-    /// import from outside the project (`sys._getframe`), is a rule about any use of that code,
-    /// now or later. An entry whose first name is a module of the project names project code,
-    /// also where the analyzed files leave out the module defining it. An entry of the other
-    /// keys that may name code outside the project ([`JUDGED_BY_FIRST_NAME`]) names project
-    /// code only then, or when it is a short name of a class or module of the project
-    /// ([`Self::starts_like_project_code`]).
-    fn names_outside(
-        &self,
-        kb: &EffectiveEcosystemKb,
-        context: &'static str,
-        entry: &str,
-    ) -> Result<bool, RuleConfigError> {
-        let used = match context {
-            "call-owners.targets" | "invalidation.invalidators" => &self.outside_calls,
-            "read-owners.targets" => &self.outside_reads,
-            "write-owners.targets" => &self.outside_writes,
-            _ if JUDGED_BY_FIRST_NAME.contains(&context) => {
-                let first = entry.split(['.', ':']).next().unwrap_or(entry);
-                return Ok(!self.project_modules.contains(first)
-                    && !(self.starts_like_project_code(context, entry, first)));
-            }
-            _ if PROJECT_MODULES_ONLY.contains(&context) => {
-                return Ok(has_glob_syntax(entry.split('.').next().unwrap_or(entry)));
-            }
-            _ => return Ok(false),
-        };
-        // A write target naming entries names them under the name holding them.
-        let name = named_part(entry);
-        let first = name.split('.').next().unwrap_or(name);
-        if name.contains(':') || self.project_modules.contains(first) {
-            return Ok(false);
-        }
-        // An invalidator names code outside the project by its full name, as MUT208 matches the
-        // calls: `<external>`, and the other names of a class, are forms of the owner targets.
-        let full_names = context == "invalidation.invalidators";
-        let matcher = if full_names {
-            FunctionMatcher::named(name, context)?
-        } else {
-            FunctionMatcher::outside_names(kb, name, context)?
-        };
-        let external = matcher.names_outside_only() && !full_names;
-        let used_module = |text: &str| {
-            let first = text.split('.').next().unwrap_or(text);
-            heki_env::is_stdlib_module(first) || self.imported_outside.contains(first)
-        };
-        Ok(external
-            || used.iter().any(|s| matcher.names_external(s))
-            || name.contains('.') && matcher.wholes().any(|w| used_module(w.name().text())))
-    }
-
-    /// Whether a short entry of a key naming functions, methods, or attributes starts with a name
-    /// of the project, which says it names project code as `pkg.store:Base.run` does: a class
-    /// (`Base.run`, `Outer.Inner.run`) or a module below the top level (`store.Base.run`).
-    /// An entry with a module part, a glob first name, or a first name of the standard library
-    /// or of a module the analyzed files import from outside the project may name code outside
-    /// it, and a name that exists nowhere in the project cannot be told from one.
-    fn starts_like_project_code(&self, context: &str, entry: &str, first: &str) -> bool {
-        !context.starts_with("import-boundaries.")
-            && !entry.contains(':')
-            && !has_glob_syntax(first)
-            && !heki_env::is_stdlib_module(first)
-            && !self.imported_outside.contains(first)
-            && (self.classes.ending_in(first).next().is_some()
-                || self.modules.iter().any(|m| last_part(m) == first))
-    }
-
-    /// What a literal `read-owners` target naming code outside the project ([`Self::names_outside`])
-    /// names none of when the analyzed files call what it names and never read it, judged only
-    /// with `unmatched-contract-entries = "error"`: a call reads the name only where a library
-    /// `__getattr__` serves it (`pytest.mark.skip`), so a target naming a function outside the
-    /// project (`pytest.skip`) that the files only call can never match. A glob is a rule
-    /// about any use, now or later.
-    fn only_called(
-        &self,
-        kb: &EffectiveEcosystemKb,
-        context: &'static str,
-        entry: &str,
-    ) -> Result<Option<Missing>, RuleConfigError> {
-        let name = named_part(entry);
-        if context != "read-owners.targets" || !self.strict || has_glob_syntax(name) {
-            return Ok(None);
-        }
-        let matcher = FunctionMatcher::outside_names(kb, name, context)?;
-        let used = |names: &FxHashSet<&str>| names.iter().any(|s| matcher.names_external(s));
-        if used(&self.outside_reads) || !used(&self.outside_calls) {
-            return Ok(None);
-        }
-        let names_no = "read outside the project (only calls of it, and no library \
-                        `__getattr__` heki knows serves it)";
-        Ok(Some(Missing::new(names_no.to_owned(), Vec::new())))
     }
 
     /// The functions a pattern whose last part is literal may name: those whose qualname ends
@@ -2076,7 +1961,10 @@ fn judge<'a>(
             return Ok(None);
         }
         _ if names.names_outside(cx.kb, context, entry)? => {
-            return names.only_called(cx.kb, context, entry);
+            return match outside::misspelled(cx, names, shape, (section, context), entry)? {
+                None => names.only_called(cx.kb, context, entry),
+                missing => Ok(missing),
+            };
         }
         Shape::Module
             if OF_FILES.contains(&context)
@@ -2240,7 +2128,7 @@ fn judge_producer<'a>(
     }
     Ok(Some(Missing {
         named_at_run_time,
-        ..Missing::new("function, method, or attribute".to_owned(), missing.nearest)
+        ..Missing::new(Shape::Producer.names_no().to_owned(), missing.nearest)
     }))
 }
 

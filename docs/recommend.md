@@ -388,7 +388,7 @@ not see every access on objects of unknown class (in the files left out or not p
 that the rule of such accesses would report. A high one leaves `unresolved` out, so it takes the
 default, `"unique"` (written out when a `<kind>-defaults` table of the configuration sets another
 value), unless the configuration ignores that rule (`MUT205`, `MUT206`, `MUT207`): it stays
-ignored, so the entry sets `unresolved = "ignore"` and the block does not select the rule. A candidate on a subclass is
+ignored, so the entry sets `unresolved = "ignore"`. A candidate on a subclass is
 left out when the one on its base class is kept: a target covers the subclasses of its class.
 Every candidate carries the caveat that accesses inside code heki cannot follow are not seen.
 
@@ -412,15 +412,13 @@ The contract trial below declares the walls too. A wall it reports nothing for g
 and `heki init --contracts high` enables it. A wall that imports in at most three files cross is
 nearly kept (a `private` or `tests` wall that anything crosses is not shown at all): it stays out of the block, and the section of `--all` shows each crossing by file and line, how to
 remove them, and the table. An import that an inline suppression hides is a crossing too. Once
-nothing crosses the wall, `heki recommend` proposes its table in the block, with the `src` and the
-rule selection it needs. A wall crossed in more files, or with a module name the project reads two
+nothing crosses the wall, `heki recommend` proposes its table in the block, with the `src` it
+needs. A wall crossed in more files, or with a module name the project reads two
 ways, is listed as rejected. A wall is a description of today: enable it when the team means it.
 
 A configuration that hides what crosses a wall, or changes what one judges, gets none, and a note
 says why: it ignores `IMP201`, in `ignore` or for a file of the project's own code in
-`per-file-ignores`, it has an `import-boundaries-defaults` table, or it declares
-`import-boundaries` contracts and does not run the rule. Selecting `IMP201` for a wall would enable
-those contracts too.
+`per-file-ignores`, or it has an `import-boundaries-defaults` table.
 
 The `exclude` of an entry wall names the modules that import the package now, and no test modules.
 When tests inside the package import it, add them (`"app.tests.*"`).

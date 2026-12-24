@@ -560,7 +560,7 @@ call-owners   `commit`               2        0      1         1              - 
     );
     assert_eq!(
         err,
-        "note: `unused-allowances` judged no entry of 1 contract(s), whose rule does not run (`select`, `ignore`, `--select`, `--ignore`)\n"
+        "warning: `--ignore` turns off `MUT201`, so the write-owners contract `order-status` reports only what heki cannot resolve (`MUT205`): take `MUT201` out of `--ignore`, or remove the contract\nnote: `unused-allowances` judged no entry of 1 contract(s), whose rule does not run (`select`, `ignore`, `--select`, `--ignore`)\n"
     );
 }
 

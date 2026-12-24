@@ -8,10 +8,10 @@
 //! it with its own contracts and rules ([`IndexFiles::build_for`]).
 
 use super::{Entry, Generated};
-use crate::RuleConfigError;
 use crate::allowance_uses::AllowanceUses;
 use crate::project::{Facts, IndexFacts, Indexed, Project};
-use crate::recommend::{RecommendError, selection_of};
+use crate::recommend::RecommendError;
+use crate::{RuleConfigError, RuleSelection};
 use heki_diagnostics::Diagnostic;
 use heki_effect::{Contracts, IndexFiles, ProjectDeclarations, ProjectIndex};
 use heki_env::HekiConfig;
@@ -87,7 +87,7 @@ impl<'d> ContractRuns<'d> {
         };
         let own = project.set_config(cfg)?;
         let env = &project.env;
-        let selection = selection_of(&env.cfg.lint, codes)?;
+        let selection = RuleSelection::of_codes(&env.cfg.lint, codes)?;
         let facts = IndexFacts::of(Facts::Check, &env.cfg, &env.kb, &selection, None)?;
         let made_with = shape(facts.contracts.as_deref());
         let files = self.declarations.made_under(&env.kb).then(|| {
@@ -117,7 +117,7 @@ impl<'d> ContractRuns<'d> {
         let own = project.set_config(cfg)?;
         let env = &project.env;
         let codes = codes.iter().map(|c| (*c).to_owned()).collect();
-        let selection = selection_of(&env.cfg.lint, codes)?;
+        let selection = RuleSelection::of_codes(&env.cfg.lint, codes)?;
         let facts = IndexFacts::of(Facts::Check, &env.cfg, &env.kb, &selection, None)?;
         let made_with = shape(facts.contracts.as_deref());
         let usable = summaries

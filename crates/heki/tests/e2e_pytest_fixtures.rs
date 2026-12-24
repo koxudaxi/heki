@@ -18,6 +18,7 @@ class Other:
 
 const CONTRACT: &str = r#"[tool.heki.lint]
 select = ["MUT204"]
+ignore = ["MUT207"]
 
 [[tool.heki.call-owners]]
 name = "guarded"
@@ -223,7 +224,7 @@ const HELPERS: &str = r#"def test_helper(db):
 fn reports(p: &Project) -> Vec<(String, u64, String)> {
     let (code, stdout, stderr) = p.check(&["--output-format", "json"]);
     assert!(code <= 1, "{stdout}{stderr}");
-    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let diags: Vec<Value> = common::of_rules(serde_json::from_str(&stdout).unwrap());
     let mut out: Vec<_> = (diags.iter())
         .map(|d| {
             (

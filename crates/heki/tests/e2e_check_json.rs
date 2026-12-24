@@ -99,7 +99,7 @@ fn a_report_of_a_file_that_does_not_parse_has_an_end() {
 #[test]
 fn a_contract_location_has_no_end() {
     let p = owned_model();
-    let result = &sarif_results(&p, &["--select", "MUT201"])[0];
+    let result = &sarif_results(&p, &["--select", "MUT201", "--ignore", "EFF201"])[0];
     let table = &result["relatedLocations"][0]["physicalLocation"];
     assert_eq!(table["artifactLocation"]["uri"], "pyproject.toml");
     assert_eq!(table["region"], json!({ "startLine": 4, "startColumn": 1 }));

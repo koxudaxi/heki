@@ -6,7 +6,7 @@ Exit codes: `0` no diagnostic that fails the run (warnings are reported without 
 
 A file that cannot be read or does not parse does not stop the run: `heki check` checks and reports the other files. A file that does not parse or decode is a report of its own, `invalid-syntax` (exact, an `error`). A file that cannot be read is an error of the run, which exits with `2`, also when it reports diagnostics. A run over given files (file PATHS, or `--touched`) reports and fails on only the errors of those files, as it does with diagnostics, and names the other files it could not analyze in a note. A file that does not parse cannot run either, so nothing it would do is assumed; a name in its module resolves to nothing, while a module below it that parses (`pkg.users` below a `pkg/__init__.py` that does not) is still known. GitHub output writes a file that cannot be read as an `error` annotation, and SARIF output lists it as an `error` notification of a run that did not execute successfully (`invocations[0].toolExecutionNotifications`, `executionSuccessful: false`). `heki recommend`, `heki inspect`, `heki dump-open-premises`, `heki snapshot`, `heki assumptions`, and `heki dump-recommend-facts` name a file that does not parse by its report on stderr and go on as without it. `heki snapshot --write` writes nothing while such a file would leave its records out.
 
-The configuration and baseline entries a setting judges (`unmatched-contract-entries`, `unused-allowances`, `report-unused-suppressions`, `baseline-exact`, `baseline-reasons`) are written to stderr in every format, as annotations at the entry in GitHub output, and as notifications in SARIF output (`invocations[0].toolConfigurationNotifications`, with the setting as `descriptor.id`). An `error` among them fails the run (exit code `1`), which then did not execute successfully. An `import-boundaries` contract whose walks stop at their budget before every importer is judged ([`reach`](contracts/imports.md#import-boundaries)) is a warning of the run, written to stderr in every format, as an annotation at the contract in GitHub output, and as a `warning` notification in SARIF output (`invocations[0].toolExecutionNotifications`). JSON output holds the diagnostics only.
+The configuration and baseline entries a setting judges (`unmatched-contract-entries`, `unchecked-contracts`, `unused-allowances`, `report-unused-suppressions`, `baseline-exact`, `baseline-reasons`) are written to stderr in every format, as annotations at the entry in GitHub output, and as notifications in SARIF output (`invocations[0].toolConfigurationNotifications`, with the setting as `descriptor.id`). An `error` among them fails the run (exit code `1`), which then did not execute successfully. An `import-boundaries` contract whose walks stop at their budget before every importer is judged ([`reach`](contracts/imports.md#import-boundaries)) is a warning of the run, written to stderr in every format, as an annotation at the contract in GitHub output, and as a `warning` notification in SARIF output (`invocations[0].toolExecutionNotifications`). `unchecked-contracts = "error"` makes it an error. JSON output holds the diagnostics, then one record for each of these conditions that fails the run.
 
 ## `heki`
 
@@ -113,7 +113,7 @@ Options:
           Show every individual `invalid-syntax` diagnostic in text output even when more than five files fail to parse or decode (by default, larger bursts are collapsed into a 1-line summary)
 
       --select <SELECT>
-          Comma-separated rule codes, prefixes, or slugs to enable
+          Comma-separated rule codes, prefixes, or slugs to enable. The declared contracts are checked besides them (`--ignore` turns a contract's rule off)
 
       --extend-select <EXTEND_SELECT>
           Additional rules to enable on top of defaults/config
@@ -531,7 +531,7 @@ Options:
           [possible values: auto, always, never]
 
       --select <SELECT>
-          Comma-separated rule codes, prefixes, or slugs to enable
+          Comma-separated rule codes, prefixes, or slugs to enable. The declared contracts are checked besides them (`--ignore` turns a contract's rule off)
 
       --extend-select <EXTEND_SELECT>
           Additional rules to enable on top of defaults/config
@@ -645,7 +645,7 @@ Options:
           [possible values: auto, always, never]
 
       --select <SELECT>
-          Comma-separated rule codes, prefixes, or slugs to enable
+          Comma-separated rule codes, prefixes, or slugs to enable. The declared contracts are checked besides them (`--ignore` turns a contract's rule off)
 
       --extend-select <EXTEND_SELECT>
           Additional rules to enable on top of defaults/config
@@ -820,7 +820,7 @@ Arguments:
 
 Options:
       --select <SELECT>
-          Comma-separated rule codes, prefixes, or slugs to enable
+          Comma-separated rule codes, prefixes, or slugs to enable. The declared contracts are checked besides them (`--ignore` turns a contract's rule off)
       --extend-select <EXTEND_SELECT>
           Additional rules to enable on top of defaults/config
       --ignore <IGNORE>

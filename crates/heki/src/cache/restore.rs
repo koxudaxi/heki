@@ -200,17 +200,14 @@ struct Before {
     glance: Glance,
     name: String,
     functions: usize,
-    imported: Vec<[Option<String>; 2]>,
     marks: Vec<u32>,
 }
 
-/// The check of a file in the findings: its reports and withheld reports, its functions, and
-/// what its imports may load.
+/// The check of a file in the findings: its reports, its withheld reports, and its functions.
 struct FileCheck {
     diags: Vec<Diagnostic>,
     withheld: Vec<Diagnostic>,
     functions: usize,
-    imported: Vec<[Option<String>; 2]>,
 }
 
 /// The findings of `heki check` over `sources` from the analysis the run of `run.key`'s settings
@@ -316,7 +313,6 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
             shown_places,
             example_digest,
             functions,
-            imported,
         } = entry;
         let summary = summary.into_summary();
         let path = summary.path.clone();
@@ -353,7 +349,6 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
                 glance,
                 name,
                 functions,
-                imported,
                 marks: stored.marks,
             },
         );
@@ -427,7 +422,6 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
                 diags,
                 withheld,
                 functions: was.functions,
-                imported: was.imported.clone(),
             },
         );
     }
@@ -435,13 +429,12 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
     for (path, outcome) in outcomes {
         checks.remove(&path);
         if let Some(outcome) = outcome
-            && let Some(unit) = outcome.unit
+            && let Some(functions) = outcome.functions
         {
             let check = FileCheck {
                 diags: outcome.diagnostics,
                 withheld: outcome.withheld,
-                functions: unit.functions,
-                imported: unit.imported,
+                functions,
             };
             checks.insert(path, check);
         }
@@ -522,9 +515,11 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
         _ => heki_rules::unjudged_importers(env, ws.index(), ws.declarations(), ws.selection())
             .map_err(|_| "the import walks did not judge")?,
     };
-    let imports = heki_rules::project::import_candidates_of(
-        (checks.iter()).map(|(path, c)| (path.as_path(), c.imported.iter().cloned())),
+    let imports = heki_rules::project::import_candidates(
+        env,
         ws.index(),
+        ws.declarations(),
+        run.whole_project,
     );
     let hook_notes = crate::check::attr_hook_notes_of(run.selection, || {
         crate::check::hook_places_in(ws.index(), &|path, place| {
@@ -536,12 +531,11 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
     });
     let functions = checks.values().map(|c| c.functions).sum();
     let (mut diags, mut withheld) = (Vec::new(), Vec::new());
-    // The functions and the imported names of each file.
-    let mut units = FxHashMap::default();
+    let mut functions_of = FxHashMap::default();
     for (path, check) in checks {
         diags.extend(check.diags);
         withheld.extend(check.withheld);
-        units.insert(path, (check.functions, check.imported));
+        functions_of.insert(path, check.functions);
     }
     let found = Findings {
         hook_notes,
@@ -641,19 +635,18 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
                     imports: (imports_now.get(path).copied())
                         .unwrap_or_else(|| was.map_or(0, |b| b.glance.imports)),
                 };
-                let unit = units.get(path);
+                let functions = functions_of.get(path);
                 let entry = Kept::New(Box::new(FileEntry {
                     // None for a file heki cannot read now.
                     digest: digests.get(path.as_path()).cloned(),
-                    parsed: unit.is_some(),
+                    parsed: functions.is_some(),
                     summary: StoredSummary::of(summary),
                     summary_reads: Reads::of(ws.summary_reads_known(path)),
                     pass1: (pass1.get(summary.module_name.as_str())).map(|d| Cow::Borrowed(&**d)),
                     patches_builtins: ws.patches_builtins(path),
                     shown_places: ws.shown_places(path),
                     example_digest: ws.example_digest(path),
-                    functions: unit.map_or(0, |u| u.0),
-                    imported: unit.map(|u| u.1.clone()).unwrap_or_default(),
+                    functions: functions.map_or(0, |&n| n),
                 }));
                 (glance, entry)
             }

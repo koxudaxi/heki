@@ -21,7 +21,7 @@ fn project(name: &str, config: &str) -> Project {
 fn reports(p: &Project, rule: &str) -> Vec<(String, u64, String)> {
     let (code, stdout, stderr) = p.check(&["--select", rule, "--output-format", "json"]);
     assert!(code == 0 || code == 1, "{stdout}{stderr}");
-    let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let diags: Vec<Value> = common::of_selected(serde_json::from_str(&stdout).unwrap(), rule);
     diags
         .iter()
         .map(|d| {

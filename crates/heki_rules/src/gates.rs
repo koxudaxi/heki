@@ -48,7 +48,7 @@ fn stances_of(config: &HekiConfig, kind: &str) -> Vec<Stance> {
 }
 
 /// `name` of the contract at `index` of `kind`.
-fn name_of<'c>(config: &'c HekiConfig, kind: &str, index: usize) -> Option<&'c str> {
+pub(crate) fn name_of<'c>(config: &'c HekiConfig, kind: &str, index: usize) -> Option<&'c str> {
     let name = match kind {
         "write-owners" => &config.write_owners.get(index)?.name,
         "read-owners" => &config.read_owners.get(index)?.name,

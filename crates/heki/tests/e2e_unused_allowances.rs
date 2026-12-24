@@ -272,7 +272,7 @@ fn a_contract_whose_rule_does_not_run_is_not_judged() {
     );
     let text = p.read("pyproject.toml").replace(
         "select = [\"MUT201\", \"MUT203\", \"MUT204\"]",
-        "select = [\"MUT203\"]",
+        "ignore = [\"MUT201\"]",
     );
     p.write("pyproject.toml", &text);
     let (_, _, stderr) = p.heki(&["check"]);
