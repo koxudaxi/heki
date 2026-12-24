@@ -21,14 +21,14 @@ version, run `heki baseline upgrade` once
 
 ### Changed
 
-- `EFF101`, `EFF105`, `EFF102`, and `EFF103` follow a function through a project decorator whose wrapper calls it on every path to a return, and through `tenacity.retry`, `backoff.on_exception`, `backoff.on_predicate`, `stamina.retry`, `transaction.atomic`, and an OpenTelemetry span. Such reports were heuristic and are now exact, so `heki check` can fail on them.
-- Constructing a pydantic model, and `model_validate`, `model_validate_json`, `model_validate_strings`, `parse_obj`, and `parse_raw`, run the validators of the model. Rules and contracts see what a validator does. A snapshot (`MUT103`) may show new effects once.
-- `EFF103` no longer reports by default a loop over the batches a project function gives (`for batch in chunked(ids, 500)`). It reports a loop over `itertools.batched(ids, 1)`, whose batches hold one item each.
-- A bare `@computed_field` of pydantic makes a property of the function: reading the attribute runs it.
+- `EFF101`, `EFF105`, `EFF102`, and `EFF103` follow a function through a project decorator that returns one wrapper calling it on every path to a return, and through `tenacity.retry` and `transaction.atomic` with options of their own library. Such reports were heuristic and are now exact, so `heki check` can fail on them.
+- Constructing a pydantic model, and `model_validate`, `model_validate_json`, `model_validate_strings`, `parse_obj`, and `parse_raw`, may run the validators of the model. Rules report what a validator does as heuristic, and contracts see it. A snapshot (`MUT103`) may show new effects once.
+- `EFF103` no longer reports by default a loop over the slices a project function cuts (`for batch in chunked(ids, 500)`), or over the lists it takes with `islice` until one is empty. It reports a loop over `itertools.batched(ids, 1)`, whose batches hold one item each.
+- A bare `@computed_field` of pydantic makes a property of the function. Reading the attribute runs it, which rules report as heuristic.
 
 ### Fixed
 
-- A decorator is known by the binding its `def` reads. Where the class body, a function around it or a second statement of the module binds the name `functools`, `staticmethod` or another decorator's name again, heki no longer takes it for the library's. `@functools.wraps` without a call is not followed either.
+- A decorator whose name is bound twice, by a second statement of the module, the class body or a function around the `def`, is no longer taken for the library's: no exact report goes through it. `@functools.wraps` without a call is not followed either.
 - `heki check --since REF` no longer stops at "No changed Python files" when the change only deletes or moves Python files, or edits only the configuration, an included file, the baseline or an ignore file.
 
 ## [0.37.0] - 2026-12-23

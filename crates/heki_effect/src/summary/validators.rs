@@ -2,36 +2,36 @@
 //! (`User(email=...)`) or of a class method that validates an input (`User.model_validate(data)`).
 
 use super::{Call, Extractor};
-use crate::resolver::{MODEL_BASES, ModelInput, Val, ValidatorRun};
+use crate::resolver::{FirstParam, MODEL_BASES, Val, Validator};
 use crate::{ArgOrigin, BoundCallee, NewArg, NewCond, NewKind};
-use heki_ir::{BlockId, InstKind, VarId};
+use heki_ir::{BlockId, InstKind};
 
 impl Extractor<'_> {
     /// The validators the call of the library function `symbol` may run
-    /// ([`crate::resolver::ProjectDecls::validators_run`]), each with whether it runs whenever
-    /// the call returns: not where the call may leave it out, or may build another class than
-    /// the one it names (`cls(...)`).
+    /// ([`crate::resolver::ProjectDecls::validators_run`]). Whether pydantic runs one depends on
+    /// the input and on the others, so heki never takes one for a call that is made.
     pub(super) fn validators_of(
         &self,
         bb: BlockId,
         symbol: &str,
         call: &Call<'_>,
-    ) -> Vec<(BoundCallee, bool)> {
-        let Some((class, named, input)) = self.validated(bb, symbol, call) else {
+    ) -> Vec<BoundCallee> {
+        let Some((class, new)) = self.validated(bb, symbol, call) else {
             return Vec::new();
         };
-        let bound = |run: ValidatorRun| {
-            // Of what pydantic hands a validator, heki follows the new instance alone.
-            let params = if run.on_instance {
-                vec![self.made_instance(call, input == ModelInput::New)]
-            } else {
-                Vec::new()
-            };
-            let callee = run.validator;
-            (BoundCallee { callee, params }, run.always && named)
+        let runs = self.cx.project.validators_run(&class);
+        let new = new && !runs.iter().any(|(_, v)| v.wraps);
+        // Of what pydantic hands a validator, heki follows the new instance alone.
+        let params = |v: &Validator| match v.first {
+            FirstParam::Instance => vec![self.made_instance(call, new)],
+            FirstParam::Class | FirstParam::Argument => Vec::new(),
         };
-        let runs = self.cx.project.validators_run(&class, input);
-        runs.into_iter().map(bound).collect()
+        (runs.into_iter())
+            .map(|(callee, v)| BoundCallee {
+                callee,
+                params: params(v),
+            })
+            .collect()
     }
 
     /// What a construction binds to the `self` of a method run on the object it makes: a new
@@ -53,34 +53,26 @@ impl Extractor<'_> {
         }
     }
 
-    /// The project class whose instance the call builds, whether the call names it, and what it
-    /// builds it from.
-    fn validated(
-        &self,
-        bb: BlockId,
-        symbol: &str,
-        call: &Call<'_>,
-    ) -> Option<(String, bool, ModelInput)> {
-        let names = |v: VarId| matches!(self.val(v), Some(Val::Ref(_)));
+    /// The project class the call validates an input for, and whether that input is no instance
+    /// of the class, which pydantic would hand on.
+    fn validated(&self, bb: BlockId, symbol: &str, call: &Call<'_>) -> Option<(String, bool)> {
         if let Some(class) = &call.constructs {
-            let named = call.value.or(call.recv_var).is_some_and(names);
-            return Some((class.clone(), named, ModelInput::New));
+            // `object.__new__(User)` validates nothing.
+            return (!symbol.ends_with(".__new__")).then(|| (class.clone(), true));
         }
         let method =
             (MODEL_BASES.iter()).find_map(|base| symbol.strip_prefix(base)?.strip_prefix('.'))?;
-        let input = match method {
-            "model_validate_json" | "model_validate_strings" => ModelInput::New,
-            // An option of `parse_raw` lets it unpickle an instance.
-            "parse_raw" if call.kwargs.is_empty() => ModelInput::New,
-            "model_validate" | "parse_obj" if self.passes_a_dict(bb, call) => ModelInput::New,
-            "model_validate" | "parse_obj" | "parse_raw" => ModelInput::Unknown,
+        let new = match method {
+            "model_validate_json" | "model_validate_strings" | "parse_raw" => true,
+            "model_validate" | "parse_obj" => self.passes_a_dict(bb, call),
             _ => return None,
         };
-        let recv = call.recv_var?;
-        let (Val::Ref(class) | Val::Class(class) | Val::Inst(class, _)) = self.val(recv)? else {
+        let (Val::Ref(class) | Val::Class(class) | Val::Inst(class, _)) =
+            self.val(call.recv_var?)?
+        else {
             return None;
         };
-        Some((class.clone(), names(recv), input))
+        Some((class.clone(), new))
     }
 
     /// Whether the input the call passes first is a dict for certain, so no instance of the model:

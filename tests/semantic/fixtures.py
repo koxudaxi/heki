@@ -1346,7 +1346,7 @@ async def handler_through_decorators_tp() -> None:
 
 
 async def handler_model_construction_tp(name: str) -> None:
-    # EXPECT: EFF101 (building the model runs the validator of its required field)
+    # EXPECT: EFF101 (building the model runs the validator of its field)
     CheckedName(name=name)
 
 

@@ -26553,44 +26553,38 @@ fn many_returns_of_one_wrapper_stay_linear() {
     );
 }
 
-/// Two validators of many fields, on a model built at many calls: the fields are compared once
-/// for the class.
+/// Many methods of one class, each under a decorator of a name of its own that the class binds:
+/// whether the module's binding decorates one is looked up, not searched for.
 #[test]
-fn many_constructions_of_a_model_with_many_validated_fields_stay_linear() {
-    let shape = |n: usize| {
-        let fields = |prefix: &str| {
-            let named: Vec<String> = (0..n).map(|i| format!("\"{prefix}{i}\"")).collect();
-            named.join(", ")
-        };
-        let mut lines = vec![
-            "import time".to_owned(),
-            "from pydantic import BaseModel, field_validator".to_owned(),
-            "class Wide(BaseModel):".to_owned(),
-        ];
-        for prefix in ["a", "b"] {
-            for i in 0..n {
-                lines.push(format!("    {prefix}{i}: str"));
-            }
-            lines.push(format!("    @field_validator({})", fields(prefix)));
-            lines.push("    @classmethod".to_owned());
-            lines.push(format!("    def check_{prefix}(cls, value):"));
-            lines.push("        time.sleep(1)".to_owned());
-            lines.push("        return value".to_owned());
-        }
+fn many_decorator_names_bound_in_one_class_stay_linear() {
+    let timed = |n: usize| {
+        let mut lines = vec!["import time".to_owned(), "class Many:".to_owned()];
         for i in 0..n {
-            lines.push(format!("async def build_{i}(data):"));
-            lines.push("    Wide(**data)".to_owned());
+            lines.push(format!("    deco_{i} = print"));
+            lines.push(format!("    @deco_{i}"));
+            lines.push(format!("    def wait_{i}(self):"));
+            lines.push("        time.sleep(1)".to_owned());
         }
-        let p = Project::new(&format!("bounds_validated_fields_{n}"));
+        lines.push("async def handler(many: Many):".to_owned());
+        lines.push(format!("    many.wait_{}()", n - 1));
+        let p = Project::new(&format!("bounds_bound_decorators_{n}"));
         p.write("m.py", &(lines.join("\n") + "\n"));
-        p
+        let args = [
+            "check",
+            "--select",
+            "EFF101",
+            "--heuristic",
+            "--output-format",
+            "json",
+            ".",
+        ];
+        let started = std::time::Instant::now();
+        let out = run(&p, &args, &[0, 1]);
+        let elapsed = started.elapsed();
+        let found: Vec<Value> = serde_json::from_slice(&out).unwrap();
+        (found.len(), elapsed)
     };
-    let found = check_linear(2000, shape);
-    assert!(
-        found
-            .iter()
-            .any(|d| d["rule_code"] == "EFF101" && d["certainty"] == "exact")
-    );
+    assert_eq!(timed_linear(800, 8000, timed), (1, 1));
 }
 
 /// A model with as many validators as heki follows, built at many calls.

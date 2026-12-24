@@ -22,7 +22,7 @@ crates/heki_effect/src/resolver/fields.rs 2859
 crates/heki_effect/src/resolver/fixtures.rs 2861
 crates/heki_effect/src/resolver/getattr_exports.rs 2550
 crates/heki_effect/src/resolver/stores.rs 11393
-crates/heki_effect/src/summary.rs 17753
+crates/heki_effect/src/summary.rs 17752
 crates/heki_effect/src/tests.rs 3913
 crates/heki_effect/src/walks.rs 2658
 crates/heki_env/src/lib.rs 2884

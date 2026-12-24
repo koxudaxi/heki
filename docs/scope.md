@@ -737,7 +737,8 @@ async def handler(url: str) -> int:
 ### Metaprogramming and frameworks
 
 `__getattr__` proxies, metaclasses, classes created at run time, and framework machinery
-(validators, ORM lazy loading, dependency injection) are not modeled. heki has no
+(ORM lazy loading, dependency injection) are not modeled. Of pydantic, heki knows that building a
+model may run its validators, and reports what they do as heuristic. heki has no
 framework-specific rules.
 
 ### The target Python version
