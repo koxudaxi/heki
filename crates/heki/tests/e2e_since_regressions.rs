@@ -840,6 +840,45 @@ fn a_locked_run_leaves_out_a_project_file_added_beside_old_code() {
     assert_eq!((code, stdout), (1, locked), "{stderr}");
 }
 
+/// The first manifest of a member counts in a locked run only when its directory is new as well.
+#[test]
+fn a_locked_run_names_the_first_manifest_of_an_old_directory() {
+    let util = "import time\n\n\ndef pause():\n    time.sleep(1)\n";
+    let manifest = "[project]\nname = \"a\"\nversion = \"1\"\n";
+    let app = "import util\n\n\nasync def handler():\n    util.pause()\n";
+    let root = (
+        "pyproject.toml",
+        "[tool.uv.workspace]\nmembers = [\"packages/*\"]\n",
+    );
+    let r = Repo::new(
+        "first_manifest",
+        &[
+            root,
+            ("app.py", app),
+            ("packages/a/src/util/__init__.py", util),
+        ],
+    );
+    r.edit(&[("packages/a/pyproject.toml", manifest)]);
+    r.fails_on(&[], &["app.py:5:5: EFF101"]);
+    let stderr = r.passes(LOCKED);
+    assert!(
+        stderr.contains("what this change does to `packages/a/pyproject.toml` counts"),
+        "{stderr}"
+    );
+
+    // A file of that name was there, and no code.
+    let r = Repo::new(
+        "file_for_package",
+        &[root, ("app.py", app), ("packages/a", "notes\n")],
+    );
+    std::fs::remove_file(r.0.dir.join("packages/a")).unwrap();
+    r.edit(&[
+        ("packages/a/pyproject.toml", manifest),
+        ("packages/a/src/util/__init__.py", util),
+    ]);
+    r.fails_on(LOCKED, &["app.py:5:5: EFF101"]);
+}
+
 #[test]
 fn a_change_of_the_workspace_members_is_one_of_the_settings() {
     let workspace = |members: &str| format!("[tool.uv.workspace]\nmembers = [{members}]\n");
@@ -1144,4 +1183,39 @@ fn a_run_names_every_settings_file_the_change_edits() {
     r.edit(&[("app.py", CALLS), ("pyproject.toml", &of("ruff"))]);
     let stderr = r.fails_on(&[], &["app.py:5:5: EFF101"]);
     assert!(stderr.contains("edits `pyproject.toml`"), "{stderr}");
+}
+
+/// The workspace and build tables decide the names of modules and which files are shipped.
+#[test]
+fn a_run_names_an_edit_of_each_workspace_and_build_table() {
+    let project = "[project]\nname = \"t\"\n";
+    let r = Repo::new(
+        "tables",
+        &[("app.py", "x = 1\n"), ("pyproject.toml", project)],
+    );
+    for (table, is_named) in [
+        ("[tool.uv.workspace]\nmembers = [\"packages/*\"]", true),
+        ("[tool.pdm.workspace]\nmembers = [\"packages/*\"]", true),
+        ("[tool.hatch.envs.dev]\nworkspace.members = [\"lib\"]", true),
+        (
+            "[tool.hatch.build.targets.wheel]\nsources = [\"lib\"]",
+            true,
+        ),
+        ("[tool.setuptools.package-dir]\n\"\" = \"lib\"", true),
+        ("[tool.uv.build-backend.data]\npurelib = \"lib\"", true),
+        ("[tool.hatch.version]\npath = \"app.py\"", false),
+        ("[tool.pdm.scripts]\nstart = \"app.py\"", false),
+        ("[tool.uv.sources]\nlib = { path = \"lib\" }", false),
+    ] {
+        r.edit(&[
+            ("app.py", "x = 2\n"),
+            ("pyproject.toml", &format!("{project}\n{table}\n")),
+        ]);
+        let stderr = r.passes(&[]);
+        assert_eq!(
+            stderr.contains("this change edits `pyproject.toml`"),
+            is_named,
+            "{table}: {stderr}"
+        );
+    }
 }
