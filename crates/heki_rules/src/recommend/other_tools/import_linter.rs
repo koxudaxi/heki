@@ -442,13 +442,12 @@ impl Contract {
     /// None of the packages imports another.
     fn independence(&self) -> Result<ImportBoundaryRule, String> {
         let packages = self.required("modules")?;
-        if let Some(wild) = packages.iter().find(|m| m.contains('*')) {
-            return Err(format!("the wildcard in `{wild}`; not supported yet"));
+        match packages {
+            [one] if !one.contains('*') => return Err(format!("it names `{one}` alone")),
+            _ => {}
         }
-        if let [one] = packages {
-            return Err(format!("it names `{one}` alone"));
-        }
-        let packages: Vec<String> = packages.iter().map(|m| package(m)).collect();
+        let packages = packages.iter().map(|m| for_each_name(m));
+        let packages: Vec<String> = packages.collect::<Result<_, _>>()?;
         Ok(independent(String::new(), &packages))
     }
 

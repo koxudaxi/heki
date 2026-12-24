@@ -161,6 +161,7 @@ fn independent_packages_reach_none_of_the_others() {
         |more: &str| format!("type = independence\nmodules =\n    app.domain\n    app.web\n{more}");
     let two = apart("");
     let ignored = apart("ignored_imports = app.shared.u -> app.web.views\n");
+    let with_one_import = [&PLUGINS[..6], &[ONE_IMPORT]].concat();
     check_all(
         "independence",
         &[
@@ -190,7 +191,35 @@ fn independent_packages_reach_none_of_the_others() {
                 "",
                 "type = independence\nmodules = app.plugins.*\n",
                 BROKEN,
-                Left("the wildcard in `app.plugins.*`; not supported yet"),
+                Crossed,
+            ),
+            (
+                "wildcard_and_two_packages",
+                &with_one_import,
+                "",
+                "type = independence\nmodules =\n    app.plugins.*\n    app.web\n    app.domain\n",
+                BROKEN,
+                Crossed,
+            ),
+            (
+                "wildcard_of_any_script",
+                &[
+                    PLUGINS[0],
+                    ("app/plugins/棚.py", ""),
+                    ("app/plugins/倉庫.py", "import app.plugins.棚\n"),
+                ],
+                "",
+                "type = independence\nmodules = app.plugins.*\n",
+                BROKEN,
+                Crossed,
+            ),
+            (
+                "wildcard_apart",
+                &with_one_import,
+                "",
+                "type = independence\nmodules = app.plugins.*\n",
+                KEPT,
+                Holds,
             ),
         ],
     );

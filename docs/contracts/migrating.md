@@ -411,7 +411,7 @@ The options of a contract become these keys. `x` stands for a module of the file
 | `layers` | `layers` and `reach = "all"`. `a : b` is one layer, `{ modules = ["a.*", "b.*"] }`. An optional layer `(x)` is left out while the project does not have it |
 | `a \| b` in `layers` | one layer too, and a second table with `independent = ["a.*", "b.*"]`. In a container with a wildcard, two tables with `layers` that order `a` and `b` one way and the other, as `independent` keeps the containers apart too |
 | `containers` | a table for each container. `{name}` stands for the packages of a wildcard: `app.*` with the layer `api` is `"app.{name}.api.*"` ([One contract for each package](advanced.md#one-contract-for-each-package)) |
-| `independence` | `independent` and `reach = "all"` |
+| `independence` | `independent` and `reach = "all"`. `app.*` is `"app.{name}.*"`, an entry for each package |
 | `ignored_imports` | `exclude` pairs, with `unused-allowances = "error"`, or `"warning"` where `unmatched_ignored_imports_alerting` is `warn` |
 | `allowed_imports` | `exclude` pairs |
 | `x.**`, and `x.*` where the modules below count too | `x.?*`, every module below `x` |
@@ -439,9 +439,9 @@ the reason:
 - `acyclic_siblings`. [`IMP101`](../rules/import-cycle.md) reports import cycles.
 - The `exhaustive` of a `layers` contract, whose layers are converted.
   `heki inspect --contracts` lists the modules in no layer.
-- `layers` with fewer than two layers that the project has, and `independence` with one module or a
-  wildcard.
-- A container with two wildcards, or with one that names more than 256 packages.
+- `layers` with fewer than two layers that the project has, and `independence` with one module.
+- A container, or a module of `independence`, with two wildcards or with one that names more than 256
+  packages.
 - A contract type of a plugin or of `contract_types`, and one with an option heki has no key for.
 - One whose modules overlap in a way that no `exclude` says.
 
