@@ -204,7 +204,7 @@ impl Names<'_, '_> {
     fn made(&self, v: VarId) -> Option<&InstKind> {
         let held = self.scope.f.is_module_body && self.scope.f.var_name(v).is_some();
         let certain = !held || self.named_object(v, None)?.1;
-        Some(&self.scope.inst(self.scope.copy_root(v))?.kind).filter(|_| certain)
+        certain.then_some(&self.scope.inst(self.scope.copy_root(v))?.kind)
     }
 
     /// The decorator `value` holds, or each of a conditional one (`@a if c else b`), which is one
