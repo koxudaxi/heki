@@ -50,6 +50,9 @@ pub(crate) fn run(args: &RecommendArgs) -> Result<ExitCode> {
     let read = path.as_deref().map(ReadBaseline::of).transpose()?;
     let (baseline, digest) = read.map(|read| (read.entries, read.digest)).unzip();
     let surroundings = Surroundings::read(&sources, &shown_text)?;
+    for line in surroundings.left_to_other_tools() {
+        eprintln!("{line}");
+    }
     let cache = Cache::of(&args.cache, &sources.env).map(|cache| {
         let varies = varies(args, &styles, baseline.as_ref(), &surroundings);
         let key = Key::of(

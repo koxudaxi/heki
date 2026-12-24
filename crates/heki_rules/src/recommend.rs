@@ -18,6 +18,7 @@ mod commands;
 pub mod contracts;
 pub mod import_walls;
 mod narrowing;
+pub mod other_tools;
 pub mod premises;
 pub mod rules;
 mod scopes;
@@ -200,6 +201,8 @@ pub struct Surroundings {
     snapshot_saved: bool,
     /// The type checker the project configures.
     type_checker: types::TypeChecker,
+    /// The import contracts the project declares in another tool.
+    other_tool: other_tools::Found,
 }
 
 impl Surroundings {
@@ -212,7 +215,14 @@ impl Surroundings {
             left_out: left_out(project, shown)?,
             snapshot_saved: project.env.root.join(crate::SNAPSHOT_FILE).is_file(),
             type_checker: types::type_checker(&project.env.root, shown),
+            other_tool: other_tools::Found::read(project),
         })
+    }
+
+    /// What a person should know of contracts in another tool's file that the advice leaves out,
+    /// one line each.
+    pub fn left_to_other_tools(&self) -> Vec<String> {
+        self.other_tool.told.clone()
     }
 }
 
@@ -284,6 +294,9 @@ pub struct RecommendReport {
     /// The import walls the package structure shows; `null` when the configuration hides what
     /// crosses one or changes what one judges, as a note says.
     pub import_walls: Option<import_walls::ImportWalls>,
+    /// The other tool whose import contracts the project declares; `null` without one, and when
+    /// `import_walls` is.
+    pub other_tool: Option<other_tools::OtherTool>,
     /// The accesses heki cannot tie to a class that keep blocks at `unresolved = "ignore"`, each
     /// site once.
     pub contract_blockers: contracts::ContractBlockers,
@@ -469,6 +482,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         left_out: (left_out, left_out_files),
         snapshot_saved,
         type_checker,
+        other_tool,
     } = surroundings;
     let explicit_snapshot = snapshot_option(&check_options);
     let has_effects = (discovery.snapshot.as_ref()).map(|s| s.functions.is_some());
@@ -538,7 +552,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     let (index, completed) = (&discovery.index, &discovery.decls);
     let unmatched_entries = crate::unmatched_entries(env, index, completed, &current)?;
     phase("Searching contract candidates");
-    let (generated, walls) = candidates(&discovery, &current)?;
+    let (generated, walls) = candidates(&discovery, &current, &other_tool)?;
     // The annotation trial builds its index from the discovery index's files: the discovery
     // index is gone afterwards.
     phase("Trying type annotations");
@@ -603,7 +617,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
                 label: RunLabel::SourceRootDiscovery,
             });
             let (project, generated, decls_after) =
-                under_source_roots(project.with_src(roots.clone())?, &current)?;
+                under_source_roots(project.with_src(roots.clone())?, &current, &other_tool)?;
             (project, generated, decls_after)
         }
         None => (project, (generated, walls), decls),
@@ -638,7 +652,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
             refused.retain(|entry| strict || entry.fails_by_default());
             left_out_of_trial = generated.leave_out(&refused);
             generated.read_members(run);
-            Ok(())
+            (walls.iter_mut()).try_for_each(|walls| walls.read_trial(run, &refused))
         };
         let (analyzed, kept, suppressed) =
             contract_runs.run_declaring(project, trial, &rules_run, read)?;
@@ -742,13 +756,13 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
             ..block::Additions::default()
         };
         wall.toml = block::render(&alone, &user, layout).toml;
-        // The short text has no word on why a wall is not ready.
-        let blocks = [
-            (&mut additions, wall.crossings.is_empty()),
-            (&mut short, wall.is_ready()),
-        ];
-        for (keys, _) in blocks.into_iter().filter(|(_, holds)| *holds) {
-            keys.contracts.push(table.clone());
+        if wall.crossings.is_empty() {
+            // The screen counts the contracts of another tool in one line, and has no word on why a
+            // wall is not ready.
+            let of_screen = wall.form != import_walls::WallForm::Converted && wall.is_ready();
+            for keys in std::iter::once(&mut additions).chain(of_screen.then_some(&mut short)) {
+                keys.contracts.push(table.clone());
+            }
         }
     }
     let block = block::render(&additions, &user, layout);
@@ -794,6 +808,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         rules,
         contracts: section.advice(),
         contracts_not_shown: section.not_shown,
+        other_tool: (walls.as_ref().ok()).and_then(|walls| walls.other_tool.clone()),
         private_left_out: section.private_left_out,
         import_walls: walls.ok(),
         contract_blockers: section.blockers,
@@ -876,7 +891,11 @@ type Candidates = (
 );
 
 /// The contract candidates of the project a discovery run analyzed.
-fn candidates(discovery: &Indexed, current: &RuleSelection) -> Result<Candidates, RecommendError> {
+fn candidates(
+    discovery: &Indexed,
+    current: &RuleSelection,
+    other_tool: &other_tools::Found,
+) -> Result<Candidates, RecommendError> {
     let env = &discovery.project.env;
     let index = &discovery.index;
     let declared = crate::declared_contracts(env, index, &discovery.decls, current)?;
@@ -890,9 +909,9 @@ fn candidates(discovery: &Indexed, current: &RuleSelection) -> Result<Candidates
         })
         .map(|f| f.path.as_path())
         .collect();
-    let every = discovery_selection(&env.cfg.lint, current)?;
-    let withheld = import_walls::withheld(&discovery.project, (current, &every));
-    let walls = withheld.map_or_else(|| Ok(import_walls::ImportWalls::of(discovery)), Err);
+    let withheld = import_walls::withheld(&env.cfg, current);
+    let walls = || import_walls::ImportWalls::of(discovery, other_tool.here.as_ref());
+    let walls = withheld.map_or_else(|| Ok(walls()), Err);
     let facts = (index, &*discovery.decls);
     let generated = contracts::generate(facts, &env.kb, &env.cfg, &declared, current, &apart);
     Ok((generated, walls))
@@ -909,11 +928,12 @@ type UnderSourceRoots = (Project, Candidates, ProjectDeclarations);
 fn under_source_roots(
     project: Project,
     current: &RuleSelection,
+    other_tool: &other_tools::Found,
 ) -> Result<UnderSourceRoots, RecommendError> {
     let decls = project.declarations();
     let selection = discovery_selection(&project.env.cfg.lint, current)?;
     let discovery = Indexed::build_declared(project, selection, None, Facts::Recommend, &decls)?;
-    let generated = candidates(&discovery, current)?;
+    let generated = candidates(&discovery, current, other_tool)?;
     let Indexed { project, index, .. } = discovery;
     drop(index);
     Ok((project, generated, decls))

@@ -385,6 +385,49 @@ fn importers_left_by_a_count_alone_are_told() {
     );
 }
 
+/// Contracts that differ in their importers alone share a walk, and in the run that counts what heki
+/// cannot resolve so do those that differ in `unresolved`: each counts, and leaves, what it does
+/// alone.
+#[test]
+fn contracts_that_share_a_walk_count_what_each_does_alone() {
+    let p = Project::new("coverage_shared");
+    p.write("c/__init__.py", "")
+        .write("c/m499.py", "import json\n__import__(input())\n");
+    for i in 0..499 {
+        p.write(&format!("c/m{i}.py"), &format!("import c.m{}\n", i + 1));
+    }
+    let told = |config: &str| -> BTreeSet<String> {
+        p.write("heki.toml", config);
+        let report = inspected(&p, &[]);
+        let contracts = report["contracts"].as_array().unwrap().iter();
+        let counts = contracts.map(|c| format!("{} {:?}", c["name"], numbers(c)));
+        let mut told: BTreeSet<String> = counts.collect();
+        for args in [&["check"][..], &["inspect", "--contracts"]] {
+            let (_, _, err) = p.heki(args);
+            let left = err
+                .lines()
+                .filter(|line| line.contains("reached their budget"));
+            told.extend(left.map(|line| format!("{}: {line}", args[0])));
+        }
+        told
+    };
+    let contracts = [
+        ("all", "c.*", ""),
+        ("some", "c.m4*", ""),
+        ("open", "c.*", "unresolved = \"report\"\n"),
+    ]
+    .map(|(name, importers, more)| {
+        format!(
+            "[[import-boundaries]]\nname = \"{name}\"\nimporters = [\"{importers}\"]\n\
+             forbid-imports = [\"json\"]\nreach = \"all\"\n{more}"
+        )
+    });
+    let alone: BTreeSet<String> = contracts.iter().flat_map(|c| told(c)).collect();
+    let left = alone.iter().filter(|line| line.contains("budget")).count();
+    assert!(left >= 4, "{alone:#?}");
+    assert_eq!(told(&contracts.concat()), alone);
+}
+
 /// An import of a module the project does not have is checked by a contract that forbids imports,
 /// and not by one that only lists what it allows. So is an import by one of several names.
 #[test]

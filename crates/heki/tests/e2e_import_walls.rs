@@ -6,7 +6,7 @@
 mod common;
 
 use common::{Project, repo_file};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 /// Modules by path, each with the modules it imports and the number of functions it defines.
@@ -701,10 +701,6 @@ fn no_wall_is_proposed_where_the_configuration_changes_what_it_reports() {
             "the configuration ignores IMP201",
         ),
         (
-            "[lint.per-file-ignores]\n\"app/core/a.py\" = [\"IMP\"]\n".to_owned(),
-            "`per-file-ignores` hides IMP201 in app/core/a.py",
-        ),
-        (
             "[import-boundaries-defaults]\nunresolved = \"report\"\n".to_owned(),
             "`import-boundaries-defaults` changes what a contract judges",
         ),
@@ -716,6 +712,16 @@ fn no_wall_is_proposed_where_the_configuration_changes_what_it_reports() {
         let notes = report["notes"].as_array().unwrap();
         assert!(notes.iter().any(|n| *n == note), "{notes:?}");
     }
+    // A wall whose reports are hidden is rejected, whatever becomes of the others.
+    p.write(
+        "heki.toml",
+        "[lint.per-file-ignores]\n\"app/core/a.py\" = [\"IMP\"]\n",
+    );
+    let walls = &recommended(&p)["import_walls"];
+    assert_eq!(walls["walls"], json!([]));
+    let rejected = walls["rejected"][0].as_str().unwrap();
+    let why = ": `per-file-ignores` hides IMP201 in app/core/a.py";
+    assert!(rejected.ends_with(why), "{rejected}");
     // What hides no crossing of a wall withholds none.
     for config in [
         "[lint.per-file-ignores]\n\"tests/**\" = [\"IMP\"]\n",
@@ -762,6 +768,24 @@ fn recommend_puts_a_kept_wall_in_the_block_and_leaves_out_a_declared_one() {
         ),
         "{content}"
     );
+    // Accepting the imports the wall allows says the same, accepting others does not.
+    for (accepts, declared) in [
+        (
+            "exclude = [{ importer = \"app.core.*\", imported = \"app.core.*\" }]",
+            1,
+        ),
+        (
+            "exclude = [{ importer = \"app.core.*\", imported = \"app.p0.*\" }]",
+            0,
+        ),
+        ("allow-imports = [\"app.core.*\", \"app.p0.*\"]", 0),
+    ] {
+        let table = "[[import-boundaries]]\nname = \"own\"\nimporters = [\"app.core.*\"]\n\
+                     forbid-imports = [\"app.*\"]\n";
+        p.write("heki.toml", &format!("{table}{accepts}\n"));
+        let report = recommended(&p);
+        assert_eq!(report["import_walls"]["declared"], declared, "{accepts}");
+    }
 }
 
 #[test]

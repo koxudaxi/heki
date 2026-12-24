@@ -12389,6 +12389,123 @@ fn the_source_root_trial_tries_a_bounded_number_of_directories() {
     assert_eq!(report["config"]["src"].as_array().unwrap().len(), 8);
 }
 
+/// A project of `2.5 * contracts` modules, most of them on a chain of 100 imports, with contracts
+/// of import-linter: those `alike` differ in their source alone, the others also in the module
+/// they forbid and the import they ignore. Only the last one is crossed, at the end of the chain
+/// its source starts.
+fn converted_contracts(contracts: usize, alike: bool) -> Project {
+    let p = Project::new(&format!("bounds_recommend_converted_{alike}_{contracts}"));
+    p.write("app/__init__.py", "");
+    for i in 0..contracts * 5 / 2 {
+        let next = match i + 1 {
+            last if last % 100 == 0 => String::new(),
+            next => format!("import app.m{next}\n"),
+        };
+        p.write(&format!("app/m{i}.py"), &next);
+    }
+    let mut ini = "[importlinter]\nroot_package = app\n".to_owned();
+    for i in 0..contracts {
+        let (source, forbidden, ignored) = match (i + 1 == contracts, alike) {
+            (true, _) => (0, 99, String::new()),
+            (_, true) => (i, contracts * 2, String::new()),
+            (_, false) => {
+                let ignored = format!("ignored_imports = app.m{i} -> app.m{}\n", i + 1);
+                (i, i + contracts * 5 / 4, ignored)
+            }
+        };
+        ini.push_str(&format!(
+            "[importlinter:contract:{i}]\nname = c{i}\ntype = forbidden\nsource_modules = \
+             app.m{source}\nforbidden_modules = app.m{forbidden}\n{ignored}"
+        ));
+    }
+    p.write(".importlinter", &ini);
+    p
+}
+
+/// Contracts of import-linter over many modules are judged by one run, in a time that grows with
+/// them.
+#[test]
+fn thousands_of_converted_contracts_are_judged_by_one_run() {
+    for alike in [false, true] {
+        timed_linear(200, 2_000, |contracts| {
+            let p = converted_contracts(contracts, alike);
+            let started = std::time::Instant::now();
+            let report = recommend(&p);
+            let took = started.elapsed();
+            let walls = report["import_walls"]["walls"].as_array().unwrap();
+            assert_eq!(walls.len(), contracts, "alike: {alike}");
+            let crossed: Vec<&Value> = (walls.iter())
+                .filter(|w| w["crossings"] != json!([]))
+                .map(|w| &w["entry"]["name"])
+                .collect();
+            assert_eq!(crossed, [&json!(format!("c{}", contracts - 1))]);
+            ((), took)
+        });
+    }
+}
+
+/// The contracts of import-linter in `contracts`, by the option lines of each.
+fn import_linter(contracts: impl Iterator<Item = String>) -> String {
+    let head = "[importlinter]\nroot_package = app\n".to_owned();
+    contracts.enumerate().fold(head, |ini, (i, options)| {
+        format!("{ini}[importlinter:contract:{i}]\nname = c{i}\n{options}")
+    })
+}
+
+/// The seconds `heki recommend` takes over `p`, and how many of its walls imports cross.
+fn crossed_walls(p: &Project) -> (usize, std::time::Duration) {
+    let started = std::time::Instant::now();
+    let report = recommend(p);
+    let walls = report["import_walls"]["walls"].as_array().unwrap();
+    let crossed = walls.iter().filter(|w| w["crossings"] != json!([]));
+    (crossed.count(), started.elapsed())
+}
+
+/// Contracts over the same modules that one import crosses are walked once for all, also to find
+/// an import the walks do not follow: here thousands of them share a chain of as many modules.
+#[test]
+fn an_import_crossing_one_of_many_contracts_makes_no_walk_for_each() {
+    let crossed = timed_linear(300, 3_000, |n| {
+        let p = Project::new(&format!("bounds_recommend_one_crossed_{n}"));
+        p.write("app/__init__.py", "").write("app/end.py", "");
+        for i in 0..n {
+            let next = if i + 1 < n {
+                format!("import app.h{}\n", i + 1)
+            } else {
+                String::new()
+            };
+            let end = if i == 0 { "import app.end\n" } else { "" };
+            p.write(&format!("app/h{i}.py"), &next);
+            p.write(&format!("app/m{i}.py"), &format!("import app.h0\n{end}"));
+        }
+        let options = |i| {
+            format!("type = forbidden\nsource_modules = app.m{i}\nforbidden_modules = app.end\n")
+        };
+        p.write(".importlinter", &import_linter((0..n).map(options)));
+        crossed_walls(&p)
+    });
+    assert_eq!(crossed, (1, 1));
+}
+
+/// Each contract that protects a module judges every other module of the package: the trial keeps
+/// how many, and asks once per module which reports the configuration hides.
+#[test]
+fn contracts_that_judge_every_module_keep_no_file_of_each() {
+    let crossed = timed_linear(400, 4_000, |n| {
+        let p = Project::new(&format!("bounds_recommend_protected_{n}"));
+        p.write("app/__init__.py", "");
+        for i in 0..n {
+            p.write(&format!("app/m{i}.py"), "");
+        }
+        let options = |i| {
+            format!("type = protected\nprotected_modules = app.m{i}\nallowed_importers = app.m0\n")
+        };
+        p.write(".importlinter", &import_linter((1..n).map(options)));
+        crossed_walls(&p)
+    });
+    assert_eq!(crossed, (0, 0));
+}
+
 /// Thousands of dataclasses, each with attributes of names no other class has, written in one
 /// module and read in two others: a class pattern names no other class's names, so the pattern
 /// trial can try one for each class.
@@ -13783,6 +13900,28 @@ fn a_table_for_each_of_many_domains_grows_with_the_accesses() {
         p
     });
     assert_eq!(reported.len(), domains, "{reported:#?}");
+}
+
+/// Each layer below the top one is a contract of its own, which holds no copy of the table.
+#[test]
+fn thousands_of_layers_are_walked_without_a_table_for_each() {
+    let reports = timed_linear(400, 4_000, |layers| {
+        let p = Project::new(&format!("bounds_import_many_layers_{layers}"));
+        for l in 0..layers {
+            p.write(&format!("a/l{l}.py"), "");
+        }
+        p.write("a/__init__.py", "")
+            .write(&format!("a/l{}.py", layers - 1), "import a.l0\n");
+        let listed: Vec<String> = (0..layers).map(|l| format!("\"a.l{l}\"")).collect();
+        let listed = listed.join(", ");
+        p.write(
+            "heki.toml",
+            &format!("[[import-boundaries]]\nname = \"l\"\nlayers = [{listed}]\nreach = \"all\"\n"),
+        );
+        let started = std::time::Instant::now();
+        (check(&p).len(), started.elapsed())
+    });
+    assert_eq!(reports, (1, 1));
 }
 
 /// The walks that judge which allowance entries of a contract its importers use share one

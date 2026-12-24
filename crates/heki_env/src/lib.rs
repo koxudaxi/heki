@@ -11,6 +11,7 @@ pub mod flags;
 mod fold;
 pub mod glob;
 mod import_boundary;
+pub mod ini;
 mod inline_suppressions;
 mod layers;
 mod levels;
@@ -1069,9 +1070,8 @@ pub enum CopySanitizerSetting {
     Depth(String),
 }
 
-/// The keys whose entries name a contract of `kind` without `name`: the first that is not
-/// empty. An import boundary without `importers` (every module) is named by its `layers`, its
-/// `independent`, or its `entry-packages`.
+/// The keys whose entries name a contract of `kind` without `name`: the first that is not empty.
+/// An import boundary without `importers` is named by `layers`, `independent` or `entry-packages`.
 pub(crate) fn subject_keys(kind: &str) -> &'static [&'static str] {
     match kind {
         "effect-boundaries" => &["scopes"],

@@ -8,6 +8,7 @@ mod common;
 
 use common::Project;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 /// `heki check --output-format json`: the reports, each as `path:line CODE qualname target`.
 fn reports(p: &Project) -> Vec<String> {
@@ -1169,6 +1170,56 @@ reach = "all"
     p.write("pkg/y.py", "import pkg.mid\n");
     p.write("pkg/mid.py", "import pkg.legacy\n");
     assert_eq!(reports(&p), ["pkg/y.py:1 IMP201 <module> pkg.legacy"]);
+}
+
+/// Contracts that differ in their importers alone share one walk, and each reports what it does
+/// alone: the walk of one enters no package holding all its importers, which another's may.
+#[test]
+fn contracts_walked_together_report_what_each_does_alone() {
+    let p = project("imports_reach_together", "");
+    for (path, text) in [
+        ("lib/__init__.py", ""),
+        // An importer of `lib.a` gets to `lib.end` through its own package, the others may.
+        ("lib/a/__init__.py", "import lib.end\n"),
+        ("lib/a/one.py", "import lib.mid\n"),
+        ("lib/a/two.py", ""),
+        ("lib/b/__init__.py", ""),
+        ("lib/b/one.py", "import lib.a.two\n"),
+        ("lib/b/two.py", "import lib.b.one\nimport lib.far\n"),
+        ("lib/mid.py", "import lib.a.two\nimport lib.far\n"),
+        ("lib/far.py", "import lib.near\n"),
+        ("lib/near.py", "import lib.end\n"),
+        ("lib/end.py", ""),
+    ] {
+        p.write(path, text);
+    }
+    let contract = |importers: &str, reach: &str| {
+        format!(
+            "[[tool.heki.import-boundaries]]\nname = \"{importers}\"\nimporters = \
+             [\"{importers}\"]\nforbid-imports = [\"lib.end\"]\nreach = \"{reach}\"\n"
+        )
+    };
+    // One report stands for every contract an import breaks.
+    let reported = |config: &str| -> BTreeSet<(String, String, String)> {
+        p.write("pyproject.toml", config);
+        let text = |value: &Value| value.as_str().unwrap().to_owned();
+        (diagnostics(&p).iter())
+            .flat_map(|d| {
+                let place = format!("{}:{}", text(&d["path"]), d["line"]);
+                let through = d["related"].to_string();
+                let contracts = d["contracts"].as_array().unwrap().iter();
+                let of = |c: &Value| (text(&c["name"]), place.clone(), through.clone());
+                contracts.map(of).collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    for reach in ["all", "import-time"] {
+        let contracts = ["lib.a.*", "lib.b.*", "lib.*", "lib.a.one", "lib.near"];
+        let contracts = contracts.map(|importers| contract(importers, reach));
+        let alone: BTreeSet<_> = contracts.iter().flat_map(|c| reported(c)).collect();
+        assert_eq!(alone.len(), 13, "{alone:#?}");
+        assert_eq!(reported(&contracts.concat()), alone, "{reach}");
+    }
 }
 
 /// The chain of imports `c.m0`, `c.m1`, and so on, `modules` long, the last importing `json`, under

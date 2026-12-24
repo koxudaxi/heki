@@ -25,13 +25,15 @@
 //! importer's walk, which may then find a longer one: that importer walks on its own.
 
 use super::{
-    CutChanges, Findings, Hop, ImportContracts, Reach, Run, cut_changes, cut_help, walks_imports,
+    CutChanges, Findings, Holders, Hop, ImportContracts, Reach, Run, cut_changes, cut_help,
+    walks_imports,
 };
+use crate::project::{Indexed, rel_posix};
 use crate::{CheckContext, RuleConfigError};
 use heki_effect::imports::{ImportGraph, ModuleRef, Timing};
-use heki_env::EntryPlace;
+use heki_env::{EntryPlace, ImportExclusion};
 use heki_ir::walk::dominators::{UNREACHED, immediate_dominators};
-use heki_ir::walk::{Answer, Budget, Visit, reach_breadth_first};
+use heki_ir::walk::{Answer, Budget, Closure, Join, Visit, reach_breadth_first};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -57,8 +59,13 @@ impl TargetCuts {
     }
 }
 
-/// What the walks from the importers of one contract share ([`Run::judge_walks`]).
+/// What the walks from the importers of one contract share, or of several that differ in their
+/// importers alone ([`Run::judge_walks`]).
 pub(super) struct SharedWalk {
+    /// The holders of the importers.
+    holders: Holders,
+    /// Whether the budgets sufficed for every target and its cuts.
+    complete: bool,
     /// The modules the walks from the importers reach, the importers first.
     nodes: Vec<ModuleRef>,
     node_of: FxHashMap<ModuleRef, u32>,
@@ -86,24 +93,20 @@ struct Toward {
 }
 
 impl SharedWalk {
-    /// The walks of contract `c` in `run` from every module the contract judges, whatever modules
-    /// a check reports on, so that `heki check` and the language server read the same answers.
-    pub(super) fn of(
-        run: &Run<'_, '_, '_>,
-        c: usize,
-        budget: &Budget,
-        cut_budget: Option<&Budget>,
-    ) -> Self {
+    /// The walks of contract `c` in `run` from every module it judges, `importers`, whatever
+    /// modules a check reports on, so that `heki check` and the language server read the same
+    /// answers.
+    fn of(run: &Run<'_, '_, '_>, c: usize, importers: &[u32], need_cuts: bool) -> Self {
         let graph = run.graph;
-        let holders = run.holders(c);
-        let importers = (0..graph.module_count())
-            .map(ModuleRef::Project)
-            .filter(|&m| run.contracts.judging(graph.name(m)).contains(&c));
+        let budget = &graph.budget("import_reach_tables");
+        let want_cuts = need_cuts && run.contracts.contracts[c].reach == Reach::ImportTime;
+        let cut_budget = want_cuts.then(|| graph.budget("import_cut_tables"));
+        let holders = Holders::of(graph, importers);
         let mut nodes = Vec::new();
         let mut listed: Vec<Vec<(Hop, ModuleRef)>> = Vec::new();
         let _ = reach_breadth_first::<_, ()>(
             budget,
-            importers,
+            importers.iter().copied().map(ModuleRef::Project),
             |k, next| {
                 let mut steps = Vec::new();
                 run.steps(c, k, |w| !holders.of_every(w), &mut steps, None);
@@ -128,8 +131,6 @@ impl SharedWalk {
         // By node, the nodes with a step into it, each with the place of its first such step: a
         // module importing another in many places lists it once.
         let mut listing: Vec<Vec<(u32, u32)>> = vec![Vec::new(); nodes.len()];
-        let want_cuts =
-            cut_budget.is_some() && run.contracts.contracts[c].reach == Reach::ImportTime;
         // For `reach = "import-time"`, every distinct `(from_node, site_index)` entering each
         // node, so split-site post-dominator graphs only visit edges inside `R(t)`.
         let mut listing_sites: Vec<Vec<(u32, usize)>> = if want_cuts {
@@ -213,8 +214,7 @@ impl SharedWalk {
             for (k, entry) in pending.drain(..) {
                 toward[k as usize].push(entry);
             }
-            if want_cuts {
-                let cut_budget = cut_budget.expect("want_cuts requires cut_budget");
+            if let Some(cut_budget) = &cut_budget {
                 target_cuts.push(build_target_cuts(
                     run,
                     &nodes,
@@ -248,8 +248,11 @@ impl SharedWalk {
                 }
             }
         }
+        let complete = !budget.spent() && target_cuts.iter().all(Option::is_some);
         targets.truncate(completed);
         Self {
+            holders,
+            complete,
             nodes,
             node_of,
             steps,
@@ -258,6 +261,22 @@ impl SharedWalk {
             reaches_incomplete,
             target_cuts,
         }
+    }
+
+    /// Whether the walks answer for `importers`, some of those they start from, as walks from
+    /// these alone would, whose chains enter no package holding them all: none here does.
+    fn answers_for(&self, graph: &ImportGraph<'_>, importers: &[u32]) -> bool {
+        let held = Holders::of(graph, importers);
+        let leads_on = |package: ModuleRef| {
+            let node = self.node_of.get(&package);
+            node.is_some_and(|&k| self.toward[k as usize].iter().any(|t| t.distance > 0))
+        };
+        let mut packages = held.0.keys().filter(|&&h| importers != [h]);
+        self.complete
+            && packages.all(|&h| {
+                let h = ModuleRef::Project(h);
+                !held.of_every(h) || self.holders.of_every(h) || !leads_on(h)
+            })
     }
 
     /// What node `k` knows of target `t`, when it leads there.
@@ -440,6 +459,79 @@ impl SharedWalk {
             module: self.nodes[target as usize],
             hops,
         })
+    }
+}
+
+impl Run<'_, '_, '_> {
+    /// The contracts `walking` in groups of those that differ in their importers alone, each with
+    /// every importer of the group.
+    fn alike(&self, walking: &[usize], importers: &[Vec<u32>]) -> Vec<(Vec<usize>, Vec<u32>)> {
+        let mut groups: BTreeMap<_, (Vec<usize>, Vec<u32>)> = BTreeMap::new();
+        for &c in walking {
+            let contract = &self.contracts.contracts[c];
+            // No two steps of a `layers` table are alike, and each would hold the whole table.
+            let key = if contract.layer.is_some() {
+                (Some(c), String::new())
+            } else {
+                let mut rule = self.cx.config.import_boundaries[contract.rule].clone();
+                (rule.name, rule.importers, rule.message) = Default::default();
+                (rule.exclude).retain(|entry| matches!(entry, ImportExclusion::Pair(_)));
+                (None, format!("{rule:?}"))
+            };
+            let (alike, all) = groups.entry(key).or_default();
+            alike.push(c);
+            all.extend(&importers[c]);
+        }
+        for (_, all) in groups.values_mut() {
+            all.sort_unstable();
+            all.dedup();
+        }
+        groups.into_values().collect()
+    }
+
+    /// The walks of the `reach` contracts `walking`, each from its importers (by contract)
+    /// before the module `end`, in the order of the modules, each reported when `checked` holds
+    /// its importer. The walks of a contract share one budget, as `heki check` and the language
+    /// server both ask them: a walk after the last checked module changes no answer before it.
+    /// Past the budget, the importers left are not judged: they are given back with each contract,
+    /// after the importers judged. Contracts that differ in their importers alone are walked once,
+    /// from the importers of all.
+    pub(super) fn judge_walks(
+        &mut self,
+        (walking, importers): (&[usize], &[Vec<u32>]),
+        end: u32,
+        checked: &dyn Fn(u32) -> bool,
+        need_cuts: bool,
+    ) -> Vec<(usize, Vec<u32>, Vec<u32>)> {
+        let graph = self.graph;
+        let first = self.out.len();
+        let mut walked = Vec::new();
+        for (alike, all) in self.alike(walking, importers) {
+            let shared = SharedWalk::of(self, alike[0], &all, need_cuts);
+            for &c in &alike {
+                let own = (alike.len() > 1 && !shared.answers_for(graph, &importers[c]))
+                    .then(|| SharedWalk::of(self, c, &importers[c], need_cuts));
+                let walk = own.as_ref().unwrap_or(&shared);
+                let budget = graph.budget("import_boundaries");
+                let (mut judged, mut left) = (Vec::new(), Vec::new());
+                for &m in importers[c].iter().take_while(|&&m| m < end) {
+                    // One budget for the searches of an importer's reports: past it, a report has
+                    // the contract's help alone. It is the importer's own, as only its check
+                    // spends it.
+                    let cut_budget = checked(m).then(|| graph.budget("import_cuts"));
+                    let findings = cut_budget
+                        .as_ref()
+                        .map_or(Findings::Skipped, Findings::Reported);
+                    let done = walk.judge(self, c, m, &budget, findings);
+                    if done { &mut judged } else { &mut left }.push(m);
+                }
+                walked.push((c, judged, left));
+            }
+        }
+        // As if the contracts were walked one after another.
+        self.out[first..].sort_by(|a, b| a.contracts.cmp(&b.contracts));
+        walked.sort_unstable();
+        walked
     }
 }
 
@@ -689,12 +781,11 @@ pub(crate) fn unjudged_importers(
     // The contracts of a table, of its layers or of the values of a name, are one to its reader: a
     // module that one of them leaves is left.
     let mut tables: BTreeMap<usize, [BTreeSet<u32>; 2]> = BTreeMap::new();
-    for (c, contract) in contracts.contracts.iter().enumerate() {
-        if contract.reach == Reach::Statement {
-            continue;
-        }
-        let (judged, left) = run.judge_walks(c, end, &|_| false, false);
-        let table = (cx.config.sources).written("import-boundaries", contract.rule);
+    let importers = contracts.importers_in(&graph);
+    let walks = (&contracts.walking()[..], &importers[..]);
+    for (c, judged, left) in run.judge_walks(walks, end, &|_| false, false) {
+        let rule = contracts.contracts[c].rule;
+        let table = (cx.config.sources).written("import-boundaries", rule);
         let [all_judged, all_left] = tables.entry(table).or_default();
         all_judged.extend(judged);
         all_left.extend(left);
@@ -713,6 +804,90 @@ pub(crate) fn unjudged_importers(
     };
     let found = tables.into_iter().map(of_table);
     Ok(found.filter(|contract| !contract.left.is_empty()).collect())
+}
+
+/// What one contract judges in a run.
+pub(crate) struct Judged {
+    /// How many modules it judges.
+    pub modules: usize,
+    /// The first file of them whose reports `per-file-ignores` hides.
+    pub hidden: Option<String>,
+    /// A module it does not allow that the imports the code writes lead its importers to. Where it
+    /// reports none, one of them is of a package holding the importer, which no walk enters.
+    pub leads_to: Option<String>,
+}
+
+/// What each contract of `run` judges.
+pub(crate) fn judged(run: &Indexed) -> Result<Vec<Judged>, RuleConfigError> {
+    let (env, index) = (&run.project.env, &run.index);
+    let (cfg, kb, soundness) = (&env.cfg, &env.kb, &env.soundness_kb);
+    let cx = CheckContext::of_declarations(cfg, kb, soundness, index, &run.decls, &run.selection);
+    let contracts = ImportContracts::new(cfg, None, Some(&run.decls))?;
+    let graph = ImportGraph::build(index.files.values(), &run.decls);
+    let importers = contracts.importers_in(&graph);
+    let hidden: Vec<Option<String>> = (0..graph.module_count())
+        .map(|m| rel_posix(graph.path(m), &env.root))
+        .map(|rel| (!run.selection.is_enabled_for("IMP201", &rel)).then_some(rel))
+        .collect();
+    let run = Run {
+        cx: &cx,
+        contracts: &contracts,
+        graph: &graph,
+        out: &mut Vec::new(),
+    };
+    let mut leads_to = vec![None; importers.len()];
+    for (alike, _) in run.alike(&contracts.walking(), &importers) {
+        let (ends, budget) = (Closure::new(), graph.budget("import_written_walks"));
+        for c in alike {
+            let mut judged = importers[c].iter();
+            leads_to[c] = judged.find_map(|&m| run.written_end((c, m), &ends, &budget));
+        }
+    }
+    let judged = importers.iter().zip(leads_to);
+    Ok(judged
+        .map(|(judged, leads_to)| Judged {
+            modules: judged.len(),
+            hidden: judged.iter().find_map(|&m| hidden[m as usize].clone()),
+            leads_to,
+        })
+        .collect())
+}
+
+impl Run<'_, '_, '_> {
+    /// A module that contract `c` does not allow and the module `m` leads to over the imports the
+    /// code writes: an import of `a.b` is none of `a`, though Python loads it first. Contracts that
+    /// differ in their importers alone share `ends`. A walk past its budget found none, as the
+    /// walks of a check report nothing for the importers left.
+    fn written_end(
+        &self,
+        (c, m): (usize, u32),
+        ends: &Closure<ModuleRef, End>,
+        budget: &Budget,
+    ) -> Option<String> {
+        let written = |k| {
+            let mut steps = Vec::new();
+            self.steps(c, k, |_| true, &mut steps, None);
+            (steps.into_iter()).filter_map(|(hop, w)| (!hop.parent).then_some(w))
+        };
+        let own = |k| End(written(k).find(|&w| self.disallows(c, w, None)));
+        let found = ends.ask(budget, ModuleRef::Project(m), own, |k, next| {
+            next.extend(written(k));
+        });
+        let end = found.map(|end| end.0).open_means(None)?;
+        Some(self.graph.name(end).to_owned())
+    }
+}
+
+/// A module that a contract does not allow, where one is reached.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct End(Option<ModuleRef>);
+
+impl Join for End {
+    fn join(&mut self, other: &Self) -> bool {
+        let grew = self.0.is_none() && other.0.is_some();
+        self.0 = self.0.or(other.0);
+        grew
+    }
 }
 
 #[cfg(test)]

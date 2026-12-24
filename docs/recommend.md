@@ -41,7 +41,8 @@ The default text holds five parts, each a repetition of fields of the JSON objec
   command that shows them, and another counts the other rules with reports here. When the keys add
   `src`, the rules among the keys are counted with it, and `heki check` shows their reports once
   the keys are added.
-- **Walls between packages**: at most 3 [import walls](#import-walls). For a wall that imports
+- **Walls between packages**: the [contracts of import-linter](#contracts-of-import-linter) in one
+  line, when the project has some, and at most 3 [import walls](#import-walls). For a wall that imports
   cross, the number of these imports and the first of them.
 - **Read-only parameters**: the number of [suggestion](#suggestions) groups heki is sure of, the
   command that applies them, and the first 3. With `--only-path` or `--only-private`, also how
@@ -438,12 +439,12 @@ such import. A wall that imports in at most three files cross is
 nearly kept (a `private` or `tests` wall that anything crosses is not shown at all): it stays out of the block, and the section of `--all` shows each crossing by file and line, how to
 remove them, and the table. An import that an inline suppression hides is a crossing too. Once
 nothing crosses the wall, `heki recommend` proposes its table in the block, with the `src` it
-needs. A wall crossed in more files, or with a module name the project reads two
-ways, is listed as rejected. A wall is a description of today: enable it when the team means it.
+needs. A wall crossed in more files, with a module name the project reads two
+ways, with an entry `heki check` refuses, or judging a file where `per-file-ignores` hides `IMP201`,
+is listed as rejected. A wall is a description of today: enable it when the team means it.
 
-A configuration that hides what crosses a wall, or changes what one judges, gets none, and a note
-says why: it ignores `IMP201`, in `ignore` or for a file of the project's own code in
-`per-file-ignores`, or it has an `import-boundaries-defaults` table.
+A configuration that hides what crosses any wall, or changes what each judges, gets none, and a note
+says why: it ignores `IMP201`, or it has an `import-boundaries-defaults` table.
 
 With fewer than three walls to enable, `heki init --contracts high` also enables one `write-owners`
 table: the public state that one module changes and most of the others read. It is the table of high
@@ -456,6 +457,23 @@ ownership tables are counted, and so is an `effect-boundaries` table of more tha
 
 The `exclude` of an entry wall names the modules that import the package now, and no test modules.
 When tests inside the package import it, add them (`"app.tests.*"`).
+
+### Contracts of import-linter
+
+When the project root holds a configuration of import-linter, its contracts are import walls of the
+form `converted`, listed before the others. The team decided on them already, so the limit of three
+does not count them, and none is rejected, however many imports cross it. The trial decides on them
+as on the other walls, and one it would reject for another reason is not converted. The walls of the
+structure take the places that remain: three, less the converted contracts that hold. A wall that one
+of these says already is left out. The screen counts the contracts in one line, with those the
+configuration declares already, and `--all` prints each with its table and the first three imports
+crossing it.
+[From import-linter](contracts/migrating.md#from-import-linter) says what each contract becomes, and
+which ones stay with import-linter.
+
+When only directories below the root hold such a configuration, a note names the first three of them:
+run `heki recommend --all` there, with an empty `heki.toml` when heki has no configuration there. A file
+import-linter could not read either is a warning that says where, and heki converts nothing.
 
 ### Blocks and class patterns
 
@@ -716,9 +734,9 @@ are counted in the text and in `suggestions.narrowed_out` (`exact`, `heuristic`)
 `--output-format json` prints one object, described by the JSON Schema at
 [schemas/recommend-4.json](schemas/recommend-4.json), the URL its `$schema` field names, which
 `heki recommend --output-format-json-schema` prints. Version 3 lists contracts as blocks, with
-`targets` in place of one `target`. In version 4, the `form` of an import wall can be `private` or
-`tests` too, and `reports_now.withheld_heuristic` counts the withheld reports of every rule that
-runs, not of the exact rules alone.
+`targets` in place of one `target`. In version 4, the `form` of an import wall can be `private`,
+`tests` or `converted` too, and `reports_now.withheld_heuristic` counts the withheld reports of every
+rule that runs, not of the exact rules alone.
 
 The `version` changes when a field is removed, renamed, or changes meaning, and when a field whose
 values the schema lists can have a new one, such as the `form` of an import wall, the `kind` of a
@@ -738,7 +756,8 @@ not know.
 | `contracts` | each block the configuration block declares, the first 3 of each kind (`--all`: every one): its kind, its targets (or the packages and modules of its scopes), the candidates it stands for, its entry, confidence, whether its table is ready to enable as it is (`ready`), the names its targets name that classes they do not cover have too (`shared_names`), evidence, what the trial reported for its candidates, the class patterns tried with what the pattern trial reported and whether the block names them, and caveats |
 | `contracts_not_shown` | per kind, the blocks past the first 3 and the candidates they stand for |
 | `private_left_out` | the private attributes and methods left out because only the module of their class writes, reads, or calls them |
-| `import_walls` | the [import walls](#import-walls): the project, how many modules heki looked at, each wall with its form, what it keeps, its entry, its table as TOML, the modules it judges, its evidence (the imports going the way it allows, for a foundation the modules using it, for the tests their modules), the imports crossing it, and the directory whose name no import writes (`unconfirmed`); how many the configuration declares already; and the rejected ones with the reason. `null` when the configuration gets none, as a note says |
+| `import_walls` | the [import walls](#import-walls): the project, how many modules heki looked at, each wall with its form, what it keeps, its entry, its table as TOML, the modules it judges, its evidence (the imports going the way it allows, for a foundation the modules using it, for the tests their modules), the imports crossing it (of a contract of another tool the first 3, and `more_crossings` for the others; `through` is the last import of a chain that crosses it), and the directory whose name no import writes (`unconfirmed`); how many the configuration declares already; and the rejected ones with the reason. `null` when the configuration gets none, as a note says |
+| `other_tool` | the tool whose import contracts the project declares (`import-linter`), the file, how many contracts it holds, and those not converted, each with the reason. `null` without one, and when `import_walls` is |
 | `contract_blockers` | the sites of accesses heki cannot tie to a class that keep blocks at `unresolved = "ignore"`: how many, the first 5 (`--all`: 50) with the rule, path, line, function, the report as `heki check` writes it, and the candidates and blocks each holds back, and whether the list is cut |
 | `suggestions` | the standard types the code already keeps: per kind, the exact and heuristic groups; the type checker the project configures (`found`, `config`, or `null`); the groups, the exact ones by rank, the first 50 (`--focus types`: every exact one; `--all`: every one, the heuristic ones after them), each with its `id` (kind, module, qualified name, parameter; no line), `certainty`, `message`, `items` (path, line, column, the byte span of the annotation's head, qualified name, parameter, the annotation now and as proposed), byte-span `edits` with a path each (applied together; spans are offsets in the file's text as UTF-8, the file's own bytes unless a PEP 263 declaration names Latin-1), `premises` and whether each is established, the `open` ones with their cause and place, `related` places, `guards`, `leverage` (the calls binding it, and those passing an attribute), and `labels` (`public`, `list[str]`, `family`); `truncated`; `narrowed_out` (the exact and heuristic groups `--only-path` and `--only-private` left out); the groups the annotation trial withheld, by `reason` (`fact-would-change`, `report-would-change`, `trial-limit`), with what changed for the first 50; the parameters left out as test code, in generated files, or declared by a stub; per premise, the parameters it leaves out, the first 10 causes of those, and those it keeps heuristic; and where the project reads annotations at run time (`reader_sites`) |
 | `rejected_contracts` | the candidates a run reported for, each alone, with the run and its reports |

@@ -29,7 +29,7 @@ use heki_rules::project::{
     Facts, FileError, INLINE_SUPPRESSION, Indexed, Project, ProjectOptions, find_root, rel_posix,
 };
 use heki_rules::recommend::contracts::{ContractKind, MAX_BLOCKS_SHOWN};
-use heki_rules::recommend::import_walls::{self, ImportWalls};
+use heki_rules::recommend::import_walls::{self, ImportWalls, WallForm};
 use heki_rules::recommend::{Advice, Discovery, Narrowing, Request, Surroundings, recommend};
 use heki_rules::{RuleSelection, Selectors};
 use std::cell::Cell;
@@ -998,6 +998,8 @@ struct Table<'a> {
     candidates: usize,
     /// What the comment above the table says of a wall that is not ready.
     above: Vec<String>,
+    /// Whether the team declared it in another tool: every one of those is written.
+    is_converted: bool,
 }
 
 /// The most scopes of an `effect-boundaries` table [`ContractScope::Coarse`] writes: a longer list
@@ -1015,6 +1017,7 @@ fn tables(advice: &Advice) -> Vec<Table<'_>> {
         needs_src: wall.needs_src,
         candidates: 1,
         above: wall.held_back(),
+        is_converted: wall.form == WallForm::Converted,
     });
     // The block writes the tables of the report's contracts first, in their order.
     let others = advice.report.contracts.iter().zip(&advice.block.contracts);
@@ -1030,6 +1033,7 @@ fn tables(advice: &Advice) -> Vec<Table<'_>> {
             needs_src: table.needs_src,
             candidates: contract.candidates,
             above: Vec::new(),
+            is_converted: false,
         }
     });
     walls.chain(others).collect()
@@ -1063,15 +1067,18 @@ impl<'a> Proposed<'a> {
     }
 
     /// The contract tables written, each with whether it is enabled: the first
-    /// [`MAX_BLOCKS_SHOWN`] of each kind of the scope, and every one enabled.
+    /// [`MAX_BLOCKS_SHOWN`] of each kind of the scope, and every one enabled or converted.
     fn contracts(self) -> Vec<(Table<'a>, bool)> {
         let mut of_kind: BTreeMap<&str, usize> = BTreeMap::new();
         let in_scope = |t: &Table<'_>| self.scope == ContractScope::All || t.is_coarse;
         (tables(self.advice).into_iter().filter(in_scope))
             .filter_map(|table| {
+                let enabled = self.enabled && table.ready;
+                if table.is_converted {
+                    return Some((table, enabled));
+                }
                 let shown = of_kind.entry(table.kind).or_default();
                 *shown += 1;
-                let enabled = self.enabled && table.ready;
                 (enabled || *shown <= MAX_BLOCKS_SHOWN).then_some((table, enabled))
             })
             .collect()
@@ -1424,6 +1431,9 @@ fn advise(root: &Path, discovery: Discovery, current: RuleSelection) -> Result<A
     let project = discovery.project();
     let errors = shown_errors(&project.errors);
     let surroundings = Surroundings::read(project, &shown_text)?;
+    for line in surroundings.left_to_other_tools() {
+        eprintln!("{line}");
+    }
     let spinner = Spinner::start(format!(
         "Analyzing {} for heki recommend",
         counted(project.files.len(), "file")
@@ -1519,10 +1529,12 @@ fn advice_lines(
     for wall in walls
         .clone()
         .flat_map(|w| &w.walls)
-        .filter(|w| !w.crossings.is_empty())
+        .filter(|w| w.form != WallForm::Converted && !w.crossings.is_empty())
     {
         lines.extend(wall.keeping());
     }
+    let converted = walls.clone();
+    lines.extend(converted.flat_map(|w| w.converted_lines(shown_config, proposed.enabled)));
     let rejected = walls.flat_map(|w| &w.rejected);
     lines.extend(rejected.map(|wall| format!("heki recommend rejected a wall: {wall}")));
     if proposed.scope == ContractScope::Coarse && fine_grained > 0 {

@@ -9,6 +9,8 @@ these changes for each release, in the order to apply them.
   [From heki 0.33](#from-heki-033).
 - For one that heki 0.28 reads, rewrite it as [From heki 0.28](#from-heki-028) says, then as
   the two sections above say. Run `heki baseline upgrade` once, after all of them.
+- For a project that checks its imports with import-linter, see
+  [From import-linter](#from-import-linter).
 
 ## From heki 0.33
 
@@ -372,3 +374,79 @@ def test_no_cached_property_on_models():
 
 [Keeping the test a guardrail](project-checks.md#keeping-the-test-a-guardrail) says how to keep
 such a test from changing without a review.
+
+## From import-linter
+
+`heki init` and `heki recommend` read the contracts of import-linter and write them as
+[`import-boundaries`](imports.md). They read the first file at the project root that holds a
+configuration, in the order of import-linter: `setup.cfg`, `.importlinter`, `pyproject.toml`,
+`importlinter.toml`. heki never changes that file. For a file in a directory below the root, such
+as `api/.importlinter`, run `heki recommend --all` in `api/`, with an empty `api/heki.toml` when heki
+has no configuration there.
+
+```console
+$ heki init --contracts high
+```
+
+This writes every converted contract. One that no import crosses is enabled. One that imports cross
+now is commented out, with the first of these imports, and with the last import of the chain where
+others lead to the forbidden module. The last one is not named when several contracts report the
+same import, as their chains can differ. To keep such a contract from now on, remove
+the `#` and record its imports in the baseline:
+`heki check --update-baseline --record-contract NAME`, or
+`heki check --baseline heki-baseline.toml --update-baseline` for a first baseline. Without
+`--contracts high`, all of them are commented out. When the project has a heki configuration
+already, `heki recommend --all` prints the tables.
+
+The options of a contract become these keys. `x` stands for a module of the file:
+
+| import-linter | `[[import-boundaries]]` |
+|---|---|
+| a module `x` | `x.*`, the module and those below it |
+| `as_packages = False` | `x.__init__` for a package, `x.*` for a file or a package outside the root packages |
+| `forbidden` | `importers`, `forbid-imports`, and `reach = "all"`. With `allow_indirect_imports`, no `reach` |
+| a source module that is also forbidden, or inside a forbidden one, or around one | an `exclude` pair that accepts the imports inside the inner one |
+| `protected` | `importers` with the root packages, `forbid-imports` with the protected modules, `exclude` with the allowed ones |
+| `private_modules` | `importers` with the root packages, `forbid-imports = ["<private>"]` |
+| `ignored_imports` | `exclude` pairs, with `unused-allowances = "error"`, or `"warning"` where `unmatched_ignored_imports_alerting` is `warn` |
+| `allowed_imports` | `exclude` pairs |
+| `exclude_type_checking_imports` not set | `type-checking = "report"` |
+| `broken_contract_guidance` | `message` |
+
+`unused-allowances` judges every entry of `exclude`. So the table sets it only when all entries are
+ignored imports, and when each of them accepts an import now. Otherwise a comment beside `exclude`
+names the first entry that accepts none.
+
+These contracts stay with import-linter, and `heki init` names each one with the reason: `layers`
+and `independence`, a contract with a wildcard (`app.*.models`), `acyclic_siblings`
+([`IMP101`](../rules/import-cycle.md) reports import cycles), a contract type of a plugin or of
+`contract_types`, one with an option heki has no key for, and one whose modules overlap in a way
+that no `exclude` says. You can write [layers](imports.md#layers) by hand.
+
+heki tries each table on the project before it writes it. These stay with import-linter too:
+
+- One with an entry `heki check` refuses, such as importers the project does not have, or a package
+  alone whose `__init__.py` holds no code.
+- One that judges a file where `per-file-ignores` hides `IMP201`.
+- One that only an import of a package by the code inside it breaks: `app/domain/a.py` imports
+  `app`, and `app/__init__.py` imports the forbidden module. heki does not follow such an import, as
+  the package runs before the code inside it.
+
+heki reports more than import-linter in these cases:
+
+- Importing `a.b` runs `a/__init__.py` first, so heki follows the imports of that file too. One
+  import in the `__init__.py` of a package that much of the project uses can cross many contracts.
+  The comments above their tables name that same place.
+- heki follows `importlib.import_module("app.web")` with a literal name.
+- heki follows modules in directories without `__init__.py`, and those outside the root packages.
+- A chain that leaves a module, which is both a source and forbidden, and comes back to it is a
+  report.
+
+It reports less in these cases:
+
+- `<private>` judges no test code. It takes the outermost private name of a module: `app._a._b`
+  belongs to `app`, so `app.web` may import it. An import from another root package is not judged.
+- A forbidden module that the project does not have stops import-linter. `heki check` warns about it.
+
+Keep `lint-imports` in CI until you have decided on the contracts that are commented out or not
+converted.
