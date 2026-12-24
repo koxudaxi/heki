@@ -19,7 +19,7 @@ use heki_effect::{
     is_stub, module_name_for_path, module_precedence, module_prefix,
 };
 use heki_env::HekiConfig;
-use heki_semantic::ModuleImport;
+use heki_semantic::{ModuleImport, StarImport};
 use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -341,6 +341,14 @@ impl TreeFile<'_> {
         }
     }
 
+    fn star_imports(&self) -> &[StarImport] {
+        match &self.read {
+            Read::Analyzed(f) => &f.semantic.star_imports,
+            Read::LeftOut(facts) => &facts.star_imports,
+            Read::Unread => &[],
+        }
+    }
+
     /// The qualnames of its functions (its body, `<module>`, included) and classes.
     fn definitions(&self) -> Vec<&str> {
         match &self.read {
@@ -359,6 +367,7 @@ pub struct LeftOutFacts {
     pub(super) rel: String,
     pub(super) source: String,
     imports: Vec<ModuleImport>,
+    star_imports: Vec<StarImport>,
     names: Vec<String>,
 }
 
@@ -385,6 +394,7 @@ impl LeftOutFile {
             Some(LeftOutFacts {
                 names: file_definitions(&f).map(str::to_owned).collect(),
                 imports: f.analysis.semantic.imports,
+                star_imports: f.analysis.semantic.star_imports,
                 path: f.path,
                 rel: f.rel,
                 source,
@@ -491,17 +501,20 @@ impl Names {
         })
     }
 
-    /// The dotted name the import `imp` of file `i` names: the module of `import a.b`, the
-    /// name `from` imports below its module, the module of a relative import resolved from the
-    /// file's own (`None` when it climbs past the top).
-    fn imported(&self, i: usize, imp: &ModuleImport) -> Option<String> {
+    /// The dotted name the import `k` of file `i` names, the star imports counted after the
+    /// others: the module of `import a.b` and of a star import, the name `from` imports below its
+    /// module, the module of a relative import resolved from the file's own (`None` when it climbs
+    /// past the top).
+    fn imported(&self, tree: &[TreeFile<'_>], i: usize, k: usize) -> Option<String> {
         let (module, is_package) = &self.files[i];
-        heki_semantic::imported_name(
-            module,
-            *is_package,
-            imp,
-            self.layout.root_package.as_deref(),
-        )
+        let root = self.layout.root_package.as_deref();
+        let imports = tree[i].imports();
+        if let Some(imp) = imports.get(k) {
+            return heki_semantic::imported_name(module, *is_package, imp, root);
+        }
+        let star = &tree[i].star_imports()[k - imports.len()];
+        let from = star.module.as_deref();
+        heki_semantic::loaded_module(module, *is_package, star.level, from, root)
     }
 }
 
@@ -562,7 +575,7 @@ pub(super) struct Missed<'p> {
     /// The candidate directories with the imports that name their files and no project module
     /// now, the most imports first.
     ranked: Vec<(String, Vec<Unresolved>)>,
-    /// The imports that name a project module now, by file, then index among its imports.
+    /// The imports that name a project module now, by file, then index ([`Names::imported`]).
     resolved_now: Vec<(usize, usize)>,
     by_path: Option<ImportsByPath>,
     /// [`SourceRoots::below`].
@@ -606,7 +619,7 @@ impl<'p> Missed<'p> {
         let mut resolved_now: Vec<(usize, usize)> = Vec::new();
         for (i, f) in tree.iter().enumerate() {
             for (k, imp) in f.imports().iter().enumerate() {
-                let Some(name) = current.imported(i, imp) else {
+                let Some(name) = current.imported(&tree, i, k) else {
                     continue;
                 };
                 if current.target(&name).is_some() {
@@ -641,6 +654,12 @@ impl<'p> Missed<'p> {
                     });
                 }
             }
+            let stars = (0..f.star_imports().len()).map(|star| f.imports().len() + star);
+            let followed = |k: &usize| {
+                let name = current.imported(&tree, i, *k);
+                name.is_some_and(|name| current.target(&name).is_some())
+            };
+            resolved_now.extend(stars.filter(followed).map(|k| (i, k)));
         }
         let mut ranked: Vec<(String, Vec<Unresolved>)> = by_dir.into_iter().collect();
         ranked.sort_by(|a, b| {
@@ -877,9 +896,8 @@ impl SourceRootTrial<'_> {
         // prefix still being a module is not enough (`backend` of `backend.lib.config.env` once
         // `backend/lib` is a source root): heki would follow the name into another file.
         let moved = kept.iter().find_map(|&(i, k)| {
-            let imp = &tree[i].imports()[k];
-            let name = prev.imported(i, imp)?;
-            let moved = next.imported(i, imp);
+            let name = prev.imported(tree, i, k)?;
+            let moved = next.imported(tree, i, k);
             let was = prev.target(&name);
             let now = moved.as_deref().and_then(|n| next.target(n));
             (now != was).then(|| {
@@ -965,10 +983,10 @@ impl Block {
         let tree = &trial.missed.tree;
         tree.iter().enumerate().find_map(|(i, f)| {
             let own = names.root_of(tree, i);
-            (f.imports().iter().enumerate())
-                .filter(|(k, _)| !self.kept.contains(&(i, *k)))
-                .find_map(|(_, imp)| {
-                    let name = names.imported(i, imp)?;
+            (0..f.imports().len())
+                .filter(|&k| !self.kept.contains(&(i, k)))
+                .find_map(|k| {
+                    let name = names.imported(tree, i, k)?;
                     let target = names.target(&name)?;
                     let other = (names.root_of(tree, target.file)).filter(|r| Some(*r) != own)?;
                     let n = trial

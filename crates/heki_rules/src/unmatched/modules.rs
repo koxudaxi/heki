@@ -163,7 +163,14 @@ pub(super) fn packages_alone(
         if !RESTRICTING_KEYS.contains(&key.context) {
             continue;
         }
+        // The group is every module of the project.
+        if key.context == "import-boundaries.forbid-imports"
+            && listed.iter().any(|(_, pattern)| pattern == "<project>")
+        {
+            continue;
+        }
         let list = Listed::of(listed, key.context)?;
+        let entries = key.entries.iter();
         for (position, package) in listed {
             let Some(position) = *position else {
                 continue;
@@ -182,7 +189,7 @@ pub(super) fn packages_alone(
             if count == 0 {
                 continue;
             }
-            let (entry, _) = key.entries.iter()[position];
+            let (entry, _) = entries[position];
             let at = *(told.entry((key.context, entry, package, count))).or_insert_with(|| {
                 let left = (count, count == below.len());
                 let missing = Missing {

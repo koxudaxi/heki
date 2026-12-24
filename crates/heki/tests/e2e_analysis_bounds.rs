@@ -7639,7 +7639,7 @@ fn the_packages_a_contract_names_alone_are_found_in_one_pass() {
         assert_eq!(code, 0, "{stderr}");
         (stderr.matches("not the module below it").count(), took)
     };
-    assert_eq!(timed_linear(2_000, 20_000, warned), (1, 1));
+    assert_eq!(timed_linear(20_000, 200_000, warned), (1, 1));
 }
 
 /// Thousands of references to a `call-owners` target, each a rebinding of one name that a long

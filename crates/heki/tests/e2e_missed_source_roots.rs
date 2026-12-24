@@ -535,3 +535,33 @@ fn a_directory_that_moves_a_module_between_layers_stays_out() {
         assert!(err.contains(&says), "{layer}: {err}");
     }
 }
+
+/// `from m import *` is one of the project's own imports: it counts beside those heki does not
+/// follow, and a source root may not change what it names.
+#[test]
+fn followed_star_imports_are_kept() {
+    let p = Project::new("missed_roots_stars");
+    p.write("src/util.py", "x = 1\n")
+        .write("one.py", "import src.util\n");
+    let line = "1 import(s) name files below `src` by their path";
+    for (stars, told) in [(99, true), (100, false)] {
+        p.write("use.py", &"from util import *\n".repeat(stars));
+        let (_, _, err) = p.heki(&["check"]);
+        assert_eq!(err.contains(line), told, "{stars}: {err}");
+    }
+    let p = Project::new("missed_roots_star_kept");
+    p.write("backend/helper.py", "x = 1\n")
+        .write("backend/main.py", "import helper\n")
+        .write("other.py", "from backend.helper import *\n")
+        .write("broken.py", "def broken(:\n");
+    let reason = "would name no project module, not backend/helper.py";
+    let (_, _, err) = p.heki(&["check"]);
+    assert!(
+        err.contains("keeps `backend` out of `src`: `backend.helper` in other.py")
+            && err.contains(reason),
+        "{err}"
+    );
+    // The advice on one directory reads the files outside it too.
+    let (_, advice, err) = p.heki(&["recommend", "backend"]);
+    assert!(advice.contains(reason), "{advice}{err}");
+}

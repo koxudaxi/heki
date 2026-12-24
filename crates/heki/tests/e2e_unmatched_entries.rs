@@ -1048,6 +1048,7 @@ fn a_bare_package_is_quiet_when_its_modules_are_named_or_it_is_meant() {
         boundary("importers = [\"shop.db.*\"]\nforbid-imports = [\"shop.db\"]"),
         boundary("importers = [\"shop.api.__init__\"]\nforbid-imports = [\"shop.db.__init__\"]"),
         boundary("importers = [\"shop.model\"]\nallow-imports = [\"shop.db\", \"shop.ns\"]"),
+        boundary("importers = [\"shop.model\"]\nforbid-imports = [\"shop.db\", \"<project>\"]"),
         effects("[\"shop.api\", { modules = [\"shop.api.views\"] }]"),
         effects("[{ modules = [\"shop.api\"] }]"),
         "[[write-owners]]\nname = \"kind\"\ntargets = [\"shop.model.Order.kind\"]\nallowed-writers = [\"shop.api\", \"shop.model\"]\n".to_owned(),
