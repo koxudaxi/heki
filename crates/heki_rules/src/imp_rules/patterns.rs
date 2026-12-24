@@ -355,3 +355,51 @@ pub(super) fn module_part(text: &str, context: &'static str) -> Result<NamePart,
     }
     NamePart::new(own_module(text).unwrap_or(text), text, context)
 }
+
+/// The allowed, the forbidden, or the relative imports of a contract.
+#[derive(Debug, Default)]
+pub(super) struct Imports {
+    pub(super) patterns: Vec<ImportPattern>,
+    /// The place of each pattern in the list of the configuration.
+    pub(super) places: Vec<usize>,
+    /// Whether some pattern is a name of a module: a name of a project module, a glob, or a
+    /// dotted name whose first name is no project module ([`ImportPattern::names`]).
+    pub(super) names: bool,
+}
+
+impl Imports {
+    pub(super) fn is_set(&self) -> bool {
+        !self.patterns.is_empty()
+    }
+
+    /// The patterns with their places in the list.
+    pub(super) fn placed(&self) -> impl Iterator<Item = (usize, &ImportPattern)> {
+        self.places.iter().copied().zip(&self.patterns)
+    }
+
+    /// Whether some pattern is a name of a module.
+    pub(super) fn names(&self) -> bool {
+        self.names
+    }
+
+    /// Whether every pattern is a name of a module, and there is one.
+    pub(super) fn only_names(&self) -> bool {
+        self.is_set() && (self.patterns.iter()).all(|p| matches!(p, ImportPattern::Name { .. }))
+    }
+
+    /// The place of the first pattern matching the import of `module`, of which `indexed` is
+    /// the first module pattern the index of module patterns finds: a group or a name of a
+    /// module before it, else `indexed`.
+    pub(super) fn first_matching(
+        &self,
+        module: Imported<'_>,
+        indexed: Option<usize>,
+    ) -> Option<usize> {
+        let before = &self.patterns[..indexed.unwrap_or(self.patterns.len())];
+        let other = before.iter().position(|p| match p {
+            ImportPattern::Module(_) => p.names(module),
+            _ => p.matches(module),
+        });
+        other.or(indexed)
+    }
+}

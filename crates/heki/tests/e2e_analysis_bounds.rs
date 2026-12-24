@@ -7683,6 +7683,30 @@ fn many_contracts_with_the_same_allowances_share_their_patterns() {
     }
 }
 
+/// A name in `independent` stands for an entry of one table for each value, and so in its other
+/// lists: 250 packages are judged as if the table listed them all.
+#[test]
+fn a_name_in_independent_stands_for_many_entries() {
+    let p = Project::new("bounds_named_siblings");
+    let packages = 250;
+    for d in 0..packages {
+        p.write(&format!("org/d{d}/api.py"), "").write(
+            &format!("org/d{d}/store.py"),
+            &format!(
+                "import org.d{0}.api\nimport org.d{0}.store\n",
+                (d + 1) % packages
+            ),
+        );
+    }
+    p.write(
+        "heki.toml",
+        "[[import-boundaries]]\nname = \"domains\"\nindependent = [\"org.{domain}.*\"]\nallow-imports = [\"org.{domain}\", \"org.{domain}.api\"]\nreach = \"all\"\n",
+    );
+    let found = check(&p);
+    assert_eq!(found.len(), packages);
+    assert!(found.iter().all(|d| d["line"] == 2), "{:?}", found[0]);
+}
+
 /// Thousands of references to a `call-owners` target, each a rebinding of one name that a long
 /// chain of phis carries to one use, `last` (with `references`): which values reach a use taking
 /// them is found in one walk of the function, not once per reference (a function twice as long

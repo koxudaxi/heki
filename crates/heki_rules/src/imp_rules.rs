@@ -42,13 +42,13 @@ use heki_effect::imports::{
     Target, Timing, path_cuts,
 };
 use heki_effect::{AccessKind, DeclKeys, ExternalAccess, ProjectDecls};
-use heki_env::HekiConfig;
 use heki_env::modes::{self, MODULE_READS, REACH, TYPE_CHECKING};
+use heki_env::{HekiConfig, ImportExclusion};
 use heki_ir::walk::{Answer, Budget, ReadLog, Visit, reach_breadth_first};
 use layers::LayerStep;
 use missing::told_before;
 use patterns::{
-    Group, ImportPattern, Imported, Importer, entered_package, module_part, taken_name,
+    Group, ImportPattern, Imported, Importer, Imports, entered_package, module_part, taken_name,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use shared_walk::SharedWalk;
@@ -70,43 +70,6 @@ enum Side {
     Allowed,
     Forbidden,
     Relative,
-}
-
-/// The allowed, the forbidden, or the relative imports of a contract.
-#[derive(Debug, Default)]
-struct Imports {
-    patterns: Vec<ImportPattern>,
-    /// Whether some pattern is a name of a module: a name of a project module, a glob, or a
-    /// dotted name whose first name is no project module ([`ImportPattern::names`]).
-    names: bool,
-}
-
-impl Imports {
-    fn is_set(&self) -> bool {
-        !self.patterns.is_empty()
-    }
-
-    /// Whether some pattern is a name of a module.
-    fn names(&self) -> bool {
-        self.names
-    }
-
-    /// Whether every pattern is a name of a module, and there is one.
-    fn only_names(&self) -> bool {
-        self.is_set() && (self.patterns.iter()).all(|p| matches!(p, ImportPattern::Name { .. }))
-    }
-
-    /// The place of the first pattern matching the import of `module`, of which `indexed` is
-    /// the first module pattern the index of module patterns finds: a group or a name of a
-    /// module before it, else `indexed`.
-    fn first_matching(&self, module: Imported<'_>, indexed: Option<usize>) -> Option<usize> {
-        let before = &self.patterns[..indexed.unwrap_or(self.patterns.len())];
-        let other = before.iter().position(|p| match p {
-            ImportPattern::Module(_) => p.names(module),
-            _ => p.matches(module),
-        });
-        other.or(indexed)
-    }
 }
 
 /// What a contract walks from an importer (`reach`).
@@ -449,10 +412,11 @@ impl<'c> ImportContracts<'c> {
         let (mut importers, mut every_module, mut exempt) = (Vec::new(), Vec::new(), Vec::new());
         let (mut imports, mut ignored) = (Vec::new(), Vec::new());
         let mut judged = Vec::new();
-        for (r, rule) in config.import_boundaries.iter().enumerate() {
-            judged.extend((LayerStep::all_of(rule)?.into_iter()).map(|layer| (r, rule, layer)));
+        for r in 0..config.import_boundaries.len() {
+            judged.extend(LayerStep::all_of(config, r)?);
         }
-        for (c, (r, rule, layer)) in judged.into_iter().enumerate() {
+        for (c, (r, layer)) in judged.into_iter().enumerate() {
+            let rule = &config.import_boundaries[r];
             match (&layer, &rule.importers) {
                 (Some(layer), _) => {
                     importers.extend(layer.importers().map(|part| (part.clone(), c)));
@@ -464,28 +428,25 @@ impl<'c> ImportContracts<'c> {
                     }
                 }
             }
-            for (position, text) in rule.excluded_importers() {
-                exempt.push((module_part(text, EXCLUDED)?, (c, position)));
-            }
             let mut sides = [Imports::default(), Imports::default(), Imports::default()];
             for (side, texts, context) in [
                 (
                     Side::Allowed,
-                    &rule.allow_imports,
+                    config.entries_together(r, |rule| &rule.allow_imports),
                     "import-boundaries.allow-imports",
                 ),
                 (
                     Side::Forbidden,
-                    &rule.forbid_imports,
+                    config.entries_together(r, |rule| &rule.forbid_imports),
                     "import-boundaries.forbid-imports",
                 ),
                 (
                     Side::Relative,
-                    &rule.relative_imports,
+                    config.entries_together(r, |rule| &rule.relative_imports),
                     "import-boundaries.relative-imports",
                 ),
             ] {
-                for text in texts {
+                for (_, position, text) in texts {
                     if side == Side::Relative && text.starts_with('<') {
                         return Err(RuleConfigError::RelativeGroup {
                             pattern: text.clone(),
@@ -503,7 +464,6 @@ impl<'c> ImportContracts<'c> {
                         });
                     }
                     if let ImportPattern::Module(part) = &pattern {
-                        let position = sides[side as usize].patterns.len();
                         let matched = Matched {
                             contract: c,
                             side,
@@ -524,10 +484,18 @@ impl<'c> ImportContracts<'c> {
                         ImportPattern::Group(_) | ImportPattern::Entry(_) => false,
                     };
                     sides[side as usize].patterns.push(pattern);
+                    sides[side as usize].places.push(position);
                 }
             }
-            for (position, entry) in rule.excluded_imports() {
+            for (_, position, entry) in config.entries_together(r, |rule| &rule.exclude) {
                 let context = EXCLUDED;
+                let entry = match entry {
+                    ImportExclusion::Importers(text) => {
+                        exempt.push((module_part(text, context)?, (c, position)));
+                        continue;
+                    }
+                    ImportExclusion::Pair(pair) => pair,
+                };
                 let (importer, imported) =
                     entry.sides().ok_or_else(|| RuleConfigError::ImportPair {
                         pattern: entry.text().to_owned(),
@@ -552,7 +520,10 @@ impl<'c> ImportContracts<'c> {
             contracts.push(ImportContract {
                 rule: r,
                 layer,
-                label: (config.sources).label("import-boundaries", r, &rule.name),
+                label: match &rule.independent {
+                    Some(_) => heki_env::contract_label(&rule.name),
+                    None => (config.sources).label("import-boundaries", r, &rule.name),
+                },
                 note: rule.message.as_deref(),
                 allowed,
                 allow_imports: &rule.allow_imports,
@@ -668,7 +639,7 @@ impl<'c> ImportContracts<'c> {
         module: Imported<'_>,
         matched: &[Matched],
     ) -> impl Iterator<Item = usize> {
-        let patterns = self.contracts[c].allowed.patterns.iter().enumerate();
+        let patterns = self.contracts[c].allowed.placed();
         let listed = patterns.filter(move |(_, p)| match p {
             ImportPattern::Module(_) => p.names(module),
             _ => p.matches(module),
@@ -724,7 +695,7 @@ impl<'c> ImportContracts<'c> {
     /// The places of the `allow-imports` entries of contract `c` naming the name that the
     /// import of `module` takes.
     fn naming(&self, c: usize, module: Imported<'_>) -> impl Iterator<Item = usize> {
-        (self.contracts[c].allowed.patterns.iter().enumerate())
+        (self.contracts[c].allowed.placed())
             .filter(move |(_, p)| p.names(module))
             .map(|(position, _)| position)
     }
@@ -825,7 +796,7 @@ impl<'c> ImportContracts<'c> {
         let contract = &self.contracts[c];
         let (allowed, relative) = (&contract.allowed, &contract.relative);
         let spelled = absolute && (relative.patterns.iter()).any(|p| p.may_match_under(head));
-        let covering: Vec<usize> = (allowed.patterns.iter().enumerate())
+        let covering: Vec<usize> = (allowed.placed())
             .filter(|(_, p)| p.matches_all_under(head))
             .map(|(position, _)| position)
             .collect();

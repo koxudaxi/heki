@@ -2,6 +2,7 @@
 //! rest of the contract must leave out.
 
 use crate::problem::{Docs, Problem};
+use crate::segments::first_name;
 use crate::selector::{globs, written};
 use crate::{ConfigError, HekiConfig, ImportBoundaryRule, Setting};
 use serde::de::{Error as _, value::MapAccessDeserializer};
@@ -120,7 +121,7 @@ pub struct LayersFault {
 enum Fault {
     /// The contract sets this key too, which says itself what the list says.
     Beside(&'static str),
-    /// Fewer entries than two.
+    /// Fewer entries than two, and none that a name makes one for each value.
     Few(usize),
 }
 
@@ -134,9 +135,11 @@ impl LayersFault {
             ("entry-packages", !rule.entry_packages.is_empty()),
             ("relative-imports", !rule.relative_imports.is_empty()),
         ];
+        let patterns = || entries.iter().flat_map(Layer::patterns);
+        let named = list == INDEPENDENT && patterns().any(|p| first_name(p).is_some());
         let fault = (beside.into_iter().find(|(_, set)| *set))
             .map(|(key, _)| Fault::Beside(key))
-            .or_else(|| (entries.len() < 2).then_some(Fault::Few(entries.len())))?;
+            .or_else(|| (entries.len() < 2 && !named).then_some(Fault::Few(entries.len())))?;
         Some(Self { list, fault })
     }
 

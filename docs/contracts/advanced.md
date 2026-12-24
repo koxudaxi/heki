@@ -401,9 +401,9 @@ contract with its value:
   report writes it as `` `parts[orders, model]` ``.
 - **`layers`.** `layers = ["org.{domain}.api.*", "org.{domain}.store.*"]` orders the layers of each
   package. An import of another package is no report of it.
-- **`independent`.** `independent = ["org.{domain}.api.*", "org.{domain}.jobs.*"]` keeps the two
-  parts of each package apart. To keep the packages apart, list them without a name
-  ([Independent packages](imports.md#independent-packages)).
+- **`independent`.** The packages must know each other here, so a name makes one entry for each
+  package in the one table: `independent = ["org.{domain}.*"]` keeps every package from importing
+  another ([Independent packages](imports.md#independent-packages)).
 - **One table.** In a baseline, in `--record-contract`, in the number of declared contracts, and in
   `heki inspect --contracts` the table is one contract under its own name, and a place that two of
   its values share counts once. An entry that matches nothing, or that allows nothing
@@ -416,7 +416,8 @@ A name is a whole part between two dots. These are configuration errors:
 
 - A name in another key that the guarded entries do not have, since it has no value.
 - A guarded entry without a name that another one has. Every contract of the table would guard it
-  for another package. Give it a table of its own.
+  for another package. Give it a table of its own. In `independent` an entry without any name is one
+  more entry.
 - In any key, text beside a name (`org.{domain}_api.*`), or a glob before it (`*.{domain}.model`).
 - A name in a `walk-mirrors` contract.
 - A table whose names have more than 256 values. `invalidation` takes 64 contracts in all, and each

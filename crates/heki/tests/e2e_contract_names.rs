@@ -513,40 +513,199 @@ fn a_package_named_alone_is_told_once() {
     }
 }
 
-/// The entries of `independent` hold the name of their table, as layers do.
+/// The table `apart` with the lists `keys`, the table with the name as `written`, or with each entry
+/// that holds it written out for the `values` a project has.
+fn apart(keys: &[(&str, &[&str])], values: Option<&[&str]>) -> String {
+    let mut text = "[[import-boundaries]]\nname = \"apart\"\n".to_owned();
+    for (key, entries) in keys {
+        let written = entries.iter().flat_map(|entry| match values {
+            Some(values) if entry.contains("{domain}") => (values.iter())
+                .map(|value| entry.replace("{domain}", value))
+                .collect(),
+            _ => vec![(*entry).to_owned()],
+        });
+        let written: Vec<String> = written.collect();
+        text += &format!("{key} = [{}]\n", written.join(", "));
+    }
+    text
+}
+
+/// The oracle: each value of a name in `independent` is an entry of the one table, and in its
+/// `allow-imports` and `exclude`, as if they were written by hand. An entry without the name is one
+/// more.
 #[test]
-fn independent_entries_hold_a_name() {
+fn a_name_in_independent_equals_the_entries_written_by_hand() {
+    let every: &[(&str, &[&str])] = &[
+        ("independent", &["\"org.{domain}.*\""]),
+        ("allow-imports", &["\"org.{domain}.model\""]),
+    ];
+    let parts: &[(&str, &[&str])] = &[
+        (
+            "independent",
+            &[
+                "\"org.{domain}.core\"",
+                "{ modules = [\"org.{domain}.model\", \"org.{domain}.store\"] }",
+                "\"jobs.*\"",
+            ],
+        ),
+        (
+            "allow-imports",
+            &[
+                "\"org.d00.*\"",
+                "\"org.{domain}.core\"",
+                "\"org.{domain}.model.State\"",
+            ],
+        ),
+        (
+            "exclude",
+            &[
+                "{ importer = \"org.{domain}.store\", imported = \"org.*.model\" }",
+                "\"org.{domain}.db\"",
+            ],
+        ),
+    ];
+    let modes = [
+        "",
+        "reach = \"all\"\nunresolved = \"report\"\n",
+        "reach = \"import-time\"\nunused-allowances = \"warning\"\n",
+    ];
+    let values: &[&str] = &["billing", "d00", "d01", "d02", "utils"];
+    let lint = "[lint]\nunmatched-contract-entries = \"ignore\"\n";
+    let numbers = |p: &Project| {
+        let mut table = summary(p)["contracts"][0].clone();
+        let numbers = [
+            "matched_definitions",
+            "checked_sites",
+            "unresolved_sites",
+            "violations",
+            "in_no_layer",
+        ];
+        numbers.map(|key| table[key].take())
+    };
+    for (keys, mode, seed) in [
+        (every, modes[0], 0),
+        (every, modes[1], 1),
+        (every, modes[2], 2),
+        (parts, modes[0], 3),
+        (parts, modes[1], 4),
+        (parts, modes[2], 5),
+    ] {
+        let p = drawn("names_independent_by_hand", seed);
+        p.write("jobs/run.py", "import org.d02.core\nimport org.d01.db\n")
+            .write(
+                "org/d00/api.py",
+                "import importlib\nimport jobs.run\nfrom org.d01.model import State\n\n\ndef load(name: str) -> None:\n    importlib.import_module(f\"org.{name}\")\n",
+            );
+        let mut said = Vec::new();
+        for values in [Some(values), None] {
+            p.write("heki.toml", &format!("{}{mode}{lint}", apart(keys, values)));
+            said.push((comparable(diagnostics(&p, &[])), numbers(&p)));
+        }
+        let (named, by_hand) = (&said[1], &said[0]);
+        for (named, by_hand) in named.0.iter().zip(&by_hand.0) {
+            assert_eq!(named, by_hand, "{keys:?} {mode}");
+        }
+        assert_eq!(named.0.len(), by_hand.0.len(), "{keys:?} {mode}");
+        assert_eq!(named.1, by_hand.1, "{keys:?} {mode}");
+        assert!(named.0.len() > 3, "{keys:?} {mode}: {named:?}");
+    }
+}
+
+/// The entries that a name in `independent` stands for are one entry to the reader: a report, its
+/// places, and what is told of the entries name the table and the entry as written. A project with
+/// one domain has nothing to hold apart.
+#[test]
+fn a_name_in_independent_is_one_entry_of_one_table() {
     let p = Project::new("names_independent");
     let modules = [
-        ("api.py", "import org.{d}.db\nimport org.a.db\n"),
+        ("api.py", "import org.a.db\nimport org.a.open\n"),
         ("db.py", ""),
+        ("open.py", ""),
     ];
-    packages(&p, &["a", "b"], &modules);
-    p.write(
+    packages(&p, &["a"], &modules);
+    let table = "[[import-boundaries]]
+name = \"apart\"
+independent = [\"jobs\", \"org.{domain}.*\"]
+allow-imports = [\"org.{domain}.gone\", \"org.{domain}.open\", \"jobs\"]
+unused-allowances = \"warning\"
+message = \"ask {domain}\"
+";
+    p.write("jobs.py", "").write(
         "heki.toml",
-        "[[import-boundaries]]\nname = \"apart\"\nindependent = [\"org.{domain}.api\", \"org.{domain}.db\"]\n",
+        &table.replace("\"jobs\", \"org.{domain}.*\"", "\"org.{domain}.*\""),
     );
-    let found = told(&p);
-    assert_eq!(found.len(), 3, "{found:?}");
-    let own = "org/b/api.py:1 [apart] `<module>` imports `org.b.db` while `org.b.api` loads, in `org.b.db`, which is independent of `org.b.api`, a forbidden import of `apart[b]`";
-    assert!(found.contains(&own.to_owned()), "{found:?}");
-    let apart = &summary(&p)["contracts"][0];
-    let entries: Vec<(&Value, &Value)> = (apart["independent"].as_array().unwrap().iter())
-        .map(|entry| (&entry["entry"], &entry["modules"]))
-        .collect();
+    assert_eq!(told(&p), [""; 0]);
+    packages(&p, &["b"], &modules);
+    p.write("jobs.py", "import org.b.db\n")
+        .write("heki.toml", table);
     assert_eq!(
-        entries,
+        told(&p),
         [
-            (&"org.{domain}.api".into(), &2.into()),
-            (&"org.{domain}.db".into(), &2.into())
-        ],
+            "jobs.py:1 [apart] `<module>` imports `org.b.db` while `jobs` loads, in `org.b.*`, which is independent of `jobs`, a forbidden import of `apart`",
+            "org/b/api.py:1 [apart] `<module>` imports `org.a.db` while `org.b.api` loads, in `org.a.*`, which is independent of `org.b.*`, a forbidden import of `apart`",
+        ]
+    );
+    let found = diagnostics(&p, &[]);
+    for report in &found {
+        let places = report["contract_locations"].as_array().unwrap();
+        let at: Vec<(&Value, &str)> = (places.iter())
+            .map(|p| (&p["line"], p["message"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            at,
+            [
+                (&1.into(), "import-boundaries contract `apart`"),
+                (&3.into(), "`independent` entry `org.{domain}.*`"),
+            ]
+        );
+    }
+    assert_eq!(found[1]["help"], "ask b");
+    let (_, _, err) = p.check(&[]);
+    for (entry, says) in [
+        ("org.{domain}.gone", "names no module"),
+        ("jobs", "allowed no access"),
+    ] {
+        let of_entry = |line: &&str| line.contains(&format!("`allow-imports` entry `{entry}`"));
+        let of_entry: Vec<&str> = err.lines().filter(of_entry).collect();
+        assert!(of_entry[0].contains(says), "{err}");
+        assert!(!err.contains("entry `org.{domain}.open`"), "{err}");
+    }
+    let apart = &summary(&p)["contracts"][0];
+    assert_eq!(
+        apart["independent"],
+        serde_json::json!([
+            { "entry": "jobs", "modules": 1 },
+            { "entry": "org.{domain}.*", "modules": 8 },
+        ]),
         "{apart:#}"
     );
-    assert_eq!(apart["violations"], 3, "{apart:#}");
-    // One entry is no list of packages, however many the name stands for.
-    let one = "[[import-boundaries]]\nname = \"apart\"\nindependent = [\"org.{domain}.*\"]\n";
-    let said = error(&p, one);
-    assert!(said.contains("only one entry in `independent`"), "{said}");
+    assert_eq!(apart["violations"], 2, "{apart:#}");
+}
+
+/// A module that two of the entries name, also two that a name stands for, is an error, told once;
+/// and so is an entry that holds only some of the names.
+#[test]
+fn independent_entries_with_a_name_share_no_module() {
+    let p = Project::new("names_independent_twice");
+    packages(&p, &["a", "b"], &[("api.py", "")]);
+    p.write(
+        "heki.toml",
+        "[[import-boundaries]]\nname = \"apart\"\nindependent = [\"org.{domain}.*\", \"org.b.api\"]\n",
+    );
+    let found = warnings(&p);
+    let [twice] = &found[..] else {
+        panic!("{found:?}");
+    };
+    assert!(
+        twice.contains("`independent` entry `org.{domain}.*` of import-boundaries `apart` (from heki.toml:3; contract at heki.toml:1) names `org.b.api`, which the entry `org.b.api` holds already"),
+        "{found:?}"
+    );
+    let said = error(
+        &p,
+        "[[import-boundaries]]\nname = \"apart\"\nindependent = [\"org.{domain}.{part}\", \"jobs.{domain}\"]\n",
+    );
+    let words = "`independent` entry `jobs.{domain}` of import-boundaries `apart` does not hold `{part}`, as another entry does";
+    assert!(said.contains(words), "{said}");
 }
 
 /// A new domain is guarded by itself: its reports are new, also where the table is recorded, and

@@ -1,8 +1,9 @@
 //! The `[[import-boundaries]]` table.
 
 use crate::layers::{INDEPENDENT, LAYERS, Layer};
-use crate::{BaselineMode, ImportExclusion, PairTable, UnusedAllowances, modes};
+use crate::{BaselineMode, HekiConfig, ImportExclusion, UnusedAllowances, modes};
 use serde::{Deserialize, Serialize};
+use std::ops::Range;
 
 /// `[[tool.heki.import-boundaries]]` contract for `IMP201`: which modules the modules of
 /// `importers` may import. Module patterns are whole module names or globs; `<stdlib>`,
@@ -72,28 +73,39 @@ pub struct ImportBoundaryRule {
 }
 
 impl ImportBoundaryRule {
-    /// The module patterns of `exclude`, the importers it leaves out, each with its place in the
-    /// list.
-    pub fn excluded_importers(&self) -> impl Iterator<Item = (usize, &str)> {
-        (self.exclude.iter().enumerate()).filter_map(|(position, entry)| match entry {
-            ImportExclusion::Importers(pattern) => Some((position, pattern.as_str())),
-            ImportExclusion::Pair(_) => None,
-        })
-    }
-
-    /// The import pair tables of `exclude`, the imports it accepts, each with its place in the
-    /// list.
-    pub fn excluded_imports(&self) -> impl Iterator<Item = (usize, &PairTable)> {
-        (self.exclude.iter().enumerate()).filter_map(|(position, entry)| match entry {
-            ImportExclusion::Importers(_) => None,
-            ImportExclusion::Pair(pair) => Some((position, pair)),
-        })
-    }
-
     /// The entries of `layers` or of `independent`, whichever the contract sets, with the key: the
     /// modules it judges, by what they may not import.
     pub fn apart(&self) -> Option<(&'static str, &[Layer])> {
         let layers = self.layers.as_deref().map(|entries| (LAYERS, entries));
         layers.or_else(|| Some((INDEPENDENT, self.independent.as_deref()?)))
+    }
+}
+
+impl HekiConfig {
+    /// The import boundaries judged with the one at `contract`: a name in `independent` stands for
+    /// entries that must know each other, so the contracts of its table are judged as one.
+    pub fn judged_together(&self, contract: usize) -> Range<usize> {
+        match self.import_boundaries[contract].independent {
+            Some(_) => (self.sources).of_one_table("import-boundaries", contract),
+            None => contract..contract + 1,
+        }
+    }
+
+    /// The entries `list` gives for the import boundary at `contract` and for those judged with it,
+    /// each with its contract and its place in the list. One without a name is the same in each of
+    /// them, and is given once.
+    pub fn entries_together<'c, T: PartialEq>(
+        &'c self,
+        contract: usize,
+        list: impl Fn(&'c ImportBoundaryRule) -> &'c [T],
+    ) -> Vec<(usize, usize, &'c T)> {
+        let own = list(&self.import_boundaries[contract]);
+        let mut out = Vec::new();
+        for c in self.judged_together(contract) {
+            let entries = list(&self.import_boundaries[c]).iter().enumerate();
+            let entries = entries.filter(|&(place, entry)| c == contract || own[place] != *entry);
+            out.extend(entries.map(|(place, entry)| (c, place, entry)));
+        }
+        out
     }
 }

@@ -453,7 +453,7 @@ pub(super) fn modules_in_two_layers(
             "import-boundaries.independent" => ("the entry", "one entry of `independent`"),
             _ => continue,
         };
-        let Some(layers) = Layers::of(&cx.config.import_boundaries[own])? else {
+        let Some(layers) = Layers::of(cx.config, own)? else {
             continue;
         };
         let entries = key.entries.iter();

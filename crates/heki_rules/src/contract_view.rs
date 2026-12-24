@@ -28,6 +28,7 @@ use serde::Serialize;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+use std::ops::Range;
 use std::path::Path;
 
 /// The version of [`ContractsReport`], which changes when a field is removed or changes meaning.
@@ -431,9 +432,8 @@ pub fn contracts_report(
             ..contract_report.counts
         };
         if kind == "import-boundaries" {
-            let rules = &config.import_boundaries[range];
             let written = &written.import_boundaries[contract.index];
-            count_layers(&mut contract_report, (written, rules), index)?;
+            count_layers(&mut contract_report, written, (config, range), index)?;
         }
         report.push(contract_report);
     }
@@ -460,10 +460,11 @@ pub fn contracts_report(
 }
 
 /// Write into `report` the modules of `index` that each layer or independent entry of the table
-/// `written` names in one of `rules`, the contracts it stands for, and those none does.
+/// `written` names in one of `contracts`, those of `config` it stands for, and those none does.
 fn count_layers(
     report: &mut ContractReport,
-    (written, rules): (&ImportBoundaryRule, &[ImportBoundaryRule]),
+    written: &ImportBoundaryRule,
+    (config, contracts): (&HekiConfig, Range<usize>),
     index: &ProjectIndex,
 ) -> Result<(), RuleConfigError> {
     let Some((_, entries)) = written.apart() else {
@@ -475,8 +476,8 @@ fn count_layers(
             modules: 0,
         })
         .collect();
-    let layers = (rules.iter())
-        .filter_map(|rule| Layers::of(rule).transpose())
+    let layers = contracts
+        .filter_map(|contract| Layers::of(config, contract).transpose())
         .collect::<Result<Vec<_>, _>>()?;
     let mut outside = Vec::new();
     for module in ProjectModules::of(index).names() {

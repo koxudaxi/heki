@@ -4,6 +4,7 @@
 //! places and the names of the contracts stay those of the written table ([`ConfigSources`]).
 
 use crate::glob::{BACKSLASH_ESCAPES, class_len};
+use crate::layers::INDEPENDENT;
 use crate::problem::{Docs, Problem};
 use crate::selector::written;
 use crate::{ConfigError, ConfigSources, HekiConfig, Setting, contract_label, subject_keys};
@@ -454,6 +455,12 @@ impl<'t> Named<'t> {
         }
         let mut patterns = Vec::new();
         for (entry, mut lists) in entries {
+            // The entries of `independent` are judged as one table: one without a name is there
+            // once.
+            let nameless = lists.iter().flatten().all(|p| p.names().next().is_none());
+            if subject == INDEPENDENT && nameless {
+                continue;
+            }
             let holds = |list: &Vec<Pattern<'_>>, name: &str| list.iter().all(|p| p.holds(name));
             let all = (lists.iter()).position(|list| names.iter().all(|name| holds(list, name)));
             let Some(all) = all else {

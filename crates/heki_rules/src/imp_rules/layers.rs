@@ -13,7 +13,7 @@ use crate::patterns::{PartIndex, ProjectModules};
 use crate::selector::FunctionSelector;
 use crate::{CheckContext, NamePart, RuleConfigError};
 use heki_effect::ProjectIndex;
-use heki_env::{FunctionTable, HekiConfig, ImportBoundaryRule};
+use heki_env::{FunctionTable, HekiConfig};
 use std::sync::{Arc, OnceLock};
 
 const LAYERS: &str = "layers";
@@ -45,6 +45,8 @@ pub(crate) fn context_of(list: &str) -> &'static str {
 pub(crate) struct Layers {
     /// The key of the list.
     list: &'static str,
+    /// The contract of each entry: the one with its value, where a name stands for several.
+    contracts: Vec<usize>,
     index: PartIndex,
     patterns: Vec<LayerPattern>,
     /// [`Self::of_modules`].
@@ -52,24 +54,37 @@ pub(crate) struct Layers {
 }
 
 struct LayerPattern {
-    /// The place of the layer in the list.
+    /// The number of its layer: a name makes several of one entry.
     layer: usize,
+    /// The place of the entry in the list.
+    place: usize,
     text: String,
     part: NamePart,
 }
 
 impl Layers {
-    /// The layers or independent entries of `rule`, when it has some.
-    pub(crate) fn of(rule: &ImportBoundaryRule) -> Result<Option<Self>, RuleConfigError> {
-        let Some((list, layers)) = rule.apart() else {
+    /// The layers or independent entries of the contract at `contract` of `config`, with those
+    /// of the contracts judged with it. None when it has none, and of these but the first.
+    pub(crate) fn of(
+        config: &HekiConfig,
+        contract: usize,
+    ) -> Result<Option<Self>, RuleConfigError> {
+        let Some((list, _)) = config.import_boundaries[contract].apart() else {
             return Ok(None);
         };
+        if config.judged_together(contract).start != contract {
+            return Ok(None);
+        }
         let context = context_of(list);
-        let patterns = (layers.iter().enumerate())
-            .flat_map(|(layer, entry)| entry.patterns().iter().map(move |text| (layer, text)))
-            .map(|(layer, text)| {
+        let entries = config.entries_together(contract, |r| r.apart().map_or(&[], |(_, all)| all));
+        let patterns = (entries.iter().enumerate())
+            .flat_map(|(layer, &(_, place, entry))| {
+                (entry.patterns().iter()).map(move |text| (layer, place, text))
+            })
+            .map(|(layer, place, text)| {
                 Ok(LayerPattern {
                     layer,
+                    place,
                     text: text.clone(),
                     part: module_part(text, context)?,
                 })
@@ -78,6 +93,7 @@ impl Layers {
         let parts = patterns.iter().map(|p| &p.part).enumerate();
         Ok(Some(Self {
             list,
+            contracts: entries.iter().map(|&(contract, ..)| contract).collect(),
             index: PartIndex::new(parts, context)?,
             patterns,
             of_modules: OnceLock::new(),
@@ -112,15 +128,16 @@ impl Layers {
         places
     }
 
-    /// The layers `module` is in, each with the first of its patterns that names the module, the
-    /// top one first.
+    /// The layers `module` is in, the top one first: the place of each in the list, and the first
+    /// of its patterns that names the module.
     pub(crate) fn holding(&self, module: &str) -> Vec<(usize, &str)> {
-        let mut holding: Vec<(usize, &str)> = (self.naming(module).into_iter())
+        let mut holding: Vec<&LayerPattern> = (self.naming(module).into_iter())
             .map(|place| &self.patterns[place])
-            .map(|p| (p.layer, p.text.as_str()))
             .collect();
-        holding.dedup_by_key(|(layer, _)| *layer);
-        holding
+        holding.dedup_by_key(|p| p.layer);
+        (holding.into_iter())
+            .map(|p| (p.place, p.text.as_str()))
+            .collect()
     }
 }
 
@@ -157,25 +174,30 @@ pub(super) struct LayerStep {
 }
 
 impl LayerStep {
-    /// The contracts of `rule`: one for each layer below the top one, one for each independent
-    /// entry, or the table itself.
-    pub(super) fn all_of(rule: &ImportBoundaryRule) -> Result<Vec<Option<Self>>, RuleConfigError> {
-        let Some(layers) = Layers::of(rule)?.map(Arc::new) else {
-            return Ok(vec![None]);
+    /// What the contract at `contract` of `config` judges, each with the contract it is of: one
+    /// for each layer below the top one, one for each independent entry, or the table itself.
+    pub(super) fn all_of(
+        config: &HekiConfig,
+        contract: usize,
+    ) -> Result<Vec<(usize, Option<Self>)>, RuleConfigError> {
+        let Some(layers) = Layers::of(config, contract)?.map(Arc::new) else {
+            let whole = config.import_boundaries[contract].apart().is_none();
+            return Ok(whole.then_some((contract, None)).into_iter().collect());
         };
-        let count = rule.apart().map_or(0, |(_, entries)| entries.len());
         let (relation, first) = match layers.list {
             LAYERS => (Relation::Above, 1),
             _ => (Relation::Others, 0),
         };
-        let step = |layer| {
-            Some(Self {
+        let step = |(layer, &contract)| {
+            let step = Self {
                 layers: Arc::clone(&layers),
                 relation,
                 layer,
-            })
+            };
+            (contract, Some(step))
         };
-        Ok((first..count).map(step).collect())
+        let each = layers.contracts.iter().enumerate().skip(first);
+        Ok(each.map(step).collect())
     }
 
     /// The key of the list the contract is of.
@@ -193,8 +215,8 @@ impl LayerStep {
     /// Whether the relation forbids the entry of the pattern at `place`.
     fn forbids(&self, place: usize) -> bool {
         match self.relation {
-            Relation::Above => self.entry(place) < self.layer,
-            Relation::Others => self.entry(place) != self.layer,
+            Relation::Above => self.layer_of(place) < self.layer,
+            Relation::Others => self.layer_of(place) != self.layer,
         }
     }
 
@@ -241,9 +263,14 @@ impl LayerStep {
         forbidden
     }
 
+    /// The layer of the pattern at `place`.
+    fn layer_of(&self, place: usize) -> usize {
+        self.layers.patterns[place].layer
+    }
+
     /// The place in the list of the entry of the pattern at `place`.
     pub(super) fn entry(&self, place: usize) -> usize {
-        self.layers.patterns[place].layer
+        self.layers.patterns[place].place
     }
 
     /// Whether a walk goes into `module`, a module of the project: one the list does not name, or
@@ -263,7 +290,7 @@ impl LayerStep {
     /// The pattern of the entry that names `importer`, a module the contract judges.
     fn own(&self, importer: &str) -> &str {
         (self.layers.naming(importer).into_iter())
-            .find(|&place| self.entry(place) == self.layer)
+            .find(|&place| self.layer_of(place) == self.layer)
             .map_or("", |place| &self.layers.patterns[place].text)
     }
 

@@ -195,10 +195,15 @@ shop/sales/order.py:1:8: IMP201 (import-boundary-violation) [error] `<module>` i
 
 - An entry is written as one of `layers` is, and a table or a group that lists several modules is
   one entry. The table stands for one contract for each entry: its modules as `importers`, the
-  modules of all other entries as `forbid-imports`. The packages are written out:
-  `independent = ["shop.{domain}.*"]` is the error "only one entry in `independent`", because each
-  value of `{domain}` is a contract of its own
-  ([One contract for each package](advanced.md#one-contract-for-each-package)).
+  modules of all other entries as `forbid-imports`.
+- `independent = ["shop.{domain}.*"]` lists every package below `shop`, a new one too. An entry with
+  a name between two dots stands for one entry for each package at its place, in `allow-imports` and
+  `exclude` as well, and entries without a name may stand beside it. All of them are independent of
+  each other: `["shop.{domain}.api.*", "shop.{domain}.jobs.*"]` also keeps the `api` of one package
+  from the `api` of another. To make several parts of a package one entry, write
+  `{ modules = ["shop.{domain}.*", "jobs.{domain}.*"] }`
+  ([One contract for each package](advanced.md#one-contract-for-each-package) has the rules of a
+  name).
 - `allow-imports` lists the modules every entry offers to the others. `exclude` accepts one import
   with a pair, or takes modules out of the contract.
 - `reach`, `unresolved`, and `heki inspect --contracts` work as for `layers`: a chain of imports
@@ -206,8 +211,8 @@ shop/sales/order.py:1:8: IMP201 (import-boundary-violation) [error] `<module>` i
   or `"import-time"`, `import shop.billing.api` also loads the package `shop.billing`, whose
   `__init__.py` runs first, so the table allows both:
   `allow-imports = ["shop.billing", "shop.billing.api"]`.
-- A module that two entries name is an error, and so are an entry that names no module, fewer than
-  two entries, and the keys `importers`, `layers`, `forbid-imports`, `entry-packages`, and
+- A module that two entries name is an error, and so are an entry that names no module, a single
+  entry without a name, and the keys `importers`, `layers`, `forbid-imports`, `entry-packages`, and
   `relative-imports` in the same table. The defaults table takes no `independent`.
 
 ### Modules reached by value
