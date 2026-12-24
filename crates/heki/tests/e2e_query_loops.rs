@@ -216,6 +216,78 @@ def of_two(items, size):
     return [items[i : i + 500] for i in range(0, len(items), 500)]
 
 
+def until_short(items, size):
+    it = iter(items)
+    while True:
+        chunk = list(islice(it, size))
+        if chunk:
+            yield chunk
+        else:
+            return
+
+
+def first_of_each(items, size):
+    for row in items:
+        head = list(islice(row, size))
+        if not head:
+            break
+        yield head
+
+
+def without_end(items, size):
+    it = iter(items)
+    for _ in items:
+        yield list(islice(it, size))
+
+
+def from_a_start(items, size):
+    it = iter(items)
+    while chunk := list(islice(it, 0, size)):
+        yield chunk
+
+
+def taken_one(items):
+    it = iter(items)
+    while chunk := tuple(islice(it, 1)):
+        yield chunk
+
+
+def sorted_batches(items, size):
+    it = iter(items)
+    while chunk := sorted(islice(it, size)):
+        yield chunk
+
+
+def distinct(items, size):
+    return {items[i] for i in range(0, len(items), size)}
+
+
+def by_start(items, size):
+    return {i: items[i] for i in range(0, len(items), size)}
+
+
+def mapped(items, size):
+    return map(items.__getitem__, range(0, len(items), size))
+
+
+def filled(items, size):
+    out = []
+    for i in range(0, len(items), size):
+        out.append(items[i : i + size])
+    add_all(out, items)
+    return out
+
+
+def extended(items, size):
+    out = []
+    out.extend(range(0, len(items), size))
+    return out
+
+
+def unpacked(items, size):
+    return [*range(0, len(items), size)]
+
+
 if itertools:
 
     def twice(items, size):
@@ -395,19 +467,15 @@ fn a_helper_giving_batches_is_kept_out() {
         "batches.listed(ids)",
         "batches.listed(ids, 9)",
         "batches.appended(ids, 500)",
-        "batches.as_tuple(ids, 500)",
         "batches.by_library(ids)",
         "batches.sliced(ids, 500)",
         "batches.sliced_later(ids)",
-        "batches.bare_slices(ids, 500)",
-        "batches.passed_on(ids, 500)",
+        "batches.until_short(ids, 500)",
         "batches.Chunker().chunks(ids, 500)",
+        "batches.either(ids, 500)",
         "batches.by_one(ids, 500)",
-        "batches.offsets(ids, 500)",
-        "batches.copied(ids, 500)",
         "batches.by_keyword(ids, 500)",
         "batches.cut_later(ids, 500)",
-        "batches.joined(ids, 500, True)",
     ] {
         kept_out(&loop_over_batches(items), "batches");
     }
@@ -420,8 +488,39 @@ fn a_helper_giving_batches_is_kept_out() {
     kept_out(body, "batches");
 }
 
+/// Before Python 3.12 a list comprehension runs in a function of its own.
 #[test]
-fn a_helper_giving_single_items_stays_exact() {
+fn a_comprehension_gives_batches_under_every_python() {
+    for (python, item, tier) in [
+        ("3.11", "items[i : i + size]", "heuristic"),
+        ("3.12", "items[i : i + size]", "heuristic"),
+        ("3.11", "items[i]", "exact"),
+        ("3.12", "items[i]", "exact"),
+    ] {
+        let p = Project::new("query_loops_python");
+        p.write(
+            "pyproject.toml",
+            &format!("[project]\nname = \"t\"\nrequires-python = \">={python}\"\n"),
+        )
+        .write("app/__init__.py", "")
+        .write(
+            "app/batches.py",
+            &format!("def chunked(items, size):\n    return [{item} for i in range(0, len(items), size)]\n"),
+        )
+        .write(
+            "app/jobs.py",
+            "from sqlalchemy import select\nfrom sqlalchemy.orm import Session\n\nfrom app.batches import chunked\n\n\ndef run(db: Session, ids: list[int]) -> None:\n    for x in chunked(ids, 500):\n        db.execute(select(x))\n",
+        );
+        let args = ["--select", "EFF103", "--output-format", "json"];
+        let (_, stdout, _) = p.check(&args);
+        let found: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(found[0]["certainty"], tier, "{python} {item} {stdout}");
+    }
+}
+
+/// Any other form is no batch, also one that holds several items.
+#[test]
+fn a_helper_giving_anything_else_stays_exact() {
     let every = format!("every iteration sends a database statement: `{EXECUTE}`");
     for items in [
         "batches.chunked(ids, 1)",
@@ -446,6 +545,24 @@ fn a_helper_giving_single_items_stays_exact() {
         "batches.one_by_library(ids)",
         "batches.one_by_keyword(ids)",
         "batches.by_keyword(ids, 1)",
+        "batches.as_tuple(ids, 500)",
+        "batches.sliced(ids, 1)",
+        "batches.bare_slices(ids, 500)",
+        "batches.first_of_each(ids, 500)",
+        "batches.without_end(ids, 500)",
+        "batches.from_a_start(ids, 500)",
+        "batches.taken_one(ids)",
+        "batches.sorted_batches(ids, 500)",
+        "batches.passed_on(ids, 500)",
+        "batches.offsets(ids, 500)",
+        "batches.copied(ids, 500)",
+        "batches.joined(ids, 500, True)",
+        "batches.distinct(ids, 500)",
+        "batches.by_start(ids, 500)",
+        "batches.mapped(ids, 500)",
+        "batches.filled(ids, 500)",
+        "batches.extended(ids, 500)",
+        "batches.unpacked(ids, 500)",
     ] {
         shown(&loop_over_batches(items), &every);
     }
