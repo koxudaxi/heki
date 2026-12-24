@@ -260,6 +260,9 @@ fn covers(declared: &ImportBoundaryRule, rule: &ImportBoundaryRule) -> bool {
     let same = ImportBoundaryRule {
         name: rule.name.clone(),
         message: rule.message.clone(),
+        rationale: rule.rationale.clone(),
+        owner: rule.owner.clone(),
+        test_message: rule.test_message.clone(),
         forbid_imports: rule.forbid_imports.clone(),
         allow_imports: rule.allow_imports.clone(),
         exclude: rule.exclude.clone(),
