@@ -67,6 +67,9 @@ const FUNCTION: &str = "function";
 /// imported module pattern, which take import pair tables.
 const PAIR_LISTS: [(&str, &str); 1] = [("import-boundaries", EXCLUDE)];
 
+/// The key of the import boundaries whose entries are layers, module patterns and tables of them.
+pub(crate) const LAYERS: (&str, &str) = ("import-boundaries", "layers");
+
 /// The key whose entries are entries of the table's own list, removed from its selection.
 pub(crate) const EXCLUDE: &str = "exclude";
 
@@ -118,14 +121,17 @@ pub(crate) fn takes_tables(key: &str) -> bool {
         .chain(&FUNCTION_LISTS)
         .chain(&ATTRIBUTE_LISTS)
         .chain(&PAIR_LISTS)
+        .chain([&LAYERS])
         .any(|&(_, k)| k == key)
 }
 
 /// Whether the key `key` of a `contract` table (or its defaults table) takes tables: selector
 /// tables (and passed-to tables in `scopes`, tables of module names in a list of attributes), or
-/// import pair tables.
+/// import pair tables, or tables of one layer.
 pub(crate) fn takes_tables_in(contract: &str, key: &str) -> bool {
-    kind_of(contract, key).is_some() || PAIR_LISTS.contains(&(contract, key))
+    kind_of(contract, key).is_some()
+        || PAIR_LISTS.contains(&(contract, key))
+        || LAYERS == (contract, key)
 }
 
 /// Whether the key `key` of a `contract` table takes tables of module names: a list of
@@ -167,6 +173,7 @@ pub(crate) fn check_table(contract: &str, key: &str, table: &toml::Table) -> Res
         Some(Kind::Function) => function_table(table).map(drop),
         Some(Kind::Attribute) if is_names_table(table) => names_table(table).map(drop),
         Some(Kind::Attribute) => attribute_table(table).map(drop),
+        None if LAYERS == (contract, key) => crate::layers::layer_table(table).map(drop),
         None => PAIR_LISTS
             .contains(&(contract, key))
             .then_some(table)
@@ -553,7 +560,7 @@ pub struct ClassTable {
 }
 
 /// The strings of the list at `key` of `table`, empty when the table has no such key.
-fn globs(table: &toml::Table, key: &str) -> Result<Vec<String>, String> {
+pub(crate) fn globs(table: &toml::Table, key: &str) -> Result<Vec<String>, String> {
     let Some(value) = table.get(key) else {
         return Ok(Vec::new());
     };
@@ -879,7 +886,9 @@ impl FunctionTable {
         };
         let mut table = toml::Table::new();
         table.insert("modules".to_owned(), list(modules));
-        table.insert(EXCLUDE.to_owned(), list(exclude));
+        if !exclude.is_empty() {
+            table.insert(EXCLUDE.to_owned(), list(exclude));
+        }
         function_table(&table).expect("a table of modules and exclude entries")
     }
 }

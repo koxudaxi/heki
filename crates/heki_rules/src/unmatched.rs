@@ -12,7 +12,7 @@
 //! Braces are taken first: an entry whose `{...}` group lists names is judged name by name, and
 //! a group with an empty alternative is one name with its extensions. The keys that may name
 //! code outside the project by its full name (an effect boundary's read and call targets and
-//! allowed callees, the producers of `readonly-returns`, and the module patterns of
+//! allowed callees, the producers of `readonly-returns`, and the imported modules of
 //! `import-boundaries`) are judged when an entry's first name is a module of the project. The
 //! targets of `call-owners` and `read-owners` and the `invalidators` are not judged when they
 //! name code outside the project the files use or a module outside it. A `lambda-parameters`
@@ -20,32 +20,39 @@
 //! is.
 
 mod migration;
+mod modules;
 pub use migration::{AmbiguousAt, OldForm, OldFormKind, removed_forms};
 use migration::{
     FormSource, NewForm, class_body_note, exception_entry_form, field_path, lambda_form,
     passed_to_table, with_class_bodies,
 };
 pub(crate) use migration::{ambiguous_setting, apply_ambiguous_nesting};
+pub(crate) use modules::holds_no_code;
+use modules::{
+    ModuleNames, OF_FILES, PROJECT_MODULES_ONLY, judge_module, judge_package, lacking_code,
+    modules_in_two_layers, nearest_modules, packages_alone, unmatched_layer,
+};
 
+use crate::imp_rules::own_module;
 use crate::mut_rules::{
     Allowance, AllowanceKeys, ContractClasses, ContractTarget, FunctionMatcher, Overrides,
     Subclasses, class_set, items_target, named_part, namespace_form, parse_targets,
     project_classes, split_item,
 };
+use crate::patterns::ProjectModules;
 use crate::selection::RuleSelection;
 use crate::selector::{FunctionSelector, TableSelector, Unselected, selected_methods};
 use crate::{
-    CheckContext, DottedPattern, GLOB_SYNTAX, NamePart, RuleConfigError, def_spellings,
-    has_glob_syntax, last_name, split_last_dot,
+    CheckContext, DottedPattern, GLOB_SYNTAX, RuleConfigError, def_spellings, has_glob_syntax,
+    last_name, split_last_dot,
 };
 use heki_effect::{
-    AccessKind, ContractClass, FileSummary, FuncKey, ProjectDecls, ReadKind, Unresolved,
-    resolver::FromImport,
+    AccessKind, ContractClass, FuncKey, ProjectDecls, ReadKind, Unresolved, resolver::FromImport,
 };
 use heki_env::{
     AttributeEntry, AttributeTable, CallOwnerTarget, ClassEntry, ClassTable, EntryPlace,
-    FunctionEntry, FunctionTable, HekiConfig, ImportExclusion, NamesTable, PairTable, PassedTo,
-    RemovedEntry, ScopeEntry, Setting, UnmatchedEntries, WalkEntry,
+    FunctionEntry, FunctionTable, HekiConfig, ImportExclusion, Layer, LayerTable, NamesTable,
+    PairTable, PassedTo, RemovedEntry, ScopeEntry, Setting, UnmatchedEntries, WalkEntry,
 };
 use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -103,6 +110,10 @@ pub struct UnmatchedEntry {
     #[serde(skip)]
     #[schemars(skip)]
     pub names_something: bool,
+    /// For an entry naming a package alone (`shop.api`) in a key where that leaves reports out:
+    /// how many modules lie below the package, which the entry does not name.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub modules_below: u32,
     /// Where the entry is written when no contract table of the main configuration file holds
     /// it: in a file `include` lists, or in a group (`@name`); each place once.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -117,19 +128,55 @@ pub struct UnmatchedEntry {
 
 /// The keys of a contract's subject, what it guards or confines: an entry of one that names
 /// nothing leaves the contract guarding nothing there.
-const SUBJECT_KEYS: [&str; 4] = ["targets", "scopes", "importers", "producers"];
+const SUBJECT_KEYS: [&str; 6] = [
+    "targets",
+    "scopes",
+    "importers",
+    "layers",
+    "producers",
+    "entry-packages",
+];
 
 /// The table whose `scopes` say where other tools' suppression comments are allowed: an entry
 /// naming nothing allows them nowhere, as an allowed list of a contract does.
 const INLINE_ALLOW: &str = "lint.inline-suppressions.allow";
 
+/// Whether [`UnmatchedEntry::modules_below`] is left out of the JSON.
+fn is_zero(count: &u32) -> bool {
+    *count == 0
+}
+
 impl UnmatchedEntry {
     /// Whether a run over the whole project fails on the entry when
     /// `lint.unmatched-contract-entries` is unset: an entry of a contract's subject, which names
-    /// nothing wholly or in part. The entries of the other keys, and the scopes of an
-    /// inline-suppression allow table, only warn.
+    /// nothing wholly or in part. The entries of the other keys, the scopes of an
+    /// inline-suppression allow table, and an entry that names a package alone, which may be
+    /// meant, only warn.
     pub fn fails_by_default(&self) -> bool {
-        self.kind != INLINE_ALLOW && SUBJECT_KEYS.contains(&self.key.as_str())
+        self.modules_below == 0
+            && self.kind != INLINE_ALLOW
+            && SUBJECT_KEYS.contains(&self.key.as_str())
+    }
+
+    /// Add the contract of `key`, which holds the entry at `position`, with its places.
+    fn held_by(&mut self, cx: &CheckContext<'_>, key: &Key<'_>, position: usize) {
+        let (sources, kind, name) = (&cx.config.sources, key.kind(), key.key());
+        if self.contracts.last() != Some(&key.contract) {
+            self.contracts.push(key.contract.clone());
+        }
+        let add = |places: &mut Vec<EntryPlace>, place: Option<&EntryPlace>| {
+            if let Some(place) = place.filter(|place| !places.contains(place)) {
+                places.push(place.clone());
+            }
+        };
+        let table = sources.contract(kind, key.index).map(|table| &table.place);
+        let defined = (sources.entry_at(kind, key.index, name, position)).map(|(_, at)| &at.place);
+        add(&mut self.contracts_at, table);
+        add(&mut self.entry_at, defined);
+        add(
+            &mut self.written_at,
+            sources.place(kind, key.index, name, position),
+        );
     }
 
     /// The entry in one line, as `heki check` warns about it and `heki recommend` lists it.
@@ -252,17 +299,15 @@ enum Shape {
 /// module of the project, which says it names project code. The keys naming functions, methods,
 /// or attributes judge a short entry too when its first name is a class or module of the
 /// project (`Base.run`).
-const JUDGED_BY_FIRST_NAME: [&str; 10] = [
+const JUDGED_BY_FIRST_NAME: [&str; 8] = [
     "effect-boundaries.forbid-reads",
     "effect-boundaries.allow-reads",
     "effect-boundaries.forbid-calls",
     "effect-boundaries.allow-calls",
     "readonly-returns.producers",
-    "import-boundaries.importers",
     "import-boundaries.exclude",
     "import-boundaries.allow-imports",
     "import-boundaries.forbid-imports",
-    "import-boundaries.relative-imports",
 ];
 
 /// How an entry naming a definition is matched.
@@ -316,6 +361,8 @@ enum Listed<'c> {
     Attributes(&'c [AttributeEntry]),
     /// The `exclude` of an import boundary: module patterns and import pair tables.
     ImportExclusions(&'c [ImportExclusion]),
+    /// The `layers` of an import boundary: module patterns and tables of them.
+    Layers(&'c [Layer]),
     Scopes(&'c [ScopeEntry]),
 }
 
@@ -330,6 +377,8 @@ enum TableOf<'c> {
     /// An attribute table of `call-owners` targets, which names methods, with its text.
     Methods(&'c str, &'c AttributeTable),
     Pair(&'c PairTable),
+    /// The module patterns of one layer.
+    Layer(&'c LayerTable),
     PassedTo(&'c PassedTo),
     /// A table of module names, judged as its pattern ([`heki_env::NamesTable::pattern`]).
     Names(&'c NamesTable),
@@ -366,6 +415,9 @@ impl<'c> TableOf<'c> {
                     .chain(classes(&table.classes))
                     .collect()
             }
+            Self::Layer(table) => (table.modules.iter())
+                .map(|m| (m.as_str(), None, shape, "modules", false))
+                .collect(),
             Self::Pair(_) | Self::PassedTo(_) | Self::Names(_) => Vec::new(),
         }
     }
@@ -428,6 +480,12 @@ impl<'c> Listed<'c> {
                 .map(|e| match e {
                     ImportExclusion::Importers(pattern) => (pattern.as_str(), None),
                     ImportExclusion::Pair(pair) => (e.text(), Some(TableOf::Pair(pair))),
+                })
+                .collect(),
+            Self::Layers(layers) => (layers.iter())
+                .map(|layer| match layer {
+                    Layer::Module(pattern) => (pattern.as_str(), None),
+                    Layer::Modules(table) => (layer.text(), Some(TableOf::Layer(table))),
                 })
                 .collect(),
             Self::Scopes(entries) => (entries.iter())
@@ -737,6 +795,11 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
                 Module,
             ),
             (
+                "import-boundaries.layers",
+                Listed::Layers(r.layers.as_deref().unwrap_or_default()),
+                Module,
+            ),
+            (
                 "import-boundaries.exclude",
                 Listed::ImportExclusions(&r.exclude),
                 Module,
@@ -816,6 +879,8 @@ struct ProjectNames<'a> {
     /// The modules of the analyzed files and the packages holding them, namespace packages
     /// included: what a module pattern may name.
     modules: FxHashSet<&'a str>,
+    /// Those of them that have a file.
+    with_file: ProjectModules,
     /// The packages whose `__init__.py` holds no code ([`holds_no_code`]).
     empty_packages: FxHashSet<&'a str>,
     /// The top-level modules outside the project heki knows the analyzed files to use: those
@@ -832,6 +897,9 @@ struct ProjectNames<'a> {
     /// nothing are found among, built when an entry first needs them.
     function_forms: Option<WrittenForms>,
     class_forms: Option<WrittenForms>,
+    /// The modules by the name of the package above and by their last name, built as the forms
+    /// are.
+    module_names: Option<ModuleNames<'a>>,
     /// The comparisons finding names like the entries may still take.
     nearest_left: NearestBudget,
 }
@@ -1024,6 +1092,7 @@ impl<'a> ProjectNames<'a> {
         Self {
             project_modules,
             modules,
+            with_file: ProjectModules::of(cx.index),
             empty_packages,
             imported_outside,
             outside_calls,
@@ -1043,6 +1112,7 @@ impl<'a> ProjectNames<'a> {
             own_names: FxHashMap::default(),
             function_forms: None,
             class_forms: None,
+            module_names: None,
             nearest_left: NearestBudget(
                 (NEAREST_COMPARISONS_PER_DEFINITION * definitions).max(MIN_NEAREST_COMPARISONS),
             ),
@@ -1100,6 +1170,9 @@ impl<'a> ProjectNames<'a> {
                 let first = entry.split(['.', ':']).next().unwrap_or(entry);
                 return Ok(!self.project_modules.contains(first)
                     && !(self.starts_like_project_code(context, entry, first)));
+            }
+            _ if PROJECT_MODULES_ONLY.contains(&context) => {
+                return Ok(has_glob_syntax(entry.split('.').next().unwrap_or(entry)));
             }
             _ => return Ok(false),
         };
@@ -1191,27 +1264,6 @@ impl<'a> ProjectNames<'a> {
             .into_iter()
             .flatten())
         .any(|&at| pattern.name().is_match(&self.functions[at].module))
-    }
-
-    /// What an entry naming nothing names none of when it names a package whose `__init__.py`
-    /// holds no code ([`Self::empty_packages`]): only that package, which leaves out the modules
-    /// below it, so it guards or allows nothing.
-    fn names_only_empty_package(&self, entry: &str) -> Option<Missing> {
-        if !self.empty_packages.contains(entry) {
-            return None;
-        }
-        let below = format!("{entry}.");
-        let hint = if self.modules.iter().any(|m| m.starts_with(&below)) {
-            format!(": `{entry}.*` names the package and the modules below it")
-        } else {
-            String::new()
-        };
-        Some(Missing {
-            selection: Some(format!(
-                "names only the package `{entry}`, whose `__init__.py` holds no code{hint}"
-            )),
-            ..Missing::new("module".to_owned(), Vec::new())
-        })
     }
 
     /// [`Self::names_within`] by [`DottedPattern::holds`]: a package holds the functions of its
@@ -1400,7 +1452,7 @@ pub(crate) fn unmatched_entries(
     // A class table's result depends on whether its key takes subclasses, so that is part of the key.
     let mut judged: FxHashMap<(&str, &str, Shape, Option<Subclasses>), Vec<usize>> =
         FxHashMap::default();
-    for key in keys {
+    for key in &keys {
         let (kind, name) = (key.kind(), key.key());
         for (position, (entry, table)) in key.entries.iter().into_iter().enumerate() {
             let subclasses = match table {
@@ -1418,7 +1470,7 @@ pub(crate) fn unmatched_entries(
                             unmatched_functions(cx, &names, key.shape, key.context, table)?
                         }
                         Some(TableOf::Attribute(entry, table)) => {
-                            let siblings = attribute_siblings(&key, cx, (position, table));
+                            let siblings = attribute_siblings(key, cx, (position, table));
                             let own = (entry, table);
                             unmatched_attributes(cx, &mut names, key.context, own, &siblings)?
                         }
@@ -1436,6 +1488,9 @@ pub(crate) fn unmatched_entries(
                             let shape = Shape::ModulePair;
                             unmatched_names(cx, &mut names, shape, (kind, key.context), &pair)?
                         }
+                        Some(TableOf::Layer(layer)) => {
+                            unmatched_layer(cx, &mut names, (kind, key.context), layer)?
+                        }
                         None => {
                             unmatched_names(cx, &mut names, key.shape, (kind, key.context), entry)?
                         }
@@ -1443,34 +1498,13 @@ pub(crate) fn unmatched_entries(
                     at.insert(record(&mut found, (kind, name), entry, unmatched))
                 }
             };
-            let sources = &cx.config.sources;
-            let place = sources.place(kind, key.index, name, position);
-            let defined = sources
-                .entry_at(kind, key.index, name, position)
-                .map(|(_, at)| at);
             for &at in at.iter() {
-                let found = &mut found[at];
-                if found.contracts.last() != Some(&key.contract) {
-                    found.contracts.push(key.contract.clone());
-                }
-                if let Some(table) = sources.contract(kind, key.index)
-                    && !found.contracts_at.contains(&table.place)
-                {
-                    found.contracts_at.push(table.place.clone());
-                }
-                if let Some(defined) = defined
-                    && !found.entry_at.contains(&defined.place)
-                {
-                    found.entry_at.push(defined.place.clone());
-                }
-                if let Some(place) = place
-                    && !found.written_at.contains(place)
-                {
-                    found.written_at.push(place.clone());
-                }
+                found[at].held_by(cx, key, position);
             }
         }
     }
+    packages_alone(cx, &keys, &names, &mut found)?;
+    modules_in_two_layers(cx, &keys, &names, &mut found)?;
     // A `lambda-parameters` table types the lambdas its passed-to table selects, for every
     // contract: it is judged as that passed-to table, at its own place, whatever rules run.
     for (position, table) in lambda_tables.iter().enumerate() {
@@ -1592,6 +1626,7 @@ fn record(
                 alternatives: Vec::new(),
                 named_at_run_time: missing.named_at_run_time,
                 names_something: missing.names_something,
+                modules_below: missing.modules_below,
                 written_at: Vec::new(),
                 entry_at: Vec::new(),
                 contracts_at: Vec::new(),
@@ -1622,6 +1657,7 @@ fn unmatched_names<'a>(
     (section, context): (&'static str, &'static str),
     entry: &str,
 ) -> Result<Vec<(Option<String>, Missing)>, RuleConfigError> {
+    let (shape, entry) = own_module_of(shape, entry);
     let pattern = match shape {
         Shape::Attribute => {
             let base = split_item(entry).map_or(entry, |(base, _)| base);
@@ -1660,6 +1696,15 @@ fn unmatched_names<'a>(
             (name, m)
         })
         .collect())
+}
+
+/// `entry` as its rule reads it, with its shape: a package named by its `__init__` in a key of
+/// module patterns ([`own_module`]) names that module and no name of it.
+fn own_module_of(shape: Shape, entry: &str) -> (Shape, &str) {
+    match (shape, own_module(entry)) {
+        (Shape::Module | Shape::Imported, Some(module)) => (Shape::Module, module),
+        _ => (shape, entry),
+    }
 }
 
 /// The alternatives of the brace groups of an `attributes` glob that name no member the table
@@ -1989,6 +2034,8 @@ struct Missing {
     named_at_run_time: bool,
     /// [`UnmatchedEntry::names_something`].
     names_something: bool,
+    /// [`UnmatchedEntry::modules_below`].
+    modules_below: u32,
 }
 
 impl Missing {
@@ -1999,6 +2046,7 @@ impl Missing {
             nearest,
             named_at_run_time: false,
             names_something: false,
+            modules_below: 0,
         }
     }
 }
@@ -2019,7 +2067,8 @@ fn judge<'a>(
         // Each side is a module pattern, whose first name says whether it is judged.
         Shape::ModulePair => {
             for (side, shape) in entry.split("->").zip([Shape::Module, Shape::Imported]) {
-                let missing = judge(cx, names, shape, (section, context), side.trim())?;
+                let (shape, side) = own_module_of(shape, side.trim());
+                let missing = judge(cx, names, shape, (section, context), side)?;
                 if missing.is_some() {
                     return Ok(missing);
                 }
@@ -2029,11 +2078,9 @@ fn judge<'a>(
         _ if names.names_outside(cx.kb, context, entry)? => {
             return names.only_called(cx.kb, context, entry);
         }
-        // An importer whose module imports nothing: a module of `relative-imports` is imported,
-        // which an empty package is too.
         Shape::Module
-            if context == "import-boundaries.importers"
-                && let Some(missing) = names.names_only_empty_package(entry) =>
+            if OF_FILES.contains(&context)
+                && let Some(missing) = lacking_code(cx, names, context, entry) =>
         {
             return Ok(Some(missing));
         }
@@ -2064,16 +2111,24 @@ fn judge<'a>(
         return Ok(None);
     }
     if let Definition::Scope | Definition::Function = definition
-        && let Some(missing) = names.names_only_empty_package(name)
+        && let Some(missing) = names.names_no_code_of_package(cx, name)
     {
         return Ok(Some(missing));
     }
-    let nearest = match definition {
+    let mut nearest = match definition {
         Definition::Class => (names.nearest_classes(name).into_iter())
             .map(|(_, n)| n)
             .collect(),
         _ => names.nearest_functions(name),
     };
+    if definition == Definition::Scope && nearest.is_empty() {
+        nearest = nearest_modules(names, name, |names, module| {
+            Ok(match glob_holder_named(names, module, context)? {
+                Some(held) => held,
+                None => names_definition(cx, names, definition, module, context)?,
+            })
+        });
+    }
     Ok(Some(Missing::new(
         definition.names_no().to_owned(),
         nearest,
@@ -2187,64 +2242,6 @@ fn judge_producer<'a>(
         named_at_run_time,
         ..Missing::new("function, method, or attribute".to_owned(), missing.nearest)
     }))
-}
-
-/// Whether the module of `file` holds no code: it binds no name and imports none (under
-/// `if TYPE_CHECKING:` either), calls nothing, and has no effect, as an empty `__init__.py`, or
-/// one holding a docstring or comments, does. A module heki could not read may hold any.
-pub(crate) fn holds_no_code(file: &FileSummary) -> bool {
-    let d = &file.decls;
-    !d.unread
-        && d.imports.is_empty()
-        && d.type_checking_imports.is_empty()
-        && d.star_imports.is_none()
-        && d.aliases.is_empty()
-        && d.classes.is_empty()
-        && d.functions.is_empty()
-        && d.unknown_globals.is_empty()
-        && file.call_sites.is_empty()
-        && (file.functions.values()).all(|s| s.direct_exec_effects.is_empty())
-}
-
-/// [`judge`] of an `import-boundaries` module pattern: it must match a module of the analyzed
-/// files or a package holding one, as `import` finds a namespace package too, or, where the list
-/// takes names (`takes_names`), name a name a project module binds (`app.billing.Invoice`), as
-/// the import of it reads it, or a glob of the names of one.
-fn judge_module(
-    cx: &CheckContext<'_>,
-    names: &ProjectNames<'_>,
-    entry: &str,
-    (context, takes_names): (&'static str, bool),
-) -> Result<Option<Missing>, RuleConfigError> {
-    let part = NamePart::new(entry, entry, context)?;
-    let binds = |module: &str, name: &str| {
-        has_glob_syntax(name) || cx.decls.module(module).is_some_and(|m| m.may_bind(name))
-    };
-    let named = names.modules.iter().any(|m| part.is_match(m))
-        || takes_names
-            && (entry.rsplit_once('.')).is_some_and(|(module, name)| {
-                let module = NamePart::new(module, entry, context);
-                module.is_ok_and(|p| {
-                    names
-                        .modules
-                        .iter()
-                        .any(|m| p.is_match(m) && binds(m, name))
-                })
-            });
-    Ok((!named).then(|| Missing::new("module".to_owned(), Vec::new())))
-}
-
-/// An `entry-packages` entry naming no package of the analyzed files with a module below it.
-fn judge_package(
-    names: &ProjectNames<'_>,
-    entry: &str,
-    context: &'static str,
-) -> Result<Option<Missing>, RuleConfigError> {
-    let part = crate::imp_rules::entry_package_part(entry, context)?;
-    let named = (names.modules.iter())
-        .any(|m| (m.match_indices('.')).any(|(end, _)| part.is_match(&m[..end])));
-    let names_no = "package with modules below it".to_owned();
-    Ok((!named).then(|| Missing::new(names_no, Vec::new())))
 }
 
 /// Whether the function entries of the key `context` name code, where a module names its own

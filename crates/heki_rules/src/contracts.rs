@@ -1464,7 +1464,7 @@ pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
             .map(|e| (e.text(), e.text(), None))
             .collect()
     }
-    let mut out = Vec::new();
+    let mut out = crate::imp_rules::layers::configured_names(config);
     for r in &config.write_owners {
         let lists = [
             ("targets", targets(&r.targets)),

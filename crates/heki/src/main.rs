@@ -25,6 +25,7 @@ mod prompt;
 mod recommend;
 mod rule_page;
 mod schemas;
+mod settings_notes;
 mod since;
 mod skill;
 mod stack;

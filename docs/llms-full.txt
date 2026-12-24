@@ -840,6 +840,9 @@ assigns to `get_settings().debug` or appends to `get_settings().hosts` as `MUT20
 [Imports](https://heki.koxudaxi.dev/imports/#architecture-import-boundaries) and
 [State Ownership](https://heki.koxudaxi.dev/ownership/#which-contract-do-i-need).
 
+When every package has its place in one order, one table with `layers` lists them from top to
+bottom in place of a wall for each ([Layers](https://heki.koxudaxi.dev/contracts/imports/#layers)).
+
 When the project crosses a new wall today, record those imports in the baseline, so that only a new
 one fails: `heki check --update-baseline --record-contract domain-is-a-leaf` with a baseline in the
 configuration, `heki check --baseline heki-baseline.toml --update-baseline` for a first one
@@ -1967,6 +1970,18 @@ and 0.37 left out of the default rules too, run by default again.
   broken on purpose, leave them out with `extend-exclude`, set
   `severity = { invalid-syntax = "warning" }`, or record them in a
   [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines).
+
+### From heki 0.37 and earlier
+
+`heki check` judges more entries of `import-boundaries` contracts:
+
+- An entry of `importers` or `entry-packages` that names no module of the analyzed files is an
+  error, also when its first name exists nowhere in the project (`shpo.api.*`, or `tests.*` when
+  `exclude` leaves `tests` out). Before, `heki check` said nothing about it. Correct or remove the entry, or
+  set `unmatched-contract-entries = "warning"` under `[tool.heki.lint]`.
+- An entry that names a package alone, such as `importers = ["shop.api"]`, is a warning when the
+  package has modules below it that no other entry of the list names. Write `shop.api.*` for all of them, or `shop.api.__init__` when only
+  the package is meant. With `unmatched-contract-entries = "error"` the warning fails the run.
 
 ## Effect snapshots (`MUT103`)
 
@@ -4670,7 +4685,8 @@ message = "shop.core does not import shop.web."
 
 No module of `shop.core` may import `shop.web` or a module below it. heki reports the import in
 `shop/core/report.py`. With `allow-imports` instead, the importers may import only the modules
-it names, so the list usually holds `<stdlib>` (the standard library) too.
+it names, so the list usually holds `<stdlib>` (the standard library) too. For a project of several
+layers, [`layers`](https://heki.koxudaxi.dev/contracts/imports/#layers) lists them from top to bottom in one table.
 
 ### `readonly-returns`
 
@@ -4714,14 +4730,18 @@ mirrors](https://heki.koxudaxi.dev/contracts/walk-mirrors/) shows it on an examp
   `allowed-writers`, and in `scopes`, the class name alone (`shop.core.store.Store`) names the
   class body, its methods, and the functions nested in them.
 - A package's name alone (`shop.core`) names only its `__init__.py`. Write `shop.core.*` for the
-  package and every module below it.
+  package and every module below it. Where the bare name leaves reports out, `heki check` warns
+  about it ([Entries that match nothing](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing)).
 - In `targets`, `Store.save` covers the methods that override it in subclasses too. In a list of
   code such as `allowed-callers`, the same name is that one method.
 - The names of `import-boundaries` are module names and module patterns (`shop.web.*`), never a
   class.
+- The keys `allowed-*` and `forbidden-*` name who may do something: writers, readers, callers. The
+  keys `allow-*` and `forbid-*` name what may be done: imports, calls, reads, writes. A key with the
+  other prefix is a configuration error that names the right one.
 - A name may be a glob with `*`, `?`, `[...]`, or `{a,b}`. A project name that matches nothing in
-  the analyzed files is reported: an error in `targets`, `scopes`, `importers`, and `producers`,
-  which fails the run, and a warning in the other keys
+  the analyzed files is reported: an error in `targets`, `scopes`, `importers`, `layers`,
+  `entry-packages`, and `producers`, which fails the run, and a warning in the other keys
   ([Entries that match nothing](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing)).
 
 [How contracts apply](https://heki.koxudaxi.dev/contracts/advanced/#how-contracts-apply) gives every rule of matching, globs and
@@ -4769,7 +4789,7 @@ reports `set_status` and not `refund_view`.
 
 A contract without `name` is named by the first entry of its subject, with ` +N` after it for the
 N other entries. The subject is `targets`, the `scopes` of an effect boundary, the `importers` of
-an import boundary (its `entry-packages` without `importers`), and the `producers` of
+an import boundary (without them its `layers`, then its `entry-packages`), and the `producers` of
 `readonly-returns`. A group counts as one entry, written `@name`. So a `write-owners` table with
 three targets, the first `pkg.models.Order.status`, is named `pkg.models.Order.status +2`, and a
 contract with an empty subject is named by its kind. Two contracts of one kind with the same name,
@@ -6806,11 +6826,16 @@ or a glob whose `*` spans dots, never a suffix (`pkg.*` names `pkg`, `pkg.facts`
 a module pattern of `exclude`, or the importer of an import pair is a configuration error.
 `entry-packages` names packages instead
 ([Packages entered through their `__init__`](https://heki.koxudaxi.dev/contracts/imports/#packages-entered-through-their-__init__)).
+A package's name alone (`pkg.model`) names its `__init__.py` only, without the modules below it.
+`pkg.model.*` names all of them. Where only the package is meant, `pkg.model.__init__` says so and
+keeps `heki check` from
+[warning about the modules it leaves out](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing).
 
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `name` | its first importer | The contract's name in reports ([Naming a contract](https://heki.koxudaxi.dev/contracts/#naming-a-contract)). |
 | `importers` | every module | The modules judged. |
+| `layers` | none | The layers of the project from top to bottom, in place of `importers` and `forbid-imports`: a module of a layer may not import a module of a higher one ([Layers](https://heki.koxudaxi.dev/contracts/imports/#layers)). |
 | `exclude` | `[]` | What the contract leaves out. A module pattern names modules of `importers` that are not judged. An import pair, a table of the importing and the imported modules (`{ importer = "pkg.cli", imported = "pkg.db" }`), names imports the contract accepts. `imported = "pkg.db.Session"` accepts one name of the module, as in `allow-imports`. With `reach`, an import accepted or allowed by a name is not followed. |
 | `allow-imports` | `[]` | The modules the importers may import: every other import is reported, but those of `relative-imports`. `"pkg.db.Session"` allows one name the module `pkg.db` binds: only `from pkg.db import Session` imports it, and another name of `pkg.db` is still reported. A glob, and a dotted name of a module outside the project (`"yaml.safe_load"`), name the modules they match and the names a `from` import takes alike. |
 | `forbid-imports` | `[]` | When set, only imports of these modules are reported, less the allowed ones, as in [Allowed and forbidden functions](https://heki.koxudaxi.dev/contracts/ownership/#allowed-and-forbidden-functions). `"pkg.parser._*"` forbids the names and the submodules of `pkg.parser` that match, as Python reads `pkg.parser._x` either way: `from pkg.parser.base import _helper` is reported through `"pkg.parser.*._*"`, and `from pkg.parser import jsonschema` and `from pkg.parser.base import Parser` are not. A contract setting none of `allow-imports`, `forbid-imports`, `entry-packages`, and `relative-imports` allows no imports. |
@@ -6879,6 +6904,60 @@ importers = ["pkg.cli"]
 forbid-imports = ["torch.*"]
 reach = "import-time"
 ```
+
+### Layers
+
+`layers` lists the layers of a project, the top one first. A module may import the modules of its
+own layer and of every layer below it. An import of a module of a higher layer is reported:
+
+```toml
+[[tool.heki.import-boundaries]]
+name = "app-layers"
+layers = [
+    "app.api.*",
+    "app.service.*",
+    { modules = ["app.domain.*", "app.events.*"] },
+    "app.infra.*",
+]
+```
+
+```text
+app/domain/order.py:1:8: IMP201 (import-boundary-violation) [error] `<module>` imports `app.api.views` while `app.domain.order` loads, in the layer `app.api.*` above `app.domain.*`, a forbidden import of `app-layers`
+  |
+1 | import app.api.views
+  |        ^
+  = help: `app.domain.order` is in the layer `app.domain.*`: move what it needs there or below, or move this code up
+```
+
+- An entry is a module pattern, a table `{ modules = [...] }`, or a group (`"@api"`). Each is one
+  layer, also when the table or the group lists several modules, and these may import each other.
+- The table stands for one contract for each layer below the top one: its modules as `importers`,
+  the modules of all layers above it as `forbid-imports`.
+- `allow-imports` lists modules every layer may import, such as `app.api.types`. `exclude` takes
+  modules out of the contract, or accepts one import, as in every contract.
+- With `reach = "all"` or `"import-time"`, a chain of imports from a layer to a higher one is
+  reported when it leads through modules in no layer. A chain that enters another layer is judged
+  at the module where it enters, so each import that breaks the order is reported once. The default
+  `"statement"` judges each module's own imports.
+- A layer holds modules of the project only. A glob such as `"*.path"` does not name `os.path`,
+  and a package without an `__init__.py` is no module of its own.
+- With `unresolved = "report"`, an import of which heki knows only the start of the name
+  (`import_module("app." + name)`) is reported when a module of a higher layer that
+  `allow-imports` does not list has a name that starts so.
+- A module in no layer is not judged. `heki inspect --contracts` prints the number of modules of
+  each layer and of those in none, with three of their names.
+- A module that two layers name is an error
+  ([Entries that match nothing](https://heki.koxudaxi.dev/contracts/governance/#entries-that-match-nothing)), and so is a layer that
+  names no module.
+- `importers`, `forbid-imports`, `entry-packages`, or `relative-imports` in the same table is a
+  configuration error, and so are fewer than two layers. Write these keys in a table of their own.
+  The defaults table takes no `layers`.
+- A [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) records the module imported, not the layers, so
+  its entries stay when you add a layer.
+
+The `layers` contract of import-linter differs in three points: it counts chains of imports always
+(here with `reach = "all"`), it takes a package with the modules below it (here `app.api.*`), and
+it lists exceptions under `ignore_imports` (here `allow-imports` and `exclude`).
 
 ### Modules reached by value
 
@@ -7606,7 +7685,7 @@ contract silent. `heki check` reports each such entry, once per kind, key, and t
 the contracts that hold it and the existing names one part away (the same holder and a like
 last part, or the same last part and a like holder), and
 [`heki recommend`](https://heki.koxudaxi.dev/recommend/) lists them. An entry of what a contract guards or confines,
-its `targets`, `scopes`, `importers`, or `producers`, is an error, which fails the run. An entry
+its `targets`, `scopes`, `importers`, `layers`, `entry-packages`, or `producers`, is an error, which fails the run. An entry
 of the other keys (`allowed-writers`, `forbid-calls`, `exclude`, and the like) is a warning,
 which leaves the exit code as the reports make it:
 
@@ -7643,9 +7722,8 @@ error: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-cach
   their bases, and for `read-owners`, also the `__dict__` keys the code reads on them. When one of the classes may be given names computed at run time, which heki
   cannot list, it claims no absence unless `unmatched-contract-entries = "error"`.
 - The `forbid-reads`, `allow-reads`, `forbid-calls`, and `allow-calls` of an effect boundary, the
-  `producers` of `readonly-returns`, and the keys of `import-boundaries` (`importers`,
-  `exclude`, `allow-imports`, `forbid-imports`, `relative-imports`, and both sides of an
-  import pair) may name code outside the project by its full name
+  `producers` of `readonly-returns`, and the `exclude`, `allow-imports`, and `forbid-imports` of
+  `import-boundaries`, both sides of an import pair included, may name code outside the project by its full name
   (`os.getenv`, `sys.platform`, `<stdlib>`). Their entries are judged when the first name is a
   module of the project (`pkg` of `pkg.store.run` or `pkg.db.Session`). The keys naming
   functions, methods, or attributes (`forbid-reads`, `allow-reads`, `forbid-calls`, `allow-calls`, and
@@ -7657,10 +7735,16 @@ error: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-cach
   `tests` is not analyzed). Neither are entries starting with a standard library module or a
   module the analyzed files import from outside the project. A producer names a function, a
   method, or an attribute of a class. A module pattern names a module of the analyzed files or a package holding one, a namespace package
-  without `__init__.py` included. A name of a module (`pkg.db.Session`) needs the module to bind it, in the lists that take names.
+  without `__init__.py` included. In `importers` and `layers`, whose modules a contract judges, it needs a module with a file. A name of a module (`pkg.db.Session`) needs the module to bind it, in the lists that take names.
+- Only project modules can match the `importers`, `layers`, and `relative-imports` of
+  `import-boundaries`, so an entry is judged whatever its first name (`shpo.api.*`), unless that
+  name is a glob (`*.api`). An entry for files the run does not analyze (`tests.*` with `tests`
+  in `exclude`) names nothing.
 - An `entry-packages` entry of `import-boundaries` names project packages, and is judged
   whatever its first name: it needs a package of the analyzed files with a module below it
   ("names no package with modules below it").
+- A `layers` entry that names a module an earlier layer holds is an error, since a module has one
+  layer. Until you fix it, heki judges the module as in both.
 - A `call-owners` or `read-owners` target, or an `invalidators` entry of `invalidation`, whose
   first name is no module of the project may name code outside it (`importlib.invalidate_caches`).
   It is matched when the analyzed files call or read a symbol outside the project it names, and
@@ -7734,11 +7818,20 @@ error: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-cach
   package whose `__init__.py` holds no code (it is empty, or holds a docstring or comments:
   it binds, imports, and calls nothing) names nothing: `importers = ["plug.plugins"]` guards
   no import of `plug/plugins/a.py`, and the report says that `plug.plugins.*` names the package
-  and the modules below it.
+  and the modules below it. The same holds for a package without an `__init__.py`. An empty
+  package can be imported, so it can be a layer (`"plug.plugins.__init__"` in `layers`).
+- An entry that names a package alone, and leaves out the modules below it, is a warning in the
+  keys where that leaves reports out: `forbidden-writers`, `forbidden-readers`,
+  `forbidden-callers`, `scopes`, `importers`, `layers`, `forbid-imports`, and `relative-imports`:
+  ``warning: `importers` entry `shop.api` of import-boundaries `api` (from heki.toml:3; contract at heki.toml:1) names only `shop/api/__init__.py`, not the 2 modules below it: write `shop.api.*` for all of them, or `shop.api.__init__` if only the package is meant``.
+  In a list of functions or scopes, `{ modules = ["shop.api"] }` says that only the package is
+  meant. The modules that another entry of the list names, such as `shop.*.views`, are not
+  counted, and there is no warning when none is left. There is none either when an entry of the list
+  starts with `shop.api.`, or when another key of the contract names `shop.api.*`.
 - A target naming a submodule of a package (`pkg.api`) names it: an import binds the submodule
   on its package. A namespace package (no `__init__.py`) has no namespace heki reads, so
   `pkg.api` under one names an attribute of a class `pkg`.
-- An entry of `targets`, `scopes`, `importers`, or `producers` is an error when it names nothing
+- An entry of `targets`, `scopes`, `importers`, `layers`, `entry-packages`, or `producers` is an error when it names nothing
   wholly or in part (a name of its `{...}` group, an `exclude` entry of its table). The warnings
   do not fail the run. With `unmatched-contract-entries = "error"` every entry is an error, with
   `"warning"` every entry a warning, and `"ignore"` turns them off. A suppression comment or a
@@ -7846,7 +7939,8 @@ Modules named one function at a time:
   (`--output-format json`, [inspect-contracts-1](https://heki.koxudaxi.dev/schemas/inspect-contracts-1.json)) gives
   every contract with its counts and `named_by_module`, every entry with its `key`,
   `entry`, `at` (file, line, group, and reason), `granularity`, `used`, `matches`,
-  `covered_by`, and `package_glob`, and every defaults table with its `kind`, `at`, `tables`,
+  `covered_by`, and `package_glob`, the `layers` of an import boundary with their number of
+  `modules`, the modules `in_no_layer`, and every defaults table with its `kind`, `at`, `tables`,
   and `keys` (each with its `value`, `tables`, `take`, and `others`).
 
 A test over the JSON output can hold the configuration to a rule of the project: each allowance
@@ -9378,8 +9472,13 @@ one before, never by a weight: the keys of each list are given with it below.
   importing file (`import utils` in `tool.py`, below `svc_a/` and `svc_b/`, would name
   `svc_a/utils.py`), the directory that file is below stays out and the others are tried again.
   heki cannot tell such a file is the one meant, and the block holds only what the trial
-  checked. `heki check` runs the same search without `src` and says in one line what it found
+  checked. A directory whose path has a character of a glob (`app[0]`) stays out, as `src` takes
+  none. `heki check` runs the same search without `src` and says in one line what it found
   ([Module names follow the source roots](https://heki.koxudaxi.dev/configuration/#module-names-follow-the-source-roots)). The calls of names of those files are left out of the library names.
+- **Imports by the path from the project root**: how many imports name files below a detected source
+  root so (`import src.store.db` for `src/store/db.py`, which heki names `store.db`), with one of the
+  names, and what `src = ["."]` changes. heki follows none of these imports, and the block never
+  holds this key: it gives every module below the source roots another name.
 - **Functions with an A1 hazard** (frame introspection, `exec`, a body too large to model):
   the Soundness lane proves nothing in them. `heki assumptions` lists them.
 
@@ -9890,7 +9989,7 @@ not know.
 | `runs` | the analyses the report was computed from: `discovery`, then `annotation-trial` (the files of the suggestions analyzed again with their edits) when there was a suggestion to try, `source-roots` (the source-root trial) and `hypothetical-catalog` (the trial of library names) when they ran, `slot-trial` (the project analyzed again with the annotations offered for `Any` slots) when there was an offer to try, `source-root-discovery` (the discovery run again with the source roots the block sets, which the later runs keep) when the block sets `src`, `contract-trial` when it tried a contract candidate (none when every candidate is past the places of its kind), `pattern-trial` when a block shown has a class pattern to try, and `verification` when the block adds rules or contracts |
 | `reports_now` | the counts of "Reports now", and `failing`: the reports shown (with a baseline, the regressions) that make `heki check` fail at the configuration's `fail-on` |
 | `open_premises` | the counts of "Why some reports are heuristic": by code; by premise or condition and cause, with what the cause states, what closes it, the reports, the reports it is the only open cause of, and the first 50 reports; the sets of causes that reports leave open together |
-| `blind_spots` | the counts of "Code heki cannot see into": the calls of library names without a catalog entry, by package and name, with what the trial run found; the names heki's catalog lacks in packages it covers; the calls heki does not resolve, by function and reason, an `any-value` group on the items of an attribute (iterated or subscripted) with its `slot`: the holder class, attribute, part (`items`, `values`, or `["key"]`), its annotation, the annotation `offer` naming the classes the project stores there in any instance of the class that writes the annotation, added in place or held by a container bound to the attribute or by the class's default (none when heki cannot type what such a container holds, or when a constructor heki does not see may bind the attribute, as for a dataclass field or a model a library base builds) (at most 3, each nameable in the module of the annotation, the whole union in quotes when the annotation is in the class body, evaluated when the class statement runs, and the module binds a class only below it; offered only when, in the trial run with it, the function makes fewer calls on `Any` items of the slot, so calls may still be left unresolved, a member no named class has, for example) or, for a literal key of a dict whose every key is literal, the `typed_dict` candidate, and the `stores` of those classes; each name and group with its `code` (`own`, `test`, `sample`, `vendored`), and each group with `reaches_blocking`; the source-root candidates and their trials; the functions with an A1 hazard; the totals |
+| `blind_spots` | the counts of "Code heki cannot see into": the calls of library names without a catalog entry, by package and name, with what the trial run found; the names heki's catalog lacks in packages it covers; the calls heki does not resolve, by function and reason, an `any-value` group on the items of an attribute (iterated or subscripted) with its `slot`: the holder class, attribute, part (`items`, `values`, or `["key"]`), its annotation, the annotation `offer` naming the classes the project stores there in any instance of the class that writes the annotation, added in place or held by a container bound to the attribute or by the class's default (none when heki cannot type what such a container holds, or when a constructor heki does not see may bind the attribute, as for a dataclass field or a model a library base builds) (at most 3, each nameable in the module of the annotation, the whole union in quotes when the annotation is in the class body, evaluated when the class statement runs, and the module binds a class only below it; offered only when, in the trial run with it, the function makes fewer calls on `Any` items of the slot, so calls may still be left unresolved, a member no named class has, for example) or, for a literal key of a dict whose every key is literal, the `typed_dict` candidate, and the `stores` of those classes; each name and group with its `code` (`own`, `test`, `sample`, `vendored`), and each group with `reaches_blocking`; the source-root candidates and their trials; in `imports_by_path`, when there are any, the imports that name files below a detected source root by their path from the project root, with an example, its module name now, and the directories; the functions with an A1 hazard; the totals |
 | `rules` | each rule of "Rules to turn on": its metadata, the reports it would add, its published measurement, whether the block enables it, and why |
 | `contracts` | each block the configuration block declares, the first 3 of each kind (`--all`: every one): its kind, its targets (or the packages and modules of its scopes), the candidates it stands for, its entry, confidence, whether its table is ready to enable as it is (`ready`), the names its targets name that classes they do not cover have too (`shared_names`), evidence, what the trial reported for its candidates, the class patterns tried with what the pattern trial reported and whether the block names them, and caveats |
 | `contracts_not_shown` | per kind, the blocks past the first 3 and the candidates they stand for |
@@ -9899,7 +9998,7 @@ not know.
 | `suggestions` | the standard types the code already keeps: per kind, the exact and heuristic groups; the type checker the project configures (`found`, `config`, or `null`); the groups, the exact ones by rank, the first 50 (`--focus types`: every exact one; `--all`: every one, the heuristic ones after them), each with its `id` (kind, module, qualified name, parameter; no line), `certainty`, `message`, `items` (path, line, column, the byte span of the annotation's head, qualified name, parameter, the annotation now and as proposed), byte-span `edits` with a path each (applied together; spans are offsets in the file's text as UTF-8, the file's own bytes unless a PEP 263 declaration names Latin-1), `premises` and whether each is established, the `open` ones with their cause and place, `related` places, `guards`, `leverage` (the calls binding it, and those passing an attribute), and `labels` (`public`, `list[str]`, `family`); `truncated`; `narrowed_out` (the exact and heuristic groups `--only-path` and `--only-private` left out); the groups the annotation trial withheld, by `reason` (`fact-would-change`, `report-would-change`, `trial-limit`), with what changed for the first 50; the parameters left out as test code, in generated files, or declared by a stub; per premise, the parameters it leaves out, the first 10 causes of those, and those it keeps heuristic; and where the project reads annotations at run time (`reader_sites`) |
 | `rejected_contracts` | the candidates a run reported for, each alone, with the run and its reports |
 | `contracts_not_tried` | per kind, the candidates past the trial's places (32 of each kind, the configuration's own `write-owners` contracts taking `write-owners` places, for `call-owners` the methods of the first 32 classes), which no trial declared, for `effect-boundaries` per family with the family's `forbid` |
-| `unmatched_entries` | each entry of "Contract entries that match nothing": the contracts' kind, the key, the entry, the names of the contracts holding it (none for a `lambda-parameters` table, whose kind is `lambda-parameters`, key `passed-to`, and entry the passed-to table it names), what it names none of, the existing names like it, the names a `{...}` group of it lists that name nothing (`alternatives`, when it lists several), and `named_at_run_time` when its class family gets attributes named at run time (only with `unmatched-contract-entries = "error"`) |
+| `unmatched_entries` | each entry of "Contract entries that match nothing": the contracts' kind, the key, the entry, the names of the contracts holding it (none for a `lambda-parameters` table, whose kind is `lambda-parameters`, key `passed-to`, and entry the passed-to table it names), what it names none of, the existing names like it, the names a `{...}` group of it lists that name nothing (`alternatives`, when it lists several), and `named_at_run_time` when its class family gets attributes named at run time (only with `unmatched-contract-entries = "error"`), and `modules_below`, the number of modules below the package an entry names alone |
 | `notes` | the notes |
 | `config`, `config_toml` | the keys to add or change, as keys and values and as TOML |
 | `content` | the report as the text output prints it |
@@ -9969,6 +10068,10 @@ built-in exclusions), or the key does nothing until it is set (`message`).
    folder for the current directory.
 2. heki reads the first of `heki.toml`, `.heki.toml`, and `pyproject.toml` in that directory. A
    `pyproject.toml` without `[tool.heki]` still marks the root: its project gets the defaults.
+   When the directory holds more than one configuration, `heki check` and the language server's log
+   warn about those that are not read:
+   ``warning: heki reads `heki.toml` and not the `[tool.heki]` table of `pyproject.toml` beside it: nothing in that table is applied or checked. Keep one of them, or name the file with `--config` ``.
+   The exit code does not change, and `--config` turns the warning off.
 3. `--config <path>` names the file instead. The project root stays where step 1 finds it.
 
 One run checks one project: its configuration applies to every file of the run, also to
@@ -9992,7 +10095,7 @@ The file's name decides, as Ruff reads `pyproject.toml` and `ruff.toml`:
 
 heki never ignores a setting of the file it reads. A `[tool.heki]` table in the project's
 `pyproject.toml` is not read when the settings come from `heki.toml`, `.heki.toml`, or a `--config`
-file, so nothing in it is checked, but the rest of that `pyproject.toml` still gives the default
+file, so nothing in it is checked (heki warns about it, unless `--config` names the file), but the rest of that `pyproject.toml` still gives the default
 target version and the source roots; a `pyproject.toml` that is not valid TOML is a configuration
 error (exit code 2) in that case too. These are configuration errors (exit code 2):
 
@@ -10053,19 +10156,29 @@ are relative to the project root.
   4800 import(s) name files below `backend`, which is no source root, so heki did not follow them: set `src = ["backend"]` in `heki.toml`, or under `[tool.heki]` in `pyproject.toml`
   ```
 
-  The line names several directories with the most imports first, and appears when at least 10
-  absolute imports, and at least 1% of the project's own imports, name such files. When
+  The line names several directories with the most imports first, and appears when at least 1% of
+  the project's own imports name such files. When
   [`heki recommend`](https://heki.koxudaxi.dev/recommend/) keeps a directory out of `src`, for example because two
-  directories hold a file of the same name, the line gives its reason in place of the key. In a
-  project that has heki settings, the line names only the key, which goes into their file. The line
+  directories hold a file of the same name, or its path has a character of a glob (`app[0]`), the
+  line gives its reason in place of the key. In a project that has heki settings, the line names
+  only the key, which goes into their file. The line
   changes no report and no exit code. The `github` format has it as a `warning` annotation titled
   `heki`, which names no file. Setting `src` turns it off (`src = ["."]` for the project root
   alone), and the `json` and `sarif` formats, `--watch`, the language server, and a run whose paths
   leave out Python files of the project do not have it. `--touched`, `--since`, and a file given as
   a path analyze the whole project, so their output has it.
 - heki does not follow an import that names a file below a detected source root by its path from
-  the project root (`from src.store import load` for `src/store.py`, which heki names `store`). A
-  project that writes its imports this way sets `src = ["."]`.
+  the project root (`from src.store import load` for `src/store.py`, which heki names `store`).
+  `heki check` says so under the same conditions as above, and `heki recommend` and `heki init` say
+  it for any number of such imports:
+
+  ```text
+  12 import(s) name files below `src` by their path from the project root (`src.store.db`), and heki does not follow them. With `src = ["."]` in `heki.toml`, or under `[tool.heki]` in `pyproject.toml`, it does, and names every module by that path: `store.db` is then `src.store.db`, also in contracts and baselines
+  ```
+
+  No command proposes the key. With it, heki does not follow an import that names such a file
+  without the directory (`import store.db`), so first look at how the project writes the others,
+  and change the names in contracts and in the baseline with it.
 
 #### A project root that is a package
 

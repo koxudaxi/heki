@@ -5,7 +5,9 @@
 //! of a `<kind>-defaults` table gives the tables that leave it out.
 
 use crate::allowance_uses::{AllowanceUses, Allowing, Contract, contracts};
+use crate::imp_rules::layers::Layers;
 use crate::mut_rules::{FunctionMatcher, Overrides};
+use crate::patterns::ProjectModules;
 use crate::project::ProjectEnv;
 use crate::selection::RuleSelection;
 use crate::unmatched::{UnmatchedEntry, judges_entries_of};
@@ -13,7 +15,8 @@ use crate::{CheckContext, RuleConfigError, contract_table_of_rule, has_glob_synt
 use heki_diagnostics::{BaselineVersion, Cell, EntryContract, RatchetBaseline, Stylesheet};
 use heki_effect::{FuncKey, ProjectDecls, ProjectIndex};
 use heki_env::{
-    AttributeEntry, ClassEntry, EntryPlace, FunctionEntry, HekiConfig, ImportExclusion,
+    AttributeEntry, ClassEntry, EntryPlace, FunctionEntry, HekiConfig, ImportBoundaryRule,
+    ImportExclusion,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
@@ -25,6 +28,9 @@ use std::path::Path;
 
 /// The version of [`ContractsReport`], which changes when a field is removed or changes meaning.
 pub const CONTRACTS_VERSION: u32 = 1;
+
+/// The modules in no layer a report names.
+const MAX_NAMED_MODULES: usize = 3;
 
 /// The contracts the text table shows, those with the most allowing entries first.
 const MAX_TABLE_ROWS: usize = 20;
@@ -180,6 +186,33 @@ pub struct ContractReport {
     /// The modules whose functions and methods its list of code names one at a time (`named`
     /// entries), the most first.
     pub named_by_module: Vec<ModuleNamed>,
+    /// The layers of an import boundary with `layers`, the top one first. Left out of the others.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<LayerReport>,
+    /// The modules of the project in none of `layers`, which the contract does not judge. Left
+    /// out when there is none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub in_no_layer: Option<InNoLayer>,
+}
+
+/// A layer of an import boundary.
+#[derive(Debug, Serialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct LayerReport {
+    /// The entry of `layers`: a pattern, or a table in its inline form.
+    pub entry: String,
+    /// The modules of the project it names.
+    pub modules: u64,
+}
+
+/// The modules that no layer names.
+#[derive(Debug, Serialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct InNoLayer {
+    /// How many modules.
+    pub modules: u64,
+    /// The first of them by name, at most three.
+    pub examples: Vec<String>,
 }
 
 /// One entry of an allowing key.
@@ -337,12 +370,13 @@ pub fn contracts_report(
                 .collect();
             lists.push((entries, code_list));
         }
-        report.push(contract_report(
-            contract,
-            (place, lists),
-            &code,
-            (columns, sites.as_ref()),
-        ));
+        let mut contract_report =
+            contract_report(contract, (place, lists), &code, (columns, sites.as_ref()));
+        if contract.kind.kind == "import-boundaries" {
+            let rule = &config.import_boundaries[contract.index];
+            count_layers(&mut contract_report, rule, index)?;
+        }
+        report.push(contract_report);
     }
     // An entry of the baseline naming several contracts counts once in all.
     let total = Total {
@@ -364,6 +398,37 @@ pub fn contracts_report(
         contracts: report,
         defaults: defaults_report(config),
     })
+}
+
+/// Write into `report` the modules of `index` that each layer of `rule` names, and those none
+/// does.
+fn count_layers(
+    report: &mut ContractReport,
+    rule: &ImportBoundaryRule,
+    index: &ProjectIndex,
+) -> Result<(), RuleConfigError> {
+    let Some(layers) = Layers::of(rule)? else {
+        return Ok(());
+    };
+    report.layers = (rule.layers.iter().flatten())
+        .map(|layer| LayerReport {
+            entry: layer.text().to_owned(),
+            modules: 0,
+        })
+        .collect();
+    let mut outside = Vec::new();
+    for module in ProjectModules::of(index).names() {
+        let holding = layers.holding(module);
+        if holding.is_empty() {
+            outside.push(module.clone());
+        }
+        (holding.iter()).for_each(|&(layer, _)| report.layers[layer].modules += 1);
+    }
+    report.in_no_layer = (!outside.is_empty()).then(|| InNoLayer {
+        modules: outside.len() as u64,
+        examples: outside.into_iter().take(MAX_NAMED_MODULES).collect(),
+    });
+    Ok(())
 }
 
 /// The glob naming the package and the modules below it (`pkg.*`), for an entry of a list of
@@ -594,6 +659,8 @@ fn contract_report(
         counts,
         entries,
         named_by_module,
+        layers: Vec::new(),
+        in_no_layer: None,
     }
 }
 
@@ -1026,6 +1093,7 @@ pub fn render_contracts_text(report: &ContractsReport, styles: &Stylesheet) -> S
     for contract in shown {
         listed_entries(&mut out, styles, contract);
     }
+    layers_listed(&mut out, styles, &report.contracts);
     modules_named(&mut out, styles, &report.contracts);
     defaults_tables(&mut out, styles, &report.defaults);
     out
@@ -1161,6 +1229,35 @@ fn flags(entry: &EntryReport) -> Vec<String> {
         out.push(format!("covered by `{by}`"));
     }
     out
+}
+
+/// The layers of each contract that has some, the top one first, with the number of modules each
+/// names, and the modules in none.
+fn layers_listed(out: &mut String, styles: &Stylesheet, contracts: &[ContractReport]) {
+    for contract in contracts.iter().filter(|c| !c.layers.is_empty()) {
+        let (kind, name) = label(contract);
+        let _ = writeln!(
+            out,
+            "\n{}",
+            styles.heading(format_args!("Layers of {kind} {name}, the top one first:"))
+        );
+        for layer in &contract.layers {
+            let _ = writeln!(out, "  `{}`: {} module(s)", layer.entry, layer.modules);
+        }
+        if let Some(outside) = &contract.in_no_layer {
+            let mut named: Vec<String> =
+                outside.examples.iter().map(|m| format!("`{m}`")).collect();
+            if outside.modules as usize > named.len() {
+                named.push("...".to_owned());
+            }
+            let _ = writeln!(
+                out,
+                "  in no layer, not judged: {} module(s) ({})",
+                outside.modules,
+                named.join(", ")
+            );
+        }
+    }
 }
 
 /// The lists that name the most functions and methods of one module one at a time, at least

@@ -1720,6 +1720,40 @@ fn reach_contract_with_only_pair_exclusions_does_not_mark_unreachable_parent_exc
     assert_eq!(unused(&stderr2), expected, "{stderr2}");
 }
 
+/// A walk enters no package of its importer, so a pair for the import of one is used only where it
+/// hides how the import names the package or what it takes of it.
+#[test]
+fn a_pair_for_the_importers_own_package_is_used_where_it_hides_a_name() {
+    let pair = "{ importer = \"p.m\", imported = \"p\" }";
+    for (keys, used) in [
+        ("forbid-imports = [\"json\"]", false),
+        ("forbid-imports = [\"p._secret\"]", true),
+        ("forbid-imports = [\"p._other\"]", false),
+        ("allow-imports = [\"q\"]\nrelative-imports = [\"p\"]", true),
+    ] {
+        for reach in ["statement", "all", "import-time"] {
+            let contract = |exclude: &str| {
+                contract_project(
+                    "unused_allowances_own_package",
+                    &format!(
+                        "importers = [\"p.m\"]\n{keys}\nreach = \"{reach}\"\nexclude = [{exclude}]\n"
+                    ),
+                    &[
+                        ("p/__init__.py", "_secret = 1\n_other = 2\n"),
+                        ("p/m.py", "from p import _secret\n\nimport q\n"),
+                        ("q.py", ""),
+                    ],
+                )
+            };
+            let (_, stdout, _) = contract("").heki(&["check"]);
+            assert_eq!(stdout.contains("IMP201"), used, "{keys} {reach}: {stdout}");
+            let (_, stdout, stderr) = contract(pair).heki(&["check"]);
+            assert!(!stdout.contains("IMP201"), "{keys} {reach}: {stdout}");
+            assert_eq!(unused(&stderr).is_empty(), used, "{keys} {reach}: {stderr}");
+        }
+    }
+}
+
 #[test]
 fn named_cut_used_only_by_third_importer_beyond_two_cycle_witnesses() {
     // `a`, `b`, and `c` all import `s`, which takes `X` from `a`, while `a` imports forbidden `b`.

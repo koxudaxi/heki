@@ -1730,9 +1730,9 @@ impl<'a> Walls<'a> {
         scopes: BTreeMap<&'a str, Vec<&'a ModuleUse<'a>>>,
     ) -> Vec<Candidate> {
         // The packages holding test code: a wildcard below one would cover the tests too.
-        let holding_tests: FxHashSet<&str> = (self.test_modules.iter())
-            .flat_map(|t| t.match_indices('.').map(|(end, _)| &t[..end]))
-            .collect();
+        let holding_tests = scopes::packages_above(self.test_modules.iter().copied());
+        let names = (self.index.files.values()).map(|f| f.module_name.as_str());
+        let packages = scopes::packages_above(names);
         // Who calls into each scope from outside it.
         let scope_of: FxHashMap<&FuncKey, usize> = (scopes.values().enumerate())
             .flat_map(|(s, members)| {
@@ -1761,7 +1761,7 @@ impl<'a> Walls<'a> {
             .into_iter()
             .zip(callers)
             .map(|((scope, members), callers)| {
-                let holding = holding_tests.contains(scope);
+                let holding = (holding_tests.contains(scope), &packages);
                 let bodies: fn(&&ModuleUse<'_>) -> bool = match wall {
                     Wall::Environment => body_reads_no_environment,
                     Wall::Blocking => body_reaches_no_blocking_call,
