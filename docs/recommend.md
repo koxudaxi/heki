@@ -561,7 +561,7 @@ def test_load_user() -> None:
 
 ```console
 $ heki recommend app
-heki recommend (experimental) on .: 4 file(s), 13 function(s); heki check shows 1 report(s) now
+heki recommend (experimental) on .: 4 file(s), 13 function(s); the rules of heki check make 1 report(s) now
   Note: 1 Python file(s) below the project root were not analyzed (tests/test_users.py), so the walls and the parameters hold for the analyzed files only
 
 Rules to turn on

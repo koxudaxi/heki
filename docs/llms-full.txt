@@ -587,7 +587,7 @@ $ heki check
 Checked 4 file(s) (11 function(s)) with 11 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no reports.
 Next: `heki check --select ALL` also runs the opt-in rules. `heki recommend` lists the ones worth turning on here and the parameter types the code already keeps.
 $ heki recommend
-heki recommend (experimental) on .: 4 file(s), 11 function(s); heki check shows 0 report(s) now
+heki recommend (experimental) on .: 4 file(s), 11 function(s); the rules of heki check make 0 report(s) now
 
 Rules to turn on
   None: no rule to recommend with these settings
@@ -7787,7 +7787,7 @@ contract silent. `heki check` reports each such entry, once per kind, key, and t
 the contracts that hold it and the existing names one part away (the same holder and a like
 last part, or the same last part and a like holder), and
 [`heki recommend --all`](https://heki.koxudaxi.dev/recommend/) lists them. An entry of what a contract guards or confines,
-its `targets`, `scopes`, `importers`, or `producers`, is an error, which fails the run. An entry
+its `targets`, `scopes`, `importers`, `layers`, `entry-packages`, or `producers`, is an error, which fails the run. An entry
 of the other keys (`allowed-writers`, `forbid-calls`, `exclude`, and the like) is a warning,
 which leaves the exit code as the reports make it:
 
@@ -9894,7 +9894,7 @@ def test_load_user() -> None:
 
 ```console
 $ heki recommend app
-heki recommend (experimental) on .: 4 file(s), 13 function(s); heki check shows 1 report(s) now
+heki recommend (experimental) on .: 4 file(s), 13 function(s); the rules of heki check make 1 report(s) now
   Note: 1 Python file(s) below the project root were not analyzed (tests/test_users.py), so the walls and the parameters hold for the analyzed files only
 
 Rules to turn on

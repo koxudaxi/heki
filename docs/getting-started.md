@@ -205,7 +205,7 @@ $ heki check
 Checked 4 file(s) (11 function(s)) with 11 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no reports.
 Next: `heki check --select ALL` also runs the opt-in rules. `heki recommend` lists the ones worth turning on here and the parameter types the code already keeps.
 $ heki recommend
-heki recommend (experimental) on .: 4 file(s), 11 function(s); heki check shows 0 report(s) now
+heki recommend (experimental) on .: 4 file(s), 11 function(s); the rules of heki check make 0 report(s) now
 
 Rules to turn on
   None: no rule to recommend with these settings

@@ -1339,8 +1339,8 @@ fn the_default_text_is_one_screen_of_what_to_do() {
     // An ignored rule is not offered, though its reports are exact: `ignore` wins.
     assert_eq!(
         screen(&p, &["--ignore", "OPT101"]),
-        "heki recommend (experimental) on .: 8 file(s), 21 function(s); heki check shows 1 \
-         report(s) now\n\
+        "heki recommend (experimental) on .: 8 file(s), 21 function(s); the rules of heki check \
+         make 1 report(s) now\n\
          \n\
          Rules to turn on\n\
          \x20 EFF101     1 report(s),   0 exact  bug        async-blocking-call\n\
@@ -1528,8 +1528,8 @@ fn a_baseline_leaves_the_regressions_on_the_screen() {
     let out = screen(&p, &["--baseline", "b.toml"]);
     assert!(
         out.starts_with(
-            "heki recommend (experimental) on .: 2 file(s), 9 function(s); heki check shows 1 \
-             report(s) now, and the baseline allows 0 more\n"
+            "heki recommend (experimental) on .: 2 file(s), 9 function(s); the rules of heki check \
+             make 1 report(s) now, and the baseline allows 0 more\n"
         ),
         "{out}"
     );

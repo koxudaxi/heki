@@ -1190,10 +1190,14 @@ pub fn render_text(report: &RecommendReport, text: TextOptions, styles: &Stylesh
     }
     if !text.all {
         let _ = match &now.baseline {
-            None => writeln!(out, "; heki check shows {} report(s) now", now.shown),
+            None => writeln!(
+                out,
+                "; the rules of heki check make {} report(s) now",
+                now.shown
+            ),
             Some(split) => writeln!(
                 out,
-                "; heki check shows {} report(s) now, and the baseline allows {} more",
+                "; the rules of heki check make {} report(s) now, and the baseline allows {} more",
                 split.regressions, split.allowed
             ),
         };
