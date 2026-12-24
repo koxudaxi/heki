@@ -970,3 +970,389 @@ fn hooks_stored_through_a_class_parameter_keep_the_items_untyped() {
         );
     }
 }
+
+const OWNED: &str = r#"[project]
+name = "app"
+version = "0"
+
+[[tool.heki.write-owners]]
+name = "status"
+targets = ["app.models.Order.status"]
+unresolved = "report"
+allowed-writers = ["app.models.*"]
+"#;
+
+const OWNED_ORDER: &str = r#"class Entity:
+    def __init__(self) -> None:
+        self.status = "new"
+
+
+class Order(Entity):
+    def __init__(self) -> None:
+        self.status = "new"
+
+
+class Invoice(Entity):
+    def __init__(self) -> None:
+        self.status = "new"
+"#;
+
+const GENERIC: &str = r#"from collections.abc import Iterator, Sequence
+from typing import Annotated, Any, Optional, Type, TypeVar
+
+from app.models import Entity, Order
+
+T = TypeVar("T")
+S = TypeVar("S")
+E = TypeVar("E", bound=Entity)
+registry: dict = {}
+
+
+def load(cls: type[T], key: int) -> T:
+    return registry[cls][key]
+
+
+def load_or_none(key: int, *, cls: Type[T]) -> T | None:
+    return registry[cls].get(key)
+
+
+def load_optional(cls: "type[T]", key: int) -> Optional["T"]:
+    return registry[cls].get(key)
+
+
+def load_annotated(cls: Annotated[type[T], "model"]) -> Annotated[T, "row"]:
+    return registry[cls][0]
+
+
+def load_all(cls: type[T]) -> list[T]:
+    return list(registry[cls].values())
+
+
+def walk(cls: type[T]) -> Iterator[T]:
+    yield from registry[cls].values()
+
+
+def load_new[M](cls: type[M], key: int) -> M:
+    return registry[cls][key]
+
+
+async def load_later(cls: type[T], key: int) -> T:
+    return registry[cls][key]
+
+
+def load_bound(cls: type[E], key: int) -> E:
+    return registry[cls][key]
+
+
+def first(rows: Sequence[T]) -> T:
+    return rows[0]
+
+
+class Store:
+    def load(self, cls: type[T], key: int) -> T:
+        return registry[cls][key]
+
+    @staticmethod
+    def load_static(cls: type[T], key: int) -> T:
+        return registry[cls][key]
+
+    @classmethod
+    def load_by_class(cls, model: type[T], key: int) -> T:
+        return registry[model][key]
+
+
+class Stored:
+    @classmethod
+    def found(cls: type[T], other: type, key: int) -> T:
+        return registry[cls][other, key]
+
+
+class StoredOrder(Order, Stored):
+    pass
+
+
+class Orders(list[Order]):
+    def newest(self: list[T]) -> T:
+        return self[-1]
+
+
+def either(cls: type[T], other: type[T]) -> T:
+    return registry[cls][other]
+
+
+def of_another(cls: type[T], key: S) -> S:
+    return key
+
+
+def of_anything(cls: type[T], key: int) -> Any:
+    return registry[cls][key]
+
+
+def pairs(cls: type[T]) -> dict[str, T]:
+    return registry[cls]
+
+
+def factory(cls: T, key: int) -> list[T]:
+    return registry[cls][key]
+
+
+def of_items_or_none(cls: type[T]) -> list[T | None]:
+    return registry[cls]
+
+
+def of_two_kinds(cls: type[T]) -> list[T] | dict[str, T | None]:
+    return registry[cls]
+
+
+def variadic(*cls: type[T]) -> T:
+    return registry[cls][0]
+"#;
+
+const GENERIC_CALLS: &str = r#"from collections.abc import AsyncIterator
+
+from app import repo
+from app.models import Invoice, Order
+from app.repo import Orders, Store, StoredOrder
+
+
+def finds() -> None:
+    repo.load(Order, 1).status = "a"
+
+
+def finds_past_a_check() -> None:
+    order = repo.load_or_none(1, cls=Order)
+    if order:
+        order.status = "a"
+
+
+def finds_optional() -> None:
+    repo.load_optional(Order, 1).status = "a"
+
+
+def finds_annotated() -> None:
+    repo.load_annotated(Order).status = "a"
+
+
+def finds_all() -> None:
+    for order in repo.load_all(Order):
+        order.status = "a"
+
+
+def finds_walked() -> None:
+    for order in repo.walk(Order):
+        order.status = "a"
+
+
+def finds_by_a_type_parameter() -> None:
+    repo.load_new(Order, 1).status = "a"
+
+
+async def finds_later() -> None:
+    (await repo.load_later(Order, 1)).status = "a"
+
+
+def finds_with_a_bound() -> None:
+    repo.load_bound(Order, 1).status = "a"
+
+
+def finds_an_element(orders: list[Order]) -> None:
+    repo.first(orders).status = "a"
+
+
+def finds_through_two_calls() -> None:
+    repo.first(repo.load_all(Order)).status = "a"
+
+
+def finds_by_a_method(store: Store) -> None:
+    store.load(Order, 1).status = "a"
+
+
+def finds_by_a_static_method() -> None:
+    Store.load_static(Order, 1).status = "a"
+
+
+def finds_by_a_class_method() -> None:
+    Store.load_by_class(Order, 1).status = "a"
+
+
+def finds_by_the_class_it_is_called_on() -> None:
+    StoredOrder.found(Invoice, 1).status = "a"
+
+
+def finds_the_parameters_class(cls: type[Order]) -> None:
+    repo.load(cls, 1).status = "a"
+
+
+def finds_an_element_of_its_object(orders: Orders) -> None:
+    orders.newest().status = "a"
+
+
+def takes_an_awaitable(orders: AsyncIterator[Order]) -> None:
+    orders.__anext__().status = "a"
+
+
+def of_two_classes() -> None:
+    repo.either(Order, Invoice).status = "a"
+
+
+def of_one_class_or_another(flag: bool) -> None:
+    repo.load(Order if flag else Invoice, 1).status = "a"
+
+
+def of_another_variable(key) -> None:
+    repo.of_another(Order, key).status = "a"
+
+
+def of_any() -> None:
+    repo.of_anything(Order, 1).status = "a"
+
+
+def of_a_mapping() -> None:
+    repo.pairs(Order)["a"].status = "a"
+
+
+def of_a_value() -> None:
+    repo.factory(Order, 1)[0].status = "a"
+
+
+def of_items_or_none() -> None:
+    repo.of_items_or_none(Order)[0].status = "a"
+
+
+def of_two_kinds() -> None:
+    for order in repo.of_two_kinds(Order):
+        order.status = "a"
+
+
+def of_variadic_classes() -> None:
+    repo.variadic(Order).status = "a"
+
+
+def of_no_known_class(cls) -> None:
+    repo.load(cls, 1).status = "a"
+"#;
+
+/// A function whose signature returns an instance of the class it is handed, or an item of the
+/// container, gives the contracts an object of that class; each function named `of_` leaves the
+/// class of its object open. The awaitable the stubs declare is an object of neither kind.
+#[test]
+fn a_function_returns_an_instance_of_its_class_argument() {
+    let p = Project::new("declared_by_argument");
+    p.write("pyproject.toml", OWNED)
+        .write("app/__init__.py", "")
+        .write("app/models.py", OWNED_ORDER)
+        .write("app/repo.py", GENERIC)
+        .write("app/views.py", GENERIC_CALLS);
+    let args = ["--output-format", "json", "--select", "MUT201,MUT205"];
+    let (_, stdout, stderr) = p.check(&args);
+    let found: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(found.len(), 27, "{stdout}{stderr}");
+    for d in &found {
+        let name = d["qualname"].as_str().unwrap();
+        let rule = match name.starts_with("finds") {
+            true => "MUT201",
+            false => "MUT205",
+        };
+        assert_eq!(d["rule_code"], rule, "{name}");
+    }
+}
+
+/// Signatures whose type variable the class passed does not decide: one the class of the method
+/// binds, one that stands for one of its constraints, and a class that has the name of a type
+/// parameter elsewhere in the module. Each gives an `Entity`, as the function beside it that says
+/// so without a variable.
+const DECIDED_ELSEWHERE: &str = r#"from typing import Generic, TypeVar
+
+from app.models import Entity, Order
+
+T = TypeVar("T", bound=Entity)
+K = TypeVar("K", Entity, int)
+registry: dict = {}
+
+
+def declared(cls: type[Entity]) -> Entity:
+    return registry[cls]
+
+
+def constrained(cls: type[K]) -> K:
+    return registry[cls]
+
+
+def constrained_new[M: (Entity, int)](cls: type[M]) -> M:
+    return registry[cls]
+
+
+def named(cls: type[Entity]) -> Entity:
+    return registry[cls]
+
+
+def identity[Entity](x: Entity) -> Entity:
+    return x
+
+
+class Kept(Generic[T]):
+    item: T
+
+    def of(self, cls: type[T]) -> T:
+        return self.item
+
+
+class KeptNew[M: Entity]:
+    item: M
+
+    def of(self, cls: type[M]) -> M:
+        return self.item
+
+
+class KeptFurther(Kept[T]):
+    def again(self, cls: type[T]) -> T:
+        return self.item
+
+
+class Rows(Generic[T]):
+    pass
+
+
+class KeptInRows(Rows[list[T]]):
+    item: T
+
+    def of(self, cls: type[T]) -> T:
+        return self.item
+
+
+def writes(
+    order: Order,
+    kept: Kept[Entity],
+    new: KeptNew[Entity],
+    further: KeptFurther[Entity],
+    nested: KeptInRows[Entity],
+) -> None:
+    CALL.status = "a"
+"#;
+
+#[test]
+fn a_variable_the_class_passed_does_not_decide_keeps_its_declared_type() {
+    let p = Project::new("declared_elsewhere");
+    p.write("pyproject.toml", OWNED)
+        .write("app/__init__.py", "")
+        .write("app/models.py", OWNED_ORDER);
+    let writes = |call: &str| {
+        p.write("app/repo.py", &DECIDED_ELSEWHERE.replace("CALL", call));
+        let (code, stdout, stderr) = p.check(&["--select", "MUT201,MUT205"]);
+        assert!(code < 2, "{stdout}{stderr}");
+        stdout.contains("MUT201")
+    };
+    assert!(writes("order"));
+    for call in [
+        "declared(Order)",
+        "constrained(Order)",
+        "constrained_new(Order)",
+        "named(Order)",
+        "kept.of(Order)",
+        "new.of(Order)",
+        "further.again(Order)",
+        "nested.of(Order)",
+    ] {
+        assert!(!writes(call), "{call}");
+    }
+}

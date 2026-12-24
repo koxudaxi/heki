@@ -465,3 +465,174 @@ fn a_manager_another_module_replaces_is_unknown() {
     p.write("app/patch.py", REBINDING_MODULE);
     assert_eq!(exact(&p), vec![]);
 }
+
+const OWNED_MODELS: &str = r#"from django.db import models
+
+
+class Order(models.Model):
+    status = models.CharField(max_length=20)
+
+
+class RushProxy(Order):
+    class Meta:
+        proxy = True
+
+
+class Written(models.Model):
+    objects = models.Manager()
+    status = models.CharField(max_length=20)
+
+
+class OrderQuerySet(models.QuerySet):
+    pass
+
+
+class Custom(models.Model):
+    objects = OrderQuerySet.as_manager()
+    status = models.CharField(max_length=20)
+"#;
+
+/// Every call here ran on Django 6.1.4 with an in-memory SQLite database: those named `finds_`
+/// gave an instance of the model, the others what their comment names.
+const FOUND: &str = r#"from django.db import models
+from django.db.models import QuerySet
+
+from app.models import Custom, Order, RushProxy, Written
+
+
+def finds_get() -> None:
+    Order.objects.get(id=1).status = "a"
+
+
+def finds_created() -> None:
+    order = Order.objects.create(status="new")
+    order.status = "a"
+
+
+def finds_filtered_first() -> None:
+    order = Order.objects.filter(id=1).exclude(id=2).order_by("id").first()
+    if order is not None:
+        order.status = "a"
+
+
+def finds_iterated() -> None:
+    for order in Order.objects.all():
+        order.status = "a"
+
+
+def finds_iterated_manager_rows() -> None:
+    for order in Order.objects.filter(status="new"):
+        order.status = "a"
+
+
+def finds_item() -> None:
+    Order.objects.all()[0].status = "a"
+
+
+def finds_through_the_class(model: type[Order]) -> None:
+    model.objects.last().status = "a"
+
+
+def finds_proxy() -> None:
+    RushProxy.objects.get(id=1).status = "a"
+
+
+async def finds_later() -> None:
+    order = await Order.objects.aget(id=1)
+    order.status = "a"
+    (await Order.objects.filter(id=1).afirst()).status = "a"
+
+
+async def finds_iterated_later() -> None:
+    async for order in Order.objects.all():
+        order.status = "a"
+
+
+def finds_with_a_written_manager() -> None:
+    Written.objects.get(id=1).status = "a"
+
+
+def finds_item_of_an_annotated_one(orders: QuerySet[Order]) -> None:
+    orders[0].status = "a"
+
+
+def finds_iterated_annotated_one(orders: models.QuerySet[Order]) -> None:
+    for order in orders:
+        order.status = "a"
+
+
+def finds_first_of_an_annotated_one(orders: QuerySet[Order]) -> None:
+    orders.first().status = "a"
+
+
+def finds_filtered_annotated_one(orders: QuerySet[Order]) -> None:
+    orders.filter(id=1).get().status = "a"
+
+
+# `tuple`
+def of_get_or_create() -> None:
+    Order.objects.get_or_create(id=1).status = "a"
+
+
+# `dict`
+def of_in_bulk() -> None:
+    Order.objects.in_bulk([1]).status = "a"
+
+
+# `tuple`
+def of_values_list() -> None:
+    Order.objects.values_list("id").first().status = "a"
+
+
+# `dict`
+def of_values() -> None:
+    Order.objects.filter(id=1).values().first().status = "a"
+
+
+# `QuerySet`
+def of_a_slice() -> None:
+    Order.objects.all()[0:1].status = "a"
+
+
+# `Custom`: a manager of the project's own may give another object.
+def of_a_custom_manager() -> None:
+    Custom.objects.filter(id=1).first().status = "a"
+"#;
+
+/// The rule judging the write of `status` in each function of [`FOUND`], `MUT201` where heki knows
+/// that the object is a model the contract names, `MUT205` where it knows no class of it.
+#[test]
+fn a_manager_gives_instances_of_its_model() {
+    let p = Project::new("django_found");
+    p.write(
+        "pyproject.toml",
+        r#"[project]
+name = "app"
+
+[[tool.heki.write-owners]]
+name = "status"
+targets = ["app.models.Order.status", "app.models.Written.status", "app.models.Custom.status"]
+unresolved = "report"
+allowed-writers = ["app.models.*"]
+"#,
+    )
+    .write("app/__init__.py", "")
+    .write("app/models.py", OWNED_MODELS)
+    .write("app/views.py", FOUND);
+    let args = ["--output-format", "json", "--select", "MUT201,MUT205"];
+    let (code, stdout, stderr) = p.check(&args);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let found: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(found.len(), 22, "{stdout}");
+    for d in &found {
+        let name = d["qualname"].as_str().unwrap();
+        let rule = match name.starts_with("finds_") {
+            true => "MUT201",
+            false => "MUT205",
+        };
+        assert_eq!(d["rule_code"], rule, "{name}");
+        if name == "finds_proxy" {
+            assert_eq!(d["target"], "app.models.Order.status");
+        }
+    }
+}

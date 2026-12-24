@@ -11,7 +11,7 @@ use heki_kb::{EffectiveEcosystemKb, EnvironmentRows, StubLayers, StubRows, StubT
 pub struct LibraryTypes<'k> {
     embedded: &'k StubTable,
     read: Option<&'k dyn EnvironmentRows>,
-    catalog: &'k EffectiveEcosystemKb,
+    pub(crate) catalog: &'k EffectiveEcosystemKb,
     /// Set when the environment answers a lookup ([`Self::recording`]).
     used: Option<&'k Cell<bool>>,
 }

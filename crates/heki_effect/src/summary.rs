@@ -13361,10 +13361,7 @@ impl<'a> Extractor<'a> {
                     );
                 }
             } else if let [iterable] = self.per_item_iterables(call, per_item).as_slice() {
-                let item = match self.cx.items(self.inferred.ty(*iterable)) {
-                    Elem::Of(t) => Some(t),
-                    Elem::Empty | Elem::Unknown => None,
-                };
+                let item = self.cx.items(self.inferred.ty(*iterable)).ty();
                 self.getter_reads(
                     class,
                     getter.as_ref(),

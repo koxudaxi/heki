@@ -27193,6 +27193,107 @@ fn lsp_diagnostics_equal_a_full_check_for_model_managers_across_modules() {
     s.lsp.stop(true);
 }
 
+const FOUND_CONFIG: &str = r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["MUT201"]
+
+[[tool.heki.write-owners]]
+name = "status"
+targets = ["pkg.models.Order.status"]
+allowed-writers = ["pkg.models.*"]
+"#;
+const FOUND_MODELS: &str = "class Order:\n    def __init__(self) -> None:\n        self.status = \"new\"\n\n\nclass Invoice:\n    def __init__(self) -> None:\n        self.status = \"new\"\n";
+const FOUND_REPO: &str = "from typing import TypeVar\n\nT = TypeVar(\"T\")\nrows: dict = {}\n\n\ndef load(cls: type[T], key: int) -> T:\n    return rows[cls][key]\n";
+const FOUND_BY_FUNCTION: &str = "from pkg.models import Order\nfrom pkg.repo import load\n\n\ndef pay() -> None:\n    load(Order, 1).status = \"paid\"\n";
+const FOUND_BY_SESSION: &str = "from sqlalchemy import select\nfrom sqlalchemy.orm import Session\n\nfrom pkg.models import Order\n\n\ndef pay(session: Session) -> None:\n    session.scalars(select(Order)).first().status = \"paid\"\n";
+
+/// The object a call finds has the class it is handed, as the signature of a function of another
+/// module says, or the catalog of a session's call: the write to it is reported while that
+/// signature names the class, and while the class named is the target's.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_for_results_named_by_an_argument() {
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/models.py", FOUND_MODELS.to_owned()),
+        ("pkg/repo.py", FOUND_REPO.to_owned()),
+        ("pkg/function.py", FOUND_BY_FUNCTION.to_owned()),
+        ("pkg/session.py", FOUND_BY_SESSION.to_owned()),
+    ];
+    let mut s = Session::start_with("lsp_oracle_results_found", FOUND_CONFIG, files, false);
+    let function: &[(&str, &str)] = &[("pkg/function.py", "MUT201")];
+    let session: &[(&str, &str)] = &[("pkg/session.py", "MUT201")];
+    let both: &[(&str, &str)] = &[("pkg/function.py", "MUT201"), ("pkg/session.py", "MUT201")];
+    let steps = [
+        Step::new("initial index", Vec::new()).present(both),
+        Step::new(
+            "the function no longer says what it returns",
+            vec![save("pkg/repo.py", &FOUND_REPO.replace(" -> T", ""))],
+        )
+        .present(session)
+        .absent(function),
+        Step::new(
+            "it returns a list of the class",
+            vec![save(
+                "pkg/repo.py",
+                &FOUND_REPO.replace("-> T", "-> list[T]"),
+            )],
+        )
+        .present(session)
+        .absent(function),
+        Step::new(
+            "it returns an instance again",
+            vec![save("pkg/repo.py", FOUND_REPO)],
+        )
+        .present(both),
+        Step::new(
+            "the type variable is bound to another value",
+            vec![save(
+                "pkg/repo.py",
+                &FOUND_REPO.replace("TypeVar(\"T\")", "object"),
+            )],
+        )
+        .absent(function),
+        Step::new(
+            "it is a type variable again",
+            vec![save("pkg/repo.py", FOUND_REPO)],
+        )
+        .present(both),
+        Step::new(
+            "the statement selects another class",
+            vec![save(
+                "pkg/session.py",
+                &FOUND_BY_SESSION.replace("Order", "Invoice"),
+            )],
+        )
+        .present(function)
+        .absent(session),
+        Step::new(
+            "the model gets another name, and the statement selects it under the old one",
+            vec![
+                save("pkg/session.py", FOUND_BY_SESSION),
+                save(
+                    "pkg/models.py",
+                    &FOUND_MODELS.replace("class Order", "class Purchase"),
+                ),
+            ],
+        )
+        .absent(both),
+        Step::new(
+            "the model gets its name back",
+            vec![save("pkg/models.py", FOUND_MODELS)],
+        )
+        .present(both),
+    ];
+    let mut failures = Vec::new();
+    for step in &steps {
+        failures.extend(s.run(step));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    s.lsp.stop(true);
+}
+
 const OVERRIDE_MODELS: &str = "from django.db import models\n\n\nclass Stream(models.Model):\n    def save(self, *args, **kwargs):\n        self.touched = True\n        super().save(*args, **kwargs)\n";
 const OVERRIDE_QUERYSETS: &str = "from django.db import models\n\n\nclass StreamQuerySet(models.QuerySet):\n    def live(self):\n        return self.filter(live=True)\n";
 const BRIDGED_QUERYSETS: &str = "from pkg.bridge import QuerySet\n\n\nclass StreamQuerySet(QuerySet):\n    def _fetch_all(self):\n        return self.filter(live=True)\n";

@@ -62,6 +62,7 @@ use std::rc::Rc;
 use var_map::VarMap;
 
 mod exact;
+mod passed;
 mod reads;
 mod var_map;
 
@@ -1712,7 +1713,10 @@ impl<'a> TypeCtx<'a> {
             return item.map_or(Elem::Unknown, Elem::Of);
         }
         if o.args != Args::None {
-            return o.args.item();
+            return match o.args {
+                Args::TypeArgs(_) => self.held_item(o),
+                _ => o.args.item(),
+            };
         }
         let items = (self.dunder(o, "__iter__", Overloads::Positions(0)))
             .and_then(|t| t.obj().map(|r| r.args.item()))
@@ -1766,6 +1770,11 @@ impl<'a> TypeCtx<'a> {
             let view = (self.project.library_view(&o.class, name, self.asker()))
                 .or_else(|| self.project.stored_view(&o.class, name, self.asker()));
             stub_types::method_result(&self.library, symbol, &recv, view.as_ref(), true, chosen)
+                .or_else(|| {
+                    let by_position = chosen == Overloads::Index(Index::Item);
+                    let held = by_position.then(|| self.held_item(o))?;
+                    item_ty(held).ok().flatten()
+                })
         })
     }
 
@@ -3850,58 +3859,6 @@ impl<'e, 'a> Engine<'e, 'a> {
         self.cx.dunder(o, name, chosen)
     }
 
-    /// What a call passes at position `index` or by `keyword`, for the catalog's argument cases
-    /// (`resolver::passed_arg`): the argument's constant and its class. Nothing for the argument
-    /// the call is typed without ([`Self::is_left_out`]).
-    fn passed(
-        &self,
-        call: Passed<'_>,
-        index: Option<u8>,
-        keyword: Option<&str>,
-    ) -> Option<ArgFact> {
-        if call.unknown {
-            return Some(ArgFact::default());
-        }
-        if let Some(out) = self.left_out_arg.get()
-            && resolver::bound_arg(call.args, call.kwargs, call.star_from, (index, keyword))
-                == BoundArg::Var(out)
-        {
-            return None;
-        }
-        let class = |v: VarId| {
-            self.need(v)
-                .ok()
-                .flatten()
-                .and_then(Ty::obj)
-                .map(|o| o.class.clone())
-        };
-        resolver::passed_arg(
-            call.args,
-            call.kwargs,
-            call.star_from,
-            (index, keyword),
-            |v| {
-                let name_of = |n| match self.need(n).ok().flatten()? {
-                    Ty::Ref(fqn) => Some(fqn.clone()),
-                    _ => None,
-                };
-                resolver::arg_fact(
-                    |d| self.shape.inst(d),
-                    class,
-                    name_of,
-                    &|fqn| {
-                        (self.cx.project)
-                            .followed_module_variable(fqn, None, &self.cx.library)
-                            .map(|o| o.class)
-                    },
-                    &|inst| self.cx.module_constant(inst, &name_of),
-                    &|inst| self.cx.names_file_constant(inst, &name_of),
-                    v,
-                )
-            },
-        )
-    }
-
     /// [`crate::partial::held_fact`] of `var`, a value a `functools.partial` object holds.
     fn held_fact(&self, var: VarId) -> ArgFact {
         let name_of = |n| match self.need(n).ok().flatten()? {
@@ -4822,10 +4779,7 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// `TypeError`, and a `**` mapping binds no positional-only parameter); `dict` also takes
     /// entries by keyword.
     fn call_named(&self, fqn: &str, through: CalledThrough, call: Passed<'_>) -> Step {
-        let result = || {
-            self.cx
-                .call_result(fqn, through, |i, k| self.passed(call, i, k))
-        };
+        let result = || self.named_result(fqn, through, call);
         let args = call.args;
         let items_at = |index: u8, keyword: Option<&str>| {
             bound_elem(call.bound(index, keyword), |a| self.items_of(a))
@@ -5061,8 +5015,10 @@ impl<'e, 'a> Engine<'e, 'a> {
                 .project
                 .class_object_attribute(fqn, attr, subclasses, cx.kb, cx.asker())
             {
-                Some((class, false)) => Ty::inst(class),
-                Some((class, true)) => Ty::inst(class).opened(),
+                Some((row, one_of)) => {
+                    let row = cx.class_row(&row, fqn)?;
+                    row.opened_as(one_of.then_some(Opening::Other))
+                }
                 None => cx.named(&resolver::member_fqn(fqn, attr)),
             },
         )
@@ -5310,10 +5266,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         let reached = ReachedMethod::OfLibrary(library);
         let view = (cx.project).reached_view(&o.class, reached, method, cx.asker())?;
         let passed = Passed::new(rest, call.kwargs, call.star_from.map(|s| s - 1));
-        match self.container_method(&view, method, passed)? {
-            Elem::Of(t) => Some(t),
-            Elem::Empty | Elem::Unknown => None,
-        }
+        self.container_method(&view, method, passed)?.ty()
     }
 
     /// The instance a library type's `__new__` allocates when the call passes it a project
@@ -5720,6 +5673,11 @@ impl<'e, 'a> Engine<'e, 'a> {
                         .declared_return(cx.project, cx.asker())
                         .map(|t| decl.call_type(t));
                 }
+                let unbound = matches!(recv, Ty::Ref(_) | Ty::Class(_)) && !decl.is_classmethod;
+                let first = u8::from(!decl.is_staticmethod && !unbound);
+                if let Some(t) = self.function_result(&key, decl, (first, Some(&self_ty)), call) {
+                    break 'definition t;
+                }
                 if !skip_self
                     && matches!(recv, Ty::Inst(_))
                     && let Some(t) = cx.dispatched_return(class, method, decl, &self_ty, |i, k| {
@@ -5755,24 +5713,30 @@ impl<'e, 'a> Engine<'e, 'a> {
             Ty::Inst(o) => &o.excluded,
             _ => Excluded::NONE,
         };
+        let listed = cx.kb.listed_class(class);
         let callee =
-            (cx.project).method_targets(class, method, skip_self, excluded, cx.kb, cx.asker());
+            (cx.project).method_targets(listed, method, skip_self, excluded, cx.kb, cx.asker());
         let entry = match &callee {
             Callee::External(symbol) => cx.catalog(symbol),
             _ => None,
         };
+        if let (Callee::External(symbol), Some(row)) = (&callee, entry) {
+            let on = symbol
+                .rsplit_once('.')
+                .map(|(library, _)| (library, &self_ty));
+            if let Some(result) = self.row_result(row, on, call) {
+                return result;
+            }
+        }
         match (&callee, entry) {
             (_, Some(e))
-                if e.copy_sanitizer.is_some()
-                    || e.returns_receiver_in(e.case_for(|i, k| self.passed(call, i, k))) =>
+                if e.copy_sanitizer.is_some() || e.returns_receiver_in(self.case(e, call)) =>
             {
                 Some(self_ty)
             }
             // The call gives a container of instances of the receiver's class (`iterdir`).
-            (_, Some(e))
-                if e.returns_receiver_items_in(e.case_for(|i, k| self.passed(call, i, k))) =>
-            {
-                let class = e.return_type_in(e.case_for(|i, k| self.passed(call, i, k)))?;
+            (_, Some(e)) if e.returns_receiver_items_in(self.case(e, call)) => {
+                let class = e.return_type_in(self.case(e, call))?;
                 Some(Ty::container(class, Args::items(Elem::Of(self_ty))))
             }
             _ => cx
@@ -5800,10 +5764,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                         .as_ref()
                         .and_then(|v| self.container_method(v, method, call))
                     {
-                        return match item {
-                            Elem::Of(t) => Some(t),
-                            Elem::Empty | Elem::Unknown => None,
-                        };
+                        return item.ty();
                     }
                     stub_types::method_result(
                         &cx.library,
@@ -5830,10 +5791,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         if let Some(result) = callee.returned() {
             return Some(result.clone());
         }
-        let named = |fqn: &str, through| {
-            self.cx
-                .call_result(fqn, through, |i, k| self.passed(call, i, k))
-        };
+        let named = |fqn: &str, through| self.named_result(fqn, through, call);
         match callee {
             Ty::Ref(fqn) => named(fqn, CalledThrough::Name),
             Ty::Class(fqn) => named(fqn, CalledThrough::ClassObject),
@@ -5850,35 +5808,6 @@ impl<'e, 'a> Engine<'e, 'a> {
                 self.call_depth.set(depth);
                 result
             }
-        }
-    }
-
-    /// The type the type expression in `var` names (`typing.cast`'s first argument): what its
-    /// text names as an annotation (a string, `list[Model]`, `Model | None`, an alias), or else
-    /// a class object (`Exception`, a local bound to a class, an item of a tuple of classes). A
-    /// subscript of a builtin container class whose text names nothing (`list[kind]`) names no
-    /// type, though it is an alias of its class.
-    fn type_form(&self, var: VarId) -> Option<Ty> {
-        let cx = self.cx;
-        let named = resolver::type_expression_text(self.shape, cx.module, var)
-            .and_then(|text| cx.module.resolve_annotation_ty(&text))
-            .and_then(|t| cx.project.declared_ty(&t))
-            .and_then(|t| t.bind_self(self.self_ty.as_ref()));
-        if named.is_some() {
-            return named;
-        }
-        let subscripted_class = match self.shape.inst(self.shape.copy_root(var)).map(|i| &i.kind) {
-            Some(InstKind::SubscriptLoad { obj, .. }) => {
-                matches!(self.fact(*obj), Fact::Known(Ty::Ref(class)) if crate::types::runtime_generic(&class))
-            }
-            _ => false,
-        };
-        if subscripted_class {
-            return None;
-        }
-        match self.fact(var) {
-            Fact::Known(Ty::Ref(class) | Ty::Class(class)) => Some(Ty::inst(class)),
-            _ => None,
         }
     }
 

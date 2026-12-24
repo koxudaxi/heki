@@ -116,6 +116,16 @@ These are reported under `MUT205` by default (`unresolved = "unique"`):
   time (`setattr(order, name, v)`). `unresolved = "ignore"` leaves them out, and `"report"` also
   reports a write of a name other classes have ([below](#names-other-classes-have)).
 
+An object that a call finds by its class has that class, also as an item of a list or a query
+result: `session.get(Order, 1)`, `session.scalars(select(Order)).first()` and
+`session.query(Order)` of SQLAlchemy and SQLModel, `Order.objects.get(id=1)` of Django, and a
+function of the project that takes the class, `def load(cls: type[T], id: int) -> T`. A session
+needs a class heki knows (`session: Session`). A statement of columns or of several classes gives
+an object of unknown class. `with contextlib.closing(order) as o` gives `order`. For the calls of
+another library, or of a function without such a signature, `return-type` in
+[`[[tool.heki.ecosystem]]`](../configuration.md#ecosystem-knowledge-toolhekiecosystem) names the
+argument.
+
 A run without a report of the contract says that no function outside the allowed code assigns,
 deletes, or changes in place a target, in the code heki reads, on an object whose class heki
 knows, or on an object of unknown class when only the targets' classes have the name. With

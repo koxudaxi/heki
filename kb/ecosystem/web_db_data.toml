@@ -20,6 +20,10 @@
 #   an ORM `Session.commit()` / `flush()` sends the pending writes and is one.
 # - Lookups are exact, without inheritance or aliases: an entry names the class that a factory's
 #   `return_type`, an annotation, or a constructor call produces.
+# - A `return_type` that reads an argument (`$entity()`) or a type argument (`~0`) says that the
+#   call returns an awaitable (`typing.Awaitable[$entity()]`); any other names what awaiting the
+#   call gives. `*~0` is the first column of a statement: SQLAlchemy 2.0 annotates one with a
+#   tuple of its columns (`Select[tuple[Order, int]]`).
 
 opaque_packages = [
     "opentelemetry", "structlog", "sentry_sdk", "logfire",
@@ -2442,36 +2446,47 @@ opaque_to_layer3 = true
 symbol = "sqlalchemy.orm.Session.execute"
 effects = ["blocking_db", "db_query"]
 items = "rows"
+params = ["statement", "params"]
+return_type = "sqlalchemy.engine.Result[$statement~0]"
 opaque_to_layer3 = true
 
 # `Session.query(...)` only builds a lazy `Query` (as its builder methods do); the query runs
 # when the `Query` is executed (`all()`, `first()`, `one()`, ...) or iterated (`__iter__`).
 [[entries]]
 symbol = "sqlalchemy.orm.Session.query"
-return_type = "sqlalchemy.orm.Query"
+return_type = "sqlalchemy.orm.Query[$0()]"
+cases = [{ arg = 1, passed = true, return_type = "sqlalchemy.orm.Query" }]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Session.scalars"
 effects = ["blocking_db", "db_query"]
 items = "rows"
+params = ["statement", "params"]
+return_type = "sqlalchemy.engine.ScalarResult[*$statement~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Session.scalar"
 effects = ["blocking_db", "db_query"]
+params = ["statement", "params"]
+return_type = "*$statement~0"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Session.get"
 effects = ["blocking_db", "db_query"]
 emits = "on-identity-map-miss"
+params = ["entity", "ident"]
+return_type = "$entity()"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Session.get_one"
 effects = ["blocking_db", "db_query"]
 emits = "on-identity-map-miss"
+params = ["entity", "ident"]
+return_type = "$entity()"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -2498,67 +2513,67 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.filter"
-return_type = "sqlalchemy.orm.Query"
+return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.filter_by"
-return_type = "sqlalchemy.orm.Query"
+return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.where"
-return_type = "sqlalchemy.orm.Query"
+return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.join"
-return_type = "sqlalchemy.orm.Query"
+return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.outerjoin"
-return_type = "sqlalchemy.orm.Query"
+return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.order_by"
-return_type = "sqlalchemy.orm.Query"
+return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.group_by"
-return_type = "sqlalchemy.orm.Query"
+return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.having"
-return_type = "sqlalchemy.orm.Query"
+return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.limit"
-return_type = "sqlalchemy.orm.Query"
+return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.offset"
-return_type = "sqlalchemy.orm.Query"
+return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.slice"
-return_type = "sqlalchemy.orm.Query"
+return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.distinct"
-return_type = "sqlalchemy.orm.Query"
+return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.options"
-return_type = "sqlalchemy.orm.Query"
+return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -2573,32 +2588,32 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.select_from"
-return_type = "sqlalchemy.orm.Query"
+return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.execution_options"
-return_type = "sqlalchemy.orm.Query"
+return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.populate_existing"
-return_type = "sqlalchemy.orm.Query"
+return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.with_for_update"
-return_type = "sqlalchemy.orm.Query"
+return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.params"
-return_type = "sqlalchemy.orm.Query"
+return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.yield_per"
-return_type = "sqlalchemy.orm.Query"
+return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -2613,12 +2628,12 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.correlate"
-return_type = "sqlalchemy.orm.Query"
+return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.enable_eagerloads"
-return_type = "sqlalchemy.orm.Query"
+return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -2628,33 +2643,38 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.with_parent"
-return_type = "sqlalchemy.orm.Query"
+return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.all"
 effects = ["blocking_db", "db_query"]
 items = "rows"
+return_type = "builtins.list[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.first"
 effects = ["blocking_db", "db_query"]
+return_type = "~0"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.one"
 effects = ["blocking_db", "db_query"]
+return_type = "~0"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.one_or_none"
 effects = ["blocking_db", "db_query"]
+return_type = "~0"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.scalar"
 effects = ["blocking_db", "db_query"]
+return_type = "~0"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -2666,6 +2686,7 @@ opaque_to_layer3 = true
 symbol = "sqlalchemy.orm.Query.get"
 effects = ["blocking_db", "db_query"]
 emits = "on-identity-map-miss"
+return_type = "~0"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -2681,6 +2702,310 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "sqlalchemy.orm.Query.__iter__"
 effects = ["blocking_db", "db_query"]
+opaque_to_layer3 = true
+
+# A statement that selects one mapped class keeps it as its type argument (`select(Order)`), and
+# so does what the session gives of its rows: `scalars` the objects, `execute` rows whose first
+# column they are. A statement of several columns, or of other ones, keeps none. Checked with
+# SQLAlchemy 2.1.10: every builder keeps the first column; `Query.with_entities`, `add_columns`,
+# `union` and `from_statement` change or may change it, and so does `with_only_columns`.
+[[entries]]
+symbol = "sqlalchemy.select"
+effects = []
+return_type = "sqlalchemy.sql.Select[$0()]"
+cases = [{ arg = 1, passed = true, return_type = "sqlalchemy.sql.Select" }]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.future.select"
+effects = []
+return_type = "sqlalchemy.sql.Select[$0()]"
+cases = [{ arg = 1, passed = true, return_type = "sqlalchemy.sql.Select" }]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.sql.select"
+effects = []
+return_type = "sqlalchemy.sql.Select[$0()]"
+cases = [{ arg = 1, passed = true, return_type = "sqlalchemy.sql.Select" }]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.sql.expression.select"
+effects = []
+return_type = "sqlalchemy.sql.Select[$0()]"
+cases = [{ arg = 1, passed = true, return_type = "sqlalchemy.sql.Select" }]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.sql.Select.add_columns"
+effects = []
+return_type = "sqlalchemy.sql.Select[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.sql.Select.add_cte"
+effects = []
+return_type = "sqlalchemy.sql.Select[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.sql.Select.correlate"
+effects = []
+return_type = "sqlalchemy.sql.Select[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.sql.Select.correlate_except"
+effects = []
+return_type = "sqlalchemy.sql.Select[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.sql.Select.distinct"
+effects = []
+return_type = "sqlalchemy.sql.Select[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.sql.Select.execution_options"
+effects = []
+return_type = "sqlalchemy.sql.Select[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.sql.Select.fetch"
+effects = []
+return_type = "sqlalchemy.sql.Select[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.sql.Select.filter"
+effects = []
+return_type = "sqlalchemy.sql.Select[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.sql.Select.filter_by"
+effects = []
+return_type = "sqlalchemy.sql.Select[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.sql.Select.group_by"
+effects = []
+return_type = "sqlalchemy.sql.Select[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.sql.Select.having"
+effects = []
+return_type = "sqlalchemy.sql.Select[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.sql.Select.join"
+effects = []
+return_type = "sqlalchemy.sql.Select[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.sql.Select.join_from"
+effects = []
+return_type = "sqlalchemy.sql.Select[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.sql.Select.limit"
+effects = []
+return_type = "sqlalchemy.sql.Select[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.sql.Select.offset"
+effects = []
+return_type = "sqlalchemy.sql.Select[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.sql.Select.options"
+effects = []
+return_type = "sqlalchemy.sql.Select[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.sql.Select.order_by"
+effects = []
+return_type = "sqlalchemy.sql.Select[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.sql.Select.outerjoin"
+effects = []
+return_type = "sqlalchemy.sql.Select[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.sql.Select.outerjoin_from"
+effects = []
+return_type = "sqlalchemy.sql.Select[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.sql.Select.params"
+effects = []
+return_type = "sqlalchemy.sql.Select[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.sql.Select.prefix_with"
+effects = []
+return_type = "sqlalchemy.sql.Select[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.sql.Select.select_from"
+effects = []
+return_type = "sqlalchemy.sql.Select[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.sql.Select.slice"
+effects = []
+return_type = "sqlalchemy.sql.Select[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.sql.Select.suffix_with"
+effects = []
+return_type = "sqlalchemy.sql.Select[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.sql.Select.where"
+effects = []
+return_type = "sqlalchemy.sql.Select[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.sql.Select.with_for_update"
+effects = []
+return_type = "sqlalchemy.sql.Select[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.sql.Select.with_hint"
+effects = []
+return_type = "sqlalchemy.sql.Select[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.sql.Select.with_statement_hint"
+effects = []
+return_type = "sqlalchemy.sql.Select[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.sql.Select.with_only_columns"
+effects = []
+return_type = "sqlalchemy.sql.Select"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.engine.Result.scalar"
+effects = []
+return_type = "*~0"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.engine.Result.scalar_one"
+effects = []
+return_type = "*~0"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.engine.Result.scalar_one_or_none"
+effects = []
+return_type = "*~0"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.engine.Result.scalars"
+effects = []
+return_type = "sqlalchemy.engine.ScalarResult[*~0]"
+cases = [{ arg = 0, param = "index", equals = 0, return_type = "sqlalchemy.engine.ScalarResult[*~0]" }, { arg = 0, param = "index", passed = true, return_type = "sqlalchemy.engine.ScalarResult" }]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.engine.Result.unique"
+effects = []
+return_type = "sqlalchemy.engine.Result[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.engine.Result.yield_per"
+effects = []
+return_type = "sqlalchemy.engine.Result[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.engine.ScalarResult.first"
+effects = []
+return_type = "~0"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.engine.ScalarResult.one"
+effects = []
+return_type = "~0"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.engine.ScalarResult.one_or_none"
+effects = []
+return_type = "~0"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.engine.ScalarResult.all"
+effects = []
+return_type = "builtins.list[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.engine.ScalarResult.fetchall"
+effects = []
+return_type = "builtins.list[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.engine.ScalarResult.fetchmany"
+effects = []
+return_type = "builtins.list[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.engine.ScalarResult.unique"
+effects = []
+return_type = "sqlalchemy.engine.ScalarResult[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.engine.ScalarResult.yield_per"
+effects = []
+return_type = "sqlalchemy.engine.ScalarResult[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.engine.ScalarResult"
+effects = []
+item_type = "~0"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.Query"
+effects = []
+item_type = "~0"
 opaque_to_layer3 = true
 
 # --- DB: SQLAlchemy (asyncio) ---
@@ -2750,6 +3075,8 @@ effects = ["db_query"]
 async_safe = true
 one_at_a_time = "when_unbound"
 items = "rows"
+params = ["statement", "params"]
+return_type = "typing.Awaitable[sqlalchemy.engine.Result[$statement~0]]"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -2758,6 +3085,8 @@ effects = ["db_query"]
 async_safe = true
 one_at_a_time = "when_unbound"
 items = "rows"
+params = ["statement", "params"]
+return_type = "typing.Awaitable[sqlalchemy.engine.ScalarResult[*$statement~0]]"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -2765,6 +3094,8 @@ symbol = "sqlalchemy.ext.asyncio.AsyncSession.scalar"
 effects = ["db_query"]
 async_safe = true
 one_at_a_time = "when_unbound"
+params = ["statement", "params"]
+return_type = "typing.Awaitable[*$statement~0]"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -2773,6 +3104,8 @@ effects = ["db_query"]
 async_safe = true
 one_at_a_time = "when_unbound"
 emits = "on-identity-map-miss"
+params = ["entity", "ident"]
+return_type = "typing.Awaitable[$entity()]"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -2781,6 +3114,8 @@ effects = ["db_query"]
 async_safe = true
 one_at_a_time = "when_unbound"
 emits = "on-identity-map-miss"
+params = ["entity", "ident"]
+return_type = "typing.Awaitable[$entity()]"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -4046,6 +4381,196 @@ opaque_to_layer3 = true
 # `sqlmodel.create_engine` is SQLAlchemy's `create_engine`; `sqlmodel.Session` subclasses
 # `sqlalchemy.orm.Session` (exact lookups need its own entries).
 
+# SQLModel 0.0.51: `select` of one entity is a `SelectOfScalar`, whose objects `Session.exec`
+# gives; of several, or with SQLAlchemy's own `select`, `exec` gives rows.
+[[entries]]
+symbol = "sqlmodel.select"
+effects = []
+return_type = "sqlmodel.sql.expression.SelectOfScalar[$0()]"
+cases = [{ arg = 1, passed = true, return_type = "sqlalchemy.sql.Select" }]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlmodel.sql.expression.select"
+effects = []
+return_type = "sqlmodel.sql.expression.SelectOfScalar[$0()]"
+cases = [{ arg = 1, passed = true, return_type = "sqlalchemy.sql.Select" }]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlmodel.sql.expression.SelectOfScalar.add_columns"
+effects = []
+return_type = "sqlmodel.sql.expression.SelectOfScalar[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlmodel.sql.expression.SelectOfScalar.add_cte"
+effects = []
+return_type = "sqlmodel.sql.expression.SelectOfScalar[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlmodel.sql.expression.SelectOfScalar.correlate"
+effects = []
+return_type = "sqlmodel.sql.expression.SelectOfScalar[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlmodel.sql.expression.SelectOfScalar.correlate_except"
+effects = []
+return_type = "sqlmodel.sql.expression.SelectOfScalar[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlmodel.sql.expression.SelectOfScalar.distinct"
+effects = []
+return_type = "sqlmodel.sql.expression.SelectOfScalar[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlmodel.sql.expression.SelectOfScalar.execution_options"
+effects = []
+return_type = "sqlmodel.sql.expression.SelectOfScalar[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlmodel.sql.expression.SelectOfScalar.fetch"
+effects = []
+return_type = "sqlmodel.sql.expression.SelectOfScalar[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlmodel.sql.expression.SelectOfScalar.filter"
+effects = []
+return_type = "sqlmodel.sql.expression.SelectOfScalar[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlmodel.sql.expression.SelectOfScalar.filter_by"
+effects = []
+return_type = "sqlmodel.sql.expression.SelectOfScalar[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlmodel.sql.expression.SelectOfScalar.group_by"
+effects = []
+return_type = "sqlmodel.sql.expression.SelectOfScalar[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlmodel.sql.expression.SelectOfScalar.having"
+effects = []
+return_type = "sqlmodel.sql.expression.SelectOfScalar[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlmodel.sql.expression.SelectOfScalar.join"
+effects = []
+return_type = "sqlmodel.sql.expression.SelectOfScalar[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlmodel.sql.expression.SelectOfScalar.join_from"
+effects = []
+return_type = "sqlmodel.sql.expression.SelectOfScalar[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlmodel.sql.expression.SelectOfScalar.limit"
+effects = []
+return_type = "sqlmodel.sql.expression.SelectOfScalar[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlmodel.sql.expression.SelectOfScalar.offset"
+effects = []
+return_type = "sqlmodel.sql.expression.SelectOfScalar[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlmodel.sql.expression.SelectOfScalar.options"
+effects = []
+return_type = "sqlmodel.sql.expression.SelectOfScalar[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlmodel.sql.expression.SelectOfScalar.order_by"
+effects = []
+return_type = "sqlmodel.sql.expression.SelectOfScalar[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlmodel.sql.expression.SelectOfScalar.outerjoin"
+effects = []
+return_type = "sqlmodel.sql.expression.SelectOfScalar[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlmodel.sql.expression.SelectOfScalar.outerjoin_from"
+effects = []
+return_type = "sqlmodel.sql.expression.SelectOfScalar[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlmodel.sql.expression.SelectOfScalar.params"
+effects = []
+return_type = "sqlmodel.sql.expression.SelectOfScalar[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlmodel.sql.expression.SelectOfScalar.prefix_with"
+effects = []
+return_type = "sqlmodel.sql.expression.SelectOfScalar[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlmodel.sql.expression.SelectOfScalar.select_from"
+effects = []
+return_type = "sqlmodel.sql.expression.SelectOfScalar[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlmodel.sql.expression.SelectOfScalar.slice"
+effects = []
+return_type = "sqlmodel.sql.expression.SelectOfScalar[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlmodel.sql.expression.SelectOfScalar.suffix_with"
+effects = []
+return_type = "sqlmodel.sql.expression.SelectOfScalar[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlmodel.sql.expression.SelectOfScalar.where"
+effects = []
+return_type = "sqlmodel.sql.expression.SelectOfScalar[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlmodel.sql.expression.SelectOfScalar.with_for_update"
+effects = []
+return_type = "sqlmodel.sql.expression.SelectOfScalar[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlmodel.sql.expression.SelectOfScalar.with_hint"
+effects = []
+return_type = "sqlmodel.sql.expression.SelectOfScalar[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlmodel.sql.expression.SelectOfScalar.with_statement_hint"
+effects = []
+return_type = "sqlmodel.sql.expression.SelectOfScalar[~0]"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlmodel.sql.expression.SelectOfScalar.with_only_columns"
+effects = []
+return_type = "sqlalchemy.sql.Select"
+opaque_to_layer3 = true
+
 [[entries]]
 symbol = "sqlmodel.create_engine"
 effects = ["unpooled_client_alloc"]
@@ -4056,35 +4581,53 @@ opaque_to_layer3 = true
 symbol = "sqlmodel.Session.exec"
 effects = ["blocking_db", "db_query"]
 items = "rows"
+params = ["statement", "params"]
+cases = [{ arg = 0, param = "statement", instance_of = ["sqlmodel.sql.expression.SelectOfScalar"], return_type = "sqlalchemy.engine.ScalarResult[$statement~0]" }]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlmodel.Session.execute"
 effects = ["blocking_db", "db_query"]
 items = "rows"
+params = ["statement", "params"]
+return_type = "sqlalchemy.engine.Result[$statement~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlmodel.Session.scalars"
 effects = ["blocking_db", "db_query"]
 items = "rows"
+params = ["statement", "params"]
+return_type = "sqlalchemy.engine.ScalarResult[*$statement~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlmodel.Session.scalar"
 effects = ["blocking_db", "db_query"]
+params = ["statement", "params"]
+return_type = "*$statement~0"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlmodel.Session.get"
 effects = ["blocking_db", "db_query"]
 emits = "on-identity-map-miss"
+params = ["entity", "ident"]
+return_type = "$entity()"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlmodel.Session.get_one"
 effects = ["blocking_db", "db_query"]
 emits = "on-identity-map-miss"
+params = ["entity", "ident"]
+return_type = "$entity()"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlmodel.Session.query"
+return_type = "sqlalchemy.orm.Query[$0()]"
+cases = [{ arg = 1, passed = true, return_type = "sqlalchemy.orm.Query" }]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -4109,6 +4652,8 @@ symbol = "sqlmodel.ext.asyncio.session.AsyncSession.exec"
 effects = ["db_query"]
 async_safe = true
 one_at_a_time = "when_unbound"
+params = ["statement", "params"]
+cases = [{ arg = 0, param = "statement", instance_of = ["sqlmodel.sql.expression.SelectOfScalar"], return_type = "typing.Awaitable[sqlalchemy.engine.ScalarResult[$statement~0]]" }]
 opaque_to_layer3 = true
 
 [[entries]]
@@ -4116,6 +4661,8 @@ symbol = "sqlmodel.ext.asyncio.session.AsyncSession.execute"
 effects = ["db_query"]
 async_safe = true
 one_at_a_time = "when_unbound"
+params = ["statement", "params"]
+return_type = "typing.Awaitable[sqlalchemy.engine.Result[$statement~0]]"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -4123,6 +4670,8 @@ symbol = "sqlmodel.ext.asyncio.session.AsyncSession.scalars"
 effects = ["db_query"]
 async_safe = true
 one_at_a_time = "when_unbound"
+params = ["statement", "params"]
+return_type = "typing.Awaitable[sqlalchemy.engine.ScalarResult[*$statement~0]]"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -4130,6 +4679,8 @@ symbol = "sqlmodel.ext.asyncio.session.AsyncSession.scalar"
 effects = ["db_query"]
 async_safe = true
 one_at_a_time = "when_unbound"
+params = ["statement", "params"]
+return_type = "typing.Awaitable[*$statement~0]"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -4138,6 +4689,8 @@ effects = ["db_query"]
 async_safe = true
 one_at_a_time = "when_unbound"
 emits = "on-identity-map-miss"
+params = ["entity", "ident"]
+return_type = "typing.Awaitable[$entity()]"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -4146,6 +4699,8 @@ effects = ["db_query"]
 async_safe = true
 one_at_a_time = "when_unbound"
 emits = "on-identity-map-miss"
+params = ["entity", "ident"]
+return_type = "typing.Awaitable[$entity()]"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -4512,7 +5067,7 @@ delegates_to = [
     "_known_related_objects", "_not_support_combined_queries", "_prefetch_done",
     "_prefetch_related_lookups", "_query", "_result_cache", "_sticky_filter", "query",
 ]
-return_type = "django.db.models.query.QuerySet"
+return_type = "django.db.models.query.QuerySet[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -4523,7 +5078,7 @@ delegates_to = [
     "_known_related_objects", "_not_support_combined_queries", "_prefetch_done",
     "_prefetch_related_lookups", "_query", "_result_cache", "_sticky_filter", "query",
 ]
-return_type = "django.db.models.query.QuerySet"
+return_type = "django.db.models.query.QuerySet[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -4533,7 +5088,7 @@ delegates_to = [
     "_fetch_mode", "_fields", "_iterable_class", "_known_related_objects", "_prefetch_done",
     "_prefetch_related_lookups", "_query", "_result_cache", "_sticky_filter", "query",
 ]
-return_type = "django.db.models.query.QuerySet"
+return_type = "django.db.models.query.QuerySet[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -4543,7 +5098,7 @@ delegates_to = [
     "_fetch_mode", "_fields", "_iterable_class", "_known_related_objects", "_prefetch_done",
     "_prefetch_related_lookups", "_query", "_result_cache", "_sticky_filter", "query",
 ]
-return_type = "django.db.models.query.QuerySet"
+return_type = "django.db.models.query.QuerySet[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -4557,6 +5112,7 @@ delegates_to = [
     "order_by", "query",
 ]
 effects = ["blocking_db", "db_query"]
+return_type = "~0"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -4571,6 +5127,7 @@ delegates_to = [
 ]
 effects = ["blocking_db", "db_query"]
 emits = "unless-cached"
+return_type = "~0"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -4585,6 +5142,7 @@ delegates_to = [
 ]
 effects = ["blocking_db", "db_query"]
 emits = "unless-cached"
+return_type = "~0"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -4606,6 +5164,7 @@ symbol = "django.db.models.query.QuerySet.create"
 delegates_to = ["_fetch_mode", "db"]
 effect_through = "django.db.models.Model"
 effects = ["blocking_db", "db_query"]
+return_type = "~0"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -4695,6 +5254,7 @@ delegates_to = [
 ]
 effects = ["db_query"]
 async_safe = true
+return_type = "typing.Awaitable[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -4710,6 +5270,7 @@ delegates_to = [
 effects = ["db_query"]
 async_safe = true
 emits = "unless-cached"
+return_type = "typing.Awaitable[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -4725,6 +5286,7 @@ delegates_to = [
 effects = ["db_query"]
 async_safe = true
 emits = "unless-cached"
+return_type = "typing.Awaitable[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -4749,6 +5311,7 @@ delegates_to = ["_fetch_mode", "create", "db"]
 effect_through = "django.db.models.Model"
 effects = ["db_query"]
 async_safe = true
+return_type = "typing.Awaitable[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -4846,6 +5409,7 @@ opaque_to_layer3 = true
 symbol = "django.db.models.query.QuerySet"
 aliases = ["django.db.models.QuerySet"]
 delegates_to = ["_db", "_for_write", "_hints", "model"]
+item_type = "~0"
 opaque_to_layer3 = true
 
 # A model's managers (`Model.objects`, and those a model's body declares) are instances of
@@ -4858,37 +5422,40 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "django.db.models.Manager.filter"
-return_type = "django.db.models.query.QuerySet"
+return_type = "django.db.models.query.QuerySet[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "django.db.models.Manager.exclude"
-return_type = "django.db.models.query.QuerySet"
+return_type = "django.db.models.query.QuerySet[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "django.db.models.Manager.all"
-return_type = "django.db.models.query.QuerySet"
+return_type = "django.db.models.query.QuerySet[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "django.db.models.Manager.order_by"
-return_type = "django.db.models.query.QuerySet"
+return_type = "django.db.models.query.QuerySet[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "django.db.models.Manager.get"
 effects = ["blocking_db", "db_query"]
+return_type = "~0"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "django.db.models.Manager.first"
 effects = ["blocking_db", "db_query"]
+return_type = "~0"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "django.db.models.Manager.last"
 effects = ["blocking_db", "db_query"]
+return_type = "~0"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -4905,6 +5472,7 @@ opaque_to_layer3 = true
 symbol = "django.db.models.Manager.create"
 effect_through = "django.db.models.Model"
 effects = ["blocking_db", "db_query"]
+return_type = "~0"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -4941,18 +5509,21 @@ opaque_to_layer3 = true
 symbol = "django.db.models.Manager.aget"
 effects = ["db_query"]
 async_safe = true
+return_type = "typing.Awaitable[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "django.db.models.Manager.afirst"
 effects = ["db_query"]
 async_safe = true
+return_type = "typing.Awaitable[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "django.db.models.Manager.alast"
 effects = ["db_query"]
 async_safe = true
+return_type = "typing.Awaitable[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -4972,6 +5543,7 @@ symbol = "django.db.models.Manager.acreate"
 effect_through = "django.db.models.Model"
 effects = ["db_query"]
 async_safe = true
+return_type = "typing.Awaitable[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
@@ -5028,7 +5600,7 @@ opaque_to_layer3 = true
 [[class_attributes]]
 base = "django.db.models.Model"
 attribute = "objects"
-type = "django.db.models.Manager"
+type = "django.db.models.Manager[Self]"
 versions = "Django 3.2.25, 4.2.20, 5.2.8, 6.0"
 
 # Neither `Model` nor `ModelBase` defines `__setattr__`, `__delattr__`, `__getattribute__` or

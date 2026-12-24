@@ -39,10 +39,11 @@ use heki_ir::{
     ModuleIr, Must, PathReader, Paths, PatternShape, Progress, SmallDisplay, Terminator, VarId,
 };
 use heki_kb::StubLayers;
+use heki_kb::results::{split_top_level, subscript};
 use heki_kb::sqlite::part_names_file;
 use heki_kb::{
     ArgFact, CopyDepth, EcosystemEntry, EffectiveEcosystemKb, EffectiveSoundnessKb, ExecEffectKind,
-    FieldItems, LiteralValue,
+    FieldItems, LiteralValue, split_items,
 };
 use heki_semantic::{ClassInfo, ModuleImport, ScopeKind, SemanticModel, StarImport, mangling};
 use rayon::prelude::*;
@@ -81,6 +82,7 @@ mod init_containers;
 mod models;
 mod package_paths;
 pub(crate) mod public;
+pub(crate) mod results_by_argument;
 pub use public::{ImportFinds, ModuleFound, PublicMembers, PublicModule};
 mod returns;
 mod sentinels;
@@ -173,6 +175,7 @@ use models::{
     runs_no_subclass_check,
 };
 pub use models::{FirstParam, Validator};
+use results_by_argument::ResultByArgument;
 pub use returns::{CallItems, NoItems, PassedArgument, PassedItems, ReturnFact, ReturnedItems};
 pub use sentinels::object_sentinel_calls;
 pub(crate) use type_names::{dotted_text, type_expression_text};
@@ -2688,7 +2691,7 @@ impl FunctionDecl {
         kb: &EffectiveEcosystemKb,
         asker: Asker,
         first: u8,
-        mut arg: impl FnMut(Option<u8>, Option<&str>) -> Option<ArgFact>,
+        mut arg: impl FnMut(Option<u8>, Option<&str>) -> Option<Argument>,
     ) -> Option<Ty> {
         let inferred = self.forwarded_return(project, asker, first, &mut arg);
         let declared = self.declared_return_of(project, inferred);
@@ -2702,32 +2705,16 @@ impl FunctionDecl {
         kb: &EffectiveEcosystemKb,
         first: u8,
         declared: Option<Ty>,
-        arg: impl FnMut(Option<u8>, Option<&str>) -> Option<ArgFact>,
+        mut arg: impl FnMut(Option<u8>, Option<&str>) -> Option<Argument>,
     ) -> Option<Ty> {
-        let class = match self.returns_param {
-            Some((k, None)) if k >= first => self.passed_to(k, first, arg).and_then(|a| a.class),
-            _ => None,
-        };
-        let Some(handed) = class.map(Ty::inst) else {
-            return declared;
-        };
-        match &declared {
-            Some(d) if !project.narrower(&handed, d, kb) => declared,
-            _ => Some(handed),
+        if let Some((k, None)) = self.returns_param
+            && let (position, keyword) = self.passed_slot(k, first)
+            && let Some(handed) = arg(position, keyword).and_then(Argument::handed_back)
+            && (declared.as_ref()).is_none_or(|d| project.narrower(&handed, d, kb))
+        {
+            return Some(handed);
         }
-    }
-
-    /// What `arg` says a call passes parameter `k` (`first` parameters bound otherwise).
-    fn passed_to(
-        &self,
-        k: u8,
-        first: u8,
-        mut arg: impl FnMut(Option<u8>, Option<&str>) -> Option<ArgFact>,
-    ) -> Option<ArgFact> {
-        let position = (k < self.positional_params).then(|| k.saturating_sub(first));
-        let named = k >= self.positional_only && k < self.named_params;
-        let keyword = named.then(|| self.param_names.get(usize::from(k)));
-        arg(position, keyword.flatten().map(String::as_str))
+        declared
     }
 
     /// [`Self::declared_return`] where every return gives `inferred` past the annotation.
@@ -2805,7 +2792,7 @@ impl FunctionDecl {
         project: &ProjectDecls,
         asker: Asker,
         first: u8,
-        mut arg: impl FnMut(Option<u8>, Option<&str>) -> Option<ArgFact>,
+        mut arg: impl FnMut(Option<u8>, Option<&str>) -> Option<Argument>,
     ) -> Option<Ty> {
         let r = self.returns.as_deref()?;
         let rebound = r
@@ -2814,11 +2801,13 @@ impl FunctionDecl {
             .any(|g| project.rebound_elsewhere(g, asker));
         let mut out = r.ty.clone().filter(|_| !rebound)?;
         for k in (0..64u8).filter(|k| r.forwarded >> k & 1 == 1) {
-            match self.passed_to(k, first, &mut arg) {
-                None => {}
-                Some(ArgFact { class: Some(c), .. }) if c == "builtins.NoneType" => {}
-                Some(ArgFact { class: Some(c), .. }) => out = out.join(&Ty::inst(c))?,
-                Some(_) => return None,
+            let (position, keyword) = self.passed_slot(k, first);
+            let Some(argument) = arg(position, keyword) else {
+                continue;
+            };
+            let handed = argument.handed_back()?;
+            if handed.obj().is_none_or(|o| o.class != "builtins.NoneType") {
+                out = out.join(&handed)?;
             }
         }
         Some(out)
@@ -3445,10 +3434,10 @@ pub struct SparseDecls {
     /// methods with a candidate's).
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub method_signature_classes: Box<[SignatureClasses]>,
-    /// The module functions whose signature returns the type of their one parameter
-    /// ([`identity_annotation`]), sorted by qualname ([`ProjectDecls::identity_typed`]).
+    /// What the signatures of the module's functions say a call gives of its arguments, sorted by
+    /// qualname ([`ProjectDecls::result_by_argument`]).
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
-    pub identity_typed: Box<[Box<str>]>,
+    pub results_by_argument: Box<[ResultByArgument]>,
     /// The parameters of the module functions whose default is a bare name of a module global
     /// ([`heki_ir::ModuleIr::default_globals`]), of the definitions [`ModuleDecls::functions`]
     /// keep, sorted by qualname: a call that leaves one unbound hands the callee that global
@@ -4668,26 +4657,6 @@ fn special_form(class: &str) -> bool {
         .is_some_and(|name| FORMS.contains(&name))
 }
 
-/// Split at `sep` outside brackets / parentheses, trimming parts.
-pub(crate) fn split_top_level(text: &str, sep: char) -> Vec<&str> {
-    let mut out = Vec::new();
-    let mut depth = 0i32;
-    let mut start = 0;
-    for (i, c) in text.char_indices() {
-        match c {
-            '[' | '(' => depth += 1,
-            ']' | ')' => depth -= 1,
-            _ if c == sep && depth == 0 => {
-                out.push(text[start..i].trim());
-                start = i + c.len_utf8();
-            }
-            _ => {}
-        }
-    }
-    out.push(text[start..].trim());
-    out
-}
-
 /// Whether the annotation `text` allows `None` (`T | None`, `Optional[T]`, `Union[T, None]`,
 /// also inside `Annotated`, `Final`, `ClassVar`, and quotes), which the type it names
 /// ([`ModuleDecls::resolve_annotation_ty`]) leaves out.
@@ -4736,13 +4705,6 @@ pub(crate) fn literal_strings(text: &str) -> Option<Vec<String>> {
         }
     }
     Some(out)
-}
-
-/// `Head[inner]` -> `(Head, inner)`.
-pub(crate) fn subscript(text: &str) -> Option<(&str, &str)> {
-    let open = text.find('[')?;
-    let inner = text.strip_suffix(']')?.get(open + 1..)?;
-    Some((text[..open].trim(), inner))
 }
 
 // ------------------------------------------------------------------------- MUT108 annotations
@@ -13007,18 +12969,6 @@ impl ProjectDecls {
             .map_or(&[], |i| &all[i].params)
     }
 
-    /// Whether the signature of the function `key` returns the type of its one parameter
-    /// ([`SparseDecls::identity_typed`]): heki reads a call of it as passing on its argument.
-    pub fn identity_typed(&self, key: &FuncKey) -> bool {
-        (self.module(&key.module))
-            .and_then(|m| m.sparse.as_deref())
-            .is_some_and(|s| {
-                (s.identity_typed
-                    .binary_search(&key.qualname.as_str().into()))
-                .is_ok()
-            })
-    }
-
     /// What the attribute `attr` of the instance `obj` holds when the class annotates it with a
     /// type parameter (`obj: T` in `class Site(Generic[T])`) and the instance's annotation gives
     /// the argument at its position (`Site[Schema]`, [`Args::TypeArgs`]).
@@ -14180,10 +14130,8 @@ impl ProjectDecls {
             Some(Opening::Other) => return None,
             rebound => rebound == Some(Opening::Import),
         };
-        let kept: Vec<&str> = kb
-            .class_attributes_of(base)
-            .map(|r| r.class.as_str())
-            .collect();
+        let rows: Vec<&str> = kb.class_attributes_of(base).map(|r| &*r.class).collect();
+        let kept: Vec<&str> = rows.iter().map(|row| split_items(row).0).collect();
         let mut may_bind = false;
         for c in &mro[..at] {
             self.read(|k| k.note(KeyKind::ClassFact, c));
@@ -14193,8 +14141,11 @@ impl ProjectDecls {
             }
             if d.members.contains(attr) {
                 let callee = d.named_attrs.get(attr)?.body_call.as_deref()?;
-                return (kept.iter().any(|t| self.derives_from(callee, t)))
-                    .then_some((callee, open));
+                // The library's own class, as the row says it; a class deriving from it alone.
+                let own = kept.iter().position(|t| *t == callee).map(|i| rows[i]);
+                let derives = |t: &&str| self.derives_from(callee, t);
+                let row = own.or_else(|| kept.iter().any(derives).then_some(callee))?;
+                return Some((row, open));
             }
             may_bind |= self.may_bind_instance_of(c, d, &kept);
         }
@@ -16516,6 +16467,7 @@ fn class_type_params<'c>(class: &'c ClassInfo, bases: &[String]) -> Option<&'c [
         (class.base_type_args.iter())
             .find(|(i, _)| bases.get(*i).is_some_and(|b| names.contains(&b.as_str())))
             .map(|(_, args)| args.as_slice())
+            .filter(|args| !args.is_empty())
     };
     passed_to(GENERIC_BASES).or_else(|| passed_to(PROTOCOL_BASES))
 }
@@ -17097,8 +17049,8 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     // The `Callable[[A, B], R]` parameters of the last definition of each name, as its decl.
     let mut callable_params: BTreeMap<&str, Vec<CallableAnnotation>> = BTreeMap::new();
     let type_variables = std::cell::OnceCell::new();
-    // Whether the last definition of each name is identity-typed, as its decl.
-    let mut identity: BTreeMap<&str, bool> = BTreeMap::new();
+    // What the signature of the last definition of each name says of its arguments, as its decl.
+    let mut by_argument: BTreeMap<&str, Option<ResultByArgument>> = BTreeMap::new();
     // The defaults of each name that name module globals, as its decl. `None` once two
     // definitions differ: the summary joins what every definition changes, so a default of one
     // definition handed for the change of another would name a global neither changes.
@@ -17212,13 +17164,10 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         }
         decls.functions.insert(f.qualname.clone(), Box::new(decl));
         callable_params.insert(&f.qualname, callable_params_of(f, &decls));
-        let typed = identity_annotation(f).is_some_and(|annotation| {
-            let variables =
-                type_variables.get_or_init(|| type_names::type_variables(input, &decls));
-            (annotation.split(|c: char| !(c.is_alphanumeric() || c == '_')))
-                .any(|name| variables.contains(name))
-        });
-        identity.insert(&f.qualname, typed);
+        let variables = type_variables.get_or_init(|| type_names::type_variables(input, &decls));
+        let owner = (f.owner_class).and_then(|c| input.semantic.classes.get(c.0 as usize));
+        let said = ResultByArgument::of(f, &decls, variables, owner);
+        by_argument.insert(&f.qualname, said);
         let globals: DefaultParams = (input.ir.default_globals_of(f.id))
             .map(|(param, name)| (param, name.into()))
             .collect();
@@ -17248,12 +17197,9 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         }
     }
     decls.add_callable_annotations(callable_params.into_values().flatten());
-    let identity: Box<[Box<str>]> = (identity.into_iter())
-        .filter(|(_, typed)| *typed)
-        .map(|(qualname, _)| qualname.into())
-        .collect();
-    if !identity.is_empty() {
-        decls.sparse.get_or_insert_with(Box::default).identity_typed = identity;
+    let by_argument: Box<[ResultByArgument]> = by_argument.into_values().flatten().collect();
+    if !by_argument.is_empty() {
+        (decls.sparse.get_or_insert_with(Box::default)).results_by_argument = by_argument;
     }
     let default_globals: Box<[DefaultGlobals]> = (default_globals.into_iter())
         .filter_map(|(qualname, params)| Some((qualname, params?)))
@@ -20677,22 +20623,6 @@ fn tuple_source(
     fixed_import.then(|| sources.into_iter().map(item).collect())
 }
 
-/// The annotation of the one parameter of the module function `f` when it is also its return
-/// annotation (`def late(f: Callable[Q, R]) -> Callable[Q, R]`): `f` is identity-typed
-/// ([`SparseDecls::identity_typed`]) when it names a type variable of its module, so the signature
-/// says a call returns a value of its argument's type. A decorator replacing `f`, or a body
-/// returning another value of that type, is not read.
-fn identity_annotation(f: &IrFunction) -> Option<&str> {
-    let [param] = f.params.as_slice() else {
-        return None;
-    };
-    let words = |text: &str| -> String { text.split_whitespace().collect() };
-    let annotation = param.annotation.as_deref()?;
-    let same = (f.return_annotation.as_deref()).is_some_and(|r| words(r) == words(annotation));
-    (same && f.owner_class_qualname.is_none() && !param.is_vararg && !param.is_kwarg)
-        .then_some(annotation)
-}
-
 /// The parameters of `f` annotated `Callable[[A, B], R]`
 /// ([`SparseDecls::callable_annotations`]).
 fn callable_params_of(f: &IrFunction, decls: &ModuleDecls) -> Vec<CallableAnnotation> {
@@ -21538,6 +21468,23 @@ pub fn aliases_of(f: &IrFunction, roots: impl IntoIterator<Item = VarId>) -> FxH
 }
 
 // ------------------------------------------------------------------------------ type inference
+
+/// What a call passes a parameter: the facts the catalog's argument cases test, and its type.
+#[derive(Default)]
+pub(crate) struct Argument {
+    pub(crate) fact: ArgFact,
+    pub(crate) ty: Option<Ty>,
+}
+
+impl Argument {
+    /// The value once a function that takes it hands it back. The function may have changed
+    /// what it holds.
+    fn handed_back(self) -> Option<Ty> {
+        let class = self.fact.class?;
+        let typed = (self.ty).filter(|t| t.obj().is_some_and(|o| o.class == class));
+        Some(typed.map_or_else(|| Ty::inst(class), |t| t.without_items()))
+    }
+}
 
 /// What a call passes at position `index` (the receiver not counted) or by `keyword`, for the
 /// catalog's argument cases (`heki_kb::EcosystemEntry::case_for`), as `fact` describes it;
@@ -23388,7 +23335,7 @@ impl<'a> TypeCtx<'a> {
         complete.then_some(first)
     }
 
-    fn called_symbol(&self, fqn: &str) -> Symbol<'a> {
+    pub(crate) fn called_symbol(&self, fqn: &str) -> Symbol<'a> {
         match self.project.symbol(fqn) {
             Symbol::Unknown if self.kb.declared(fqn).is_some() => Symbol::External,
             symbol => symbol,
@@ -23438,7 +23385,7 @@ impl<'a> TypeCtx<'a> {
         &self,
         fqn: &str,
         through: CalledThrough,
-        mut arg: impl FnMut(Option<u8>, Option<&str>) -> Option<ArgFact>,
+        mut arg: impl FnMut(Option<u8>, Option<&str>) -> Option<Argument>,
     ) -> Option<Ty> {
         let symbol = self.called_symbol(fqn);
         // A partial object calls its callable, past the arguments it holds, which shift the
@@ -23446,7 +23393,7 @@ impl<'a> TypeCtx<'a> {
         if let Symbol::Global(_) = symbol
             && let Some((callable, ..)) = self.global_partial(fqn)
         {
-            let unknown: fn(Option<u8>, Option<&str>) -> Option<ArgFact> = |_, _| None;
+            let unknown: fn(Option<u8>, Option<&str>) -> Option<Argument> = |_, _| None;
             let mut results = Ty::named(&callable).iter().map(|c| {
                 (self.project.name_holds(c, self.asker()) == NameHolds::Definition)
                     .then(|| self.symbol_result(c, self.called_symbol(c), unknown))
@@ -23475,12 +23422,11 @@ impl<'a> TypeCtx<'a> {
         &self,
         fqn: &str,
         symbol: Symbol<'a>,
-        arg: impl FnMut(Option<u8>, Option<&str>) -> Option<ArgFact>,
+        mut arg: impl FnMut(Option<u8>, Option<&str>) -> Option<Argument>,
     ) -> Option<Ty> {
         match symbol {
             Symbol::Class(_) => return Some(Ty::inst(fqn)),
             Symbol::Function(_, decl) => {
-                let mut arg = arg;
                 let first = u8::from(decl.is_classmethod);
                 return self
                     .declared_result(fqn, &mut arg)
@@ -23500,6 +23446,7 @@ impl<'a> TypeCtx<'a> {
         if builtin.is_some_and(is_builtin_type) {
             return Some(Ty::inst(fqn));
         }
+        let arg = |i: Option<u8>, k: Option<&str>| arg(i, k).map(|a| a.fact);
         let last = fqn.rsplit('.').next().unwrap_or(fqn);
         if builtin.is_none() && last.chars().next().is_some_and(char::is_uppercase) {
             // A class whose instances behave differently for an argument is typed as the
@@ -25386,21 +25333,21 @@ impl<'a> TypeCtx<'a> {
     fn declared_result(
         &self,
         fqn: &str,
-        arg: impl FnMut(Option<u8>, Option<&str>) -> Option<ArgFact>,
+        mut arg: impl FnMut(Option<u8>, Option<&str>) -> Option<Argument>,
     ) -> Option<Ty> {
-        self.kb.declared(fqn)?.result_class(arg).map(Ty::inst)
+        let fact = |i: Option<u8>, k: Option<&str>| arg(i, k).map(|a| a.fact);
+        self.kb.declared(fqn)?.result_class(fact).map(Ty::inst)
     }
 
     /// Value returned by a resolved call target (`arg` as for [`Self::call_result`]).
     pub(crate) fn callee_result(
         &self,
         callee: &Callee,
-        arg: impl FnMut(Option<u8>, Option<&str>) -> Option<ArgFact>,
+        mut arg: impl FnMut(Option<u8>, Option<&str>) -> Option<Argument>,
     ) -> Option<Ty> {
         match callee {
             Callee::Project(keys, binds_recv) if keys.len() == 1 => {
                 let decl = self.project.function_decl(&keys[0])?;
-                let mut arg = arg;
                 let first = u8::from(*binds_recv && !decl.is_staticmethod);
                 self.declared_result(&keys[0].fqn(), &mut arg)
                     .or_else(|| {

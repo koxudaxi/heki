@@ -40,9 +40,10 @@
 //! class decorators hand on to one helper, the namespaces of a Python environment library types
 //! read, the modules a function imports through many calls or down a long chain of helpers, the
 //! places a `walk-mirrors` home hands down a chain of helpers doubling them, the files a run
-//! restoring a kept analysis analyzes again, the `str` enums whose special methods as many string
-//! additions may run, the classes that may implement thousands of protocols, and the contract
-//! entries the trial of a source root matches against thousands of files.
+//! restoring a kept analysis analyzes again, the statement many calls build for a session that finds
+//! objects of its class, the `str` enums whose special methods as many string additions may run, the
+//! classes that may implement thousands of protocols, and the contract entries the trial of a source
+//! root matches against thousands of files.
 //!
 //! A shape's cost is counted, not timed: `heki check --walk-steps` writes the steps of each
 //! owner's walks (as `scripts/check_walk_shapes.py` reads them, and `heki baseline upgrade
@@ -811,6 +812,35 @@ fn declared_results_of_a_long_chain_take_linear_steps() {
     });
 }
 
+/// A statement built with `links` calls of `where`, whose session finds objects a contract
+/// watches: each call gives a statement of the class the first one selects.
+fn chain_of_statement_builders(links: usize) -> Project {
+    let p = Project::new(&format!("bounds_statement_{links}"));
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"app\"\n\n[[tool.heki.write-owners]]\nname = \"status\"\ntargets = [\"models.Order.status\"]\nallowed-writers = [\"models.*\"]\n",
+    )
+    .write(
+        "models.py",
+        "class Order:\n    def __init__(self) -> None:\n        self.status = \"new\"\n",
+    )
+    .write(
+        "m.py",
+        &format!(
+            "from models import Order\nfrom sqlalchemy import select\nfrom sqlalchemy.orm import Session\n\n\ndef pay(session: Session, ids: list[int]) -> None:\n    statement = select(Order)\n    for i in ids:\n        statement = statement{}\n    session.scalars(statement).first().status = \"paid\"\n",
+            ".where(Order.id == i)".repeat(links)
+        ),
+    );
+    p
+}
+
+#[test]
+fn a_statement_built_by_many_calls_takes_linear_steps() {
+    let found = check_linear(50, chain_of_statement_builders);
+    let codes: Vec<&Value> = found.iter().map(|d| &d["rule_code"]).collect();
+    assert_eq!(codes, ["MUT201"]);
+}
+
 /// `n` call-graph components that call none of each other: two functions calling each other,
 /// one of which always blocks, a helper calling into them, and a handler on the event loop
 /// calling the helper.
@@ -903,6 +933,28 @@ fn classes_storing_what_they_read(classes: usize) -> String {
         ]);
     }
     out.join("\n") + "\n"
+}
+
+/// `classes` classes, each with a method whose signature names a type variable of the module.
+fn classes_of_one_generic_method(classes: usize) -> Project {
+    let mut text = "from typing import TypeVar\n\nT = TypeVar(\"T\")\n".to_owned();
+    for c in 0..classes {
+        text += &format!(
+            "\n\nclass Repo{c}:\n    def load(self, cls: type[T]) -> T:\n        return cls()\n"
+        );
+    }
+    let p = Project::new(&format!("bounds_generic_methods_{classes}"));
+    p.write("m.py", &text);
+    p
+}
+
+/// What a signature says of its type variables is read with the class of the method, never with
+/// each class of the module. The walks count no steps for it, so the shape holds the walks around
+/// it.
+#[test]
+fn signatures_of_many_generic_methods_are_read_with_their_own_class() {
+    let found = check_linear(2_000, classes_of_one_generic_method);
+    assert!(found.is_empty(), "{found:#?}");
 }
 
 /// The fixpoint over a module's storing functions takes steps in proportion to them: a visit
