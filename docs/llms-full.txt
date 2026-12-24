@@ -13,21 +13,14 @@ Source: https://heki.koxudaxi.dev/
   <img src="assets/heki-banner.png" alt="The heki banner, a snake in front of a brick wall" width="480">
 </p>
 
-heki (壁, Japanese for "wall") is a static checker for Python, written in Rust. It checks the
-rules a project sets for its own code, such as which functions may commit a database transaction
-or which modules a package may import. It follows calls across files and never runs your code.
+heki (壁, Japanese for "wall") is a static checker for Python that follows calls, values and imports
+across files. Run it next to Ruff, which checks one file at a time, and a type checker, which checks
+types and signatures. heki reports the bugs that take two files to see and the changes that cross a
+boundary your project declares. It is written in Rust, never runs your code, and checks a
+100,000-line project in about a second.
 
-`heki init --contracts high` enables the import walls the package structure already keeps and inline-suppression auditing in `heki.toml` for you to review (see [Getting started](https://heki.koxudaxi.dev/getting-started/#set-up-a-repository-heki-init) for the preset details). Run
-`heki check` in CI and as a coding agent's last step, and a change that breaks a contract fails it,
-with the contract's message as the fix. Once `heki.toml` denies suppression comments, a new
-`# noqa` or `# type: ignore` fails it too.
-
-[Agent evaluation](https://heki.koxudaxi.dev/agent-evaluation/) compares coding agents given a
-project's rules as prose in `AGENTS.md` and as heki contracts.
-
-With no configuration, heki also finds bugs that cross files, such as a cached result that its
-caller in another file changes in place, or an `async` function that reaches a blocking call
-through a helper.
+`uvx heki check` needs no configuration. `heki check --since origin/main` fails a pull request only
+on what it adds: a new bug across files, a crossed boundary, or a new `# type: ignore` or `# noqa`.
 
 <p><a class="md-button md-button--primary" href="getting-started/">Quickstart</a> <a class="md-button" href="rules/">Rules</a> <a class="md-button" href="contracts/">Contracts</a> <a class="md-button" href="coding-agents/">Coding Agents</a></p>
 
@@ -39,79 +32,9 @@ through a helper.
   </picture>
 </p>
 
-## Walls from the code
+## What it finds
 
-A contract is a table in `heki.toml`. This one, from the example project of
-[Contracts](https://heki.koxudaxi.dev/contracts/), lets only `UnitOfWork.commit` call `commit()` on
-a `sqlite3` connection.
-
-```toml
-[[call-owners]]
-name = "commit"
-targets = ["sqlite3.Connection.commit"]
-allowed-callers = ["shop.core.store.UnitOfWork.commit"]
-message = "Commit only through UnitOfWork.commit()."
-```
-
-`heki check` then reports `MUT204` for the view `save` in `shop/web/views.py`, which calls
-`conn.commit()` itself, shows the `message` as the help of the report, and exits with 1.
-[Contracts](https://heki.koxudaxi.dev/contracts/) describes every kind of contract.
-
-`heki recommend` (experimental) lists the contracts the code keeps today, with the evidence for
-each. `heki init --contracts high` writes a lean `heki.toml` with at most three import walls enabled,
-such as "in `app`, only `app.main` may import `app.api`", and leaves the other candidates to `heki recommend`.
-
-A coding agent runs `heki check` once before it ends its turn, through a
-[Stop hook](https://heki.koxudaxi.dev/coding-agents/#a-stop-hook-for-claude-code) or the lines
-`heki init --agents-md` writes into `AGENTS.md`, and reads the report's help as the fix to make.
-Give `heki.toml` an owner in `CODEOWNERS`, so that a maintainer reviews every change to a wall.
-A [`[lint.inline-suppressions]`](https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions)
-table with `deny = "all"` makes every suppression comment a report that fails the run, a linter's
-`# noqa` and a type checker's `# type: ignore` included.
-
-## Quick start
-
-Run both steps in the root of a project. heki is one binary with no Python dependencies, so `uvx` runs
-it with no install, and it checks a 100,000-line project in a few seconds. Later runs reuse the
-[cache](https://heki.koxudaxi.dev/configuration/#the-cache) and analyze again only the changed files
-and the files they reach.
-
-1. `uvx heki check` finds bugs that cross files, with no configuration. Its default rules report only [what heki establishes](https://heki.koxudaxi.dev/precision/#certifications) under its static Python model. Every report they gave on 378 packages and a holdout of 100 more was checked by hand, and none was false. So a report can fail CI, a commit, or a coding agent's turn.
-2. `uvx heki init --contracts high` writes a lean `heki.toml` with the import [walls](https://heki.koxudaxi.dev/#walls-from-the-code) the code already keeps and a Ratchet baseline of today's reports, so that only new ones fail. Look over `heki.toml` before you commit it. Each wall is a decision once you keep it.
-
-A first run on mature code often reports nothing. `heki recommend` (experimental) then lists the rules, types, and contracts that fit the project, with the evidence for each. [Getting started](https://heki.koxudaxi.dev/getting-started/) reads a diagnostic and applies a fix, and `heki check --fix` rewrites code only when it proves that the results, the calls into other code, and the changes to shared objects stay the same ([Fixes](https://heki.koxudaxi.dev/fixes/)).
-
-## In CI, pre-commit, and coding agents
-
-Install heki with `uv tool install heki`, `pipx install heki`, or `pip install heki`. It has no
-Python dependencies, and the prebuilt wheels for Linux, macOS, and Windows need no Rust toolchain
-([Installation](https://heki.koxudaxi.dev/installation/)). A run over unchanged files prints its
-[cached result](https://heki.koxudaxi.dev/configuration/#the-cache).
-heki is pre-release, so pin the version in CI with `uvx heki==0.37.0 check` and in the pre-commit hook.
-
-```yaml
-# .pre-commit-config.yaml
-repos:
-  - repo: https://github.com/koxudaxi/heki-pre-commit
-    rev: v0.37.0
-    hooks:
-      - id: heki
-```
-
-- The [pre-commit hook](https://heki.koxudaxi.dev/adoption/#pre-commit) fails a commit on the reports in the staged files and on those whose call chain reaches them, so a project can run it without a baseline.
-- In [CI](https://heki.koxudaxi.dev/adoption/#continuous-integration), a run fails on an exact error and on a report of a contract, and a Ratchet baseline lets only new reports fail.
-- For a coding agent, `heki init` writes the heki section of `AGENTS.md` and installs the [Agent Skill](https://heki.koxudaxi.dev/coding-agents/#agent-skill-experimental) (experimental) if you ask, and [Coding agents](https://heki.koxudaxi.dev/coding-agents/#the-whole-setup-end-to-end) shows the whole setup.
-- Editors show the reports through heki's [language server](https://heki.koxudaxi.dev/lsp/), and agents read them as JSON (`--output-format json`).
-
-heki is pre-1.0 and can change in any release. The release notes say how to upgrade, and `heki baseline upgrade` moves a Ratchet baseline to the new release. [Adopting heki](https://heki.koxudaxi.dev/adoption/) covers baselines and CI.
-
-## Bugs that cross files
-
-With no configuration, `heki check` runs the default rules, which report only
-[what heki proves](https://heki.koxudaxi.dev/precision/#certifications). The [Rules](https://heki.koxudaxi.dev/rules/)
-page lists them all.
-
-### Example
+### A cached result changed in another file
 
 ```python
 # app/config.py
@@ -134,12 +57,219 @@ def request_headers(region: str, token: str) -> dict[str, str]:
     return headers
 ```
 
-Each file looks fine on its own, and the types are right. But `lru_cache` hands the same dict to every call with the same `region`, and `request_headers` writes a token into it, so a later caller of `base_headers` for that region sends the token of whoever called `request_headers` last.
+Each file looks fine on its own, and the types are right. `lru_cache` hands the same dict to every call with the same `region`, and `request_headers` writes a token into it, so a later caller of `base_headers` for that region sends the token of whoever called `request_headers` last.
 
 Both files pass Ruff and strict type checking (mypy, Pyright, Pyrefly, and ty). `heki check`
-reports `MUT114`.
+reports `MUT114`, with no configuration.
 
 ![heki check in a terminal reports MUT114, with no configuration, for a dict that an lru_cache function returned and another file changes in place](https://heki.koxudaxi.dev/assets/example-check.svg)
+
+### A blocked event loop behind a helper
+
+```python
+# app/rates.py
+import requests
+
+
+def exchange_rate(currency: str) -> float:
+    reply = requests.get(f"https://rates.example/{currency}", timeout=5)
+    return reply.json()["rate"]
+```
+
+```python
+# app/checkout.py
+from app.rates import exchange_rate
+
+
+async def total(amount: float, currency: str) -> float:
+    return amount * exchange_rate(currency)
+```
+
+`total` waits for the reply on the event loop, so every other task of the service waits with it.
+Nothing in `app/checkout.py` says so. `heki check` follows the call:
+
+```console
+$ heki check
+app/checkout.py:6:21: EFF101 (async-blocking-call) [error] `app.rates.exchange_rate` always runs the waiting call `requests.get` on the event loop (1 call down, on every path)
+  |
+6 |     return amount * exchange_rate(currency)
+  |                     ^
+  = related: app/checkout.py:6:21: `total` calls `app.rates.exchange_rate`
+  = related: app/rates.py:6:13: `exchange_rate` calls `requests.get`
+  = help: offload it with `asyncio.to_thread`, or use an async client
+```
+
+### A pull request that crosses a boundary and silences the type checker
+
+This project keeps its domain package free of the web layer:
+
+```toml
+# heki.toml
+[[import-boundaries]]
+name = "domain without web"
+importers = ["app.domain.*"]
+forbid-imports = ["app.web.*"]
+message = "Pass what the domain needs in as an argument."
+```
+
+A pull request, written by a person or a coding agent, adds a function to `app/domain/orders.py`:
+
+```python
+# app/domain/orders.py
+from app.web.session import current_user
+
+
+def price(amount: float) -> float:
+    return amount * 1.1
+
+
+def label(amount: float) -> str:
+    return current_user() + price(amount)  # type: ignore
+```
+
+The type checker is quiet. `heki check --since` fails:
+
+```console
+$ heki check --since origin/main
+app/domain/orders.py:2:29: IMP201 (import-boundary-violation) [error] `<module>` imports `app.web.session.current_user` while `app.domain.orders` loads, a forbidden import of `domain without web`
+  |
+2 | from app.web.session import current_user
+  |                             ^
+  = help: Pass what the domain needs in as an argument.
+
+app/domain/orders.py:10:44: inline-suppression (inline-suppressions) [error] `# type: ignore` suppresses type checker errors inline
+   |
+10 |     return current_user() + price(amount)  # type: ignore
+   |                                            ^
+  = help: fix the type error, or ask a maintainer to allow this comment in `lint.inline-suppressions`
+```
+
+## Quick start
+
+heki is one binary with no Python dependencies, so `uvx` runs it with no install. Run it in the root
+of a project:
+
+```console
+$ uvx heki check
+```
+
+Its default rules report only [what heki establishes](https://heki.koxudaxi.dev/precision/#certifications) under its static Python model. Every report they gave on 378 packages and a holdout of 100 more was checked by hand, and none was false. So a report can fail CI, a commit, or a coding agent's turn.
+
+Then pick one of two ways to keep it running. Many projects start with the first and add the second.
+
+### Check what a pull request adds
+
+```yaml
+# .github/workflows/heki.yml
+name: heki
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  heki:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: koxudaxi/heki@v0.37.0
+```
+
+It needs no baseline and no configuration. heki compares the project with the base of the pull
+request and fails on what is new: a bug across files, also in a file the change did not touch, and a
+new `# type: ignore`, `# noqa` or other suppression comment. Old problems do not fail it.
+`uvx heki check --since origin/main` runs the same check on your machine.
+
+### Check the whole repository
+
+```console
+$ uvx heki init --contracts high
+$ uvx heki check
+```
+
+`heki init` writes a short `heki.toml` with at most three import [walls](https://heki.koxudaxi.dev/#walls-from-the-code) the
+code already keeps, denies suppression comments, and records today's reports and comments in a
+Ratchet baseline. From then on `heki check` fails on a new bug across files, a crossed wall, and a
+new `# type: ignore` or `# noqa`. Look over `heki.toml` before you commit it. Each wall is a decision
+once you keep it.
+
+For a coding agent, this command also writes the heki section of `AGENTS.md` and installs the
+[Agent Skill](https://heki.koxudaxi.dev/coding-agents/#agent-skill-experimental) (experimental):
+
+```console
+$ uvx heki init --yes --contracts high --agents-md --skill claude-code
+```
+
+A first run on mature code often reports nothing. `heki recommend` (experimental) then shows, on one screen, the rules that would find bugs here, the walls the code keeps, and the parameters that can be typed read-only. `heki check --fix` rewrites code only when it proves that the results, the calls into other code, and the changes to shared objects stay the same ([Fixes](https://heki.koxudaxi.dev/fixes/)).
+
+## Walls from the code
+
+A contract is a table in `heki.toml`. This one, from the example project of
+[Contracts](https://heki.koxudaxi.dev/contracts/), lets only `UnitOfWork.commit` call `commit()` on
+a `sqlite3` connection.
+
+```toml
+[[call-owners]]
+name = "commit"
+targets = ["sqlite3.Connection.commit"]
+allowed-callers = ["shop.core.store.UnitOfWork.commit"]
+message = "Commit only through UnitOfWork.commit()."
+```
+
+`heki check` then reports `MUT204` for the view `save` in `shop/web/views.py`, which calls
+`conn.commit()` itself, shows the `message` as the help of the report, and exits with 1.
+[Contracts](https://heki.koxudaxi.dev/contracts/) describes every kind of contract.
+
+`heki init --contracts high` enables the import walls it finds in the package structure, such as
+"in `app`, only `app.main` may import `app.api`", and `heki recommend --all` lists the other
+contracts the code keeps today, with the evidence for each. Give `heki.toml` an owner in
+`CODEOWNERS`, so that a maintainer reviews every change to a wall.
+
+## In CI, pre-commit, and coding agents
+
+heki is pre-release, so pin the version: `uvx heki==0.37.0 check`, the tag of the action, and `rev`
+in the pre-commit hook. `uv tool install heki`, `pipx install heki`, or `pip install heki` installs
+it, and the prebuilt wheels for Linux, macOS, and Windows need no Rust toolchain
+([Installation](https://heki.koxudaxi.dev/installation/)).
+
+```yaml
+# .pre-commit-config.yaml
+repos:
+  - repo: https://github.com/koxudaxi/heki-pre-commit
+    rev: v0.37.0
+    hooks:
+      - id: heki
+```
+
+- In [CI](https://heki.koxudaxi.dev/adoption/#continuous-integration), `uses: koxudaxi/heki@v0.37.0` runs `heki check --since` on a pull request, which needs no baseline. A project with a baseline runs `uvx heki==0.37.0 check` to check the whole repository.
+- The [pre-commit hook](https://heki.koxudaxi.dev/adoption/#pre-commit) fails a commit on the reports in the staged files and on those whose call chain reaches them.
+- A coding agent runs `heki check` once before it ends its turn, through a [Stop hook](https://heki.koxudaxi.dev/coding-agents/#a-stop-hook-for-claude-code) or the lines `heki init --agents-md` writes, and reads the help of a report as the fix to make. [Coding agents](https://heki.koxudaxi.dev/coding-agents/#the-whole-setup-end-to-end) shows the whole setup.
+- Editors show the reports through heki's [language server](https://heki.koxudaxi.dev/lsp/), and programs read them as JSON (`--output-format json`).
+
+Later runs reuse the [cache](https://heki.koxudaxi.dev/configuration/#the-cache) and analyze again
+only the changed files and the files they reach. heki is pre-1.0 and can change in any release. The
+release notes say how to upgrade, and `heki baseline upgrade` moves a Ratchet baseline to the new
+release. [Adopting heki](https://heki.koxudaxi.dev/adoption/) covers baselines and CI.
+
+## Where heki fits
+
+### With no configuration
+
+| If you know | It gives you | heki adds, with no configuration |
+| --- | --- | --- |
+| Ruff | style and syntax, one file at a time | what a call does across files |
+| mypy, Pyright, Pyrefly, ty | declared types | parameters typed read-only changed through helpers |
+| Tests, profilers, monitoring | problems on the paths that ran | `async def` reaching blocking calls, queries and new clients in loops, and locks taken again while held, before the code runs |
+| Borrowing (Rust) | a shared borrow cannot change the value | a shared cached result changed in place by its caller |
+
+### With heki.toml
+
+Each of these takes a contract. `heki init` finds import walls in the code, and you declare the rest.
+
+| If you know | It gives you | heki adds, with `heki.toml` |
+| --- | --- | --- |
+| tach, import-linter | which module may import which | writes, calls, and I/O that cross a layer even through allowed imports (a contract) |
+| Code review, `AGENTS.md` | rules people and agents have to remember | the same rules, checked on every run (contracts) |
+| Ownership (Rust) | one owner decides who may change a value | who may change, read, or call what (a contract) |
+| Haskell IO, Effect-TS | the type marks the functions that do I/O | any scope you mark pure, checked for I/O through helpers without rewriting your code (a contract) |
 
 ## Why heki
 
@@ -158,28 +288,6 @@ are, the more context they take up. I built heki to catch these problems before 
 heki grew out of [datamodel-code-generator](https://github.com/datamodel-code-generator/datamodel-code-generator),
 where heki contracts have replaced a 929-line architecture checker.
 
-## Where heki fits
-
-### With heki.toml
-
-Each of these takes a contract, which `heki init` can propose from the code.
-
-| If you know | It gives you | heki adds, with `heki.toml` |
-| --- | --- | --- |
-| tach, import-linter | which module may import which | writes, calls, and I/O that cross a layer even through allowed imports (a contract) |
-| Code review, `AGENTS.md` | rules people and agents have to remember | the same rules, checked on every run (contracts) |
-| Ownership (Rust) | one owner decides who may change a value | who may change, read, or call what (a contract) |
-| Haskell IO, Effect-TS | the type marks the functions that do I/O | any scope you mark pure, checked for I/O through helpers without rewriting your code (a contract) |
-
-### With no configuration
-
-| If you know | It gives you | heki adds, with no configuration |
-| --- | --- | --- |
-| Ruff | style and syntax, one file at a time | what a call does across files |
-| mypy, Pyright, Pyrefly, ty | declared types | parameters typed read-only changed through helpers |
-| Tests, profilers, monitoring | problems on the paths that ran | `async def` reaching blocking calls, queries and new clients in loops, and locks taken again while held, before the code runs |
-| Borrowing (Rust) | a shared borrow cannot change the value | a shared cached result changed in place by its caller |
-
 ## Documentation
 
 The documentation is at [heki.koxudaxi.dev](https://heki.koxudaxi.dev/), with an index for language models at [llms.txt](https://heki.koxudaxi.dev/llms.txt).
@@ -187,10 +295,10 @@ The documentation is at [heki.koxudaxi.dev](https://heki.koxudaxi.dev/), with an
 - [Getting started](https://heki.koxudaxi.dev/getting-started/) runs heki on a project, sets it up with `heki init`, and reads a diagnostic.
 - [Contracts](https://heki.koxudaxi.dev/contracts/) describes each kind of contract on one example project.
 - [Coding agents](https://heki.koxudaxi.dev/coding-agents/) sets up the Stop hook, the `AGENTS.md` section, and the Agent Skill.
-- [Agent evaluation](https://heki.koxudaxi.dev/agent-evaluation/) gives the method and the numbers of the evaluation above.
 - [Adopting heki](https://heki.koxudaxi.dev/adoption/) covers baselines, pre-commit, and CI.
 - [Rules](https://heki.koxudaxi.dev/rules/) lists every rule, and [Rule precision](https://heki.koxudaxi.dev/precision/) says when a report is exact and how the default rules were checked.
 - [Configuration](https://heki.koxudaxi.dev/configuration/) and the [CLI reference](https://heki.koxudaxi.dev/cli-reference/) list every key and option.
+- [Agent evaluation](https://heki.koxudaxi.dev/agent-evaluation/) describes an experiment with coding agents that were given a project's rules as prose and as contracts.
 - [Design philosophy](https://heki.koxudaxi.dev/philosophy/) says why heki works the way it does and where its name comes from.
 
 The [Changelog](https://github.com/koxudaxi/heki/blob/main/CHANGELOG.md) lists every release. heki is licensed under the [MIT license](https://github.com/koxudaxi/heki/blob/main/LICENSE).
@@ -352,7 +460,7 @@ handler.py:4:5: EFF101 [error] `handler` runs the waiting call `time.sleep` on t
 `heki check --no-baseline` shows them.
 
 No wall is enabled: the imports of sample-service show no package that only the top of the project uses, none that the rest builds on, no private modules that stay inside their packages, and no test package the program leaves alone. Declare the walls you intend: https://heki.koxudaxi.dev/adoption/#a-layered-application
-heki recommend found 1 fine-grained ownership candidate(s): run `heki recommend` to inspect them.
+heki recommend found 1 fine-grained ownership candidate(s): run `heki recommend --all` to inspect them.
 heki recommend found 1 exact type suggestion group(s): `heki recommend --focus types --diff | git apply` adds the annotations (heki init changes no Python file).
 Give heki.toml and heki-baseline.toml an owner in CODEOWNERS (.github/CODEOWNERS), so that a maintainer reviews every change to them.
 
@@ -393,7 +501,7 @@ when that takes more than a second), and writes:
   crossed in up to three files is written commented out, below the imports crossing it and how to
   remove them. Fine-grained ownership candidates
   (`write-owners`, `read-owners`, `call-owners`) are left out of `heki.toml` by default; the
-  summary points to `heki recommend` to inspect them, and `--contracts all` enables the ready ones
+  summary points to `heki recommend --all` to inspect them, and `--contracts all` enables the ready ones
   too. `effect-boundaries` candidates are never enabled: heki sees not every call they are about.
   When an enabled contract needs the source roots `heki recommend` proposes, `src` is enabled with
   them. Otherwise `src`
@@ -462,10 +570,10 @@ Even Better TOML read it). The schema lists every key with its default.
 
 ## Ask what fits the project
 
-`heki recommend` (experimental) proposes the keys `heki init` writes, and shows the evidence of
-each. It analyzes the project as `heki check` does and says which parameter types
-and contracts the code already keeps, which rules would report here, and what heki could not
-see, with the keys to add to `[tool.heki]`. It writes no file. A run of `heki check` that shows nothing
+`heki recommend` (experimental) says on one screen what to turn on in a project: the rules that
+report here, the import walls the code keeps, the parameters that can be typed read-only, and the
+keys to add to `[tool.heki]`. `--all` prints the evidence, the other contracts the code already
+keeps, and what heki could not see. It writes no file. A run of `heki check` that shows nothing
 starts with what it checked (the files, and the kinds of bugs its rules look for), and on a project without a heki configuration or a baseline it ends with a line that points to
 `heki check --select ALL` and `heki recommend`. When many imports of the project name files below a directory that is no source root
 (`backend/shop/` imported as `shop`), that last line gives the `src` key to add instead: heki does not
@@ -479,33 +587,26 @@ $ heki check
 Checked 4 file(s) (11 function(s)) with 11 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no reports.
 Next: `heki check --select ALL` also runs the opt-in rules. `heki recommend` lists the ones worth turning on here and the parameter types the code already keeps.
 $ heki recommend
-heki recommend (experimental) on .: 4 file(s), 11 function(s)
+heki recommend (experimental) on .: 4 file(s), 11 function(s); the rules of heki check make 0 report(s) now
 
-1. Mark 1 group(s) of parameters the code never changes as read-only (`Sequence`, `Mapping`), so that a type checker keeps them so: heki recommend --focus types --diff | git apply (Read-only parameters)
-2. Keep a rule the code follows today: 2 other module(s) read app.models.Order.*, where an edit could write them. The contract "Order.* writers" (high confidence, in the keys at the end) makes heki check fail on such a write (Rules the code already follows)
-3. Tell heki what 1 library name(s) do, such as stripe.Charge.create: heki knows nothing of them and takes their 1 call(s) to do nothing. An [[tool.heki.ecosystem]] entry for a name whose effects you know fixes that (Code heki cannot see into)
-...
+Rules to turn on
+  None: no rule to recommend with these settings
+
+Walls between packages
+  None: the imports of sample-service show no package that only the top of the project uses, none that the rest builds on, no private modules that stay inside their packages, and no test package the program leaves alone
+
 Read-only parameters
-  1 read-only parameter group(s) heki is sure of, 0 heuristic
-  No type checker configuration found: half of each guard is a type checker's.
-    app/report.py:8  total(prices)  list[float] -> Sequence[float]  public
-...
-Rules the code already follows (contract candidates)
-  write-owners  app.models.Order.*  high
-    written by 1 function(s), all in app.store (add_item), changed in place; read in 2 other module(s)
-...
-Code heki cannot see into (no report either way)
-  calls of packages heki's catalog does not cover: 1 call(s) of 1 name(s) in 1 package(s)
-    name                  calls  async  loops  if it waits     if it sends a query
-    stripe.Charge.create      1      1      0  EFF101 1 exact  -
-...
+  1 group(s) of parameters the code never changes: heki recommend --focus types --diff | git apply
+    app/report.py:8  total(prices)  list[float] -> Sequence[float]
+
+heki recommend --all shows the evidence, 1 contract(s) on who may write, read or call what, and the code heki cannot see into.
 ```
 
-`total` only reads `prices`, so its annotation can say so. heki's catalog doesn't say what
-`stripe.Charge.create` does, so heki reports nothing through it. If the call waits on the
-network, `EFF101` would report it in `async def checkout`. Only `app.store` writes `Order.items`, so the report ends with the keys that make that a contract,
-which `heki init --contracts all` enables (`--contracts high` leaves ownership contracts in
-`heki recommend`).
+`total` only reads `prices`, so its annotation can say so. `heki recommend --all` adds the rest: only
+`app.store` writes `Order.items`, with the keys that make that a contract, which
+`heki init --contracts all` enables (`--contracts high` leaves ownership contracts out). It also
+says that heki's catalog doesn't know what `stripe.Charge.create` does, so heki reports nothing
+through it. If the call waits on the network, `EFF101` would report it in `async def checkout`.
 
 See [Configuration Advice](https://heki.koxudaxi.dev/recommend/) for the whole report. To adopt heki in a repository,
 start from the [starter recipes](https://heki.koxudaxi.dev/adoption/#starter-recipes).
@@ -711,7 +812,7 @@ commands, run in the project root, then show today's findings, record them and a
    `# heki: ignore[...]` fails the run while existing ones enter the baseline) and at most three
    [import walls](https://heki.koxudaxi.dev/recommend/#import-walls) that no import crosses today, plus a
    [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) of today's findings, so that heki fails only on new ones.
-   Run `heki recommend` to inspect fine-grained ownership candidates (or pass `--contracts all` to
+   Run `heki recommend --all` to inspect fine-grained ownership candidates (or pass `--contracts all` to
    enable the ready ones too).
 
 Look over `heki.toml` before you commit it. Each wall is a decision once you keep it, and a change
@@ -1531,7 +1632,7 @@ code, the reports of the default rules are warnings too. To fail on them, name t
 [`lint.fail`](https://heki.koxudaxi.dev/configuration/#rule-selection-toolhekilint) (`fail = ["EFF109"]`).
 A contract table makes the reports of its contract fail the run unless it sets `fail = false`, and
 `fail-on = "warning"` in `[tool.heki.lint]` (or `--fail-on warning`) makes every one of them fail it.
-[`heki recommend`](https://heki.koxudaxi.dev/recommend/) says how many reports fail the run now.
+[`heki recommend --all`](https://heki.koxudaxi.dev/recommend/) says how many reports fail the run now.
 
 In GitHub Actions (`GITHUB_ACTIONS=true`), `heki check` writes annotations. To keep the text output
 there, pass `--output-format full`, or set `HEKI_OUTPUT_FORMAT` (any format) in the job's `env`.
@@ -1838,8 +1939,8 @@ heki is pre-1.0, and any release can change what it reports, its options, and it
 ## Rolling out rules
 
 1. Run [`heki recommend`](https://heki.koxudaxi.dev/recommend/) (experimental): it says which rules would report on
-   the project, what heki could not see, and the contracts the code already keeps, with the keys
-   to add. It writes no file.
+   the project, which import walls the code keeps, and which keys to add. With `--all` it also says
+   what heki could not see, and lists the other contracts the code already keeps. It writes no file.
 2. Start with the default rules and a baseline, or `--select` one family at a time. Only the
    default rules, which are exact, run by default. `--select ALL` shows the exact reports of every
    rule that is not experimental. Name the heuristic rules you want in `extend-select`.
@@ -2365,7 +2466,7 @@ A diagnostic sits where the problem shows, which is often not the file that was 
 `requests.get` to a helper in `app/users.py` makes `EFF101` report at `app/api.py`, in the
 `async def` that reaches it through two helpers. A change can also add a report in a file it left
 alone without a call chain through it (a re-export, an annotation another module relied on, or
-`@lru_cache` added to `base_headers` in the [example](https://heki.koxudaxi.dev/#example), whose `MUT114` report
+`@lru_cache` added to `base_headers` in the [example](https://heki.koxudaxi.dev/#a-cached-result-changed-in-another-file), whose `MUT114` report
 sits in `app/api.py` with no related location in `app/config.py`). So the check before finishing
 runs on the whole project.
 
@@ -2697,12 +2798,12 @@ decision for the maintainers. `heki init --contracts high` enables at most three
 [import walls](https://heki.koxudaxi.dev/recommend/#import-walls) that no import crosses today (and sets
 `inline-suppressions = { deny = "all" }`, so that a new suppression comment of any tool fails
 `heki check`), leaving fine-grained
-ownership candidates to `heki recommend` (or `--contracts all`). Look over `heki.toml` before the
+ownership candidates to `heki recommend --all` (or `--contracts all`). Look over `heki.toml` before the
 commit, and delete a table that guards nothing the maintainers want kept.
 
 ### Draft walls over legacy code
 
-`heki recommend` lists the contracts the code already keeps. They are invariants of today, not
+`heki recommend --all` lists the contracts the code already keeps. They are invariants of today, not
 architectural intent, and an agent that copies every one of them, or every existing writer,
 caller, or import into an allowed list (`allowed-*`, `allow-imports`), writes today's debt into
 the architecture. Declare the wall the team wants, and record what already crosses it in a
@@ -2713,7 +2814,7 @@ a new one fails at once.
 enables at most three import walls that no import crosses today,
 and only when someone chooses it with the option or a `y` at its last question. `--yes` leaves them
 commented out. Fine-grained ownership contracts (`write-owners`, `read-owners`, `call-owners`)
-stay out of `heki.toml` by default so the file stays reviewable; inspect them with `heki recommend`
+stay out of `heki.toml` by default so the file stays reviewable; inspect them with `heki recommend --all`
 or opt in with `--contracts all`. Each enabled table is a decision once it is kept, moved in a
 reviewed change like any other. A test that needs the state a contract keeps to its owners reads it
 through their functions, or a person adds the test module to the contract's allowed list. The
@@ -2742,7 +2843,7 @@ reports every suppression comment, heki's and other tools', except where an `all
 To stop agents from copying a legacy API into new code, see
 [Stop new calls of a legacy API](https://heki.koxudaxi.dev/adoption/#stop-new-calls-of-a-legacy-api).
 
-1. The agent inspects the code with `heki recommend`, `heki inspect`, and `heki inspect
+1. The agent inspects the code with `heki recommend --all`, `heki inspect`, and `heki inspect
    --imports`.
 2. It proposes a thin ideal wall in `heki.toml`, with a `message` on each table that says what to
    write instead. The old and undesired writers, readers, callers, and imports stay
@@ -7685,7 +7786,7 @@ A contract entry that names nothing guards nothing: renaming or removing what it
 contract silent. `heki check` reports each such entry, once per kind, key, and text, naming
 the contracts that hold it and the existing names one part away (the same holder and a like
 last part, or the same last part and a like holder), and
-[`heki recommend`](https://heki.koxudaxi.dev/recommend/) lists them. An entry of what a contract guards or confines,
+[`heki recommend --all`](https://heki.koxudaxi.dev/recommend/) lists them. An entry of what a contract guards or confines,
 its `targets`, `scopes`, `importers`, `layers`, `entry-packages`, or `producers`, is an error, which fails the run. An entry
 of the other keys (`allowed-writers`, `forbid-calls`, `exclude`, and the like) is a warning,
 which leaves the exit code as the reports make it:
@@ -9240,44 +9341,70 @@ Source: https://heki.koxudaxi.dev/recommend/
     still change in any release. See [Experimental Features](https://heki.koxudaxi.dev/experimental/).
 
 `heki recommend` analyzes a project as `heki check` does and prints advice on its
-configuration, with counts from the project and the keys to add to `[tool.heki]`. It changes no
-file of the project and runs none of the project's code; a run over unchanged files prints the
+configuration, with counts from the project: which rules to turn on, which walls between packages the
+code keeps, which parameters can be typed read-only, and the keys to add to `[tool.heki]`. The default
+text fits on one screen, and `--all` prints every section with the evidence. It changes no
+file of the project and runs none of the project's code. A run over unchanged files prints the
 report it keeps in the [cache](https://heki.koxudaxi.dev/configuration/#the-cache).
 
 ```console
 $ heki recommend
+$ heki recommend --all
 $ heki recommend app --output-format json
 ```
 
 It takes the options of `heki check` that decide what is analyzed: `--select`,
 `--extend-select`, `--ignore`, `--heuristic` / `--no-heuristic`, `--config`,
 `--target-version`, and `--baseline`. The advice is relative to that configuration. `--all`
-shows every block of contracts, where the report shows the first 3 of each kind, lists up
-to 50 of the sites that keep blocks at `unresolved = "ignore"`, where it lists 5, lists every
-suggestion group, the heuristic ones too, where the text lists the first 3 exact ones, and names
-every rule without reports. `--focus types` prints the [suggestions](https://heki.koxudaxi.dev/recommend/#suggestions) alone, with
-every exact group, and `--focus types --diff` prints them as a patch
-([below](https://heki.koxudaxi.dev/recommend/#applying-the-suggestions)).
+prints every section. The JSON object holds every field without it too, and `--all` lengthens its lists: every
+block of contracts, where it holds the first 3 of each kind, up to 50 of the sites that keep blocks at
+`unresolved = "ignore"`, where it holds 5, and the heuristic suggestion groups. `--focus types`
+prints the [suggestions](https://heki.koxudaxi.dev/recommend/#suggestions) alone, with every exact group, and `--focus types --diff`
+prints them as a patch ([below](https://heki.koxudaxi.dev/recommend/#applying-the-suggestions)).
 
 ## What it prints
 
+The default text holds five parts, each a repetition of fields of the JSON object
+([the example](https://heki.koxudaxi.dev/recommend/#example) shows one):
+
+- **The header**: the root, the files and functions analyzed, and the reports `heki check` shows
+  now. With a baseline, also how many more it allows.
+- **Rules to turn on**: at most 5 rules, bugs first, then bugs that are rarely harmful, then slower
+  code. A rule is listed when the block enables it ([below](https://heki.koxudaxi.dev/recommend/#which-rules-the-block-enables)) or when one of its reports is
+  exact, and never when it is experimental. Each row gives the reports it would add and how many of
+  them are exact, and with a baseline the regressions among them. A line under the rows gives the `heki check --extend-select`
+  command that shows them, and another counts the other rules with reports here. When the keys add
+  `src`, the rules among the keys are counted with it, and `heki check` shows their reports once
+  the keys are added.
+- **Walls between packages**: at most 3 [import walls](https://heki.koxudaxi.dev/recommend/#import-walls). For a wall that imports
+  cross, the number of these imports and the first of them.
+- **Read-only parameters**: the number of [suggestion](https://heki.koxudaxi.dev/recommend/#suggestions) groups heki is sure of, the
+  command that applies them, and the first 3. With `--only-path` or `--only-private`, also how
+  many groups they leave out. The part is left out when there are none.
+- **The keys to add or change**: `src`, the rules, and the walls nothing crosses. The part is left
+  out when there are none.
+
+The last line says what `--all` adds, with the number of contracts on who may write, read or call
+what that the code keeps. It gives no number when `--all` has more of them, since those are not
+checked in this run.
+
+Each command on the screen carries the paths and options of the run. With paths that leave out
+Python files of the project, a note under the header names them: the walls and the parameters hold
+for the analyzed files only.
+
+## With `--all`
+
+`--all` prints these sections:
+
 - **The project**: the root, and the files and functions analyzed.
-- **The takeaways**: at most five numbered lines, one of each kind. What heki found in the code
-  comes first: a bug to fix or a rule to turn on, read-only parameters to mark, the reports more
-  rules would add, and a rule the code already follows that a contract can keep. The last line is
-  the largest part of the code heki cannot see into. Each starts with what to do, repeats what a
-  part further down says, gives the command or the setting that acts on it, and names that part
-  at the end.
-  A kind with nothing behind it has no line ([below](https://heki.koxudaxi.dev/recommend/#the-takeaways)).
 - **Reports now**: what `heki check` prints with the configuration, as exact and heuristic
   reports (reports sharing a root cause count once, as `heki check` folds them), and the
   heuristic reports that `lint.heuristic = false` withholds (those of the rules that run and that
   no selection names). With a baseline, the reports it allows and the regressions.
 - **Read-only parameters**: the [suggestions](https://heki.koxudaxi.dev/recommend/#suggestions), counted exact and
   heuristic, and whether heki found a type checker's configuration (without one, half of each
-  guard is missing). The first 3 exact groups by rank are listed, each on one line with its
-  place, function and parameter, the annotation now and as proposed, and its labels;
-  `--focus types` lists every exact group, and `--all` every group, the heuristic ones last with
+  guard is missing). Every group is listed by rank, each on one line with its
+  place, function and parameter, the annotation now and as proposed, and its labels, the heuristic ones last with
   the premises they leave open. The lines under them say what each group states, what reports a
   later change of the type it writes, what each label shown means, and the command that applies
   the groups heki is sure of. The edits are in the JSON object; none of it enters the block.
@@ -9289,17 +9416,16 @@ every exact group, and `--focus types --diff` prints them as a patch
   heuristic reports says so. A line under the rows gives the `heki check --extend-select` command
   that shows the reports they count (with the paths given; a rule the configuration ignores is
   left out of it, since `ignore` wins). The rules without reports here are on one line: how
-  many, the exact ones by code, the experimental exact ones apart, and the number of heuristic
-  ones, which `--all` names. A rule whose published measurement is right about the code in
+  many, the exact ones, the experimental exact ones apart, and the heuristic
+  ones. A rule whose published measurement is right about the code in
   under 70% of its reports is not suggested: it has no row, the command does not name it, its
-  reports are not counted, and only `--all` names it, on a line of its own. `--all`, a saved summary snapshot, or `--snapshot PATH` (when
-  `IMP107` or `MUT103` is selected, e.g. `heki recommend --select IMP107 --snapshot base.json`)
-  also shows how to run `IMP107` and `MUT103`.
+  reports are not counted, and a line of its own names it. The last lines show how to run `IMP107` and `MUT103`, also when a
+  summary snapshot is saved or given with `--snapshot PATH` (`heki recommend --all --select IMP107 --snapshot base.json`).
 - **Rules the code already follows (contract candidates)**: the `write-owners`, `read-owners`,
   `call-owners`, and `effect-boundaries` contracts the code already keeps, as blocks: the
   candidates whose entries differ only in their targets or scopes are one entry. Each block has its confidence, evidence, and the trial run of
   its rules that verified it, and the class patterns tried for it ([below](https://heki.koxudaxi.dev/recommend/#blocks-and-class-patterns)).
-  The first 3 blocks of each kind are shown and declared, and the others counted. Then the
+  Then the
   sites heki cannot tie to a class that keep blocks at `unresolved = "ignore"`, each once with
   the candidates and blocks it holds back, and the candidates a trial rejected, with the report
   it made.
@@ -9319,8 +9445,7 @@ every exact group, and `--focus types --diff` prints them as a patch
   sizes). Each row says what the cause states, how many reports leave it open, how many leave
   nothing else open, and what closes it: an annotation, which must be true; a change of the
   code; heki's catalog, which no configuration sets (the row says where to report the case);
-  or nothing you can apply. The first 5 causes are listed and the others counted, and `--all`
-  lists every one. None of it enters the block. A report whose rule records no cause is counted
+  or nothing you can apply. None of it enters the block. A report whose rule records no cause is counted
   as "not recorded", never given a guessed one.
 - **Code heki cannot see into**: where heki is silent, so no count of reports applies (see
   [below](https://heki.koxudaxi.dev/recommend/#code-heki-cannot-see-into)). It comes after what heki found in the code. The
@@ -9347,49 +9472,6 @@ every exact group, and `--focus types --diff` prints them as a patch
   the first access heki cannot tie to a class (`# 1 write on an object of unknown class (MUT205):
   app/admin.py:14`), what heki may not see, that the configuration ignores the rule of such
   accesses, or the methods using the targets through `self`.
-
-## The takeaways
-
-Each line is chosen from counts the report already has, so it adds no claim, and `--all` starts
-with the same lines:
-
-- **A bug to fix or a rule to turn on**: of the rules the block enables, the one with the most exact reports
-  of a bug here, with the `heki check --extend-select` command that shows them (with a baseline,
-  the regressions among its reports). When no such rule adds an exact report: the exact report
-  of a bug that `heki check` shows now (with a baseline, a regression) naming the fewest other
-  places (the hops of its call chain, a definition), an `error` before a `warning`, with the
-  `heki check` command that shows it.
-- **Read-only parameters to mark**: the exact groups of "Read-only parameters", with
-  `heki recommend --focus types --diff | git apply`, the command that adds their annotations:
-  an annotation is an edit of the program, so it is never in the block, and this line is the way
-  to it.
-- **The reports of more rules**: when no rule the block enables finds a bug heki is sure of, the
-  reports the rules of "Rules to turn on" would add, by rule, with the
-  `heki check --extend-select` command that shows them (the command under the rows). With a
-  baseline the line gives the regressions among them, as the command shows only those.
-- **A rule the code already follows**: the contract block that, failing the run with its
-  reports, guards the most code an edit could cross it from (see
-  [Coding Agents](https://heki.koxudaxi.dev/coding-agents/#architecture-rules-with-agents)). The line calls it a
-  contract and gives its name, and the block shows its table. Of the blocks shown without
-  `--all`, one ready to enable as it is (below) before the others, then the one with the most
-  other modules reading its targets (`write-owners`), using their classes (`read-owners`,
-  `call-owners`), or calling into its scopes (`effect-boundaries`), then the one with the fewest
-  targets. Without a candidate, there is no line.
-- **What heki cannot see into**: a source root the block adds, with its `src` key. Otherwise the part
-  of "Code heki cannot see into" with the most calls among those something you can write removes:
-  the calls of library names without a catalog entry (an `[[tool.heki.ecosystem]]` entry, for a
-  name whose effects you know; the name it gives is one whose trial changes a report, of the
-  project's own code, called on an event loop, with the most calls, each key in turn), the calls
-  of names heki's catalog lacks in packages it covers
-  (an entry in heki's catalog, asked for at its issue tracker), and the calls heki does not
-  resolve through a parameter without annotation or a value annotated `Any` or `object` (an
-  annotation naming the class). The other calls heki does not resolve, and the functions with
-  an A1 hazard, have no such remedy and make no line.
-
-The lines come in the order above: what heki found in the code first, then what it cannot see.
-A source root the block adds is that last line, and it says to run `heki recommend` again with
-it, as it renames modules, so the other counts change. The contract candidates and the counts of
-the block's rules are already those under it ([below](https://heki.koxudaxi.dev/recommend/#which-contracts-the-block-declares)).
 
 ## Code heki cannot see into
 
@@ -9497,7 +9579,7 @@ other rules are listed with the reason they stay out:
   few of its exact reports, which fail a run once it is selected, were of real harm, and its
   published measurement covers only its heuristic reports;
 - experimental rules are listed apart, under "Optional", and never enabled;
-- a rule measured right about the code in under 70% of its reports is not listed: `--all` names
+- a rule measured right about the code in under 70% of its reports has no row: a line of `--all` names
   it, and the JSON output keeps its entry with that reason;
 - a rule the configuration ignores stays ignored;
 - `IMP107` (experimental, opt-in) and `MUT103` compare with a summary snapshot you save with
@@ -9663,7 +9745,7 @@ order of this table. A key of a wall has few patterns, so that a person can revi
 
 The contract trial below declares the walls too. A wall it reports nothing for goes into the block,
 and `heki init --contracts high` enables it. A wall that imports in at most three files cross is
-nearly kept (a `private` or `tests` wall that anything crosses is not shown at all): it stays out of the block, and the section shows each crossing by file and line, how to
+nearly kept (a `private` or `tests` wall that anything crosses is not shown at all): it stays out of the block, and the section of `--all` shows each crossing by file and line, how to
 remove them, and the table. An import that an inline suppression hides is a crossing too. Once
 nothing crosses the wall, `heki recommend` proposes its table in the block, with the `src` and the
 rule selection it needs. A wall crossed in more files, or with a module name the project reads two
@@ -9812,64 +9894,27 @@ def test_load_user() -> None:
 
 ```console
 $ heki recommend app
-heki recommend (experimental) on .: 4 file(s), 13 function(s)
-
-1. Fix the bug heki is sure of at app/api.py:5 in get_user (EFF101), the only one here, through 4 place(s). heki check app shows it (Reports now)
-2. Mark 2 group(s) of parameters the code never changes as read-only (`Sequence`, `Mapping`), so that a type checker keeps them so: heki recommend app --focus types --diff | git apply (Read-only parameters)
-3. See what 2 more rule(s) find here: 2 report(s) not shown now (MUT106 1, OPT110 1). heki check app --extend-select MUT106,OPT110 shows them (Rules to turn on)
-4. Tell heki what 1 library name(s) do, such as stripe.Charge.create: heki knows nothing of them and takes their 1 call(s) to do nothing. An [[tool.heki.ecosystem]] entry for a name whose effects you know fixes that (Code heki cannot see into)
-
-Reports now  1 shown (1 exact, 0 heuristic), 0 heuristic withheld
-
-Read-only parameters
-  2 read-only parameter group(s) heki is sure of, 2 heuristic (heki recommend app --all lists them)
-  No type checker configuration found: half of each guard is a type checker's.
-    app/report.py:2  total_and_count(rows)  list[int] -> Sequence[int]  public
-    app/report.py:9  average(rows)          list[int] -> Sequence[int]  public
-  Each group states that the parameter itself is never changed, in its function and in every function it is handed to, and that it does not leave them. The edits of a group go together; --output-format json has them.
-  After the edit, a type checker reports a change of the parameter in the function and handing it to a `list`, `dict`, or `set` parameter; MUT110 (exact, on) reports handing it to a function without annotations that changes it.
-  public: a name without a leading underscore along it (a special method is as public as its class); callers, overriders, and implementers outside the checked files are not known
-  To apply the groups heki is sure of: heki recommend app --focus types --diff | git apply
+heki recommend (experimental) on .: 4 file(s), 13 function(s); the rules of heki check make 1 report(s) now
+  Note: 1 Python file(s) below the project root were not analyzed (tests/test_users.py), so the walls and the parameters hold for the analyzed files only
 
 Rules to turn on
-  rule    reports  exact  consequence  right about the code (published)  real harm  block
-  MUT106        1      -  bug          87% (62-96%), n=15, 2026-12-04    27%        yes
-  OPT110        1      0  slowdown     100% (93-100%), n=50, 2026-12-04  32%        no: slower code, not a bug
-  see the 2 report(s): heki check app --extend-select MUT106,OPT110
-  No reports here: 35 rule(s); exact: EFF105, MUT101, OPT103, OPT111, OPT113, OPT120, OPT121, OPT130; heki recommend --all names the 27 heuristic one(s)
+  MUT106     1 report(s),   0 exact  bug        iterator-double-consumption
+  heki check app --extend-select MUT106 shows them
+  1 more rule(s) have reports here: heki recommend app --all
 
-Rules the code already follows (contract candidates)
-  None here.
+Walls between packages
+  None: the imports of t show no package that only the top of the project uses, none that the rest builds on, no private modules that stay inside their packages, and no test package the program leaves alone
 
-Import walls (from the package structure)
-  None: the imports of t show no package that only the top of the project uses, none that the rest builds on, no private modules that stay inside their packages, and no test package the program leaves alone. Declare the walls you intend: https://heki.koxudaxi.dev/adoption/#a-layered-application
-
-Why some reports are heuristic
-  1 heuristic report(s) of exact claims: OPT110 1
-  premise: cause                                 reports  only open  closed by
-  Rewrite proven safe: zero-trip-exception-safe        1          0  code
-    the `set(...)` the rewrite builds before the loop may raise even when the loop runs no time: an element that may be unhashable, or a name that may be unbound there
-    e.g. app/users.py:14 OPT110
-  Rewrite proven safe: hash-consistent-probe           1          0  code
-    the value looked up may compare otherwise through `hash` than through `==`: a custom `__eq__` / `__hash__`, or an unhashable value
-    e.g. app/users.py:14 OPT110
-  Nothing here enters the block: an annotation or a change of the code is an edit of the program.
-
-Code heki cannot see into (no report either way)
-  calls of packages heki's catalog does not cover: 1 call(s) of 1 name(s) in 1 package(s)
-    name                  calls  async  loops  if it waits     if it sends a query
-    stripe.Charge.create      1      1      0  EFF101 1 exact  -
-  if it waits, if it sends a query: what heki check would print if the call waited on the network or sent a database query; a trial, not a fact (Notes)
-
-Notes
-  - 1 Python file(s) below the project root were not analyzed (tests/test_users.py): heki takes the analyzed files as the whole project, so what it says about callers, readers, and writers holds for those files only.
-  - heki check fails on 1 report(s) shown now (exit code 1): a Ratchet baseline records them, so that it fails only on new ones (`heki check --baseline heki-baseline.toml --update-baseline`, then `baseline = "heki-baseline.toml"` in the configuration).
-  - "if it waits" and "if it sends a query" come from a trial run that gives each library name tried a catalog entry with `effects = ["blocking_net", "db_query"]`: what `heki check` would print if the call waited on the network or sent a database query. heki cannot see what these calls do, so no entry for them is in the block; add one in `[[tool.heki.ecosystem]]` if you know.
-  - 1 module(s) reach no blocking call but no `async def` runs their code, so no effect-boundaries contract forbidding blocking calls is proposed for them
+Read-only parameters
+  2 group(s) of parameters the code never changes: heki recommend app --focus types --diff | git apply
+    app/report.py:2  total_and_count(rows)  list[int] -> Sequence[int]
+    app/report.py:9  average(rows)          list[int] -> Sequence[int]
 
 pyproject.toml: keys to add or change
   [tool.heki.lint]
   extend-select = ["MUT106"]  # adds MUT106
+
+heki recommend app --all shows the evidence, and the code heki cannot see into.
 ```
 
 ## Suggestions
@@ -10459,7 +10504,7 @@ of PATHS, prints that report byte for byte without analyzing the project. It loo
   call that only some paths make) is heuristic.
 - A run of `full` or `concise` output that leaves heuristic reports out says how many, when the
   project has no heki configuration and the run no baseline, or when the command line has
-  `--select` or `--extend-select`. `heki recommend` counts them on any project.
+  `--select` or `--extend-select`. `heki recommend --all` counts them on any project.
 - The opt-in rules (`DATA102`, `DATA103`, `DATA104`, `DATA105`, `EFF105`,
   `EFF106`, `EFF107`, `EFF110`, `EFF112`, `EFF114`, `EFF115`, `EFF117`, `EFF118`, `EFF119`, `EFF121`, `EFF124`, `EFF125`, `IMP101`,
   `IMP102`, `IMP104`, `IMP105`, `IMP106`, `IMP107`, `IMP302`, `MUT101`, `MUT103`, `MUT106`, `MUT107`, `MUT108`,
@@ -11803,7 +11848,7 @@ Options:
           Print the JSON Schema of the object of `--output-format json` and exit
 
       --all
-          Show every block of contracts (by default the first 3 of each kind) and up to 50 of the sites keeping them at `unresolved = "ignore"` (by default 5), in the report and in the keys to add, every suggestion group, the heuristic ones too (by default the text lists the first 3 exact ones), and every rule without reports by name
+          Print every section: the evidence of each rule, the contracts the code keeps, why some reports are heuristic, and the code heki cannot see into. The JSON object lists every contract, up to 50 of the sites keeping one at `unresolved = "ignore"`, and every suggestion group
 
       --focus <FOCUS>
           Print one section in full, alone: `types`, the suggestions with every exact group (with `--all`, the heuristic ones too). The JSON object keeps every field
@@ -11890,7 +11935,9 @@ Exit codes:
 
 Examples:
   heki recommend
-      advice for the project in the working directory
+      what to turn on in the project in the working directory, on one screen
+  heki recommend --all
+      every section, with the evidence
   heki recommend --focus types
       every standard type the code already keeps, as suggestions
 
@@ -12668,7 +12715,7 @@ no database, no environment variables, and no virtual environment with your depe
 effects of the standard library and of installed packages come from a catalog, not from their
 source ([Where heki's knowledge comes from](https://heki.koxudaxi.dev/scope/#where-hekis-knowledge-comes-from)). That
 makes it safe to run in CI on pull requests you do not trust. It is one Rust executable that
-needs no Python interpreter, and it checks a 100,000-line project in a few seconds.
+needs no Python interpreter, and it checks a 100,000-line project in about a second.
 
 Tests see only the paths a run takes, and run-time checks cost time in production. heki follows
 every path, including an error branch no test reaches, and adds nothing to the program.
@@ -12754,7 +12801,7 @@ flowchart TD
     S --> Q{"All premises of<br/>the claim established?"}
     Q -- "Yes" --> E["exact report<br/>on by default for certified rules;<br/>an error fails heki check"]
     Q -- "Some premise open" --> H["heuristic report<br/>shown with --heuristic or an explicit select;<br/>does not fail a default run"]
-    Q -- "Cannot establish" --> N["no report<br/>heki stays quiet;<br/>heki recommend lists it under<br/>what heki cannot see"]
+    Q -- "Cannot establish" --> N["no report<br/>heki stays quiet;<br/>heki recommend --all lists it under<br/>what heki cannot see"]
 ```
 
 The same function-and-rule pair in three shapes. Each output below is from `heki check`.
@@ -12813,7 +12860,7 @@ async def handler(url, callback):
 $ heki check --heuristic .
 Checked 1 file(s) (2 function(s)) with 11 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no reports.
 ...
-$ heki recommend .
+$ heki recommend --all .
 ...
   calls heki does not resolve: 1 call(s) in 1 function(s)
     function     calls  async  loops  blocking  why
@@ -12863,7 +12910,7 @@ and every violation of a declared contract, the heuristic ones included.
 - On a project with no heki configuration, run without a baseline, a run of `full` or `concise`
   output that leaves heuristic reports out ends with a note saying how many. Once heki is set up,
   what a run shows is the maintainers' choice, and the note comes only with `--select` or
-  `--extend-select`. [`heki recommend`](https://heki.koxudaxi.dev/recommend/) counts the reports withheld on any project.
+  `--extend-select`. [`heki recommend --all`](https://heki.koxudaxi.dev/recommend/) counts the reports withheld on any project.
 - Only an exact report fails a run by default, and in test code no report of a default rule does:
   it is a `warning` there, exact or heuristic. A heuristic report is a `warning`, whatever its
   rule's default severity, and fails the run only with
@@ -12930,7 +12977,7 @@ with a cause from a closed list kept next to the premise in the same table (what
 and what closes it: an annotation, a change of the code, heki's catalog, or nothing today). The
 causes come from the steps of the decision that made the report heuristic, each premise evaluated
 on its own along the reported chain and loop, so they cannot disagree with its tier.
-[`heki recommend`](https://heki.koxudaxi.dev/recommend/) counts the heuristic reports by these causes; no output format of
+[`heki recommend --all`](https://heki.koxudaxi.dev/recommend/) counts the heuristic reports by these causes; no output format of
 `heki check` and nothing in the language server shows them. The heuristic reports of `EFF101`,
 `EFF103`, the eight `OPT` rewrite rules, `OPT113`, `DATA101`, `MUT110`, and `MUT114` record them. A proven size-dependent `OPT` rewrite, or an `OPT113` join whose premises all hold, over
 a loop the data does not size is heuristic for a condition of the exact tier that is no premise,

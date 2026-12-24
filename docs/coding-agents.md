@@ -26,7 +26,7 @@ A diagnostic sits where the problem shows, which is often not the file that was 
 `requests.get` to a helper in `app/users.py` makes `EFF101` report at `app/api.py`, in the
 `async def` that reaches it through two helpers. A change can also add a report in a file it left
 alone without a call chain through it (a re-export, an annotation another module relied on, or
-`@lru_cache` added to `base_headers` in the [example](index.md#example), whose `MUT114` report
+`@lru_cache` added to `base_headers` in the [example](index.md#a-cached-result-changed-in-another-file), whose `MUT114` report
 sits in `app/api.py` with no related location in `app/config.py`). So the check before finishing
 runs on the whole project.
 
@@ -358,12 +358,12 @@ decision for the maintainers. `heki init --contracts high` enables at most three
 [import walls](recommend.md#import-walls) that no import crosses today (and sets
 `inline-suppressions = { deny = "all" }`, so that a new suppression comment of any tool fails
 `heki check`), leaving fine-grained
-ownership candidates to `heki recommend` (or `--contracts all`). Look over `heki.toml` before the
+ownership candidates to `heki recommend --all` (or `--contracts all`). Look over `heki.toml` before the
 commit, and delete a table that guards nothing the maintainers want kept.
 
 ### Draft walls over legacy code
 
-`heki recommend` lists the contracts the code already keeps. They are invariants of today, not
+`heki recommend --all` lists the contracts the code already keeps. They are invariants of today, not
 architectural intent, and an agent that copies every one of them, or every existing writer,
 caller, or import into an allowed list (`allowed-*`, `allow-imports`), writes today's debt into
 the architecture. Declare the wall the team wants, and record what already crosses it in a
@@ -374,7 +374,7 @@ a new one fails at once.
 enables at most three import walls that no import crosses today,
 and only when someone chooses it with the option or a `y` at its last question. `--yes` leaves them
 commented out. Fine-grained ownership contracts (`write-owners`, `read-owners`, `call-owners`)
-stay out of `heki.toml` by default so the file stays reviewable; inspect them with `heki recommend`
+stay out of `heki.toml` by default so the file stays reviewable; inspect them with `heki recommend --all`
 or opt in with `--contracts all`. Each enabled table is a decision once it is kept, moved in a
 reviewed change like any other. A test that needs the state a contract keeps to its owners reads it
 through their functions, or a person adds the test module to the contract's allowed list. The
@@ -403,7 +403,7 @@ reports every suppression comment, heki's and other tools', except where an `all
 To stop agents from copying a legacy API into new code, see
 [Stop new calls of a legacy API](adoption.md#stop-new-calls-of-a-legacy-api).
 
-1. The agent inspects the code with `heki recommend`, `heki inspect`, and `heki inspect
+1. The agent inspects the code with `heki recommend --all`, `heki inspect`, and `heki inspect
    --imports`.
 2. It proposes a thin ideal wall in `heki.toml`, with a `message` on each table that says what to
    write instead. The old and undesired writers, readers, callers, and imports stay

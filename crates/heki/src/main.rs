@@ -701,10 +701,10 @@ struct RecommendArgs {
     /// Print the JSON Schema of the object of `--output-format json` and exit.
     #[arg(long)]
     output_format_json_schema: bool,
-    /// Show every block of contracts (by default the first 3 of each kind) and up to 50 of the
-    /// sites keeping them at `unresolved = "ignore"` (by default 5), in the report and in the
-    /// keys to add, every suggestion group, the heuristic ones too (by default the text lists the
-    /// first 3 exact ones), and every rule without reports by name.
+    /// Print every section: the evidence of each rule, the contracts the code keeps, why some
+    /// reports are heuristic, and the code heki cannot see into. The JSON object lists every
+    /// contract, up to 50 of the sites keeping one at `unresolved = "ignore"`, and every
+    /// suggestion group.
     #[arg(long)]
     all: bool,
     /// Print one section in full, alone: `types`, the suggestions with every exact group (with

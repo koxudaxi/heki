@@ -695,7 +695,7 @@ fn a_class_pattern_is_kept_only_after_its_trial() {
             vec![&json!("app.models.Base.*"), &json!("app.models.Cart.*")]
         )
     );
-    let (_, out, _) = p.heki(&["recommend", "--ignore", "EFF201"]);
+    let (_, out, _) = p.heki(&["recommend", "--all", "--ignore", "EFF201"]);
     let text = section(&out);
     for line in [
         "    app.models.Cart.* names every attribute of the class and its subclasses, also those \
@@ -778,7 +778,7 @@ fn a_class_pattern_whose_trial_reports_an_access_of_unknown_class_is_refused() {
             &json!({"MUT201": 0, "MUT205": 1})
         )
     );
-    let (_, out, _) = p.heki(&["recommend", "--ignore", "EFF201"]);
+    let (_, out, _) = p.heki(&["recommend", "--all", "--ignore", "EFF201"]);
     let line = "    app.models.Cart.* was tried in place of app.models.Cart.tags (MUT201 0, MUT205 \
                 1): MUT205 at app/api.py:9, so the block lists the targets\n";
     assert!(section(&out).contains(line), "{line}\nin\n{out}");
@@ -1020,7 +1020,7 @@ fn a_private_name_other_classes_have_leaves_its_table_ready() {
         ],
         "{report:#}"
     );
-    let (_, out, _) = p.heki(&["recommend", "--ignore", "EFF201"]);
+    let (_, out, _) = p.heki(&["recommend", "--all", "--ignore", "EFF201"]);
     let line = "  read-owners  app.order.Order._[!_]*  high\n    read by 1 function(s), all in \
                 app.order (Order.due); the class is used in 2 other module(s)\n    other classes \
                 of the project have _total too: an access of it on an object of unknown class is \
@@ -1071,7 +1071,7 @@ fn a_private_name_other_classes_have_leaves_its_table_ready() {
         .write("app/order.py", &class("Order", "due"))
         .write("app/a.py", uses)
         .write("app/b.py", uses);
-    let (_, out, _) = q.heki(&["recommend", "--ignore", "EFF201"]);
+    let (_, out, _) = q.heki(&["recommend", "--all", "--ignore", "EFF201"]);
     let line = "    other classes of the project have _fee, _lines, _tax and 1 more too: an access of \
                 one of them on an object of unknown class is reported only where a caller passes an \
                 instance of the targets' classes\n";
@@ -1179,14 +1179,20 @@ fn blocks_past_the_first_three_of_a_kind_are_counted() {
         json!([{"kind": "read-owners", "blocks": 1, "candidates": 1}])
     );
     assert_eq!(report["config"]["read-owners"].as_array().unwrap().len(), 3);
-    let (_, out, _) = p.heki(&["recommend", "--ignore", "EFF201"]);
-    let text = section(&out);
     assert!(
-        text.contains(
-            "  Not shown: 1 more read-owners block(s) of 1 candidate(s); heki recommend --all \
-             shows every block\n"
-        ) && !out.contains("Meter._ticks"),
-        "{out}"
+        !report["config_toml"]
+            .as_str()
+            .unwrap()
+            .contains("Meter._ticks")
+    );
+    // The number of blocks the default text leaves out is not known before they are verified.
+    let content = report["content"].as_str().unwrap();
+    assert!(
+        content.contains(
+            "\nheki recommend --ignore EFF201 --all shows the evidence, every contract on who may \
+             write, read or call what, and"
+        ),
+        "{content}"
     );
     // `--all` shows and declares every one.
     let all = recommend_json(&p, &["--ignore", "EFF201", "--all"]);
@@ -1265,7 +1271,7 @@ fn each_site_keeping_blocks_at_unresolved_ignore_is_listed_once() {
         ),
         (&json!(7), &json!(true))
     );
-    let (_, out, _) = p.heki(&["recommend", "--ignore", "EFF201"]);
+    let (_, out, _) = p.heki(&["recommend", "--all", "--ignore", "EFF201"]);
     let text = section(&out);
     assert!(
         text.contains("    trial: MUT201 0, MUT205 6 (sites below), so unresolved = \"ignore\"\n"),
@@ -1277,7 +1283,7 @@ fn each_site_keeping_blocks_at_unresolved_ignore_is_listed_once() {
              unresolved = \"ignore\":\n    app/admin.py:14  MUT205  refill: 1 candidate(s) in 1 \
              block(s)\n    app/admin.py:18  MUT206  peek: 1 candidate(s) in 1 block(s)\n"
         ) && text.contains(
-            "    and 2 more site(s)\n    An annotation naming the object's class resolves such a \
+            "    app/reset.py:18  MUT205  e: 1 candidate(s) in 1 block(s)\n    An annotation naming the object's class resolves such a \
              site: heki then judges the access by that class.\n"
         ),
         "{text}"
@@ -1291,6 +1297,16 @@ fn each_site_keeping_blocks_at_unresolved_ignore_is_listed_once() {
             &all["contract_blockers"]["truncated"]
         ),
         (7, &json!(false))
+    );
+    // The text counts the sites past those the object lists.
+    let resets: String = (0..50)
+        .map(|i| format!("def reset{i}(o) -> None:\n    o.items = []\n\n\n"))
+        .collect();
+    p.write("app/resets.py", &resets);
+    let (_, out, _) = p.heki(&["recommend", "--all", "--ignore", "EFF201"]);
+    assert!(
+        section(&out).contains("\n    and 7 more site(s)\n"),
+        "{out}"
     );
 }
 
@@ -1363,7 +1379,7 @@ fn effect_boundaries_cover_modules_and_packages_reaching_no_blocking_call() {
         block["caveats"][0],
         json!("2 function(s) of the scopes reach code heki does not see")
     );
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--all"]);
     assert!(
         section(&out).contains(
             "  effect-boundaries  app.domain, app.payments, app.pricing, ... (4 in all)  medium\n    \
@@ -1648,7 +1664,7 @@ fn files_the_paths_leave_out_make_every_candidate_medium() {
                     && unresolved == &json!("ignore")),
         "{report:#}"
     );
-    let (_, out, _) = q.heki(&["recommend", "app", "--ignore", "EFF201"]);
+    let (_, out, _) = q.heki(&["recommend", "--all", "app", "--ignore", "EFF201"]);
     assert!(
         section(&out).contains(
             "  write-owners  app.models.Order.kind, app.models.Order.oid  medium\n    written \
@@ -1809,7 +1825,7 @@ fn a_rule_of_unresolved_accesses_the_configuration_ignores_stays_off() {
             .is_some_and(|rules| rules.contains(&json!("MUT205"))),
         "{report:#}"
     );
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--all"]);
     assert!(
         section(&out).contains(
             "  write-owners  app.models.Order.kind, app.models.Order.oid  high\n    written only \
@@ -1851,7 +1867,7 @@ fn a_high_candidate_writes_the_default_unresolved_only_over_a_defaults_table() {
         (None, None),
         "{report:#}"
     );
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--all"]);
     assert!(
         out.contains("unresolved = \"unique\"\n  fail = true\n"),
         "{out}"
@@ -1882,7 +1898,7 @@ fn past_the_cap_candidates_are_not_tried() {
         report["rejected_contracts"][0]["target"],
         json!("app.models.Order.notes")
     );
-    let (_, out, _) = p.heki(&["recommend", "--ignore", "EFF201,MUT203"]);
+    let (_, out, _) = p.heki(&["recommend", "--all", "--ignore", "EFF201,MUT203"]);
     assert!(
         section(&out).contains("\n  Not tried: 7 more write-owners candidate(s) past the first 1"),
         "{out}"
@@ -1921,7 +1937,7 @@ fn reports_an_inline_suppression_drops_are_counted_apart() {
         (&notes["trial"]["reports"], &notes["trial"]["suppressed"]),
         (&json!({"MUT201": 0, "MUT205": 1}), &json!(1))
     );
-    let (_, out, _) = p.heki(&["recommend", "--ignore", "EFF201"]);
+    let (_, out, _) = p.heki(&["recommend", "--all", "--ignore", "EFF201"]);
     assert!(
         section(&out).contains(
             "    trial: MUT201 0, MUT205 1; 1 suppressed inline (sites below), so unresolved = \
@@ -1996,7 +2012,7 @@ fn a_scope_of_many_functions_lists_the_first_fifty() {
         );
         assert_eq!(evidence[list]["items"].as_array().unwrap().len(), 50);
     }
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--all"]);
     assert!(
         section(&out).contains(
             "    60 function(s) in 1 module(s) reach no blocking call heki sees; called from 1 other \
@@ -2336,7 +2352,7 @@ fn a_subclass_writing_through_its_own_receiver_is_of_the_class_family() {
             &json!("allow")
         )
     );
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--all"]);
     let text = section(&out);
     for line in [
         "  write-owners  app.base.Base.items, app.base.Base.tags  high\n    written by 2 \
@@ -2473,45 +2489,6 @@ fn a_group_in_the_defaults_table_gives_the_candidate_trials_the_patterns_written
     assert_eq!(grouped["contracts"], written_out["contracts"]);
 }
 
-/// The takeaway of `heki recommend <args>` on the wall for a coding agent.
-fn wall(p: &Project, args: &[&str]) -> String {
-    let mut all = vec!["recommend"];
-    all.extend_from_slice(args);
-    let (_, out, _) = p.heki(&all);
-    (out.lines())
-        .find_map(|l| l.split_once(". Keep a rule the code follows today: "))
-        .map(|(_, wall)| wall.to_owned())
-        .unwrap_or_else(|| panic!("{out}"))
-}
-
-#[test]
-fn the_wall_for_an_agent_is_the_high_block_with_the_most_modules_around_it() {
-    let p = owners("recommend_contract_wall");
-    // `Order` is used in more modules than any attribute of a write-owners block is read in.
-    assert_eq!(
-        wall(&p, &[]),
-        "4 other module(s) use the class of app.models.Order._level, where an edit could read it. \
-         The contract \"Order._level readers\" (high confidence, in the keys at the end) \
-         makes heki check fail on such a read (Rules the code already follows)"
-    );
-    // Without read-owners candidates, the write-owners block with the most readers.
-    assert_eq!(
-        wall(&p, &["--ignore", "MUT203"]),
-        "2 other module(s) read app.models.Order.kind and 1 more, where an edit could write them. \
-         The contract \"attributes written only while constructed\" (high confidence, in the \
-         keys at the end) makes heki check fail on such a write (Rules the code already \
-         follows)"
-    );
-    let q = layers("recommend_contract_wall_boundary");
-    assert_eq!(
-        wall(&q, &[]),
-        "12 function(s) of app.domain and 3 more reach no blocking call heki sees, called from 3 \
-         other module(s). The contract \"scopes without blocking calls\" (medium \
-         confidence, in the keys at the end) makes heki check fail on an edit that makes one \
-         reach a blocking call (Rules the code already follows)"
-    );
-}
-
 /// The `effect-boundaries` blocks and the notes of `heki recommend` on `p`.
 fn boundaries_and_notes(p: &Project) -> (Vec<Value>, Vec<String>) {
     let report = recommend_json(p, &[]);
@@ -2547,7 +2524,7 @@ fn a_wall_against_blocking_calls_is_proposed_only_around_code_an_event_loop_runs
     let (blocks, notes) = boundaries_and_notes(&sync);
     assert_eq!(blocks, Vec::<Value>::new());
     assert!(notes.contains(&format!("2 {NOTE}")), "{notes:#?}");
-    let (_, text, _) = sync.heki(&["recommend"]);
+    let (_, text, _) = sync.heki(&["recommend", "--all"]);
     assert!(text.contains(&format!("2 {NOTE}")), "{text}");
     // An `async def` reaching `calc` through a helper of another module keeps its wall; `report`,
     // which no event loop runs, gets none. A function handed to a worker thread runs off the loop.
@@ -2644,7 +2621,7 @@ fn a_wall_against_environment_reads_surrounds_the_modules_reaching_none() {
         ),
         "{notes:#?}"
     );
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--all"]);
     assert!(
         section(&out).contains(
             "  effect-boundaries  app.core  high\n    5 function(s) in 3 module(s) reach no \
@@ -2968,7 +2945,7 @@ fn call_owners_candidates_are_the_methods_changing_their_object_their_module_cal
             &json!(["app.views"])
         )
     );
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--all"]);
     let section = section(&out);
     for line in [
         "  call-owners  app.ledger.Index.put, app.ledger.Ledger._recount, app.ledger.Ledger.record  \

@@ -11,7 +11,7 @@ flowchart TD
     S --> Q{"All premises of<br/>the claim established?"}
     Q -- "Yes" --> E["exact report<br/>on by default for certified rules;<br/>an error fails heki check"]
     Q -- "Some premise open" --> H["heuristic report<br/>shown with --heuristic or an explicit select;<br/>does not fail a default run"]
-    Q -- "Cannot establish" --> N["no report<br/>heki stays quiet;<br/>heki recommend lists it under<br/>what heki cannot see"]
+    Q -- "Cannot establish" --> N["no report<br/>heki stays quiet;<br/>heki recommend --all lists it under<br/>what heki cannot see"]
 ```
 
 The same function-and-rule pair in three shapes. Each output below is from `heki check`.
@@ -70,7 +70,7 @@ async def handler(url, callback):
 $ heki check --heuristic .
 Checked 1 file(s) (2 function(s)) with 11 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no reports.
 ...
-$ heki recommend .
+$ heki recommend --all .
 ...
   calls heki does not resolve: 1 call(s) in 1 function(s)
     function     calls  async  loops  blocking  why
@@ -120,7 +120,7 @@ and every violation of a declared contract, the heuristic ones included.
 - On a project with no heki configuration, run without a baseline, a run of `full` or `concise`
   output that leaves heuristic reports out ends with a note saying how many. Once heki is set up,
   what a run shows is the maintainers' choice, and the note comes only with `--select` or
-  `--extend-select`. [`heki recommend`](recommend.md) counts the reports withheld on any project.
+  `--extend-select`. [`heki recommend --all`](recommend.md) counts the reports withheld on any project.
 - Only an exact report fails a run by default, and in test code no report of a default rule does:
   it is a `warning` there, exact or heuristic. A heuristic report is a `warning`, whatever its
   rule's default severity, and fails the run only with
@@ -187,7 +187,7 @@ with a cause from a closed list kept next to the premise in the same table (what
 and what closes it: an annotation, a change of the code, heki's catalog, or nothing today). The
 causes come from the steps of the decision that made the report heuristic, each premise evaluated
 on its own along the reported chain and loop, so they cannot disagree with its tier.
-[`heki recommend`](recommend.md) counts the heuristic reports by these causes; no output format of
+[`heki recommend --all`](recommend.md) counts the heuristic reports by these causes; no output format of
 `heki check` and nothing in the language server shows them. The heuristic reports of `EFF101`,
 `EFF103`, the eight `OPT` rewrite rules, `OPT113`, `DATA101`, `MUT110`, and `MUT114` record them. A proven size-dependent `OPT` rewrite, or an `OPT113` join whose premises all hold, over
 a loop the data does not size is heuristic for a condition of the exact tier that is no premise,

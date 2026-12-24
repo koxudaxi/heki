@@ -1330,10 +1330,14 @@ fn recommend_analyzes_again_after_a_change_of_what_its_report_reads() {
     changes("a type checker's configuration", &json, &|| {
         p.write("mypy.ini", "[mypy]\n");
     });
-    changes("a Python file the paths leave out", &["pkg"], &|| {
-        p.write("other.py", "");
-    });
-    changes("a saved summary snapshot", &[], &|| {
+    changes(
+        "a Python file the paths leave out",
+        &["pkg", "--all"],
+        &|| {
+            p.write("other.py", "");
+        },
+    );
+    changes("a saved summary snapshot", &["--all"], &|| {
         let (code, _, err) = p.heki(&["snapshot", "--write"]);
         assert_eq!(code, 0, "{err}");
     });

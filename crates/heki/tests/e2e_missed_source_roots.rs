@@ -165,7 +165,7 @@ fn a_directory_heki_recommend_refuses_is_named_with_its_reason() {
     let line = "10 import(s) name files below `backend`, which is no source root, so heki did not \
                 follow them. `heki recommend` keeps `backend` out of `src`: ";
     let (_, reason) = notes(&err).split_once(line).expect(&err);
-    let (_, advice, _) = p.heki(&["recommend"]);
+    let (_, advice, _) = p.heki(&["recommend", "--all"]);
     let reason = reason.trim_end();
     assert!(!reason.contains('\n'), "{err}");
     assert!(
@@ -355,7 +355,7 @@ fn imports_by_the_path_from_the_project_root() {
     let line = format!("{}\n", by_path_line(3, &format!("{PLACE},")));
     assert_eq!((code, out.as_str(), notes(&err)), (0, "", line.as_str()));
     let line = by_path_line(3, "");
-    let (_, advice, _) = p.heki(&["recommend"]);
+    let (_, advice, _) = p.heki(&["recommend", "--all"]);
     assert!(advice.contains(&format!("\n  {line}\n")), "{advice}");
     // `src` in the block, or as a directory tried.
     assert!(!advice.contains("\nsrc = "), "{advice}");
@@ -488,7 +488,7 @@ fn a_directory_src_cannot_name_stays_out() {
         err.ends_with(&format!("keeps `folder[0]` out of `src`: {reason}\n")),
         "{err}"
     );
-    let (code, advice, err) = p.heki(&["recommend"]);
+    let (code, advice, err) = p.heki(&["recommend", "--all"]);
     assert_eq!(code, 0, "{err}");
     assert!(
         advice.contains(&format!("stays out: {reason}\n")),
@@ -562,6 +562,6 @@ fn followed_star_imports_are_kept() {
         "{err}"
     );
     // The advice on one directory reads the files outside it too.
-    let (_, advice, err) = p.heki(&["recommend", "backend"]);
+    let (_, advice, err) = p.heki(&["recommend", "backend", "--all"]);
     assert!(advice.contains(reason), "{advice}{err}");
 }

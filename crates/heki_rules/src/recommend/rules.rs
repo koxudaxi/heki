@@ -2,8 +2,9 @@
 //! rule whose heuristic reports it withholds, with the reports it would add on this project,
 //! the published measurement of how often its reports are right, and whether the block enables
 //! it ([`RULE_POLICY`]). A rule measured right in fewer than [`MIN_RIGHT_PERCENT`] of its
-//! reports is not suggested: the section names it only with `--all`, without its reports.
+//! reports is not suggested: the section names it without its reports.
 
+use super::commands::{check_command, option_arg};
 use super::{Analyzed, BaselineSplit, printed};
 use crate::experimental::experimental_rule;
 use crate::precision::{self, PublishedMeasurement};
@@ -161,6 +162,13 @@ pub struct RuleAdvice {
     /// Why the rule is in the block or not.
     pub reason: String,
     pub caveats: Vec<String>,
+}
+
+impl RuleAdvice {
+    /// Whether naming the rule in `extend-select` shows reports here that heki suggests reading.
+    pub(super) fn can_be_shown(&self) -> bool {
+        self.reports > Some(0) && self.reason != IGNORED && !below_precision_bar(&self.code)
+    }
 }
 
 /// Snapshot state visible to `heki recommend` when advising on snapshot-backed rules.
@@ -396,23 +404,19 @@ fn decide(
 }
 
 /// The `heki check` command that shows the reports the section counts, and how many it adds.
-pub(super) struct ShownByCheck {
-    pub(super) command: String,
-    pub(super) reports: usize,
-    /// The rules the command names, each with its reports, in its order.
-    pub(super) counts: Vec<(String, usize)>,
+struct ShownByCheck {
+    command: String,
+    reports: usize,
     /// With a baseline: the regressions among them, which a run with the baseline prints.
-    pub(super) regressions: Option<usize>,
+    regressions: usize,
 }
 
 /// The command naming in `extend-select` every rule with reports here, in the order the section
 /// lists them, but those the configuration ignores and those it does not suggest; `None` when
 /// there is none. A rule's reports do not depend on the other rules selected, so its count holds
 /// among the others.
-pub(super) fn shown_by_check(rules: &[RuleAdvice], analyzed: &Analyzed) -> Option<ShownByCheck> {
-    let mut named: Vec<&RuleAdvice> = (rules.iter())
-        .filter(|r| r.reports > Some(0) && r.reason != IGNORED && !below_precision_bar(&r.code))
-        .collect();
+fn shown_by_check(rules: &[RuleAdvice], analyzed: &Analyzed) -> Option<ShownByCheck> {
+    let mut named: Vec<&RuleAdvice> = rules.iter().filter(|r| r.can_be_shown()).collect();
     named.sort_by_key(|r| r.experimental);
     if named.is_empty() {
         return None;
@@ -421,60 +425,19 @@ pub(super) fn shown_by_check(rules: &[RuleAdvice], analyzed: &Analyzed) -> Optio
     Some(ShownByCheck {
         command: check_command(analyzed, &codes),
         reports: named.iter().map(|r| r.reports.unwrap_or_default()).sum(),
-        counts: (named.iter())
-            .map(|r| (r.code.clone(), r.reports.unwrap_or_default()))
-            .collect(),
-        regressions: (named.iter().any(|r| r.baseline.is_some())).then(|| {
-            (named.iter())
-                .filter_map(|r| r.baseline.as_ref())
-                .map(|b| b.regressions)
-                .sum()
-        }),
+        regressions: (named.iter())
+            .filter_map(|r| r.baseline.as_ref())
+            .map(|b| b.regressions)
+            .sum(),
     })
 }
 
-/// The `heki check` command that analyzes and selects as the run did, with `codes` named in
-/// `extend-select` when there are any.
-pub(super) fn check_command(analyzed: &Analyzed, codes: &[&str]) -> String {
-    let mut command = analysis_command(analyzed, "check");
-    if !codes.is_empty() {
-        command.push_str(" --extend-select ");
-        command.push_str(&codes.join(","));
-    }
-    command
-}
-
-/// `heki <subcommand>` with the paths and options that analyze and select as the run did.
-pub(super) fn analysis_command(analyzed: &Analyzed, subcommand: &str) -> String {
-    let mut command = format!("heki {subcommand}");
-    if analyzed.check_paths != ["."] {
-        for word in &analyzed.check_paths {
-            command.push(' ');
-            command.push_str(&super::command_word(word));
-        }
-    }
-    let mut options = analyzed.check_options.iter();
-    while let Some(word) = options.next() {
-        command.push(' ');
-        if matches!(word.as_str(), "--config" | "--baseline" | "--snapshot")
-            && let Some(value) = options.next()
-        {
-            command.push_str(&option_arg(word, value));
-        } else {
-            command.push_str(&super::command_word(word));
-        }
-    }
-    command
-}
-
-/// A `--flag` and shell-quoted `value`, using `=` when `value` begins with `-` so Clap does not
-/// parse it as another option.
-fn option_arg(flag: &str, value: &str) -> String {
-    let quoted = super::command_word(value);
-    if value.starts_with('-') {
-        format!("{flag}={quoted}")
-    } else {
-        format!("{flag} {quoted}")
+/// The consequence as the text prints it.
+pub(super) fn word(consequence: Consequence) -> &'static str {
+    match consequence {
+        Consequence::Bug => "bug",
+        Consequence::MinorBug => "minor bug",
+        Consequence::Slowdown => "slowdown",
     }
 }
 
@@ -493,14 +456,12 @@ fn measured(measurement: Option<&PublishedMeasurement>) -> (String, String) {
 }
 
 /// The section as the text prints it. `analyzed` names the paths and options of the command showing the
-/// reports counted names. The heuristic rules without reports are named with `text.all`, and the
-/// rules not counted (`MUT103`) with `text.all` or when its snapshot is saved.
+/// reports counted names.
 pub(super) fn render(
     out: &mut String,
     rules: &[RuleAdvice],
     baseline: bool,
     analyzed: &Analyzed,
-    text: super::TextOptions,
     styles: &Stylesheet,
 ) {
     let _ = writeln!(out, "\n{}", styles.heading("Rules to turn on"));
@@ -526,11 +487,7 @@ pub(super) fn render(
             Some(split) if baseline => format!("  {:>11}", split.regressions),
             _ => String::new(),
         };
-        let consequence = match r.consequence {
-            Consequence::Bug => "bug",
-            Consequence::MinorBug => "minor bug",
-            Consequence::Slowdown => "slowdown",
-        };
+        let consequence = word(r.consequence);
         let mut block = if r.in_block {
             "yes".to_owned()
         } else {
@@ -558,10 +515,7 @@ pub(super) fn render(
     }
     if let Some(shown) = shown_by_check(rules, analyzed) {
         let regressions = if baseline {
-            format!(
-                ", {} regression(s) among them",
-                shown.regressions.unwrap_or_default()
-            )
+            format!(", {} regression(s) among them", shown.regressions)
         } else {
             String::new()
         };
@@ -572,8 +526,8 @@ pub(super) fn render(
             styles.command(&shown.command)
         );
     }
-    quiet_rules(out, &suggested, text.all, styles);
-    if text.all && !unsuggested.is_empty() {
+    quiet_rules(out, &suggested, styles);
+    if !unsuggested.is_empty() {
         let mut codes: Vec<&str> = unsuggested.iter().map(|r| r.code.as_str()).collect();
         codes.sort_unstable();
         let codes: Vec<String> = (codes.iter())
@@ -586,22 +540,19 @@ pub(super) fn render(
             codes.join(", ")
         );
     }
-    if text.all || text.snapshot_saved {
-        for r in rules.iter().filter(|r| r.reports.is_none()) {
-            let _ = writeln!(
-                out,
-                "  {}: {}.",
-                styles.rule_code(&r.code),
-                styles.code_spans(&r.reason)
-            );
-        }
+    for r in rules.iter().filter(|r| r.reports.is_none()) {
+        let _ = writeln!(
+            out,
+            "  {}: {}.",
+            styles.rule_code(&r.code),
+            styles.code_spans(&r.reason)
+        );
     }
 }
 
-/// The rules without reports here, on one line: the exact ones by code, the experimental ones
-/// apart, and the heuristic ones counted, or with `all` named. Every one is off: a rule that
-/// runs and withholds nothing is not listed.
-fn quiet_rules(out: &mut String, rules: &[&RuleAdvice], all: bool, styles: &Stylesheet) {
+/// The rules without reports here, on one line: the exact ones, the experimental ones apart, and
+/// the heuristic ones. Every one is off: a rule that runs and withholds nothing is not listed.
+fn quiet_rules(out: &mut String, rules: &[&RuleAdvice], styles: &Stylesheet) {
     let mut quiet: Vec<&RuleAdvice> = (rules.iter().copied())
         .filter(|r| r.reports == Some(0))
         .collect();
@@ -623,15 +574,7 @@ fn quiet_rules(out: &mut String, rules: &[&RuleAdvice], all: bool, styles: &Styl
         parts.push(format!("experimental and exact: {}", codes(experimental)));
     }
     let heuristic: Vec<&&RuleAdvice> = quiet.iter().filter(|r| !exact(r)).collect();
-    if all {
-        parts.push(format!("heuristic: {}", codes(heuristic)));
-    } else {
-        parts.push(format!(
-            "{} names the {} heuristic one(s)",
-            styles.command("heki recommend --all"),
-            heuristic.len()
-        ));
-    }
+    parts.push(format!("heuristic: {}", codes(heuristic)));
     if !quiet.is_empty() {
         let _ = writeln!(out, "  No reports here: {}", parts.join("; "));
     }
@@ -709,7 +652,7 @@ mod tests {
         ];
         let rows: Vec<&RuleAdvice> = rows.iter().collect();
         let mut out = String::new();
-        quiet_rules(&mut out, &rows, true, &Stylesheet::plain());
+        quiet_rules(&mut out, &rows, &Stylesheet::plain());
         assert_eq!(
             out,
             "  No reports here: 3 rule(s); exact: MUT101; experimental and exact: MUT111; \

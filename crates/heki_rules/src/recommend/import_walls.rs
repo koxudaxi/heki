@@ -317,7 +317,7 @@ impl ImportWalls {
         }
     }
 
-    /// Without a wall, what was looked for and where to declare one.
+    /// Without a wall, what was looked for.
     pub fn none_found(&self) -> Option<String> {
         if !self.walls.is_empty() || !self.rejected.is_empty() || self.declared > 0 {
             return None;
@@ -326,10 +326,15 @@ impl ImportWalls {
         Some(format!(
             "the imports of {} show no package that only the top of the project uses, none that \
              the rest builds on, no private modules that stay inside their packages, and no test \
-             package the program leaves alone. Declare the walls you intend: {}",
-            project.unwrap_or("the project"),
-            Docs::DeclareWalls.url()
+             package the program leaves alone",
+            project.unwrap_or("the project")
         ))
+    }
+
+    /// [`Self::none_found`], and where to declare a wall.
+    pub fn none_and_docs(&self) -> Option<String> {
+        let docs = Docs::DeclareWalls.url();
+        (self.none_found()).map(|none| format!("{none}. Declare the walls you intend: {docs}"))
     }
 }
 
@@ -369,7 +374,7 @@ impl ImportWall {
 pub(super) fn render(out: &mut String, walls: &ImportWalls, styles: &Stylesheet) {
     let heading = "Import walls (from the package structure)";
     let _ = writeln!(out, "\n{}", styles.heading(heading));
-    if let Some(none) = walls.none_found() {
+    if let Some(none) = walls.none_and_docs() {
         let _ = writeln!(out, "  None: {none}");
     }
     for wall in &walls.walls {

@@ -1,6 +1,7 @@
-//! The examples of the pages, run through the binary. The example of `README.md` and
+//! The examples of the pages, run through the binary. The first example of `README.md` and
 //! `docs/index.md` reports what the image below it shows (`build_docs.py --check` compares the
-//! image with the run), their contract reports what they say on the example project of
+//! image with the run), the other two print the output they show, the commands of their quick
+//! start stop what the pages say, their contract reports what they say on the example project of
 //! `docs/contracts/index.md`, the contract example of `docs/ownership.md` prints the output the
 //! page shows, and the excerpts of the sample project in `tests/sample_service/` in
 //! `docs/getting-started.md` are run on it. The runs on `docs/precision.md` and `docs/scope.md`
@@ -9,8 +10,12 @@
 mod common;
 
 use std::path::Path;
+use std::process::Command;
 
 use common::{Project, repo_file, repo_root};
+
+/// The pages that open with the README: `docs/index.md` is generated from it.
+const LANDING_PAGES: [&str; 2] = ["README.md", "docs/index.md"];
 
 /// The part of `doc` from `start` to the first `end` after it, or to the end of `doc` when `end`
 /// is `None`.
@@ -24,9 +29,13 @@ fn between<'a>(doc: &'a str, start: &str, end: Option<&str>) -> &'a str {
     &doc[from..from + start.len() + to]
 }
 
-/// The example of the landing pages: from its heading to the sentence after its files.
+/// The first example of the landing pages: from its heading to the sentence after its files.
 fn landing_example(doc: &str) -> &str {
-    between(doc, "\n### Example\n", Some("\nBoth files pass Ruff"))
+    between(
+        doc,
+        "\n### A cached result changed in another file\n",
+        Some("\nBoth files pass Ruff"),
+    )
 }
 
 /// The contract example of `docs/ownership.md`.
@@ -99,6 +108,231 @@ fn the_readme_example_reports_what_the_image_shows() {
 }
 
 #[test]
+fn the_event_loop_example_prints_what_the_page_shows() {
+    for page in LANDING_PAGES {
+        let doc = repo_file(page);
+        let heading = "\n### A blocked event loop behind a helper\n";
+        let p = Project::new("readme_event_loop");
+        let others = write_files(between(&doc, heading, Some("\n### ")), &p);
+        let [("console", console)] = others[..] else {
+            panic!("{page}: one console block: {others:#?}");
+        };
+        let (command, expected) = console.split_once('\n').unwrap();
+        assert_eq!(command, "$ heki check");
+        let (code, stdout, stderr) = p.heki(&["check"]);
+        assert_eq!(code, 1, "{stdout}{stderr}");
+        assert_eq!(stdout.trim_end(), expected.trim_end(), "{page}");
+    }
+}
+
+fn git(p: &Project, args: &[&str]) {
+    let out = Command::new("git")
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .current_dir(&p.dir)
+        .output()
+        .expect("run git");
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+}
+
+/// Commits what `p` holds as the `origin/main` a later change is compared with.
+fn commit_as_origin_main(p: &Project) {
+    git(p, &["init", "-q", "-b", "main"]);
+    git(p, &["add", "-A"]);
+    git(p, &["commit", "-qm", "base"]);
+    git(p, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+}
+
+#[test]
+fn the_pull_request_example_fails_since_main() {
+    for page in LANDING_PAGES {
+        let doc = repo_file(page);
+        let heading =
+            "\n### A pull request that crosses a boundary and silences the type checker\n";
+        let blocks = fenced(between(&doc, heading, Some("\n## ")));
+        let [("toml", config), ("python", changed), ("console", console)] = blocks[..] else {
+            panic!("{page}: the blocks of the example: {blocks:#?}");
+        };
+        let p = Project::new("readme_pull_request");
+        p.write("heki.toml", config)
+            .write(
+                "app/web/session.py",
+                "def current_user() -> str:\n    return \"ann\"\n",
+            )
+            .write(
+                "app/domain/orders.py",
+                "def price(amount: float) -> float:\n    return amount * 1.1\n",
+            );
+        for package in ["app", "app/domain", "app/web"] {
+            p.write(&format!("{package}/__init__.py"), "");
+        }
+        commit_as_origin_main(&p);
+        let (command, expected) = console.split_once('\n').unwrap();
+        assert_eq!(command, "$ heki check --since origin/main");
+        let since = ["check", "--since", "origin/main"];
+        let (code, stdout, stderr) = p.heki(&since);
+        assert_eq!((code, stdout.as_str()), (0, ""), "{stderr}");
+        p.write("app/domain/orders.py", changed);
+        let (code, stdout, stderr) = p.heki(&since);
+        assert_eq!(code, 1, "{stdout}{stderr}");
+        assert_eq!(stdout.trim_end(), expected.trim_end(), "{page}");
+    }
+}
+
+/// The arguments of the heki commands in the console blocks of `section`. `heki init` asks its
+/// questions on a terminal, whose defaults `--yes` takes.
+fn quick_start_commands(section: &str) -> Vec<Vec<&str>> {
+    (fenced(section).into_iter())
+        .filter(|(lang, _)| *lang == "console")
+        .flat_map(|(_, block)| block.lines())
+        .map(|line| {
+            let mut args: Vec<&str> = (line.strip_prefix("$ uvx heki "))
+                .unwrap_or_else(|| panic!("{line}"))
+                .split(' ')
+                .collect();
+            if args[0] == "init" && !args.contains(&"--yes") {
+                args.push("--yes");
+            }
+            args
+        })
+        .collect()
+}
+
+/// A project with a report and suppression comments of its own, whose private module only its
+/// package imports.
+fn project_to_set_up(name: &str) -> Project {
+    let p = Project::new(name);
+    let config = "from functools import lru_cache\n\n\n@lru_cache\ndef headers(region: str) -> \
+                  dict[str, str]:\n    return {\"X-Region\": region}\n";
+    p.write("app/__init__.py", "")
+        .write("app/config.py", config)
+        .write("app/store/__init__.py", "")
+        .write("app/store/_db.py", "def connect() -> None:\n    pass\n")
+        .write("app/web/__init__.py", "")
+        .write(
+            "app/old.py",
+            "import os  # noqa: F401\nimport time\n\n\nasync def old() -> int:\n    \
+             time.sleep(1)\n    return \"1\"  # type: ignore\n",
+        );
+    for i in 0..5 {
+        p.write(
+            &format!("app/store/table{i}.py"),
+            "from app.store._db import connect\n",
+        );
+    }
+    p
+}
+
+/// What the quick start says a check fails on, each as a new file: what it is, the file, its
+/// text, and the rule of its report.
+const NEW_PROBLEMS: [(&str, &str, &str, &str); 4] = [
+    (
+        "a new `# type: ignore`",
+        "app/web/total.py",
+        "total: int = \"1\"  # type: ignore\n",
+        "inline-suppression",
+    ),
+    (
+        "a new `# noqa`",
+        "app/web/unused.py",
+        "import os  # noqa: F401\n",
+        "inline-suppression",
+    ),
+    (
+        "a bug across files",
+        "app/web/api.py",
+        "from app.config import headers\n\n\ndef with_token(token: str) -> dict[str, str]:\n    \
+         found = headers(\"eu\")\n    found[\"Authorization\"] = token\n    return found\n",
+        "MUT114",
+    ),
+    (
+        "a crossed wall",
+        "app/web/admin.py",
+        "from app.store._db import connect\n",
+        "IMP201",
+    ),
+];
+
+/// `heki <args>` fails on each of `problems` alone, with one report, and passes without them.
+fn assert_stops(p: &Project, args: &[&str], problems: &[(&str, &str, &str, &str)]) {
+    let mut run = args.to_vec();
+    run.extend(["--output-format", "concise"]);
+    let (code, stdout, stderr) = p.heki(&run);
+    assert_eq!((code, stdout.as_str()), (0, ""), "{run:?}: {stderr}");
+    for (what, path, text, rule) in problems {
+        p.write(path, text);
+        let (code, stdout, stderr) = p.heki(&run);
+        assert_eq!(code, 1, "{run:?} on {what}: {stdout}{stderr}");
+        assert!(
+            stdout.starts_with(&format!("{path}:"))
+                && stdout.contains(&format!(": {rule} "))
+                && stdout.lines().count() == 1,
+            "{run:?} on {what}: {stdout}"
+        );
+        std::fs::remove_file(p.dir.join(path)).unwrap();
+    }
+}
+
+/// The commands of the quick start, run as it gives them: afterwards a new suppression comment, a
+/// bug across files, and a crossed wall each fail the run, and what the project held does not.
+#[test]
+fn the_quick_start_stops_what_it_says() {
+    let readme = repo_file("README.md");
+    let gate = between(
+        &readme,
+        "\n### Check what a pull request adds\n",
+        Some("\n### "),
+    );
+    assert!(
+        gate.contains("`uvx heki check --since origin/main`"),
+        "{gate}"
+    );
+    let since = ["check", "--since", "origin/main"];
+    // The gate needs no configuration, and a project without one has no wall.
+    let p = project_to_set_up("quick_start_since");
+    commit_as_origin_main(&p);
+    assert_stops(&p, &since, &NEW_PROBLEMS[..3]);
+
+    let whole = between(&readme, "\n### Check the whole repository\n", Some("\n## "));
+    let commands = quick_start_commands(whole);
+    let [init, check, agents] = &commands[..] else {
+        panic!("two ways to set heki up, the first with a check: {commands:?}");
+    };
+    assert_eq!(check[..], ["check"]);
+    for (name, init) in [("quick_start_init", init), ("quick_start_agents", agents)] {
+        let p = project_to_set_up(name);
+        assert_eq!(init[0], "init");
+        let (code, stdout, stderr) = p.heki(init);
+        assert_eq!(code, 0, "{init:?}: {stdout}{stderr}");
+        commit_as_origin_main(&p);
+        for args in [&check[..], &since[..]] {
+            assert_stops(&p, args, &NEW_PROBLEMS);
+        }
+    }
+}
+
+/// The landing pages say that `heki check --fix` rewrites code, with no rule named.
+#[test]
+fn the_fix_command_rewrites_with_no_configuration() {
+    for page in LANDING_PAGES {
+        assert!(repo_file(page).contains(" `heki check --fix` rewrites code only when"));
+    }
+    let p = Project::new("readme_fix");
+    p.write(
+        "app.py",
+        "def squares(n: int) -> list[int]:\n    out = []\n    for i in range(n):\n        out = \
+         out + [i * i]\n    return out\n",
+    );
+    let (code, stdout, stderr) = p.heki(&["check", "--fix"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        !p.read("app.py").contains("out = out +"),
+        "{stdout}{stderr}"
+    );
+}
+
+#[test]
 fn the_ownership_example_prints_what_the_page_shows() {
     let ownership = repo_file("docs/ownership.md");
     let example = ownership_example(&ownership);
@@ -134,7 +368,7 @@ fn the_landing_contract_reports_what_the_pages_say() {
         panic!("one TOML block: {section}");
     };
     let table = table.replace("[[tool.heki.", "[[");
-    for page in ["README.md", "docs/index.md"] {
+    for page in LANDING_PAGES {
         let doc = repo_file(page);
         // The section ends at the next heading of its level.
         let walls = between(&doc, "\n## Walls from the code\n", Some("\n## "));

@@ -85,7 +85,7 @@ SITE_PAGE_LINK = re.compile(
 EXAMPLE_IMAGE = ROOT / generated_files.EXAMPLE_IMAGE
 # The example of the README, as `crates/heki/tests/e2e_readme_examples.rs` reads it: from its
 # heading to the sentence after its files, which comes before the image of `heki check` on them.
-EXAMPLE_START = "\n### Example\n"
+EXAMPLE_START = "\n### A cached result changed in another file\n"
 EXAMPLE_END = "\nBoth files pass Ruff"
 EXAMPLE_COMMAND = "heki check"
 # The blocks of the example that are files of its project.

@@ -78,7 +78,7 @@ handler.py:4:5: EFF101 [error] `handler` runs the waiting call `time.sleep` on t
 `heki check --no-baseline` shows them.
 
 No wall is enabled: the imports of sample-service show no package that only the top of the project uses, none that the rest builds on, no private modules that stay inside their packages, and no test package the program leaves alone. Declare the walls you intend: https://heki.koxudaxi.dev/adoption/#a-layered-application
-heki recommend found 1 fine-grained ownership candidate(s): run `heki recommend` to inspect them.
+heki recommend found 1 fine-grained ownership candidate(s): run `heki recommend --all` to inspect them.
 heki recommend found 1 exact type suggestion group(s): `heki recommend --focus types --diff | git apply` adds the annotations (heki init changes no Python file).
 Give heki.toml and heki-baseline.toml an owner in CODEOWNERS (.github/CODEOWNERS), so that a maintainer reviews every change to them.
 
@@ -119,7 +119,7 @@ when that takes more than a second), and writes:
   crossed in up to three files is written commented out, below the imports crossing it and how to
   remove them. Fine-grained ownership candidates
   (`write-owners`, `read-owners`, `call-owners`) are left out of `heki.toml` by default; the
-  summary points to `heki recommend` to inspect them, and `--contracts all` enables the ready ones
+  summary points to `heki recommend --all` to inspect them, and `--contracts all` enables the ready ones
   too. `effect-boundaries` candidates are never enabled: heki sees not every call they are about.
   When an enabled contract needs the source roots `heki recommend` proposes, `src` is enabled with
   them. Otherwise `src`
@@ -188,10 +188,10 @@ Even Better TOML read it). The schema lists every key with its default.
 
 ## Ask what fits the project
 
-`heki recommend` (experimental) proposes the keys `heki init` writes, and shows the evidence of
-each. It analyzes the project as `heki check` does and says which parameter types
-and contracts the code already keeps, which rules would report here, and what heki could not
-see, with the keys to add to `[tool.heki]`. It writes no file. A run of `heki check` that shows nothing
+`heki recommend` (experimental) says on one screen what to turn on in a project: the rules that
+report here, the import walls the code keeps, the parameters that can be typed read-only, and the
+keys to add to `[tool.heki]`. `--all` prints the evidence, the other contracts the code already
+keeps, and what heki could not see. It writes no file. A run of `heki check` that shows nothing
 starts with what it checked (the files, and the kinds of bugs its rules look for), and on a project without a heki configuration or a baseline it ends with a line that points to
 `heki check --select ALL` and `heki recommend`. When many imports of the project name files below a directory that is no source root
 (`backend/shop/` imported as `shop`), that last line gives the `src` key to add instead: heki does not
@@ -205,33 +205,26 @@ $ heki check
 Checked 4 file(s) (11 function(s)) with 11 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no reports.
 Next: `heki check --select ALL` also runs the opt-in rules. `heki recommend` lists the ones worth turning on here and the parameter types the code already keeps.
 $ heki recommend
-heki recommend (experimental) on .: 4 file(s), 11 function(s)
+heki recommend (experimental) on .: 4 file(s), 11 function(s); the rules of heki check make 0 report(s) now
 
-1. Mark 1 group(s) of parameters the code never changes as read-only (`Sequence`, `Mapping`), so that a type checker keeps them so: heki recommend --focus types --diff | git apply (Read-only parameters)
-2. Keep a rule the code follows today: 2 other module(s) read app.models.Order.*, where an edit could write them. The contract "Order.* writers" (high confidence, in the keys at the end) makes heki check fail on such a write (Rules the code already follows)
-3. Tell heki what 1 library name(s) do, such as stripe.Charge.create: heki knows nothing of them and takes their 1 call(s) to do nothing. An [[tool.heki.ecosystem]] entry for a name whose effects you know fixes that (Code heki cannot see into)
-...
+Rules to turn on
+  None: no rule to recommend with these settings
+
+Walls between packages
+  None: the imports of sample-service show no package that only the top of the project uses, none that the rest builds on, no private modules that stay inside their packages, and no test package the program leaves alone
+
 Read-only parameters
-  1 read-only parameter group(s) heki is sure of, 0 heuristic
-  No type checker configuration found: half of each guard is a type checker's.
-    app/report.py:8  total(prices)  list[float] -> Sequence[float]  public
-...
-Rules the code already follows (contract candidates)
-  write-owners  app.models.Order.*  high
-    written by 1 function(s), all in app.store (add_item), changed in place; read in 2 other module(s)
-...
-Code heki cannot see into (no report either way)
-  calls of packages heki's catalog does not cover: 1 call(s) of 1 name(s) in 1 package(s)
-    name                  calls  async  loops  if it waits     if it sends a query
-    stripe.Charge.create      1      1      0  EFF101 1 exact  -
-...
+  1 group(s) of parameters the code never changes: heki recommend --focus types --diff | git apply
+    app/report.py:8  total(prices)  list[float] -> Sequence[float]
+
+heki recommend --all shows the evidence, 1 contract(s) on who may write, read or call what, and the code heki cannot see into.
 ```
 
-`total` only reads `prices`, so its annotation can say so. heki's catalog doesn't say what
-`stripe.Charge.create` does, so heki reports nothing through it. If the call waits on the
-network, `EFF101` would report it in `async def checkout`. Only `app.store` writes `Order.items`, so the report ends with the keys that make that a contract,
-which `heki init --contracts all` enables (`--contracts high` leaves ownership contracts in
-`heki recommend`).
+`total` only reads `prices`, so its annotation can say so. `heki recommend --all` adds the rest: only
+`app.store` writes `Order.items`, with the keys that make that a contract, which
+`heki init --contracts all` enables (`--contracts high` leaves ownership contracts out). It also
+says that heki's catalog doesn't know what `stripe.Charge.create` does, so heki reports nothing
+through it. If the call waits on the network, `EFF101` would report it in `async def checkout`.
 
 See [Configuration Advice](recommend.md) for the whole report. To adopt heki in a repository,
 start from the [starter recipes](adoption.md#starter-recipes).

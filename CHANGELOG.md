@@ -22,6 +22,7 @@ version, run `heki baseline upgrade` once
 - `heki check` warns about a contract entry that names only the `__init__.py` of a package with modules below it (`importers = ["shop.api"]`), in the keys where that leaves reports out: `forbidden-writers`, `forbidden-readers`, `forbidden-callers`, `scopes`, `importers`, `forbid-imports` and `relative-imports`. With `unmatched-contract-entries = "error"` this fails the run. Write `shop.api.*` for the package and its modules. When only the package is meant, write `shop.api.__init__` in the keys of `import-boundaries`, and `{ modules = ["shop.api"] }` in the others.
 - `heki rule CODE` prints a short page: what the rule claims, an example and its fix. Pass `--full` for the whole page.
 - `heki init` with `--agents-md`, `--skill`, or `--contracts high` or `all` writes `inline-suppressions = { deny = "all" }`, so a new suppression comment of any tool fails `heki check`. The baseline records the comments that are there. Before, it wrote `"report"`. To keep that, set `inline-suppressions = "report"` under `[lint]` ([Denying inline suppressions](docs/configuration.md#denying-inline-suppressions)).
+- `heki recommend` prints one screen: the rules to turn on, the walls between packages, the read-only parameters, and their keys. `heki recommend --all` prints the other parts. The numbered takeaways are gone. The JSON object keeps its fields, and its `content` holds the text of the run ([Configuration Advice](docs/recommend.md#what-it-prints)).
 
 ### Added
 
@@ -32,6 +33,7 @@ version, run `heki baseline upgrade` once
 
 ### Changed
 
+- The README shows a crossed boundary and a silenced type checker stopped by `heki check --since origin/main`, and starts with two ways to run heki: on what a pull request adds, or on the whole repository.
 - Every annotation of `--output-format github` has the help after the message. Before, only that of a denied suppression comment had it.
 - The summary `heki init` prints of a new baseline lists the reports of the rules first, and counts the suppression comments in a line of their own.
 - The Agent Skill is less than half as long. The Stop hook of [Coding Agents](docs/coding-agents.md#a-stop-hook-for-claude-code) runs `heki check --since` with `--locked-config`, so settings an agent loosens in its own change do not count.
@@ -51,6 +53,7 @@ version, run `heki baseline upgrade` once
 ### Fixed
 
 - A decorator is resolved like the callee of any other call, in the scope that holds the `def`. One whose name a second statement or the class body binds, or that stands beside a star import, or that comes from a project module named like the library, is no longer taken for the library's: no exact report goes through it. `@functools.wraps` without a call is not followed either. A name bound once to the call of a decorator (`audited = retry(times=1)`, then `@audited`) is read as that call, so an effect boundary names the class of the object a function under it reads.
+- The commands `heki recommend` prints carry `--only-path`, `--only-private`, `--python`, `--discover-python` and `--no-discover-python` when the run has them. Before, `heki recommend --focus types --only-private` named a `--diff` command that also changed public functions.
 - The help of a question `heki init` cannot ask without a terminal names a command with the options of the run. Before, following it lost them.
 - `heki check --since REF` no longer stops at "No changed Python files" when the change only deletes or moves Python files, or edits only the configuration, an included file, the baseline or an ignore file.
 - `heki check --update-baseline` keeps an entry that a heuristic report matches when the run does not show the report. Before, the update removed the entry, and the next run with `--heuristic` reported the code as a regression. A run without `--update-baseline` no longer notes that such an entry can shrink.

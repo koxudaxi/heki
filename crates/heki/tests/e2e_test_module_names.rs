@@ -288,7 +288,7 @@ fn recommend_lists_tests_py_and_configured_files_with_the_test_code() {
     .write("shop/tests.py", call)
     .write("shop/contests.py", call)
     .write("check_io.py", call);
-    let (_, out, err) = p.heki(&["recommend"]);
+    let (_, out, err) = p.heki(&["recommend", "--all"]);
     let rows: Vec<&str> = (out.lines())
         .skip_while(|l| !l.starts_with("  calls heki does not resolve: "))
         .skip(2)

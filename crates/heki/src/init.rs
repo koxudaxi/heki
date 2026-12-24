@@ -30,8 +30,7 @@ use heki_rules::project::{
 };
 use heki_rules::recommend::contracts::{ContractKind, MAX_BLOCKS_SHOWN};
 use heki_rules::recommend::import_walls::{self, ImportWall, ImportWalls};
-use heki_rules::recommend::types::Narrowing;
-use heki_rules::recommend::{Advice, Discovery, Request, Surroundings, recommend};
+use heki_rules::recommend::{Advice, Discovery, Narrowing, Request, Surroundings, recommend};
 use heki_rules::{RuleSelection, Selectors};
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -102,7 +101,7 @@ const PROPOSED: &str = "\
 # The keys `heki recommend` proposes, commented out. A contract candidate is an invariant the
 # code keeps today, not a decision: keep the contracts you intend to keep, and remove the `#` of
 # their lines. Each has a `message` for its reports, and a change breaking it fails heki check.
-# `heki recommend` shows the evidence of each.
+# `heki recommend --all` shows the evidence of each.
 ";
 
 /// What goes above the source roots written with the contracts enabled.
@@ -118,7 +117,7 @@ const ENABLED: &str = "\
 # heki check, and the report's help is the contract's `message`. Each is a
 # decision once you keep it, so move it in a reviewed change. A test that needs the state a
 # contract keeps to its owners reads it through their functions, or a person adds the test module
-# to the contract's allowed list. `heki recommend` shows the evidence of each.
+# to the contract's allowed list. `heki recommend --all` shows the evidence of each.
 ";
 
 pub(crate) fn run(args: &InitArgs) -> Result<ExitCode> {
@@ -1482,7 +1481,7 @@ fn advice_lines(
         };
         lines.push(format!(
             "{shown_config} holds {keys} heki recommend proposes, commented out: review them \
-             (`heki recommend` shows the evidence of each) and remove the `#` of those you keep."
+             (`heki recommend --all` shows the evidence of each) and remove the `#` of those you keep."
         ));
     }
     if !proposed.enabled && !ready.is_empty() {
@@ -1501,7 +1500,7 @@ fn advice_lines(
     }
     let high = args.contracts == Some(InitContracts::High);
     let walls = advice.report.import_walls.iter();
-    if let Some(none) = walls.clone().find_map(ImportWalls::none_found) {
+    if let Some(none) = walls.clone().find_map(ImportWalls::none_and_docs) {
         let done = if high { "enabled" } else { "proposed" };
         lines.push(format!("No wall is {done}: {none}"));
     } else if high && ready.is_empty() {
@@ -1520,7 +1519,7 @@ fn advice_lines(
         if has_baseline && proposed_src(advice).is_some() && !proposed.sets_src() {
             lines.push(format!(
                 "heki recommend found {fine_grained} fine-grained ownership candidate(s) before \
-                 writing {BASELINE_FILE}: run `heki recommend` to inspect them (if \
+                 writing {BASELINE_FILE}: run `heki recommend --all` to inspect them (if \
                  {BASELINE_FILE} blocks the proposed `src`, comment out the `baseline` line in \
                  {shown_config} temporarily to inspect; enabling `src` may require reconciling \
                  {BASELINE_FILE})."
@@ -1528,7 +1527,7 @@ fn advice_lines(
         } else {
             lines.push(format!(
                 "heki recommend found {fine_grained} fine-grained ownership candidate(s): run \
-                 `heki recommend` to inspect them."
+                 `heki recommend --all` to inspect them."
             ));
         }
     }

@@ -265,7 +265,7 @@ A contract entry that names nothing guards nothing: renaming or removing what it
 contract silent. `heki check` reports each such entry, once per kind, key, and text, naming
 the contracts that hold it and the existing names one part away (the same holder and a like
 last part, or the same last part and a like holder), and
-[`heki recommend`](../recommend.md) lists them. An entry of what a contract guards or confines,
+[`heki recommend --all`](../recommend.md) lists them. An entry of what a contract guards or confines,
 its `targets`, `scopes`, `importers`, `layers`, `entry-packages`, or `producers`, is an error, which fails the run. An entry
 of the other keys (`allowed-writers`, `forbid-calls`, `exclude`, and the like) is a warning,
 which leaves the exit code as the reports make it:

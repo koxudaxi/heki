@@ -315,17 +315,8 @@ fn closer_text(closer: Closer) -> &'static str {
     }
 }
 
-/// The causes the text lists without `--all`; the others are counted.
-const MAX_CAUSES_SHOWN: usize = 5;
-
-/// The section as the text prints it: the first [`MAX_CAUSES_SHOWN`] causes, or every one with
-/// `all`; `recommend` is the `heki recommend` command of the run, which `--all` extends.
-pub(super) fn render(
-    out: &mut String,
-    section: &OpenPremises,
-    (all, recommend): (bool, &str),
-    styles: &Stylesheet,
-) {
+/// The section as the text prints it.
+pub(super) fn render(out: &mut String, section: &OpenPremises, styles: &Stylesheet) {
     let _ = writeln!(
         out,
         "\n{}",
@@ -366,12 +357,7 @@ pub(super) fn render(
             "premise: cause"
         );
     }
-    let shown = if all {
-        section.by_cause.len()
-    } else {
-        section.by_cause.len().min(MAX_CAUSES_SHOWN)
-    };
-    for row in &section.by_cause[..shown] {
+    for row in &section.by_cause {
         let _ = writeln!(
             out,
             "  {:<width$}  {:>7}  {:>9}  {}",
@@ -396,15 +382,6 @@ pub(super) fn render(
             ""
         };
         let _ = writeln!(out, "    e.g. {}{more}", examples.join(", "));
-    }
-    let rest = &section.by_cause[shown..];
-    if !rest.is_empty() {
-        let _ = writeln!(
-            out,
-            "  and {} more cause(s): {} lists every one",
-            rest.len(),
-            styles.command(format_args!("{recommend} --all"))
-        );
     }
     if !section.not_recorded.is_empty() {
         let _ = writeln!(
@@ -592,12 +569,7 @@ mod tests {
         reports.extend((2..=5).map(|line| report("OPT110", line, &[UNIQUE])));
         let section = aggregate(&reports, &|p| p.display().to_string());
         let mut out = String::new();
-        render(
-            &mut out,
-            &section,
-            (false, "heki recommend"),
-            &Stylesheet::plain(),
-        );
+        render(&mut out, &section, &Stylesheet::plain());
         assert!(
             out.contains("\n  causes not recorded yet: MUT114 1\n"),
             "{out}"
