@@ -25,8 +25,14 @@ is that lock where every binding of it makes it on that lock: an attribute every
 class binding it through `self` binds so (`self._cond = threading.Condition(self._lock)`), or a
 global every binding of which does (`_COND = threading.Condition(_LOCK)`). A function holds one:
 
-- from a `with` over it to the end of that statement, and from an `acquire()` (with or without a
-  timeout) to a `release()`, on every path.
+- from a `with` over it to the end of that statement, and from an `acquire()` that waits for it
+  to a `release()`, on every path.
+- where a test found the result of an `acquire()` that may fail true: an `acquire(blocking=False)`
+  or one with a timeout holds the lock inside `if self._lock.acquire(timeout=1):` and after
+  `if not self._lock.acquire(timeout=1): return`, also when a name keeps the result first
+  (`ok = ...`, then `if ok and ready:`). `timeout=-1` waits, except for a semaphore, which
+  waits with `timeout=None`. An argument that is no literal may be a timeout. The `acquire()` of
+  a lock class the configuration adds counts with any arguments.
 - after a call of a helper that returns holding it (`def _acquire(self): self._lock.acquire()`),
   a lock of `self` when the call passes the caller's own `self`.
 - before a `release()` that comes on every path from there: code that gives back a lock it did
@@ -193,8 +199,8 @@ Its premises:
   container if the instance does not make it.
   Open: two instances of the class are not told apart, and the methods of a base class and its
   subclasses write the same attribute.
-- **Guarded**: the other writer holds the lock at its write. Open: a timed `acquire()` that
-  failed is not told apart from one that succeeded.
+- **Guarded**: the other writer holds the lock at its write, after an `acquire()` that may
+  fail only where a test found its result true.
 - **Not held**: no thread lock is held at the write in the function, through the helpers it
   calls, or in its callers up to two calls above. Open: a caller further up, a caller heki does
   not see (a public method called from outside the project), a helper taking the lock through

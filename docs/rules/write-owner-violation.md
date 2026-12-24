@@ -201,6 +201,12 @@ around it on another (or through a forbidden writer on one path only) is reporte
 the contract does not allow.
 Reading a `@property` or `functools.cached_property` attribute calls its getter, so a private
 getter hands its writes to the functions reading it; a read never calls a property's setter.
+An assignment of a property runs its setter, and a `del` its deleter. Where the contract allows
+the setter, the function that assigns writes what the setter's body stores on `self`
+(`account.balance = 5` writes `Account._balance`), and the report names the setter. A setter the
+contract does not allow is reported in its body instead, when that body writes the same target.
+A contract with `guarded-by` judges the setter's body only, and a target naming the property
+judges the assignment by that name.
 
 A write runs where the body holding it runs. Calling a generator function only creates the
 generator: its writes run where it is iterated (as for `EFF101`), so a generator created by an
@@ -329,13 +335,16 @@ Its premises:
   the contract.
 - **Holding no lock** (with `guarded-by`): the write holds the contract's lock on no path heki
   follows: neither at the write (`with`, `acquire()`, a helper returning holding it, a
-  `threading.Condition` made on it), nor at a call of the helpers it comes through, nor at every
-  call of a private function (two calls up). A generator's write holds the locks held where the
-  generator is iterated: at the call of the helper iterating it, or where the result of a plain
-  function returning it is iterated. Open: a lock taken in a project context manager's
-  `__enter__`, a lock a helper takes for a call heki sees only as a call, a receiver heki cannot
-  tie to the lock's object, a longer chain of private helpers, and a generator returned through
-  two plain functions or relayed by another generator count as not holding it.
+  `threading.Condition` made on it; after an `acquire()` that may return without the lock, where its
+  result was found true), nor at a call of the helpers it comes through, nor at every call of a
+  private function (two calls up). A generator's write holds the locks held where the generator is
+  iterated: at the call of the helper iterating it, or where the result of a plain function
+  returning it is iterated. Open: a lock taken in a project context manager's `__enter__`, a lock a
+  helper takes for a call heki sees only as a call, a lock a method returns (`with
+  cache.write_lock():`), a receiver heki cannot tie to the lock's object (one of two objects, or a
+  property that may give another object at each read), a longer chain of private helpers, and a
+  generator returned through two plain functions or relayed by another generator count as not
+  holding it.
 - **Shared container**: a change in place through an attribute a construction binds to the
   container another attribute holds is a write of that attribute (assumption: the attribute
   keeps what its `__init__` stores while it is changed). Heuristic: one construction handing it is

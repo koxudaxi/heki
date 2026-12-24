@@ -119,7 +119,8 @@ method through the class and take its calls over). The call is one of a target `
 too when heki lists the classes implementing the protocol, there is at least one, each is
 `Model` or a subclass of it, and every method the call may run is a target, as for a call
 through a base class. A protocol that another class implements too, or that no project class
-implements, calls no target of `Model`'s. A static or class method the protocol declares, called
+implements, calls no target of `Model`'s. For code outside test modules, a fake in a test module
+is no such class. A static or class method the protocol declares, called
 through such a value, is judged the same way.
 
 The declaration decides also when no project class implements the protocol, or one implements
