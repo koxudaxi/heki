@@ -547,7 +547,7 @@
           "type": "boolean"
         },
         "effect": {
-          "description": "The effect, by its name in the catalogs (`blocking_net`).",
+          "description": "The effect, by its name in the catalogs (`net`, `blocking_net`).",
           "type": "string"
         },
         "guards": {
@@ -1216,7 +1216,7 @@
         },
         "imports": {
           "$ref": "#/$defs/Imports",
-          "description": "The modules the function may import when it runs, itself or in the functions its calls\nrun. An import sets `sys.modules` under the module's name and each package's above it;\nthe entries stay after the call. Not an effect: it leaves the purity verdict as it is."
+          "description": "The modules the function may import when it runs, itself or in the functions its calls\nrun. An import sets `sys.modules` under the module's name and each package's above it;\nthe entries stay after the call. Not an effect. Only an import by name counts in the purity\nverdict, as a read of the environment."
         },
         "only_reads": {
           "$ref": "#/$defs/OnlyReads",
@@ -1493,7 +1493,7 @@
           "type": "array"
         },
         "what": {
-          "description": "`\"\"`: the object itself; `a`: its attribute `a`.",
+          "description": "`\"\"`: the object itself; `a`: its attribute `a`. Empty for a change of an object heki only\nknows to be the parameter or below it.",
           "items": {
             "type": "string"
           },
@@ -1573,9 +1573,16 @@
           "type": "array"
         },
         "because": {
-          "description": "Why the verdict is `unknown`: `unresolved_calls`, `uncatalogued_calls`, `untracked_writes`, or `no_body`; for `impure`, the evidence found: `effects`, `writes_output`, `starts_processes`, `starts_threads`, `changes_params`, `changes_self`, `writes_objects`, or `changes_globals`.",
+          "description": "Why the verdict is `impure` or `unknown`: what an `EFF201` report of an effect boundary with `forbid = [\"pure\"]` names, the effects first (`net`, `global-state`, `mutates-params`, `reads-environment`), then what heki does not know (`unknown:<library>`, `unresolved-calls`). `no-body` for a function whose body is abstract or only a stub declares.",
           "items": {
             "type": "string"
+          },
+          "type": "array"
+        },
+        "evidence": {
+          "description": "The calls to each entry of `because` but `no-body`, in the same order.",
+          "items": {
+            "$ref": "#/$defs/PurityEvidence"
           },
           "type": "array"
         },
@@ -1607,9 +1614,45 @@
       "required": [
         "verdict",
         "because",
+        "evidence",
         "unknown_at",
         "unknown_reach",
         "assumes"
+      ],
+      "type": "object"
+    },
+    "PurityEvidence": {
+      "additionalProperties": false,
+      "description": "Where the function does what an entry of [`Purity::because`] names.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Location",
+          "description": "Where the code does it."
+        },
+        "call": {
+          "description": "The library function doing it, or the function called whose body does; none when the function's own body does it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "chain": {
+          "description": "The calls from the function to it.",
+          "items": {
+            "$ref": "#/$defs/Hop"
+          },
+          "type": "array"
+        },
+        "target": {
+          "description": "The entry of `because`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "call",
+        "chain",
+        "at"
       ],
       "type": "object"
     },
@@ -2346,7 +2389,7 @@
     },
     "StartInfo": {
       "additionalProperties": false,
-      "description": "A process or a thread the function starts (`heki_effect::starts`).",
+      "description": "A process, a thread, or a task the function starts (`heki_effect::starts`).",
       "properties": {
         "argv": {
           "anyOf": [
@@ -2408,11 +2451,12 @@
           "description": "What the function making the call does with the object ending the party. None when the\ncall waits, or gives no object heki follows (the process id of `os.fork`)."
         },
         "party": {
-          "description": "`process` (a child process, or a program run in place of this one), `thread`, or\n`thread_or_process` (a worker of a pool that may be either).",
+          "description": "`process` (a child process, or a program run in place of this one), `thread`,\n`thread_or_process` (a worker of a pool that may be either), or `task` (of the event loop).",
           "enum": [
             "process",
             "thread",
-            "thread_or_process"
+            "thread_or_process",
+            "task"
           ],
           "type": "string"
         },
@@ -2695,7 +2739,7 @@
           "type": "string"
         },
         "reason": {
-          "description": "Why heki does not follow it: the reasons `heki recommend` gives for a call it resolves\nto no function (`unannotated-parameter`, `lambda-parameter`, `unpassed-lambda-parameter`, `callable-value`,\n`call-result`, `unknown-member`, ...), `unmodeled-body` for a body heki does not model\n(`eval`, a body too large), or `stub-body` for a function only a stub declares.",
+          "description": "Why heki does not follow it: the reasons `heki recommend` gives for a call it resolves\nto no function (`unannotated-parameter`, `callable-value`, `unknown-member`, ...),\n`unmodeled-body` for a body heki does not model (`eval`, a body too large), `stub-body`\nfor one only a stub declares, or `attribute-access` for an access that runs code.",
           "type": "string"
         }
       },

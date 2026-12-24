@@ -37,6 +37,40 @@ as for `MUT201`, unless the setter is a scope function itself, reported for the 
   bodies are searched as a function is.
 - `forbid` lists the forbidden effects, and `forbid-writes`, `forbid-reads`, and `forbid-calls`
   the forbidden writes, reads, and calls:
+  - `net`, `db`, `fs`, `subprocess`: calls of the ecosystem knowledge base that use the
+    network, a database, the file system, or a child process, on whichever thread and awaited
+    or not (`requests.get`, `httpx.AsyncClient.get`), whether the code calls them or an API it
+    hands them to does (`map(os.remove, paths)`). `io` is the four, the waits
+    (`asyncio.sleep`, `asyncio.Lock.acquire`), the output (`print`, a log record),
+    `blocking-sync`, and `sleep`. Where a boundary forbids both `net` and `blocking-net`, one
+    call is one report, under `net`.
+  - `spawns`: starting a thread, a process, or a background task (`asyncio.create_task`,
+    `TaskGroup.start_soon`, `BackgroundTasks.add_task`), the calls the catalog lists under
+    `[[starts]]`. A start of a process is `subprocess` too. `asyncio.gather` and an awaited
+    coroutine start nothing: nothing outlives the `await`. Neither does
+    `asyncio.ensure_future` of a value typed as a future, which it returns as it is.
+  - `global-state`: changing state that was there before the call and is no parameter: a module
+    global bound again or changed in place, also by a function it is handed to, an attribute of a
+    class or what it holds, also through an instance no method gives its own
+    (`self.entries[key] = 1` where the class body has `entries = {}`), the names of a library's
+    module (`sys.path`), and the state of the process (`os.chdir`). An object the function got from
+    another one, unless that one makes it, is reported as
+    `an object it neither makes nor is passed`, and so is one heki cannot place where the function
+    called changes the parameter that gets it (`add(*rows)`, `map(add, rows)`, a default that is no
+    literal). Changing an object the call made or a parameter (`mutates-params`) is none, and
+    neither is binding a variable of the enclosing function again, or what a module body does to the
+    names of its own module. What a nested function changes through a variable of the enclosing one
+    is the object that variable holds there. A change made in a child process is a change of its
+    copy. A change of `os.environ`, and `os.putenv`, are left to `writes-environment-variables` when
+    the boundary forbids that too.
+  - `unknown`: calling a library function the catalog has no entry for, or whose entry in the
+    configuration leaves `effects` out, and a function without an entry in a module of the
+    standard library that does I/O (`asyncio`, `socket`, `gzip`, `urllib.request`). One report
+    stands for one scope function and one library.
+  - `pure`: `io`, `spawns`, `global-state`, `unknown`, `mutates-params`, `reads-environment`,
+    `import-probes`, `writes-environment-variables`, `nondeterminism`, and making a client
+    (`httpx.AsyncClient()`). It turns `unresolved = "report"` on unless the boundary writes
+    `"ignore"`.
   - `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`, `blocking-sync`,
     `sleep`, or `blocking` for all six: blocking calls of the ecosystem knowledge base
     (`requests.get`, `sqlite3`, `open`, `subprocess.run`, `time.sleep`, ...).
@@ -122,7 +156,8 @@ as for `MUT201`, unless the setter is a scope function itself, reported for the 
     holds as an item or an element (`p["k"].append(x)`, `for row in p: row.clear()`), directly
     or through a shallow copy of it (`dict(p)["k"].append(x)`), unless the function gave that
     item a new object first. For a method, parameter 0 is `self`, so a method writing `self.x`
-    mutates a parameter.
+    mutates a parameter. An initializer filling its own `self`, itself or through a helper, does
+    not, unless `fresh-objects = "report"`.
 - `allow-writes` lists the exceptions of `forbid-writes`: a reached write of a `forbid-writes`
   entry that no `allow-writes` entry names is reported, once per written name, under the first
   entry naming it, with a glob part replaced by the name written (`Order.*` reports
@@ -163,10 +198,13 @@ chain is a shortest one. The search does not enter:
   it is an allowed callee.
 - other functions of the scopes: each reports its own violations, so a violation is reported
   once, at the boundary, not again by every scope function above it.
-- `async def` functions called without `await` (calling one only creates a coroutine), and
-  generators that are not iterated (calling a generator function only creates the generator.
-  Its body is searched where it is iterated, as for `EFF101`, and a generator a function
-  returns where the object it returns is iterated).
+- functions that a `[[tool.heki.ecosystem]]` entry declares `excluded`, for the effects it
+  hides. An entry with `effects` says what calling the function does, beside its body.
+- a coroutine, a generator, a lazy iterator (`map(f, xs)`) or an unstarted worker
+  (`threading.Thread(target=f)`) that the function makes and never reads. One it awaits, steps,
+  hands on or returns counts where it is made, for every token: `def rows(): return read()` of
+  a generator `read` is reported as the body of `read` is. A function a library keeps to call
+  later (`loop.call_soon(f)`, `atexit.register(f)`) counts where it is handed over.
 
 A function a worker runs (`pool.submit(step.execute, x)`, `executor.map(f, xs)`,
 `asyncio.to_thread(f)`, `loop.run_in_executor(None, f)`, a function `@sync_to_async` decorates) is
@@ -176,15 +214,14 @@ the reads of the subscript method. A getter made with two constant keys runs the
 once with each key. The method receives the key even if it declares a default for it. Only a lookup on the calling thread counts towards the
 scope's blocking effects.
 For an asynchronous `__getitem__`, `await itemgetter(key)(row)` runs the method body
-even when the key is dynamic. A multi-key getter produces a tuple of results.
-Constructing it does not await the individual lookups.
+even when the key is dynamic. A getter of several constant keys makes one coroutine for each.
 
 A process worker (`ProcessPoolExecutor`) works on copies of the arguments and on module state of
 its own process, so its writes and the changes of what it is handed do not count either. What it
 runs (its reads, calls, I/O, and environment reads) does. `asyncio.to_thread(f)` and a call of a
 function an offloading decorator wraps return a coroutine that starts the worker once it runs: a
-scope that builds it without awaiting it, or only returns it, starts no worker, so `f` is not
-searched there. One awaited, gathered, or made a task is. A pool's `submit` and `map` and
+scope that builds it and never reads it starts no worker, so `f` is not searched there. One
+awaited, gathered, made a task, or returned is. A pool's `submit` and `map` and
 `loop.run_in_executor` start the worker at the call.
 
 A call or a read outside the project counts only when heki resolves it to the name: through
@@ -210,7 +247,7 @@ With `unresolved = "report"`, the boundary also reports what it cannot judge in 
 heki resolves to no function (`HANDLERS[kind](...)` on a table something changes, a parameter
 called, a function a worker or a builtin is handed to run, `pool.submit(job, x)` of an
 unannotated `job`), a function it does not model (`eval`, a body too large) or whose body only a
-stub declares, and a write of an attribute `forbid-writes` names on an object of
+stub declares, an abstract method no project class implements, and a write of an attribute `forbid-writes` names on an object of
 unknown class or under a name computed at run time (`thing.required = True` of an unannotated
 `thing`, `setattr(thing, name, v)`. The report names the class when the object is an instance of
 a project class or its class object), a name computed at run time written in the namespace of a project module
@@ -386,12 +423,14 @@ No automatic fix.
     `pure-render:reads:DataModel.fields`, `pure-render:calls:GenerationStore.*`,
     `pure-render:reads-environment`, `pure-render:import-probes`,
     `pure-render:writes-environment-variables`,
-    `pure-render:mutates-params`), so a read and a write of one
+    `pure-render:mutates-params`, `pure-render:global-state`,
+    `pure-render:unknown:jinja2`), so a read and a write of one
     field are two reports.
   - `scopes`: modules, classes, or functions (dotted names or globs).
   - `exclude`: modules, classes, or functions every entry of `scopes` leaves out, with the code
     nested in them.
-  - `forbid`: `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`,
+  - `forbid`: `io`, `net`, `db`, `fs`, `subprocess`, `spawns`, `global-state`, `unknown`,
+    `pure`, `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`,
     `blocking-sync`, `sleep`, `blocking`, `mutates-params`, `reads-environment`,
     `reads-environment-variables`, `import-probes`, `writes-environment-variables`,
     `nondeterminism`.

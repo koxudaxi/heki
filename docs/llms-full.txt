@@ -653,10 +653,11 @@ such as `Cart.add`, or `path.py:LINE`:
 $ heki inspect app.store.Cart.add
 Cart.add  (app.store)
   app/store.py:10-13  method
-  impure: effects, changes_self, changes_globals
+  impure: global-state, net, mutates-params
+    net  app/store.py:13 Cart.notify -> app/store.py:16 requests.post
 
 effects
-  blocking_net (called), 2 calls down, whenever it runs
+  net (blocking) (called), 2 calls down, whenever it runs
     app/store.py:13     Cart.notify
     app/store.py:16     requests.post
 
@@ -2836,13 +2837,11 @@ contracts' reports. Use it only when you want that, and record today's findings 
 first, so that only new ones fail. The [starter recipe](https://heki.koxudaxi.dev/adoption/#walls-for-a-team-or-a-coding-agent) has the whole file.
 
 A project of any domain can start from three walls: each package entered only through its
-`__init__.py`, process and sleep calls kept in one wrapper module, and a core that neither blocks
-nor reads the clock or a random value through the calls heki tags
-([Values that change from run to run](https://heki.koxudaxi.dev/contracts/effects/#values-that-change-from-run-to-run)
-lists them and the forms left out, such as `time.localtime()`). Replace `app` and the names with
-yours, and record what already crosses the walls with `heki check --update-baseline`. A baseline
-that exists already refuses the new findings: record them into it with `--record-contract` and
-each wall's name (`heki check --update-baseline --record-contract package-entries
+`__init__.py`, process and sleep calls kept in one wrapper module, and a core of pure functions
+that does I/O through its ports alone ([A pure core](https://heki.koxudaxi.dev/contracts/effects/#a-pure-core)).
+Replace `app` and the names with yours, and record what already crosses the walls with
+`heki check --update-baseline`. A baseline that exists already refuses the new findings: record
+them into it with `--record-contract` and each wall's name (`heki check --update-baseline --record-contract package-entries
 --record-contract process-and-sleep --record-contract core-is-pure`,
 [Ratchet baselines](https://heki.koxudaxi.dev/adoption/#ratchet-baselines)).
 
@@ -2865,7 +2864,9 @@ message = "run commands with app.system.run_command() and wait with app.system.w
 [[effect-boundaries]]
 name = "core-is-pure"
 scopes = ["app.core.*"]
-forbid = ["blocking", "nondeterminism"]
+exclude = ["app.core.ports"]
+forbid = ["pure"]
+allow-calls = ["app.core.ports.*"]
 message = "pass the time and the data in as arguments: app.core computes, its callers do the I/O"
 ```
 
@@ -2879,10 +2880,13 @@ message = "pass the time and the data in as arguments: app.core computes, its ca
   ([How contracts apply](https://heki.koxudaxi.dev/contracts/advanced/#how-contracts-apply)). A legacy
   API goes into a contract the same way, with its replacement in the `message`
   ([Stop new calls of a legacy API](https://heki.koxudaxi.dev/adoption/#stop-new-calls-of-a-legacy-api)).
-- `blocking` covers the network, the database, files, subprocesses, lock waits, and `sleep`, and
-  `nondeterminism` the clock and random values ([`effect-boundaries`](https://heki.koxudaxi.dev/contracts/effects/#effect-boundaries)).
-  A core function that calls `app.system.wait()` is still reported: `call-owners` decides who
-  may call `time.sleep`, and the boundary what the core may reach.
+- `pure` covers I/O of every kind, awaited or not, starting a thread, a process or a task,
+  changing a parameter or a global, reading the environment, the clock or a random value, and the
+  calls heki cannot follow ([the tokens](https://heki.koxudaxi.dev/contracts/effects/#effect-boundaries)).
+  `app.core.ports` holds the protocols of the core, whose implementations live outside it. A
+  project that is not there yet starts with `forbid = ["io"]`, which leaves out the calls heki
+  does not know. A core function that calls `app.system.wait()` is still reported: `call-owners`
+  decides who may call `time.sleep`, and the boundary what the core may reach.
 
 ### Keep the walls thin
 
@@ -3219,7 +3223,7 @@ $ printf '%s\n' app.users.load_user 'app.orders.*' | heki inspect - --output-for
 | `effects` | the network, database, file, subprocess, sleep, and lock waits it reaches, and the clients and queries it creates, each with the shortest call chain |
 | `starts` | the processes and threads it starts, itself or through calls (`party`: `process`, `thread`, or `thread_or_process` for a pool that may run either), each with the library call, the call chain, what the call hands the party (`argv`, `env`, `cwd`, `target`: the variable's name or the expression, and the parameters it may be), whether the call waits for it (`waits`), and what the function making the call does with the object ending it (`handle`: the calls there ending it, `with` for the end of a `with` over it, `returned_as` `result` or `result[i]`, and `kept_in` attributes and globals) |
 | `waits` | the waits it reaches whose library call takes a timeout (a lock's `acquire`, `Event.wait`, `Queue.get`, `Future.result`, `Popen.wait`, `subprocess.run`), itself or through calls, each with the library call, the call chain, and where the timeout comes from (`timeout.source`: `absent` when the call leaves it out or passes `None` and waits without a limit, `constant` for a literal or a module constant, `parameter` for a parameter of the function as it is on every path, `derived` for a value computed from its parameters or replaced on some path (`if timeout is None: timeout = 5`), `deadline` for a value computed from a local holding a clock reading plus a budget (`deadline = time.monotonic() + timeout`), and `other`, also for a value computed from a constant or a default up the chain), followed up the chain through the parameters it is, with the parameters (`params`), the deadline's name (`deadline`), the value as written (`text`; `default` when it is the default of a parameter the call leaves out), and the call deciding it (`path`, `line`). Through callees, one wait per kind of effect, the one `effects` shows. Opt-in: computed only for `heki inspect`; no rule reads it |
-| `changes` | the parameters, `self` attributes, other objects' attributes, module globals, and closure cells it changes, directly or through calls, with the call chain to the change |
+| `changes` | the parameters, `self` attributes, other objects' attributes, module globals, and closure cells it changes, directly or through calls, with the call chain to the change. A parameter that only the search of `purity` finds changed has an empty `what` |
 | `retains` | the parameters it stores where they outlive the call |
 | `only_reads` | its parameters annotated with a mutable container (`list`, `dict`, `set`), those it and every function it hands them to only read (no change, no store, every call resolved), those whose uses the read-only type (`Sequence`, `Mapping`, `AbstractSet`) allows, those whose name it binds once, and, by parameter it only reads, the kinds of read that reach the object here and in the functions it is handed to (`reads`). These are the function's facts: `heki recommend` also checks that no project subclass of the argument's class changes it in one of those reads, so a parameter listed here is no proof that every override only reads |
 | `returns` | whether its result is a new object, a parameter, or state that outlives the call |
@@ -3228,7 +3232,7 @@ $ printf '%s\n' app.users.load_user 'app.orders.*' | heki inspect - --output-for
 | `imports` | the modules it may import when it runs, itself or in the functions its calls run: an `import` statement in a function body, and a call the [catalog](https://heki.koxudaxi.dev/configuration/#ecosystem-knowledge-toolhekiecosystem) lists as importing a module by name (`importlib.import_module`, `__import__`), each with the shortest call chain. `module` names the module, or the start of its name and `*` where the code fixes only that (`pkg.plugins.*` of `f"pkg.plugins.{name}"`). `param` names the parameter whose value names it instead, which each call decides: a caller passing a string constant names the module, one passing its own parameter hands it on. A module whose name heki cannot tell has neither. `keys` lists the keys of `sys.modules` the import sets, the module's name and each package's above it, top-level first, each but the first also bound as an attribute of the one before it. `by` is the import (`import` for a statement), `at` its place, and `chain` the calls to the function holding it. A `from` import lists the package it names, not a submodule it may load. An import under `if TYPE_CHECKING:` or in a module body, and a call that runs in a worker, are not listed. `more` says it may import more: past 16 modules, or in a call cycle past its pass limit. Not an effect and no reason for `impure`. Opt-in: computed only for `heki inspect` and the language server |
 | `slots` | for a method, what the project stores into the containers the attributes of its class's instances hold, by attribute and part (`items` of a list, deque or set, `values` of a dict, or the value under one string-literal key), with the classes stored and the place of each store; no classes when a store adds a value heki gives no class, or more than 3 classes. An annotation naming item types (`list[Any]`) does not hide the stores. Absent for none. Opt-in: computed only for `heki inspect` and `heki recommend` |
 | `patches` | the function's own calls of library rows that change state a test or a scope undoes later (`monkeypatch.setattr`, `delitem`, `setenv`, `syspath_prepend`, `chdir`, `context()`), each with the call, its place, what it changes (`target`, and `key` when the call spells it as a string), `undo` (`old-value`: the old value, or its absence, is recorded whatever it was; `if-present`: recorded only when the name is present, so a delete of an absent name with `raising=False` (`raising_false`) records nothing and what code adds under that name afterwards stays; `whole`: the whole container is restored; `scope`: every call on the object the block yields is undone when it exits). Absent for none |
-| `purity` | `pure`, `impure` with the reasons (`starts_processes` and `starts_threads` among them), or `unknown` with the reasons. Whatever the verdict, the functions below it whose calls heki cannot resolve, nearest first, each with the call chain to it, and what the verdict assumes |
+| `purity` | `pure`, `impure` or `unknown`. `because` holds the reasons in the words of an [`effect-boundaries`](https://heki.koxudaxi.dev/contracts/effects/#a-pure-core) contract with `forbid = ["pure"]`: `net`, `global-state`, `mutates-params`, `reads-environment`, `nondeterminism`, then what heki does not know, `unknown:<library>` and `unresolved-calls`. `evidence` has the call (`call`), its place (`at`) and the call chain (`chain`) to each of them (`target`). `no-body` stands alone, for an abstract function or one only a stub declares. Whatever the verdict, the functions below it whose calls heki cannot resolve, nearest first, each with the call chain to it, and what the verdict assumes |
 | `callees` | the project functions its calls run, in the order of the calls, each with the place of the call and `candidates`, how many functions the call may run (1: heki resolved it to that function alone. A call of a method subclasses override lists each of them). Calls heki cannot resolve and library calls are not in it (`purity.unknown_reach`, `effects`) |
 | `callers` | who calls it, whether in a loop. For a pytest fixture, also the tests and fixtures pytest calls it for (`fixture`: the name they request, and `by` a `parameter`, a `usefixtures` mark, or an `autouse` fixture in their scope), as pytest looks the names up from each test, the fixtures' too. With `--callers`, transitively |
 | `reports` | what `heki check` reports in it. With `--callers`, also above it |
@@ -3251,11 +3255,17 @@ $ printf '%s\n' app.users.load_user 'app.orders.*' | heki inspect - --output-for
   ambiguous). A name that names no single function takes its place in the array as the error
   object it prints alone, the others are still reported, and the exit code is 2. No names give
   an empty array.
-- `pure` means heki found no effect and no change of an input or of shared state, and resolved
-  every call below. Standard-library functions the
+- `pure` means that a [`pure` effect boundary](https://heki.koxudaxi.dev/contracts/effects/#a-pure-core) around the
+  function would report nothing: heki found no I/O, no start of a thread, a process or a task, no
+  change of an input or of state from before the call, and no read of the environment, the clock
+  or a random value, and resolved every call below. The verdict and the boundary are one search.
+  Neither reads the guards of a callee, so a function that hands a callee an `io.StringIO` is
+  `impure` when the callee opens a file for a path. `effects` leaves that call out.
+- Standard-library functions that the
   [catalog](https://heki.koxudaxi.dev/configuration/#ecosystem-knowledge-toolhekiecosystem) does not list count as having
-  no effects. A call of another library's function the catalog does not list leaves the verdict
-  `unknown` (`uncatalogued_calls`), in the function and in every caller it runs in.
+  no effects, but for those of a module that does I/O. A call of one of these, or of another
+  library's function the catalog does not list, leaves the verdict `unknown`
+  (`unknown:<library>`), in the function and in every caller it runs in.
 - Constructing an object changes no existing one: `changes.class_attrs` marks the writes of an
   object under construction `fresh`, and the text form leaves them out. Such an object is one the
   function allocates and fills, or the `self` of a class's own initialization, written by the
@@ -4325,7 +4335,7 @@ app/render.py:5:19: EFF201 (effect-boundary-violation) [error, heuristic] `rende
 Found 1 error(s) in 3 file(s) (1 heuristic).
 ```
 
-The run exits with code 1. `forbid` takes tokens such as `blocking`, `blocking-net`, `blocking-db`, `sleep`, `mutates-params`, `reads-environment`, `reads-environment-variables` (its part reading the environment variables), `import-probes`, `writes-environment-variables` (calling `os.putenv`, or changing an entry of `os.environ`, directly, through a callee, or with `monkeypatch.setenv`), and `nondeterminism` (calling what reads the clock or draws a random value, such as `datetime.datetime.now` or `uuid.uuid4`). An `importlib.import_module` call reads no environment when every name it may take is one of the project's modules: a string constant, a value of a module's table of strings (`_LOADERS[kind]`), or a string the parameter's `Literal` annotation allows. [`effect-boundaries`](https://heki.koxudaxi.dev/contracts/effects/#effect-boundaries) lists them all with their extra keys.
+The run exits with code 1. `forbid` takes tokens such as `pure`, `io`, `net`, `spawns`, `global-state`, `unknown`, `blocking`, `blocking-net`, `blocking-db`, `sleep`, `mutates-params`, `reads-environment`, `reads-environment-variables` (its part reading the environment variables), `import-probes`, `writes-environment-variables` (calling `os.putenv`, or changing an entry of `os.environ`, directly, through a callee, or with `monkeypatch.setenv`), and `nondeterminism` (calling what reads the clock or draws a random value, such as `datetime.datetime.now` or `uuid.uuid4`). An `importlib.import_module` call reads no environment when every name it may take is one of the project's modules: a string constant, a value of a module's table of strings (`_LOADERS[kind]`), or a string the parameter's `Literal` annotation allows. [`effect-boundaries`](https://heki.koxudaxi.dev/contracts/effects/#effect-boundaries) lists them all with their extra keys.
 
 A blocking call in an `async def` that the boundary forbids and that `EFF101` or `EFF105` reports too has a report of each rule, each with its own tier, suppression comment and baseline entry. The `full` output shows the two as one entry where they go through the same calls ([Output Formats](https://heki.koxudaxi.dev/output-formats/#reports-at-one-place)). Tier: heuristic, contract ([`EFF201`](https://heki.koxudaxi.dev/rules/effect-boundary-violation/)).
 
@@ -4393,18 +4403,19 @@ The run exits with code 1. When the new effect is intended, refresh the snapshot
 
 ## 🖨️ Writes to the output
 
-A warning, a log record, `print` and a printed traceback write to the program's output. A `write` call on `sys.stdout` or `sys.stderr` resolves through the stream class the stub declares, a blocking write. The ecosystem catalog gives these calls the effect `output` (`warnings.warn`, the `logging` functions and the members of `logging.Logger` and `logging.LoggerAdapter`, `pprint.pprint`, `traceback.print_exc`, ...). No rule reports it. `heki inspect` (experimental) shows it with the call chain, and a function that writes to the output is not pure: its verdict is `impure` with the reason `writes_output`, since calling it twice writes twice.
+A warning, a log record, `print` and a printed traceback write to the program's output. A `write` call on `sys.stdout` or `sys.stderr` resolves through the stream class the stub declares, a blocking write. The ecosystem catalog gives these calls the effect `output` (`warnings.warn`, the `logging` functions and the members of `logging.Logger` and `logging.LoggerAdapter`, `pprint.pprint`, `traceback.print_exc`, ...). An [`effect-boundaries`](https://heki.koxudaxi.dev/contracts/effects/#effect-boundaries) contract that forbids `io` or `pure` reports it. `heki inspect` (experimental) shows it with the call chain, and a function that writes to the output is not pure: its verdict is `impure` with the reason `output`, since calling it twice writes twice.
 
 ```text
 $ heki inspect app.jobs.retry_later
 retry_later  (app.jobs)
-  impure: writes_output
+  impure: output
+    output  app/jobs.py:6 warnings.warn
 
 effects
   output (called), directly, whenever it runs
 ```
 
-`heki check` does not compute the effect, and `heki snapshot` leaves it out, so `MUT103` does not report a function that starts to log. A library function can be given the effect with `[[tool.heki.ecosystem]]` and `effects = ["output"]` ([Configuration](https://heki.koxudaxi.dev/configuration/)).
+`heki check` computes the effect only for such a contract, and `heki snapshot` leaves it out, so `MUT103` does not report a function that starts to log. A library function can be given the effect with `[[tool.heki.ecosystem]]` and `effects = ["output"]` ([Configuration](https://heki.koxudaxi.dev/configuration/)).
 
 ## 🚀 Processes and threads a function starts
 
@@ -4428,7 +4439,9 @@ def start(module: str) -> tuple[subprocess.Popen[str], list[str]]:
 $ heki inspect app.runner.start
 start  (app.runner)
   app/runner.py:6-10  function
-  impure: starts_processes, starts_threads
+  impure: thread_start, subprocess
+    thread_start  app/runner.py:9 Thread.start
+    subprocess    app/runner.py:7 subprocess.Popen
 ...
 starts
   process (called), directly, argv [sys.executable, "-m", module], returned as result[0]
@@ -4437,9 +4450,9 @@ starts
     app/runner.py:9     Thread.start
 ```
 
-Each start names the library call, what the call hands the party (`argv`, `env`, `cwd`, or the `target` a thread runs) and what the function making the call does with the object ending the party: the `wait`, `communicate`, `join` or `shutdown` calls on it, the end of a `with` over it, a return (`result`, or `result[0]` for the first item of a returned tuple), or an attribute keeping it. A caller of `start` lists the same starts with the calls down to them. The verdict is `impure` with the reason `starts_processes` or `starts_threads`.
+Each start names the library call, what the call hands the party (`argv`, `env`, `cwd`, or the `target` a thread runs) and what the function making the call does with the object ending the party: the `wait`, `communicate`, `join` or `shutdown` calls on it, the end of a `with` over it, a return (`result`, or `result[0]` for the first item of a returned tuple), or an attribute keeping it. A caller of `start` lists the same starts with the calls down to them. The verdict is `impure` with the reason `process_start`, `thread_start` or `task_start`, or `subprocess` for a call that also counts as one.
 
-The catalog's `[[starts]]` rows list the calls that start one: `subprocess.Popen` and the calls that run a process and wait for it (`subprocess.run`, `os.system`, ...), `asyncio.create_subprocess_exec`, `os.fork`, `os.exec*`, `os.spawn*`, `os.posix_spawn`, `multiprocessing.Process.start`, `multiprocessing.Pool`, `threading.Thread.start`, `threading.Timer.start`, and the `submit` and `map` of the executors. No rule reports a start, and `effect-boundaries` has no `forbid` token for it. `DATA105` reads where the calls that wait hand back the party's output (`subprocess.run(...).stdout`, `subprocess.check_output(...)`) to follow the pathnames git lists there. `heki check` does not compute the starts, and `heki snapshot` leaves them out.
+The catalog's `[[starts]]` rows list the calls that start one: `subprocess.Popen` and the calls that run a process and wait for it (`subprocess.run`, `os.system`, ...), `asyncio.create_subprocess_exec`, `os.fork`, `os.exec*`, `os.spawn*`, `os.posix_spawn`, `multiprocessing.Process.start`, `multiprocessing.Pool`, `multiprocessing.Manager`, `threading.Thread.start`, `threading.Timer.start`, the `submit` and `map` of the executors, `asyncio.to_thread`, and the calls that start a background task (`asyncio.create_task`, `asyncio.TaskGroup.create_task`, the `start_soon` of AnyIO and Trio, `BackgroundTasks.add_task`), whose party is `task`. An `effect-boundaries` contract that forbids `spawns` or `pure` reports a start. `DATA105` reads where the calls that wait hand back the party's output (`subprocess.run(...).stdout`, `subprocess.check_output(...)`) to follow the pathnames git lists there. `heki check` computes the starts only for such a contract, and `heki snapshot` leaves them out.
 
 ## 👉 Next steps
 
@@ -6380,9 +6393,9 @@ These hold for `write-owners`, `read-owners`, and `call-owners`:
   call of the methods they run. A value stored on the instance calls nothing, and neither does
   an operation on a class object (its metaclass's method) or on a value of unknown class.
   Every rule that follows calls sees them, whichever rules are selected, and so do the effect
-  boundaries. Not followed: iteration (`for`, comprehensions,
-  unpacking, `list(x)`, and `in` on a class without `__contains__`), the reflected method of a
-  comparison's right operand, operators, f-strings, and `async with`.
+  boundaries. Only the effect boundaries follow a loop, a comprehension, `yield from`, `await`
+  and `async with`. Not followed: unpacking, `list(x)`, `in` on a class without `__contains__`,
+  the reflected method of a comparison's right operand, operators, and f-strings.
 - **`own-receiver = "allow"` allows the accesses through a method's own receiver.** An access is
   allowed when the function it is judged in (the function reported, or with `attribution =
   "lexical"` the function holding the access) is a method that is no static method, and the
@@ -6595,9 +6608,9 @@ forbid = ["reads-environment", "import-probes"]
 | `allow-writes` | `[]` | `Class.attr` writes (and `Class[*]` items) or attribute tables the boundary allows of those `forbid-writes` names. Needs `forbid-writes`. |
 | `allow-reads` | `[]` | `Class.attr` reads, attribute tables, names of a project module, or attributes of a module outside the project, the boundary allows of those `forbid-reads` names. Needs `forbid-reads`. |
 | `allow-calls` | `[]` | Functions, classes, modules, or ecosystem symbols whose effects are allowed: paths through them are not followed, and calls of them are no `forbid-calls` violation. A [function table](https://heki.koxudaxi.dev/contracts/advanced/#function-tables) names a method and its overrides in the project subclasses of a class (`{ subclasses-of = ["pkg.Base"], methods = "run" }`). A method of a protocol or of a base class allows the calls through a value typed with it ([Calls through a protocol or a base class](https://heki.koxudaxi.dev/contracts/effects/#calls-through-a-protocol-or-a-base-class)). |
-| `fresh-objects` | `"allow"` | `"allow"` or `"report"`: whether a write that constructs the object it writes (as in `write-owners`) counts as a write of the boundary. |
+| `fresh-objects` | `"allow"` | `"allow"` or `"report"`: whether a write that constructs the object it writes (as in `write-owners`) counts as a write of the boundary, and for `mutates-params` whether an initializer filling its own `self` changes a parameter. |
 | `references` | `"ignore"` | `"ignore"`, `"calls"`, `"calls-and-bases"`, or `"all"`, as for `call-owners`: whether a reference handing a `forbid-calls` entry on (and a class statement naming one among its bases, and any other use of its value) counts as a call of it. |
-| `unresolved` | `"ignore"` | `"ignore"` or `"report"`: whether the boundary also reports, under `EFF201`, what it cannot judge in its scopes' reach: a call heki resolves to no function (also a function a worker or a builtin is handed to run), a function it does not model (`eval`, a body too large) or whose body only a stub declares, a write of an attribute `forbid-writes` names on an object of unknown class or under a name computed at run time, and a read of one `forbid-reads` names on an object of unknown class, or under a name computed at run time (`getattr(x, name)`, a `__dict__` key heki cannot read, the `__dict__` used whole) on an object that may be of one of their classes. On an object of unknown class an entry ending in a glob (`Live._*`) matches only the names its classes have from project code, as an ownership target does ([Globs on objects of unknown class](https://heki.koxudaxi.dev/contracts/ownership/#globs-on-objects-of-unknown-class)). An access that `allow-writes` or `allow-reads` names for every class it may be of is allowed (`*.updated_at`), and a name computed at run time written in a project module's namespace (`vars(api).clear()`, `setattr(api, name, v)`) when an `allow-writes` entry names every name of that module (`pkg.api.*`). A call that may run more functions than heki follows (eight) is judged when `allow-calls` names every one of them. Each kind is one report per scope function, at the first one with its chain. The JSON output lists every site of a call or write report ([Output Formats](https://heki.koxudaxi.dev/output-formats/#what-an-effect-boundary-cannot-judge)). |
+| `unresolved` | `"ignore"`, with `pure` in `forbid` `"report"` | `"ignore"` or `"report"`: whether the boundary also reports, under `EFF201`, what it cannot judge in its scopes' reach: a call heki resolves to no function (also a function a worker or a builtin is handed to run), a function it does not model (`eval`, a body too large) or whose body only a stub declares, a call of an abstract method no project class implements, a write of an attribute `forbid-writes` names on an object of unknown class or under a name computed at run time, and a read of one `forbid-reads` names on an object of unknown class, or under a name computed at run time (`getattr(x, name)`, a `__dict__` key heki cannot read, the `__dict__` used whole) on an object that may be of one of their classes. On an object of unknown class an entry ending in a glob (`Live._*`) matches only the names its classes have from project code, as an ownership target does ([Globs on objects of unknown class](https://heki.koxudaxi.dev/contracts/ownership/#globs-on-objects-of-unknown-class)). An access that `allow-writes` or `allow-reads` names for every class it may be of is allowed (`*.updated_at`), and a name computed at run time written in a project module's namespace (`vars(api).clear()`, `setattr(api, name, v)`) when an `allow-writes` entry names every name of that module (`pkg.api.*`). A call that may run more functions than heki follows (eight) is judged when `allow-calls` names every one of them. Each kind is one report per scope function, at the first one with its chain. The JSON output lists every site of a call or write report ([Output Formats](https://heki.koxudaxi.dev/output-formats/#what-an-effect-boundary-cannot-judge)). |
 | `message` | none | The help of every report of the boundary. |
 | `fail` | `true` | `true`: the reports of this contract make `heki check` (and `--watch`) exit with code 1, whatever their tier and severity. `false` keeps the contract advisory. See [Failing on a contract](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract). |
 | `baseline` | `"allow"` | `"never"`: a [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) holds none of the reports of this contract. See [Keeping a contract out of the baseline](https://heki.koxudaxi.dev/contracts/governance/#keeping-a-contract-out-of-the-baseline). |
@@ -6605,14 +6618,26 @@ forbid = ["reads-environment", "import-probes"]
 
 | `forbid` token | Forbids |
 | -------------- | ------- |
+| `net`, `db`, `fs`, `subprocess` | a call that uses the network, a database, the file system, or a child process, on whichever thread and awaited or not: `requests.get`, `httpx.AsyncClient.get` and `asyncio.open_connection` are `net` |
+| `io` | the four, and waiting (`asyncio.sleep`, an `asyncio.Lock`), writing output (`print`, a log record, a warning), `blocking-sync`, and `sleep` |
+| `spawns` | starting code that runs on beside the function: a thread, a process, or a background task (`asyncio.create_task`, `TaskGroup.start_soon`, `BackgroundTasks.add_task`) |
+| `global-state` | changing state that was there before the call and is no parameter ([below](https://heki.koxudaxi.dev/contracts/effects/#state-from-before-the-call)) |
+| `unknown` | calling a library function the ecosystem catalog says nothing of ([below](https://heki.koxudaxi.dev/contracts/effects/#libraries-the-catalog-does-not-know)) |
+| `pure` | everything a pure function does not do ([below](https://heki.koxudaxi.dev/contracts/effects/#a-pure-core)): `io`, `spawns`, `global-state`, `unknown`, `mutates-params`, `reads-environment`, `import-probes`, `writes-environment-variables`, `nondeterminism`, and making a client (`httpx.AsyncClient()`). `unresolved` is then `"report"` unless the boundary sets it |
 | `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`, `blocking-sync`, `sleep` | that blocking effect, as the ecosystem catalog tags the calls: `requests.get` is `blocking-net`, `sqlite3.Connection.execute` `blocking-db`, `open` `blocking-fs`, `subprocess.run` `blocking-subprocess`, `threading.Lock.acquire` `blocking-sync`, `time.sleep` `sleep` |
 | `blocking` | all six blocking effects |
-| `mutates-params` | changing a parameter in place (for a method, `self` is a parameter) |
+| `mutates-params` | changing a parameter in place (for a method, `self` is a parameter). An `__init__` filling its own `self` counts only with `fresh-objects = "report"` |
 | `reads-environment` | reading the environment the program runs in: calling or reading what the ecosystem catalog tags `environment` (below), such as the environment variables, the platform, the interpreter, and the installed packages. It does not include import probes (`import-probes`) |
 | `reads-environment-variables` | reading the environment variables of the process, a part of `reads-environment`. That is a call of `os.getenv`, `os.getenvb`, `os.path.expandvars`, `os.path.expanduser`, `pathlib.Path.home`, `pathlib.Path.expanduser`, or `shutil.which`, and a read of `os.environ` or `os.environb` (an item, `get`, a loop over it, `in`, `copy`, `items`). Listed with `reads-environment`, these reads are reported once, under `reads-environment` |
 | `import-probes` | an import probe: an `import` inside a `try` with an `except` clause naming `ImportError` or `ModuleNotFoundError`, which finds out what is installed. A function's probes are one report under `import-probes`, apart from its other reads of the environment |
 | `writes-environment-variables` | changing the environment variables of the process: calling `os.putenv` or `os.unsetenv`, and changing an entry of `os.environ` or `os.environb` (below) |
 | `nondeterminism` | calling what gives a value that changes from run to run: the time of the call (`time.time`, `datetime.datetime.now`) or a random value (`random.random`, `uuid.uuid4`), as the ecosystem catalog tags them (below) |
+
+The tokens answer two questions. `net` asks whether a function does I/O at all, and
+`blocking-net` whether it holds the calling thread meanwhile. An awaited
+`httpx.AsyncClient.get` is `net` and not `blocking-net`. Code that must not do I/O forbids
+`io`, and code that runs on an event loop forbids `blocking`. A call both tokens name is one
+report, under `net`.
 
 A scope that must not use environment variables forbids `reads-environment-variables` and
 `writes-environment-variables`. `reads-environment` also forbids reading the platform, the
@@ -6649,8 +6674,151 @@ These are not seen by default:
   counts it.
 - a call heki resolves to no function (`fn()` of a parameter, `client.fetch()` on an object of
   unknown class) and a function it does not model (`eval`). `unresolved = "report"` reports them.
-- a call of a function outside the project that the ecosystem catalog does not tag, as in a
-  library heki does not know. No setting reports it.
+- an access of an attribute that runs code no call shows: a property with a setter or a deleter
+  (`order.status = "paid"`), a class with `__getattr__` or `__setattr__`, a descriptor.
+  `unresolved = "report"` reports it, and so does `pure`, but for a property whose functions only
+  read and store an attribute of the object.
+- a call of a function outside the project that the ecosystem catalog says nothing of, as in a
+  library heki does not know. The token `unknown` reports it, alone or as a part of `pure`.
+  `io` and `net` do not: under them, such a call passes without a word.
+
+These are not seen under any key:
+
+- what an access of an attribute runs on an object of unknown class, or under a name computed at
+  run time (`setattr(order, name, value)`). Annotate the parameter with its class.
+- a special method of the project that an operator (`a + b`), the right operand of a comparison, a
+  conversion to text or a number (`f"{order}"`, `int(order)`), a hash (`{order: 1}`) or an
+  unpacking (`first, last = rows`) runs, and one that a builtin runs on its arguments or their
+  items (`list(rows)`, `sorted(rows)`, `print(order)`). `heki inspect` does not see it either. What
+  `for`, a comprehension, `yield from`, `await`, `with` and `async with` run of the class of their
+  value is seen, and so is what [the other operations heki
+  follows](https://heki.koxudaxi.dev/contracts/ownership/#how-contracts-report) run.
+
+### A pure core
+
+`pure` keeps a package to functions that compute: what they give depends on their arguments
+alone, and a caller sees nothing else change. I/O comes in through ports, which `allow-calls`
+names:
+
+```toml
+[[tool.heki.effect-boundaries]]
+name = "core-is-pure"
+scopes = ["app.core.*"]
+exclude = ["app.core.ports"]
+forbid = ["pure"]
+allow-calls = ["app.core.ports.*"]
+```
+
+```python
+# app/core/ports.py
+class Orders(Protocol):
+    async def load(self, order_id: int) -> float: ...
+
+# app/rates.py
+RATES: dict[str, float] = {}
+
+async def rate(currency: str) -> float:
+    async with httpx.AsyncClient() as client:
+        response = await client.get(f"https://rates.example/{currency}")
+    RATES[currency] = float(response.text)
+    return RATES[currency]
+
+# app/core/service.py
+async def total(orders: Orders, order_id: int) -> float:
+    return await orders.load(order_id)
+
+async def total_in(orders: Orders, order_id: int, currency: str) -> float:
+    return await orders.load(order_id) * await rate(currency)
+```
+
+`total` is pure but for its port. `total_in` has one report for each thing it does:
+
+```text
+app/core/service.py:10:48: EFF201 [error, heuristic] `total_in` changes global state (`RATES` via `app.rates.rate`), which effect boundary `core-is-pure` forbids
+app/core/service.py:10:48: EFF201 [error, heuristic] `total_in` reaches net (`httpx.AsyncClient.get` via `app.rates.rate`), which effect boundary `core-is-pure` forbids
+app/core/service.py:10:48: EFF201 [error, heuristic] `total_in` makes a client (`httpx.AsyncClient` via `app.rates.rate`), which effect boundary `core-is-pure` forbids
+```
+
+- A port needs no implementation in the project: a call through it is allowed by the name the
+  protocol or the base class declares. A plain parameter that is called (`clock()`) has no name
+  to allow. Type it with a protocol, or set `unresolved = "ignore"`.
+- Allowing a function does not allow the methods of what it returns.
+  `allow-calls = ["builtins.open"]` still reports the `read` of the file.
+- `heki inspect` (experimental) judges one function the same way, without a contract
+  ([Coding agents](https://heki.koxudaxi.dev/coding-agents/#what-a-function-does-heki-inspect-experimental)).
+- In code that exists, most reports are of `unknown` and of calls heki cannot resolve. Start
+  with one package, allow the libraries it computes with, and keep the rest in a
+  [baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines).
+
+### State from before the call
+
+`global-state` forbids changing what a function neither makes nor is passed. A function that
+does so gives its caller a result it does not return:
+
+- a name of a module bound again under `global`, or through the module (`settings.debug = True`).
+- the object a module's name holds, changed in place (`REGISTRY[key] = value`,
+  `sys.path.append(d)`), also by a function it is handed to (`add_to(REGISTRY)`).
+- an attribute of a class (`Config.level = 2`, or a write through `cls` in a classmethod).
+- what an attribute of a class holds, also through an instance (`self.entries[key] = 1`), where the
+  class body binds the name (`entries = {}`) and no method gives the instance its own.
+- an object another function keeps and returns (`find(key).done = True` where `find` returns an
+  item of a table), also one that a coroutine gives, a generator yields, or a new list holds
+  (`for user in active_users(): user.seen = True`). The report says `an object it neither makes
+  nor is passed`.
+- an object heki cannot place, where a function changes the parameter that gets it. The report
+  says the same. An argument that lands in `*args` or `**kwargs`, or is unpacked with a star, is
+  not followed. Neither is an item (`map(add, rows)`), a default that is no literal
+  (`def add(row, into=[])`), what a helper calling its argument passes on, or what a generator or
+  a coroutine that runs past the call making it gets from a variable (`list(steps(ROWS))`).
+- the state of the process (`os.chdir`, `os.umask`, `locale.setlocale`), also by an API the
+  function is handed to (`pool.submit(os.chdir, d)` on a thread).
+
+No change of global state is a change of an object the call made, or of a parameter, which
+`mutates-params` forbids. A nested function that binds a variable of the enclosing one again
+(`nonlocal`) changes none either. One that changes the object such a variable holds changes what
+the enclosing function gave it: where `add` is nested in `fill(rows)` and runs `rows.append(r)`,
+`fill` changes its parameter `rows` once it calls `add`. Called by another function, `add` changes
+an object that function neither makes nor is passed. A module body fills the names of its own
+module, which counts for no change. A change of `os.environ` is reported under
+`writes-environment-variables` when the boundary forbids that too.
+
+heki does not see a change a library makes behind a call of its own (`random.seed`,
+`logging.getLogger().setLevel`), one of an object a library returns, or one made through a new
+object that keeps it (`Cart(items).add(1)`, where `add` appends to `items`).
+
+### Libraries the catalog does not know
+
+`unknown` reports a call of a library function heki has no entry for, once per scope function and
+library:
+
+```text
+`show` reaches a call of `jinja2` whose effects the ecosystem catalog does not give (`jinja2.Template` via `app.views.page`), which effect boundary `core` forbids
+```
+
+There are two ways to answer it. Say what one function does in
+[`[[tool.heki.ecosystem]]`](https://heki.koxudaxi.dev/configuration/#ecosystem-knowledge-toolhekiecosystem), with
+`effects = []` for nothing, or allow the whole library with `allow-calls = ["jinja2.*"]`. The
+second also allows the I/O of a library that does some, so the help offers it only for a
+library the catalog lists no I/O of.
+
+Of the standard library, only modules that do I/O (`asyncio`, `socket`, `urllib.request`,
+`sqlite3`, `gzip`) can be unknown, for a function without an entry. heki takes the functions of
+the others it has no entry for to do nothing.
+
+### What runs later
+
+A coroutine, a generator, a lazy iterator and an unstarted worker do nothing where they are
+made. An effect boundary counts what they do in the function that makes them, unless nothing in
+it reads the object again:
+
+- `def load(): return fetch()` of a coroutine function `fetch` does what `fetch` does, as
+  `await fetch()` and `asyncio.gather(fetch())` do. So does a function that returns a generator,
+  `map(f, xs)`, `Path.glob`, `asyncio.to_thread(work)` or `threading.Thread(target=work)`.
+- `rows()` as a statement of its own, or `t = threading.Thread(target=work)` with no use of `t`,
+  does nothing.
+- in another process, what a function reads and its I/O count. Its changes are those of a copy.
+- a function the standard library keeps to call later counts where it is handed over
+  (`loop.call_soon(work)`, `atexit.register(work)`, `ExitStack.callback(work)`).
 
 ### Calls through a protocol or a base class
 
@@ -8384,7 +8552,8 @@ Modules named one function at a time:
   it only lists the modules it allows, since it does not judge that one.
 - Unresolved counts the places that may be of the contract, where heki cannot tell the type of the
   object, or the module an import loads, and what an effect boundary cannot judge in the code its
-  scopes reach. They are the places it would report with
+  scopes reach, with the calls of the libraries heki knows nothing of where it forbids `unknown` or
+  `pure`. They are the places it would report with
   `unresolved = "report"`, whatever its `unresolved` says, so the number is an upper bound: such an
   object may be of another class. Annotations move places from Unresolved to Checked. A place in a
   helper that one caller hands a typed object and another an untyped one is in both. So is, with
@@ -11461,8 +11630,8 @@ excluded = true               # never reported
 | Key | Meaning |
 | --- | ------- |
 | `symbol` | Fully qualified function or method name (`package.module.Class.method`). |
-| `effects` | Any of `blocking_net`, `blocking_db`, `blocking_subprocess`, `blocking_sync`, `sleep`, `blocking_fs`, `unpooled_client_alloc`, `db_query`, `quadratic_realloc`, `checkpoint` (an await where a cancelled AnyIO or Trio scope raises, `EFF118`), `output` (a warning, a log record, `print`, a write to `sys.stdout` or `sys.stderr`; `heki inspect` shows it, no rule reads it). |
-| `async-safe` | Safe to call from `async def`: it never blocks the event loop, so the blocking effects in `effects` are ignored (`db_query` and `unpooled_client_alloc` still count in loops). |
+| `effects` | Any of `blocking_net`, `blocking_db`, `blocking_subprocess`, `blocking_sync`, `sleep`, `blocking_fs`, `unpooled_client_alloc`, `db_query`, `quadratic_realloc`, `checkpoint` (an await where a cancelled AnyIO or Trio scope raises, `EFF118`), and what an [`effect-boundaries`](https://heki.koxudaxi.dev/contracts/effects/#effect-boundaries) contract and `heki inspect` read: `net`, `db`, `fs`, `subprocess` (what the call uses, blocking or not), `wait` (it waits without I/O of its own), and `output` (a warning, a log record, `print`, a write to `sys.stdout` or `sys.stderr`). A blocking effect implies the one without `blocking_`. `effects = []` says the call does nothing of all this. An entry for a library function that leaves `effects` out does not say what the call does, so the token `unknown` still reports it. |
+| `async-safe` | Safe to call from `async def`: it never blocks the event loop, so the blocking effects in `effects` are ignored (`db_query` and `unpooled_client_alloc` still count in loops, and `net`, `db`, `fs`, `subprocess` and `wait` for the contracts that forbid them). |
 | `offloads-blocking-arg` | Index of the callable argument this function runs on another thread (the receiver is not counted). |
 | `excluded` | Never reported (logging and similar). Of its effects the call keeps only `output`. |
 | `copy-sanitizer` | Returns a copy of its first argument (or receiver), ending `MUT202` protection: `"deep"` copies everything below it too; `"shallow"` (or `true`) copies only the object itself, so the values below it stay protected. |
@@ -13158,7 +13327,11 @@ without `sites` stands for one site. A call has:
   `computed-name`, `too-many-implementations`, `unknown-member`, or `untyped-value`. For a call
   of a function whose body heki does not model (`eval`, a body too large), `unmodeled-body`. For
   one only a stub declares, `stub-body`. A scope function whose own body is one of these is
-  listed at its definition, as its own `function` and `callee`.
+  listed at its definition, as its own `function` and `callee`. For a method no project class
+  implements, `unimplemented-method`. For an access of an attribute that runs code heki does not
+  follow (a property with a setter), `attribute-access`, with the attribute as `callee`. A report
+  of the token `unknown` (`<boundary>:unknown:<library>`)
+  lists its calls the same way, with the reason `uncatalogued`.
 - `parameter`: the parameter a reason is about (`unannotated-parameter`, `lambda-parameter`, `unpassed-lambda-parameter`, `unresolved-annotation`),
   else `null`.
 
@@ -14937,6 +15110,10 @@ Catalog lookups are exact. These contribute no effect until you add them with
   `client["app"]["users"]`, Django's related managers (`question.choice_set`, a many-to-many
   field read on an instance).
 
+An effect boundary that forbids `unknown` or `pure` reports the calls of library functions the
+catalog says nothing of ([Libraries the catalog does not
+know](https://heki.koxudaxi.dev/contracts/effects/#libraries-the-catalog-does-not-know)).
+
 Django's `Model.objects` is a `Manager` (a `[[class_attributes]]` row of the catalog): reading
 it on a model class, or on `cls` or `type(self)`, gives the manager Django adds to a model that
 declares none, and a name the model's body binds to a manager it declares (`objects =
@@ -15004,7 +15181,8 @@ A generator's body runs where it is iterated:
 - A coroutine runs where it is awaited; one only scheduled (`asyncio.create_task`) is checked on
   its own.
 - Iterating an object runs its class's `__iter__` only for classes the catalog lists (a
-  SQLAlchemy `Query`). The `__iter__` methods of project classes are not followed.
+  SQLAlchemy `Query`). Only effect boundaries follow the `__iter__` of a project class, and only
+  in a loop, a comprehension or a `yield from`.
 
 ### Guards
 
