@@ -94,6 +94,71 @@ def by_one(items, size=1):
         yield items[i : i + size]
 
 
+def offsets(items, size):
+    for i in range(0, len(items), size):
+        yield i
+
+
+def copied(items, size):
+    for chunk in batched(items, size):
+        yield list(chunk)
+
+
+def by_keyword(items, size):
+    return batched(items, n=size)
+
+
+def every_nth(items, size):
+    for i in range(0, len(items), size):
+        yield items[i]
+
+
+def every_nth_listed(items, size):
+    return [items[i] for i in range(0, len(items), size)]
+
+
+def every_nth_later(items, size):
+    return (items[i] for i in range(0, len(items), size))
+
+
+def every_nth_kept(items, size):
+    return tuple(items[i] for i in range(0, len(items), size))
+
+
+def every_nth_appended(items, size):
+    out = []
+    for i in range(0, len(items), size):
+        out.append(items[i])
+    return out
+
+
+def cut_later(items, size):
+    if not items:
+        return []
+    return (items[i : i + size] for i in range(0, len(items), size))
+
+
+def joined(items, size, lazy):
+    if lazy:
+        out = (items[i : i + size] for i in range(0, len(items), size))
+    else:
+        out = [items[i : i + size] for i in range(0, len(items), size)]
+    return out
+
+
+def counted(items, size):
+    for chunk in batched(items, size):
+        yield len(chunk)
+
+
+def one_by_library(items):
+    yield from batched(items, 1)
+
+
+def one_by_keyword(items):
+    return batched(items, n=1)
+
+
 def two_steps(items, first, second):
     for i in range(0, len(items), first):
         yield items[i : i + first]
@@ -290,6 +355,7 @@ fn a_while_loop_a_batch_and_a_database_in_the_process_are_kept_out() {
         "[ids[i : i + 9] for i in range(0, len(ids), 9)]",
         "itertools.batched(ids, 500)",
         "more_itertools.chunked(ids, 500)",
+        "more_itertools.chunked(ids, n=500)",
         "range(n, 0, -9223372036854775807 - 1)",
     ] {
         kept_out(&loop_over(items), "batches");
@@ -301,9 +367,15 @@ fn a_while_loop_a_batch_and_a_database_in_the_process_are_kept_out() {
         let (d, _) = report(&body.replace("load()", "ids"));
         assert_eq!(d["certainty"], "exact");
     }
-    // A step of one is no batch.
+    // A step or a size of one is no batch.
     let every = format!("every iteration sends a database statement: `{EXECUTE}`");
-    shown(&loop_over("range(0, n, 1)"), &every);
+    for items in [
+        "range(0, n, 1)",
+        "itertools.batched(ids, 1)",
+        "itertools.batched(ids, n=1)",
+    ] {
+        shown(&loop_over(items), &every);
+    }
 }
 
 /// `for x in <items>:` with the module of [`BATCHES`] as `batches`.
@@ -331,9 +403,19 @@ fn a_helper_giving_batches_is_kept_out() {
         "batches.passed_on(ids, 500)",
         "batches.Chunker().chunks(ids, 500)",
         "batches.by_one(ids, 500)",
+        "batches.offsets(ids, 500)",
+        "batches.copied(ids, 500)",
+        "batches.by_keyword(ids, 500)",
+        "batches.cut_later(ids, 500)",
+        "batches.joined(ids, 500, True)",
     ] {
         kept_out(&loop_over_batches(items), "batches");
     }
+    let spaced = "def spaced(items, size):\n    for i in range (0, len(items), size):\n        yield items[i : i + size]\n\n\n";
+    kept_out(
+        &format!("{spaced}{}", loop_over("spaced(ids, 500)")),
+        "batches",
+    );
     let body = "from sqlalchemy.ext.asyncio import AsyncSession\nfrom app.batches import later\n\n\nasync def run(db: AsyncSession, ids: list[int]) -> None:\n    async for x in later(ids, size=500):\n        await db.execute(select(x))\n";
     kept_out(body, "batches");
 }
@@ -355,6 +437,15 @@ fn a_helper_giving_single_items_stays_exact() {
         "batches.nothing_given(ids)",
         "batches.of_two(ids, n)",
         "batches.twice(ids, 500)",
+        "batches.every_nth(ids, 500)",
+        "batches.every_nth_listed(ids, 500)",
+        "batches.every_nth_later(ids, 500)",
+        "batches.every_nth_kept(ids, 500)",
+        "batches.every_nth_appended(ids, 500)",
+        "batches.counted(ids, 500)",
+        "batches.one_by_library(ids)",
+        "batches.one_by_keyword(ids)",
+        "batches.by_keyword(ids, 1)",
     ] {
         shown(&loop_over_batches(items), &every);
     }

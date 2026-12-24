@@ -16,8 +16,8 @@ use heki_ir::{
 };
 use serde::{Deserialize, Serialize};
 
-/// The library calls whose items are batches of the items they are passed.
-pub const BATCHING_CALLS: &[&str] = &[
+/// The library calls whose items are batches of the items they are passed, `n` in each.
+const BATCHING_CALLS: &[&str] = &[
     "itertools.batched",
     "more_itertools.batched",
     "more_itertools.chunked",
@@ -35,6 +35,18 @@ pub struct Batches {
     pub size: Option<(u8, bool)>,
 }
 
+/// The size of the batches the call `inst` of the library function `symbol` gives, unless
+/// `fixed_int`, the integers the calling function fixes, says they hold one item each.
+pub fn batch_size(
+    symbol: &str,
+    inst: &Inst,
+    fixed_int: impl Fn(VarId) -> Option<i64>,
+) -> Option<VarId> {
+    let (_, args, kwargs, star_from) = call_operands(&inst.kind)?;
+    let size = Passed::new(args, kwargs, star_from).bound_argument(1, |name| name == "n")?;
+    (BATCHING_CALLS.contains(&symbol) && !fixed_int(size).is_some_and(is_one)).then_some(size)
+}
+
 /// A step or a size with which the items come one by one.
 fn is_one(n: i64) -> bool {
     matches!(n, 1 | -1)
@@ -50,8 +62,8 @@ pub(super) struct Batching<'r, 'i> {
 
 impl Batching<'_, '_> {
     /// [`super::ReturnFact::batches`] of the definition: each returned value steps through batches, or
-    /// each `yield` gives one, all of one size. A single item among them (`yield xs[0]`) or the
-    /// items of a batch (`yield from xs[i : i + n]`) give no fact.
+    /// each `yield` gives one, all of one size. A single item (`yield xs[0]`, `[xs[i] for i in
+    /// range(0, len(xs), n)]`) or the items of a batch (`yield from xs[i : i + n]`) give no fact.
     pub(super) fn read(&self) -> Option<Batches> {
         let budget = Budget::of_function("resolver::batches", self.f);
         let ix = self.origins.index(self.f.id);
@@ -61,12 +73,11 @@ impl Batching<'_, '_> {
                 for inst in &block.insts {
                     match &inst.kind {
                         InstKind::Yield { value, .. } => {
-                            let around = ix.shape.innermost(block.id);
-                            let steps = (around.and_then(|lp| ix.loop_iterable(lp)))
-                                .and_then(|items| self.steps_through(&budget, items));
-                            match steps {
-                                Some(found) => sizes.extend(found),
-                                None => sizes.push(self.takes_several(&ix, (*value)?)?),
+                            let inst = copied(&ix, (*value)?)?;
+                            let around = ix.shape.innermost(block.id).filter(|_| is_cut(inst));
+                            match around.and_then(|lp| ix.loop_iterable(lp)) {
+                                Some(items) => sizes.extend(self.steps_through(&budget, items)?),
+                                None => sizes.push(self.takes_several(&ix, inst)?),
                             }
                         }
                         InstKind::YieldFrom { value, .. } => {
@@ -78,6 +89,13 @@ impl Batching<'_, '_> {
             }
         } else {
             for value in returned_values(self.decls, self.f)? {
+                let by = match copied(&ix, value).map(|i| &i.kind) {
+                    Some(InstKind::MakeGenExpr { func_id, .. }) => (*func_id)?,
+                    _ => self.f.id,
+                };
+                if !self.gathers_cuts(by) {
+                    return None;
+                }
                 sizes.extend(self.steps_through(&budget, value)?);
             }
         }
@@ -85,6 +103,23 @@ impl Batching<'_, '_> {
         rest.iter()
             .all(|s| s == size)
             .then_some(Batches { size: *size })
+    }
+
+    /// Whether each item the function `g` appends to a list, as a list comprehension does, or a
+    /// generator expression gives is a batch where the loop around it steps through batches.
+    fn gathers_cuts(&self, g: FunctionId) -> bool {
+        let ix = self.origins.index(g);
+        let mut insts = ix.f.blocks.iter().flat_map(|b| &b.insts);
+        insts.all(|inst| {
+            let item = match &inst.kind {
+                InstKind::Yield { value, .. } => *value,
+                InstKind::MethodCall { method, args, .. } if method == "append" => {
+                    args.first().copied()
+                }
+                _ => return true,
+            };
+            item.and_then(|v| copied(&ix, v)).is_some_and(is_cut)
+        })
     }
 
     /// The sizes of the batches a loop over `items` steps through, when each of its items is one.
@@ -106,21 +141,13 @@ impl Batching<'_, '_> {
             return Some(self.size_param(g.id, step));
         }
         let ix = self.origins.index(g.id);
-        let (callee, args) = self.imported_call(&ix, inst)?;
-        let size = || self.size_param(g.id, *args.get(1)?);
-        BATCHING_CALLS.contains(&callee.as_str()).then(size)
+        let (callee, _) = self.imported_call(&ix, inst)?;
+        let size = batch_size(&callee, inst, |v| ix.fixed_int(v))?;
+        Some(self.size_param(g.id, size))
     }
 
-    /// The size of the batch `value` is: `islice(items, n)` with another `n` than 1, or a list or
-    /// tuple of one (`while chunk := list(islice(items, n))`).
-    fn takes_several(&self, ix: &FnIndex<'_>, value: VarId) -> Option<Option<(u8, bool)>> {
-        let made = |v: VarId| ix.shape.inst(ix.shape.copy_root(v));
-        let mut inst = made(value)?;
-        if let InstKind::Call { callee, args, .. } = &inst.kind
-            && matches!(callee.as_str(), "list" | "tuple")
-        {
-            inst = made(*args.first()?)?;
-        }
+    /// The size of the batch `inst` gives: `islice(items, n)` with another `n` than 1.
+    fn takes_several(&self, ix: &FnIndex<'_>, inst: &Inst) -> Option<Option<(u8, bool)>> {
         let (callee, args) = self.imported_call(ix, inst)?;
         let [_, size] = *args else {
             return None;
@@ -157,6 +184,26 @@ impl Batching<'_, '_> {
             at,
             matches!(default, Some(ConstLiteral::Int(n)) if is_one(*n)),
         ))
+    }
+}
+
+/// Whether `inst` gives a slice, or the item of a loop.
+fn is_cut(inst: &Inst) -> bool {
+    matches!(
+        inst.kind,
+        InstKind::SubscriptLoad { is_slice: true, .. } | InstKind::IterNext { .. }
+    )
+}
+
+/// What makes `value`, or the value a list or tuple of its items copies (`while chunk :=
+/// list(islice(items, n))`).
+fn copied<'i>(ix: &FnIndex<'i>, value: VarId) -> Option<&'i Inst> {
+    let made = |v: VarId| ix.shape.inst(ix.shape.copy_root(v));
+    match &made(value)?.kind {
+        InstKind::Call { callee, args, .. } if matches!(callee.as_str(), "list" | "tuple") => {
+            made(*args.first()?)
+        }
+        _ => made(value),
     }
 }
 

@@ -868,7 +868,7 @@ pub(super) fn record_return_facts(
     let mut batches: FxHashMap<&str, Option<Batches>> = FxHashMap::default();
     // What every batch is cut with: a `range` with a step, or a function of `itertools` or
     // `more_itertools`.
-    let may_batch = ["range(", "itertools"]
+    let may_batch = ["range", "itertools"]
         .iter()
         .any(|cut| input.source.contains(cut));
     for f in input

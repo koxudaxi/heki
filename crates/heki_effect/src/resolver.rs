@@ -58,7 +58,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
 mod batches;
-pub use batches::{BATCHING_CALLS, Batches};
+pub use batches::{Batches, batch_size};
 mod binding;
 mod chained_methods;
 mod class_access;

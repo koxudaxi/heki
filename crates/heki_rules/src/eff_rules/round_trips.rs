@@ -4,7 +4,7 @@
 
 use crate::mut_rules::CallInst;
 use crate::premises::{self, ConditionCause};
-use heki_effect::resolver::{BATCHING_CALLS, Callee, Val};
+use heki_effect::resolver::{Callee, Val, batch_size};
 use heki_effect::{CallHop, TypeCtx};
 use heki_ir::walk::{Answer, Budget};
 use heki_ir::{FunctionId, ItemOrigin, ItemOrigins, ItemSource};
@@ -54,13 +54,12 @@ fn cause_of(
         let class = tcx.project.canonical(class);
         return (tcx.project.is_enumeration(&class)).then_some(&premises::ROUND_TRIPS_FIXED);
     }
+    let ix = origins.index(origin.function);
+    let fixed_int = |v| ix.fixed_int(v);
     let batches = origins.batch_step(origin.function, inst).is_some()
         || CallInst::of(&inst.kind).is_some_and(|call| match call.callee(tcx, &types) {
-            Callee::External(symbol) => BATCHING_CALLS.contains(&symbol.as_str()),
-            Callee::Project(keys, binds_recv) => {
-                let ix = origins.index(origin.function);
-                tcx.gives_batches((&keys, binds_recv), inst, |v| ix.fixed_int(v))
-            }
+            Callee::External(symbol) => batch_size(&symbol, inst, fixed_int).is_some(),
+            Callee::Project(keys, binds) => tcx.gives_batches((&keys, binds), inst, fixed_int),
             Callee::TooMany(_) | Callee::Unresolved => false,
         });
     batches.then_some(&premises::BATCHES)
