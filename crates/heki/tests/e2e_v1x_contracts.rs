@@ -398,7 +398,9 @@ fn mut203_reads_aliases_getattr_dict_and_private_delegation() {
     assert!(
         diags.iter().all(|d| d["help"]
             == "read children through GenerationIndex instead; allowed readers of \
-                `Reference.children`: `pkg.model.GenerationIndex.kids`, `pkg.model.Sub2.dump`"),
+                `Reference.children`, as examples only: `pkg.model.GenerationIndex.kids`, \
+                `pkg.model.Sub2.dump`. When none does what this code means, add a function where \
+                the contract allows it, or ask the contract's owner"),
         "{diags:#?}"
     );
     assert_eq!(

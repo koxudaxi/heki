@@ -6,6 +6,7 @@
 
 mod coverage;
 pub(crate) mod sites;
+pub use crate::gates::reported_contracts;
 pub use sites::{ContractSites, allowing_nobody};
 
 use crate::allowance_uses::{AllowanceUses, Allowing, Contract, contracts};
@@ -16,7 +17,10 @@ use crate::project::ProjectEnv;
 use crate::selection::RuleSelection;
 use crate::unmatched::{UnmatchedEntry, matched_definitions};
 use crate::{CheckContext, RuleConfigError, contract_table_of_rule, has_glob_syntax};
-use heki_diagnostics::{BaselineVersion, Cell, EntryContract, RatchetBaseline, Stylesheet};
+use heki_diagnostics::{
+    BaselineVersion, Cell, EntryContract, RatchetBaseline, ReportContract, Stylesheet,
+    WrittenContract,
+};
 use heki_effect::{FuncKey, ProjectDecls, ProjectIndex};
 use heki_env::{
     AttributeEntry, ClassEntry, EntryPlace, FunctionEntry, HekiConfig, ImportBoundaryRule,
@@ -212,6 +216,18 @@ pub struct ContractReport {
     pub name: String,
     /// Where its table is defined.
     pub at: Option<EntryPlace>,
+    /// Its `message`, the help of its reports. Left out when unset, as the three below.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// Its `rationale`: why it exists and what may change it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rationale: Option<String>,
+    /// Its `owner`: whom to ask about it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// Its `test-message`, the help of its reports in test code.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub test_message: Option<String>,
     #[serde(flatten)]
     pub counts: Counts,
     /// The names its patterns hold (`domain` of `{domain}`), in order. Left out, as `instances`, of
@@ -438,9 +454,16 @@ pub fn contracts_report(
                 lists.push((entries, code_list));
             }
         }
+        let table = (kind, contract.index);
         let mut contract_report =
             contract_report(contract, (place, lists), &code, (columns, sites.as_ref()));
-        let table = (kind, contract.index);
+        if let Some(said) = written.contract(kind, contract.index) {
+            let text = |text: Option<&str>| text.map(str::to_owned);
+            contract_report.message = text(said.message());
+            contract_report.rationale = text(said.rationale());
+            contract_report.owner = text(said.owner());
+            contract_report.test_message = text(said.test_message());
+        }
         let places = (judged.sites.map(|s| s.of(table))).unwrap_or_default();
         contract_report.counts = Counts {
             matched_definitions: (definitions.as_ref())
@@ -764,6 +787,10 @@ fn contract_report(
         kind: contract.kind.kind,
         name: contract.name.to_owned(),
         at: place.table,
+        message: None,
+        rationale: None,
+        owner: None,
+        test_message: None,
         counts,
         names: Vec::new(),
         instances: None,
@@ -1213,7 +1240,16 @@ pub fn render_contracts_text(report: &ContractsReport, styles: &Stylesheet) -> S
             let _ = writeln!(out, "{}", styles.dim(line));
         }
     }
-    for contract in shown.into_iter().take(MAX_TABLE_ROWS) {
+    shown.truncate(MAX_TABLE_ROWS);
+    let said: Vec<WrittenContract<'_>> = shown.iter().map(|c| c.said()).collect();
+    for (at, line) in WrittenContract::notes(&said, styles)
+        .into_iter()
+        .enumerate()
+    {
+        out.push_str(if at == 0 { "\n" } else { "" });
+        let _ = writeln!(out, "{line}");
+    }
+    for contract in shown {
         listed_entries(&mut out, styles, contract);
     }
     values_listed(&mut out, &report.contracts);
@@ -1233,6 +1269,20 @@ const LEGEND: [&str; 7] = [
     "Covered: another entry of the same list of code names everything it names, so heki reports the same without it.",
     "Allow nothing, Name nothing, and Covered overlap (a covered entry may allow nothing too): they do not add up.",
 ];
+
+impl ContractReport {
+    /// The contract with whom to ask about it and why it exists.
+    fn said(&self) -> WrittenContract<'_> {
+        WrittenContract {
+            contract: ReportContract {
+                kind: self.kind,
+                name: self.name.clone(),
+            },
+            rationale: self.rationale.as_deref(),
+            owner: self.owner.as_deref(),
+        }
+    }
+}
 
 /// The contract a row or a listed entry is of: its kind and name.
 fn label(contract: &ContractReport) -> (String, String) {

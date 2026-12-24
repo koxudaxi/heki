@@ -8,59 +8,22 @@ use crate::contracts::contract_table_of_rule;
 use crate::{CheckContext, find_rule};
 use heki_diagnostics::{
     BaselineKey, Certainty, ContractLocation, Diagnostic, EntryContract, Reached, ReportContract,
-    Tally,
+    Tally, WrittenContract,
 };
 use heki_effect::code_kind::is_test_module;
-use heki_env::{BaselineMode, DefinedAt, HekiConfig};
+use heki_env::{BaselineMode, Contract, DefinedAt, HekiConfig};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// What a contract says about its reports besides what they are: `fail = true`, and
-/// `baseline = "never"`.
-#[derive(Clone, Copy)]
-struct Stance {
-    fails: bool,
-    never_baselined: bool,
-}
-
-/// The [`Stance`] of each contract of `kind`, by place in the kind's array.
-fn stances_of(config: &HekiConfig, kind: &str) -> Vec<Stance> {
-    fn of<R>(
-        rules: &[R],
-        fail: impl Fn(&R) -> Option<bool>,
-        baseline: impl Fn(&R) -> Option<BaselineMode>,
-    ) -> Vec<Stance> {
-        (rules.iter())
-            .map(|r| Stance {
-                fails: fail(r).unwrap_or(true),
-                never_baselined: baseline(r) == Some(BaselineMode::Never),
-            })
-            .collect()
-    }
-    match kind {
-        "write-owners" => of(&config.write_owners, |r| r.fail, |r| r.baseline),
-        "read-owners" => of(&config.read_owners, |r| r.fail, |r| r.baseline),
-        "call-owners" => of(&config.call_owners, |r| r.fail, |r| r.baseline),
-        "effect-boundaries" => of(&config.effect_boundaries, |r| r.fail, |r| r.baseline),
-        "invalidation" => of(&config.invalidation, |r| r.fail, |r| r.baseline),
-        "import-boundaries" => of(&config.import_boundaries, |r| r.fail, |r| r.baseline),
-        "walk-mirrors" => of(&config.walk_mirrors, |r| r.fail, |r| r.baseline),
-        _ => of(&config.readonly_returns, |r| r.fail, |r| r.baseline),
-    }
+/// The table that gives the contract at `index` of `kind`, as it is written: a text for people keeps
+/// the `{name}` of a table that stands for several contracts.
+fn written_table<'c>(config: &'c HekiConfig, kind: &str, index: usize) -> Option<&'c dyn Contract> {
+    let table = config.sources.written(kind, index);
+    config.as_written().contract(kind, table)
 }
 
 /// `name` of the contract at `index` of `kind`.
 pub(crate) fn name_of<'c>(config: &'c HekiConfig, kind: &str, index: usize) -> Option<&'c str> {
-    let name = match kind {
-        "write-owners" => &config.write_owners.get(index)?.name,
-        "read-owners" => &config.read_owners.get(index)?.name,
-        "call-owners" => &config.call_owners.get(index)?.name,
-        "effect-boundaries" => &config.effect_boundaries.get(index)?.name,
-        "invalidation" => &config.invalidation.get(index)?.name,
-        "import-boundaries" => &config.import_boundaries.get(index)?.name,
-        "walk-mirrors" => &config.walk_mirrors.get(index)?.name,
-        _ => &config.readonly_returns.get(index)?.name,
-    };
-    Some(name)
+    Some(config.contract(kind, index)?.name())
 }
 
 /// The contracts of `config` as it is written: the kind of each, its place among those of the
@@ -86,20 +49,54 @@ pub(crate) fn tables_of(config: &HekiConfig, kind: &str, d: &Diagnostic) -> Vec<
 }
 
 /// The contracts of `config` the report `d` is of ([`Diagnostic::contracts`]).
-pub fn contracts_of(config: &HekiConfig, d: &Diagnostic) -> Vec<ReportContract> {
+pub fn contracts_of<'c>(config: &'c HekiConfig, d: &Diagnostic) -> Vec<WrittenContract<'c>> {
     let Some(kind) = contract_table_of_rule(&d.rule_code) else {
         return Vec::new();
     };
-    let names = (tables_of(config, kind, d).into_iter())
-        .map(|c| name_of(config, kind, c).unwrap_or_default().to_owned());
-    names.map(|name| ReportContract { kind, name }).collect()
+    (tables_of(config, kind, d).into_iter())
+        .filter_map(|c| written_table(config, kind, c))
+        .map(|table| written_contract(kind, table))
+        .collect()
+}
+
+/// The contracts the reports `diags` are of, each table once, by kind and place.
+pub fn reported_contracts<'c>(
+    config: &'c HekiConfig,
+    diags: &[Diagnostic],
+) -> Vec<WrittenContract<'c>> {
+    let mut tables = BTreeSet::new();
+    for d in diags {
+        if let Some(kind) = contract_table_of_rule(&d.rule_code) {
+            let of_kind = |&c: &u32| (kind, config.sources.written(kind, c as usize));
+            tables.extend(d.contracts.iter().map(of_kind));
+        }
+    }
+    let written = config.as_written();
+    (tables.into_iter())
+        .filter_map(|(kind, at)| Some(written_contract(kind, written.contract(kind, at)?)))
+        .collect()
+}
+
+/// `table`, of `kind`, as the outputs name it.
+pub(crate) fn written_contract<'c>(
+    kind: &'static str,
+    table: &'c dyn Contract,
+) -> WrittenContract<'c> {
+    WrittenContract {
+        contract: ReportContract {
+            kind,
+            name: table.name().to_owned(),
+        },
+        rationale: table.rationale(),
+        owner: table.owner(),
+    }
 }
 
 /// [`contracts_of`] a report as a baseline entry names them: by `name`.
 pub fn entry_contracts(config: &HekiConfig) -> impl Fn(&Diagnostic) -> Vec<EntryContract> + '_ {
     move |d| {
         (contracts_of(config, d).into_iter())
-            .map(|c| EntryContract::Name(c.name))
+            .map(|c| EntryContract::Name(c.contract.name))
             .collect()
     }
 }
@@ -264,24 +261,15 @@ fn count_reached_once(reports: &mut [Diagnostic]) {
 /// when one of them says so, and points at each.
 pub(crate) fn add_contract_facts(cx: &CheckContext<'_>, diags: &mut [Diagnostic]) {
     let (config, selection) = (cx.config, cx.selection);
-    let kinds = HekiConfig::CONTRACT_KEYS;
-    // The stance of each contract of each kind, by place in the kind's array; none for a kind
-    // whose contracts all keep the defaults.
-    let stances: Vec<Option<Vec<Stance>>> = (kinds.iter())
-        .map(|kind| {
-            Some(stances_of(config, kind))
-                .filter(|s| s.iter().any(|s| s.fails || s.never_baselined))
-        })
-        .collect();
     for d in diags {
         d.fails_run_by_config = selection.fails_run(&d.rule_code);
+        let in_test_code = is_test_module(&cx.rel_path(&d.path), &config.test_files);
         if let Some(kind) = contract_table_of_rule(&d.rule_code) {
-            add_contract_stances(config, kind, &stances, d);
+            add_facts_of(config, kind, d, in_test_code);
         }
         // A report no rule makes (a suppression comment) keeps the severity it was made with.
         if let Some(rule) = find_rule(&d.rule_code) {
             let fails = d.fails_run_by_config;
-            let in_test_code = is_test_module(&cx.rel_path(&d.path), &config.test_files);
             let fail_on_exact = selection.fail_on_exact;
             d.severity =
                 rule.report_severity(config, d.certainty, fails, in_test_code, fail_on_exact);
@@ -290,21 +278,18 @@ pub(crate) fn add_contract_facts(cx: &CheckContext<'_>, diags: &mut [Diagnostic]
 }
 
 /// The facts the contracts of `kind` give the report `d` of a contract rule: whether one fails
-/// the run or keeps it out of a baseline, and where they are defined.
-fn add_contract_stances(
-    config: &HekiConfig,
-    kind: &str,
-    stances: &[Option<Vec<Stance>>],
-    d: &mut Diagnostic,
-) {
-    let k = (HekiConfig::CONTRACT_KEYS.iter())
-        .position(|c| *c == kind)
-        .expect("a contract kind");
-    if let Some(stances) = &stances[k] {
-        let of = tables_of(config, kind, d).into_iter();
-        let of: Vec<Stance> = of.filter_map(|c| stances.get(c).copied()).collect();
-        d.fails_run_by_config |= of.iter().any(|s| s.fails);
-        d.baseline_never = of.iter().any(|s| s.never_baselined);
+/// the run or keeps it out of a baseline, what to do in test code instead, and where they are
+/// defined.
+fn add_facts_of(config: &HekiConfig, kind: &str, d: &mut Diagnostic, in_test_code: bool) {
+    let tables = tables_of(config, kind, d);
+    let contracts = || tables.iter().filter_map(|&c| config.contract(kind, c));
+    d.fails_run_by_config |= contracts().any(|c| c.fails());
+    d.baseline_never = contracts().any(|c| c.baseline() == BaselineMode::Never);
+    let for_tests = |&c: &usize| written_table(config, kind, c)?.test_message();
+    if in_test_code && let Some(help) = tables.iter().find_map(for_tests) {
+        // A function of the owner is the wrong hint for a fixture.
+        d.help = Some(help.into());
+        d.allowed_examples.clear();
     }
     d.contract_locations = contract_locations(config, kind, d);
 }

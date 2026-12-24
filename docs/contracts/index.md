@@ -296,6 +296,9 @@ private names included.
 | --- | ------- | ------- |
 | `name` | its subject | The contract's name in reports and baselines ([below](#naming-a-contract)). |
 | `message` | none | The help of every report of the contract, such as the function to call instead. |
+| `test-message` | none | The help of the reports in test code, in place of the whole help ([below](#why-whom-to-ask-and-what-tests-do)). |
+| `rationale` | none | Why the contract exists and what may change it ([below](#why-whom-to-ask-and-what-tests-do)). |
+| `owner` | none | Whom to ask about it, a team or a channel ([below](#why-whom-to-ask-and-what-tests-do)). |
 | `fail` | `true` | `false` keeps the contract advisory ([below](#failing-on-a-contract)). |
 | `baseline` | `"allow"` | `"never"` keeps the reports of the contract out of a baseline ([Keeping a contract out of the baseline](governance.md#keeping-a-contract-out-of-the-baseline)). |
 
@@ -327,6 +330,42 @@ assign `Order.status`, and three functions of the module `shop.web`: `cancel_vie
 
 [Where an access is judged](ownership.md#where-an-access-is-judged) says why the first table
 reports `set_status` and not `refund_view`.
+
+### Why, whom to ask, and what tests do
+
+`message` tells the author of a change where the code goes instead. Three more keys hold what a
+person or an agent needs when that is not enough. None of them changes what heki reports.
+
+```toml
+[[write-owners]]
+name = "payment-status"
+targets = ["shop.models.Payment.status"]
+allowed-writers = ["shop.store.Store.*"]
+message = "status changes only in shop.store, which writes the ledger entry too"
+rationale = "A status without its ledger entry breaks the monthly report. A new way to change it is a new method of Store."
+owner = "payments team, #payments"
+test-message = "build the payment with tests.factories.paid_payment() instead of setting status"
+```
+
+- `rationale` says why the contract exists, and when the answer to a report is a new function of
+  the owner or a change of the contract.
+- `owner` is free text. heki does not check it.
+- The text output of `heki check` ends with both, once for each contract it reports:
+
+  ```text
+  write-owners `payment-status`  owner: payments team, #payments
+    why: A status without its ledger entry breaks the monthly report. A new way to change it is a new method of Store.
+  ```
+
+  JSON output has them in `contracts` of each report, and `heki inspect --contracts` shows them too.
+- `test-message` replaces the whole help of a report in test code: a fixture that sets
+  `payment.status` needs a factory, and the functions of the owner are the wrong hint there. Test
+  code is the files pytest collects tests or reads fixtures from: files below `tests/`, `test_*.py`,
+  `*_test.py`, `tests.py`, `conftest.py`, and what `python_files` of the pytest settings names. When
+  a report is of several contracts, the first that sets the key gives the help.
+
+A [defaults table](advanced.md#defaults-for-the-tables-of-a-kind) can set each of them for a kind,
+and an empty text (`owner = ""`) in a table takes the default back.
 
 ## Naming a contract
 

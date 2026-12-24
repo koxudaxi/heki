@@ -98,13 +98,13 @@ Each diagnostic has:
 | `help` | what to do about it (`null` when the rule has no advice for the report) |
 | `qualname`, `target` | the function and the object involved |
 | `related` | every hop of the call chain behind the finding |
-| `contracts` | for a contract report, the `kind` and `name` of each contract it is of |
+| `contracts` | for a contract report, the `kind` and `name` of each contract it is of, with its `rationale` (why it exists and what may change it) and its `owner` (whom to ask) when the table sets them |
 | `evidence` | what was established (for `OPT` rules: the proof obligations) |
 | `blocker` | the obligation that blocks an automatic fix, if any |
 | `fix` | byte-span edits for proven-safe rewrites |
 | `sites` | the violation sites a contract report stands for, when more than one |
 | `unresolved_sites` | for an effect boundary's `unresolved-calls`, `unresolved-writes`, or `unresolved-reads` report, every site it stands for, with why heki cannot judge it ([Output Formats](output-formats.md#what-an-effect-boundary-cannot-judge)) |
-| `allowed_examples` | for a contract report, up to three public functions (`fqn`, `path`) that do the same from a place the contract allows, which `help` names |
+| `allowed_examples` | for a contract report, up to three public functions (`fqn`, `path`) that do the same kind of access from a place the contract allows, which `help` names. They are examples of the owner's API, not a replacement for the reported code. One may mean something else (`pay` for a refund). When none fits, a new function belongs in the owner's module, or the owner decides |
 
 A text run ends with one line per reported rule: `heki rule <CODE>` and the rule's page.
 
@@ -260,9 +260,11 @@ Without a baseline, write `heki check --since origin/main` in the first line.
 
 The `message` of a contract is what the agent reads as the fix, so write it as an instruction.
 Say in it why the wall exists and where the code goes instead: heki adds up to three allowed
-functions that do the same to the help (`allowed_examples`), and the reason lets an agent pick the
-fix the design intends. Leave advice on tests out of it, since an agent follows a report's help
-word for word.
+functions to the help, as examples (`allowed_examples`), and the reason lets an agent pick the
+fix the design intends. An agent follows a report's help word for word, so advice on tests goes into
+`test-message`, which replaces the help in test code. `rationale` says when a new function of the
+owner or a change of the contract is right, and `owner` whom the agent names to you when it stops
+([Why, whom to ask, and what tests do](contracts/index.md#why-whom-to-ask-and-what-tests-do)).
 
 A contract table fails the run unless it sets `fail = false`, so `heki check` exits with 1 on a
 crossed wall and every other warning stays advisory. A warning leaves the exit code at 0, so the check at the end does not hand it to

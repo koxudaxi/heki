@@ -392,7 +392,8 @@ impl ResolvedSince {
             let there = self.leave_out(diags, all, (&old.shown, &old.contracts), run.0);
             self.left_out.set(FoldedCount::of(there.iter()).shown());
             for d in diags.iter().filter(|d| !self.on_added_line(d)) {
-                for contract in heki_rules::contracts_of(&run.0.env.cfg, d) {
+                for written in heki_rules::contracts_of(&run.0.env.cfg, d) {
+                    let contract = written.contract;
                     if !old.tables.contains(&contract) {
                         let mut added = self.added_contracts.borrow_mut();
                         *added.entry(contract.name).or_default() |= !d.baseline_never;

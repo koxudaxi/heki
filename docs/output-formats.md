@@ -70,7 +70,10 @@ another file whose call chain passes through them. The cache makes the next run 
   `certainty` alone. `fail = false` on a contract makes its reports warnings
   ([Failing on a contract](contracts/index.md#failing-on-a-contract)).
 - `contracts` names each contract the report is of, by its `kind` (`write-owners`,
-  `effect-boundaries`, ...) and its `name`. A report of no contract has no such field.
+  `effect-boundaries`, ...) and its `name`, with the `rationale` and the `owner` its table sets. A
+  report of no contract has no such field.
+- `allowed_examples` lists functions of the project that do the same kind of access from a place the
+  contract allows. They are examples, not a replacement for the reported code.
 - `fix` holds the edits of a rewrite, and is `null` for a rule or a report that has none. Its
   `span`s are byte offsets into the analyzed file, so run the check again after any edit before you
   apply another fix.

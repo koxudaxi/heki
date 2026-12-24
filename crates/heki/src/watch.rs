@@ -262,7 +262,7 @@ impl Watcher<'_> {
             crate::color::print_part(note);
         }
         if matches!(self.args.output_format, OutputFormat::Full) {
-            crate::check::rule_pages(&all, &crate::color::stderr_styles(self.args.color));
+            crate::check::rule_pages(&all, cfg, &crate::color::stderr_styles(self.args.color));
         }
         failed || crate::check::any_failing(&all, fail_on)
     }

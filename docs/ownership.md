@@ -82,7 +82,7 @@ app/checkout.py:7:5: MUT201 (write-owner-violation) [error, heuristic] `add_gift
 7 |     append_to(order.items, "gift-wrap")
   |     ^
   = related: app/checkout.py:7:5: `add_gift_wrap` calls `app.util.append_to`
-  = help: change Order.items through app.store; allowed writers of `app.models.Order.items`: `app.store.add_item`
+  = help: change Order.items through app.store; allowed writers of `app.models.Order.items`, as examples only: `app.store.add_item`. When none does what this code means, add a function where the contract allows it, or ask the contract's owner
 
 Found 1 error(s) in 4 file(s) (1 heuristic).
 ```

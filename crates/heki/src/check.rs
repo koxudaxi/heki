@@ -2143,7 +2143,7 @@ fn report(
         log_line(fmt, &note);
     }
     if matches!(args.output_format, OutputFormat::Full) {
-        rule_pages(&diags, &notes);
+        rule_pages(&diags, cfg, &notes);
     }
     let code = if failed || any_failing(&diags, fail_on) {
         ExitCode::from(1)

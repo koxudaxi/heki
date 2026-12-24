@@ -20,9 +20,11 @@ sentence there.
 ## 3. Declare the ideal wall, and put the old violations in a baseline
 
 Write the wall as the team wants it to hold. Its `message` is the help of every report: say why the
-wall exists and where the code goes instead, and leave advice on tests out of it. A contract's
-reports fail `heki check` unless the table sets `fail = false`. `fail-on = "warning"` would make
-every other warning fail too.
+wall exists and where the code goes instead. Put advice on tests in `test-message`, the help of the
+reports in test code. `rationale` says why the wall exists and when a new function of the owner or a
+change of the wall is right, and `owner` whom to ask. Write them only from what the maintainers
+said. A contract's reports fail `heki check` unless the table sets `fail = false`.
+`fail-on = "warning"` would make every other warning fail too.
 
 ```toml
 # heki.toml

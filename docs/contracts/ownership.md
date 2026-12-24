@@ -1238,8 +1238,9 @@ These hold for `write-owners`, `read-owners`, and `call-owners`:
   report shows from a place the contract allows (an `allowed-*` pattern names them, or the
   `forbidden-*` patterns leave them out. For `invalidation`, the functions announcing every
   write of the target on every path and the `allowed-writers`), by fully qualified name:
-  ``add entries through `Store`; allowed writers of `Registry.entries`: `pkg.store.Store.add` ``.
-  Private functions (`_name`) and special methods (`__init__`) are not named.
+  ``add entries through `Store`; allowed writers of `Registry.entries`, as examples only: `pkg.store.Store.add`. When none does what this code means, add a function where the contract allows it, or ask the contract's owner``.
+  They show the API of the owner. One may mean something else than the reported code, such as `pay`
+  for a refund. Private functions (`_name`) and special methods (`__init__`) are not named.
   JSON output gives them with their files as `allowed_examples` (`fqn`, `path`).
 
 ## When an object counts as new

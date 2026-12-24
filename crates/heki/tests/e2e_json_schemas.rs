@@ -165,6 +165,8 @@ name = \"registry\"
 targets = [\"Registry.entries\"]
 allowed-writers = [\"pkg.store.Store.*\"]
 message = \"add entries through `Store`\"
+rationale = \"The store counts the entries.\"
+owner = \"storage team\"
 ";
 
 const HELPER_READS: &str = "\
@@ -1262,6 +1264,10 @@ store = { reason = "The store saves orders.", entries = ["pkg.store.Store.save"]
 name = "status"
 targets = ["pkg.model.Order.status"]
 allowed-writers = ["@store", "pkg.store.Store.*", "pkg.store.Store.pay", "pkg.gone.*", "pkg"]
+message = "change the status through the store"
+rationale = "The store writes the ledger entry too."
+owner = "orders team"
+test-message = "build the order with the factory"
 
 [[tool.heki.import-boundaries]]
 importers = ["pkg.store"]

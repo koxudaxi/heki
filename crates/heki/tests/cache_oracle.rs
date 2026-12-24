@@ -254,6 +254,12 @@ fn steps() -> Vec<Step> {
     );
     let subclassed = format!("{CONFIG_CLASS}\n\nclass Verbose(Config):\n    pass\n");
     let config_off = CONFIG.replace("unused-allowances = \"warning\"\n", "");
+    let explained = |why: &str| {
+        CONFIG.replace(
+            "\n[[tool.heki.write-owners]]\n",
+            &format!("\n[[tool.heki.write-owners]]\nrationale = \"{why}\"\n"),
+        )
+    };
     let rules = "extend-select = [\"MUT201\", \"MUT203\", \"MUT204\", \"MUT206\", \"EFF201\"]";
     let globs = format!(
         "{}\n{GLOB_CONTRACTS}",
@@ -420,6 +426,16 @@ fn steps() -> Vec<Step> {
         step(
             "the configuration changes",
             vec![write("pyproject.toml", config_off)],
+            Way::Cold,
+        ),
+        step(
+            "a contract gets a rationale",
+            vec![write("pyproject.toml", explained("Each load is logged."))],
+            Way::Cold,
+        ),
+        step(
+            "the rationale changes",
+            vec![write("pyproject.toml", explained("A load is logged once."))],
             Way::Cold,
         ),
         step(
