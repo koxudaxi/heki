@@ -233,7 +233,6 @@ repos:
 ```
 
 - In [CI](https://heki.koxudaxi.dev/adoption/#continuous-integration), `uses: koxudaxi/heki@v0.37.0` runs `heki check --since` on a pull request, which needs no baseline. A project with a baseline runs `uvx heki==0.37.0 check` to check the whole repository.
-- Where coding agents open pull requests, set `args: --locked-config` under the action's `with:`. heki then reads `heki.toml` and the baseline as the base branch has them, so loosening them in the same pull request hides nothing.
 - The [pre-commit hook](https://heki.koxudaxi.dev/adoption/#pre-commit) fails a commit on the reports in the staged files and on those whose call chain reaches them.
 - A coding agent runs `heki check` once before it ends its turn, through a [Stop hook](https://heki.koxudaxi.dev/coding-agents/#a-stop-hook-for-claude-code) or the lines `heki init --agents-md` writes, and reads the help of a report as the fix to make. [Coding agents](https://heki.koxudaxi.dev/coding-agents/#the-whole-setup-end-to-end) shows the whole setup.
 - Editors show the reports through heki's [language server](https://heki.koxudaxi.dev/lsp/), and programs read them as JSON (`--output-format json`).
