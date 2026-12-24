@@ -18,22 +18,25 @@ use heki_env::{
     ContextTokenSetting, CopySanitizerSetting, DataValueSetting, Docs, EcosystemOverride, Explain,
     NondeterminismSetting, Problem, PythonVersion, Setting,
 };
-use serde::de::IntoDeserializer;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
 #[cfg(test)]
 mod ecosystem_mirror;
+mod effects;
 pub mod environment_rows;
 mod raising;
 pub mod results;
 pub mod sqlite;
+mod starts;
 mod state_classes;
 pub mod stubs;
 mod waits;
+pub use effects::ExecEffectKind;
 pub use environment_rows::{EnvironmentReads, EnvironmentRows, Seen};
 pub use results::{RowItems, SELF_ITEMS_SUFFIX, SELF_RETURN_TYPE, depends_on_call, split_items};
+pub use starts::{Party, PartyHandle, Starts, StdoutAt};
 pub use stubs::{
     OwnedStubTable, StubCall, StubKind, StubLayers, StubMember, StubRows, StubSource, StubTable,
     TypeOrigin,
@@ -303,144 +306,6 @@ pub const THREAD_IS_ALIVE: &str = "is_alive";
 /// starts nothing (`EFF117`).
 pub const THREAD_START: &str = "start";
 
-/// Execution Effect tags owned exclusively by Layer 2 (`heki_effect`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ExecEffectKind {
-    BlockingNet,
-    BlockingDb,
-    BlockingSubprocess,
-    BlockingSync,
-    Sleep,
-    BlockingFs,
-    UnpooledClientAlloc,
-    DbQuery,
-    QuadraticRealloc,
-    /// An await where a cancelled AnyIO or Trio scope raises its cancellation (`EFF118`): kept
-    /// only on an awaited call, and only while a rule reading it runs.
-    Checkpoint,
-    /// A write to the program's output: a warning, a log record, `print`, a write to
-    /// `sys.stdout` or `sys.stderr`. Kept only while a reader of it runs (`heki inspect`).
-    Output,
-    /// A start of a child process or a program in place of this one (`[[starts]]` with
-    /// `party = "process"`). Kept only while a reader of it runs (`heki inspect`). No catalog
-    /// entry names it among its `effects`.
-    ProcessStart,
-    /// A start of a thread, or of a worker thread of a pool (`[[starts]]` with
-    /// `party = "thread"`). Kept as [`Self::ProcessStart`] is.
-    ThreadStart,
-}
-
-impl ExecEffectKind {
-    /// The effects that wait on the calling thread (`EFF101` / `EFF105` / `EFF106`), as opposed
-    /// to the loop-sensitive costs `EFF102` / `EFF103` / `DATA101` count.
-    pub const BLOCKING: &[Self] = &[
-        Self::BlockingNet,
-        Self::BlockingDb,
-        Self::BlockingSubprocess,
-        Self::BlockingSync,
-        Self::Sleep,
-        Self::BlockingFs,
-    ];
-
-    /// The effects a catalog entry or `[[tool.heki.ecosystem]]` names among its `effects`: every
-    /// kind but the starts, which the `[[starts]]` rows give.
-    pub const ALL: &[Self] = &[
-        Self::BlockingNet,
-        Self::BlockingDb,
-        Self::BlockingSubprocess,
-        Self::BlockingSync,
-        Self::Sleep,
-        Self::BlockingFs,
-        Self::UnpooledClientAlloc,
-        Self::DbQuery,
-        Self::QuadraticRealloc,
-        Self::Checkpoint,
-        Self::Output,
-    ];
-
-    /// The effect's name in the catalogs and in `[[tool.heki.ecosystem]]` (`blocking_net`).
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::BlockingNet => "blocking_net",
-            Self::BlockingDb => "blocking_db",
-            Self::BlockingSubprocess => "blocking_subprocess",
-            Self::BlockingSync => "blocking_sync",
-            Self::Sleep => "sleep",
-            Self::BlockingFs => "blocking_fs",
-            Self::UnpooledClientAlloc => "unpooled_client_alloc",
-            Self::DbQuery => "db_query",
-            Self::QuadraticRealloc => "quadratic_realloc",
-            Self::Checkpoint => "checkpoint",
-            Self::Output => "output",
-            Self::ProcessStart => "process_start",
-            Self::ThreadStart => "thread_start",
-        }
-    }
-
-    /// Whether the effect is a start of a party ([`Self::ProcessStart`], [`Self::ThreadStart`]).
-    pub const fn is_start(self) -> bool {
-        matches!(self, Self::ProcessStart | Self::ThreadStart)
-    }
-
-    /// Whether the effect is one of [`Self::BLOCKING`].
-    pub fn blocks(self) -> bool {
-        Self::BLOCKING.contains(&self)
-    }
-
-    /// Whether a catalog call with the effect has had it once it was made, also when it raised:
-    /// a blocking call has waited and a statement has gone out before the call fails, and a
-    /// checkpoint is where the cancellation is raised. A constructor that raised may have made
-    /// no client, a reallocation that raised has copied nothing, and a write to the output that
-    /// raised may have written nothing.
-    pub const fn had_when_raised(self) -> bool {
-        match self {
-            Self::BlockingNet
-            | Self::BlockingDb
-            | Self::BlockingSubprocess
-            | Self::BlockingSync
-            | Self::Sleep
-            | Self::BlockingFs
-            | Self::DbQuery
-            | Self::Checkpoint => true,
-            Self::UnpooledClientAlloc
-            | Self::QuadraticRealloc
-            | Self::Output
-            | Self::ProcessStart
-            | Self::ThreadStart => false,
-        }
-    }
-
-    /// What a blocking effect waits for; `None` for the loop-sensitive costs.
-    pub const fn wait_kind(self) -> Option<WaitKind> {
-        match self {
-            Self::BlockingNet
-            | Self::BlockingDb
-            | Self::BlockingSubprocess
-            | Self::Sleep
-            | Self::BlockingFs => Some(WaitKind::Io),
-            Self::BlockingSync => Some(WaitKind::Thread),
-            Self::UnpooledClientAlloc
-            | Self::DbQuery
-            | Self::QuadraticRealloc
-            | Self::Checkpoint
-            | Self::Output
-            | Self::ProcessStart
-            | Self::ThreadStart => None,
-        }
-    }
-
-    /// Parse an effect name spelled as in `kb/ecosystem/*.toml` (snake_case, e.g. `"blocking_net"`).
-    pub fn from_kb_name(name: &str) -> Result<Self, KbError> {
-        let de: serde::de::value::StrDeserializer<'_, serde::de::value::Error> =
-            name.into_deserializer();
-        Self::deserialize(de)
-            .ok()
-            .filter(|e| Self::ALL.contains(e))
-            .ok_or_else(|| KbError::InvalidEffect(name.to_owned()))
-    }
-}
-
 /// How a method of a class lets tasks call it on one object at a time (`EFF110`): a second task
 /// calling one while another task is inside one of them raises.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -692,6 +557,10 @@ pub enum RaisesOn {
 pub struct EcosystemEntry {
     pub symbol: String,
     pub effects: Vec<ExecEffectKind>,
+    /// A `[[tool.heki.ecosystem]]` entry added a library symbol and left `effects` out: it says
+    /// what the object is, not what a call of it does.
+    #[serde(skip_deserializing)]
+    pub effects_unsaid: bool,
     pub async_safe: bool,
     pub offloads_blocking_arg: Option<u8>,
     /// With [`Self::offloads_blocking_arg`]: the worker calls the callable once per item of the
@@ -1220,101 +1089,6 @@ pub enum RunsOn {
     Process,
 }
 
-/// A library call that starts a party beside the code calling it (`[[starts]]`): a child
-/// process, a program in place of the running one, a thread, or the workers of a pool. The row
-/// says where the call takes what it hands the party (its command line, environment, working
-/// directory, or the callable it runs) and which object ends the party. A table beside the
-/// entries: the call needs no entry, and only the readers of starts look it up
-/// (`heki inspect`), so a row changes nothing `heki check` computes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Starts {
-    /// The callable, as call resolution names it (`subprocess.Popen`, `threading.Thread.start`).
-    pub symbol: String,
-    pub party: Party,
-    /// The argument giving the program and its arguments, or the command a shell runs.
-    #[serde(default)]
-    pub argv: Option<ArgSlot>,
-    /// The argument giving the party's environment variables.
-    #[serde(default)]
-    pub env: Option<ArgSlot>,
-    /// The argument giving the party's working directory.
-    #[serde(default)]
-    pub cwd: Option<ArgSlot>,
-    /// The argument giving the callable the party runs (`executor.submit(fn)`). A thread or
-    /// process object runs the callable its construction is handed (`[[calls_unawaited]]`).
-    #[serde(default)]
-    pub target: Option<ArgSlot>,
-    /// The call itself waits for the party to end (`subprocess.run`, `os.system`).
-    #[serde(default)]
-    pub waits: bool,
-    /// For a call that waits, the argument limiting how long it waits
-    /// ([`EcosystemEntry::timeout_slot`] where the entry has no case of it).
-    #[serde(default)]
-    pub timeout: Option<ArgSlot>,
-    /// The call returns a coroutine that starts the party when it runs
-    /// (`asyncio.create_subprocess_exec`): only an awaited call starts it where it is made.
-    #[serde(default)]
-    pub when_awaited: bool,
-    /// The object whose methods end the party, when heki follows one: none for a process id
-    /// (`os.fork`).
-    #[serde(default)]
-    pub handle: Option<PartyHandle>,
-    /// The methods of [`Self::handle`] that end the party (`wait`, `join`); `__exit__` stands
-    /// for the end of a `with` statement over it.
-    #[serde(default)]
-    pub ends: Vec<String>,
-    /// Where the call gives what the party wrote to its standard output, when it waits for the
-    /// party and hands it back.
-    #[serde(default)]
-    pub stdout: Option<StdoutAt>,
-}
-
-/// Where a [`Starts`] call gives the party's standard output.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum StdoutAt {
-    /// The call returns it (`subprocess.check_output`).
-    Result,
-    /// The `stdout` attribute of what the call returns holds it (`subprocess.run`).
-    ResultAttribute,
-}
-
-impl Starts {
-    /// The effects a call of the row has ([`ExecEffectKind::is_start`]).
-    pub fn effects(&self) -> &'static [ExecEffectKind] {
-        match self.party {
-            Party::Process => &[ExecEffectKind::ProcessStart],
-            Party::Thread => &[ExecEffectKind::ThreadStart],
-            Party::ThreadOrProcess => &[ExecEffectKind::ThreadStart, ExecEffectKind::ProcessStart],
-        }
-    }
-}
-
-/// What a call of a [`Starts`] row starts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Party {
-    /// A child process, or a program in place of the running one (`os.execv`).
-    Process,
-    /// A thread of the process, or a worker thread of a pool.
-    Thread,
-    /// A worker of a pool that may run threads or processes (`concurrent.futures.Executor`,
-    /// the base of both pools).
-    ThreadOrProcess,
-}
-
-/// The object whose methods end the party a [`Starts`] call starts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum PartyHandle {
-    /// What the call returns, awaited when the call is (`subprocess.Popen`,
-    /// `asyncio.create_subprocess_exec`).
-    Result,
-    /// The object whose method the call is (`Thread.start`, `executor.submit`).
-    Receiver,
-}
-
 /// The call whose result a call hands back (`EcosystemEntry::result_of`): of the callable at
 /// position `arg` (the receiver not counted), with the positional arguments after it and, with
 /// `keywords`, the call's keyword arguments (`asyncio.to_thread` passes them on;
@@ -1415,6 +1189,13 @@ pub enum ProcessStateWrite {
     SysPath,
     /// The table of loaded modules (`sys.modules`).
     SysModules,
+}
+
+impl ProcessStateWrite {
+    /// Whether a call writes it, not a binding or a change of a module attribute.
+    pub fn by_call(&self) -> bool {
+        !matches!(self, Self::Stream | Self::SysPath | Self::SysModules)
+    }
 }
 
 /// An argument of a catalogued call: the one at position `arg` (the receiver not counted), or
@@ -1681,15 +1462,15 @@ impl EcosystemEntry {
             .map(|c| (c.arg, c.param.as_deref()))
     }
 
-    /// The entry as the analyses read it: an `async_safe` API never blocks the event loop, so
-    /// it keeps only its loop-sensitive effects (`db_query`, `unpooled_client_alloc`).
+    /// The entry as the analyses read it: each effect with its category, and an `async_safe` API
+    /// never blocks the event loop, so it keeps the categories and its loop-sensitive effects
+    /// (`db_query`, `unpooled_client_alloc`).
     fn normalized(mut self) -> Self {
-        if self.async_safe {
-            self.effects.retain(|e| !e.blocks());
-            for case in &mut self.cases {
-                if let Some(effects) = &mut case.effects {
-                    effects.retain(|e| !e.blocks());
-                }
+        let cases = self.cases.iter_mut().filter_map(|c| c.effects.as_mut());
+        for effects in std::iter::once(&mut self.effects).chain(cases) {
+            effects::add_categories(effects);
+            if self.async_safe {
+                effects.retain(|e| !e.blocks());
             }
         }
         self
@@ -1787,15 +1568,18 @@ impl EcosystemPatch {
     fn apply(&self, entry: &mut EcosystemEntry) {
         if let Some(effects) = &self.effects {
             entry.effects.clone_from(effects);
+            entry.effects_unsaid = false;
         }
         if let Some(v) = self.async_safe {
             entry.async_safe = v;
         }
         if let Some(k) = self.offloads_blocking_arg {
             entry.offloads_blocking_arg = Some(k);
+            entry.effects_unsaid = false;
         }
         if let Some(v) = self.excluded {
             entry.excluded = v;
+            entry.effects_unsaid &= !v;
         }
         if let Some(depth) = self.copy_sanitizer {
             entry.copy_sanitizer = depth;
@@ -2428,6 +2212,8 @@ struct EcosystemKbFile {
     annotation_readers: Vec<AnnotationReaders>,
     #[serde(default)]
     starts: Vec<Starts>,
+    #[serde(default)]
+    io_modules: Vec<String>,
 }
 
 fn parse_ecosystem_file(file: &'static str, text: &str) -> Result<EcosystemKbFile, KbError> {
@@ -2493,6 +2279,9 @@ pub struct EffectiveEcosystemKb {
     /// The library calls starting a process or a thread, by symbol ([`Starts`]).
     #[serde(default)]
     pub starts: BTreeMap<String, Starts>,
+    /// The standard-library modules that do I/O ([`Self::io_module_of`]).
+    #[serde(default)]
+    pub io_modules: Vec<String>,
     /// The releases each distribution's rows were checked against ([`Distribution`]); the
     /// analysis never reads them.
     pub distributions: Vec<Distribution>,
@@ -2622,6 +2411,7 @@ impl EffectiveEcosystemKb {
             skips_imported_tests: false,
             getattr_objects: BTreeMap::new(),
             patches: BTreeMap::new(),
+            io_modules: Vec::new(),
             starts: BTreeMap::new(),
             distributions: Vec::new(),
             provides: Vec::new(),
@@ -2655,6 +2445,7 @@ impl EffectiveEcosystemKb {
         let mut getattr_objects = BTreeMap::new();
         let mut patches = BTreeMap::new();
         let mut starts = BTreeMap::new();
+        let mut io_modules = Vec::new();
         let mut distributions = Vec::new();
         let mut provides = Vec::new();
         let mut requires = Vec::new();
@@ -2678,6 +2469,7 @@ impl EffectiveEcosystemKb {
             patches.extend(parsed.patches.into_iter().map(|p| (p.symbol.clone(), p)));
             starts.extend(parsed.starts.into_iter().map(|s| (s.symbol.clone(), s)));
             opaque_packages.extend(parsed.opaque_packages);
+            io_modules.extend(parsed.io_modules);
             invokes.extend(parsed.invokes.into_iter().map(|i| (i.symbol.clone(), i)));
             cached_properties.extend(
                 parsed
@@ -2710,6 +2502,7 @@ impl EffectiveEcosystemKb {
                 .entry(patch.symbol.clone())
                 .or_insert_with(|| EcosystemEntry {
                     symbol: patch.symbol.clone(),
+                    effects_unsaid: true,
                     opaque_to_layer3: opaque_packages.iter().any(|p| p == package),
                     ..EcosystemEntry::default()
                 });
@@ -2728,7 +2521,7 @@ impl EffectiveEcosystemKb {
         let fixtures = serde_json::to_string(&fixture_rows).unwrap_or_default();
         let served = serde_json::to_string(&getattr_objects).unwrap_or_default();
         let patched = serde_json::to_string(&patches).unwrap_or_default();
-        let started = serde_json::to_string(&starts).unwrap_or_default();
+        let started = serde_json::to_string(&(&starts, &io_modules)).unwrap_or_default();
         let provided = serde_json::to_string(&provides).unwrap_or_default();
         let required = serde_json::to_string(&requires).unwrap_or_default();
         let mut stub_digest = blake3::Hasher::new();
@@ -2758,6 +2551,7 @@ impl EffectiveEcosystemKb {
         kb.getattr_objects = getattr_objects;
         kb.patches = patches;
         kb.starts = starts;
+        kb.io_modules = io_modules;
         kb.distributions = distributions;
         kb.provides = provides;
         kb.requires = requires;
@@ -3122,7 +2916,16 @@ impl EffectiveEcosystemKb {
         self.patches.get(symbol)
     }
 
-    /// The row of the library call `symbol` when it starts a process or a thread.
+    /// The standard-library module that does I/O `symbol` is a name of: a call of one the catalog
+    /// has no row for may do some, where the other modules are taken to do none.
+    pub fn io_module_of(&self, symbol: &str) -> Option<&str> {
+        let below = |m: &&String| {
+            (symbol.strip_prefix(m.as_str())).is_some_and(|rest| rest.starts_with('.'))
+        };
+        self.io_modules.iter().find(below).map(String::as_str)
+    }
+
+    /// The row of the library call `symbol` when it starts a process, a thread, or a task.
     pub fn starts(&self, symbol: &str) -> Option<&Starts> {
         self.starts.get(symbol)
     }
@@ -4531,13 +4334,26 @@ pub(crate) mod tests {
                     "asyncio.timeouts.timeout",
                     "asyncio.timeouts.timeout_at",
                     "anyio._core._tasks.create_task_group",
-                    "trio.open_nursery",
-                    "trio._core.open_nursery",
-                    "trio._core._run.open_nursery",
                     "async_timeout.timeout",
                     "async_timeout.timeout_at",
                 ]),
                 task_scope(),
+            ),
+            (
+                s(&[
+                    "trio.open_nursery",
+                    "trio._core.open_nursery",
+                    "trio._core._run.open_nursery",
+                ]),
+                returning("trio.Nursery", task_scope()),
+            ),
+            (
+                s(&["multiprocessing.get_context"]),
+                returning("multiprocessing.context.BaseContext", entry(&[])),
+            ),
+            (
+                s(&["multiprocessing.context.BaseContext.Process"]),
+                entry(&[]),
             ),
             (s(ANYIO_CHECKPOINTS), checkpoint()),
             (s(TRIO_CHECKPOINTS), checkpoint()),
@@ -5866,7 +5682,7 @@ pub(crate) mod tests {
                 tagged(ProcessStateWrite::Fd(slot(1, "fd2"))),
             ),
             (
-                s(&["os.chdir", "contextlib.chdir"]),
+                s(&["os.chdir", "os.fchdir", "contextlib.chdir"]),
                 tagged(ProcessStateWrite::Cwd),
             ),
             (s(&["os.umask"]), tagged(ProcessStateWrite::Umask)),
@@ -9175,7 +8991,8 @@ pub(crate) mod tests {
                     ..expected.clone()
                 };
                 let expected = results::mirror::typed(expected);
-                assert_eq!(kb.lookup(&symbol), Some(&expected), "{symbol}");
+                let found = kb.lookup(&symbol).map(ecosystem_mirror::uncategorized);
+                assert_eq!(found, Some(expected), "{symbol}");
                 required.insert(symbol);
             }
         }
@@ -9358,12 +9175,13 @@ pub(crate) mod tests {
         assert_eq!(seen.len(), ASYNC_NAMESPACES.len(), "{seen:?}");
     }
 
-    /// Whether a result of `class` is typed: the class has catalogued members (methods, or
-    /// attributes it types), is itself the fact, or is a builtin type.
+    /// Whether a result of `class` is typed: the class has catalogued members (methods, calls
+    /// that start a party, or attributes it types), is itself the fact, or is a builtin type.
     pub(crate) fn types_a_result(kb: &EffectiveEcosystemKb, class: &str) -> bool {
         let members = format!("{class}.");
         kb.entries.keys().any(|k| k.starts_with(&members))
             || kb.attributes.keys().any(|k| k.starts_with(&members))
+            || kb.starts.keys().any(|k| k.starts_with(&members))
             || FUTURE_CLASSES.contains(&class)
             || THREAD_LOCAL_CLASSES.contains(&class)
             || class.starts_with("builtins.")
@@ -9638,9 +9456,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn layer2_does_not_register_popen_spawn() {
+    fn layer2_popen_starts_a_process_without_waiting_for_it() {
         let kb = EffectiveEcosystemKb::load_builtin(&[]).unwrap();
-        assert_eq!(kb.lookup("subprocess.Popen"), None);
+        assert_eq!(kb.lookup("subprocess.Popen").unwrap().effects, [Subprocess]);
         assert!(kb.lookup("subprocess.Popen.wait").is_some());
     }
 
@@ -9746,10 +9564,9 @@ pub(crate) mod tests {
         }
         for (symbol, entry) in &kb.entries {
             assert!(entry.opaque_to_layer3, "{symbol}");
-            assert!(
-                kb.is_opaque_to_layer3(top_level_package(symbol)),
-                "{symbol}: package not listed in opaque_packages"
-            );
+            let package = top_level_package(symbol);
+            let listed = kb.is_opaque_to_layer3(package) || heki_env::is_stdlib_module(package);
+            assert!(listed, "{symbol}: package not listed in opaque_packages");
         }
         assert!(!kb.is_opaque_to_layer3("mypkg"));
         // Only exact top-level package names match.
@@ -10111,7 +9928,9 @@ pub(crate) mod tests {
             },
         ];
         let kb = EffectiveEcosystemKb::load_builtin(&overrides).unwrap();
-        let got = |symbol: &str| kb.lookup(symbol).cloned().unwrap();
+        let got = |symbol: &str| ecosystem_mirror::uncategorized(kb.lookup(symbol).unwrap());
+        let listed =
+            |symbol: &str| ecosystem_mirror::uncategorized(builtin.lookup(symbol).unwrap());
         assert_eq!(
             got("mypkg.trace.span").context_token,
             Some(ContextToken::Scoped)
@@ -10120,10 +9939,7 @@ pub(crate) mod tests {
             got("opentelemetry.context.attach"),
             EcosystemEntry {
                 context_token: None,
-                ..builtin
-                    .lookup("opentelemetry.context.attach")
-                    .cloned()
-                    .unwrap()
+                ..listed("opentelemetry.context.attach")
             }
         );
         assert_eq!(
@@ -10146,13 +9962,14 @@ pub(crate) mod tests {
             got("asyncio.timeout"),
             EcosystemEntry {
                 task_scope: false,
-                ..builtin.lookup("asyncio.timeout").cloned().unwrap()
+                ..listed("asyncio.timeout")
             }
         );
         assert_eq!(
             got("mypkg.tasks.Session"),
             EcosystemEntry {
                 symbol: "mypkg.tasks.Session".into(),
+                effects_unsaid: true,
                 task_scope: true,
                 ..EcosystemEntry::default()
             }
@@ -10171,21 +9988,21 @@ pub(crate) mod tests {
                     arg: None,
                     param: Some("dependency".into()),
                 }),
-                ..builtin.lookup("fastapi.Depends").cloned().unwrap()
+                ..listed("fastapi.Depends")
             }
         );
         assert_eq!(
             got("time.sleep"),
             EcosystemEntry {
                 excluded: true,
-                ..builtin.lookup("time.sleep").cloned().unwrap()
+                ..listed("time.sleep")
             }
         );
         assert_eq!(
             got("sqlite3.connect"),
             EcosystemEntry {
                 effects: vec![BlockingDb],
-                ..builtin.lookup("sqlite3.connect").cloned().unwrap()
+                ..listed("sqlite3.connect")
             }
         );
         assert_eq!(
@@ -10201,6 +10018,7 @@ pub(crate) mod tests {
             got("mypkg.db.open"),
             EcosystemEntry {
                 symbol: "mypkg.db.open".into(),
+                effects_unsaid: true,
                 return_type: Some("sqlite3.Connection".into()),
                 sync_lock_or_tx: true,
                 ..EcosystemEntry::default()
@@ -10210,6 +10028,7 @@ pub(crate) mod tests {
             got("mypkg.sync.Mutex"),
             EcosystemEntry {
                 symbol: "mypkg.sync.Mutex".into(),
+                effects_unsaid: true,
                 non_reentrant_lock: true,
                 ..EcosystemEntry::default()
             }
@@ -10819,20 +10638,6 @@ pub(crate) mod tests {
             problem.help[0].ends_with(heki_env::problem::ISSUES),
             "{problem:?}"
         );
-    }
-
-    #[test]
-    fn every_effect_name_parses_back() {
-        for kind in ExecEffectKind::ALL {
-            assert_eq!(ExecEffectKind::from_kb_name(kind.name()).ok(), Some(*kind));
-        }
-        // The starts come from `[[starts]]` rows, never from a list of effects.
-        for kind in [ExecEffectKind::ProcessStart, ExecEffectKind::ThreadStart] {
-            assert!(
-                ExecEffectKind::from_kb_name(kind.name()).is_err(),
-                "{kind:?}"
-            );
-        }
     }
 
     /// A `[[starts]]` row names the methods ending its party exactly when it names the object

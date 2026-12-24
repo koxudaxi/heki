@@ -1,12 +1,69 @@
-//! The validators of a pydantic model, which building an instance of it runs: a call of the class
-//! (`User(email=...)`) or of a class method that validates an input (`User.model_validate(data)`).
+//! What building an instance runs besides its `__init__`: the `__new__` of its class, the
+//! `__call__` of its metaclass, and the validators of a pydantic model, which a call of the class
+//! (`User(email=...)`) runs or one of a class method that validates an input
+//! (`User.model_validate(data)`).
 
 use super::{Call, Callee, Extractor};
 use crate::resolver::{FirstParam, MODEL_BASES, Val, Validator};
 use crate::{ArgOrigin, BoundCallee, NewArg, NewCond, NewKind};
-use heki_ir::InstKind;
+use heki_ir::{InstKind, VarId};
 
 impl Extractor<'_> {
+    /// The calls of the project's `__new__` and of its metaclass's `__call__` that the
+    /// construction `call` of `class` runs, for the rules that follow the calls the code does not
+    /// write ([`Self::apart`]).
+    pub(super) fn calls_of_new<'c>(&self, class: &str, call: &Call<'c>) -> Vec<(Callee, Call<'c>)> {
+        // `super().__new__(cls)` is no call of the class.
+        if !self.opt_in.callbacks || call.method == Some("__new__") {
+            return Vec::new();
+        }
+        let project = self.cx.project;
+        let run = [
+            project.metaclass_call(class),
+            project.mro_definition(class, "__new__", false),
+        ];
+        let call = Call {
+            dst: None,
+            recv: None,
+            recv_var: None,
+            constructs: None,
+            method: None,
+            is_awaited: false,
+            ..call.clone()
+        };
+        (run.into_iter().flatten())
+            .map(|f| (Callee::Project(vec![f], true), call.clone()))
+            .collect()
+    }
+
+    /// The calls an API makes for `call` constructing instances of the class `class`, which the
+    /// variable `target` holds, of arguments heki does not see.
+    pub(super) fn unseen_construction<'c>(
+        &self,
+        (target, class): (VarId, &str),
+        call: &Call<'c>,
+    ) -> Vec<(Callee, Call<'c>)> {
+        if !self.opt_in.callbacks {
+            return Vec::new();
+        }
+        let construction = Call {
+            dst: None,
+            value: Some(target),
+            recv: None,
+            recv_var: None,
+            args: &[],
+            kwargs: &[],
+            star_from: Some(0),
+            args_at: None,
+            constructs: Some(class.to_owned()),
+            method: None,
+            ..call.clone()
+        };
+        let mut calls = self.calls_of_new(class, &construction);
+        calls.push((self.callable_callee(target).0, construction));
+        calls
+    }
+
     /// The validators the call of `callee`, a library function or a project `__init__`, may run
     /// ([`crate::resolver::TypeCtx::validators_run`]). Whether pydantic runs one depends on
     /// the input and on the others, so heki never takes one for a call that is made.
@@ -23,14 +80,19 @@ impl Extractor<'_> {
             && !runs.iter().any(|(_, v)| v.wraps)
             && !project.may_reuse_instances(&class, asker);
         // Of what pydantic hands a validator, heki follows the new instance alone.
-        let params = |v: &Validator| match v.first {
-            FirstParam::Instance => vec![self.made_instance(call, new)],
-            FirstParam::Class | FirstParam::Argument => Vec::new(),
+        let handed = |v: &Validator| match v.first {
+            FirstParam::Instance => (vec![self.made_instance(call, new)], u64::from(new)),
+            FirstParam::Class => (Vec::new(), 1),
+            FirstParam::Argument => (Vec::new(), 0),
         };
         (runs.iter())
-            .map(|(callee, v)| BoundCallee {
-                callee: callee.clone(),
-                params: params(v),
+            .map(|(callee, v)| {
+                let (params, new_params) = handed(v);
+                BoundCallee {
+                    callee: callee.clone(),
+                    params,
+                    new_params,
+                }
             })
             .collect()
     }

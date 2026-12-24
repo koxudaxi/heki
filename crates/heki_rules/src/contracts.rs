@@ -8,7 +8,8 @@
 //! invalidator reached through calls are known across files without IR.
 
 use crate::eff_rules::{
-    BoundaryScopes, CatalogToken, forbidden_effects, names_function, scope_entries,
+    BoundaryScopes, CatalogToken, Fact, Forbidden, boundary_reports_unresolved, names_function,
+    scope_entries,
 };
 use crate::gates::tables_of;
 use crate::inspect::ContractRole;
@@ -24,8 +25,8 @@ use crate::{
 };
 use heki_diagnostics::Diagnostic;
 use heki_effect::{
-    Asker, BLOCKING_EFFECTS, ContractClass, ContractSharing, Contracts, FuncKey, ITEMS_ATTR,
-    OptInFacts, OverrideRoles, ProjectDecls, TypedWrites,
+    Asker, ContractClass, ContractSharing, Contracts, FuncKey, ITEMS_ATTR, OptInFacts,
+    OverrideRoles, ProjectDecls, TypedWrites,
 };
 pub use heki_env::segments::MAX_INVALIDATIONS;
 use heki_env::{AttributeEntry, CallOwnerTarget, FunctionEntry, HekiConfig, PassedTo, ScopeEntry};
@@ -274,6 +275,9 @@ struct ExternalNames {
     /// The catalog's calls giving a value that changes from run to run, when a boundary forbids
     /// `nondeterminism`.
     nondeterminism: FxHashSet<String>,
+    /// The catalog's calls changing the state of the process, when a boundary forbids
+    /// `global-state`.
+    process_state: FxHashSet<String>,
     probes: bool,
     /// [`Contracts::reads_modules`].
     module_reads: bool,
@@ -283,8 +287,11 @@ impl ExternalNames {
     /// A bad pattern is left out: it is a configuration error of the rule of its contract,
     /// which parses every entry before it reports, and only when it runs.
     fn new(config: &HekiConfig, kb: &EffectiveEcosystemKb) -> Self {
+        let forbidden = Forbidden::of_boundaries(config);
         let forbidding = |token: CatalogToken| {
-            (config.effect_boundaries.iter()).any(|b| b.forbid.iter().any(|t| t == token.name()))
+            forbidden
+                .iter()
+                .any(|f| f.fact(Fact::Access(token)).is_some())
         };
         let matchers = |texts: Vec<&str>, context: &'static str| {
             let named = texts
@@ -313,6 +320,17 @@ impl ExternalNames {
         let nondeterminism = if forbidding(CatalogToken::Nondeterminism) {
             (kb.entries.values())
                 .filter(|e| e.nondeterminism().is_some())
+                .map(|e| e.symbol.clone())
+                .collect()
+        } else {
+            FxHashSet::default()
+        };
+        let process_state = if forbidden
+            .iter()
+            .any(|f| f.fact(Fact::GlobalState).is_some())
+        {
+            (kb.entries.values())
+                .filter(|e| crate::eff_rules::changes_process(e))
                 .map(|e| e.symbol.clone())
                 .collect()
         } else {
@@ -350,6 +368,7 @@ impl ExternalNames {
             environment,
             environment_writes,
             nondeterminism,
+            process_state,
             probes: forbidding(CatalogToken::ImportProbes),
             module_reads: (config.import_boundaries.iter())
                 .any(|b| b.module_reads.as_deref() == Some("report")),
@@ -375,6 +394,7 @@ impl ExternalNames {
             && self.environment.is_empty()
             && self.environment_writes.is_empty()
             && self.nondeterminism.is_empty()
+            && self.process_state.is_empty()
             && !self.probes
             && !self.module_reads
     }
@@ -483,7 +503,7 @@ impl ConfigContracts {
         // only reported as one the boundary cannot judge.
         let boundary_reads = |reporting: bool| -> Vec<MemberPattern> {
             (config.effect_boundaries.iter())
-                .filter(|b| !reporting || b.unresolved.as_deref() == Some("report"))
+                .filter(|b| !reporting || boundary_reports_unresolved(b))
                 .flat_map(|b| b.forbid_reads.iter().map(AttributeEntry::member_text))
                 .flat_map(|t| last_names(std::iter::once(t), "effect-boundaries.forbid-reads"))
                 .collect()
@@ -744,6 +764,7 @@ impl Contracts for ConfigContracts {
             || self.external.environment(symbol, EnvironmentAccess::Import)
             || (self.external).environment_write(symbol, EnvironmentWrite::Call)
             || self.external.nondeterminism.contains(symbol)
+            || self.external.process_state.contains(symbol)
             || names(&self.external.calls)
             || names(&self.external.reads)
     }
@@ -985,12 +1006,16 @@ pub fn opt_in_facts(selection: &RuleSelection) -> OptInFacts {
         checkpoints: selection.is_enabled("EFF118"),
         // `EFF124` reads the output among the effects around raises.
         output: selection.is_enabled("EFF124"),
+        // What effect boundaries forbid of it turns it on ([`crate::IndexFacts::of`]).
+        io: false,
         starts: false,
         waits: false,
         task_scopes: selection.is_enabled("EFF119"),
         fresh_returns: selection.is_enabled("MUT119"),
         // `EFF124` reads the module globals among the effects around raises.
         shared_state: selection.is_enabled("EFF124"),
+        outer_state: false,
+        callbacks: false,
         blind_spots: false,
         parameter_methods: false,
         // `IMP107` reads them too, with a snapshot ([`crate::IndexFacts::of`]).
@@ -1023,6 +1048,7 @@ pub fn inspect_facts(selection: &RuleSelection) -> OptInFacts {
         return_origins: true,
         shared_state: true,
         output: true,
+        io: true,
         starts: true,
         waits: true,
         only_read: true,
@@ -1149,9 +1175,9 @@ impl Declared {
         }
         let (mut blocking_scopes, mut environment_scopes) = (Vec::new(), Vec::new());
         for boundary in &config.effect_boundaries {
-            let forbidden = forbidden_effects(boundary)?;
-            let blocking = BLOCKING_EFFECTS.iter().all(|e| forbidden.contains_key(e));
-            let environment = (boundary.forbid.iter()).any(|t| t == Wall::Environment.forbid());
+            let forbidden = Forbidden::parse(boundary)?;
+            let blocking = forbidden.covers(Wall::Blocking.forbid());
+            let environment = forbidden.covers(Wall::Environment.forbid());
             if blocking || environment {
                 let overrides = Overrides::Project(cx);
                 // A candidate's wall is drawn around modules, and is compared with the entries

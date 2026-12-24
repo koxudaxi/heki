@@ -1327,7 +1327,7 @@
       "default": [],
       "items": {
         "additionalProperties": false,
-        "description": "`[[tool.heki.ecosystem]]` user addition / override of a Layer 2 ecosystem KB entry.\n\n`effects` holds Execution Effect names exactly as spelled in `kb/ecosystem/*.toml`\n(snake_case, e.g. `\"blocking_net\"`); `heki_kb` validates them when merging. An override\nsets the keys it lists (a key left out stays as it is) on the built-in entry for the same `symbol`, whose\nother keys stay.",
+        "description": "`[[tool.heki.ecosystem]]` user addition / override of a Layer 2 ecosystem KB entry.\n\n`effects` holds Execution Effect names exactly as spelled in `kb/ecosystem/*.toml`\n(snake_case, e.g. `\"net\"`); `heki_kb` validates them when merging. An override\nsets the keys it lists (a key left out stays as it is) on the built-in entry for the same `symbol`, whose\nother keys stay.",
         "properties": {
           "async-safe": {
             "type": "boolean"
@@ -2022,7 +2022,7 @@
           },
           "forbid": {
             "default": [],
-            "description": "Forbidden effects: `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`,\n`blocking-sync`, `sleep`, `blocking` (all six), `mutates-params`, `reads-environment`,\n`reads-environment-variables` (a part of `reads-environment`), `import-probes`,\n`writes-environment-variables`, `nondeterminism`.",
+            "description": "Forbidden effects: `pure` for all but `blocking`, `io` (with `net`, `db`, `fs`, `subprocess`),\n`spawns`, `global-state`, `unknown`, `mutates-params`, `reads-environment` (`-variables`),\n`writes-environment-variables`, `import-probes`, `nondeterminism`, `blocking` (with `sleep`,\n`blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`, `blocking-sync`).",
             "items": {
               "type": "string"
             },
@@ -3102,7 +3102,7 @@
         },
         "forbid": {
           "default": [],
-          "description": "Forbidden effects: `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`,\n`blocking-sync`, `sleep`, `blocking` (all six), `mutates-params`, `reads-environment`,\n`reads-environment-variables` (a part of `reads-environment`), `import-probes`,\n`writes-environment-variables`, `nondeterminism`.",
+          "description": "Forbidden effects: `pure` for all but `blocking`, `io` (with `net`, `db`, `fs`, `subprocess`),\n`spawns`, `global-state`, `unknown`, `mutates-params`, `reads-environment` (`-variables`),\n`writes-environment-variables`, `import-probes`, `nondeterminism`, `blocking` (with `sleep`,\n`blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`, `blocking-sync`).",
           "items": {
             "type": "string"
           },

@@ -7444,7 +7444,7 @@ def g_path_name(p: Path) -> str:
     return p.with_suffix(".txt").name
 
 
-def g_path_not_iterated(p: Path) -> object:
+def f_path_glob_returned(p: Path) -> object:
     return p.glob("*.json")
 
 
@@ -7762,7 +7762,7 @@ def g_ftp_without_host() -> object:
     return ftplib.FTP()
 
 
-def g_mlsd_returned(ftp: ftplib.FTP) -> object:
+def f_mlsd_returned(ftp: ftplib.FTP) -> object:
     return ftp.mlsd()
 
 
@@ -7791,7 +7791,7 @@ def g_fsspec_memory() -> object:
     return fsspec.filesystem("memory")
 
 
-def g_fsspec_walk_returned(fs: fsspec.AbstractFileSystem, path: str) -> object:
+def f_fsspec_walk_returned(fs: fsspec.AbstractFileSystem, path: str) -> object:
     return fs.walk(path)
 
 
@@ -7812,6 +7812,7 @@ fn lazy_results_wait_where_they_are_used_and_constructors_that_connect_wait() {
             "f_fsspec_open_entered",
             "f_fsspec_open_method",
             "f_fsspec_walk_consumed",
+            "f_fsspec_walk_returned",
             "f_iterdir_returned",
         ]
     );
@@ -7822,6 +7823,7 @@ fn lazy_results_wait_where_they_are_used_and_constructors_that_connect_wait() {
             "f_ftp_tls_with_host",
             "f_ftp_with_host",
             "f_mlsd_consumed",
+            "f_mlsd_returned",
         ]
     );
     assert!(found.iter().all(|(_, f)| !f.starts_with("g_")), "{found:?}");

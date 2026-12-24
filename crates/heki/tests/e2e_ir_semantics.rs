@@ -902,7 +902,7 @@ async def async_lock(stream):
 }
 
 #[test]
-fn a_saved_coroutine_runs_where_it_is_awaited() {
+fn a_saved_coroutine_counts_where_it_is_made() {
     let src = "\
 import asyncio
 import time
@@ -940,8 +940,8 @@ async def created():
         .iter()
         .map(|d| d["qualname"].as_str().unwrap().to_owned())
         .collect();
-    // A coroutine only created and returned runs in the caller.
-    assert_eq!(got, ["saved", "merged"]);
+    // One created and returned runs for whoever gets it.
+    assert_eq!(got, ["saved", "merged", "created"]);
 }
 
 // ============================================================================ exceptions

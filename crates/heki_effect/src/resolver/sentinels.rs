@@ -1252,7 +1252,8 @@ fn partial_of(
 }
 
 /// The module-level name whose call gives `value` (`StreamManager()`, `models.Manager()`), by
-/// the fqn its module gives it ([`named_value`]), or a name of a module it imports.
+/// the fqn its module gives it ([`named_value`]), a name of a module it imports, or the class of
+/// the list, dictionary or set a display makes.
 fn called_name(
     shape: &FnShape<'_>,
     value: VarId,
@@ -1269,6 +1270,10 @@ fn called_name(
             "{}.{method}",
             decls.fixed_import(module_read(shape, *recv)?)?
         )),
+        Some(InstKind::DictLiteral { .. }) => Some("builtins.dict".to_owned()),
+        Some(InstKind::AllocBuiltin { kind, .. }) if *kind != BuiltinKind::Tuple => {
+            Some(format!("builtins.{}", kind.name()))
+        }
         _ => None,
     }
 }

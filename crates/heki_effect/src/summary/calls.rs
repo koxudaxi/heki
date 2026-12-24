@@ -2,11 +2,12 @@
 //! checks around the call narrow them, as its call sites record it, and by the types of the
 //! variables alone, as a rule that infers the function again resolves it.
 
-use super::{Call, Extractor};
+use super::{Call, Declared, Extractor};
 use crate::readonly::{self, Derivation};
-use crate::resolver::Callee;
+use crate::resolver::{Callee, Val};
 use crate::{CallSite, FileSummary, FuncKey};
 use heki_ir::{InstKind, VarId};
+use std::sync::Arc;
 
 impl FileSummary {
     /// Whether the function `qualname` may make a call that the types of its operands alone
@@ -19,6 +20,27 @@ impl FileSummary {
 }
 
 impl Extractor<'_> {
+    /// The functions the unresolved call `callee` may run, where heki lists them: the ones past
+    /// its cap, or what the protocol `value` (called) or the receiver of `method` is typed with
+    /// declares, which stands for the implementations heki does not see. A union may run a method
+    /// of a class beside the protocol.
+    pub(super) fn may_run(
+        &self,
+        callee: &Callee,
+        value: Option<VarId>,
+        method: Option<(VarId, &str)>,
+    ) -> Option<Arc<[FuncKey]>> {
+        if let Callee::TooMany(listed) = callee {
+            return listed.clone();
+        }
+        let (subject, member) = method.or_else(|| Some((value?, "__call__")))?;
+        if !matches!(self.val(subject), Some(Val::Inst(..))) {
+            return None;
+        }
+        let declared = self.declarations(subject, &[member], Declared::Called);
+        (!declared.is_empty()).then(|| declared.into())
+    }
+
     /// Notes ([`crate::OptInTables::calls_beyond_sites`]) that the types alone resolve the call
     /// `kind` to a project function that none of its sites, those from `sites` on, names: a check
     /// narrows the receiver to a class of which heki knows no such method, or the call passes

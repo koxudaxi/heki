@@ -93,6 +93,10 @@ pub struct ExternalAccess {
     /// of the environment.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub imports_project_module: bool,
+    /// The call leaves this process the state its entry tags it as setting: it passes no locale
+    /// to set (`locale.setlocale(category)`), or runs in another process.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub leaves_state: bool,
     /// The constant key of the entry an [`AccessKind::Write`] binds or deletes under `name`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
@@ -106,6 +110,7 @@ impl ExternalAccess {
             name,
             span,
             imports_project_module: false,
+            leaves_state: false,
             key: None,
         }
     }

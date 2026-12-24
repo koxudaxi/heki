@@ -1747,6 +1747,32 @@ fn an_entry_is_used_by_a_file_that_ignores_the_rule() {
 }
 
 #[test]
+fn an_allowed_callee_changing_global_state_is_used_where_the_scope_hands_it_some() {
+    let p = Project::new("unused_allowances_global_state");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n\
+         [[tool.heki.effect-boundaries]]\nname = \"state\"\nscopes = [\"pkg.scope\"]\n\
+         forbid = [\"global-state\"]\nunused-allowances = \"warning\"\n\
+         allow-calls = [\"pkg.helpers.fill\", \"pkg.helpers.grow\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/helpers.py",
+        "def fill(rows):\n    rows.append(1)\n\n\ndef grow(rows):\n    rows.append(1)\n",
+    )
+    .write(
+        "pkg/scope.py",
+        "from pkg.helpers import fill, grow\n\nKEPT = []\n\n\ndef kept():\n    fill(KEPT)\n\n\n\
+         def own(xs):\n    grow([])\n    grow(xs)\n",
+    );
+    let (code, _, stderr) = p.heki(&["check"]);
+    let grow = "warning: `allow-calls` entry `pkg.helpers.grow` of effect-boundaries `state` allowed no access";
+    assert_eq!(unused(&stderr), [grow], "{stderr}");
+    assert_eq!(code, 0, "{stderr}");
+}
+
+#[test]
 fn reach_contract_with_only_pair_exclusions_does_not_mark_unreachable_parent_exclusion() {
     // Only `p.m` imports `p`, which holds `p.m`, so no real importer walk enters `p`: the
     // package-holder probe must not mark `{ importer = "p", imported = "json" }` used (nor mark

@@ -26,9 +26,11 @@ One object about one function: what it reaches (`effects`, `starts`, `waits`, `i
 changes and keeps (`changes`, `retains`, `returns`), what it may raise (`raises`), its `callees`
 and `callers`, and the `reports` and `contracts` on it.
 
-- `purity` is `pure`, `impure` or `unknown`, with the reasons. `pure` means heki found no effect
-  and no change of an input or of shared state, and resolved every call below. A library heki's
-  catalog does not list counts as having no effects.
+- `purity` is `pure`, `impure` or `unknown`. `because` holds the reasons, in the words of an
+  effect boundary with `forbid = ["pure"]` (`net`, `global-state`, `mutates-params`), and
+  `evidence` the call and the chain to each. `pure` means heki found no I/O, no change of an
+  input or of shared state, and no read of the environment or the clock, and resolved every
+  call below. `unknown:<library>` names a library the catalog says nothing of.
 - `purity.unknown_reach.entries` lists the functions heki cannot follow, nearest first. With
   entries, what the function changes may be incomplete.
 - A field the configuration does not compute is `null`, with the setting that computes it.

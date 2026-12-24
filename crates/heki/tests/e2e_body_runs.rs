@@ -663,8 +663,8 @@ fn effect_boundaries_follow_iterations() {
         found(&diags),
         vec![
             d(r, 13, 12, "EFF201", "render_joined"),
-            // Handing the generator out runs nothing; iterating what a factory returns runs
-            // the generator, through the factory.
+            // Handing the generator out counts as iterating it, here and in what gets it.
+            d(r, 17, 12, "EFF201", "render_handed_out"),
             d(r, 21, 12, "EFF201", "render_factory"),
             // Inside the helper that iterates it.
             d(r, 30, 5, "EFF201", "render_drained"),
@@ -771,10 +771,12 @@ fn calls_and_reads_of_a_generator_count_where_it_is_iterated() {
             // The private generator's call runs where `post_outside` iterates what the store
             // returns: outside the store. Inside it (`Store.run_posts`), it is allowed.
             d(l, 35, 14, "MUT204", "post_outside"),
-            // The calls and reads of a generator iterated in a scope function count there;
-            // handing it out runs none of them.
+            // The calls and reads of a generator count for the scope function that iterates it
+            // or hands it out.
             d(r, 5, 14, "EFF201", "render_posts"),
+            d(r, 10, 12, "EFF201", "render_hands_out"),
             d(r, 14, 12, "EFF201", "render_reads"),
+            d(r, 18, 12, "EFF201", "render_hands_out_reads"),
         ],
         "{diags:#?}"
     );
@@ -1242,9 +1244,14 @@ async def render_awaited_later():
     await pending  # EFF201
 
 
+async def render_awaited_elsewhere():
+    pending = _work()  # EFF201
+    return pending
+
+
 async def render_never_awaited():
     pending = _work()
-    return pending
+    copied = pending
 
 
 def relay(it):

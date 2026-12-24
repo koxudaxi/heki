@@ -3,7 +3,7 @@
 //! calls of them for the contracts that follow calls, end to end through the real binary. Python
 //! looks the method up on the class, so a value stored on the instance, a class object, and a
 //! value of unknown class add no call, and `__len__` runs for a truth test only when the class
-//! has no `__bool__`. Iteration and reflected methods are not followed.
+//! has no `__bool__`. Only an effect boundary follows a loop. Reflected methods are not followed.
 
 mod common;
 
@@ -402,17 +402,30 @@ fn an_effect_boundary_follows_the_special_methods_operations_run() {
         "special_methods_boundary",
         "[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"pkg.site\"]\nforbid-reads = [\"Base.records\"]\n",
     );
-    // Not followed: iteration (`looped`, `comprehended`, `consumed`, `unpacked`, `in` on a
-    // class without `__contains__`, and `rows[0]` on a class with only `__iter__`, which
-    // raises) and the reflected `__gt__` that `5 < k` runs after `int.__lt__` returns
-    // `NotImplemented`.
+    // Not followed: `consumed`, `starred`, `in` on a class without `__contains__`, `rows[0]` on a
+    // class with only `__iter__`, which raises, and the reflected `__gt__` that `5 < k` runs after
+    // `int.__lt__` returns `NotImplemented`.
     assert_eq!(
         reported(&p),
         expected(
             "EFF201",
             &[
-                "gate", "sized", "tested", "negated", "equal", "unequal", "contains", "item",
-                "indexed", "deleted", "entered", "exited", "either", "guarded",
+                "gate",
+                "sized",
+                "tested",
+                "negated",
+                "equal",
+                "unequal",
+                "contains",
+                "item",
+                "indexed",
+                "deleted",
+                "entered",
+                "exited",
+                "either",
+                "guarded",
+                "looped",
+                "comprehended",
             ]
         )
     );

@@ -12,11 +12,13 @@ use heki_ir::walk::{Budget, Visit, reach};
 use heki_ir::{BlockId, InstKind, Terminator, VarId};
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use super::accessors::{AccessOn, Runs};
 use super::{
     Asker, AttrRead, BodyBindings, Chase, ClassDecl, ContainerFamily, EVERY_STORE, FnShape,
     FromImport, KeptAnswers, KeyKind, MethodOwner, ModuleDecls, ModuleInput, NewInstance,
     PLAIN_BASES, ProjectDecls, StarBinding, TypeCtx, runtime_builtin, unread_base,
 };
+use crate::FuncKey;
 
 /// How a class or module receiver reference was read at a construction site, separating bare
 /// global/local lookups inside the reader's module from attribute reads on a bare global receiver
@@ -266,6 +268,10 @@ pub(super) struct KeptInstances {
     pub(super) outside: KeptAnswers<String, Option<Arc<[String]>>>,
     /// Of [`ProjectDecls::special_method_owner`], by class and name.
     pub(super) special_methods: KeptAnswers<(String, String), MethodOwner>,
+    /// Of [`ProjectDecls::instances_share`], by class and name.
+    shared: KeptAnswers<(String, String), bool>,
+    /// Of [`ProjectDecls::access_runs`], by class and name.
+    pub(super) runs: KeptAnswers<(String, String, AccessOn), Option<Runs>>,
 }
 
 impl ProjectDecls {
@@ -853,6 +859,40 @@ impl ProjectDecls {
             self.class_write_facts(&class, catalog_stores)
         };
         Self::facts_store_values(&facts, stores)
+    }
+
+    /// Whether the instances of the project class `class` share the container they read as `attr`:
+    /// a class body binds it, and no code stores the name on an instance of a class theirs may be.
+    /// A base outside the project may give each instance its own.
+    pub(crate) fn instances_share(&self, class: &str, attr: &str) -> bool {
+        let class = self.canonical(class);
+        let own = |c: &String| {
+            self.class(c).is_some_and(|d| {
+                self.bound_on_instances(c, d, attr, Asker::Tests)
+                    || d.rebound_attrs.contains_key(attr)
+            })
+        };
+        let shared = |c: &String| {
+            let made = (self.class(c)?.named_attrs.get(attr)?.body_call).as_deref();
+            made.and_then(ContainerFamily::of)
+        };
+        let key = (class.clone(), attr.to_owned());
+        self.kept(&self.kept_instances.shared, key, || {
+            !class.contains("<locals>")
+                && self.mro(&class).iter().find_map(shared).is_some()
+                && self.attr_read(&class, attr).unread_bases.is_empty()
+                && !self.value_classes(&class).iter().any(own)
+        })
+    }
+
+    /// The `__call__` of the project that the metaclass of the class `class` has, which a call
+    /// of the class runs.
+    pub(crate) fn metaclass_call(&self, class: &str) -> Option<FuncKey> {
+        let meta = self.mro(class).iter().find_map(|c| {
+            self.read(|k| k.note(KeyKind::ClassFact, c));
+            self.class(c)?.metaclass.clone()
+        })?;
+        self.mro_definition(&self.canonical(&meta), "__call__", false)
     }
 
     /// Whether storing or deleting `attr` on a value of the class `class` changes that

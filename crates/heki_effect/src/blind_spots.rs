@@ -21,6 +21,9 @@ pub struct BlindCall {
     /// The loops around the call in its function (0: none).
     pub loop_depth: u16,
     pub is_awaited: bool,
+    /// Nothing reads what the call returns: a coroutine or a generator never runs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub never_read: bool,
     /// A callable an API runs on a worker (`Runner::Worker`): it holds up no event loop.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub on_worker: bool,
@@ -57,16 +60,22 @@ pub enum Blind {
         name: Option<String>,
         reason: UnresolvedReason,
         /// The project functions a call past the cap may run, when heki lists them all
-        /// ([`crate::resolver::Callee::TooMany`]): an effect boundary naming each of them in
-        /// `allow-calls` judges the call without a summary of them.
+        /// ([`crate::resolver::Callee::TooMany`]), or what a protocol without a known
+        /// implementation declares: an effect boundary naming each of them in `allow-calls`
+        /// judges the call without a summary of them.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         values: Option<Arc<[FuncKey]>>,
     },
     /// A call of `symbol`, spelled as heki resolves it (the exact spelling an ecosystem entry
-    /// needs: entries are looked up without inheritance or aliases), a function or class of a
-    /// package that is neither the project's nor the standard library's and that the catalog has
-    /// no entry for. `registered`: the catalog lists the package, so only this name lacks one.
+    /// needs: entries are looked up without inheritance or aliases), a function or class outside
+    /// the project that the catalog has no entry for, or one of the configuration that leaves
+    /// `effects` out; of the standard library, only a name of a module that does I/O
+    /// ([`heki_kb::EffectiveEcosystemKb::io_module_of`]). `registered`: the catalog lists the
+    /// package, so only this name lacks an entry.
     Uncatalogued { symbol: String, registered: bool },
+    /// An access of the attribute `attr` that runs functions of the project no call follows
+    /// ([`crate::resolver::TypeCtx::run_by`]), kept where an effect boundary asks.
+    Access { attr: String, runs: Arc<[FuncKey]> },
 }
 
 /// Why heki resolves a call to no function, from what it knows of the receiver (`obj` of
@@ -166,12 +175,14 @@ pub struct SlotRef {
 }
 
 /// Whether a call of the library name `symbol` is blind ([`Blind::Uncatalogued`]), and if so
-/// whether the catalog lists its package; `None` for a name of the project or of the standard
-/// library, and for one the catalog has an entry for, effects or not.
+/// whether the catalog lists its package; `None` for a name of the project, for one of a module
+/// of the standard library that does no I/O, and for one the catalog says something of: an entry
+/// with what a call does, if anything, or a row of what it starts.
 pub(crate) fn uncatalogued(cx: &TypeCtx<'_>, symbol: &str) -> Option<bool> {
     let package = symbol.split('.').next().unwrap_or(symbol);
-    if heki_env::is_stdlib_module(package)
-        || cx.catalog(symbol).is_some()
+    if heki_env::is_stdlib_module(package) && cx.kb.io_module_of(symbol).is_none()
+        || cx.kb.starts(symbol).is_some()
+        || cx.catalog(symbol).is_some_and(|e| !e.effects_unsaid)
         || cx.project.in_project_module(symbol)
     {
         return None;

@@ -7046,8 +7046,7 @@ impl ProjectDecls {
         self.first_definitions.clear();
         self.path_lookups.clear();
         self.attr_reads.clear();
-        self.kept_instances.special_methods.clear();
-        self.kept_instances.outside.clear();
+        self.kept_instances = Default::default();
         self.own_class_reads.clear();
         self.binders.clear();
         self.never_has.clear();
@@ -9941,31 +9940,31 @@ impl ProjectDecls {
     /// (`typing.TextIO`), followed once. The one rule of a module variable outside the project,
     /// for result types, call targets, and argument classes alike. `None`, the variable staying
     /// the object it names, under a project module; when the catalog names `fqn.member` in any
-    /// of its tables (`os.environ.copy`, `unittest.mock.patch.dict`), which answers first as for
-    /// any name; and when a project module stores
-    /// the variable's name through a receiver of no class heki knows (`sys.stdout = Tee()`),
-    /// or through a value that may be any module (`setattr(m, "stdout", Tee())` with
-    /// `m = sys.modules["sys"]`), which may bind it to an object of another class. Only a store
-    /// naming the variable counts: no real code rebinds `sys.modules` or `sys.stdout` under a
-    /// name known only at run time (`setattr(obj, name, v)`), which stores many attributes of
-    /// many objects.
+    /// of its tables (`os.environ.copy`), which answers first unless the configuration names the
+    /// member of the class alone; and when a project module stores the variable's name through a
+    /// receiver of no class heki knows (`sys.stdout = Tee()`), or a value that may be any module
+    /// (`setattr(sys.modules["sys"], "stdout", Tee())`), which may bind it to another class. A
+    /// store under a name known only at run time (`setattr(obj, name, v)`) does not count.
     pub(crate) fn followed_module_variable(
         &self,
         fqn: &str,
         member: Option<&str>,
         types: &LibraryTypes<'_>,
     ) -> Option<crate::types::Obj> {
-        let named = member.is_some_and(|member| {
+        let kb = types.ecosystem();
+        let named = member.filter(|member| {
             let name = member_fqn(fqn, member);
-            !self.under_unread(&name) && types.ecosystem().names_symbol(&name)
+            !self.under_unread(&name) && kb.names_symbol(&name)
         });
-        if self.in_project_module(fqn) || named {
+        if self.in_project_module(fqn) {
             return None;
         }
         let declared = crate::stub_types::module_variable(types, fqn)?;
+        let configured = |of: &str, m: &str| kb.declared(&member_fqn(of, m)).is_some();
+        let named = named.is_some_and(|m| configured(fqn, m) || !configured(&declared.class, m));
         let (_, name) = fqn.rsplit_once('.')?;
         let rebound = self.attr_stored_untyped_by_name(name) || self.global_stored_any_module(name);
-        (!rebound).then_some(declared)
+        (!named && !rebound).then_some(declared)
     }
 
     /// The class `fqn` names, one a call makes included ([`SparseDecls::made_classes`]).

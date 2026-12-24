@@ -4859,6 +4859,431 @@ fn steps_party_starts() -> Vec<Step> {
     ]
 }
 
+/// What a function two calls below a `pure` boundary does outside its call, in another file: it
+/// awaits a client (`ExecEffectKind::Net`), changes a global (`SharedStateFacts::changed`), starts
+/// a task, calls a library function the catalog has no entry for (`Blind::Uncatalogued`), and
+/// changes the object another module's function returns (`SharedStateFacts::earlier`), which that
+/// function keeps or makes. The scope function's report names each, so each edit reaches it.
+fn steps_outside_facts() -> Vec<Step> {
+    const LEAF: &str = "import asyncio\n\nimport httpx\nimport somelib\n\nfrom pkg.calc_found import find\n\nCOUNT = 0\n\n\nasync def tick():\n    pass\n\n\nasync def leaf(client: httpx.AsyncClient):\n    return 1\n";
+    const MID: &str = "from pkg.calc_leaf import leaf\n\n\nasync def mid(client):\n    return await leaf(client)\n";
+    const USE: &str = "from pkg.calc_mid import mid\n\n\nasync def total(client):\n    return await mid(client)\n";
+    const MADE: &str = "class Node:\n    def __init__(self):\n        self.done = False\n\n\nKEPT = Node()\n\n\ndef find():\n    return Node()\n";
+    const RUNS: Reported = &[(5, "EFF201")];
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"calc\"\nscopes = [\"pkg.calc_use.*\"]\nforbid = [\"pure\"]\nunresolved = \"ignore\"\n"
+    );
+    let create = |rel: &'static str, text: &str| Action::Create(rel, text.to_owned());
+    let leaf = |body: &str| LEAF.replace("    return 1\n", body);
+    let found = MADE.replace("return Node()", "return KEPT");
+    let edits = [
+        (
+            "the function awaits a client",
+            "    return await client.get(\"/\")\n",
+        ),
+        (
+            "it changes a global instead",
+            "    global COUNT\n    COUNT += 1\n",
+        ),
+        (
+            "it starts a task instead",
+            "    asyncio.create_task(tick())\n",
+        ),
+        (
+            "it calls a library function without an entry instead",
+            "    return somelib.compute()\n",
+        ),
+    ];
+    let mut steps = vec![
+        Step::new(
+            "a function two calls below a boundary does nothing outside its call",
+            vec![
+                Action::Configure(config),
+                create("pkg/calc_found.py", MADE),
+                create("pkg/calc_leaf.py", LEAF),
+                create("pkg/calc_mid.py", MID),
+                create("pkg/calc_use.py", USE),
+            ],
+        )
+        .reported("pkg/calc_use.py", &[]),
+    ];
+    for (says, body) in edits {
+        steps.push(
+            Step::new(says, vec![save("pkg/calc_leaf.py", &leaf(body))])
+                .reported("pkg/calc_use.py", RUNS),
+        );
+    }
+    steps.extend([
+        Step::new(
+            "it changes an object made for it instead",
+            vec![save("pkg/calc_leaf.py", &leaf("    find().done = True\n"))],
+        )
+        .reported("pkg/calc_use.py", &[]),
+        Step::new(
+            "the function returning the object keeps it",
+            vec![save("pkg/calc_found.py", &found)],
+        )
+        .reported("pkg/calc_use.py", RUNS),
+        Step::new(
+            "the function does nothing outside its call again",
+            vec![save("pkg/calc_leaf.py", LEAF)],
+        )
+        .reported("pkg/calc_use.py", &[]),
+        Step::new(
+            "the files and the contracts are restored",
+            vec![
+                Action::Delete("pkg/calc_use.py"),
+                Action::Delete("pkg/calc_mid.py"),
+                Action::Delete("pkg/calc_leaf.py"),
+                Action::Delete("pkg/calc_found.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]);
+    steps
+}
+
+/// Which object a function changes, and where a coroutine a helper hands back runs, both two
+/// files below a `global-state` boundary (`SharedState::Elsewhere`, `Given`, `SiteRole::Return`):
+/// each edit keeps the calls the function makes, so only what it changes or gives back tells the
+/// next file.
+fn steps_whose_objects() -> Vec<Step> {
+    const FOUND: &str =
+        "KEPT = [0]\n\n\ndef find():\n    return KEPT\n\n\ndef fresh():\n    return [0]\n";
+    const LEAF: &str = "from pkg.obj_found import find, fresh\n\n\ndef leaf():\n    a = find()\n    b = fresh()\n    b[0] = 1\n    return len(a)\n";
+    const USE: &str = "from pkg.obj_leaf import leaf\n\n\ndef total():\n    return leaf()\n";
+    const WORK: &str = "from pkg.obj_found import KEPT\n\n\nasync def work():\n    KEPT.append(1)\n\n\ndef later():\n    return work()\n";
+    const AWAITS: &str =
+        "from pkg.obj_work import later\n\n\nasync def run():\n    await later()\n";
+    const EACH: &str = "from pkg.obj_found import find\n\n\ndef each():\n    yield find()\n";
+    const MARK: &str = "from pkg.obj_each import each\n\n\ndef mark():\n    for item in each():\n        item[0] = 1\n";
+    const FILL: &str = "def fill(rows):\n    for row in list(rows):\n        row[0] = 1\n";
+    const PASS: &str =
+        "from pkg.obj_fill import fill\n\n\ndef pass_on(rows):\n    return fill(rows)\n";
+    const HAND: &str =
+        "from pkg.obj_pass import pass_on\n\nKEPT = [[0]]\n\n\ndef hand():\n    pass_on(KEPT)\n";
+    const TABLE: &str = "class Table:\n    rows = []\n";
+    const ROWS: &str = "from pkg.obj_table import Table\n\n\nclass Rows(Table):\n    def __init__(self):\n        self.rows = []\n";
+    const PUT: &str =
+        "from pkg.obj_table import Table\n\n\ndef put(table: Table):\n    table.rows.append(1)\n";
+    const MADE: &str = "SEEN = []\n\n\nclass Base:\n    def __new__(cls, name):\n        SEEN.append(name)\n        return super().__new__(cls)\n\n\nclass Order(Base):\n    pass\n";
+    const BY_META: &str = "from pkg.obj_meta import Meta\n\n\nclass Base(metaclass=Meta):\n    pass\n\n\nclass Order(Base):\n    pass\n";
+    const ITEMS: &str = "class Base:\n    pass\n\n\nclass Order(Base):\n    pass\n";
+    const ITERATED: &str = "SEEN = []\n\n\nclass Base:\n    def __iter__(self):\n        SEEN.append(1)\n        yield 1\n\n\nclass Order(Base):\n    pass\n";
+    const LOOP: &str =
+        "from pkg.obj_made import Order\n\n\ndef make():\n    for _ in Order():\n        pass\n";
+    const META: &str = "SEEN = []\n\n\nclass Meta(type):\n    def __call__(cls, *args):\n        SEEN.append(args)\n        return super().__call__(*args)\n";
+    const MAKE: &str = "from pkg.obj_made import Order\n\n\ndef make():\n    return Order(\"a\")\n";
+    const RUNS: Reported = &[(5, "EFF201")];
+    const MARKS: Reported = &[(6, "EFF201")];
+    const HANDS: Reported = &[(7, "EFF201")];
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"state\"\nscopes = [\"pkg.obj_use.*\", \"pkg.obj_run.*\", \"pkg.obj_mark.*\", \"pkg.obj_hand.*\", \"pkg.obj_put.*\", \"pkg.obj_make.*\"]\nforbid = [\"global-state\"]\n"
+    );
+    let create = |rel: &'static str, text: &str| Action::Create(rel, text.to_owned());
+    let changes = LEAF.replace("b[0]", "a[0]");
+    let made = FOUND.replace("return KEPT", "return list(KEPT)");
+    let dropped = WORK.replace("return work()", "work()");
+    vec![
+        Step::new(
+            "a function changes the new one of the two objects it gets",
+            vec![
+                Action::Configure(config),
+                create("pkg/obj_found.py", FOUND),
+                create("pkg/obj_leaf.py", LEAF),
+                create("pkg/obj_use.py", USE),
+            ],
+        )
+        .reported("pkg/obj_use.py", &[]),
+        Step::new(
+            "it changes the one kept in the module instead",
+            vec![save("pkg/obj_leaf.py", &changes)],
+        )
+        .reported("pkg/obj_use.py", RUNS),
+        Step::new(
+            "the function returning that one returns a copy",
+            vec![save("pkg/obj_found.py", &made)],
+        )
+        .reported("pkg/obj_use.py", &[]),
+        Step::new(
+            "it returns the object itself again",
+            vec![save("pkg/obj_found.py", FOUND)],
+        )
+        .reported("pkg/obj_use.py", RUNS),
+        Step::new(
+            "the function changes the new one again",
+            vec![save("pkg/obj_leaf.py", LEAF)],
+        )
+        .reported("pkg/obj_use.py", &[]),
+        Step::new(
+            "a loop changes the kept object a generator of another file yields",
+            vec![
+                create("pkg/obj_each.py", EACH),
+                create("pkg/obj_mark.py", MARK),
+            ],
+        )
+        .reported("pkg/obj_mark.py", MARKS),
+        Step::new(
+            "the function the generator gets it from returns a new one",
+            vec![save(
+                "pkg/obj_found.py",
+                &FOUND.replace("return KEPT", "return [0]"),
+            )],
+        )
+        .reported("pkg/obj_mark.py", &[]),
+        Step::new(
+            "that function returns the object itself again",
+            vec![save("pkg/obj_found.py", FOUND)],
+        )
+        .reported("pkg/obj_mark.py", MARKS),
+        Step::new(
+            "a function two calls down changes the items of the kept object",
+            vec![
+                create("pkg/obj_fill.py", FILL),
+                create("pkg/obj_pass.py", PASS),
+                create("pkg/obj_hand.py", HAND),
+            ],
+        )
+        .reported("pkg/obj_hand.py", HANDS),
+        Step::new(
+            "it changes copies of the items instead",
+            vec![save(
+                "pkg/obj_fill.py",
+                &FILL.replace("row[0] = 1", "list(row)[0] = 1"),
+            )],
+        )
+        .reported("pkg/obj_hand.py", &[]),
+        Step::new(
+            "it changes the items themselves again",
+            vec![save("pkg/obj_fill.py", FILL)],
+        )
+        .reported("pkg/obj_hand.py", HANDS),
+        Step::new(
+            "a coroutine function awaits the coroutine a helper hands back",
+            vec![
+                create("pkg/obj_work.py", WORK),
+                create("pkg/obj_run.py", AWAITS),
+            ],
+        )
+        .reported("pkg/obj_run.py", RUNS),
+        Step::new(
+            "the helper drops it",
+            vec![save("pkg/obj_work.py", &dropped)],
+        )
+        .reported("pkg/obj_run.py", &[]),
+        Step::new(
+            "the helper hands it back again",
+            vec![save("pkg/obj_work.py", WORK)],
+        )
+        .reported("pkg/obj_run.py", RUNS),
+        Step::new(
+            "a function changes a list the class body of another file binds",
+            vec![
+                create("pkg/obj_table.py", TABLE),
+                create("pkg/obj_put.py", PUT),
+            ],
+        )
+        .reported("pkg/obj_put.py", RUNS),
+        Step::new(
+            "a subclass in a third file gives each instance its own",
+            vec![create("pkg/obj_rows.py", ROWS)],
+        )
+        .reported("pkg/obj_put.py", &[]),
+        Step::new(
+            "the subclass no longer does",
+            vec![save(
+                "pkg/obj_rows.py",
+                &ROWS.replace("self.rows = []", "self.size = 0"),
+            )],
+        )
+        .reported("pkg/obj_put.py", RUNS),
+        Step::new(
+            "the class body only annotates the list",
+            vec![save("pkg/obj_table.py", &TABLE.replace(" = []", ": list"))],
+        )
+        .reported("pkg/obj_put.py", &[]),
+        Step::new(
+            "a construction runs the `__new__` of a base in another file",
+            vec![
+                create("pkg/obj_made.py", MADE),
+                create("pkg/obj_make.py", MAKE),
+            ],
+        )
+        .reported("pkg/obj_make.py", RUNS),
+        Step::new(
+            "`__new__` changes nothing the module keeps",
+            vec![save(
+                "pkg/obj_made.py",
+                &MADE.replace("SEEN.append(name)", "len(name)"),
+            )],
+        )
+        .reported("pkg/obj_make.py", &[]),
+        Step::new("it does again", vec![save("pkg/obj_made.py", MADE)])
+            .reported("pkg/obj_make.py", RUNS),
+        Step::new(
+            "the base names a metaclass of a third file, which defines no `__call__`",
+            vec![
+                create("pkg/obj_meta.py", "class Meta(type):\n    pass\n"),
+                save("pkg/obj_made.py", BY_META),
+            ],
+        )
+        .reported("pkg/obj_make.py", &[]),
+        Step::new(
+            "the metaclass gets a `__call__` that changes a list its module keeps",
+            vec![save("pkg/obj_meta.py", META)],
+        )
+        .reported("pkg/obj_make.py", RUNS),
+        Step::new(
+            "the function iterates an object whose base in another file has no `__iter__`",
+            vec![
+                save("pkg/obj_made.py", ITEMS),
+                save("pkg/obj_make.py", LOOP),
+            ],
+        )
+        .reported("pkg/obj_make.py", &[]),
+        Step::new(
+            "the base gets an `__iter__` that changes a list its module keeps",
+            vec![save("pkg/obj_made.py", ITERATED)],
+        )
+        .reported("pkg/obj_make.py", RUNS),
+        Step::new(
+            "the files and the contracts are restored",
+            vec![
+                Action::Delete("pkg/obj_make.py"),
+                Action::Delete("pkg/obj_made.py"),
+                Action::Delete("pkg/obj_meta.py"),
+                Action::Delete("pkg/obj_rows.py"),
+                Action::Delete("pkg/obj_put.py"),
+                Action::Delete("pkg/obj_table.py"),
+                Action::Delete("pkg/obj_hand.py"),
+                Action::Delete("pkg/obj_pass.py"),
+                Action::Delete("pkg/obj_fill.py"),
+                Action::Delete("pkg/obj_mark.py"),
+                Action::Delete("pkg/obj_each.py"),
+                Action::Delete("pkg/obj_run.py"),
+                Action::Delete("pkg/obj_work.py"),
+                Action::Delete("pkg/obj_use.py"),
+                Action::Delete("pkg/obj_leaf.py"),
+                Action::Delete("pkg/obj_found.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
+
+/// What an access of an attribute runs, which a `pure` boundary cannot judge (`Blind::Access`):
+/// the class in another file decides it, a subclass in a third too.
+fn steps_attribute_accesses() -> Vec<Step> {
+    const ORDER: &str =
+        "class Order:\n    @property\n    def note(self):\n        return self._note\n";
+    const SETTER: &str =
+        "\n    @note.setter\n    def note(self, value):\n        self._note = value\n";
+    const READ: &str =
+        "from pkg.acc_order import Order\n\n\ndef read(order: Order):\n    return order.note\n";
+    const STORE: &str =
+        "from pkg.acc_order import Order\n\n\ndef store():\n    Order().note = \"\"\n";
+    const SUB: &str = "from pkg.acc_order import Order\n\n\nclass Sub(Order):\n    @property\n    def note(self):\n        return self._note\n\n    @note.setter\n    def note(self, value):\n        self._note = value\n";
+    const BASE: &str = "class Loud:\n    def __get__(self, order, owner):\n        return print(order)\n\n\nclass Base:\n    note = Loud()\n";
+    const DERIVED: &str = "from pkg.acc_base import Base\n\n\nclass Order(Base):\n";
+    const OPEN: Reported = &[(5, "EFF201")];
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"core\"\nscopes = [\"pkg.acc_read.*\", \"pkg.acc_store.*\"]\nforbid = [\"pure\"]\n"
+    );
+    let quiet = format!("{ORDER}{SETTER}");
+    let loud = |text: &str| text.replace("self._note = value", "print(value)");
+    let both = quiet.replace("= value\n", "= value\n        print(value)\n");
+    vec![
+        Step::new(
+            "a function reads a property that has a getter alone",
+            vec![
+                Action::Create("pkg/acc_order.py", ORDER.to_owned()),
+                Action::Create("pkg/acc_read.py", READ.to_owned()),
+                Action::Configure(config),
+            ],
+        )
+        .reported("pkg/acc_read.py", &[]),
+        Step::new(
+            "the property gets a setter that prints",
+            vec![save("pkg/acc_order.py", &loud(&quiet))],
+        )
+        .reported("pkg/acc_read.py", OPEN),
+        Step::new(
+            "the setter only stores the value",
+            vec![
+                save("pkg/acc_order.py", &quiet),
+                Action::Create("pkg/acc_store.py", STORE.to_owned()),
+            ],
+        )
+        .reported("pkg/acc_store.py", &[]),
+        Step::new(
+            "the setter stores the value and prints it",
+            vec![save("pkg/acc_order.py", &both)],
+        )
+        .reported("pkg/acc_store.py", OPEN),
+        Step::new(
+            "the setter only stores the value again",
+            vec![save("pkg/acc_order.py", &quiet)],
+        )
+        .reported("pkg/acc_read.py", &[]),
+        Step::new(
+            "a subclass in another file has a setter that prints",
+            vec![Action::Create("pkg/acc_sub.py", loud(SUB))],
+        )
+        .reported("pkg/acc_read.py", OPEN),
+        Step::new(
+            "the setter of the subclass only stores the value",
+            vec![save("pkg/acc_sub.py", SUB)],
+        )
+        .reported("pkg/acc_read.py", &[]),
+        Step::new(
+            "the subclass runs a method for every name",
+            vec![save(
+                "pkg/acc_sub.py",
+                &format!(
+                    "{SUB}\n    def __getattribute__(self, name):\n        return print(name)\n"
+                ),
+            )],
+        )
+        .reported("pkg/acc_read.py", OPEN),
+        Step::new(
+            "the subclass is deleted",
+            vec![Action::Delete("pkg/acc_sub.py")],
+        )
+        .reported("pkg/acc_read.py", &[]),
+        Step::new(
+            "the class binds the name to a value over a descriptor of its base",
+            vec![
+                Action::Create("pkg/acc_base.py", BASE.to_owned()),
+                save("pkg/acc_order.py", &format!("{DERIVED}    note = \"\"\n")),
+            ],
+        )
+        .reported("pkg/acc_read.py", &[]),
+        Step::new(
+            "the class no longer binds the name",
+            vec![save("pkg/acc_order.py", &format!("{DERIVED}    pass\n"))],
+        )
+        .reported("pkg/acc_read.py", OPEN),
+        Step::new(
+            "the base binds the name to a value",
+            vec![save(
+                "pkg/acc_base.py",
+                &BASE.replace("note = Loud()", "note = \"\""),
+            )],
+        )
+        .reported("pkg/acc_read.py", &[]),
+        Step::new(
+            "the files and the contracts are restored",
+            vec![
+                Action::Delete("pkg/acc_read.py"),
+                Action::Delete("pkg/acc_store.py"),
+                Action::Delete("pkg/acc_order.py"),
+                Action::Delete("pkg/acc_base.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
+
 const MEMBER_SLOW: &str = "import time\n\n\ndef name():\n    time.sleep(1)\n";
 const MEMBER_QUIET: &str = "def name():\n    pass\n";
 const MEMBER_HELPERS: &str = "def apply(c):\n    c.name()\n";
@@ -9667,7 +10092,7 @@ fn steps_bases_and_attribution() -> Vec<Step> {
 }
 
 /// A scope calling a helper of another module that hands a writing function to
-/// `asyncio.to_thread` (`EFF201`, `CallSite::worker_unstarted`): the helper only returning the
+/// `asyncio.to_thread` (`EFF201`, `CallSite::never_runs`): the helper only making the
 /// coroutine starts no worker, so the write does not count; the helper making it a task does.
 fn steps_unstarted_workers() -> Vec<Step> {
     let config = format!(
@@ -9678,7 +10103,7 @@ fn steps_unstarted_workers() -> Vec<Step> {
             "import asyncio\n\n\nclass Dial:\n    def __init__(self) -> None:\n        self.level = 0\n\n\ndef touch(d: Dial) -> None:\n    d.level = 1\n\n\n{body}"
         )
     };
-    let returned = helper("def later(d: Dial):\n    return asyncio.to_thread(touch, d)\n");
+    let dropped = helper("def later(d: Dial):\n    asyncio.to_thread(touch, d)\n");
     let scheduled = helper(
         "def later(d: Dial):\n    return asyncio.ensure_future(asyncio.to_thread(touch, d))\n",
     );
@@ -9686,10 +10111,10 @@ fn steps_unstarted_workers() -> Vec<Step> {
     const REPORTS: &[(&str, &str)] = &[("pkg/uw_scope.py", "EFF201")];
     vec![
         Step::new(
-            "a helper of another module returns the coroutine of a writing worker",
+            "a helper of another module drops the coroutine of a writing worker",
             vec![
                 Action::Configure(config),
-                Action::Create("pkg/uw_ops.py", returned.clone()),
+                Action::Create("pkg/uw_ops.py", dropped.clone()),
                 Action::Create("pkg/uw_scope.py", scope.to_owned()),
             ],
         )
@@ -9700,8 +10125,8 @@ fn steps_unstarted_workers() -> Vec<Step> {
         )
         .present(REPORTS),
         Step::new(
-            "the helper returns it again",
-            vec![save("pkg/uw_ops.py", &returned)],
+            "the helper drops it again",
+            vec![save("pkg/uw_ops.py", &dropped)],
         )
         .absent(REPORTS),
         Step::new(
@@ -9713,6 +10138,50 @@ fn steps_unstarted_workers() -> Vec<Step> {
             ],
         )
         .absent(REPORTS),
+    ]
+}
+
+/// The function a thread object of another module runs (`OptInTables::callbacks`): what the
+/// function making it does is the same after the edit, as an allowed callee does it too.
+fn steps_kept_callables() -> Vec<Step> {
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"no-files\"\nscopes = [\"pkg.kc_scope.*\"]\nforbid = [\"fs\"]\nallow-calls = [\"pkg.kc_ops.allowed\"]\n"
+    );
+    let ops = |target: &str| {
+        format!(
+            "import threading\n\n\ndef allowed():\n    open(\"a.txt\")\n\n\ndef opens():\n    open(\"b.txt\")\n\n\ndef idle():\n    pass\n\n\ndef both():\n    allowed()\n    threading.Thread(target={target}).start()\n"
+        )
+    };
+    let scope = "from pkg.kc_ops import both\n\n\ndef run():\n    both()\n";
+    const REPORTS: &[(&str, &str)] = &[("pkg/kc_scope.py", "EFF201")];
+    vec![
+        Step::new(
+            "a thread of another module runs a function that does nothing",
+            vec![
+                Action::Configure(config),
+                Action::Create("pkg/kc_ops.py", ops("idle")),
+                Action::Create("pkg/kc_scope.py", scope.to_owned()),
+            ],
+        )
+        .absent(REPORTS),
+        Step::new(
+            "it runs one that opens a file",
+            vec![save("pkg/kc_ops.py", &ops("opens"))],
+        )
+        .present(REPORTS),
+        Step::new(
+            "it runs the first one again",
+            vec![save("pkg/kc_ops.py", &ops("idle"))],
+        )
+        .absent(REPORTS),
+        Step::new(
+            "the files and the contracts are restored",
+            vec![
+                Action::Delete("pkg/kc_scope.py"),
+                Action::Delete("pkg/kc_ops.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
     ]
 }
 
@@ -17558,6 +18027,8 @@ fn steps_relocations() -> Vec<Step> {
         )
         .reported("pkg/picked.py", &[(9, "MUT121"), (16, "MUT121")])
         .cutoff(),
+        // A boundary judges an assignment of the property by what its functions do, so the module
+        // that assigns it is checked again.
         Step::new(
             "a call of print in the property",
             vec![save(
@@ -17569,13 +18040,13 @@ fn steps_relocations() -> Vec<Step> {
             )],
         )
         .reported("pkg/picked.py", &[(10, "MUT121"), (17, "MUT121")])
-        .contained(),
+        .propagates(),
         Step::new(
             "the class is as it was",
             vec![save("pkg/picked.py", PICKED)],
         )
         .reported("pkg/picked.py", &[(8, "MUT121"), (15, "MUT121")])
-        .contained(),
+        .propagates(),
     ]
 }
 
@@ -22060,6 +22531,9 @@ sessions!(editing, Session::start, {
     default_globals: steps_default_globals,
     output_writes: steps_output_writes,
     party_starts: steps_party_starts,
+    outside_facts: steps_outside_facts,
+    whose_objects: steps_whose_objects,
+    attribute_accesses: steps_attribute_accesses,
     store_types: steps_store_types,
     unused_suppressions: steps_unused_suppressions,
     inline_suppressions: steps_inline_suppressions,
@@ -22130,6 +22604,7 @@ sessions!(editing, Session::start, {
     rule_option_failures: steps_rule_option_failures,
     bases_and_attribution: steps_bases_and_attribution,
     unstarted_workers: steps_unstarted_workers,
+    kept_callables: steps_kept_callables,
     module_members: steps_module_members,
     listed_functions: steps_listed_functions,
     class_object_names: steps_class_object_names,

@@ -19,7 +19,7 @@ use crate::resolver::Callee;
 use crate::{BoundCallee, CallSite, InputGuard};
 use heki_ast::Span;
 use heki_ir::walk::{Budget, Visit, reach};
-use heki_ir::{Inst, InstKind, IrFunction, PhiNode, VarId};
+use heki_ir::{BuiltinKind, DictEntry, Inst, InstKind, IrFunction, PhiNode, VarId};
 use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
@@ -100,7 +100,14 @@ pub struct HeldSlot {
 
 impl LocalOrigins {
     pub fn is_empty(&self) -> bool {
-        self.known.is_empty() && self.results.is_empty() && self.nodes.is_empty()
+        // The item a held object is says nothing without `known`, which counts the object.
+        let Self {
+            known,
+            results,
+            nodes,
+            held_in: _,
+        } = self;
+        known.is_empty() && results.is_empty() && nodes.is_empty()
     }
 }
 
@@ -155,7 +162,13 @@ pub(crate) static NO_RETURN_ORIGINS: ReturnOrigins = ReturnOrigins {
 
 impl ReturnOrigins {
     pub fn is_empty(&self) -> bool {
-        self.returned.is_empty() && self.nodes.is_empty()
+        // The ways together return what `returned` does.
+        let Self {
+            returned,
+            nodes,
+            ways: _,
+        } = self;
+        returned.is_empty() && nodes.is_empty()
     }
 
     /// Clear the places of the calls whose results the function returns: the function's own
@@ -322,6 +335,27 @@ const NEW_OBJECT_CALLS: &[&str] = &[
     "copy.deepcopy",
     "copy.replace",
     "dataclasses.replace",
+];
+
+/// Calls of these return an object the library keeps, which other callers get too.
+pub(crate) const KEPT_OBJECT_CALLS: &[&str] = &[
+    "asyncio.current_task",
+    "asyncio.get_event_loop",
+    "asyncio.get_event_loop_policy",
+    "asyncio.get_running_loop",
+    "builtins.globals",
+    "decimal.getcontext",
+    "importlib.import_module",
+    "importlib.reload",
+    "inspect.currentframe",
+    "inspect.getmodule",
+    "logging.getHandlerByName",
+    "logging.getLogger",
+    "multiprocessing.current_process",
+    "multiprocessing.parent_process",
+    "sys._getframe",
+    "threading.current_thread",
+    "threading.main_thread",
 ];
 
 /// `typing.cast(T, value)` returns `value`.
@@ -513,34 +547,151 @@ pub enum Place<'i> {
     Cell(&'i str),
 }
 
-/// The values the instruction `kind` stores, and where.
-pub fn stores(kind: &InstKind) -> Vec<(VarId, Place<'_>)> {
+/// What an object is under in the one holding it: an attribute, the key of a mapping, or the
+/// position in a tuple.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Key<'i> {
+    Attr(&'i str),
+    Item(&'i str),
+    Position(i64),
+}
+
+/// A value an instruction stores ([`stores`]).
+#[derive(Debug, Clone, Copy)]
+pub struct Store<'i> {
+    pub value: VarId,
+    pub place: Place<'i>,
+    /// What the value is under there, when the code says so.
+    pub key: Option<Key<'i>>,
+    /// The items of the value are stored, not itself (`[*xs]`).
+    pub items: bool,
+    /// The instruction makes the object it stores in.
+    pub made: bool,
+    /// The items of another object, or an argument a call names by keyword: for a reader of any
+    /// object that may be held, not for one that says which object is held where.
+    pub loose: bool,
+}
+
+impl<'i> Store<'i> {
+    /// The constant key of an item the function stores in an object that is there
+    /// (`d["k"] = v`, `d.setdefault("k", v)`).
+    pub fn item_key(&self) -> Option<&'i str> {
+        match self.key {
+            Some(Key::Item(key)) if !self.made => Some(key),
+            _ => None,
+        }
+    }
+}
+
+/// The values the instruction `kind` of `f` stores, and where. `str_const` gives the constant a
+/// variable holds.
+pub fn stores<'i>(
+    f: &IrFunction,
+    kind: &'i InstKind,
+    str_const: &dyn Fn(VarId) -> Option<&'i str>,
+) -> Vec<Store<'i>> {
+    let into = |holder: VarId, value: VarId, key: Option<Key<'i>>| Store {
+        value,
+        place: Place::Object(holder),
+        key,
+        items: false,
+        made: false,
+        loose: false,
+    };
+    let items_of = |holder: VarId, from: VarId| Store {
+        items: true,
+        loose: true,
+        ..into(holder, from, None)
+    };
+    let keyword = |holder: VarId, (name, value): &'i (Option<String>, VarId)| Store {
+        key: name.as_deref().map(Key::Item),
+        items: name.is_none(),
+        ..items_of(holder, *value)
+    };
+    let item = |key: VarId| str_const(key).map(Key::Item);
     match kind {
-        InstKind::AttrStore { obj, value, .. } | InstKind::SubscriptStore { obj, value, .. } => {
-            vec![(*value, Place::Object(*obj))]
+        InstKind::AttrStore { obj, attr, value } => {
+            vec![into(*obj, *value, Some(Key::Attr(attr)))]
         }
-        InstKind::StoreGlobal { name, value } => vec![(*value, Place::Global(name))],
-        InstKind::StoreDeref { name, value } => vec![(*value, Place::Cell(name))],
-        InstKind::AllocBuiltin { dst, elems, .. } => {
-            elems.iter().map(|v| (*v, Place::Object(*dst))).collect()
+        InstKind::SubscriptStore {
+            obj,
+            key_const,
+            value,
+            is_slice,
+            ..
+        } => vec![Store {
+            items: *is_slice,
+            ..into(*obj, *value, key_const.as_deref().map(Key::Item))
+        }],
+        InstKind::StoreGlobal { name, value } => vec![Store {
+            place: Place::Global(name),
+            ..into(*value, *value, None)
+        }],
+        InstKind::StoreDeref { name, value } => vec![Store {
+            place: Place::Cell(name),
+            ..into(*value, *value, None)
+        }],
+        InstKind::AllocBuiltin { dst, kind, elems } => {
+            let unpacked = |v: &VarId| f.is_unpacked(*v);
+            let placed = *kind == BuiltinKind::Tuple && !elems.iter().any(unpacked);
+            (elems.iter().zip(0..))
+                .map(|(v, i)| Store {
+                    items: unpacked(v),
+                    made: true,
+                    ..into(*dst, *v, placed.then_some(Key::Position(i)))
+                })
+                .collect()
         }
-        InstKind::DictLiteral { dst, entries } => entries
-            .iter()
-            .filter_map(|e| match e {
-                heki_ir::DictEntry::KeyValue { value, .. } => Some((*value, Place::Object(*dst))),
-                heki_ir::DictEntry::Unpack { .. } => None,
+        InstKind::DictLiteral { dst, entries } => (entries.iter())
+            .map(|e| Store {
+                made: true,
+                ..match e {
+                    DictEntry::KeyValue { key, value } => into(*dst, *value, item(*key)),
+                    DictEntry::Unpack { dict } => items_of(*dst, *dict),
+                }
             })
             .collect(),
+        InstKind::BinOp {
+            lhs,
+            rhs,
+            in_place: true,
+            ..
+        } => vec![items_of(*lhs, *rhs)],
         InstKind::MethodCall {
-            recv, method, args, ..
-        } if STORING_METHODS.contains(&method.as_str()) => args
-            .last()
-            .map(|v| (*v, Place::Object(*recv)))
-            .into_iter()
-            .collect(),
-        InstKind::Call { callee, args, .. } if callee == "setattr" && args.len() == 3 => {
-            vec![(args[2], Place::Object(args[0]))]
-        }
+            recv,
+            method,
+            args,
+            kwargs,
+            ..
+        } => match method.as_str() {
+            "extend" | "extendleft" | "update" => {
+                let from = args.iter().map(|v| items_of(*recv, *v));
+                from.chain(kwargs.iter().map(|k| keyword(*recv, k)))
+                    .collect()
+            }
+            storing if STORING_METHODS.contains(&storing) => {
+                let key = args.first().filter(|_| storing == "setdefault");
+                let value = args.last().into_iter();
+                (value.map(|v| into(*recv, *v, key.and_then(|k| item(*k))))).collect()
+            }
+            _ => Vec::new(),
+        },
+        InstKind::Call {
+            dst,
+            callee,
+            args,
+            kwargs,
+            ..
+        } => match (callee.as_str(), args.as_slice()) {
+            ("setattr", [obj, _, value]) => vec![into(*obj, *value, None)],
+            ("dict", _) => (kwargs.iter())
+                .map(|k| Store {
+                    made: true,
+                    ..keyword(*dst, k)
+                })
+                .collect(),
+            _ => Vec::new(),
+        },
         _ => Vec::new(),
     }
 }

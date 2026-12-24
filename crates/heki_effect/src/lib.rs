@@ -57,6 +57,13 @@ pub mod library_types;
 pub mod locks;
 pub mod one_at_a_time;
 mod only_read;
+mod outside_facts;
+mod shared_state;
+pub use outside_facts::OutsideFacts;
+pub use shared_state::{
+    CellChange, Given, GivenState, HandedState, Lender, OuterState, SharedState, SharedStateFacts,
+};
+mod opt_in;
 pub mod raises;
 pub use only_read::{
     AnnotationFacts, AnnotationReads, ContainerParams, LiteralAnnotation, ParamAnnotation,
@@ -348,10 +355,14 @@ impl ProvidedWay {
     }
 
     fn is_empty(&self) -> bool {
-        self.exec_effects.is_empty()
-            && !self.call_cycle
-            && !self.on_call_cycle
-            && self.mutated_param_paths.is_empty()
+        let Self {
+            needs: _,
+            exec_effects,
+            call_cycle,
+            on_call_cycle,
+            mutated_param_paths,
+        } = self;
+        exec_effects.is_empty() && !call_cycle && !on_call_cycle && mutated_param_paths.is_empty()
     }
 }
 
@@ -672,8 +683,8 @@ pub fn entries_named_by_params(names: &BTreeSet<String>) -> impl Iterator<Item =
 /// instance is the container, and `key` the entry's. No attribute has this name.
 pub const ITEMS_ATTR: &str = "[*]";
 
-pub const fn effect_bit(e: ExecEffectKind) -> u16 {
-    1 << (e as u16)
+pub const fn effect_bit(e: ExecEffectKind) -> u32 {
+    1 << (e as u32)
 }
 
 /// What a method call's receiver tells about the implementations its callees run
@@ -2213,91 +2224,6 @@ pub struct EffectSummary {
     pub returns_by_class: Option<Box<attempts::ReturnsByClass>>,
 }
 
-/// The shared state a function changes ([`EffectSummary::shared_state`]). The lists are sorted
-/// and hold each entry once ([`SharedStateFacts::normalize`]); most hold one or two entries, so
-/// they are vectors of their exact length.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SharedStateFacts {
-    /// The module globals and the closure cells of enclosing functions the function's own body
-    /// rebinds, deletes, or changes in place (an object reached from one through attributes,
-    /// items, iteration, and element accessors: `CACHE.clear()`, `REGISTRY[k] = v`,
-    /// `settings.DEBUG = True`), each with the span of its first change. A local fact, never
-    /// propagated.
-    pub changed: Vec<(SharedState, Span)>,
-    /// The function's body, or a body that runs in it, changes a module global (propagated).
-    pub globals: bool,
-    /// The closure cells the function's body, or a body that runs in it, changes, except those
-    /// of its own variables that stay inside its call: a variable it rebinds through a nested
-    /// function, or one it binds only to new containers (`new_cells`; propagated).
-    pub cells: Vec<CellChange>,
-    /// The function's variables that nested functions capture and that it binds only to new
-    /// containers (`out = []`): a nested function changing them in place changes an object of
-    /// this call. A local fact.
-    pub new_cells: Vec<String>,
-    /// The shared state the function's calls hand to project functions, as an argument or as
-    /// the receiver, by call: changed when the callee changes that parameter
-    /// ([`EffectSummary::changes_argument`]). A local fact.
-    pub handed: Vec<HandedState>,
-}
-
-impl SharedStateFacts {
-    fn is_empty(&self) -> bool {
-        self.changed.is_empty()
-            && !self.globals
-            && self.cells.is_empty()
-            && self.new_cells.is_empty()
-            && self.handed.is_empty()
-    }
-
-    /// Sort the lists, keep each entry once (the first change of each state), and drop their
-    /// spare room.
-    pub(crate) fn normalize(&mut self) {
-        self.changed
-            .sort_by(|(a, x), (b, y)| a.cmp(b).then(x.start.cmp(&y.start)));
-        self.changed.dedup_by(|later, first| later.0 == first.0);
-        self.cells.sort();
-        self.cells.dedup();
-        self.new_cells.sort();
-        self.new_cells.dedup();
-        self.handed.sort();
-        self.handed.dedup();
-        self.changed.shrink_to_fit();
-        self.cells.shrink_to_fit();
-        self.new_cells.shrink_to_fit();
-        self.handed.shrink_to_fit();
-    }
-}
-
-/// Shared state handed to a callee: the object of `state` (or one reached from it) is
-/// argument `param` of callee `callee` (its index among the call's project callees) at the
-/// call at `site` (`helper(CACHE)`, `registry.add(x)` on a module-level object).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct HandedState {
-    pub site: Span,
-    pub callee: usize,
-    pub param: u8,
-    pub state: SharedState,
-}
-
-/// State that outlives a call: a module global, or the closure cell of a variable of an
-/// enclosing function ([`SharedStateFacts::changed`]).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SharedState {
-    Global(String),
-    Cell(CellChange),
-}
-
-/// A change of the closure cell of variable `name` of the function `owner` (a qualname in the
-/// changing function's module), made by a function nested in it.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct CellChange {
-    pub owner: String,
-    pub name: String,
-    /// The variable is rebound (`nonlocal n; n += 1`), not its object changed in place.
-    pub rebinds: bool,
-}
-
 /// An input of a function that a guard tests: parameter `param` itself, or its attribute
 /// `attr` (one the function never assigns).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -2800,20 +2726,6 @@ impl EffectSummary {
         self.shared_state.as_ref().map_or(&[], |f| &f.new_cells)
     }
 
-    /// The shared state handed at the call at `site` to its project callee `callee`
-    /// ([`SharedStateFacts::handed`]).
-    pub fn handed_at(&self, site: Span, callee: usize) -> impl Iterator<Item = &HandedState> {
-        let handed = self
-            .shared_state
-            .as_ref()
-            .map_or(&[][..], |f| &f.handed[..]);
-        let from = handed.partition_point(|h| h.site.start < site.start);
-        handed[from..]
-            .iter()
-            .take_while(move |h| h.site.start == site.start)
-            .filter(move |h| h.site == site && h.callee == callee)
-    }
-
     /// Whether the function changes the object its parameter `j` is: in place, an attribute
     /// of it, or a container held in one of its slots.
     pub fn changes_argument(&self, j: u8) -> bool {
@@ -2824,13 +2736,14 @@ impl EffectSummary {
                 .is_some_and(|s| !s.is_empty())
     }
 
-    /// Change the shared-state facts with `change` and normalize them, keeping `None` when they
-    /// stay empty (so that a summary without them equals one that never had them).
+    /// Change the shared-state facts with `change`, which of the lists adds to the cells alone or
+    /// normalizes them, keeping `None` when they stay empty (so that a summary without them equals
+    /// one that never had them).
     pub(crate) fn change_shared_state(&mut self, change: impl FnOnce(&mut SharedStateFacts)) {
         let mut facts = self.shared_state.take().unwrap_or_default();
         let f = Arc::make_mut(&mut facts);
         change(f);
-        f.normalize();
+        shared_state::sort_once(&mut f.cells);
         if !f.is_empty() {
             self.shared_state = Some(facts);
         }
@@ -2958,13 +2871,7 @@ impl EffectSummary {
             .iter_mut()
             .for_each(starts::PartyStart::without_locations);
         if let Some(f) = &mut out.shared_state {
-            let f = Arc::make_mut(f);
-            for (_, span) in &mut f.changed {
-                *span = Span { start: 0, end: 0 };
-            }
-            for h in &mut f.handed {
-                h.site = Span { start: 0, end: 0 };
-            }
+            Arc::make_mut(f).without_locations();
         }
         out.param_inplace_sites.clear();
         // Read only by `heki inspect`, never by a rule or a caller's summary.
@@ -3071,14 +2978,7 @@ impl EffectSummary {
             deep_copies: None,
             patch_undos: None,
             param_change_sites: BTreeMap::new(),
-            shared_state: s.shared_state.as_ref().and_then(|f| {
-                let propagated = SharedStateFacts {
-                    changed: Vec::new(),
-                    handed: Vec::new(),
-                    ..(**f).clone()
-                };
-                (!propagated.is_empty()).then(|| Arc::new(propagated))
-            }),
+            shared_state: (s.shared_state.as_ref()).and_then(|f| f.propagated().map(Arc::new)),
             param_inplace_sites: BTreeMap::new(),
             retyped_param_changes: None,
             narrowed_param_changes: None,
@@ -3766,9 +3666,23 @@ pub struct BoundCallee {
     pub callee: FuncKey,
     /// Indexed by the callee's parameter position (receiver included for bound methods).
     pub params: Vec<ArgOrigin>,
+    /// The parameters the call hands an object the function made, or a literal, and those the
+    /// callee does not have, as bits, with [`OptInFacts::outer_state`]
+    /// ([`ProjectIndex::handed_to`]).
+    pub new_params: u64,
 }
 
 impl BoundCallee {
+    /// `callee` with the objects bound to `params`, none known to be new.
+    pub(crate) fn new(callee: FuncKey, params: Vec<ArgOrigin>) -> Self {
+        let new_params = 0;
+        Self {
+            callee,
+            params,
+            new_params,
+        }
+    }
+
     /// Whether a tracked object may be bound to multiple parameters at this call.
     pub fn passes_aliases(&self) -> bool {
         self.params
@@ -3818,7 +3732,7 @@ pub enum CallTarget {
         /// The effects the call has whatever the state and the arguments it does not show
         /// ([`effect_bit`]s; computed with `CallSite::complete`): its entry `emits` them on
         /// every call, and no argument a caller passes in can select a case of it.
-        unconditional: u16,
+        unconditional: u32,
     },
 }
 
@@ -3935,12 +3849,12 @@ pub struct CallSite {
     /// another process, the bound parameters are copies ([`ArgOrigin::pickled`]).
     #[serde(default, skip_serializing_if = "heki_kb::OffloadsTo::is_thread")]
     pub offloads_to: heki_kb::OffloadsTo,
-    /// For a callable an API runs on a worker once the coroutine the call returns runs
-    /// (`asyncio.to_thread(f)`, a call of a function `@sync_to_async` wraps): the caller never
-    /// runs that coroutine, so the worker never starts here. The call is not awaited, and
-    /// nothing reads what it returns but copies of it and the caller's `return`.
+    /// What the call makes, which would run the callees later (a coroutine, a generator, the
+    /// coroutine of `asyncio.to_thread(f)`, the iterator of `map(f, xs)`), runs nowhere: nothing
+    /// reads it. Or another site says where it runs. One the function returns runs, for whoever
+    /// gets it ([`ProjectIndex::run_at`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub worker_unstarted: bool,
+    pub never_runs: bool,
     /// The callees bind the receiver of a method call (or the object a constructor makes) to
     /// their first parameter (a static method's binding aside), as the resolution of the call
     /// says (`Callee::Project`).
@@ -4499,6 +4413,12 @@ pub struct OptInTables {
     /// order ([`OptInFacts::unawaited_handoffs`]).
     #[serde(default, skip_serializing_if = "FxHashMap::is_empty")]
     pub unawaited_handoffs: FxHashMap<FuncKey, Vec<UnawaitedHandoff>>,
+    /// The calls a library makes of what the file's calls hand it, where only the search of an
+    /// effect boundary counts them: of a library function (`map(os.remove, paths)`), and of one
+    /// it keeps to call later (`threading.Thread(target=f)`, `loop.call_soon(f)`), each as a call
+    /// site ([`OptInFacts::callbacks`]). No summary holds a fact of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub callbacks: Vec<CallSite>,
     /// The names under which the file's functions themselves remove or replace the value an
     /// object keeps in its `__dict__` (`del obj.<name>`, a removal of the constant key
     /// `<name>` from a `__dict__`; [`OptInFacts::kept_values`]). Read through
@@ -4644,6 +4564,16 @@ impl FileSummary {
             .map(|c| &c.class)
     }
 
+    /// The calls an effect boundary follows: every call site, and those of [`Self::callbacks`].
+    pub fn followed_sites(&self) -> impl Iterator<Item = &CallSite> {
+        self.call_sites.iter().chain(self.callbacks())
+    }
+
+    /// [`OptInTables::callbacks`].
+    pub fn callbacks(&self) -> &[CallSite] {
+        (self.opt_in_tables.as_ref()).map_or(&[], |t| &t.callbacks)
+    }
+
     /// [`OptInTables::class_owners`].
     pub fn class_owners(&self) -> &[ClassOwner] {
         (self.opt_in_tables.as_ref()).map_or(&[], |t| &t.class_owners)
@@ -4782,9 +4712,9 @@ impl FileSummary {
     }
 
     /// Project call edges `(caller, callee, span)`, the source of the reverse call graph: every
-    /// resolved project callee of every call site.
+    /// resolved project callee of every call site, those of [`Self::callbacks`] included.
     pub fn call_edges(&self) -> impl Iterator<Item = (&FuncKey, &FuncKey, Span)> + '_ {
-        self.call_sites.iter().flat_map(|site| {
+        self.followed_sites().flat_map(|site| {
             site.project_callees()
                 .iter()
                 .map(move |bc| (&site.caller, &bc.callee, site.span))
@@ -5172,6 +5102,11 @@ pub struct OptInFacts {
     pub locks: bool,
     pub exclusive: bool,
     pub shared_state: bool,
+    /// The changes in [`SharedStateFacts::changed`] of what no name of the body holds: a class
+    /// object, the result of a call, a parameter past a call of the library (an effect boundary).
+    pub outer_state: bool,
+    /// [`OptInTables::callbacks`], for an effect boundary.
+    pub callbacks: bool,
     /// [`EffectSummary::must_exec`] and what computes it at call sites.
     pub must_effects: bool,
     /// What `MUT101`'s exact claim reads of a kept value: [`EffectSummary::must_read_self_attrs`],
@@ -5202,6 +5137,9 @@ pub struct OptInFacts {
     /// The writes to the output catalog calls make (`ExecEffectKind::Output`), which
     /// `heki inspect` shows; no rule reads them yet.
     pub output: bool,
+    /// What catalog calls do on any thread ([`ExecEffectKind::CATEGORIES`]), which `heki
+    /// inspect` shows and effect boundaries forbid.
+    pub io: bool,
     /// The starts of processes and threads (`ExecEffectKind::ProcessStart`,
     /// `ExecEffectKind::ThreadStart`, [`EffectSummary::party_starts`]), which `heki inspect`
     /// shows. No rule reads them yet.
@@ -5248,72 +5186,6 @@ pub struct OptInFacts {
     pub environment: bool,
     /// [`EffectSummary::path_changes`] (`EFF125`).
     pub path_changes: bool,
-}
-
-impl OptInFacts {
-    /// Every opt-in fact a rule or `heki inspect` reads. The blind spots and the environment
-    /// reads no contract names, which neither reads, are left out, and so are the registration facts, which summary snapshots do not record,
-    /// and the class owners, which an index holds only for contracts naming owners.
-    pub const ALL: Self = Self {
-        return_origins: true,
-        iterations: true,
-        locks: true,
-        exclusive: true,
-        shared_state: true,
-        must_effects: true,
-        kept_values: true,
-        blind_spots: false,
-        parameter_methods: false,
-        set_order: true,
-        data_values: true,
-        listed_paths: true,
-        call_cycles: true,
-        unawaited_handoffs: true,
-        calls_beyond_sites: true,
-        guarded: true,
-        guards_writes: false,
-        checkpoints: true,
-        output: true,
-        starts: true,
-        waits: true,
-        task_scopes: true,
-        fresh_returns: true,
-        imports: true,
-        only_read: true,
-        suggestions: false,
-        dispatch: false,
-        class_owners: false,
-        raises: true,
-        raise_effects: true,
-        imported_modules: true,
-        slot_classes: true,
-        environment: false,
-        path_changes: true,
-    };
-
-    /// Whether the summaries keep the effect `e` of the catalog calls and declared functions:
-    /// the writes to the output ([`Self::output`]) and the starts ([`Self::starts`]) only while a
-    /// reader of them runs.
-    pub fn keeps(self, e: ExecEffectKind) -> bool {
-        match e {
-            ExecEffectKind::Output => self.output,
-            ExecEffectKind::ProcessStart | ExecEffectKind::ThreadStart => self.starts,
-            _ => true,
-        }
-    }
-
-    /// Whether the call sites carry [`CallSite::complete`] and [`CallSite::on_every_return`]
-    /// (`EFF114` builds its cycles over complete calls; `EFF119`'s scope held through a project
-    /// context manager asks every implementation the call runs to hold it).
-    pub fn site_paths(self) -> bool {
-        self.must_effects || self.kept_values || self.call_cycles || self.task_scopes
-    }
-}
-
-impl Default for OptInFacts {
-    fn default() -> Self {
-        Self::ALL
-    }
 }
 
 /// The local summaries of every module of a project with `contracts`, recording what each read
@@ -5582,6 +5454,27 @@ impl ProjectIndex {
     /// `Through` sites of the object a call returns run what iterating it runs.
     pub fn delivery<'s>(&self, site: &'s CallSite, callee: &EffectSummary) -> Option<Delivery<'s>> {
         callgraph::delivery(|k| self.summary(k), site, callee)
+    }
+
+    /// What `site` runs of the project callee summarized by `callee`, at the call or any time
+    /// after it: its [`Self::delivery`], or the body of the coroutine, the generator or the
+    /// context manager the call only makes. The home of what an effect boundary follows.
+    pub fn run_at<'s>(&self, site: &'s CallSite, callee: &EffectSummary) -> Option<Delivery<'s>> {
+        if site.never_runs {
+            return None;
+        }
+        self.delivery(site, callee).or_else(|| {
+            let later = match &site.role {
+                // The callee it is passed to does not iterate the generator, but got it.
+                SiteRole::Through { iterated, .. } => callee.is_generator && !iterated,
+                role => *role == SiteRole::Call,
+            };
+            later.then(|| Delivery {
+                from: callee.body_facts(),
+                into: Facts::Body,
+                via: None,
+            })
+        })
     }
 
     /// The facts of the project callee summarized by `callee` whose changes `site` hands its

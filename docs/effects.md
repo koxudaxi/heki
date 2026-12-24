@@ -403,7 +403,7 @@ app/render.py:5:19: EFF201 (effect-boundary-violation) [error, heuristic] `rende
 Found 1 error(s) in 3 file(s) (1 heuristic).
 ```
 
-The run exits with code 1. `forbid` takes tokens such as `blocking`, `blocking-net`, `blocking-db`, `sleep`, `mutates-params`, `reads-environment`, `reads-environment-variables` (its part reading the environment variables), `import-probes`, `writes-environment-variables` (calling `os.putenv`, or changing an entry of `os.environ`, directly, through a callee, or with `monkeypatch.setenv`), and `nondeterminism` (calling what reads the clock or draws a random value, such as `datetime.datetime.now` or `uuid.uuid4`). An `importlib.import_module` call reads no environment when every name it may take is one of the project's modules: a string constant, a value of a module's table of strings (`_LOADERS[kind]`), or a string the parameter's `Literal` annotation allows. [`effect-boundaries`](contracts/effects.md#effect-boundaries) lists them all with their extra keys.
+The run exits with code 1. `forbid` takes tokens such as `pure`, `io`, `net`, `spawns`, `global-state`, `unknown`, `blocking`, `blocking-net`, `blocking-db`, `sleep`, `mutates-params`, `reads-environment`, `reads-environment-variables` (its part reading the environment variables), `import-probes`, `writes-environment-variables` (calling `os.putenv`, or changing an entry of `os.environ`, directly, through a callee, or with `monkeypatch.setenv`), and `nondeterminism` (calling what reads the clock or draws a random value, such as `datetime.datetime.now` or `uuid.uuid4`). An `importlib.import_module` call reads no environment when every name it may take is one of the project's modules: a string constant, a value of a module's table of strings (`_LOADERS[kind]`), or a string the parameter's `Literal` annotation allows. [`effect-boundaries`](contracts/effects.md#effect-boundaries) lists them all with their extra keys.
 
 A blocking call in an `async def` that the boundary forbids and that `EFF101` or `EFF105` reports too has a report of each rule, each with its own tier, suppression comment and baseline entry. The `full` output shows the two as one entry where they go through the same calls ([Output Formats](output-formats.md#reports-at-one-place)). Tier: heuristic, contract ([`EFF201`](rules/effect-boundary-violation.md)).
 
@@ -471,18 +471,19 @@ The run exits with code 1. When the new effect is intended, refresh the snapshot
 
 ## 🖨️ Writes to the output
 
-A warning, a log record, `print` and a printed traceback write to the program's output. A `write` call on `sys.stdout` or `sys.stderr` resolves through the stream class the stub declares, a blocking write. The ecosystem catalog gives these calls the effect `output` (`warnings.warn`, the `logging` functions and the members of `logging.Logger` and `logging.LoggerAdapter`, `pprint.pprint`, `traceback.print_exc`, ...). No rule reports it. `heki inspect` (experimental) shows it with the call chain, and a function that writes to the output is not pure: its verdict is `impure` with the reason `writes_output`, since calling it twice writes twice.
+A warning, a log record, `print` and a printed traceback write to the program's output. A `write` call on `sys.stdout` or `sys.stderr` resolves through the stream class the stub declares, a blocking write. The ecosystem catalog gives these calls the effect `output` (`warnings.warn`, the `logging` functions and the members of `logging.Logger` and `logging.LoggerAdapter`, `pprint.pprint`, `traceback.print_exc`, ...). An [`effect-boundaries`](contracts/effects.md#effect-boundaries) contract that forbids `io` or `pure` reports it. `heki inspect` (experimental) shows it with the call chain, and a function that writes to the output is not pure: its verdict is `impure` with the reason `output`, since calling it twice writes twice.
 
 ```text
 $ heki inspect app.jobs.retry_later
 retry_later  (app.jobs)
-  impure: writes_output
+  impure: output
+    output  app/jobs.py:6 warnings.warn
 
 effects
   output (called), directly, whenever it runs
 ```
 
-`heki check` does not compute the effect, and `heki snapshot` leaves it out, so `MUT103` does not report a function that starts to log. A library function can be given the effect with `[[tool.heki.ecosystem]]` and `effects = ["output"]` ([Configuration](configuration.md)).
+`heki check` computes the effect only for such a contract, and `heki snapshot` leaves it out, so `MUT103` does not report a function that starts to log. A library function can be given the effect with `[[tool.heki.ecosystem]]` and `effects = ["output"]` ([Configuration](configuration.md)).
 
 ## 🚀 Processes and threads a function starts
 
@@ -506,7 +507,9 @@ def start(module: str) -> tuple[subprocess.Popen[str], list[str]]:
 $ heki inspect app.runner.start
 start  (app.runner)
   app/runner.py:6-10  function
-  impure: starts_processes, starts_threads
+  impure: thread_start, subprocess
+    thread_start  app/runner.py:9 Thread.start
+    subprocess    app/runner.py:7 subprocess.Popen
 ...
 starts
   process (called), directly, argv [sys.executable, "-m", module], returned as result[0]
@@ -515,9 +518,9 @@ starts
     app/runner.py:9     Thread.start
 ```
 
-Each start names the library call, what the call hands the party (`argv`, `env`, `cwd`, or the `target` a thread runs) and what the function making the call does with the object ending the party: the `wait`, `communicate`, `join` or `shutdown` calls on it, the end of a `with` over it, a return (`result`, or `result[0]` for the first item of a returned tuple), or an attribute keeping it. A caller of `start` lists the same starts with the calls down to them. The verdict is `impure` with the reason `starts_processes` or `starts_threads`.
+Each start names the library call, what the call hands the party (`argv`, `env`, `cwd`, or the `target` a thread runs) and what the function making the call does with the object ending the party: the `wait`, `communicate`, `join` or `shutdown` calls on it, the end of a `with` over it, a return (`result`, or `result[0]` for the first item of a returned tuple), or an attribute keeping it. A caller of `start` lists the same starts with the calls down to them. The verdict is `impure` with the reason `process_start`, `thread_start` or `task_start`, or `subprocess` for a call that also counts as one.
 
-The catalog's `[[starts]]` rows list the calls that start one: `subprocess.Popen` and the calls that run a process and wait for it (`subprocess.run`, `os.system`, ...), `asyncio.create_subprocess_exec`, `os.fork`, `os.exec*`, `os.spawn*`, `os.posix_spawn`, `multiprocessing.Process.start`, `multiprocessing.Pool`, `threading.Thread.start`, `threading.Timer.start`, and the `submit` and `map` of the executors. No rule reports a start, and `effect-boundaries` has no `forbid` token for it. `DATA105` reads where the calls that wait hand back the party's output (`subprocess.run(...).stdout`, `subprocess.check_output(...)`) to follow the pathnames git lists there. `heki check` does not compute the starts, and `heki snapshot` leaves them out.
+The catalog's `[[starts]]` rows list the calls that start one: `subprocess.Popen` and the calls that run a process and wait for it (`subprocess.run`, `os.system`, ...), `asyncio.create_subprocess_exec`, `os.fork`, `os.exec*`, `os.spawn*`, `os.posix_spawn`, `multiprocessing.Process.start`, `multiprocessing.Pool`, `multiprocessing.Manager`, `threading.Thread.start`, `threading.Timer.start`, the `submit` and `map` of the executors, `asyncio.to_thread`, and the calls that start a background task (`asyncio.create_task`, `asyncio.TaskGroup.create_task`, the `start_soon` of AnyIO and Trio, `BackgroundTasks.add_task`), whose party is `task`. An `effect-boundaries` contract that forbids `spawns` or `pure` reports a start. `DATA105` reads where the calls that wait hand back the party's output (`subprocess.run(...).stdout`, `subprocess.check_output(...)`) to follow the pathnames git lists there. `heki check` computes the starts only for such a contract, and `heki snapshot` leaves them out.
 
 ## 👉 Next steps
 

@@ -1288,9 +1288,9 @@ These hold for `write-owners`, `read-owners`, and `call-owners`:
   call of the methods they run. A value stored on the instance calls nothing, and neither does
   an operation on a class object (its metaclass's method) or on a value of unknown class.
   Every rule that follows calls sees them, whichever rules are selected, and so do the effect
-  boundaries. Not followed: iteration (`for`, comprehensions,
-  unpacking, `list(x)`, and `in` on a class without `__contains__`), the reflected method of a
-  comparison's right operand, operators, f-strings, and `async with`.
+  boundaries. Only the effect boundaries follow a loop, a comprehension, `yield from`, `await`
+  and `async with`. Not followed: unpacking, `list(x)`, `in` on a class without `__contains__`,
+  the reflected method of a comparison's right operand, operators, and f-strings.
 - **`own-receiver = "allow"` allows the accesses through a method's own receiver.** An access is
   allowed when the function it is judged in (the function reported, or with `attribution =
   "lexical"` the function holding the access) is a method that is no static method, and the

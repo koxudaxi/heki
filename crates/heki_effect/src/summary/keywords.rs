@@ -578,6 +578,16 @@ impl<'a> Extractor<'a> {
         }
     }
 
+    /// The entries of the dict display or `dict(...)` call `v`, when it names each.
+    pub(super) fn display_entries(&self, v: VarId) -> Option<Vec<(Option<String>, VarId)>> {
+        let parts = self.mapping_parts(&self.defs.get(&v)?.kind)?;
+        let named = parts.into_iter().map(|part| match part {
+            Part::Entry(name, value) => Some((Some(name), value)),
+            _ => None,
+        });
+        named.collect()
+    }
+
     /// The parts of the mapping the instruction `kind` builds: a dict display, `dict(...)` of at
     /// most one mapping and keywords, or `a | b` of two mappings the function builds.
     fn mapping_parts(&self, kind: &InstKind) -> Option<Vec<Part>> {

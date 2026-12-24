@@ -5,10 +5,7 @@
 
 use crate::allowance_uses::AllowanceUses;
 use crate::allowance_uses::par;
-use crate::{
-    CheckExtras, ModuleUnit, ProjectLayout, RuleConfigError, RuleSelection, SummarySnapshot,
-    check_project, find_rule,
-};
+use crate::{ModuleUnit, RuleConfigError, RuleSelection, SummarySnapshot, find_rule};
 use globset::{GlobSet, GlobSetBuilder};
 use heki_ast::{LineIndex, Span};
 use heki_diagnostics::{
@@ -36,6 +33,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use thiserror::Error;
 
+mod checks;
 mod facts;
 mod file_reports;
 mod left_out;
@@ -1868,7 +1866,7 @@ impl Indexed {
 
     /// [`Self::diagnose`] in `units` (some or all of the project's files): the rules read the
     /// other files through the index only. `open_premises`: the heuristic reports of exact
-    /// claims record the premises they left open ([`CheckExtras::open_premises`]).
+    /// claims record the premises they left open ([`crate::CheckExtras::open_premises`]).
     pub fn diagnose_units(
         &self,
         units: &[ModuleUnit<'_>],
@@ -1927,51 +1925,6 @@ impl Indexed {
         let shared = self.kept.as_ref().map(|kept| &kept.shared);
         let run = (&env.cfg, &self.selection);
         self.reports_with(run, &self.index, (uses, shared), units, open_premises)
-    }
-
-    /// [`Self::reports`] of the rules `selection` with the contracts of `cfg` over `index` and
-    /// shared judgments.
-    pub(crate) fn reports_with(
-        &self,
-        (cfg, selection): (&HekiConfig, &RuleSelection),
-        index: &ProjectIndex,
-        (allowance_uses, project_shared): (Option<&AllowanceUses>, Option<&crate::ProjectShared>),
-        units: &[ModuleUnit<'_>],
-        open_premises: bool,
-    ) -> Result<Vec<Diagnostic>, RuleConfigError> {
-        let env = &self.project.env;
-        let sources: FxHashMap<&Path, &str> = self
-            .project
-            .files
-            .iter()
-            .map(|f| (f.path.as_path(), f.source.as_str()))
-            .collect();
-        let text_of = |p: &Path| sources.get(p).map(|t| (*t).to_owned());
-        let texts = crate::RunTexts::new(&text_of);
-        let scope = self.project.scope();
-        let run_covers = scope.covered();
-        let part = !run_covers("");
-        let extras = CheckExtras {
-            soundness_kb: &env.soundness_kb,
-            snapshot: self.snapshot.as_ref(),
-            covered: part.then_some(&run_covers as &(dyn Fn(&str) -> bool + Sync)),
-            decls: Some(&self.decls),
-            project_patches_builtins: Some(
-                self.project.files.iter().any(ParsedFile::patches_builtins),
-            ),
-            texts: Some(&texts),
-            open_premises,
-            layout: ProjectLayout {
-                root: &env.root,
-                modules: &env.layout,
-            },
-            runtime: env.runtime,
-            allowance_uses,
-            project_shared,
-            sites: None,
-            must_explainer: None,
-        };
-        check_project(units, cfg, &env.kb, index, selection, &extras)
     }
 }
 

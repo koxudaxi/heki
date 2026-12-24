@@ -34,7 +34,7 @@ use super::scopes::{
 use super::{LeftOut, MAX_EXAMPLES, MAX_LISTED, RunLabel};
 use crate::census::{Accesses, AttributeUse, Census, Chain, ModuleUse};
 use crate::contracts::{Declared, Wall};
-use crate::eff_rules::names_function;
+use crate::eff_rules::{forbids, names_function};
 use crate::mut_rules::{
     ClassMembers, FunctionMatcher, MemberNames, UnresolvedMode, binds_receiver, is_private,
 };
@@ -1514,7 +1514,7 @@ struct Walls<'a> {
 impl Wall {
     /// The family a boundary's `forbid` is of.
     fn of(boundary: &EffectBoundaryRule) -> Option<Self> {
-        (Self::ALL.into_iter()).find(|w| boundary.forbid.iter().any(|t| t == w.forbid()))
+        (Self::ALL.into_iter()).find(|w| forbids(boundary, w.forbid()))
     }
 
     /// What a boundary of the family keeps out, as its name says it.

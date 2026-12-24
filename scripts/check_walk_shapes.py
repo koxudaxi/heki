@@ -236,6 +236,11 @@ scopes = ["*.shape", "shape", "entry"]
 forbid = ["blocking"]
 forbid-writes = ["Base.*"]
 
+[[effect-boundaries]]
+name = "shape-effects"
+scopes = ["*.shape", "shape", "entry"]
+forbid = ["pure"]
+
 [[readonly-returns]]
 name = "shape-returns"
 producers = ["load"]
@@ -475,6 +480,19 @@ def copied_item_changes(n: int) -> Body:
     return Body(("p",), lines)
 
 
+def items_put_and_changed(n: int) -> Body:
+    """A dict given an object under each of n keys, and each object changed through the dict: what
+    the function puts in it is asked of every change."""
+    lines = ["held = {}", *(f'held["k{i}"] = g(xs)' for i in range(n))]
+    return Body(("xs",), [*lines, *(f'held["k{i}"].append(1)' for i in range(n)), "return held"])
+
+
+def copies_of_copies(n: int) -> Body:
+    """A list copied n times over, one of two ways each, an item of the last copy changed."""
+    lines = [f"x{i} = list(x{i - 1}) if flag else sorted(x{i - 1})" for i in range(1, n + 1)]
+    return Body(("x0", "flag"), [*lines, f"x{n}[0].append(1)", f"return x{n}"])
+
+
 def copy_chain(n: int) -> Body:
     """Each name a shallow copy of the one before, an item of the last changed."""
     lines = ["c0 = p", *(f"c{i} = dict(c{i - 1})" for i in range(1, n + 1))]
@@ -663,6 +681,29 @@ def reports_sharing_a_chain(n: int) -> str:
     for j in range(n):
         lines += [f"async def handler{j}(flag):", f"    helper{depth - 1}(flag)", ""]
     return "\n".join(lines)
+
+
+def parameter_handed_down(n: int) -> str:
+    """n functions each handing its parameter to the next and changing it, below one entry."""
+    lines = []
+    for i in range(n):
+        lines += [f"def f{i}(xs, ys):", "    xs.append(1)"]
+        lines += [f"    f{i + 1}(ys, xs)"] if i + 1 < n else ["    ys.clear()"]
+        lines += [""]
+    return "\n".join([*lines, "def entry(xs, ys):", "    f0(xs, ys)", ""])
+
+
+def property_accesses(n: int) -> str:
+    """Reads and assignments of a property that some classes give a setter of their own: what an
+    access may run is found once per class and name."""
+    accessors = ["    @property", "    def note(self):", "        return self._note", ""]
+    accessors += ["    @note.setter", "    def note(self, value):", "        self._note = value", ""]
+    lines = ["class Held:", *accessors]
+    for i in range(50):
+        lines += [f"class H{i}(Held):", *accessors]
+    lines += ["def shape(held: Held):"]
+    lines += [f"    held.note = held.note + {i}" for i in range(n)]
+    return "\n".join([*lines, ""])
 
 
 def functions_each_calling(n: int) -> str:
@@ -1146,6 +1187,8 @@ FAMILIES = [
     Family("attribute_chain", attribute_chain),
     Family("element_change_chain", element_change_chain),
     Family("copied_item_changes", copied_item_changes),
+    Family("items_put_and_changed", items_put_and_changed),
+    Family("copies_of_copies", copies_of_copies),
     # A module body of thousands of such assignments takes the IR builder past its time limit
     # before any analysis runs.
     Family("copy_chain", copy_chain, placements=("function", "method")),
@@ -1189,6 +1232,13 @@ FAMILIES = [
     Family("blind_calls", blind_calls, facts=True),
     Family("wide_hierarchy", project=wide_hierarchy, placements=("project",), size=4000),
     Family("helper_chain", project=helper_chain, placements=("project",), size=2000),
+    Family(
+        "parameter_handed_down",
+        project=parameter_handed_down,
+        placements=("project",),
+        size=2000,
+    ),
+    Family("property_accesses", project=property_accesses, placements=("project",), size=2000),
     Family("sentinel_tests", project=sentinel_tests, placements=("project",)),
     # Grown like a family in one function: the IR budget of the module body bounds the functions
     # it defines, and those past it are not analyzed.

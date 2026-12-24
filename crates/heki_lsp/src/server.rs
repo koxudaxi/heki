@@ -403,7 +403,7 @@ impl State {
         let loaded = {
             let read = run_reader(&self.analyzed_docs, &self.deleted);
             let texts = RunTexts::new(&read);
-            let loaded = Workspace::load(&opts, &self.selectors, None, Facts::Inspect, &texts);
+            let loaded = Workspace::load(&opts, &self.selectors, None, Facts::Editor, &texts);
             // The checks may fail on a rule option in a file no one opened: the error is
             // logged when the folder loads ([`Self::show_failures`]), as `heki check` fails.
             loaded.map(|(mut ws, errors)| {

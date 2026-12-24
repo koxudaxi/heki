@@ -37,6 +37,8 @@ pub mod selection;
 mod selector;
 mod severity;
 mod sites;
+pub use sites::SharedSites;
+pub(crate) use sites::{SitesByCaller, sites_by_caller};
 pub mod snapshot;
 mod unchecked;
 mod unit;
@@ -48,8 +50,8 @@ pub use contracts::{
     typed_writes,
 };
 pub use eff_rules::{
-    FoldedCount, GuardedView, ROOT_CAUSE_GROUP_THRESHOLD, fold_root_causes,
-    modules_checked_against_options,
+    FoldedCount, GuardedView, ROOT_CAUSE_GROUP_THRESHOLD, boundary_reads_outside,
+    boundary_reports_unresolved, fold_root_causes, modules_checked_against_options,
 };
 pub use gates::{contract_names, contracts_of, entry_contracts, renamed_entry_targets};
 pub use heki_diagnostics::{Certainty, Consequence};
@@ -87,8 +89,7 @@ use heki_diagnostics::{BaselineError, Diagnostic, RatchetBaseline, RelatedLocati
 use heki_effect::code_kind::CodeKind;
 use heki_effect::positions::Relocation;
 use heki_effect::{
-    Asker, CallHop, CallSite, ContractClass, DeclKeys, EffectSummary, FileSummary, FuncKey,
-    ProjectDecls, ProjectIndex,
+    Asker, CallHop, ContractClass, DeclKeys, EffectSummary, FuncKey, ProjectDecls, ProjectIndex,
 };
 use heki_env::flags;
 use heki_env::glob::AnyGlob;
@@ -1689,63 +1690,6 @@ impl ProjectLayout<'_> {
 /// Reads the text of a file by path.
 pub type TextOf<'a> = dyn Fn(&Path) -> Option<String> + Sync + 'a;
 
-/// `caller -> [(defining file, call site)]` (see [`CheckContext::sites_by_caller`]).
-pub(crate) type SitesByCaller<'a> = FxHashMap<&'a FuncKey, Vec<(&'a Path, &'a CallSite)>>;
-
-/// The call sites of every function `index` summarizes, with their file, keyed by caller, from
-/// its defining file and in source order (the IR-free call graph the contract rules walk).
-pub(crate) fn sites_by_caller(index: &ProjectIndex) -> SitesByCaller<'_> {
-    by_caller(index, |file| &file.call_sites)
-}
-
-/// The reference sites of every summarized function by caller (`FileSummary::reference_sites`),
-/// as [`sites_by_caller`] keeps the call sites.
-fn reference_sites_by_caller(index: &ProjectIndex) -> SitesByCaller<'_> {
-    by_caller(index, |file| &file.reference_sites)
-}
-
-/// The tables of the call sites and of the reference sites by caller that the checks of one
-/// state of the index read ([`CheckExtras::sites`]): built once for them, not once per check.
-pub struct SharedSites<'a> {
-    calls: SitesByCaller<'a>,
-    references: SitesByCaller<'a>,
-}
-
-impl<'a> SharedSites<'a> {
-    /// The tables of `index`, when its checks under `config` and `selection` read them (`EFF201`
-    /// searches the effect boundaries over them).
-    pub fn of(
-        index: &'a ProjectIndex,
-        config: &HekiConfig,
-        selection: &RuleSelection,
-    ) -> Option<Self> {
-        eff_rules::judges_effect_boundaries(config, selection).then(|| Self {
-            calls: sites_by_caller(index),
-            references: reference_sites_by_caller(index),
-        })
-    }
-}
-
-fn by_caller<'a>(
-    index: &'a ProjectIndex,
-    sites: impl Fn(&'a FileSummary) -> &'a [CallSite],
-) -> SitesByCaller<'a> {
-    let mut out = SitesByCaller::default();
-    for (path, file) in &index.files {
-        for site in sites(file) {
-            if index.file_of(&site.caller) == Some(path.as_path()) {
-                out.entry(&site.caller)
-                    .or_default()
-                    .push((path.as_path(), site));
-            }
-        }
-    }
-    for sites in out.values_mut() {
-        sites.sort_by_key(|(_, s)| s.span);
-    }
-    out
-}
-
 /// Shared state of one `heki check` run.
 pub(crate) struct CheckContext<'a> {
     pub config: &'a HekiConfig,
@@ -2668,15 +2612,6 @@ impl<'a> CheckContext<'a> {
         funcs
     }
 
-    /// The call sites of the index by caller ([`sites_by_caller`]): the table the checks of this
-    /// state share ([`CheckExtras::sites`]), else one built for this check.
-    pub fn sites_by_caller(&self) -> Cow<'a, SitesByCaller<'a>> {
-        match self.sites {
-            Some(shared) => Cow::Borrowed(&shared.calls),
-            None => Cow::Owned(sites_by_caller(self.index)),
-        }
-    }
-
     /// The project functions some code hands on as values (a reference site of one that is no
     /// read only: an argument, a stored attribute, item, or global, a display a module binds to
     /// a name, a `return`; `FileSummary::reference_sites`): they have callers heki does not see.
@@ -2689,15 +2624,6 @@ impl<'a> CheckContext<'a> {
             .flat_map(|site| site.project_callees())
             .map(|bc| bc.callee.clone())
             .collect()
-    }
-
-    /// The reference sites of every summarized function ([`reference_sites_by_caller`]), as
-    /// [`Self::sites_by_caller`] keeps the call sites.
-    pub fn reference_sites_by_caller(&self) -> Cow<'a, SitesByCaller<'a>> {
-        match self.sites {
-            Some(shared) => Cow::Borrowed(&shared.references),
-            None => Cow::Owned(reference_sites_by_caller(self.index)),
-        }
     }
 
     fn related(&self, chain: &[CallHop]) -> Vec<RelatedLocation> {

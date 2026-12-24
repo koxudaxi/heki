@@ -1,19 +1,28 @@
-"""Tests of the pure parts of verify_ecosystem_kb.py (run with `pytest tests/sentinel`)."""
+"""Tests of the pure parts of verify_ecosystem_kb.py, and of the categories the catalog gives the
+libraries installed here (run with `pytest tests/sentinel`)."""
 
 from __future__ import annotations
 
 import importlib.util
+import subprocess
+import sys
 import zipfile
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
-_spec = importlib.util.spec_from_file_location(
-    "verify_ecosystem_kb", Path(__file__).with_name("verify_ecosystem_kb.py")
-)
-assert _spec and _spec.loader
-verify = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(verify)
+
+def _load(name: str) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(f"{name}.py"))
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+verify = _load("verify_ecosystem_kb")
+effect_rows = _load("effect_rows")
 
 
 @pytest.mark.parametrize(
@@ -136,4 +145,26 @@ def test_missing_provided_skips_a_release_without_a_wheel() -> None:
     assert verify.missing_provided("p", finals, ["a", "b"], names_of) == []
     assert verify.missing_provided("p", finals, ["c"], names_of) == [
         "c is not shipped by p 3 or the 29 releases before it"
+    ]
+
+
+@pytest.mark.parametrize("name", effect_rows.RECIPES)
+def test_the_rows_name_the_category_of_what_a_call_does(name: str) -> None:
+    if not effect_rows.installed(name):
+        pytest.skip(f"{name} is not installed")
+    # The recipe patches the sockets of the interpreter it runs in.
+    child = subprocess.run(
+        [sys.executable, "-B", effect_rows.__file__, name], capture_output=True, text=True, timeout=120
+    )
+    assert child.returncode == 0, child.stdout + child.stderr
+
+
+def test_a_row_that_names_another_category_is_found() -> None:
+    watch = effect_rows.Watch.__new__(effect_rows.Watch)
+    watch.seen = {"a.get": {"net"}, "a.build": set(), "a.load": {"fs"}, "a.new": {"net"}}
+    watch.evidence = {symbol: {"what"} for symbol in watch.seen}
+    rows = {"a.get": {"effects": ["blocking_net"]}, "a.build": {"effects": []}, "a.load": {"effects": ["net"]}}
+    assert effect_rows.differences(watch, rows) == [
+        "a.load: the row names ['net'], saw ['fs'] ['what']",
+        "a.new: no row, saw ['net']",
     ]

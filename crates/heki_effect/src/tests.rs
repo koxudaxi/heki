@@ -143,7 +143,7 @@ fn gate_1_indirect_blocking_net_and_sleep_with_shortest_chains() {
     let fetch = summary(&index, "pkg.net", "fetch");
     assert_eq!(
         fetch.direct_exec_effects,
-        set(&[BlockingNet, UnpooledClientAlloc])
+        set(&[BlockingNet, UnpooledClientAlloc, Net])
     );
     assert_eq!(chain_callees(fetch, BlockingNet), vec!["requests.get"]);
 
@@ -242,7 +242,7 @@ fn gate_2_in_thread_wrapper_offload_blocks_propagation() {
 
     let handler = summary(&index, "app", "handler");
     assert!(!handler.transitive_exec_effects.contains(&Sleep));
-    assert!(handler.direct_exec_effects.is_empty());
+    assert_eq!(handler.direct_exec_effects, set(&[ThreadStart]));
 
     let reports = boundary_reports(&index);
     let funcs: Vec<&str> = reports
@@ -336,18 +336,18 @@ def public_runner():
 #[test]
 fn awaited_filter_keeps_loop_effects_and_sync_driven_only_relaxes() {
     let index = project(&[("af.py", ASYNC_FILTERS_PY)]);
-    // Awaited calls drop blocking effects ...
-    assert!(
-        summary(&index, "af", "awaited_sync_api")
-            .direct_exec_effects
-            .is_empty()
+    // Awaited calls drop blocking effects and keep what the call does ...
+    assert_eq!(
+        summary(&index, "af", "awaited_sync_api").direct_exec_effects,
+        set(&[Net])
     );
     // ... but keep loop-sensitive ones.
     assert_eq!(
         summary(&index, "af", "awaited_async_db").direct_exec_effects,
-        set(&[DbQuery])
+        set(&[DbQuery, Db])
     );
-    assert!(summary(&index, "af", "fine").direct_exec_effects.is_empty());
+    let fine = &summary(&index, "af", "fine").direct_exec_effects;
+    assert_eq!(*fine, set(&[Wait]));
 
     let drive = summary(&index, "af", "_drive_me");
     assert!(drive.sync_driven_only);
@@ -1033,10 +1033,7 @@ fn gate_5_handbuilt_file_summaries() {
     let span = Span { start: 0, end: 1 };
     file_b.call_sites.push(CallSite {
         caller: f_caller.clone(),
-        target: CallTarget::Project(vec![BoundCallee {
-            callee: f_helper.clone(),
-            params: Vec::new(),
-        }]),
+        target: CallTarget::Project(vec![BoundCallee::new(f_helper.clone(), Vec::new())]),
         is_awaited: false,
         span,
         loop_depth: 0,
@@ -1060,7 +1057,7 @@ fn gate_5_handbuilt_file_summaries() {
         caught_in_loops: 0,
         runner: crate::Runner::Caller,
         offloads_to: heki_kb::OffloadsTo::Thread,
-        worker_unstarted: false,
+        never_runs: false,
         binds_recv: false,
         handed_callable: None,
         handed_by: None,
@@ -1905,10 +1902,7 @@ fn callers_left_without_a_defining_file_are_skipped() {
     let mut file_b = file("b.py", "b", &[]);
     file_b.call_sites.push(CallSite {
         caller: caller.clone(),
-        target: CallTarget::Project(vec![BoundCallee {
-            callee: helper.clone(),
-            params: Vec::new(),
-        }]),
+        target: CallTarget::Project(vec![BoundCallee::new(helper.clone(), Vec::new())]),
         is_awaited: false,
         span,
         loop_depth: 0,
@@ -1932,7 +1926,7 @@ fn callers_left_without_a_defining_file_are_skipped() {
         caught_in_loops: 0,
         runner: crate::Runner::Caller,
         offloads_to: heki_kb::OffloadsTo::Thread,
-        worker_unstarted: false,
+        never_runs: false,
         binds_recv: false,
         handed_callable: None,
         handed_by: None,
@@ -1963,10 +1957,7 @@ fn callers_left_without_a_defining_file_are_skipped() {
     let mut file_c = file("c.py", "c", &[&live]);
     file_c.call_sites.push(CallSite {
         caller: live.clone(),
-        target: CallTarget::Project(vec![BoundCallee {
-            callee: helper.clone(),
-            params: Vec::new(),
-        }]),
+        target: CallTarget::Project(vec![BoundCallee::new(helper.clone(), Vec::new())]),
         is_awaited: false,
         span,
         loop_depth: 0,
@@ -1990,7 +1981,7 @@ fn callers_left_without_a_defining_file_are_skipped() {
         caught_in_loops: 0,
         runner: crate::Runner::Caller,
         offloads_to: heki_kb::OffloadsTo::Thread,
-        worker_unstarted: false,
+        never_runs: false,
         binds_recv: false,
         handed_callable: None,
         handed_by: None,
@@ -2019,10 +2010,7 @@ fn callers_left_without_a_defining_file_are_skipped() {
     });
     file_c.call_sites.push(CallSite {
         caller: live.clone(),
-        target: CallTarget::Project(vec![BoundCallee {
-            callee: live.clone(),
-            params: Vec::new(),
-        }]),
+        target: CallTarget::Project(vec![BoundCallee::new(live.clone(), Vec::new())]),
         is_awaited: false,
         span,
         loop_depth: 0,
@@ -2046,7 +2034,7 @@ fn callers_left_without_a_defining_file_are_skipped() {
         caught_in_loops: 0,
         runner: crate::Runner::Caller,
         offloads_to: heki_kb::OffloadsTo::Thread,
-        worker_unstarted: false,
+        never_runs: false,
         binds_recv: false,
         handed_callable: None,
         handed_by: None,
@@ -2212,7 +2200,7 @@ fn changed_globals(s: &EffectSummary) -> Vec<&str> {
         .iter()
         .filter_map(|(k, _)| match k {
             SharedState::Global(name) => Some(name.as_str()),
-            SharedState::Cell(_) => None,
+            _ => None,
         })
         .collect()
 }

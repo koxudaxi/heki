@@ -567,7 +567,8 @@ Modules named one function at a time:
   it only lists the modules it allows, since it does not judge that one.
 - Unresolved counts the places that may be of the contract, where heki cannot tell the type of the
   object, or the module an import loads, and what an effect boundary cannot judge in the code its
-  scopes reach. They are the places it would report with
+  scopes reach, with the calls of the libraries heki knows nothing of where it forbids `unknown` or
+  `pure`. They are the places it would report with
   `unresolved = "report"`, whatever its `unresolved` says, so the number is an upper bound: such an
   object may be of another class. Annotations move places from Unresolved to Checked. A place in a
   helper that one caller hands a typed object and another an untyped one is in both. So is, with

@@ -35,17 +35,31 @@ const CALLABLE_CLASSES: &[&str] = &[
 ];
 
 /// Library functions that run code of their own choosing whatever they are handed: source text
-/// (`eval`, `exec`), a module's body on import, a pickle's reconstructors.
+/// (`eval`, `exec`), a module's body on import, a pickle's reconstructors, the functions an
+/// argument parser or a scheduler was given, the tasks of an event loop.
 const RUNS_CODE: &[&str] = &[
+    "argparse.ArgumentParser.parse_args",
+    "argparse.ArgumentParser.parse_intermixed_args",
+    "argparse.ArgumentParser.parse_known_args",
+    "argparse.ArgumentParser.parse_known_intermixed_args",
+    "asyncio.AbstractEventLoop.run_forever",
+    "asyncio.AbstractEventLoop.run_until_complete",
+    "asyncio.BaseEventLoop.run_forever",
+    "asyncio.BaseEventLoop.run_until_complete",
+    "asyncio.Runner.run",
+    "asyncio.run",
     "builtins.eval",
     "builtins.exec",
     "builtins.__import__",
     "importlib.import_module",
     "importlib.reload",
+    "optparse.OptionParser.parse_args",
+    "pickle.Unpickler.load",
     "pickle.load",
     "pickle.loads",
     "runpy.run_module",
     "runpy.run_path",
+    "sched.scheduler.run",
 ];
 
 /// The builtin classes whose instances iterate their own items (`for x in v` runs no other

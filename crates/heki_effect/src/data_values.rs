@@ -149,12 +149,20 @@ impl DataValueFacts {
     }
 
     fn is_empty(&self) -> bool {
-        self.flows.is_empty()
-            && self.returns.is_empty()
-            && self.returns_loaded.is_empty()
-            && self.returns_params.is_empty()
-            && self.hash_params.is_empty()
-            && self.truth_params.is_empty()
+        let Self {
+            flows,
+            returns,
+            returns_loaded,
+            returns_params,
+            hash_params,
+            truth_params,
+        } = self;
+        flows.is_empty()
+            && returns.is_empty()
+            && returns_loaded.is_empty()
+            && returns_params.is_empty()
+            && hash_params.is_empty()
+            && truth_params.is_empty()
     }
 }
 

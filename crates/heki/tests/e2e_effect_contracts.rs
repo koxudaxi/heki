@@ -1,0 +1,336 @@
+//! What the rest of heki makes of the reports of an effect boundary that forbids what functions
+//! do: the numbers of `heki inspect --contracts`, a boundary for each value of a name, the keys
+//! that speak to a reader, `--select`, the baseline of a new contract, and the wall check.
+
+mod common;
+
+use common::Project;
+use serde_json::{Value, json};
+use std::process::Command;
+
+const CORE: &str = r#"import threading
+
+import somelib
+
+SEEN: list[str] = []
+
+
+def fills(names: list[str]) -> None:
+    names.append("a")
+    names.clear()
+
+
+def keeps(name: str) -> None:
+    SEEN.append(name)
+    SEEN.clear()
+
+
+def starts() -> None:
+    threading.Thread(target=print).start()
+
+
+def prints(name: str) -> None:
+    print(name)
+    print(name)
+
+
+def asks(name: str) -> object:
+    somelib.run(name)
+    return somelib.run(name)
+
+
+def runs(step) -> None:
+    step()
+    step()
+
+
+def adds(n: int) -> int:
+    return abs(n) + 1
+
+
+def everything(names: list[str], step) -> None:
+    fills(names)
+    keeps("a")
+    asks("a")
+    step()
+    adds(1)
+"#;
+
+fn project(name: &str, config: &str) -> Project {
+    let p = Project::new(name);
+    p.write("app/__init__.py", "")
+        .write("app/core.py", CORE)
+        .write("heki.toml", config);
+    p
+}
+
+fn boundary(name: &str, scope: &str, forbid: &str, more: &str) -> String {
+    format!(
+        "[[effect-boundaries]]\nname = \"{name}\"\nscopes = [\"{scope}\"]\nforbid = [\"{forbid}\"]\n{more}\n"
+    )
+}
+
+fn reports(p: &Project, args: &[&str]) -> Vec<Value> {
+    let (code, out, err) = p.check(&[&["--output-format", "json"], args].concat());
+    assert!(code == 0 || code == 1, "{code}: {out}\n{err}");
+    serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"))
+}
+
+fn contracts(p: &Project) -> Vec<Value> {
+    let (code, out, err) = p.heki(&["inspect", "--contracts", "--output-format", "json"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let report: Value = serde_json::from_str(&out).unwrap();
+    report["contracts"].as_array().unwrap().clone()
+}
+
+/// `[checked, unresolved, violations]` of the only contract.
+fn counted(p: &Project) -> [u64; 3] {
+    let [contract] = &contracts(p)[..] else {
+        panic!("one contract")
+    };
+    ["checked_sites", "unresolved_sites", "violations"].map(|key| contract[key].as_u64().unwrap())
+}
+
+/// The places the reports stand for: those of an effect, and those heki cannot tell.
+fn reported(p: &Project) -> [u64; 2] {
+    let mut out = [0, 0];
+    for report in reports(p, &[]) {
+        let target = report["target"].as_str().unwrap();
+        let open = target.contains(":unresolved-calls") || target.contains(":unknown:");
+        out[usize::from(open)] += report.get("sites").map_or(1, |s| s.as_u64().unwrap());
+    }
+    out
+}
+
+/// A report of an effect counts among the violations, one of a call of which heki does not know
+/// what it does among the unresolved places, each with the places it stands for.
+#[test]
+fn the_numbers_of_a_boundary_agree_with_its_reports() {
+    let p = project("effect_contract_numbers", "");
+    for (function, forbid, expected) in [
+        ("fills", "pure", [2, 0, 2]),
+        ("fills", "mutates-params", [2, 0, 2]),
+        ("keeps", "pure", [2, 0, 2]),
+        ("keeps", "global-state", [2, 0, 2]),
+        ("starts", "spawns", [1, 0, 1]),
+        ("starts", "pure", [2, 0, 2]),
+        ("prints", "pure", [2, 0, 2]),
+        ("asks", "pure", [0, 2, 0]),
+        ("asks", "unknown", [0, 2, 0]),
+        ("runs", "pure", [0, 2, 0]),
+        ("adds", "pure", [0, 0, 0]),
+        ("everything", "pure", [8, 3, 4]),
+    ] {
+        let scope = format!("app.core.{function}");
+        p.write("heki.toml", &boundary("b", &scope, forbid, ""));
+        let [checked, unresolved, violations] = counted(&p);
+        let told = format!("{function} {forbid}");
+        assert_eq!([checked, unresolved, violations], expected, "{told}");
+        assert_eq!(reported(&p), [violations, unresolved], "{told}");
+    }
+}
+
+/// A boundary whose table holds a name is one for each value: its reports say which, and its
+/// numbers are those of the table.
+#[test]
+fn a_boundary_for_each_package_judges_its_own_scopes() {
+    let config = boundary(
+        "quiet",
+        "org.{domain}.core.*",
+        "pure",
+        "rationale = \"why\"",
+    );
+    let p = project("effect_contract_names", &config);
+    p.write("org/__init__.py", "");
+    for domain in ["bill", "ship"] {
+        p.write(&format!("org/{domain}/__init__.py"), "").write(
+            &format!("org/{domain}/core.py"),
+            "import somelib\n\nSEEN: list[str] = []\n\n\ndef keeps(name: str) -> None:\n    SEEN.append(name)\n\n\ndef fills(names: list[str]) -> None:\n    names.append(\"a\")\n\n\ndef asks() -> None:\n    somelib.run()\n",
+        );
+    }
+    let found = reports(&p, &[]);
+    let said: Vec<(&str, &str)> = (found.iter())
+        .map(|d| {
+            (
+                d["target"].as_str().unwrap(),
+                d["message"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    let mut expected = Vec::new();
+    for domain in ["bill", "ship"] {
+        let forbids = format!("which effect boundary `quiet[{domain}]` forbids");
+        expected.push((
+            "quiet:global-state",
+            format!("`keeps` changes global state (`SEEN`), {forbids}"),
+        ));
+        expected.push((
+            "quiet:mutates-params",
+            format!("`fills` mutates its parameters (`names`), {forbids}"),
+        ));
+        expected.push((
+            "quiet:unknown:somelib",
+            format!("`asks` reaches a call of `somelib` whose effects the ecosystem catalog does not give (`somelib.run`), {forbids}"),
+        ));
+    }
+    let expected: Vec<(&str, &str)> = (expected.iter()).map(|(t, m)| (*t, m.as_str())).collect();
+    assert_eq!(said, expected);
+    for d in &found {
+        let of = json!([{"kind": "effect-boundaries", "name": "quiet", "rationale": "why"}]);
+        assert_eq!(d["contracts"], of, "{d}");
+    }
+    assert_eq!(counted(&p), [4, 2, 4]);
+    // The verdict of `heki inspect` stands on a boundary of its own beside this table.
+    let (code, out, err) = p.heki(&["inspect", "org.ship.core.keeps", "--output-format", "json"]);
+    assert_eq!(code, 0, "{err}");
+    let said: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(said["purity"]["because"], json!(["global-state"]), "{out}");
+}
+
+/// Each report carries what the contract says of itself, and one in test code the help for tests.
+#[test]
+fn a_report_of_an_effect_says_whom_to_ask() {
+    let more = "message = \"return the value\"\ntest-message = \"use a new list\"\nrationale = \"The core computes.\"\nowner = \"core\"\nfail = true";
+    let p = project(
+        "effect_contract_reader",
+        &boundary("b", "*.test_core.*", "pure", more).replace(
+            "scopes = [",
+            "scopes = [\"app.core.fills\", \"app.core.keeps\", \"app.core.asks\", ",
+        ),
+    );
+    p.write("tests/__init__.py", "").write(
+        "tests/test_core.py",
+        "def test_fills(names: list[str]) -> None:\n    names.append(\"a\")\n",
+    );
+    let found = reports(&p, &[]);
+    let said: Vec<_> = (found.iter())
+        .map(|d| (d["target"].as_str().unwrap(), d["help"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            ("b:mutates-params", "return the value"),
+            ("b:global-state", "return the value"),
+            (
+                "b:unknown:somelib",
+                "return the value; say what it does in `[[tool.heki.ecosystem]]` (`effects = []` for nothing), or allow the library with `allow-calls = [\"somelib.*\"]`",
+            ),
+            ("b:mutates-params", "use a new list"),
+        ]
+    );
+    for d in &found {
+        let of = &d["contracts"][0];
+        assert_eq!(of["rationale"], "The core computes.", "{d}");
+        assert_eq!(of["owner"], "core", "{d}");
+    }
+}
+
+/// `allow-calls` names a property as it does a function: its accesses are judged then. More
+/// functions than heki lists are none it can name.
+#[test]
+fn a_property_is_allowed_by_its_name() {
+    let property = "    @property\n    def note(self) -> str:\n        return \"\"\n\n    @note.setter\n    def note(self, value: str) -> None:\n        print(value)\n";
+    let mut core = format!("class Order:\n{property}\n\nclass Many:\n{property}\n\n");
+    for i in 0..8 {
+        core.push_str(&format!("class Many{i}(Many):\n{property}\n\n"));
+    }
+    core.push_str("def one(order: Order) -> str:\n    return order.note\n\n\ndef many(order: Many) -> str:\n    return order.note\n");
+    let p = project("effect_contract_property", "");
+    p.write("app/core.py", &core);
+    let open = |allow: &str| {
+        let more = format!("unresolved = \"report\"\nallow-calls = [{allow}]");
+        let scopes = "app.core.one\", \"app.core.many";
+        p.write("heki.toml", &boundary("b", scopes, "io", &more));
+        let found = reports(&p, &[]);
+        let functions = found.iter().map(|d| d["qualname"].as_str().unwrap());
+        assert!(found.iter().all(|d| d["target"] == "b:unresolved-calls"));
+        for d in &found {
+            let call = &d["unresolved_sites"][0];
+            assert_eq!(call["callee"], "note", "{d}");
+            assert_eq!(call["reason"], "attribute-access", "{d}");
+        }
+        functions.map(str::to_owned).collect::<Vec<_>>()
+    };
+    assert_eq!(open(""), ["one", "many"]);
+    assert_eq!(open("\"app.core.Order.note\""), ["many"]);
+    assert_eq!(open("\"app.core.*.note\""), ["many"]);
+}
+
+/// A contract is judged whatever rules `--select` names, one that forbids an effect too.
+#[test]
+fn a_boundary_runs_whatever_is_selected() {
+    let p = project(
+        "effect_contract_selected",
+        &boundary("b", "app.core.keeps", "global-state", ""),
+    );
+    for args in [&[][..], &["--select", "MUT101"], &["--select", "EFF201"]] {
+        let found = reports(&p, args);
+        let targets: Vec<_> = found.iter().map(|d| d["target"].as_str()).collect();
+        assert_eq!(targets, [Some("b:global-state")], "{args:?}");
+    }
+}
+
+/// `--record-contract` records the reports of a new boundary by their targets, and the baseline
+/// then holds them, while a new effect of a recorded function fails the run.
+#[test]
+fn a_baseline_holds_each_effect_of_a_function() {
+    let kept = boundary("kept", "app.core.adds", "pure", "");
+    let p = project(
+        "effect_contract_recorded",
+        &format!("baseline = \"base.toml\"\n\n{kept}"),
+    );
+    assert_eq!(p.check(&["--update-baseline"]).0, 0);
+    let more = boundary("b", "app.core.everything", "pure", "");
+    p.write("heki.toml", &format!("{}\n{more}", p.read("heki.toml")));
+    let (code, _, stderr) = p.check(&["--update-baseline", "--record-contract", "b"]);
+    assert_eq!(code, 0, "{stderr}");
+    let recorded: Vec<&str> = (stderr.lines())
+        .filter_map(|l| l.strip_prefix("recorded: app/core.py::everything EFF201 "))
+        .collect();
+    assert_eq!(
+        recorded,
+        [
+            "`global-state` (2 site(s)) of `b`",
+            "`mutates-params` (2 site(s)) of `b`",
+            "`unknown:somelib` (2 site(s)) of `b`",
+            "`unresolved-calls` (1 site(s)) of `b`",
+        ]
+    );
+    assert_eq!(reports(&p, &[]), Vec::<Value>::new());
+    p.write(
+        "app/core.py",
+        &CORE.replace("    adds(1)\n", "    prints(\"a\")\n"),
+    );
+    let found = reports(&p, &[]);
+    let targets: Vec<_> = found.iter().map(|d| d["target"].as_str()).collect();
+    assert_eq!(targets, [Some("b:output")]);
+}
+
+/// The wall check names an edit of what a boundary forbids.
+#[test]
+fn an_edit_of_what_a_boundary_forbids_is_a_wall_change() {
+    let config = boundary("b", "app.core.adds", "pure", "");
+    let p = project("effect_contract_wall", &config);
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&p.dir)
+            .output()
+            .expect("run git");
+        assert!(out.status.success(), "git {args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "base"]);
+    let denied = || p.check(&["--since", "HEAD", "--deny-wall-changes"]);
+    p.write("heki.toml", &config.replace("pure", "io"));
+    let (code, _, stderr) = denied();
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stderr.contains("effect-boundaries"), "{stderr}");
+    let added = boundary("c", "app.core.adds", "global-state", "");
+    p.write("heki.toml", &format!("{config}\n{added}"));
+    let (code, stdout, stderr) = denied();
+    assert_eq!(code, 0, "{stdout}{stderr}");
+}

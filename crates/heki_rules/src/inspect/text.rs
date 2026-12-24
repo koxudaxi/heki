@@ -3,7 +3,8 @@
 //! project root, as the header gives the function's, and the line.
 
 use super::{
-    HandleInfo, Hop, InspectReport, Location, ParamChangeInfo, StartInfo, TimeoutInfo, WaitInfo,
+    EffectInfo, HandleInfo, Hop, InspectReport, Location, ParamChangeInfo, StartInfo, TimeoutInfo,
+    WaitInfo,
 };
 use heki_diagnostics::{Cell, Stylesheet};
 use std::fmt::Write;
@@ -55,6 +56,22 @@ fn hop_text(s: &Stylesheet, h: &Hop) -> String {
     };
     let place = place(s, &h.path, h.line, 19);
     format!("{place} {}{candidates}", callee_text(&h.calls))
+}
+
+/// The effects, each with the name of its line: a blocking effect and what it does (`net`) take
+/// one line, `net (blocking)`, when they are the same calls.
+fn with_categories(effects: &[EffectInfo]) -> impl Iterator<Item = (&EffectInfo, String)> {
+    let same = |a: &EffectInfo, b: &EffectInfo| {
+        a.effect.strip_prefix("blocking_") == Some(b.effect)
+            && (a.runs, &a.guards, &a.once_per) == (b.runs, &b.guards, &b.once_per)
+            && (&a.chain, &a.via_subclasses) == (&b.chain, &b.via_subclasses)
+    };
+    (effects.iter())
+        .filter(move |e| !effects.iter().any(|blocking| same(blocking, e)))
+        .map(move |e| match effects.iter().find(|does| same(e, does)) {
+            Some(does) => (e, format!("{} (blocking)", does.effect)),
+            None => (e, e.effect.to_owned()),
+        })
 }
 
 /// One line per hop, the middle of a long chain folded.
@@ -265,6 +282,7 @@ pub fn render_text(r: &InspectReport, styles: &Stylesheet) -> String {
     } else {
         writeln!(out, "  {}: {reasons}", r.purity.verdict)
     };
+    evidence_text(s, &mut out, r);
     unknown_reach_text(s, &mut out, r);
     let _ = writeln!(
         out,
@@ -273,19 +291,13 @@ pub fn render_text(r: &InspectReport, styles: &Stylesheet) -> String {
     );
     let mut sections = Vec::new();
     let mut effects = String::new();
-    for e in &r.effects {
+    for (e, name) in with_categories(&r.effects) {
         let how = if e.direct {
             "directly".to_owned()
         } else {
             format!("{} calls down", e.chain.len())
         };
-        let _ = writeln!(
-            effects,
-            "  {} ({}), {how}, {}",
-            e.effect,
-            e.runs,
-            guards_text(e)
-        );
+        let _ = writeln!(effects, "  {name} ({}), {how}, {}", e.runs, guards_text(e));
         chain_lines(s, &mut effects, "    ", &e.chain);
         for sub in &e.via_subclasses {
             let _ = write!(
@@ -568,6 +580,19 @@ fn callees_text(s: &Stylesheet, r: &InspectReport) -> String {
     out
 }
 
+/// The calls to each effect the verdict names, one line each. What the function's own body does
+/// without a call has no line, and what heki cannot follow is listed after them.
+fn evidence_text(s: &Stylesheet, out: &mut String, r: &InspectReport) {
+    let shown: Vec<_> = (r.purity.evidence.iter())
+        .filter(|e| !e.chain.is_empty() && e.target != "unresolved-calls")
+        .collect();
+    let width = shown.iter().map(|e| e.target.len()).max().unwrap_or(0);
+    for e in shown {
+        let chain = inline_chain(s, &e.chain, None);
+        let _ = writeln!(out, "    {:<width$}  {chain}", e.target);
+    }
+}
+
 /// The functions heki cannot follow, one line each with the chain to it.
 fn unknown_reach_text(s: &Stylesheet, out: &mut String, r: &InspectReport) {
     let reach = &r.purity.unknown_reach;
@@ -635,13 +660,9 @@ fn param_change_lines(
     p: &ParamChangeInfo,
     listed: impl Fn(&String) -> bool,
 ) -> Vec<(String, String)> {
-    let how = if p.direct {
-        p.at.as_ref().map_or_else(
-            || "directly".to_owned(),
-            |at| format!("directly: {}", s.path_line(&at.path, at.line)),
-        )
-    } else {
-        inline_chain(s, &p.chain, p.at.as_ref())
+    let how = match &p.at {
+        Some(at) if p.direct => format!("directly: {}", s.path_line(&at.path, at.line)),
+        at => inline_chain(s, &p.chain, at.as_ref()),
     };
     let mut lines = Vec::new();
     for what in p.what.iter().filter(|w| !listed(w)) {

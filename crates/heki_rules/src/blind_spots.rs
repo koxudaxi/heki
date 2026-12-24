@@ -97,6 +97,11 @@ pub struct BlindSpotTotals {
     pub functions: usize,
 }
 
+/// The top-level package of the dotted name `symbol`.
+fn package_of(symbol: &str) -> &str {
+    symbol.split('.').next().unwrap_or(symbol)
+}
+
 impl<'i> BlindSpots<'i> {
     /// The blind calls of every function of `index`, in file, function, and source order.
     pub fn of(index: &'i ProjectIndex) -> Self {
@@ -120,8 +125,13 @@ impl<'i> BlindSpots<'i> {
                     };
                     let counts = counts_of(call, function, &reach);
                     match &call.blind {
+                        Blind::Access { .. } => {}
+                        // An entry for a name of the standard library belongs to heki's catalog,
+                        // not to a project's configuration.
+                        Blind::Uncatalogued { symbol, .. }
+                            if heki_env::is_stdlib_module(package_of(symbol)) => {}
                         Blind::Uncatalogued { symbol, registered } => {
-                            let package = symbol.split('.').next().unwrap_or(symbol);
+                            let package = package_of(symbol);
                             let entry = packages
                                 .entry(package)
                                 .or_insert((*registered, BTreeMap::new()));

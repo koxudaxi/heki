@@ -280,7 +280,6 @@ unresolved = "report"
         [
             (7, "threads", "mutates its parameters"),
             (10, "threads", "writes `Model.n`"),
-            // The items a pool's map hands its function are no values of the caller's.
             (15, "mapped", "writes `Model.n`"),
             (29, "unknown", "reaches a call heki cannot resolve"),
         ],
@@ -354,12 +353,12 @@ def sleeps_here() -> None:
 }
 
 /// `asyncio.to_thread` and a function an offloading decorator wraps return a coroutine that
-/// starts the worker once it runs: a scope that only builds or returns it (or a copy of it)
-/// starts no worker, and neither what the function writes nor a callable heki cannot resolve
-/// counts there. Awaited, at once or later (also where branches join), gathered, or made a task,
-/// it runs; a call of `run_in_executor` submits the function at once, awaited or not.
+/// starts the worker once it runs: a scope that only builds it starts no worker, and neither
+/// what the function writes nor a callable heki cannot resolve counts there. Returned (or a copy
+/// of it), awaited, at once or later (also where branches join), gathered, or made a task, it
+/// runs; a call of `run_in_executor` submits the function at once, awaited or not.
 #[test]
-fn a_worker_whose_coroutine_never_runs_never_starts() {
+fn a_worker_whose_coroutine_nothing_reads_never_starts() {
     let boundaries = r#"[[tool.heki.effect-boundaries]]
 name = "workers"
 scopes = ["app.run.*"]
@@ -454,14 +453,18 @@ def returns_a_copy(m: Model):
     assert_eq!(
         summaries(&found),
         [
+            (7, "builds", "writes `Model.n`"),
             (15, "awaits", "writes `Model.n`"),
             (19, "awaits_later", "writes `Model.n`"),
             (24, "gathers", "writes `Model.n`"),
             (28, "schedules", "writes `Model.n`"),
+            (33, "builds_decorated", "writes `Model.n`"),
             (37, "awaits_decorated", "writes `Model.n`"),
             (41, "submits_to_the_loop", "writes `Model.n`"),
+            (45, "builds_unknown", "reaches a call heki cannot resolve"),
             (49, "awaits_unknown", "reaches a call heki cannot resolve"),
             (54, "awaits_either", "writes `Model.n`"),
+            (61, "returns_a_copy", "writes `Model.n`"),
         ],
         "{found:#?}"
     );
@@ -469,8 +472,8 @@ def returns_a_copy(m: Model):
 
 /// A callable a worker runs that heki resolves to no function is a call heki is blind to, named
 /// by the variable or the method; run on a worker, it holds up no event loop. One a builtin
-/// calls once per item runs on the caller's thread. A library function a worker runs is no blind
-/// call (the library call itself is not made here).
+/// calls once per item runs on the caller's thread. A library function a worker runs that the
+/// catalog says nothing of is a blind call too, off the event loop.
 #[test]
 fn a_worker_function_heki_cannot_resolve_is_a_blind_call_off_the_event_loop() {
     let p = Project::new("boundary_workers_blind_calls");
@@ -532,6 +535,13 @@ async def offload(job, runner) -> None:
         ],
         "{facts:#}"
     );
-    let uncatalogued = facts["blind_spots"]["uncatalogued"].as_array();
-    assert!(uncatalogued.is_none_or(Vec::is_empty), "{facts:#}");
+    let uncatalogued = facts["blind_spots"]["uncatalogued"].as_array().unwrap();
+    assert_eq!(uncatalogued.len(), 1, "{facts:#}");
+    let symbol = &uncatalogued[0]["symbols"][0];
+    assert_eq!(symbol["symbol"], "thirdparty.run");
+    assert_eq!(symbol["sites"][0]["line"], 10);
+    assert_eq!(
+        (&symbol["awaited"], &symbol["on_event_loop"]),
+        (&1.into(), &0.into())
+    );
 }

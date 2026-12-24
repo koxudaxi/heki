@@ -413,9 +413,9 @@ class Box:
         "{through_cast}"
     );
     assert_eq!(through_cast["changes"]["params"][0]["param"], "xs");
-    // The argument on one path only: an object of unknown origin, as the verdict assumes.
+    // The argument on one path only is changed on that path.
     let through_maybe = inspect("app.use.fill_through_maybe");
-    assert_eq!(through_maybe["changes"]["params"], Value::Array(Vec::new()));
+    assert_eq!(through_maybe["changes"]["params"][0]["param"], "xs");
     for (method, stored) in [
         ("keep_cast", vec!["items"]),
         ("keep_pass_through", vec!["items"]),
@@ -510,10 +510,12 @@ def touch_checked(s):
     assert_eq!(changed("app.attrs.touch_via"), [("s".to_owned(), items())]);
     assert_eq!(
         changed("app.attrs.touch_taken"),
-        [("other".to_owned(), items())]
+        [
+            ("s".to_owned(), serde_json::json!([])),
+            ("other".to_owned(), items())
+        ]
     );
-    // `reset` changes `s.items` in each; only a change of the attribute at the call of
-    // `append` is a change made here.
+    // Where `reset` binds `s.items` again, the call of `append` changes the list `s` had.
     let changed_here = |name: &str| -> Vec<bool> {
         let (_, out, err) = p.heki(&["inspect", "--output-format", "json", name]);
         let got: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {err}"));
@@ -521,13 +523,13 @@ def touch_checked(s):
             .map(|c| c["direct"].as_bool().unwrap())
             .collect()
     };
-    for (name, here) in [
-        ("touch_via", true),
-        ("touch_checked", true),
-        ("touch_kept", false),
-        ("touch_kept_directly", false),
+    for name in [
+        "touch_via",
+        "touch_checked",
+        "touch_kept",
+        "touch_kept_directly",
     ] {
-        assert_eq!(changed_here(&format!("app.attrs.{name}")), [here], "{name}");
+        assert_eq!(changed_here(&format!("app.attrs.{name}")), [true], "{name}");
     }
 }
 
@@ -568,7 +570,11 @@ def touch_no_block(s, manager):
             .map(|c| (c["param"].as_str().unwrap().to_owned(), c["what"].clone()))
             .collect()
     };
-    assert_eq!(changed("app.attrs.touch_around_block"), []);
+    // The list it had, which the change names by no attribute.
+    assert_eq!(
+        changed("app.attrs.touch_around_block"),
+        [("s".to_owned(), serde_json::json!([]))]
+    );
     assert_eq!(
         changed("app.attrs.touch_no_block"),
         [("s".to_owned(), serde_json::json!(["items"]))]

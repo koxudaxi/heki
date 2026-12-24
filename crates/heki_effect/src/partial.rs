@@ -6,6 +6,7 @@ use heki_ir::{Inst, VarId};
 use heki_kb::{ArgFact, LiteralValue};
 
 /// What calling a `functools.partial` object calls ([`Partial::of`]).
+#[derive(Clone)]
 pub(crate) struct Partial {
     pub(crate) callable: VarId,
     /// Each nested `functools.partial` call: the object it makes and the callable it holds.

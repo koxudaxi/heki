@@ -155,9 +155,9 @@ pub struct UnresolvedCall {
     /// that function, by fully qualified name.
     pub callee: Option<String>,
     /// Why heki does not follow it: the reasons `heki recommend` gives for a call it resolves
-    /// to no function (`unannotated-parameter`, `lambda-parameter`, `unpassed-lambda-parameter`, `callable-value`,
-    /// `call-result`, `unknown-member`, ...), `unmodeled-body` for a body heki does not model
-    /// (`eval`, a body too large), or `stub-body` for a function only a stub declares.
+    /// to no function (`unannotated-parameter`, `callable-value`, `unknown-member`, ...),
+    /// `unmodeled-body` for a body heki does not model (`eval`, a body too large), `stub-body`
+    /// for one only a stub declares, or `attribute-access` for an access that runs code.
     pub reason: String,
     /// The parameter the reason is about (`unannotated-parameter`, `lambda-parameter`, `unpassed-lambda-parameter`,
     /// `unresolved-annotation`).

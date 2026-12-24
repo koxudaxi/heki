@@ -2,6 +2,16 @@
 # Every package listed here (and every package an entry belongs to) is opaque_to_layer3: Layer 3 never
 # descends into it (prevents A.7 false positive: asyncio.StreamWriter.write -> non-blocking socket.send).
 # This file: the standard library (including `builtins`).
+#
+# `effects` says what a call does, and every entry has it: `[]` for a call that does none of it. Only an
+# entry that is `excluded`, or that names the callable it runs, leaves it out.
+# - `net`, `db`, `fs`, `subprocess` and `wait` (an awaited timer, lock, event or queue) are the
+#   categories: they hold on any thread, awaited or not. An `async_safe` entry names its category.
+# - `blocking_net` and its like say that the call holds the calling thread meanwhile. They imply
+#   their category (`db_query` implies `db`), so an entry with one does not repeat it.
+# - Work that happens later (a loop over `os.walk()`, a fetch from a cursor) is the effect of the
+#   entry for that step. Without such an entry it is the effect of the call that set it up
+#   (`httpx.AsyncClient.stream`, `sqlalchemy.orm.Session.begin`).
 
 opaque_packages = [
     "builtins", "asyncio", "socket", "ssl", "subprocess", "time", "io", "os",
@@ -10,7 +20,23 @@ opaque_packages = [
     "queue", "contextlib", "importlib", "platform", "sys", "sysconfig", "html", "json", "tomllib",
     "re", "pprint", "atexit", "signal", "weakref", "typing", "contextvars", "tempfile", "glob", "ftplib", "unittest",
     "zipfile", "warnings", "locale", "traceback", "datetime", "random", "secrets", "uuid", "tarfile",
-    "mmap",
+    "mmap", "gzip", "bz2", "lzma", "smtplib",
+]
+
+# The modules whose calls do I/O or start code: a name of one without a row is a call whose
+# effects heki does not know, where the other modules of the library are taken to have none.
+io_modules = [
+    "asyncio", "socket", "ssl", "http.client", "http.server", "smtplib", "imaplib", "poplib",
+    "ftplib", "xmlrpc", "socketserver", "wsgiref.handlers", "wsgiref.simple_server",
+    "urllib.request", "urllib.robotparser", "select", "selectors", "subprocess", "multiprocessing",
+    "concurrent.interpreters", "pty", "tty", "termios", "fcntl", "mmap", "sqlite3", "dbm",
+    "shelve", "mailbox", "netrc", "pwd", "grp", "fileinput", "filecmp", "linecache", "mimetypes",
+    "gettext", "tempfile", "wave", "gzip", "bz2", "lzma", "compression", "tarfile", "zipfile",
+    "zipapp", "zipimport", "importlib.metadata", "importlib.resources", "pkgutil", "runpy",
+    "py_compile", "compileall", "pyclbr", "modulefinder", "tabnanny", "sysconfig", "site", "venv",
+    "ensurepip", "webbrowser", "syslog", "getpass", "readline", "curses", "tkinter", "turtle",
+    "cmd", "code", "pdb", "pydoc", "doctest", "logging.config", "logging.handlers", "cProfile",
+    "profile", "profiling", "pstats", "timeit", "trace", "ctypes", "msvcrt", "winreg", "winsound",
 ]
 
 # --- Sleep ---
@@ -27,8 +53,9 @@ cases = [
 opaque_to_layer3 = true
 
 # --- Subprocess ---
-# `subprocess.Popen` itself spawns without blocking and has no entry. Only `.wait()` and
-# `.communicate()` block (a corpus measurement). The process it starts is a `[[starts]]` row.
+# `subprocess.Popen` itself spawns without blocking, so its entry (below) names only the category.
+# Only `.wait()` and `.communicate()` block (a corpus measurement). The process it starts is a
+# `[[starts]]` row.
 
 [[entries]]
 symbol = "subprocess.run"
@@ -39,6 +66,7 @@ opaque_to_layer3 = true
 # Raises `CalledProcessError` for a non-zero exit status; the process has ended.
 [[entries]]
 symbol = "subprocess.CompletedProcess.check_returncode"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
@@ -255,26 +283,31 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.TextIOWrapper.fileno"
+effects = []
 return_type = "builtins.int"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.TextIOWrapper.readable"
+effects = []
 return_type = "builtins.bool"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.TextIOWrapper.writable"
+effects = []
 return_type = "builtins.bool"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.TextIOWrapper.seekable"
+effects = []
 return_type = "builtins.bool"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.TextIOWrapper.isatty"
+effects = []
 return_type = "builtins.bool"
 opaque_to_layer3 = true
 
@@ -294,6 +327,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.TextIOWrapper.__enter__"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
@@ -327,10 +361,12 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.BufferedReader.write"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.BufferedReader.writelines"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
@@ -342,15 +378,18 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.BufferedReader.tell"
+effects = []
 return_type = "builtins.int"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.BufferedReader.truncate"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.BufferedReader.flush"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
@@ -361,26 +400,31 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.BufferedReader.fileno"
+effects = []
 return_type = "builtins.int"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.BufferedReader.readable"
+effects = []
 return_type = "builtins.bool"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.BufferedReader.writable"
+effects = []
 return_type = "builtins.bool"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.BufferedReader.seekable"
+effects = []
 return_type = "builtins.bool"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.BufferedReader.isatty"
+effects = []
 return_type = "builtins.bool"
 opaque_to_layer3 = true
 
@@ -400,6 +444,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.BufferedReader.__enter__"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
@@ -411,14 +456,17 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.BufferedWriter.read"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.BufferedWriter.readline"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.BufferedWriter.readlines"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
@@ -443,6 +491,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.BufferedWriter.tell"
+effects = []
 return_type = "builtins.int"
 opaque_to_layer3 = true
 
@@ -467,40 +516,48 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.BufferedWriter.fileno"
+effects = []
 return_type = "builtins.int"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.BufferedWriter.readable"
+effects = []
 return_type = "builtins.bool"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.BufferedWriter.writable"
+effects = []
 return_type = "builtins.bool"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.BufferedWriter.seekable"
+effects = []
 return_type = "builtins.bool"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.BufferedWriter.isatty"
+effects = []
 return_type = "builtins.bool"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.BufferedWriter.__iter__"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.BufferedWriter.__next__"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.BufferedWriter.__enter__"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
@@ -554,6 +611,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.BufferedRandom.tell"
+effects = []
 return_type = "builtins.int"
 opaque_to_layer3 = true
 
@@ -578,26 +636,31 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.BufferedRandom.fileno"
+effects = []
 return_type = "builtins.int"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.BufferedRandom.readable"
+effects = []
 return_type = "builtins.bool"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.BufferedRandom.writable"
+effects = []
 return_type = "builtins.bool"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.BufferedRandom.seekable"
+effects = []
 return_type = "builtins.bool"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.BufferedRandom.isatty"
+effects = []
 return_type = "builtins.bool"
 opaque_to_layer3 = true
 
@@ -617,6 +680,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.BufferedRandom.__enter__"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
@@ -668,6 +732,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.FileIO.tell"
+effects = []
 return_type = "builtins.int"
 opaque_to_layer3 = true
 
@@ -680,6 +745,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.FileIO.flush"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
@@ -690,26 +756,31 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.FileIO.fileno"
+effects = []
 return_type = "builtins.int"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.FileIO.readable"
+effects = []
 return_type = "builtins.bool"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.FileIO.writable"
+effects = []
 return_type = "builtins.bool"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.FileIO.seekable"
+effects = []
 return_type = "builtins.bool"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.FileIO.isatty"
+effects = []
 return_type = "builtins.bool"
 opaque_to_layer3 = true
 
@@ -729,6 +800,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "io.FileIO.__enter__"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
@@ -805,26 +877,31 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = 'io.open().fileno'
+effects = []
 return_type = "builtins.int"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = 'io.open().readable'
+effects = []
 return_type = "builtins.bool"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = 'io.open().writable'
+effects = []
 return_type = "builtins.bool"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = 'io.open().seekable'
+effects = []
 return_type = "builtins.bool"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = 'io.open().isatty'
+effects = []
 return_type = "builtins.bool"
 opaque_to_layer3 = true
 
@@ -843,6 +920,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = 'io.open().__enter__'
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
@@ -869,6 +947,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "os.walk"
+effects = []
 path_access = { op = "list", path = { arg = 0, param = "top" } }
 return_type = "os.walk()"
 items = "entries"
@@ -994,36 +1073,43 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pathlib.Path.joinpath"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pathlib.Path.with_name"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pathlib.Path.with_stem"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pathlib.Path.with_suffix"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pathlib.Path.relative_to"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pathlib.Path.__truediv__"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pathlib.Path.__rtruediv__"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
@@ -1136,22 +1222,26 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "zipfile.ZipFile(io.BytesIO).read"
+effects = []
 api = "zipfile.ZipFile.read"
 return_type = "builtins.bytes"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "zipfile.ZipFile(io.BytesIO).open"
+effects = []
 api = "zipfile.ZipFile.open"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "zipfile.ZipFile(io.BytesIO).writestr"
+effects = []
 api = "zipfile.ZipFile.writestr"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "zipfile.ZipFile(io.BytesIO).testzip"
+effects = []
 api = "zipfile.ZipFile.testzip"
 opaque_to_layer3 = true
 
@@ -1547,6 +1637,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pathlib.Path.glob"
+effects = []
 path_access = { op = "list" }
 return_type = "pathlib.Path.glob()[Self]"
 items = "entries"
@@ -1559,6 +1650,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pathlib.Path.rglob"
+effects = []
 path_access = { op = "list" }
 return_type = "pathlib.Path.rglob()[Self]"
 items = "entries"
@@ -1571,6 +1663,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pathlib.Path.walk"
+effects = []
 path_access = { op = "list" }
 return_type = "pathlib.Path.walk()"
 items = "entries"
@@ -1583,6 +1676,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "glob.iglob"
+effects = []
 path_access = { op = "list", path = { arg = 0, param = "pathname" } }
 return_type = "glob.iglob()"
 items = "entries"
@@ -1686,31 +1780,37 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "tarfile.open"
+effects = ["fs"]
 holds_path = { path = { arg = 0, param = "name" }, unless_passed = [{ arg = 2, param = "fileobj" }] }
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "mmap.mmap"
+effects = ["fs"]
 holds_path = { path = { arg = 0, param = "fileno" } }
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "logging.FileHandler"
+effects = ["fs"]
 holds_path = { path = { arg = 0, param = "filename" }, delayed_by = { arg = 3, param = "delay" } }
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "logging.handlers.RotatingFileHandler"
+effects = ["fs"]
 holds_path = { path = { arg = 0, param = "filename" }, delayed_by = { arg = 5, param = "delay" } }
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "logging.handlers.TimedRotatingFileHandler"
+effects = ["fs"]
 holds_path = { path = { arg = 0, param = "filename" }, delayed_by = { arg = 5, param = "delay" } }
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "logging.handlers.WatchedFileHandler"
+effects = ["fs"]
 holds_path = { path = { arg = 0, param = "filename" }, delayed_by = { arg = 3, param = "delay" } }
 opaque_to_layer3 = true
 
@@ -1728,6 +1828,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "os.spawnl"
+effects = ["subprocess"]
 cases = [
     { arg = 0, param = "mode", flag = ["os.P_WAIT"], effects = ["blocking_subprocess"] },
 ]
@@ -1735,6 +1836,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "os.spawnle"
+effects = ["subprocess"]
 cases = [
     { arg = 0, param = "mode", flag = ["os.P_WAIT"], effects = ["blocking_subprocess"] },
 ]
@@ -1742,6 +1844,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "os.spawnlp"
+effects = ["subprocess"]
 cases = [
     { arg = 0, param = "mode", flag = ["os.P_WAIT"], effects = ["blocking_subprocess"] },
 ]
@@ -1749,6 +1852,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "os.spawnlpe"
+effects = ["subprocess"]
 cases = [
     { arg = 0, param = "mode", flag = ["os.P_WAIT"], effects = ["blocking_subprocess"] },
 ]
@@ -1756,6 +1860,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "os.spawnv"
+effects = ["subprocess"]
 cases = [
     { arg = 0, param = "mode", flag = ["os.P_WAIT"], effects = ["blocking_subprocess"] },
 ]
@@ -1763,6 +1868,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "os.spawnve"
+effects = ["subprocess"]
 cases = [
     { arg = 0, param = "mode", flag = ["os.P_WAIT"], effects = ["blocking_subprocess"] },
 ]
@@ -1770,6 +1876,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "os.spawnvp"
+effects = ["subprocess"]
 cases = [
     { arg = 0, param = "mode", flag = ["os.P_WAIT"], effects = ["blocking_subprocess"] },
 ]
@@ -1777,6 +1884,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "os.spawnvpe"
+effects = ["subprocess"]
 cases = [
     { arg = 0, param = "mode", flag = ["os.P_WAIT"], effects = ["blocking_subprocess"] },
 ]
@@ -1909,6 +2017,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "ftplib.FTP.mlsd"
+effects = []
 return_type = "ftplib.FTP.mlsd()"
 items = "entries"
 opaque_to_layer3 = true
@@ -2024,6 +2133,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "ftplib.FTP_TLS.mlsd"
+effects = []
 return_type = "ftplib.FTP_TLS.mlsd()"
 items = "entries"
 opaque_to_layer3 = true
@@ -2124,10 +2234,665 @@ symbol = "socket.getfqdn"
 effects = ["blocking_net"]
 opaque_to_layer3 = true
 
+# --- Networks: sockets, HTTP, mail ---
+# These rows say only that a call talks to the network (`net`). That most of them hold the calling
+# thread meanwhile (`blocking_net`) is not said, so the default rules do not read them.
+# `ssl.SSLSocket`, `HTTPSConnection` and `SMTP_SSL` are subclasses: a lookup is exact, so each has
+# rows of its own.
+
+[[entries]]
+symbol = "socket.socket"
+effects = []
+return_type = "socket.socket"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "socket.socket.connect"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "socket.socket.connect_ex"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "socket.socket.bind"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "socket.socket.accept"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "socket.socket.send"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "socket.socket.sendall"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "socket.socket.sendto"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "socket.socket.sendmsg"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "socket.socket.sendfile"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "socket.socket.recv"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "socket.socket.recv_into"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "socket.socket.recvfrom"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "socket.socket.recvfrom_into"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "socket.socket.recvmsg"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "socket.socket.recvmsg_into"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "socket.create_connection"
+effects = ["net"]
+return_type = "socket.socket"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "socket.create_server"
+effects = ["net"]
+return_type = "socket.socket"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ssl.SSLContext.wrap_socket"
+effects = ["net"]
+return_type = "ssl.SSLSocket"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ssl.SSLSocket.connect"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ssl.SSLSocket.connect_ex"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ssl.SSLSocket.bind"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ssl.SSLSocket.accept"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ssl.SSLSocket.do_handshake"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ssl.SSLSocket.unwrap"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ssl.SSLSocket.read"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ssl.SSLSocket.write"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ssl.SSLSocket.send"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ssl.SSLSocket.sendall"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ssl.SSLSocket.sendfile"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ssl.SSLSocket.recv"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ssl.SSLSocket.recv_into"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "http.client.HTTPConnection.connect"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "http.client.HTTPConnection.request"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "http.client.HTTPConnection.endheaders"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "http.client.HTTPConnection.send"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "http.client.HTTPConnection.getresponse"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "http.client.HTTPSConnection.connect"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "http.client.HTTPSConnection.request"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "http.client.HTTPSConnection.endheaders"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "http.client.HTTPSConnection.send"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "http.client.HTTPSConnection.getresponse"
+effects = ["net"]
+opaque_to_layer3 = true
+
+# `SMTP()` without a host connects nowhere until `connect()`, and still looks up the name of the machine.
+
+[[entries]]
+symbol = "smtplib.SMTP"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "smtplib.SMTP.connect"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "smtplib.SMTP.helo"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "smtplib.SMTP.ehlo"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "smtplib.SMTP.starttls"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "smtplib.SMTP.login"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "smtplib.SMTP.sendmail"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "smtplib.SMTP.send_message"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "smtplib.SMTP.noop"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "smtplib.SMTP.quit"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "smtplib.SMTP.docmd"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "smtplib.SMTP_SSL"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "smtplib.SMTP_SSL.connect"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "smtplib.SMTP_SSL.helo"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "smtplib.SMTP_SSL.ehlo"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "smtplib.SMTP_SSL.starttls"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "smtplib.SMTP_SSL.login"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "smtplib.SMTP_SSL.sendmail"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "smtplib.SMTP_SSL.send_message"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "smtplib.SMTP_SSL.noop"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "smtplib.SMTP_SSL.quit"
+effects = ["net"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "smtplib.SMTP_SSL.docmd"
+effects = ["net"]
+opaque_to_layer3 = true
+
+# --- Connections, streams and child processes of asyncio ---
+# `asyncio.StreamReader` has its rows below (one operation at a time).
+
+[[entries]]
+symbol = "asyncio.open_connection"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.open_unix_connection"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.start_server"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.start_unix_server"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.StreamWriter.drain"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.StreamWriter.writelines"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.AbstractEventLoop.create_connection"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.AbstractEventLoop.create_unix_connection"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.AbstractEventLoop.create_server"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.AbstractEventLoop.create_unix_server"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.AbstractEventLoop.create_datagram_endpoint"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.AbstractEventLoop.getaddrinfo"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.AbstractEventLoop.getnameinfo"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.AbstractEventLoop.sock_connect"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.AbstractEventLoop.sock_accept"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.AbstractEventLoop.sock_recv"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.AbstractEventLoop.sock_recv_into"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.AbstractEventLoop.sock_sendall"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.BaseEventLoop.create_connection"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.BaseEventLoop.create_unix_connection"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.BaseEventLoop.create_server"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.BaseEventLoop.create_unix_server"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.BaseEventLoop.create_datagram_endpoint"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.BaseEventLoop.getaddrinfo"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.BaseEventLoop.getnameinfo"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.BaseEventLoop.sock_connect"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.BaseEventLoop.sock_accept"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.BaseEventLoop.sock_recv"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.BaseEventLoop.sock_recv_into"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.BaseEventLoop.sock_sendall"
+effects = ["net"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.create_subprocess_exec"
+effects = ["subprocess"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.create_subprocess_shell"
+effects = ["subprocess"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.subprocess.Process.communicate"
+effects = ["subprocess"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.subprocess.Process.wait"
+effects = ["subprocess"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.subprocess.Process.send_signal"
+effects = ["subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.subprocess.Process.terminate"
+effects = ["subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.subprocess.Process.kill"
+effects = ["subprocess"]
+opaque_to_layer3 = true
+
+# --- Child processes that nothing waits for ---
+# Starting or signalling a child does not wait for it, so these carry the category alone.
+
+[[entries]]
+symbol = "subprocess.Popen"
+effects = ["subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "subprocess.Popen.send_signal"
+effects = ["subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "subprocess.Popen.terminate"
+effects = ["subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "subprocess.Popen.kill"
+effects = ["subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.posix_spawn"
+effects = ["subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.posix_spawnp"
+effects = ["subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.fork"
+effects = ["subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.forkpty"
+effects = ["subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.execl"
+effects = ["subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.execle"
+effects = ["subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.execlp"
+effects = ["subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.execlpe"
+effects = ["subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.execv"
+effects = ["subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.execve"
+effects = ["subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.execvp"
+effects = ["subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.execvpe"
+effects = ["subprocess"]
+opaque_to_layer3 = true
+
+# --- Compressed files ---
+
+[[entries]]
+symbol = "gzip.open"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "bz2.open"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "lzma.open"
+effects = ["fs"]
+opaque_to_layer3 = true
+
 # --- Context managers that can suppress the exception of the `with` body ---
 
 [[entries]]
 symbol = "contextlib.suppress"
+effects = []
 exit_suppresses = true
 opaque_to_layer3 = true
 
@@ -2145,31 +2910,37 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncio.TaskGroup"
+effects = []
 task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncio.taskgroups.TaskGroup"
+effects = []
 task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncio.timeout"
+effects = []
 task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncio.timeout_at"
+effects = []
 task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncio.timeouts.timeout"
+effects = []
 task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncio.timeouts.timeout_at"
+effects = []
 task_scope = true
 opaque_to_layer3 = true
 
@@ -2178,11 +2949,13 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "contextlib.contextmanager"
+effects = []
 wraps_generator = { arg = 0, param = "func" }
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "contextlib.asynccontextmanager"
+effects = []
 wraps_generator = { arg = 0, param = "func" }
 opaque_to_layer3 = true
 
@@ -2190,22 +2963,26 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncio.StreamWriter.write"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncio.sleep"
+effects = ["wait"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncio.gather"
+effects = []
 async_safe = true
 return_type = "asyncio.Future"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncio.wait_for"
+effects = []
 async_safe = true
 opaque_to_layer3 = true
 
@@ -2213,16 +2990,19 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncio.get_running_loop"
+effects = []
 return_type = "asyncio.AbstractEventLoop"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncio.get_event_loop"
+effects = []
 return_type = "asyncio.AbstractEventLoop"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncio.new_event_loop"
+effects = []
 return_type = "asyncio.AbstractEventLoop"
 opaque_to_layer3 = true
 
@@ -2232,11 +3012,13 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncio.AbstractEventLoop.create_future"
+effects = []
 return_type = "asyncio.Future"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncio.BaseEventLoop.create_future"
+effects = []
 return_type = "asyncio.Future"
 opaque_to_layer3 = true
 
@@ -2244,6 +3026,7 @@ opaque_to_layer3 = true
 # raises at once: it never waits.
 [[entries]]
 symbol = "asyncio.Future.result"
+effects = []
 returns_held = {}
 opaque_to_layer3 = true
 
@@ -2253,6 +3036,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "threading.Lock"
+effects = []
 sync_lock_or_tx = true
 non_reentrant_lock = true
 exit_suppresses = false
@@ -2260,24 +3044,28 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "threading.RLock"
+effects = []
 sync_lock_or_tx = true
 exit_suppresses = false
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "threading.Semaphore"
+effects = []
 sync_lock_or_tx = true
 exit_suppresses = false
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "threading.BoundedSemaphore"
+effects = []
 sync_lock_or_tx = true
 exit_suppresses = false
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "threading.Condition"
+effects = []
 sync_lock_or_tx = true
 exit_suppresses = false
 opaque_to_layer3 = true
@@ -2285,6 +3073,7 @@ opaque_to_layer3 = true
 # Each thread sees its own attributes of a `threading.local` (EFF117: no shared state).
 [[entries]]
 symbol = "threading.local"
+effects = []
 return_type = "threading.local"
 opaque_to_layer3 = true
 
@@ -2295,30 +3084,35 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncio.StreamReader.read"
+effects = ["net"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncio.StreamReader.readline"
+effects = ["net"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncio.StreamReader.readexactly"
+effects = ["net"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncio.StreamReader.readuntil"
+effects = ["net"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncio.StreamReader.__anext__"
+effects = ["net"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
@@ -2331,16 +3125,19 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncio.Lock"
+effects = []
 non_reentrant_lock = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncio.Condition"
+effects = []
 non_reentrant_lock = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "multiprocessing.Lock"
+effects = []
 non_reentrant_lock = true
 opaque_to_layer3 = true
 
@@ -2443,6 +3240,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "queue.Queue"
+effects = []
 bounded_by = { arg = 0, param = "maxsize" }
 opaque_to_layer3 = true
 
@@ -2472,6 +3270,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "queue.LifoQueue"
+effects = []
 bounded_by = { arg = 0, param = "maxsize" }
 opaque_to_layer3 = true
 
@@ -2501,6 +3300,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "queue.PriorityQueue"
+effects = []
 bounded_by = { arg = 0, param = "maxsize" }
 opaque_to_layer3 = true
 
@@ -2566,6 +3366,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncio.wrap_future"
+effects = []
 done_when_awaited = 0
 return_type = "asyncio.Future"
 opaque_to_layer3 = true
@@ -2691,10 +3492,12 @@ values = [{ arg = 0, param = "cm", methods = ["__aenter__"] }]
 
 [[entries]]
 symbol = "threading.Thread"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "threading.Timer"
+effects = []
 opaque_to_layer3 = true
 
 # The thread running the call, or the main thread: a `threading.Thread`, or one of its
@@ -2702,20 +3505,24 @@ opaque_to_layer3 = true
 # have the members of `threading.Thread`.
 [[entries]]
 symbol = "threading.current_thread"
+effects = []
 return_type = "threading.Thread"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "threading.main_thread"
+effects = []
 return_type = "threading.Thread"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "os.register_at_fork"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "multiprocessing.Process"
+effects = []
 opaque_to_layer3 = true
 
 # An executor runs what `submit(fn, /, *args, **kwargs)` is handed on a worker, a thread or a
@@ -2751,70 +3558,87 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncio.AbstractEventLoop.call_soon"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncio.BaseEventLoop.call_soon"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncio.AbstractEventLoop.call_soon_threadsafe"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncio.BaseEventLoop.call_soon_threadsafe"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncio.AbstractEventLoop.call_later"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncio.BaseEventLoop.call_later"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncio.AbstractEventLoop.call_at"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncio.BaseEventLoop.call_at"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "atexit.register"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "signal.signal"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "contextlib.ExitStack.callback"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "contextlib.AsyncExitStack.callback"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "weakref.finalize"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "builtins.filter"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "itertools.filterfalse"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "itertools.takewhile"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "itertools.dropwhile"
+effects = []
 opaque_to_layer3 = true
 
 # --- Written in order (EFF112, opt-in) ---
@@ -2831,12 +3655,14 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "json.dumps"
+effects = []
 return_type = "builtins.str"
 writes_in_order = { arg = 0, param = "obj", sorted_by = "sort_keys" }
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "json.dump"
+effects = ["fs"]
 writes_in_order = { arg = 0, param = "obj", sorted_by = "sort_keys" }
 opaque_to_layer3 = true
 
@@ -2848,6 +3674,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pprint.pformat"
+effects = []
 writes_in_order = { arg = 0, param = "object", sorted_by = "sort_dicts", sorted_by_default = true }
 opaque_to_layer3 = true
 
@@ -2948,6 +3775,7 @@ opaque_to_layer3 = true
 # its members.
 [[entries]]
 symbol = "logging.getLogger"
+effects = []
 return_type = "logging.Logger"
 opaque_to_layer3 = true
 
@@ -3050,37 +3878,45 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "re.compile"
+effects = []
 return_type = "re.Pattern"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "re.Pattern.match"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "re.Pattern.search"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "re.Pattern.fullmatch"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "re.Pattern.findall"
+effects = []
 return_type = "builtins.list"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "re.Pattern.finditer"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "re.Pattern.split"
+effects = []
 return_type = "builtins.list"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "urllib.parse.urlparse"
+effects = []
 cases = [
     { arg = 0, param = "url", instance_of = ["builtins.str"], return_type = "urllib.parse.ParseResult" },
     { arg = 0, param = "url", instance_of = ["builtins.bytes"], return_type = "urllib.parse.ParseResultBytes" },
@@ -3089,11 +3925,13 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "urllib.parse.ParseResult.geturl"
+effects = []
 return_type = "builtins.str"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "urllib.parse.ParseResultBytes.geturl"
+effects = []
 return_type = "builtins.bytes"
 opaque_to_layer3 = true
 
@@ -3101,49 +3939,58 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "copy.deepcopy"
+effects = []
 copy_sanitizer = "deep"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "copy.copy"
+effects = []
 copy_sanitizer = "shallow"
 opaque_to_layer3 = true
 
 # `replace` copies its argument with some fields changed (Python 3.13 added `copy.replace`).
 [[entries]]
 symbol = "copy.replace"
+effects = []
 copy_sanitizer = "shallow"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "dataclasses.replace"
+effects = []
 copy_sanitizer = "shallow"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "builtins.dict.copy"
+effects = []
 copy_sanitizer = "shallow"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "builtins.list.copy"
+effects = []
 copy_sanitizer = "shallow"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "builtins.set.copy"
+effects = []
 copy_sanitizer = "shallow"
 opaque_to_layer3 = true
 
 # `os.environ.copy()` is `dict(os.environ)`: a new dict of the environment's strings.
 [[entries]]
 symbol = "os.environ.copy"
+effects = []
 copy_sanitizer = "shallow"
 return_type = "builtins.dict"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "os.environb.copy"
+effects = []
 copy_sanitizer = "shallow"
 return_type = "builtins.dict"
 opaque_to_layer3 = true
@@ -3152,46 +3999,55 @@ opaque_to_layer3 = true
 # the new container still holds.
 [[entries]]
 symbol = "builtins.dict"
+effects = []
 copy_sanitizer = "shallow"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "builtins.list"
+effects = []
 copy_sanitizer = "shallow"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "builtins.tuple"
+effects = []
 copy_sanitizer = "shallow"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "builtins.set"
+effects = []
 copy_sanitizer = "shallow"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "builtins.frozenset"
+effects = []
 copy_sanitizer = "shallow"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "builtins.frozendict"
+effects = []
 copy_sanitizer = "shallow"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "builtins.bytearray"
+effects = []
 copy_sanitizer = "shallow"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "collections.OrderedDict"
+effects = []
 copy_sanitizer = "shallow"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "collections.deque"
+effects = []
 copy_sanitizer = "shallow"
 opaque_to_layer3 = true
 
@@ -3206,21 +4062,25 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "typing.NamedTuple"
+effects = []
 aliases = ["typing_extensions.NamedTuple"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "typing.NamedTuple._replace"
+effects = []
 copy_sanitizer = "shallow"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "typing.NamedTuple._make"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "typing.NamedTuple._asdict"
+effects = []
 return_type = "builtins.dict"
 opaque_to_layer3 = true
 
@@ -3232,11 +4092,13 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "contextvars.ContextVar.get"
+effects = []
 returns_held = { default = 0 }
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "contextvars.ContextVar.set"
+effects = []
 return_type = "contextvars.Token"
 context_token = { reset = "reset" }
 opaque_to_layer3 = true
@@ -3245,6 +4107,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "html.escape"
+effects = []
 return_type = "builtins.str"
 opaque_to_layer3 = true
 
@@ -3298,6 +4161,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlite3.Connection.cursor"
+effects = []
 return_type = "sqlite3.Cursor"
 opaque_to_layer3 = true
 
@@ -3408,6 +4272,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = 'sqlite3.connect(":memory:").cursor'
+effects = []
 return_type = 'sqlite3.connect(":memory:").cursor()'
 api = "sqlite3.Connection.cursor"
 opaque_to_layer3 = true
@@ -3462,6 +4327,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = 'sqlite3.connect(file).cursor'
+effects = []
 return_type = 'sqlite3.connect(file).cursor()'
 api = "sqlite3.Connection.cursor"
 opaque_to_layer3 = true
@@ -3534,138 +4400,165 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "os.getenv"
+effects = []
 environment = "call"
 environment_variables = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "os.getenvb"
+effects = []
 environment = "call"
 environment_variables = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "platform.architecture"
+effects = ["subprocess"]
 environment = "call"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "platform.machine"
+effects = []
 environment = "call"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "platform.node"
+effects = []
 environment = "call"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "platform.platform"
+effects = ["subprocess"]
 environment = "call"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "platform.processor"
+effects = ["subprocess"]
 environment = "call"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "platform.python_build"
+effects = []
 environment = "call"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "platform.python_compiler"
+effects = []
 environment = "call"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "platform.python_branch"
+effects = []
 environment = "call"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "platform.python_implementation"
+effects = []
 environment = "call"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "platform.python_revision"
+effects = []
 environment = "call"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "platform.python_version"
+effects = []
 environment = "call"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "platform.python_version_tuple"
+effects = []
 environment = "call"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "platform.release"
+effects = []
 environment = "call"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "platform.system"
+effects = []
 environment = "call"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "platform.version"
+effects = []
 environment = "call"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "platform.uname"
+effects = []
 environment = "call"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "platform.win32_ver"
+effects = []
 environment = "call"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "platform.win32_edition"
+effects = []
 environment = "call"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "platform.win32_is_iot"
+effects = []
 environment = "call"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "platform.mac_ver"
+effects = []
 environment = "call"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "platform.libc_ver"
+effects = []
 environment = "call"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "platform.freedesktop_os_release"
+effects = ["fs"]
 environment = "call"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "platform.android_ver"
+effects = []
 environment = "call"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "platform.ios_ver"
+effects = []
 environment = "call"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "importlib.util.find_spec"
+effects = ["fs"]
 environment = "import"
 opaque_to_layer3 = true
 
@@ -3673,6 +4566,7 @@ opaque_to_layer3 = true
 # declaration wins in the Advisory lane, as an annotation does.
 [[entries]]
 symbol = "importlib.util.module_from_spec"
+effects = []
 return_type = "types.ModuleType"
 opaque_to_layer3 = true
 
@@ -3681,6 +4575,7 @@ opaque_to_layer3 = true
 # constant name gives the module it names (`loads_module`), as `sys.modules["m"]` does.
 [[entries]]
 symbol = "importlib.import_module"
+effects = []
 return_type = "types.ModuleType"
 environment = "import"
 loads_module = { name = { arg = 0, param = "name" }, package = { arg = 1, param = "package" } }
@@ -3688,27 +4583,32 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "builtins.__import__"
+effects = []
 loads_module = { name = { arg = 0, param = "name" }, level = { arg = 4, param = "level" }, fromlist = { arg = 3, param = "fromlist" } }
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "importlib.metadata.version"
+effects = ["fs"]
 environment = "call"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "importlib.metadata.distribution"
+effects = ["fs"]
 environment = "call"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "shutil.which"
+effects = ["fs"]
 environment = "call"
 environment_variables = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sysconfig.get_config_var"
+effects = []
 environment = "call"
 opaque_to_layer3 = true
 
@@ -3716,18 +4616,21 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "os.getcwd"
+effects = []
 environment = "call"
 return_type = "builtins.str"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "os.getcwdb"
+effects = []
 environment = "call"
 return_type = "builtins.bytes"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "os.path.abspath"
+effects = []
 environment = "call"
 cases = [
     { arg = 0, param = "path", instance_of = ["builtins.str", "pathlib.Path", "pathlib.PurePath", "pathlib.PosixPath", "pathlib.WindowsPath", "pathlib.PurePosixPath", "pathlib.PureWindowsPath"], return_type = "builtins.str" },
@@ -3737,6 +4640,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "os.path.relpath"
+effects = []
 environment = "call"
 cases = [
     { arg = 0, param = "path", instance_of = ["builtins.str", "pathlib.Path", "pathlib.PurePath", "pathlib.PosixPath", "pathlib.WindowsPath", "pathlib.PurePosixPath", "pathlib.PureWindowsPath"], return_type = "builtins.str" },
@@ -3746,6 +4650,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "os.path.expanduser"
+effects = []
 environment = "call"
 environment_variables = true
 cases = [
@@ -3756,18 +4661,21 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "os.path.expandvars"
+effects = []
 environment = "call"
 environment_variables = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pathlib.Path.cwd"
+effects = []
 return_type = "pathlib.Path"
 environment = "call"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pathlib.Path.home"
+effects = []
 return_type = "pathlib.Path"
 environment = "call"
 environment_variables = true
@@ -3775,12 +4683,14 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pathlib.Path.absolute"
+effects = []
 return_type = "Self"
 environment = "call"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pathlib.Path.expanduser"
+effects = []
 # Raises: https://docs.python.org/3/library/pathlib.html#pathlib.Path.expanduser (RuntimeError when the home directory cannot be resolved).
 raises = [{ class = "builtins.RuntimeError", on = "input" }]
 return_type = "Self"
@@ -3790,6 +4700,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "os.environ"
+effects = []
 environment = "read"
 environment_variables = true
 environment_write = "items"
@@ -3797,6 +4708,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "os.environb"
+effects = []
 environment = "read"
 environment_variables = true
 environment_write = "items"
@@ -3804,36 +4716,43 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "os.name"
+effects = []
 environment = "read"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sys.platform"
+effects = []
 environment = "read"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sys.version"
+effects = []
 environment = "read"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sys.version_info"
+effects = []
 environment = "read"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sys.hexversion"
+effects = []
 environment = "read"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sys.implementation"
+effects = []
 environment = "read"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sys.flags"
+effects = []
 environment = "read"
 opaque_to_layer3 = true
 
@@ -3845,11 +4764,13 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "os.putenv"
+effects = []
 environment_write = "call"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "os.unsetenv"
+effects = []
 environment_write = "call"
 opaque_to_layer3 = true
 
@@ -3863,256 +4784,307 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "time.time"
+effects = []
 nondeterminism = "clock"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "time.time_ns"
+effects = []
 nondeterminism = "clock"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "time.monotonic"
+effects = []
 nondeterminism = "clock"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "time.monotonic_ns"
+effects = []
 nondeterminism = "clock"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "time.perf_counter"
+effects = []
 nondeterminism = "clock"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "time.perf_counter_ns"
+effects = []
 nondeterminism = "clock"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "time.process_time"
+effects = []
 nondeterminism = "clock"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "time.process_time_ns"
+effects = []
 nondeterminism = "clock"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "time.thread_time"
+effects = []
 nondeterminism = "clock"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "time.thread_time_ns"
+effects = []
 nondeterminism = "clock"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "time.clock_gettime"
+effects = []
 nondeterminism = "clock"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "time.clock_gettime_ns"
+effects = []
 nondeterminism = "clock"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "datetime.datetime.now"
+effects = []
 nondeterminism = "clock"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "datetime.datetime.utcnow"
+effects = []
 nondeterminism = "clock"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "datetime.datetime.today"
+effects = []
 nondeterminism = "clock"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "datetime.date.today"
+effects = []
 nondeterminism = "clock"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "uuid.uuid1"
+effects = []
 nondeterminism = "clock"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "uuid.uuid6"
+effects = []
 nondeterminism = "clock"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "uuid.uuid7"
+effects = []
 nondeterminism = "clock"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "random.random"
+effects = []
 nondeterminism = "random"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "random.randint"
+effects = []
 nondeterminism = "random"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "random.randrange"
+effects = []
 nondeterminism = "random"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "random.choice"
+effects = []
 nondeterminism = "random"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "random.choices"
+effects = []
 nondeterminism = "random"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "random.shuffle"
+effects = []
 nondeterminism = "random"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "random.sample"
+effects = []
 nondeterminism = "random"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "random.uniform"
+effects = []
 nondeterminism = "random"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "random.triangular"
+effects = []
 nondeterminism = "random"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "random.getrandbits"
+effects = []
 nondeterminism = "random"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "random.randbytes"
+effects = []
 nondeterminism = "random"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "random.gauss"
+effects = []
 nondeterminism = "random"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "random.normalvariate"
+effects = []
 nondeterminism = "random"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "random.lognormvariate"
+effects = []
 nondeterminism = "random"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "random.expovariate"
+effects = []
 nondeterminism = "random"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "random.vonmisesvariate"
+effects = []
 nondeterminism = "random"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "random.gammavariate"
+effects = []
 nondeterminism = "random"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "random.betavariate"
+effects = []
 nondeterminism = "random"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "random.paretovariate"
+effects = []
 nondeterminism = "random"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "random.weibullvariate"
+effects = []
 nondeterminism = "random"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "random.binomialvariate"
+effects = []
 nondeterminism = "random"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "random.SystemRandom"
+effects = []
 nondeterminism = "random"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "secrets.token_bytes"
+effects = []
 nondeterminism = "random"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "secrets.token_hex"
+effects = []
 nondeterminism = "random"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "secrets.token_urlsafe"
+effects = []
 nondeterminism = "random"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "secrets.choice"
+effects = []
 nondeterminism = "random"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "secrets.randbelow"
+effects = []
 nondeterminism = "random"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "secrets.randbits"
+effects = []
 nondeterminism = "random"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "secrets.SystemRandom"
+effects = []
 nondeterminism = "random"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "os.urandom"
+effects = []
 nondeterminism = "random"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "os.getrandom"
+effects = []
 nondeterminism = "random"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "uuid.uuid4"
+effects = []
 nondeterminism = "random"
 opaque_to_layer3 = true
 
@@ -4125,66 +5097,85 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "os.dup2"
+effects = []
 process_state = { fd = { arg = 1, param = "fd2" } }
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "os.chdir"
+effects = []
+process_state = "cwd"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.fchdir"
+effects = []
 process_state = "cwd"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "contextlib.chdir"
+effects = []
 process_state = "cwd"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "os.umask"
+effects = []
 process_state = "umask"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "locale.setlocale"
+effects = []
 process_state = { locale = { arg = 1, param = "locale" } }
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "warnings.simplefilter"
+effects = []
 process_state = "warning_filters"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "warnings.filterwarnings"
+effects = []
 process_state = "warning_filters"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "warnings.resetwarnings"
+effects = []
 process_state = "warning_filters"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sys.stdin"
+effects = []
 process_state = "stream"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sys.stdout"
+effects = []
 process_state = "stream"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sys.stderr"
+effects = []
 process_state = "stream"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sys.path"
+effects = []
 process_state = "sys_path"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sys.modules"
+effects = []
 process_state = "sys_modules"
 opaque_to_layer3 = true
 
@@ -4283,398 +5274,494 @@ type = "builtins.int"
 
 [[entries]]
 symbol = "unittest.TestCase.assertEqual"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.assertNotEqual"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.assertTrue"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.assertFalse"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.assertIs"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.assertIsNot"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.assertIsNone"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.assertIsNotNone"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.assertIn"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.assertNotIn"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.assertIsInstance"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.assertNotIsInstance"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.assertAlmostEqual"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.assertNotAlmostEqual"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.assertGreater"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.assertGreaterEqual"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.assertLess"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.assertLessEqual"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.assertRegex"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.assertNotRegex"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.assertCountEqual"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.assertMultiLineEqual"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.assertSequenceEqual"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.assertListEqual"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.assertTupleEqual"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.assertSetEqual"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.assertDictEqual"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.assertLogs"
+effects = []
 exit_suppresses = false
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.assertNoLogs"
+effects = []
 exit_suppresses = false
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.fail"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.skipTest"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.id"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.shortDescription"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.setUp"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.tearDown"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.setUpClass"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.tearDownClass"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.subTest"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.assertRaises"
+effects = []
 exit_suppresses = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.assertRaisesRegex"
+effects = []
 exit_suppresses = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.assertWarns"
+effects = []
 exit_suppresses = false
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.assertWarnsRegex"
+effects = []
 exit_suppresses = false
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.addCleanup"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.addClassCleanup"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.enterContext"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.TestCase.enterClassContext"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.assertEqual"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.assertNotEqual"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.assertTrue"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.assertFalse"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.assertIs"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.assertIsNot"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.assertIsNone"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.assertIsNotNone"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.assertIn"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.assertNotIn"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.assertIsInstance"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.assertNotIsInstance"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.assertAlmostEqual"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.assertNotAlmostEqual"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.assertGreater"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.assertGreaterEqual"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.assertLess"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.assertLessEqual"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.assertRegex"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.assertNotRegex"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.assertCountEqual"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.assertMultiLineEqual"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.assertSequenceEqual"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.assertListEqual"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.assertTupleEqual"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.assertSetEqual"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.assertDictEqual"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.assertLogs"
+effects = []
 exit_suppresses = false
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.assertNoLogs"
+effects = []
 exit_suppresses = false
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.fail"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.skipTest"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.id"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.shortDescription"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.setUp"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.tearDown"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.setUpClass"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.tearDownClass"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.subTest"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.assertRaises"
+effects = []
 exit_suppresses = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.assertRaisesRegex"
+effects = []
 exit_suppresses = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.assertWarns"
+effects = []
 exit_suppresses = false
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.assertWarnsRegex"
+effects = []
 exit_suppresses = false
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.addCleanup"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.addClassCleanup"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.enterContext"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.enterClassContext"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.asyncSetUp"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.asyncTearDown"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.addAsyncCleanup"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "unittest.IsolatedAsyncioTestCase.enterAsyncContext"
+effects = []
 opaque_to_layer3 = true
 
 # --- What a call runs of the values it is handed (`[[invokes]]`) ---
@@ -5599,24 +6686,28 @@ options = ["spec", "spec_set", "create", "autospec", "new_callable"]
 
 [[entries]]
 symbol = "json.load"
+effects = ["fs"]
 data_value = "json"
 opaque_to_layer3 = true
 raises = [{ class = "json.JSONDecodeError", on = "input" }]
 
 [[entries]]
 symbol = "json.loads"
+effects = []
 data_value = "json"
 opaque_to_layer3 = true
 raises = [{ class = "json.JSONDecodeError", on = "input" }]
 
 [[entries]]
 symbol = "tomllib.load"
+effects = ["fs"]
 data_value = "json"
 opaque_to_layer3 = true
 raises = [{ class = "tomllib.TOMLDecodeError", on = "input" }]
 
 [[entries]]
 symbol = "tomllib.loads"
+effects = []
 data_value = "json"
 opaque_to_layer3 = true
 raises = [{ class = "tomllib.TOMLDecodeError", on = "input" }]
@@ -5628,11 +6719,13 @@ raises = [{ class = "tomllib.TOMLDecodeError", on = "input" }]
 
 [[entries]]
 symbol = "builtins.str.encode"
+effects = []
 raises = [{ class = "builtins.UnicodeError", on = "input" }, { class = "builtins.LookupError", on = "input", arguments = [{ name = "encoding", index = 0 }, { name = "errors", index = 1 }] }]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "builtins.bytes.decode"
+effects = []
 raises = [{ class = "builtins.UnicodeError", on = "input" }, { class = "builtins.LookupError", on = "input", arguments = [{ name = "encoding", index = 0 }, { name = "errors", index = 1 }] }]
 opaque_to_layer3 = true
 
@@ -5646,132 +6739,2616 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "collections.abc.Container.__setattr__"
+effects = []
 stores_on_instance = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "typing.Container.__setattr__"
+effects = []
 stores_on_instance = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "collections.abc.Hashable.__setattr__"
+effects = []
 stores_on_instance = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "typing.Hashable.__setattr__"
+effects = []
 stores_on_instance = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "collections.abc.Iterable.__setattr__"
+effects = []
 stores_on_instance = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "typing.Iterable.__setattr__"
+effects = []
 stores_on_instance = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "collections.abc.Iterator.__setattr__"
+effects = []
 stores_on_instance = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "typing.Iterator.__setattr__"
+effects = []
 stores_on_instance = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "collections.abc.Reversible.__setattr__"
+effects = []
 stores_on_instance = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "typing.Reversible.__setattr__"
+effects = []
 stores_on_instance = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "collections.abc.Sized.__setattr__"
+effects = []
 stores_on_instance = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "typing.Sized.__setattr__"
+effects = []
 stores_on_instance = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "collections.abc.Collection.__setattr__"
+effects = []
 stores_on_instance = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "typing.Collection.__setattr__"
+effects = []
 stores_on_instance = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "collections.abc.Sequence.__setattr__"
+effects = []
 stores_on_instance = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "typing.Sequence.__setattr__"
+effects = []
 stores_on_instance = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "collections.abc.MutableSequence.__setattr__"
+effects = []
 stores_on_instance = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "typing.MutableSequence.__setattr__"
+effects = []
 stores_on_instance = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "collections.abc.Set.__setattr__"
+effects = []
 stores_on_instance = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "typing.AbstractSet.__setattr__"
+effects = []
 stores_on_instance = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "collections.abc.MutableSet.__setattr__"
+effects = []
 stores_on_instance = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "typing.MutableSet.__setattr__"
+effects = []
 stores_on_instance = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "collections.abc.Mapping.__setattr__"
+effects = []
 stores_on_instance = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "typing.Mapping.__setattr__"
+effects = []
 stores_on_instance = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "collections.abc.MutableMapping.__setattr__"
+effects = []
 stores_on_instance = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "typing.MutableMapping.__setattr__"
+effects = []
 stores_on_instance = true
+opaque_to_layer3 = true
+
+# --- Standard library: what the calls no rule reads do ---
+
+# Files, and the streams a call is handed.
+
+[[entries]]
+symbol = "os.fdopen"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.read"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.readv"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.readinto"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.write"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.writev"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.pread"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.preadv"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.pwrite"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.pwritev"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.lseek"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.sendfile"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.copy_file_range"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.splice"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.close"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.closerange"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.dup"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.pipe"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.pipe2"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.openpty"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.ftruncate"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.fchmod"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.fchown"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.fstat"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.fstatvfs"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.fpathconf"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.pathconf"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.lockf"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.posix_fadvise"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.posix_fallocate"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.sync"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.memfd_create"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.eventfd_read"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.eventfd_write"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.isatty"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.ttyname"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.get_terminal_size"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.chroot"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.DirEntry.inode"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.DirEntry.is_dir"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.DirEntry.is_file"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.DirEntry.is_junction"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.DirEntry.is_symlink"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.DirEntry.stat"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.open_code"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.FileIO.readall"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.FileIO.readinto"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.BufferedReader.peek"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.BufferedReader.read1"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.BufferedReader.readinto"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.BufferedReader.readinto1"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.BufferedRandom.peek"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.BufferedRandom.read1"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.BufferedRandom.readinto"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.BufferedRandom.readinto1"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "codecs.open"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "configparser.ConfigParser.read"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "configparser.ConfigParser.read_file"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "configparser.ConfigParser.write"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "configparser.RawConfigParser.read"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "configparser.RawConfigParser.read_file"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "configparser.RawConfigParser.write"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "csv.DictWriter.writeheader"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "csv.DictWriter.writerow"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "csv.DictWriter.writerows"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "pickle.load"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "pickle.dump"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "pickle.Pickler.dump"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "pickle.Unpickler.load"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "marshal.load"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "marshal.dump"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "plistlib.load"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "plistlib.dump"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "email.message_from_file"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "email.message_from_binary_file"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "shutil.copyfileobj"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "tempfile.gettempdir"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "tempfile.gettempdirb"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "tempfile.TemporaryDirectory.cleanup"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "tempfile.SpooledTemporaryFile.rollover"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "tracemalloc.Snapshot.dump"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "tracemalloc.Snapshot.load"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "inspect.findsource"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "inspect.getcomments"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "inspect.getsource"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "inspect.getsourcefile"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "inspect.getsourcelines"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "xml.etree.ElementTree.parse"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "xml.etree.ElementTree.iterparse"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "xml.etree.ElementTree.ElementTree.parse"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "xml.etree.ElementTree.ElementTree.write"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "xml.dom.minidom.parse"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "xml.dom.pulldom.parse"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "xml.sax.parse"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "zoneinfo.ZoneInfo"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "zoneinfo.ZoneInfo.no_cache"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "zoneinfo.available_timezones"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "zipfile.is_zipfile"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "zipfile.ZipFile.close"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "mimetypes.init"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "mimetypes.guess_type"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "mimetypes.guess_file_type"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "mimetypes.guess_extension"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "mimetypes.guess_all_extensions"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gettext.find"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gettext.translation"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gettext.gettext"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gettext.ngettext"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gettext.pgettext"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "gettext.npgettext"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "http.cookiejar.MozillaCookieJar.load"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "http.cookiejar.MozillaCookieJar.save"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "http.cookiejar.LWPCookieJar.load"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "http.cookiejar.LWPCookieJar.save"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "pwd.getpwnam"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "pwd.getpwuid"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "pwd.getpwall"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "grp.getgrnam"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "grp.getgrgid"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "grp.getgrall"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "importlib.resources.read_text"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "importlib.resources.read_binary"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "importlib.resources.open_text"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "importlib.resources.open_binary"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "importlib.resources.is_resource"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "importlib.resources.contents"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "logging.shutdown"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "logging.FileHandler.close"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "linecache.getline"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "linecache.getlines"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "linecache.checkcache"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+# Streams of a class that does not say what is behind them, and those of the process. A CSV writer
+# or reader over a `StringIO` is of a class of its own, whose methods do nothing.
+
+[[entries]]
+symbol = "typing.IO.read"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.IO.readline"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.IO.readlines"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.IO.write"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.IO.writelines"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.IO.flush"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.IO.close"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.IO.seek"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.IO.truncate"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.IO.__iter__"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.TextIO.read"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.TextIO.readline"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.TextIO.readlines"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.TextIO.write"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.TextIO.writelines"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.TextIO.flush"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.TextIO.close"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.TextIO.seek"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.TextIO.truncate"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.TextIO.__iter__"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.BinaryIO.read"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.BinaryIO.readline"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.BinaryIO.readlines"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.BinaryIO.write"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.BinaryIO.writelines"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.BinaryIO.flush"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.BinaryIO.close"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.BinaryIO.seek"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.BinaryIO.truncate"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.BinaryIO.__iter__"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.IOBase.read"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.IOBase.readline"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.IOBase.readlines"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.IOBase.write"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.IOBase.writelines"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.IOBase.flush"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.IOBase.close"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.IOBase.seek"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.IOBase.truncate"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.IOBase.__iter__"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.RawIOBase.read"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.RawIOBase.readline"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.RawIOBase.readlines"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.RawIOBase.write"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.RawIOBase.writelines"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.RawIOBase.flush"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.RawIOBase.close"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.RawIOBase.seek"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.RawIOBase.truncate"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.RawIOBase.__iter__"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.BufferedIOBase.read"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.BufferedIOBase.readline"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.BufferedIOBase.readlines"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.BufferedIOBase.write"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.BufferedIOBase.writelines"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.BufferedIOBase.flush"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.BufferedIOBase.close"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.BufferedIOBase.seek"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.BufferedIOBase.truncate"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.BufferedIOBase.__iter__"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.TextIOBase.read"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.TextIOBase.readline"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.TextIOBase.readlines"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.TextIOBase.write"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.TextIOBase.writelines"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.TextIOBase.flush"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.TextIOBase.close"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.TextIOBase.seek"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.TextIOBase.truncate"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.TextIOBase.__iter__"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.BufferedRWPair.read"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.BufferedRWPair.readline"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.BufferedRWPair.readlines"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.BufferedRWPair.write"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.BufferedRWPair.writelines"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.BufferedRWPair.flush"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.BufferedRWPair.close"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.BufferedRWPair.seek"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.BufferedRWPair.truncate"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.BufferedRWPair.__iter__"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "tempfile.SpooledTemporaryFile.read"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "tempfile.SpooledTemporaryFile.readline"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "tempfile.SpooledTemporaryFile.readlines"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "tempfile.SpooledTemporaryFile.write"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "tempfile.SpooledTemporaryFile.writelines"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "tempfile.SpooledTemporaryFile.flush"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "tempfile.SpooledTemporaryFile.close"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "tempfile.SpooledTemporaryFile.seek"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "tempfile.SpooledTemporaryFile.truncate"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "tempfile.SpooledTemporaryFile.__iter__"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.RawIOBase.readall"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.RawIOBase.readinto"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.BufferedIOBase.read1"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "io.BufferedIOBase.readinto"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sys.stdin.read"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sys.stdin.readline"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sys.stdin.readlines"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sys.stdin.__iter__"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "_csv.Writer.writerow"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "_csv.Writer.writerows"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "_csv.Reader.__iter__"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "csv.DictReader.__iter__"
+effects = ["fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sys.stdout.write"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sys.stdout.writelines"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sys.stdout.flush"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sys.stderr.write"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sys.stderr.writelines"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sys.stderr.flush"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sys.__stdout__.write"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sys.__stdout__.writelines"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sys.__stdout__.flush"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sys.__stderr__.write"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sys.__stderr__.writelines"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sys.__stderr__.flush"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "csv.writer"
+effects = []
+cases = [
+    { arg = 0, param = "csvfile", instance_of = ["io.StringIO"], return_type = "csv.writer()" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "csv.reader"
+effects = []
+cases = [
+    { arg = 0, param = "iterable", instance_of = ["io.StringIO"], return_type = "csv.reader()" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "csv.DictWriter"
+effects = []
+cases = [
+    { arg = 0, param = "f", instance_of = ["io.StringIO"], return_type = "csv.DictWriter()" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "csv.DictReader"
+effects = []
+cases = [
+    { arg = 0, param = "f", instance_of = ["io.StringIO"], return_type = "csv.DictReader()" },
+]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "csv.writer().writerow"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "csv.writer().writerows"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "csv.reader().__iter__"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "csv.DictWriter().writeheader"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "csv.DictWriter().writerow"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "csv.DictWriter().writerows"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "csv.DictReader().__iter__"
+effects = []
+opaque_to_layer3 = true
+
+# The output.
+
+[[entries]]
+symbol = "sys.displayhook"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sys.excepthook"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "traceback.print_tb"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "traceback.print_list"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "traceback.print_last"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "traceback.TracebackException.print"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "logging.Logger.handle"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "logging.StreamHandler.emit"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "logging.StreamHandler.flush"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "argparse.ArgumentParser.parse_args"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "argparse.ArgumentParser.parse_known_args"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "argparse.ArgumentParser.parse_intermixed_args"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "argparse.ArgumentParser.parse_known_intermixed_args"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "argparse.ArgumentParser.print_help"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "argparse.ArgumentParser.print_usage"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "argparse.ArgumentParser.error"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "argparse.ArgumentParser.exit"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "optparse.OptionParser.parse_args"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "optparse.OptionParser.print_help"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "optparse.OptionParser.print_usage"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "optparse.OptionParser.print_version"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "optparse.OptionParser.error"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "optparse.OptionParser.exit"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "dis.dis"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "dis.disassemble"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "dis.distb"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "dis.show_code"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "pickletools.dis"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "typing.reveal_type"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "xml.etree.ElementTree.dump"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "calendar.prmonth"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "calendar.prcal"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "calendar.TextCalendar.prmonth"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "calendar.TextCalendar.prweek"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "calendar.TextCalendar.pryear"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "faulthandler.dump_traceback"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "faulthandler.dump_traceback_later"
+effects = ["output"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "faulthandler.dump_c_stack"
+effects = ["output"]
+opaque_to_layer3 = true
+
+# The terminal: a prompt and an answer.
+
+[[entries]]
+symbol = "builtins.input"
+effects = ["output", "fs"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "builtins.breakpoint"
+effects = ["output", "fs"]
+opaque_to_layer3 = true
+
+# Processes and signals.
+
+[[entries]]
+symbol = "os.kill"
+effects = ["subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.killpg"
+effects = ["subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os.abort"
+effects = ["subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "os._exit"
+effects = ["subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "signal.raise_signal"
+effects = ["subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "signal.pthread_kill"
+effects = ["subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "signal.pidfd_send_signal"
+effects = ["subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "concurrent.futures.ProcessPoolExecutor.kill_workers"
+effects = ["subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "concurrent.futures.ProcessPoolExecutor.terminate_workers"
+effects = ["subprocess"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "uuid.getnode"
+effects = ["subprocess"]
+opaque_to_layer3 = true
+
+# Databases.
+
+[[entries]]
+symbol = "sqlite3.Connection.close"
+effects = ["db"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlite3.Connection.backup"
+effects = ["db"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlite3.Connection.iterdump"
+effects = ["db"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlite3.Connection.blobopen"
+effects = ["db"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlite3.Connection.serialize"
+effects = ["db"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlite3.Connection.deserialize"
+effects = ["db"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlite3.Connection.load_extension"
+effects = ["db"]
+opaque_to_layer3 = true
+
+# Waits of a thread.
+
+[[entries]]
+symbol = "concurrent.futures.Executor.shutdown"
+effects = ["wait"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "concurrent.futures.as_completed"
+effects = ["wait"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sched.scheduler.run"
+effects = ["wait"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.run"
+effects = ["wait"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Runner.run"
+effects = ["wait"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.AbstractEventLoop.run_until_complete"
+effects = ["wait"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.BaseEventLoop.run_until_complete"
+effects = ["wait"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.AbstractEventLoop.run_forever"
+effects = ["wait"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.BaseEventLoop.run_forever"
+effects = ["wait"]
+opaque_to_layer3 = true
+
+# The network: the host's name.
+
+[[entries]]
+symbol = "email.utils.make_msgid"
+effects = ["net"]
+opaque_to_layer3 = true
+
+# Waits of a task: the synchronization objects and queues of asyncio.
+
+[[entries]]
+symbol = "asyncio.wait"
+effects = ["wait"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Lock.acquire"
+effects = ["wait"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Lock.__aenter__"
+effects = ["wait"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Semaphore.acquire"
+effects = ["wait"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Semaphore.__aenter__"
+effects = ["wait"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.BoundedSemaphore.acquire"
+effects = ["wait"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.BoundedSemaphore.__aenter__"
+effects = ["wait"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Condition.acquire"
+effects = ["wait"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Condition.__aenter__"
+effects = ["wait"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Condition.wait"
+effects = ["wait"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Condition.wait_for"
+effects = ["wait"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Event.wait"
+effects = ["wait"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Queue.get"
+effects = ["wait"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Queue.put"
+effects = ["wait"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Queue.join"
+effects = ["wait"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.PriorityQueue.get"
+effects = ["wait"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.PriorityQueue.put"
+effects = ["wait"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.PriorityQueue.join"
+effects = ["wait"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.LifoQueue.get"
+effects = ["wait"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.LifoQueue.put"
+effects = ["wait"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.LifoQueue.join"
+effects = ["wait"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Barrier.wait"
+effects = ["wait"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Barrier.__aenter__"
+effects = ["wait"]
+async_safe = true
+opaque_to_layer3 = true
+
+# Calls of modules that do I/O (`io_modules`) that do none.
+
+[[entries]]
+symbol = "asyncio.Semaphore"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.BoundedSemaphore"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Event"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Queue"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.PriorityQueue"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.LifoQueue"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Barrier"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Lock.locked"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Lock.release"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Lock.__aexit__"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Semaphore.locked"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Semaphore.release"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Semaphore.__aexit__"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.BoundedSemaphore.locked"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.BoundedSemaphore.release"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.BoundedSemaphore.__aexit__"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Condition.locked"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Condition.release"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Condition.notify"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Condition.notify_all"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Condition.__aexit__"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Event.set"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Event.clear"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Event.is_set"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Barrier.abort"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Barrier.__aexit__"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.current_task"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.all_tasks"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.iscoroutine"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.iscoroutinefunction"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.isfuture"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Future"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Future.done"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Future.cancelled"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Future.cancel"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Future.exception"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Future.set_result"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Future.set_exception"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Future.add_done_callback"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Future.remove_done_callback"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Future.get_loop"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Task.result"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Task.done"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Task.cancelled"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Task.cancel"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Task.uncancel"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Task.cancelling"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Task.exception"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Task.get_name"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Task.set_name"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Task.get_coro"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Task.get_context"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Task.add_done_callback"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Task.remove_done_callback"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Queue.empty"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Queue.full"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Queue.qsize"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Queue.get_nowait"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Queue.put_nowait"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Queue.task_done"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.Queue.shutdown"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.PriorityQueue.empty"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.PriorityQueue.full"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.PriorityQueue.qsize"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.PriorityQueue.get_nowait"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.PriorityQueue.put_nowait"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.PriorityQueue.task_done"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.PriorityQueue.shutdown"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.LifoQueue.empty"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.LifoQueue.full"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.LifoQueue.qsize"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.LifoQueue.get_nowait"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.LifoQueue.put_nowait"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.LifoQueue.task_done"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "asyncio.LifoQueue.shutdown"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlite3.Row"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlite3.register_adapter"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlite3.register_converter"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlite3.complete_statement"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlite3.enable_callback_tracebacks"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlite3.Cursor.close"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlite3.Connection.create_function"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlite3.Connection.create_aggregate"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlite3.Connection.create_collation"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlite3.Connection.create_window_function"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlite3.Connection.set_authorizer"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlite3.Connection.set_progress_handler"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlite3.Connection.set_trace_callback"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlite3.Connection.interrupt"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "zipfile.ZipInfo"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "zipfile.ZipInfo.is_dir"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "zipfile.ZipFile.namelist"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "zipfile.ZipFile.infolist"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "zipfile.ZipFile.getinfo"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ctypes.Structure"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ctypes.Union"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ctypes.byref"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ctypes.sizeof"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ctypes.alignment"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ctypes.addressof"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ctypes.pointer"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ctypes.POINTER"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ctypes.cast"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ctypes.create_string_buffer"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ctypes.create_unicode_buffer"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ctypes.c_bool"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ctypes.c_byte"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ctypes.c_ubyte"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ctypes.c_char"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ctypes.c_char_p"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ctypes.c_wchar"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ctypes.c_wchar_p"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ctypes.c_void_p"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ctypes.c_short"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ctypes.c_ushort"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ctypes.c_int"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ctypes.c_uint"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ctypes.c_long"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ctypes.c_ulong"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ctypes.c_longlong"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ctypes.c_ulonglong"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ctypes.c_int8"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ctypes.c_int16"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ctypes.c_int32"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ctypes.c_int64"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ctypes.c_uint8"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ctypes.c_uint16"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ctypes.c_uint32"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ctypes.c_uint64"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ctypes.c_size_t"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ctypes.c_ssize_t"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ctypes.c_float"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ctypes.c_double"
+effects = []
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "ctypes.c_longdouble"
+effects = []
 opaque_to_layer3 = true
 
 # --- Process and thread starts (`heki inspect`, `DATA105`) ---
@@ -6052,3 +9629,99 @@ party = "thread-or-process"
 target = { arg = 0, param = "fn" }
 handle = "receiver"
 ends = ["shutdown", "__exit__"]
+
+# Tasks: the coroutine or function they are handed runs on beside the caller.
+
+[[starts]]
+symbol = "asyncio.create_task"
+party = "task"
+target = { arg = 0, param = "coro" }
+takes_coroutine = true
+
+[[starts]]
+symbol = "asyncio.ensure_future"
+party = "task"
+target = { arg = 0, param = "coro_or_future" }
+takes_coroutine = true
+
+[[starts]]
+symbol = "asyncio.TaskGroup.create_task"
+party = "task"
+target = { arg = 0, param = "coro" }
+takes_coroutine = true
+
+[[starts]]
+symbol = "asyncio.AbstractEventLoop.create_task"
+party = "task"
+target = { arg = 0, param = "coro" }
+takes_coroutine = true
+
+[[starts]]
+symbol = "asyncio.BaseEventLoop.create_task"
+party = "task"
+target = { arg = 0, param = "coro" }
+takes_coroutine = true
+
+[[starts]]
+symbol = "asyncio.run_coroutine_threadsafe"
+party = "task"
+target = { arg = 0, param = "coro" }
+takes_coroutine = true
+
+# A worker thread the call waits for, once its coroutine is awaited.
+
+[[starts]]
+symbol = "asyncio.to_thread"
+party = "thread"
+target = { arg = 0, param = "func" }
+when_awaited = true
+waits = true
+
+# The default executor is a pool of threads. Another one may run processes.
+
+[[starts]]
+symbol = "asyncio.AbstractEventLoop.run_in_executor"
+party = "thread-or-process"
+target = { arg = 1, param = "func" }
+
+[[starts]]
+symbol = "asyncio.BaseEventLoop.run_in_executor"
+party = "thread-or-process"
+target = { arg = 1, param = "func" }
+
+[[entries]]
+symbol = "multiprocessing.get_context"
+effects = []
+return_type = "multiprocessing.context.BaseContext"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "multiprocessing.context.BaseContext.Process"
+effects = []
+opaque_to_layer3 = true
+
+# The manager runs its objects in a server process.
+
+[[starts]]
+symbol = "multiprocessing.Manager"
+party = "process"
+handle = "result"
+ends = ["shutdown", "__exit__"]
+
+[[starts]]
+symbol = "multiprocessing.context.BaseContext.Manager"
+party = "process"
+handle = "result"
+ends = ["shutdown", "__exit__"]
+
+[[starts]]
+symbol = "multiprocessing.context.BaseContext.Process.start"
+party = "process"
+handle = "receiver"
+ends = ["join"]
+
+[[starts]]
+symbol = "multiprocessing.context.BaseContext.Pool"
+party = "process"
+handle = "result"
+ends = ["join", "terminate", "__exit__"]

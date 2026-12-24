@@ -4045,7 +4045,7 @@ impl<'e, 'a> Engine<'e, 'a> {
                 Some(t) if attr == "__class__" && self.reads_own_class(t) => {
                     return Ok(Self::opened_by(self.need(*obj)?, self.class_of(t)));
                 }
-                recv @ Some(Ty::Ref(fqn)) => match self.followed(recv, attr) {
+                recv @ Some(Ty::Ref(fqn)) => match self.followed(recv, Some(attr)) {
                     Some(declared) => return self.cx.attribute_step(&declared, attr),
                     None => self.named_attribute(fqn, false, attr),
                 },
@@ -4318,7 +4318,7 @@ impl<'e, 'a> Engine<'e, 'a> {
         {
             return Ok(Some(Ty::Ref(class.clone())));
         }
-        let followed = self.followed(container, "__getitem__");
+        let followed = self.followed(container, Some("__getitem__"));
         let Some(o) = followed.as_ref().or(container).and_then(Ty::obj) else {
             return Ok(None);
         };
@@ -5159,14 +5159,13 @@ impl<'e, 'a> Engine<'e, 'a> {
         project.names_module(&name).then(|| self.cx.named(&name))
     }
 
-    /// The instance the library module variable `recv` names holds for a read or a call of its
-    /// member `member` ([`ProjectDecls::followed_module_variable`]).
-    fn followed(&self, recv: Option<&Ty>, member: &str) -> Option<Ty> {
+    /// [`ProjectDecls::followed_module_variable`] of the library variable `recv` names.
+    fn followed(&self, recv: Option<&Ty>, member: Option<&str>) -> Option<Ty> {
         let Some(Ty::Ref(fqn)) = recv.map(Ty::through_open) else {
             return None;
         };
         (self.cx.project)
-            .followed_module_variable(fqn, Some(member), &self.cx.library)
+            .followed_module_variable(fqn, member, &self.cx.library)
             .map(Ty::Inst)
     }
 
@@ -5213,7 +5212,8 @@ impl<'e, 'a> Engine<'e, 'a> {
     /// [`Self::method_call`] on a receiver of type `r`.
     fn method_call_on(&self, r: Option<&Ty>, method: &str, call: Passed<'_>) -> Step {
         let cx = self.cx;
-        let followed = self.followed(r, method);
+        // What the catalog says of the member is no type of its result.
+        let followed = self.followed(r, None);
         let r = followed.as_ref().or(r);
         if method == "__new__"
             && let Some(Ty::Ref(class) | Ty::Class(class) | Ty::Super(class)) = r
