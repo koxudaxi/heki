@@ -375,9 +375,11 @@ impl EntryMarks {
     }
 
     /// Set the mark at `position` and note it in the judgment it is made in. None when the
-    /// marks are off or `position` is past them.
+    /// marks are off. A contract over every value of a table (`HekiConfig::with_joined`) has the
+    /// entries of the list once for each.
     fn mark(&self, position: usize) -> Option<()> {
         let key = self.0.as_ref()?;
+        let position = position.checked_rem(key.marks.len())?;
         MARKS_MADE.set(MARKS_MADE.get() + 1);
         let held =
             HELD.with_borrow_mut(|held| held.as_mut().map(|h| h.push((self.clone(), position))));

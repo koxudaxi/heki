@@ -28,8 +28,7 @@ use heki_effect::{
     is_initializer, self_attr_writes,
 };
 use heki_env::modes::{
-    self, ATTRIBUTION, FRESH_OBJECTS, OWN_RECEIVER, REFERENCES, TARGETS_CALL_EACH_OTHER,
-    UNRESOLVED, UNRESOLVED_OWNERS,
+    self, ATTRIBUTION, FRESH_OBJECTS, OWN_RECEIVER, REFERENCES, TARGETS_CALL_EACH_OTHER, UNRESOLVED,
 };
 use heki_env::{AttributeEntry, CallOwnerTarget, ClassEntry, FunctionEntry};
 use heki_ir::walk::{
@@ -5243,38 +5242,6 @@ pub(crate) fn escaping_for(
     strict.then(|| std::sync::Arc::clone(known.get_or_init(|| cx.escaping_functions().into())))
 }
 
-/// What a contract does with the accesses heki cannot tie to a class (`unresolved`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum UnresolvedMode {
-    /// `"ignore"`: none is reported.
-    Ignore,
-    /// `"report"`: each is reported.
-    Report,
-    /// `"unique"`, of an ownership contract: each is reported, but an access on an object of
-    /// unknown class of a name a project class outside the targets' families has too
-    /// ([`MemberNames`]), or of a target no project class has (a symbol outside the project, a
-    /// name of a module), only where a path of callers binds the object to an instance of a
-    /// target's class.
-    Unique,
-}
-
-impl UnresolvedMode {
-    /// The mode an ownership contract's `unresolved` value names, the first of
-    /// [`UNRESOLVED_OWNERS`] when it leaves the key out ([`modes::value`]).
-    pub(crate) fn named(value: Option<&str>) -> Self {
-        match modes::value(value, UNRESOLVED_OWNERS) {
-            "report" => Self::Report,
-            "unique" => Self::Unique,
-            _ => Self::Ignore,
-        }
-    }
-
-    /// Whether the contract reports the accesses heki cannot tie to a class, its strict mode.
-    pub(crate) fn is_strict(self) -> bool {
-        self != Self::Ignore
-    }
-}
-
 /// Whether a boundary reports what it cannot judge (`unresolved`, [`UNRESOLVED`]).
 pub(crate) fn reports_unresolved(value: Option<&str>) -> bool {
     modes::value(value, UNRESOLVED) == "report"
@@ -5407,6 +5374,7 @@ pub(crate) use write_owners::{
 // ==================================================================================== MUT205
 
 mod unresolved;
+pub(crate) use unresolved::UnresolvedMode;
 
 // ==================================================================================== MUT202
 
@@ -8111,7 +8079,8 @@ pub(crate) fn mut203<'c>(
     let all_classes = project_classes(cx);
     let mut rules = Vec::new();
     let escaping = std::cell::OnceCell::new();
-    for (index, rule) in cx.config.read_owners.iter().enumerate() {
+    let contracts = (cx.config).with_joined("read-owners", |c| &c.read_owners, |r| &r.name);
+    for (index, label, rule) in &contracts {
         let unresolved = UnresolvedMode::named(rule.unresolved.as_deref());
         let context = "read-owners.targets";
         // The targets as `Class.attr` first, whose errors name the part of a target that is
@@ -8121,7 +8090,7 @@ pub(crate) fn mut203<'c>(
             .map(|name| FunctionMatcher::outside_names(cx.kb, name, context))
             .collect::<Result<_, _>>()?;
         rules.push(ReadOwnerRule {
-            label: (cx.config.sources).label("read-owners", index, &rule.name),
+            label: label.clone(),
             targets,
             external: FunctionMatchers::new(external, context)?,
             allowance: Allowance::new(
@@ -8150,13 +8119,14 @@ pub(crate) fn mut203<'c>(
             .with_marks(AllowanceUses::owner(
                 cx.allowance_uses,
                 "read-owners",
-                index,
+                *index,
             )),
             note: rule.message.as_deref(),
             unresolved,
         });
     }
     unresolved::mut206(cx, &rules, out);
+    rules.truncate(cx.config.read_owners.len());
     if !reads {
         return Ok(());
     }

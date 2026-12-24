@@ -20378,6 +20378,62 @@ fn steps_independent() -> Vec<Step> {
     ]
 }
 
+/// The values of a name know each other: each package below `org` is an entry of `independent`, and
+/// an attribute that only the packages have is one of the table.
+fn steps_named_siblings() -> Vec<Step> {
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.import-boundaries]]\nname = \"apart\"\nindependent = [\"pkg.kin.{{domain}}.*\"]\n\n[[tool.heki.write-owners]]\nname = \"kin-state\"\ntargets = [\"pkg.kin.{{domain}}.model.State.*\"]\nallowed-writers = [\"pkg.kin.{{domain}}.store.*\"]\n"
+    );
+    let model = "class State:\n    kin_total = 0\n".to_owned();
+    let store = "import pkg.kin.b.model\n\n\ndef put(state) -> None:\n    state.kin_total = 1\n";
+    let loose = "def reset(state) -> None:\n    state.kin_total = 0\n".to_owned();
+    vec![
+        Step::new(
+            "one package, whose attribute shared code writes on any object",
+            vec![
+                Action::Create("pkg/kin/a/model.py", model.clone()),
+                Action::Create("pkg/kin/a/store.py", store.to_owned()),
+                Action::Create("pkg/kin_loose.py", loose),
+                Action::Configure(config),
+            ],
+        )
+        .reported("pkg/kin_loose.py", &[(2, "MUT205")])
+        .absent(&[
+            ("pkg/kin/a/store.py", "IMP201"),
+            ("pkg/kin/a/store.py", "MUT205"),
+        ]),
+        Step::new(
+            "another package, which a known file imports, has the attribute too",
+            vec![Action::Create("pkg/kin/b/model.py", model.clone())],
+        )
+        .reported("pkg/kin/a/store.py", &[(1, "IMP201")])
+        .present(&[("pkg/kin_loose.py", "MUT205")]),
+        Step::new(
+            "a class outside the packages has it",
+            vec![Action::Create("pkg/kin_other.py", model)],
+        )
+        .absent(&[("pkg/kin_loose.py", "MUT205")]),
+        Step::new(
+            "the class goes, and the second package",
+            vec![
+                Action::Delete("pkg/kin_other.py"),
+                Action::Delete("pkg/kin/b/model.py"),
+            ],
+        )
+        .reported("pkg/kin_loose.py", &[(2, "MUT205")])
+        .absent(&[("pkg/kin/a/store.py", "IMP201")]),
+        Step::new(
+            "the files and the contracts are restored",
+            vec![
+                Action::Delete("pkg/kin/a/model.py"),
+                Action::Delete("pkg/kin/a/store.py"),
+                Action::Delete("pkg/kin_loose.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
+
 const STAR_IMPL: &str = "import time\n\n__all__ = [\"fetch\"]\n\n\ndef fetch(url):\n    time.sleep(1)\n    return url\n";
 const STAR_USER: &str =
     "from pkg.star import fetch\n\n\nasync def handle(url):\n    return fetch(url)\n";
@@ -21719,6 +21775,7 @@ sessions!(editing, Session::start, {
     ignored_contract_rule: steps_ignored_contract_rule,
     contract_names: steps_contract_names,
     independent: steps_independent,
+    named_siblings: steps_named_siblings,
 });
 
 // ------------------------------------------------------- files, layout, and buffers (session 2)

@@ -10,22 +10,56 @@
 //! ratchets them down as annotations and refactorings make the accesses visible to the typed
 //! rules.
 
-use super::call_owners::{CallOwnerRule, calls_of};
+use super::call_owners::{CallOwnerRule, CallTargetPattern, calls_of};
 use super::{
     Accessed, Allowance, AllowedExamples, ClassMembers, ContractTarget, Entering, FamilyMembers,
-    MemberNames, Membership, MergedReports, Named, OwnerRule, ReadOwnerRule, UnresolvedMode,
-    placed_functions, project_classes, runs_inside_allowed, write_hits,
+    MemberNames, Membership, MergedReports, Named, OwnerRule, ReadOwnerRule, placed_functions,
+    project_classes, runs_inside_allowed, write_hits,
 };
 use crate::{CheckContext, SitesByCaller};
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
 use heki_effect::{Access, Asker, ClassObjectOf, Construction, FuncKey, NameEnds, Unresolved};
+use heki_env::modes::{self, UNRESOLVED_OWNERS};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
 use std::path::Path;
 
+/// What a contract does with the accesses heki cannot tie to a class (`unresolved`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnresolvedMode {
+    /// `"ignore"`: none is reported.
+    Ignore,
+    /// `"report"`: each is reported.
+    Report,
+    /// `"unique"`, of an ownership contract: each is reported, but an access on an object of
+    /// unknown class of a name a project class outside the targets' families has too
+    /// ([`MemberNames`]), or of a target no project class has (a symbol outside the project, a
+    /// name of a module), only where a path of callers binds the object to an instance of a
+    /// target's class.
+    Unique,
+}
+
+impl UnresolvedMode {
+    /// The mode an ownership contract's `unresolved` value names, the first of
+    /// [`UNRESOLVED_OWNERS`] when it leaves the key out ([`modes::value`]).
+    pub(crate) fn named(value: Option<&str>) -> Self {
+        match modes::value(value, UNRESOLVED_OWNERS) {
+            "report" => Self::Report,
+            "unique" => Self::Unique,
+            _ => Self::Ignore,
+        }
+    }
+
+    /// Whether the contract reports the accesses heki cannot tie to a class, its strict mode.
+    pub(crate) fn is_strict(self) -> bool {
+        self != Self::Ignore
+    }
+}
+
 pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<Diagnostic>) {
-    let strict = strict_rules(rules, |r| r.unresolved.is_strict());
+    let own = cx.config.write_owners.len();
+    let strict = Strict::of(cx, ("write-owners", own), rules, |r| r.unresolved);
     if strict.is_empty() {
         return;
     }
@@ -52,16 +86,28 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
     let mut reports = MergedReports::default();
     for (key, s) in cx.defined_functions() {
         for w in &s.unresolved_write_sites {
-            for (r, &(contract, rule)) in strict.iter().enumerate() {
-                let hits: Vec<_> = (rule.targets.iter().enumerate())
+            for (r, table) in strict.iter().enumerate() {
+                let mut hits: Vec<usize> = (table.all.targets.iter().enumerate())
                     .filter(|(k, t)| {
-                        let at = (contract, *k);
+                        let at = (table.contract, *k);
                         let function =
                             || *(functions.entry(at)).or_insert_with(|| t.may_hold_function(cx));
                         t.may_write_unresolved(w, |attr| membership(at, t, attr), function)
                     })
-                    .map(|(_, t)| t)
+                    .map(|(k, _)| k)
                     .collect();
+                let name = match &w.what {
+                    Unresolved::Receiver(attr) => Some(attr.as_str()),
+                    _ => None,
+                };
+                let (contract, rule, first) = table.judge(
+                    cx,
+                    (&mut *globs.borrow_mut(), name),
+                    &mut hits,
+                    |r| &r.targets,
+                    |t, c, n| t.keeps(c, n),
+                );
+                let hits: Vec<_> = hits.iter().map(|k| &rule.targets[k - first]).collect();
                 // Of a name a project class outside the targets' families has too, `MUT201`
                 // reports a caller handing the write an instance of a target's class.
                 if let Unresolved::Receiver(attr) = &w.what
@@ -207,7 +253,8 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
         }
     }
     reports.emit(cx, ("MUT205", "allowed writers"), out, |examples| {
-        let allowances = strict.iter().map(|&(c, r)| (c, &r.allowance));
+        let own = strict.iter().flat_map(|s| (s.contract..).zip(s.each));
+        let allowances = own.map(|(c, r)| (c, &r.allowance));
         for (key, path, s, placed) in placed_functions(cx, allowances, |_| true) {
             for w in s
                 .typed_field_write_sites
@@ -243,17 +290,19 @@ fn families(targets: &[&ContractTarget]) -> FxHashSet<String> {
         .collect()
 }
 
-/// The targets of a rule an access of an attribute name on an object of unknown class may be
-/// one of ([`ContractTarget::matches_on_unknown`]), and whether an object of unknown class may be
+/// The contract judging an access of an attribute name on an object of unknown class
+/// ([`Strict::judge`]), its targets the access may be one of
+/// ([`ContractTarget::matches_on_unknown`]), and whether an object of unknown class may be
 /// one of them: one has the name ([`Membership::Has`]) rather than only an instance of its
 /// classes holding it, and under `"unique"` no project class outside them has it too
 /// ([`unique_to`]).
-type MatchedTargets<'r> = (Vec<&'r ContractTarget>, bool);
+type MatchedTargets<'r> = (usize, &'r ReadOwnerRule<'r>, Vec<&'r ContractTarget>, bool);
 
-/// The places of the targets of a `call-owners` rule a call of a method name on an object of
-/// unknown class may be one of, and the places of those of them having the name
-/// ([`Membership::Has`]) when an object of unknown class may be one of them ([`unique_to`]).
-type MatchedPatterns = (Vec<usize>, Vec<usize>);
+/// The contract judging a call of a method name on an object of unknown class
+/// ([`Strict::judge`]), the places of its targets the call may be one of, and the places of those
+/// of them having the name ([`Membership::Has`]) when an object of unknown class may be one of
+/// them ([`unique_to`]).
+type MatchedPatterns<'r> = (usize, &'r CallOwnerRule<'r>, Vec<usize>, Vec<usize>);
 
 /// Whether an access is a finding of a strict rule ([`Unseen::counts`]), by the rule, the
 /// function, the parameters its object may be, and what is accessed (`N`: the name read or
@@ -268,7 +317,8 @@ pub(super) fn mut206(
     rules: &[ReadOwnerRule<'_>],
     out: &mut Vec<Diagnostic>,
 ) {
-    let strict = strict_rules(rules, |r| r.unresolved.is_strict());
+    let own = cx.config.read_owners.len();
+    let strict = Strict::of(cx, ("read-owners", own), rules, |r| r.unresolved);
     if !cx.selection.is_enabled("MUT206") || strict.is_empty() {
         return;
     }
@@ -286,14 +336,15 @@ pub(super) fn mut206(
             let Access::Read(kind) = a.access else {
                 continue;
             };
-            for (r, &(contract, rule)) in strict.iter().enumerate() {
+            for (r, table) in strict.iter().enumerate() {
                 // The classes of the targets an access of the name is one of through
                 // ([`ContractTarget::keeps`]).
                 let kept_by =
                     |hits: &[&ContractTarget], c: &str| hits.iter().any(|t| t.keeps(c, &a.name));
-                let (hits, named) = matched.entry((r, a.name.as_str())).or_insert_with(|| {
+                let of_name = matched.entry((r, a.name.as_str()));
+                let &mut (contract, rule, ref hits, named) = of_name.or_insert_with(|| {
                     let mut named = false;
-                    let hits: Vec<&ContractTarget> = (rule.targets.iter().enumerate())
+                    let mut hits: Vec<usize> = (table.all.targets.iter().enumerate())
                         .filter(|(k, t)| {
                             let membership = t.matches_on_unknown(&a.name, || {
                                 let at = (r, *k);
@@ -303,14 +354,18 @@ pub(super) fn mut206(
                             named |= membership == Membership::Has;
                             membership != Membership::Lacks
                         })
-                        .map(|(_, t)| t)
+                        .map(|(k, _)| k)
                         .collect();
+                    let of = (&mut globs, Some(&*a.name));
+                    let (contract, rule, first) =
+                        table.judge(cx, of, &mut hits, |r| &r.targets, |t, c, n| t.keeps(c, n));
+                    let hits: Vec<_> = hits.iter().map(|k| &rule.targets[k - first]).collect();
                     let classes = hits.iter().any(|t| t.names_project_members());
                     let named = named
                         && unique_to(rule.unresolved, &mut globs, cx, (&a.name, classes), |c| {
                             kept_by(&hits, c)
                         });
-                    (hits, named)
+                    (contract, rule, hits, named)
                 });
                 let reads_target = |class: &str| kept_by(hits, class);
                 let owner = cx.index.owner_at(key, a.span);
@@ -318,7 +373,7 @@ pub(super) fn mut206(
                     func: owner,
                     obj: a.obj_params,
                 };
-                let callers = Callers::of_targets(*named, &reads_target);
+                let callers = Callers::of_targets(named, &reads_target);
                 // Asked for a read of a target only: it marks the protocol's entries.
                 if hits.is_empty()
                     || through_allowed_protocol(cx, &rule.allowance, a.protocol.as_deref(), &a.name)
@@ -357,7 +412,8 @@ pub(super) fn mut206(
         }
     }
     reports.emit(cx, ("MUT206", "allowed readers"), out, |examples| {
-        let allowances = strict.iter().map(|&(c, r)| (c, &r.allowance));
+        let own = strict.iter().flat_map(|s| (s.contract..).zip(s.each));
+        let allowances = own.map(|(c, r)| (c, &r.allowance));
         for (key, path, s, placed) in placed_functions(cx, allowances, |_| true) {
             let own = s.typed_field_read_sites.iter();
             for read in own.filter(|r| r.counts_for_contracts()) {
@@ -382,7 +438,8 @@ pub(super) fn mut207(
     rules: &[CallOwnerRule<'_>],
     out: &mut Vec<Diagnostic>,
 ) {
-    let strict = strict_rules(rules, |r| r.unresolved.is_strict());
+    let own = cx.config.call_owners.len();
+    let strict = Strict::of(cx, ("call-owners", own), rules, |r| r.unresolved);
     if !cx.selection.is_enabled("MUT207") || strict.is_empty() {
         return;
     }
@@ -402,7 +459,7 @@ pub(super) fn mut207(
     let no_class = FxHashSet::default();
     let mut classified: FxHashMap<(usize, &FuncKey, u64, &str), Vec<usize>> = FxHashMap::default();
     // The targets of each rule a method name matches, found once per rule and name.
-    let mut matched: FxHashMap<(usize, &str), MatchedPatterns> = FxHashMap::default();
+    let mut matched: FxHashMap<(usize, &str), MatchedPatterns<'_>> = FxHashMap::default();
     let mut globs = GlobFamilies::default();
     let mut every_class: Option<Vec<String>> = None;
     let mut reports = MergedReports::default();
@@ -412,8 +469,10 @@ pub(super) fn mut207(
             .iter()
             .filter(|a| a.access == Access::Call)
         {
-            for (r, &(contract, rule)) in strict.iter().enumerate() {
-                let (hits, named) = matched.entry((r, a.name.as_str())).or_insert_with(|| {
+            for (r, table) in strict.iter().enumerate() {
+                let of_name = matched.entry((r, a.name.as_str()));
+                let &mut (contract, rule, ref hits, ref named) = of_name.or_insert_with(|| {
+                    let rule = table.all;
                     let mut matching = (Vec::new(), Vec::new());
                     for (i, p) in rule.targets.patterns.iter().enumerate() {
                         let membership = p.name.matches_on_unknown(&a.name, || {
@@ -456,7 +515,14 @@ pub(super) fn mut207(
                     {
                         matching.1.clear();
                     }
-                    matching
+                    let of = (&mut globs, Some(&*a.name));
+                    let takes = |p: &CallTargetPattern, c: &str, _: &str| p.family().contains(c);
+                    let (contract, rule, first) =
+                        table.judge(cx, of, &mut matching.0, |r| &r.targets.patterns, takes);
+                    matching.1.retain(|i| matching.0.contains(i));
+                    let places = matching.0.iter_mut().chain(&mut matching.1);
+                    places.for_each(|i| *i -= first);
+                    (contract, rule, matching.0, matching.1)
                 });
                 // Asked for a call of a target only: it marks the protocol's entries.
                 if hits.is_empty()
@@ -525,7 +591,8 @@ pub(super) fn mut207(
         }
     }
     reports.emit(cx, ("MUT207", "allowed callers"), out, |examples| {
-        let allowances = strict.iter().map(|&(c, r)| (c, &r.allowance));
+        let own = strict.iter().flat_map(|s| (s.contract..).zip(s.each));
+        let allowances = own.map(|(c, r)| (c, &r.allowance));
         for (key, path, _, placed) in placed_functions(cx, allowances, |_| true) {
             for &(_, site) in calls_of(&sites, &references, key) {
                 for &contract in &placed {
@@ -616,14 +683,85 @@ fn through_allowed_protocol(
     protocol.is_some_and(|p| allowance.allows_protocol(cx.decls, p, member))
 }
 
-/// The rules of `rules` that `strict` holds for, each with its contract's place in the
-/// configuration ([`Diagnostic::contracts`]).
-fn strict_rules<R>(rules: &[R], strict: impl Fn(&R) -> bool) -> Vec<(usize, &R)> {
-    rules
-        .iter()
-        .enumerate()
-        .filter(|(_, r)| strict(r))
-        .collect()
+/// A strict contract, or under `"unique"` those of a table with names: a name that the targets of
+/// two of them have is not one of two owners, so all of them judge its accesses together.
+struct Strict<'r, R> {
+    /// The place of the first in the configuration ([`Diagnostic::contracts`]).
+    contract: usize,
+    each: &'r [R],
+    /// The contract over all of them, whose targets are theirs one after another.
+    all: &'r R,
+    /// The targets of `all` with a class that has a member name, by name.
+    having: std::cell::RefCell<FxHashMap<String, FxHashSet<usize>>>,
+}
+
+impl<'r, R> Strict<'r, R> {
+    /// The strict contracts of `rules`, by their mode `unresolved`: the `own` ones of the
+    /// configuration, and after them those over the values of a table (`HekiConfig::with_joined`).
+    fn of(
+        cx: &CheckContext<'_>,
+        (kind, own): (&str, usize),
+        rules: &'r [R],
+        unresolved: impl Fn(&R) -> UnresolvedMode,
+    ) -> Vec<Self> {
+        let mut joined = rules[own..].iter();
+        let mut out = Vec::new();
+        for (contract, rule) in rules[..own].iter().enumerate() {
+            let table = cx.config.sources.of_one_table(kind, contract);
+            let several = table.len() > 1;
+            let over = (several && contract == table.start)
+                .then(|| joined.next())
+                .flatten();
+            let (each, all) = match unresolved(rule) {
+                UnresolvedMode::Ignore => continue,
+                UnresolvedMode::Unique if several => (&rules[table], over),
+                _ => (std::slice::from_ref(rule), Some(rule)),
+            };
+            out.extend(all.map(|all| Self {
+                contract,
+                each,
+                all,
+                having: Default::default(),
+            }));
+        }
+        out
+    }
+
+    /// Who judges an access that may be of the targets `hits` of [`Self::all`]: the contract of a
+    /// value when they are all of that one, so that another value's code is outside it. With its
+    /// place in the configuration, and that of its first target in `all`.
+    ///
+    /// A written-out name matches for every value. Where some of the targets have a class
+    /// (`takes`) with the member accessed, the access is of those alone, and `hits` keeps them.
+    fn judge<'a, T>(
+        &self,
+        cx: &CheckContext<'a>,
+        (globs, name): (&mut GlobFamilies<'a>, Option<&str>),
+        hits: &mut Vec<usize>,
+        targets: impl Fn(&R) -> &Vec<T>,
+        takes: impl Fn(&T, &str, &str) -> bool,
+    ) -> (usize, &'r R, usize) {
+        if let Some(name) = name.filter(|_| self.each.len() > 1) {
+            let mut having = self.having.borrow_mut();
+            let having = having.entry(name.to_owned()).or_insert_with(|| {
+                let mut has = |t| !globs.only_family_has(cx, (name, true), |c| !takes(t, c, name));
+                let all = targets(self.all).iter().enumerate();
+                all.filter_map(|(k, t)| has(t).then_some(k)).collect()
+            });
+            if hits.iter().any(|k| having.contains(k)) {
+                hits.retain(|k| having.contains(k));
+            }
+        }
+        let mut first = 0;
+        for (contract, rule) in (self.contract..).zip(self.each) {
+            let own = first..first + targets(rule).len();
+            if hits.iter().all(|k| own.contains(k)) {
+                return (contract, rule, first);
+            }
+            first = own.end;
+        }
+        (self.contract, self.all, 0)
+    }
 }
 
 /// One report at the access `accessor` makes at `span`, judged in `key`, its target the name

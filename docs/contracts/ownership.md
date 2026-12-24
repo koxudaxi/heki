@@ -834,7 +834,9 @@ class's member: `_entries` of a `Cache` target and of an `Index`, or `reset` of 
 classes of the targets it matches has the name, counting the names the classes have as globs
 count them above. The column Unresolved of
 [`heki inspect --contracts`](governance.md#a-summary-of-the-contracts) also counts the accesses
-that `"unique"` and `"ignore"` pass over. An example of one:
+that `"unique"` and `"ignore"` pass over. In a table with a
+[`{name}`](advanced.md#one-contract-for-each-package), the classes of the other packages are not
+outside. An example of an access passed over:
 
 ```toml
 [[tool.heki.read-owners]]

@@ -873,6 +873,260 @@ fn an_access_of_unknown_class_is_one_report() {
     );
 }
 
+/// A project of [`DOMAINS`] whose shared code and whose stores and jobs use the objects of a domain
+/// without a type: in functions of their own, and in helpers that several of them call.
+fn untyped(name: &str, seed: u64) -> Project {
+    let p = Project::new(name);
+    let mut state = seed;
+    let mut below = |n: usize| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        (state >> 33) as usize % n
+    };
+    let acts = [
+        "thing.total = 1",
+        "print(thing.cache)",
+        "thing.refresh()",
+        "thing.reload()",
+    ];
+    let model = MODEL.replace(
+        "        self.at = 1\n",
+        "        self.at = 1\n\n    def reload(self) -> None:\n        self.refresh()\n",
+    );
+    let mut texts: Vec<(String, String)> = Vec::new();
+    for domain in DOMAINS {
+        p.write(&format!("org/{domain}/model.py"), &model);
+        for module in ["store", "jobs"] {
+            let imports = format!("import org.{domain}.model\nimport org.shared.tools\n");
+            texts.push((format!("org/{domain}/{module}"), imports));
+        }
+    }
+    let mut tools = String::new();
+    for i in 0..12 {
+        let act = acts[below(acts.len())];
+        tools += &format!("\n\ndef tool_{i}(thing) -> None:\n    {act}\n");
+        for (path, text) in &mut texts {
+            let own = path.split('/').nth(1).unwrap();
+            let class = ["State", "Index"][usize::from(act.contains("()"))];
+            // The first tools are of the stores alone, the next of the jobs too, and nobody calls
+            // the last ones.
+            let calls = match i {
+                0..5 => path.ends_with("store"),
+                5..10 => true,
+                _ => false,
+            };
+            if calls && below(3) > 0 {
+                let typed = ["", &format!(": org.{own}.model.{class}")][below(2)].to_owned();
+                *text += &format!(
+                    "\n\ndef use_{i}(thing{typed}) -> None:\n    org.shared.tools.tool_{i}(thing)\n"
+                );
+            } else if below(4) == 0 {
+                *text += &format!("\n\ndef own_{i}(thing) -> None:\n    {act}\n");
+            }
+        }
+    }
+    p.write("org/shared/tools.py", &tools);
+    for (path, text) in texts {
+        p.write(&format!("{path}.py"), &text);
+    }
+    p
+}
+
+/// The oracle: on objects of unknown class a table with a name reports what the table with a glob
+/// in its place does. Two values of the name that have an attribute are not two owners of it, and
+/// what one of them allows is allowed.
+#[test]
+fn an_object_of_unknown_class_is_judged_as_by_the_table_with_a_glob() {
+    let table = |keys: &str| {
+        let of = |kind: &str, who: &str, targets: &str, more: &str| {
+            let keys = keys.replace("WHO", who);
+            format!(
+                "[[{kind}]]\nname = \"{who}\"\ntargets = [{targets}]\n{keys}{more}\nmessage = \"ask {{domain}}\"\n"
+            )
+        };
+        let calls = "\"org.{domain}.model.Index.refresh\", { modules = [\"org.{domain}.model\"], names = [\"Index.reload\"] }";
+        [
+            of(
+                "write-owners",
+                "writers",
+                "\"org.{domain}.model.State.total\"",
+                "",
+            ),
+            of(
+                "read-owners",
+                "readers",
+                "\"org.{domain}.model.State.{cache,gone}\"",
+                "",
+            ),
+            of("call-owners", "callers", calls, ""),
+            of(
+                "call-owners",
+                "callers",
+                calls,
+                "\ntargets-call-each-other = \"report\"",
+            )
+            .replace("name = \"callers\"", "name = \"each\""),
+        ]
+        .concat()
+    };
+    let lint = "[lint]\nunmatched-contract-entries = \"ignore\"\n";
+    let mut rules: BTreeSet<String> = BTreeSet::new();
+    for (seed, keys) in [
+        (0, "allowed-WHO = [\"org.{domain}.store.*\"]"),
+        (
+            1,
+            "allowed-WHO = [\"org.gone.*\", { modules = [\"org.{domain}.store\"] }]",
+        ),
+        (
+            2,
+            "forbidden-WHO = [\"org.{domain}.jobs.*\", \"org.shared.*\"]",
+        ),
+        (
+            3,
+            "allowed-WHO = [\"org.{domain}.store.*\"]\nattribution = \"lexical\"",
+        ),
+    ] {
+        let p = untyped("names_unique", seed);
+        let named = table(keys);
+        let found = ["org.*.", "org.{domain}."].map(|package| {
+            p.write(
+                "heki.toml",
+                &format!("{}{lint}", named.replace("org.{domain}.", package)),
+            );
+            let mut found = comparable(diagnostics(&p, &[]));
+            found.retain(|d| {
+                ["MUT205", "MUT206", "MUT207"].contains(&d["rule_code"].as_str().unwrap())
+            });
+            for d in &mut found {
+                // The help names functions that the contract the report is of allows, and the
+                // message the targets that the access may be of.
+                d.as_object_mut().unwrap().remove("allowed_examples");
+                let help = d["help"]
+                    .as_str()
+                    .unwrap()
+                    .lines()
+                    .next()
+                    .unwrap()
+                    .to_owned();
+                d["help"] = help.into();
+                let message = d["message"].as_str().unwrap();
+                let (says, _) = message.split_once(": heki cannot tell").unwrap();
+                d["message"] = says.to_owned().into();
+            }
+            found
+        });
+        for (named, by_glob) in found[1].iter().zip(&found[0]) {
+            assert_eq!(named, by_glob, "{keys}");
+        }
+        assert_eq!(found[1].len(), found[0].len(), "{keys}");
+        rules.extend((found[0].iter()).map(|d| d["rule_code"].as_str().unwrap().to_owned()));
+    }
+    assert_eq!(Vec::from_iter(rules), ["MUT205", "MUT206", "MUT207"]);
+}
+
+/// An attribute that the class of one value alone has is its own: a write of it from the module of
+/// another value is reported, by the contract of the value. The entries that allow an access of
+/// some value are used.
+#[test]
+fn an_object_of_unknown_class_is_of_the_values_that_have_the_name() {
+    let p = Project::new("names_unique_values");
+    p.write("org/__init__.py", "");
+    for (domain, class) in [
+        ("d00", "value"),
+        ("d01", "value"),
+        ("d02", "value"),
+        ("d02", "sum"),
+    ] {
+        p.write(&format!("org/{domain}/__init__.py"), "").write(
+            &format!("org/{domain}/model.py"),
+            &format!("class State:\n    def __init__(self) -> None:\n        self.value = 0\n        self.{class} = 0\n"),
+        );
+    }
+    p.write(
+        "org/d01/store.py",
+        "def own(state) -> None:\n    state.value = 1\n",
+    )
+    .write(
+        "org/d00/other.py",
+        "def cross(state) -> None:\n    state.sum = 1\n    state.value = 1\n",
+    )
+    .write(
+        "heki.toml",
+        &format!("{DOMAIN_STATE}message = \"ask {{domain}}\"\nunused-allowances = \"warning\"\n")
+            .replace(
+                "[\"org.{domain}.store.*\"]",
+                "[\"org.{domain}.gone\", \"org.{domain}.store.*\"]",
+            ),
+    );
+    assert_eq!(
+        told(&p),
+        [
+            "org/d00/other.py:2 [domain-state] `cross` writes `sum` (by attribute) on an object of unknown class outside the write owners of `domain-state[d02]`: heki cannot tell whether it writes `org.d02.model.State.*`",
+            "org/d00/other.py:3 [domain-state] `cross` writes `value` (by attribute) on an object of unknown class outside the write owners of `domain-state`: heki cannot tell whether it writes `org.d00.model.State.*`, `org.d01.model.State.*`, or 1 more",
+        ]
+    );
+    let help: Vec<Value> = (diagnostics(&p, &[]).into_iter())
+        .map(|d| d["help"].clone())
+        .collect();
+    assert_eq!(help, ["ask d02", "ask {domain}"]);
+    let (_, _, err) = p.check(&[]);
+    let unused: Vec<&str> = err
+        .lines()
+        .filter(|l| l.contains("allowed no access"))
+        .collect();
+    assert_eq!(unused.len(), 1, "{err}");
+    assert!(unused[0].contains("`org.{domain}.gone`"), "{err}");
+}
+
+/// A target written with the name of an attribute matches the name for every value. An access is
+/// of the values whose class has it: of one alone, the code of another value is outside, and of
+/// several, a package without the class is none of those the report lists.
+#[test]
+fn a_written_out_attribute_is_of_the_values_whose_class_has_it() {
+    let p = Project::new("names_unique_written_out");
+    let class = |more: &str| {
+        format!("class State:\n    def __init__(self) -> None:\n        self.value = 0\n{more}")
+    };
+    let more = "        self.total = 0\n        self.cache = 1\n\n    def close(self) -> None:\n        pass\n";
+    p.write("org/__init__.py", "")
+        .write("org/shared.py", "def reset(o) -> None:\n    o.value = 0\n")
+        .write("org/d00/model.py", &class(""))
+        .write("org/d01/model.py", &class(more))
+        .write(
+            "org/d00/store.py",
+            "def cross(o) -> None:\n    o.total = 1\n    print(o.cache)\n    o.close()\n    o.value = 1\n",
+        );
+    let table = |kind: &str, targets: &str, who: &str| {
+        format!(
+            "[[{kind}]]\nname = \"{who}\"\ntargets = [{targets}]\nallowed-{who} = [\"org.{{domain}}.store.*\"]\n"
+        )
+    };
+    let state = "org.{domain}.model.State";
+    p.write(
+        "heki.toml",
+        &[
+            table(
+                "write-owners",
+                &format!("\"{state}.total\", \"{state}.value\""),
+                "writers",
+            ),
+            table("read-owners", &format!("\"{state}.cache\""), "readers"),
+            table("call-owners", &format!("\"{state}.close\""), "callers"),
+        ]
+        .concat(),
+    );
+    assert_eq!(
+        told(&p),
+        [
+            "org/d00/store.py:2 [writers] `cross` writes `total` (by attribute) on an object of unknown class outside the write owners of `writers[d01]`: heki cannot tell whether it writes `org.d01.model.State.total`",
+            "org/d00/store.py:3 [readers] `cross` reads `cache` (by attribute) on an object of unknown class outside the read owners of `readers[d01]`: heki cannot tell whether it reads `org.d01.model.State.cache`",
+            "org/d00/store.py:4 [callers] `cross` calls `close` on an object of unknown class outside the call owners of `callers[d01]`: heki cannot tell whether it calls `org.d01.model.State.close`",
+            "org/shared.py:2 [writers] `reset` writes `value` (by attribute) on an object of unknown class outside the write owners of `writers`: heki cannot tell whether it writes `org.d00.model.State.value` or `org.d01.model.State.value`",
+        ]
+    );
+}
+
 /// A run over part of the project has the values of the files it reads.
 #[test]
 fn a_run_over_a_part_has_the_domains_of_its_files() {

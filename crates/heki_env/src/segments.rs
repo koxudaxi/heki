@@ -685,6 +685,39 @@ pub fn with_names(config: &HekiConfig, modules: &[&str]) -> Option<HekiConfig> {
 }
 
 impl HekiConfig {
+    /// The contracts of `kind` that `list` gives, each with its place and how a report names it.
+    /// After them, one contract over each table of several values, at the place of the first: its
+    /// lists hold the entries of every value, one value after another.
+    pub fn with_joined<T: Clone + Serialize + DeserializeOwned>(
+        &self,
+        kind: &str,
+        list: impl Fn(&Self) -> &[T],
+        name: impl Fn(&T) -> &str,
+    ) -> Vec<(usize, String, T)> {
+        let own = list(self).iter().enumerate();
+        let mut out: Vec<_> = own
+            .map(|(c, r)| (c, self.sources.label(kind, c, name(r)), r.clone()))
+            .collect();
+        for (table, written) in list(self.as_written()).iter().enumerate() {
+            let made = self.sources.made_of(kind, table);
+            if made.len() < 2 {
+                continue;
+            }
+            let each: Vec<Value> = list(self)[made.clone()].iter().map(value_of).collect();
+            let mut all = each[0].clone();
+            for (key, value) in all.as_object_mut().into_iter().flatten() {
+                if let Value::Array(entries) = value {
+                    let lists = each.iter().filter_map(|of| of[key].as_array());
+                    *entries = lists.flatten().cloned().collect();
+                }
+            }
+            all["message"] = value_of(written)["message"].take();
+            let all = T::deserialize(all).expect("a contract reads back with more entries");
+            out.push((made.start, contract_label(name(written)), all));
+        }
+        out
+    }
+
     /// The configuration as it is written, where a table that holds names is one contract.
     pub fn as_written(&self) -> &HekiConfig {
         self.sources.instances.written.as_deref().unwrap_or(self)

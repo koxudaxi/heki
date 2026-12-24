@@ -1118,7 +1118,8 @@ pub(crate) fn mut204<'c>(
     let all_classes = project_classes(cx);
     let mut rules = Vec::new();
     let escaping = std::cell::OnceCell::new();
-    for (index, rule) in cx.config.call_owners.iter().enumerate() {
+    let contracts = (cx.config).with_joined("call-owners", |c| &c.call_owners, |r| &r.name);
+    for (index, label, rule) in &contracts {
         let unresolved = UnresolvedMode::named(rule.unresolved.as_deref());
         let context = "call-owners.targets";
         let subclasses = Subclasses::of(rule.subclasses, flags::SUBCLASSES);
@@ -1129,7 +1130,7 @@ pub(crate) fn mut204<'c>(
         let operation = (0..texts.len()).filter(|&t| texts[t].in_operation);
         let guarded = (Arc::clone(&targets.functions), operation.collect());
         rules.push(CallOwnerRule {
-            label: (cx.config.sources).label("call-owners", index, &rule.name),
+            label: label.clone(),
             targets,
             allowance: Allowance::new(
                 &AllowanceKeys {
@@ -1151,7 +1152,7 @@ pub(crate) fn mut204<'c>(
             .with_marks(AllowanceUses::owner(
                 cx.allowance_uses,
                 "call-owners",
-                index,
+                *index,
             )),
             note: rule.message.as_deref(),
             unresolved,
@@ -1162,6 +1163,7 @@ pub(crate) fn mut204<'c>(
         });
     }
     super::unresolved::mut207(cx, &rules, out);
+    rules.truncate(cx.config.call_owners.len());
     if !calls {
         return Ok(());
     }

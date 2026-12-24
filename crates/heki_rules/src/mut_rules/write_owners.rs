@@ -202,7 +202,8 @@ fn named_writes<'c>(
 /// The `write-owners` contracts parsed (`MUT201`, `MUT205`), or the first configuration error.
 pub(crate) type OwnerRules = Result<Arc<[OwnerRule]>, RuleConfigError>;
 
-/// The `write-owners` contracts, parsed once per state of the index and the declarations.
+/// The `write-owners` contracts, parsed once per state of the index and the declarations, and
+/// after them those over the values of a table (`HekiConfig::with_joined`).
 fn owner_rules(cx: &CheckContext<'_>) -> OwnerRules {
     (cx.shared_tables().owner_rules)
         .get_or_init(|| parse_owner_rules(cx).map(Into::into))
@@ -217,11 +218,12 @@ pub(crate) fn guarded_by_contract<'c>(
     let rules = (guards_writes(cx.config, cx.selection))
         .then(|| owner_rules(cx).ok())
         .flatten();
-    let decls = cx.decls;
+    let (decls, own) = (cx.decls, cx.config.write_owners.len());
     move |state: &StateKey, written: &heki_effect::guarded::Written| {
         let Some(rules) = rules.as_ref() else {
             return false;
         };
+        let rules = &rules[..own];
         let guarded = rules.iter().filter(|r| r.allowance.guarded_by().is_some());
         let mut targets = guarded.flat_map(|r| &r.targets);
         let key = match &written.item {
@@ -267,7 +269,8 @@ fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfig
     let all_classes = project_classes(cx);
     let mut rules = Vec::new();
     let escaping = std::cell::OnceCell::new();
-    for (index, rule) in cx.config.write_owners.iter().enumerate() {
+    let contracts = (cx.config).with_joined("write-owners", |c| &c.write_owners, |r| &r.name);
+    for (index, label, rule) in contracts {
         let unresolved = UnresolvedMode::named(rule.unresolved.as_deref());
         let targets = parse_targets(
             cx,
@@ -307,7 +310,7 @@ fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfig
                 index,
             ));
         rules.push(OwnerRule {
-            label: (cx.config.sources).label("write-owners", index, &rule.name),
+            label,
             targets,
             external: FunctionMatchers::new(external, "write-owners.targets")?,
             allowance,
@@ -776,6 +779,7 @@ pub(crate) fn mut201(
         return Ok(());
     }
     let rules = owner_rules(cx)?;
+    let rules = &rules[..cx.config.write_owners.len()];
     let keys_by_fqn = (cx.shared_tables().function_keys).get_or_init(|| function_keys(cx.index));
 
     let mut paths: Vec<_> = cx.index.files.keys().collect();
@@ -816,7 +820,7 @@ pub(crate) fn mut201(
             for site in &s.typed_field_write_sites.own {
                 state.judge_site(
                     cx,
-                    &rules,
+                    rules,
                     path,
                     key,
                     WriteSiteView::of_own(site),
@@ -857,7 +861,7 @@ pub(crate) fn mut201(
                         .map_or(Span { start: 0, end: 0 }, |o| o.place.span);
                     state.judge_site(
                         cx,
-                        &rules,
+                        rules,
                         path,
                         key,
                         WriteSiteView::of_propagated(site),
@@ -877,7 +881,7 @@ pub(crate) fn mut201(
                 named_writes(
                     cx,
                     (sites, &state.delegations),
-                    (&rules, &mut state.inside),
+                    (rules, &mut state.inside),
                     key,
                     &mut state.reports,
                     &state.held_locks,
@@ -890,7 +894,7 @@ pub(crate) fn mut201(
         .emit(cx, ("MUT201", "allowed writers"), out, |examples| {
             let (found, reads) = (cx.shared_tables().write_examples).get_or_init(|| {
                 ReadLog::isolated(cx.decls, || {
-                    AllowedExamples::every(|every| write_examples(cx, &rules, every))
+                    AllowedExamples::every(|every| write_examples(cx, rules, every))
                 })
             });
             ReadLog::replay(cx.decls, Arc::clone(reads));

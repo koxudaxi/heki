@@ -401,6 +401,11 @@ contract with its value:
   report writes it as `` `parts[orders, model]` ``.
 - **`layers`.** `layers = ["org.{domain}.api.*", "org.{domain}.store.*"]` orders the layers of each
   package. An import of another package is no report of it.
+- **`unresolved = "unique"`.** On an object of unknown class, an attribute that the classes of
+  several packages have is judged by the entries of all of them, as with `*` in place of the name:
+  each `store` may write `state.value`, and `org.shared` may not. The report names the contract
+  without a value, and `message` keeps `{domain}`. An attribute that one package alone has is judged
+  by the entries of that package.
 - **`independent`.** The packages must know each other here, so a name makes one entry for each
   package in the one table: `independent = ["org.{domain}.*"]` keeps every package from importing
   another ([Independent packages](imports.md#independent-packages)).

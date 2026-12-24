@@ -7707,6 +7707,35 @@ fn a_name_in_independent_stands_for_many_entries() {
     assert!(found.iter().all(|d| d["line"] == 2), "{:?}", found[0]);
 }
 
+/// Shared code writes one attribute of 250 packages on objects of unknown class thousands of times:
+/// which of the 250 targets written with its name have a class with it is found once per name, not
+/// for each write.
+#[test]
+fn a_name_that_many_values_have_is_looked_up_once() {
+    let p = Project::new("bounds_named_unique");
+    for d in 0..250 {
+        p.write(
+            &format!("org/d{d}/model.py"),
+            "class State:\n    def __init__(self) -> None:\n        self.value = 0\n",
+        );
+    }
+    let writes = 3000;
+    let shared: String = (0..writes)
+        .map(|i| format!("def put{i}(state) -> None:\n    state.value = {i}\n\n\n"))
+        .collect();
+    p.write("org/shared.py", &shared).write(
+        "heki.toml",
+        "[lint]\nselect = [\"MUT205\"]\n\n[[write-owners]]\nname = \"state\"\ntargets = [\"org.{domain}.model.State.value\"]\nallowed-writers = []\n",
+    );
+    let found = check(&p);
+    assert_eq!(found.len(), writes);
+    assert!(
+        found
+            .iter()
+            .all(|d| d["message"].as_str().unwrap().contains("or 248 more"))
+    );
+}
+
 /// Thousands of references to a `call-owners` target, each a rebinding of one name that a long
 /// chain of phis carries to one use, `last` (with `references`): which values reach a use taking
 /// them is found in one walk of the function, not once per reference (a function twice as long
