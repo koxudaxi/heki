@@ -26645,6 +26645,46 @@ fn a_deep_chain_of_models_with_validators_stays_linear() {
     assert!(found.iter().any(|d| d["rule_code"] == "EFF101"));
 }
 
+/// Many constructions of the last model of a long chain: its validators are found once, so they add
+/// a few steps per class and per call to what the constructions take without them.
+#[test]
+fn many_constructions_of_a_model_inheriting_its_validator_stay_linear() {
+    const N: usize = 200;
+    let steps = |validator: &str| {
+        let mut lines = vec![
+            "import time".to_owned(),
+            "from pydantic import BaseModel, field_validator".to_owned(),
+            "class M0(BaseModel):".to_owned(),
+            "    name: str".to_owned(),
+            format!("    {validator}"),
+            "    def check(cls, value):".to_owned(),
+            "        time.sleep(1)".to_owned(),
+            "        return value".to_owned(),
+        ];
+        for i in 1..N {
+            lines.push(format!("class M{i}(M{}):", i - 1));
+            lines.push(format!("    f{i}: str = \"\""));
+        }
+        for i in 0..N {
+            lines.push(format!("async def build_{i}(name):"));
+            lines.push(format!("    M{}(name=name)", N - 1));
+        }
+        let p = Project::new("bounds_model_chain_calls");
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        let (found, steps) = check_counted(&p);
+        let followed = found.iter().any(|d| d["rule_code"] == "EFF101");
+        let modules = ("index ProjectDecls::modules".to_owned(), None);
+        (followed, steps[&modules].taken)
+    };
+    let (followed, with) = steps("@field_validator(\"name\")");
+    let (_, without) = steps("@classmethod");
+    assert!(followed);
+    assert!(
+        with <= without + 100 * N as u64,
+        "{with} steps with the validator, {without} without"
+    );
+}
+
 /// A generator of many `yield`s in nested loops over batches, near the size of a function heki
 /// reads: each is judged by its innermost loop.
 #[test]
@@ -26653,17 +26693,52 @@ fn many_yields_of_batches_stay_linear() {
         let mut lines = vec![
             "from sqlalchemy import select".to_owned(),
             "from sqlalchemy.orm import Session".to_owned(),
-            "def chunked(groups, size):".to_owned(),
-            "    for items in groups:".to_owned(),
+            "def chunked(items, times, size):".to_owned(),
+            "    for _ in times:".to_owned(),
         ];
         for _ in 0..n {
             lines.push("        for i in range(0, len(items), size):".to_owned());
             lines.push("            yield items[i : i + size]".to_owned());
         }
-        lines.push("def run(db: Session, groups):".to_owned());
-        lines.push("    for x in chunked(groups, 500):".to_owned());
+        lines.push("def run(db: Session, items, times):".to_owned());
+        lines.push("    for x in chunked(items, times, 500):".to_owned());
         lines.push("        db.execute(select(x))".to_owned());
         let p = Project::new(&format!("bounds_yielded_batches_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(1000, shape);
+    assert!(
+        found
+            .iter()
+            .any(|d| d["rule_code"] == "EFF103" && d["certainty"] == "heuristic"),
+        "{found:#?}"
+    );
+}
+
+/// Many `return`s of one list, with as many batches appended to it: the appends are read once.
+#[test]
+fn many_returns_of_a_list_of_batches_stay_linear() {
+    let shape = |n: usize| {
+        let mut lines = vec![
+            "from sqlalchemy import select".to_owned(),
+            "from sqlalchemy.orm import Session".to_owned(),
+            "def chunked(items, size, kind):".to_owned(),
+            "    out = []".to_owned(),
+            "    for i in range(0, len(items), size):".to_owned(),
+        ];
+        for _ in 0..n {
+            lines.push("        out.append(items[i : i + size])".to_owned());
+        }
+        for i in 0..n {
+            lines.push(format!("    if kind == {i}:"));
+            lines.push("        return out".to_owned());
+        }
+        lines.push("    return out".to_owned());
+        lines.push("def run(db: Session, ids):".to_owned());
+        lines.push("    for x in chunked(ids, 500, 1):".to_owned());
+        lines.push("        db.execute(select(x))".to_owned());
+        let p = Project::new(&format!("bounds_returned_batches_{n}"));
         p.write("m.py", &(lines.join("\n") + "\n"));
         p
     };

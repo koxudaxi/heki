@@ -1505,7 +1505,6 @@ impl ModuleIr {
             })
     }
 
-    /// The statement uses of function `id` ([`Self::statement_uses`]).
     /// [`Self::default_globals`] of the function `id`: parameter position and global name.
     pub fn default_globals_of(&self, id: FunctionId) -> impl Iterator<Item = (u8, &str)> + '_ {
         let start = self.default_globals.partition_point(|d| d.0 < id);
@@ -1515,6 +1514,7 @@ impl ModuleIr {
             .map(|(_, param, name)| (*param, name.as_str()))
     }
 
+    /// The statement uses of function `id` ([`Self::statement_uses`]).
     pub fn statement_uses_of(&self, id: FunctionId) -> impl Iterator<Item = (VarId, Span)> + '_ {
         let start = self.statement_uses.partition_point(|u| u.0 < id);
         self.statement_uses[start..]

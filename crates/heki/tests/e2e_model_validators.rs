@@ -358,6 +358,11 @@ class Cached(Model):
         return KEPT.get(data["email"]) or handler(data)
 
 
+class Reused(Model):
+    def __new__(cls, **data):
+        return KEPT.setdefault(data["email"], super().__new__(cls))
+
+
 MODE = "wrap"
 
 
@@ -367,7 +372,7 @@ class ByName(Model):
     def cached(cls, data, handler):
         return KEPT.get(data["email"]) or handler(data)
 "#;
-    const CORE: &str = r#"from app.models import ByName, Cached, Counted, Model
+    const CORE: &str = r#"from app.models import ByName, Cached, Counted, Model, Reused
 
 
 def build(value):
@@ -396,6 +401,14 @@ def cached(value):
 
 def by_name(value):
     return ByName(email=value)  # written
+
+
+def reused(value):
+    return Reused(email=value)  # written
+
+
+def reused_later(value):
+    return Reused.model_validate({"email": value})  # written
 "#;
     let p = Project::new("validators_writes");
     p.write("app/__init__.py", "")
@@ -461,7 +474,7 @@ def check_whole(fn):
 }
 
 /// Pydantic 2 runs what the class holds under the name of a validator, and version 1 the function
-/// of every class that decorated one.
+/// a class decorated, until a subclass decorates another for the same field.
 #[test]
 fn a_method_of_the_same_name_replaces_a_validator_of_pydantic_2_only() {
     const ASKS: &str = "        ask(value)\n        return value\n";
@@ -491,6 +504,11 @@ fn a_method_of_the_same_name_replaces_a_validator_of_pydantic_2_only() {
         (
             over("v1.BaseModel", &old("name", ASKS), &plain(QUIET)),
             FOLLOWED,
+        ),
+        (over("v1.BaseModel", &old("name", QUIET), &plain(ASKS)), ""),
+        (
+            over("v1.BaseModel", &old("name", ASKS), &old("name", QUIET)),
+            "",
         ),
     ];
     check_models("validators_held", &shapes);
@@ -554,6 +572,15 @@ fn the_first_parameter_of_a_validator_is_what_pydantic_hands_it() {
         (text, mark)
     });
     check_models("validators_first", &shapes);
+}
+
+/// A name the class body binds is no validator of pydantic: the method is an ordinary one.
+#[test]
+fn a_decorator_of_the_class_under_the_name_of_a_validator_registers_nothing() {
+    const MODEL: &str = "import requests\nfrom pydantic import BaseModel, field_validator\n\n\nclass M(BaseModel):\n    name: str\n\n    @staticmethod\n    def field_validator(*names):\n        return lambda fn: fn\n\n    @field_validator(\"name\")\n    def check(self, value):\n        self.ask(value)\n        return value\n\n    def ask(self, value):\n        requests.get(value, timeout=5)\n";
+    const VIEWS: &str = "from app.models import M\n\n\nasync def handler(value):\n    M(name=value)\n    M(name=value).check(value)  # heuristic EFF101\n";
+    let files = [("app/models.py", MODEL), ("app/views.py", VIEWS)];
+    check("validators_of_the_class", "EFF101", &files);
 }
 
 /// `pydantic.main` and `pydantic.v1` name the model class too, with the methods that validate.

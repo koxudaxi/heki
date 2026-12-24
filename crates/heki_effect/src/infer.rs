@@ -31,13 +31,13 @@
 use crate::invokes;
 use crate::ownership::CASTS;
 use crate::partial::Partial;
+use crate::resolver::FirstParam;
 use crate::resolver::stores::Read;
 use crate::resolver::{
     self, BoundArg, CalledThrough, Callee, CopyMade, FieldHeld, InstReach, LocalNames, LookupOn,
     PatternGet, ProjectDecls, ReachedMethod, SubscriptRead, TypeCtx, TypePredicate, Val,
     class_read, module_receiver_read,
 };
-use crate::resolver::{FirstParam, first_param};
 use crate::stub_types::{self, Index, Overloads};
 use crate::types::{
     Added, Args, Change, Container, Elem, Excluded, Getter, Held, HeldKeywords, Obj, Opening,
@@ -2565,7 +2565,7 @@ impl<'e, 'a> Engine<'e, 'a> {
 
     fn seed_params(&mut self) {
         let (cx, f) = (self.cx, self.f);
-        let first = first_param(f, cx.module);
+        let first = cx.first_param(f);
         let is_classmethod = first == FirstParam::Class;
         for (i, p) in f.params.iter().enumerate() {
             // A registration context types the parameter it binds the registering object to as
