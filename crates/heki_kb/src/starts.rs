@@ -28,6 +28,10 @@ pub struct Starts {
     /// process object runs the callable its construction is handed (`[[calls_unawaited]]`).
     #[serde(default)]
     pub target: Option<ArgSlot>,
+    /// The argument is no callable but the coroutine or future the party runs
+    /// (`asyncio.create_task(coro)`).
+    #[serde(default)]
+    pub takes_coroutine: bool,
     /// The call itself waits for the party to end (`subprocess.run`, `os.system`).
     #[serde(default)]
     pub waits: bool,
@@ -88,16 +92,6 @@ impl Party {
             Self::Thread => &[ThreadStart],
             Self::ThreadOrProcess => &[ThreadStart, ProcessStart, Subprocess],
             Self::Task => &[TaskStart],
-        }
-    }
-
-    /// The party a start effect starts ([`ExecEffectKind::STARTS`]).
-    pub const fn started_by(effect: ExecEffectKind) -> Option<Self> {
-        match effect {
-            ExecEffectKind::ProcessStart => Some(Self::Process),
-            ExecEffectKind::ThreadStart => Some(Self::Thread),
-            ExecEffectKind::TaskStart => Some(Self::Task),
-            _ => None,
         }
     }
 

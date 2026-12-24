@@ -1955,8 +1955,9 @@ struct Extractor<'a> {
     /// The last part is the shared state the object was found to be reached from when the
     /// change was recorded, which a change the walk of the changes does not finish keeps.
     object_changes: Vec<shared_state::ObjectChange<'a>>,
-    /// Those a reader of every object older than the call asks for: the object and the span.
-    outer_changes: Vec<(ObjectAt<'a>, Span)>,
+    /// Those a reader of every object older than the call asks for: the object, the parameter
+    /// whose facts hold the change already, and the span.
+    outer_changes: Vec<(ObjectAt<'a>, Option<u8>, Span)>,
     /// By variable that nested functions read, its position and what it holds ([`Self::cells`]).
     held_in_cells: OnceCell<Vec<(usize, u8, crate::GivenState)>>,
     /// The ways each mapping a call reads the entries of may be built, by its copy root
@@ -11681,9 +11682,6 @@ impl<'a> Extractor<'a> {
         callee: &Callee,
         (call, runner): (&Call<'_>, Runner),
     ) {
-        if matches!(callee, Callee::Project(..)) {
-            return;
-        }
         let (name, subject) = match self.bound_method(var) {
             Some((recv, method)) => (Some(method), (None, Some(recv))),
             None => {
@@ -13111,10 +13109,17 @@ impl<'a> Extractor<'a> {
                         }
                         None => Some(0),
                     };
-                    let kwargs = if forwards { call.kwargs } else { &[] };
+                    let forwarded = if forwards { call.kwargs } else { &[] };
+                    let kwargs = kept.map_or(forwarded, |kept| &kept.kwargs);
+                    let held =
+                        (partial.clone()).and_then(|p| p.called_with(passed, kwargs, star_from));
+                    let written = match &held {
+                        Some(p) => Passed::written(&p.args, &p.kwargs, p.star_from),
+                        None => Passed::written(passed, kwargs, star_from),
+                    };
                     let passed = Passed {
                         recv: recv_var,
-                        ..Passed::written(passed, kwargs, star_from)
+                        ..written
                     };
                     let made = LibraryCall {
                         at: (bb, call.span),
@@ -15980,10 +15985,7 @@ fn on_every_call(emits: heki_kb::Emits, e: ExecEffectKind) -> bool {
             !matches!(e, ExecEffectKind::BlockingFs | ExecEffectKind::Fs)
         }
         heki_kb::Emits::UnlessConfiguredOtherwise => false,
-        _ => !matches!(
-            e,
-            ExecEffectKind::BlockingDb | ExecEffectKind::DbQuery | ExecEffectKind::Db
-        ),
+        _ => e != ExecEffectKind::Db && e.category() != Some(ExecEffectKind::Db),
     }
 }
 

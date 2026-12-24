@@ -27905,3 +27905,25 @@ fn an_object_handed_through_many_calls_is_resolved_once() {
         p
     });
 }
+
+/// A function binding a variable to another global before each of its `n` calls of the nested
+/// function that changes it: what the variable may hold is handed on up to a bound per
+/// function, and past it the variable holds an object heki does not know.
+#[test]
+fn a_captured_variable_bound_before_each_call_is_handed_on_up_to_a_bound() {
+    let found = check_linear(1_600, |n| {
+        let mut lines: Vec<String> = (0..n).map(|i| format!("G{i} = {{}}")).collect();
+        lines.extend(
+            [
+                "def entry():",
+                "    cell = {}",
+                "    def write():",
+                "        cell['a'] = 1",
+            ]
+            .map(str::to_owned),
+        );
+        lines.extend((0..n).map(|i| format!("    cell = G{i}\n    write()")));
+        pure_project(&format!("bounds_captured_{n}"), "m.entry", &lines)
+    });
+    assert_eq!(boundary_reports(&found), [("entry", "pure:global-state")]);
+}

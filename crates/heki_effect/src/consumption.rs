@@ -217,6 +217,8 @@ pub(crate) enum HandsOut {
     Argument,
     /// A new object holding its items.
     Items,
+    /// A new object holding its items as keys, which iterating it gives.
+    Keys,
     /// A new object holding the items of its items.
     ItemsOfItems,
 }
@@ -253,13 +255,14 @@ const HANDS_OUT: &[(&str, HandsOut, usize)] = &[
     ("random.sample", HandsOut::Items, 1),
 ];
 
-/// The objects a call of the external `symbol` with the positional `args` hands out, on `recv` for
+/// The objects a call of the external `symbol` with `args` and `kwargs` hands out, on `recv` for
 /// a method, each with how. What a function keeps of a callable it calls per item (`map`) is not of
 /// them.
 pub(crate) fn handed_out(
     symbol: &str,
     recv: Option<VarId>,
     args: &[VarId],
+    kwargs: &[(Option<String>, VarId)],
 ) -> Vec<(HandsOut, VarId)> {
     let all = |how, args: &[VarId]| args.iter().map(|v| (how, *v)).collect::<Vec<_>>();
     let of_set = ["builtins.set.", "builtins.frozenset."];
@@ -282,20 +285,32 @@ pub(crate) fn handed_out(
         Some(w) => w.stepped,
         None => consumer_args(symbol, args),
     };
+    // What comes out where there is nothing to iterate.
+    let fallback = |at: usize, name| {
+        let named = kwargs.iter().find(|k| k.0.as_deref() == Some(name));
+        let given = args.get(at).or(named.map(|k| &k.1));
+        all(HandsOut::Same, given.map_or(&[], std::slice::from_ref))
+    };
     match symbol {
-        "builtins.map" | "itertools.accumulate" | "itertools.starmap" => Vec::new(),
-        // Without a start, only numbers are added.
-        "builtins.sum" if args.len() < 2 => Vec::new(),
-        "math.prod" => Vec::new(),
+        "builtins.map" | "itertools.accumulate" | "itertools.starmap" | "math.prod" => Vec::new(),
         "builtins.max" | "builtins.min" if args.len() > 1 => all(HandsOut::Same, args),
-        "builtins.max" | "builtins.min" => all(HandsOut::Item, args),
-        "functools.reduce" => {
-            let mut out = all(HandsOut::Item, &iterated());
-            out.extend(args.get(2).map(|v| (HandsOut::Same, *v)));
-            out
+        "builtins.max" | "builtins.min" => {
+            [all(HandsOut::Item, args), fallback(1, "default")].concat()
         }
-        "builtins.sum" | "itertools.chain.from_iterable" => {
-            all(HandsOut::ItemsOfItems, &iterated())
+        "functools.reduce" => [all(HandsOut::Item, &iterated()), fallback(2, "initial")].concat(),
+        "builtins.sum" => match fallback(1, "start") {
+            // Without a start, only numbers are added.
+            start if start.is_empty() => start,
+            start => [all(HandsOut::ItemsOfItems, &iterated()), start].concat(),
+        },
+        "itertools.chain.from_iterable" => all(HandsOut::ItemsOfItems, &iterated()),
+        "builtins.dict.fromkeys" => {
+            let value = args.get(1..).unwrap_or_default();
+            [
+                all(HandsOut::Keys, &iterated()),
+                all(HandsOut::Argument, value),
+            ]
+            .concat()
         }
         _ => all(HandsOut::Items, &iterated()),
     }

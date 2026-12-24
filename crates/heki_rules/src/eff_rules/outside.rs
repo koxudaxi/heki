@@ -101,10 +101,8 @@ fn unknown_help(cx: &CheckContext<'_>, library: &str) -> String {
 /// Whether `func` is an abstract method that no project class implements: a call of it runs code
 /// heki does not see. For the code of `caller`, a class of a test module is none.
 pub(super) fn unimplemented(cx: &CheckContext<'_>, caller: &FuncKey, func: &FuncKey) -> bool {
-    let Some(summary) = cx.index.summary(func).filter(|s| s.is_abstract()) else {
-        return false;
-    };
-    let Some(owner) = &summary.owner_class_qualname else {
+    let summary = cx.index.summary(func).filter(|s| s.is_abstract());
+    let Some(owner) = summary.and_then(|s| s.owner_class_qualname.as_ref()) else {
         return false;
     };
     let class = format!("{}.{owner}", func.module);

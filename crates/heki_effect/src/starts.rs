@@ -44,22 +44,6 @@ pub struct PartyStart {
 }
 
 impl PartyStart {
-    /// The start of `party` that the project's configuration says the function `symbol`, defined
-    /// at `span`, makes.
-    pub(crate) fn declared(party: heki_kb::Party, symbol: String, span: Span) -> Self {
-        Self {
-            span,
-            symbol,
-            party,
-            argv: None,
-            env: None,
-            cwd: None,
-            target: None,
-            waits: false,
-            handle: None,
-        }
-    }
-
     /// Clear the places of the call and of what it hands the party: the function's own, which
     /// its callers never copy (`heki inspect` reads them from the function's summary).
     pub(crate) fn without_locations(&mut self) {

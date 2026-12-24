@@ -1534,6 +1534,16 @@ def by_setattr():
     holder.kept.n = 1
 
 
+def by_getattr(name):
+    getattr(NODES, name)[0] = 1
+
+
+def by_vars():
+    holder = Node()
+    holder.kept = KEPT
+    vars(holder)["kept"].n = 1
+
+
 def by_an_attribute():
     holder = Node()
     holder.kept = KEPT
@@ -1770,6 +1780,8 @@ def by_a_comprehension():
         core,
         &[
             ("by_setattr", "global-state"),
+            ("by_getattr", "global-state"),
+            ("by_vars", "global-state"),
             ("by_an_attribute", "global-state"),
             ("by_another_attribute", ""),
             ("by_a_keyword", "global-state"),
@@ -1950,7 +1962,7 @@ import multiprocessing
 import os
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 
 import requests
 import vendor
@@ -2029,6 +2041,11 @@ async def on_threads(pool: ThreadPoolExecutor):
     await asyncio.get_running_loop().run_in_executor(pool, len, [])
 
 
+async def on_processes():
+    with ProcessPoolExecutor() as pool:
+        await asyncio.get_running_loop().run_in_executor(pool, len, [])
+
+
 async def on_some_executor(pool):
     await asyncio.get_running_loop().run_in_executor(pool, len, [])
 
@@ -2066,6 +2083,7 @@ const HANDED_TO_A_LIBRARY_DOES: &[(&str, &str)] = &[
     ("makes_a_process", ""),
     ("on_the_default_executor", "thread_start"),
     ("on_threads", "thread_start"),
+    ("on_processes", "subprocess"),
     ("on_some_executor", "thread_start subprocess"),
     ("sets_a_variable", "writes-environment-variables"),
     ("sets_it_in_a_process", "subprocess"),
@@ -3398,6 +3416,486 @@ def fill_far_below():
             ("fill_new_in_row", ""),
             ("fill_new_in_rows", ""),
             ("fill_far_below", "global-state"),
+        ],
+    );
+}
+
+/// What an initializer puts in the new object is still its caller's: only the new object is its
+/// own to change.
+#[test]
+fn an_initializer_changes_what_it_was_given() {
+    let core = r#"class Mapping:
+    def __init__(self, cache):
+        self.cache = cache
+        self.cache["ready"] = True
+
+
+class Parent:
+    def __init__(self, child):
+        self.child = child
+        self.child.owner = self
+
+
+class ByName:
+    def __init__(self, child):
+        self.child = child
+        setattr(self.child, "owner", self)
+
+
+class Rows:
+    def __init__(self, rows):
+        self.rows = rows
+        for row in self.rows:
+            row.owner = self
+
+
+class Extends:
+    def __init__(self, rows):
+        self.rows = rows
+        self.rows[0] = 1
+
+
+class New:
+    def __init__(self, first):
+        self.rows = []
+        self.rows.append(first)
+        self.size = 0
+        self.size += 1
+
+
+class Copies:
+    def __init__(self, rows):
+        self.rows = list(rows)
+        self.rows.append(1)
+
+
+class Later:
+    def keep(self, rows):
+        self.rows = rows
+        self.rows[0] = 1
+
+    def fill(self):
+        self.rows[0] = 1
+"#;
+    let changes = "mutates-params";
+    let p = assert_reasons(
+        "runs_stored_by_init",
+        "",
+        core,
+        &[
+            ("Mapping.__init__", changes),
+            ("Parent.__init__", changes),
+            ("ByName.__init__", changes),
+            ("Rows.__init__", changes),
+            ("Extends.__init__", changes),
+            ("New.__init__", ""),
+            ("Copies.__init__", ""),
+            ("Later.keep", changes),
+            ("Later.fill", changes),
+        ],
+    );
+    let changed = |name: &str| -> Vec<String> {
+        let functions = inspected(&p);
+        let mut all = functions.iter();
+        let function = all.find(|f| f["function"]["qualname"] == name).unwrap();
+        let params = function["changes"]["params"].as_array().unwrap().iter();
+        (params.map(|p| p["param"].as_str().unwrap().to_owned())).collect()
+    };
+    assert_eq!(changed("Later.keep"), ["self", "rows"]);
+    assert_eq!(changed("Later.fill"), ["self"]);
+}
+
+/// A callable heki does not know, handed to a call that runs it, is a call it cannot resolve,
+/// whichever party runs it. What a coroutine does counts where it is made.
+#[test]
+fn an_unknown_callable_handed_to_a_starter_is_unresolved() {
+    let p = Project::new("runs_unknown_callable");
+    p.write("app/__init__.py", "")
+        .write(
+            "app/core.py",
+            r#"import asyncio
+from concurrent.futures import ThreadPoolExecutor
+
+import trio
+from anyio.abc import TaskGroup
+from fastapi import BackgroundTasks
+
+
+def on_a_loop(group: TaskGroup, job):
+    group.start_soon(job)
+
+
+def in_a_nursery(nursery: trio.Nursery, job):
+    nursery.start_soon(job)
+
+
+def after_the_response(background: BackgroundTasks, job):
+    background.add_task(job)
+
+
+def on_a_pool(pool: ThreadPoolExecutor, job):
+    pool.submit(job)
+
+
+def ours():
+    return 1
+
+
+def known(group: TaskGroup, background: BackgroundTasks):
+    group.start_soon(ours)
+    background.add_task(ours)
+
+
+async def a_coroutine(coro):
+    await asyncio.create_task(coro)
+"#,
+        )
+        .write(
+            "heki.toml",
+            "[lint]\nselect = [\"EFF201\"]\n\n[[effect-boundaries]]\nname = \"b\"\nscopes = [\"app.core.*\"]\nforbid = [\"fs\"]\nunresolved = \"report\"\n",
+        );
+    let (_, stdout, stderr) = p.check(&["--output-format", "json"]);
+    let reports: Vec<Value> = serde_json::from_str(&stdout).expect(&stderr);
+    let found: Vec<(&str, &str)> = (reports.iter())
+        .map(|r| {
+            (
+                r["qualname"].as_str().unwrap(),
+                r["target"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    let unresolved = "b:unresolved-calls";
+    assert_eq!(
+        found,
+        [
+            ("on_a_loop", unresolved),
+            ("in_a_nursery", unresolved),
+            ("after_the_response", unresolved),
+            ("on_a_pool", unresolved),
+        ]
+    );
+}
+
+/// What a class body binds is one object for all instances, also reached through one of them,
+/// unless a method gives each instance its own.
+#[test]
+fn a_change_through_an_instance_may_be_of_its_class() {
+    let core = r#"from collections import defaultdict
+from dataclasses import dataclass, field
+from typing import ClassVar
+
+from pydantic import BaseModel
+
+KEPT = [0]
+
+
+class Registry:
+    entries: ClassVar[dict] = {}
+    plain = {}
+    by_key = defaultdict(list)
+    url = "https://example.com"
+    kind = None
+    size = 0
+
+    def add(self, key):
+        self.entries[key] = 1
+
+    def grow(self):
+        self.size += 1
+
+
+class Child(Registry):
+    pass
+
+
+class Own:
+    rows = [0]
+
+    def __init__(self):
+        self.rows = [0]
+
+    def put(self):
+        self.rows[0] = 1
+
+
+class OwnInBase(Own):
+    rows = [0]
+
+    def put_here(self):
+        self.rows[0] = 1
+
+
+class Base:
+    rows = [0]
+
+    def put(self):
+        self.rows[0] = 1
+
+
+class OwnInChild(Base):
+    def __init__(self):
+        self.rows = [0]
+
+
+@dataclass
+class Fields:
+    rows: list = field(default_factory=list)
+
+
+class Model(BaseModel):
+    rows: list = [0]
+
+
+class Bound:
+    rows = [0]
+
+
+def bind():
+    bound = Bound()
+    bound.rows = [0]
+    return bound
+
+
+def added():
+    Child().entries["x"] = 1
+
+
+def named():
+    registry = Registry()
+    registry.plain["x"] = 1
+
+
+def by_key():
+    Registry().by_key["x"] = [1]
+
+
+def mark(target):
+    target.done = True
+
+
+def of_constants():
+    mark(Registry().url)
+    mark(Registry().kind)
+
+
+def through_the_class():
+    Registry.entries["x"] = 1
+
+
+def of_an_imported_list():
+    from app.core import KEPT
+
+    KEPT[0] = 1
+
+
+def by_a_method():
+    Registry().add("x")
+
+
+def of_a_field():
+    Fields().rows[0] = 1
+
+
+def of_a_model():
+    Model().rows[0] = 1
+
+
+def bound_by_a_function():
+    Bound().rows[0] = 1
+
+
+def in_a_local_class():
+    class Local:
+        rows = [0]
+
+    Local().rows[0] = 1
+"#;
+    let shared = "global-state";
+    let p = assert_reasons(
+        "runs_class_attributes",
+        "",
+        core,
+        &[
+            ("Registry.add", "global-state mutates-params"),
+            ("Registry.grow", "mutates-params"),
+            ("Own.put", "mutates-params"),
+            ("OwnInBase.put_here", "mutates-params"),
+            ("Base.put", "mutates-params"),
+            ("added", shared),
+            ("named", shared),
+            ("by_key", shared),
+            ("of_constants", ""),
+            ("through_the_class", shared),
+            ("of_an_imported_list", shared),
+            ("by_a_method", shared),
+            ("bind", ""),
+            ("of_a_field", ""),
+            ("of_a_model", ""),
+            ("bound_by_a_function", ""),
+            ("in_a_local_class", ""),
+        ],
+    );
+    let (_, stdout, _) = p.check(&["--output-format", "concise"]);
+    for said in [
+        "`added` changes global state (`Child`)",
+        "`of_an_imported_list` changes global state (a module global)",
+    ] {
+        assert!(stdout.contains(said), "{said}: {stdout}");
+    }
+}
+
+/// What a function gives where there is nothing to iterate, and the value it puts at every key,
+/// are what it was given.
+#[test]
+fn a_fallback_and_a_shared_value_are_handed_out() {
+    let core = r#"import functools
+
+
+class Row:
+    done = False
+
+
+def value(row):
+    rows = dict.fromkeys(("a", "b"), row)
+    rows["a"].done = True
+
+
+def key(names):
+    rows = dict.fromkeys(names, Row())
+    rows["a"].done = True
+
+
+def keys(rows):
+    for row in dict.fromkeys(rows):
+        row.done = True
+
+
+def least(rows, row):
+    min(rows, default=row).done = True
+
+
+def least_of_new(row):
+    min([], default=row).done = True
+
+
+def least_or_new(rows):
+    min([[rows]], default=[])[:] = []
+
+
+def total(lists, items):
+    sum(lists, start=items)[:] = []
+
+
+def total_by_place(lists, items):
+    sum(lists, items)[:] = []
+
+
+def total_of_new(lists):
+    sum(lists, start=[])[:] = []
+
+
+def reduced(rows, row):
+    functools.reduce(lambda a, b: a, rows, initial=row).done = True
+"#;
+    let changes = "mutates-params";
+    let p = assert_reasons(
+        "runs_fallbacks",
+        "",
+        core,
+        &[
+            ("value", changes),
+            ("key", ""),
+            ("keys", changes),
+            ("least", changes),
+            ("least_of_new", changes),
+            ("least_or_new", ""),
+            ("total", changes),
+            ("total_by_place", changes),
+            ("total_of_new", ""),
+            ("reduced", changes),
+        ],
+    );
+    let functions = inspected(&p);
+    let changed = |name: &str| -> Vec<&str> {
+        let mut all = functions.iter();
+        let function = all.find(|f| f["function"]["qualname"] == name).unwrap();
+        let params = function["changes"]["params"].as_array().unwrap().iter();
+        params.map(|p| p["param"].as_str().unwrap()).collect()
+    };
+    assert_eq!(changed("least"), ["rows", "row"]);
+    assert_eq!(changed("total"), ["items"]);
+    assert_eq!(changed("reduced"), ["rows", "row"]);
+}
+
+/// A function of the library that an API runs gets the arguments by keyword, and those a
+/// `functools.partial` object holds, as when the code calls it.
+#[test]
+fn a_library_function_an_api_runs_gets_every_argument() {
+    let core = r#"import atexit
+import functools
+import locale
+import threading
+
+
+def by_name():
+    atexit.register(locale.setlocale, locale.LC_TIME, locale="C")
+
+
+def by_place():
+    atexit.register(locale.setlocale, locale.LC_TIME, "C")
+
+
+def only_reads():
+    atexit.register(locale.setlocale, locale.LC_TIME)
+
+
+def held():
+    atexit.register(functools.partial(locale.setlocale, locale.LC_TIME, "C"))
+
+
+def held_by_name():
+    atexit.register(functools.partial(locale.setlocale, locale=None), locale.LC_TIME)
+
+
+def held_and_given():
+    atexit.register(functools.partial(locale.setlocale, locale.LC_TIME), "C")
+
+
+def held_and_reads():
+    atexit.register(functools.partial(locale.setlocale, locale.LC_TIME))
+
+
+def held_and_replaced(options):
+    atexit.register(functools.partial(locale.setlocale, locale=None), **options)
+
+
+def on_a_thread():
+    threading.Thread(
+        target=locale.setlocale, args=(locale.LC_TIME,), kwargs={"locale": "C"}
+    ).start()
+
+
+def on_a_thread_with(options):
+    threading.Thread(
+        target=locale.setlocale, args=(locale.LC_TIME,), kwargs={**options}
+    ).start()
+"#;
+    let sets = "global-state";
+    assert_reasons(
+        "runs_every_argument",
+        "",
+        core,
+        &[
+            ("by_name", sets),
+            ("by_place", sets),
+            ("only_reads", ""),
+            ("held", sets),
+            ("held_by_name", ""),
+            ("held_and_given", sets),
+            ("held_and_reads", ""),
+            ("held_and_replaced", sets),
+            ("on_a_thread", "global-state thread_start"),
+            ("on_a_thread_with", "global-state thread_start"),
         ],
     );
 }

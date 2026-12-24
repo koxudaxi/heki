@@ -660,13 +660,9 @@ fn param_change_lines(
     p: &ParamChangeInfo,
     listed: impl Fn(&String) -> bool,
 ) -> Vec<(String, String)> {
-    let how = if p.direct {
-        p.at.as_ref().map_or_else(
-            || "directly".to_owned(),
-            |at| format!("directly: {}", s.path_line(&at.path, at.line)),
-        )
-    } else {
-        inline_chain(s, &p.chain, p.at.as_ref())
+    let how = match &p.at {
+        Some(at) if p.direct => format!("directly: {}", s.path_line(&at.path, at.line)),
+        at => inline_chain(s, &p.chain, at.as_ref()),
     };
     let mut lines = Vec::new();
     for what in p.what.iter().filter(|w| !listed(w)) {

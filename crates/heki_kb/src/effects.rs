@@ -375,21 +375,18 @@ mod tests {
     /// constructor of a client is the one that does no I/O and is not `[]`.
     #[test]
     fn an_async_row_names_its_category() {
-        let mut uncategorized = Vec::new();
-        for row in raw_rows() {
-            let Some(effects) = row.get("effects").filter(|_| is_true(&row, "async_safe")) else {
-                continue;
-            };
-            let kinds: Vec<ExecEffectKind> = (effects.as_array().unwrap().iter())
+        let says = |k: ExecEffectKind| {
+            k.is_category() || k.category().is_some() || k == UnpooledClientAlloc
+        };
+        let is_categorized = |row: &toml::Table| {
+            let effects = row.get("effects").and_then(toml::Value::as_array);
+            let mut kinds = (effects.into_iter().flatten())
                 .map(|e| ExecEffectKind::from_kb_name(e.as_str().unwrap()).unwrap())
-                .collect();
-            let says = |k: &ExecEffectKind| {
-                k.is_category() || k.category().is_some() || *k == UnpooledClientAlloc
-            };
-            if !kinds.is_empty() && !kinds.iter().any(says) && !runs_a_callable(&row) {
-                uncategorized.push(row["symbol"].to_string());
-            }
-        }
-        assert!(uncategorized.is_empty(), "{uncategorized:?}");
+                .peekable();
+            kinds.peek().is_none() || kinds.any(says) || runs_a_callable(row)
+        };
+        let mut rows = raw_rows();
+        rows.retain(|row| is_true(row, "async_safe") && !is_categorized(row));
+        assert!(rows.is_empty(), "{rows:?}");
     }
 }

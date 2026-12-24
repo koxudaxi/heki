@@ -26,9 +26,6 @@ pub(super) struct ObjectAt<'a> {
     /// Every object older than the call is a root ([`crate::OuterState`]), found along
     /// [`Extractor::object_steps`]; else only what a global or a closure cell holds.
     pub outer: bool,
-    /// The object of a parameter is a root too. A change of one the facts of the parameters
-    /// ([`crate::EffectSummary::mutates_params`]) hold leaves it out.
-    pub params: bool,
 }
 
 impl<'a> ObjectAt<'a> {
@@ -39,16 +36,13 @@ impl<'a> ObjectAt<'a> {
             depth: 0,
             key: None,
             outer: false,
-            params: false,
         }
     }
 
-    /// This object, with every object older than the call as roots, those of the parameters
-    /// when `params`.
-    pub fn outer(self, params: bool) -> Self {
+    /// This object, with every object older than the call as roots.
+    pub fn outer(self) -> Self {
         Self {
             outer: true,
-            params,
             ..self
         }
     }
@@ -303,19 +297,17 @@ impl<'a> Extractor<'a> {
                     return;
                 };
                 let unpacked = star_from.and_then(|i| args.get(usize::from(i)));
-                // `sum(rows, start=[])` is `sum(rows, [])`.
-                let start = kwargs.iter().filter(|k| k.0.as_deref() == Some("start"));
-                let args: Vec<VarId> = args.iter().copied().chain(start.map(|k| k.1)).collect();
                 let recv = match kind {
                     InstKind::MethodCall { recv, .. } => Some(*recv),
                     _ => None,
                 };
-                for (how, v) in consumption::handed_out(symbol, recv, &args) {
+                for (how, v) in consumption::handed_out(symbol, recv, args, kwargs) {
                     let from = match how {
                         HandsOut::Same => Some(at.held_by(v)),
                         HandsOut::Item => Some(at.part_of(v, None)),
                         HandsOut::Argument => at.put(PutIn::at(v, None)),
                         HandsOut::Items => at.among(v),
+                        HandsOut::Keys => at.among(v).filter(|_| at.key.is_none()),
                         HandsOut::ItemsOfItems => at.among(v).map(|at| at.part_of(v, None)),
                     };
                     // `f(*xs)` passes the items of `xs`.

@@ -64,13 +64,11 @@ impl Extractor<'_> {
             };
             return Some(self.in_party_object(symbol, call, (callable, party)));
         }
-        let row = kb.starts(symbol)?;
+        // What a coroutine or a future does counts where it is made.
+        let row = kb.starts(symbol).filter(|row| !row.takes_coroutine)?;
         let target = row.target.as_ref()?;
         let callable = passed(target.arg, &target.param)?;
-        // A coroutine and a future are no functions: what they do counts where it is made.
-        let known = !self.takes_future(row, &call.passed())
-            && !matches!(self.callable_callee(callable).0, Callee::Unresolved);
-        known.then(|| Kept {
+        Some(Kept {
             awaited: true,
             ..kept(target.arg, callable, false)
         })

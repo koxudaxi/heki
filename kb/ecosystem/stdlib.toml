@@ -9636,31 +9636,37 @@ ends = ["shutdown", "__exit__"]
 symbol = "asyncio.create_task"
 party = "task"
 target = { arg = 0, param = "coro" }
+takes_coroutine = true
 
 [[starts]]
 symbol = "asyncio.ensure_future"
 party = "task"
 target = { arg = 0, param = "coro_or_future" }
+takes_coroutine = true
 
 [[starts]]
 symbol = "asyncio.TaskGroup.create_task"
 party = "task"
 target = { arg = 0, param = "coro" }
+takes_coroutine = true
 
 [[starts]]
 symbol = "asyncio.AbstractEventLoop.create_task"
 party = "task"
 target = { arg = 0, param = "coro" }
+takes_coroutine = true
 
 [[starts]]
 symbol = "asyncio.BaseEventLoop.create_task"
 party = "task"
 target = { arg = 0, param = "coro" }
+takes_coroutine = true
 
 [[starts]]
 symbol = "asyncio.run_coroutine_threadsafe"
 party = "task"
 target = { arg = 0, param = "coro" }
+takes_coroutine = true
 
 # A worker thread the call waits for, once its coroutine is awaited.
 

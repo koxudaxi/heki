@@ -171,9 +171,8 @@ impl Reach<'_> {
     pub(super) fn carrying(&self, holds: &Holds, held: Carried, bit: u64) -> Vec<CallHop> {
         let mut next: FxHashMap<Carried, (Carried, usize)> = FxHashMap::default();
         let givers = |to: Carried, out: &mut Vec<Carried>| {
-            let (node, Some((param, copied))) = to else {
-                return;
-            };
+            let (node, held) = to;
+            let (param, copied) = held.expect("the walk stops where nothing hands it on");
             for (e, handed) in &holds.into[node] {
                 let from = self.edges[*e].from;
                 let gives = |giver: &Option<(u8, bool)>| {

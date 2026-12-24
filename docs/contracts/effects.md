@@ -179,6 +179,8 @@ does so gives its caller a result it does not return:
 - the object a module's name holds, changed in place (`REGISTRY[key] = value`,
   `sys.path.append(d)`), also by a function it is handed to (`add_to(REGISTRY)`).
 - an attribute of a class (`Config.level = 2`, or a write through `cls` in a classmethod).
+- what an attribute of a class holds, also through an instance (`self.entries[key] = 1`), where the
+  class body binds the name (`entries = {}`) and no method gives the instance its own.
 - an object another function keeps and returns (`find(key).done = True` where `find` returns an
   item of a table), also one that a coroutine gives, a generator yields, or a new list holds
   (`for user in active_users(): user.seen = True`). The report says `an object it neither makes

@@ -5,13 +5,10 @@ use super::object_steps::ObjectAt;
 use super::{BLOCKING_EFFECTS, Extractor, Passed, container_mutator};
 use crate::environment::{self, AccessKind, ExternalAccess};
 use crate::resolver::BoundArg;
-use crate::starts::PartyStart;
 use crate::{Runner, guards};
 use heki_ast::Span;
 use heki_ir::{BlockId, VarId};
-use heki_kb::{
-    EcosystemEntry, EnvironmentAccess, ExecEffectKind, OffloadsTo, Party, ProcessStateWrite,
-};
+use heki_kb::{EcosystemEntry, EnvironmentAccess, ExecEffectKind, OffloadsTo, ProcessStateWrite};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -114,7 +111,7 @@ impl Extractor<'_> {
             && container_mutator(&method)
         {
             // No fact of the parameters holds this change.
-            (self.outer_changes).push((ObjectAt::by(recv).outer(true), span));
+            (self.outer_changes).push((ObjectAt::by(recv).outer(), None, span));
         }
     }
 
@@ -157,8 +154,6 @@ impl Extractor<'_> {
             );
             let chain = vec![Arc::new(self.hop(fqn.clone(), self.f.span))];
             self.summary.add_way(e, Vec::new(), false, chain, true);
-            let declared = |party| PartyStart::declared(party, fqn.clone(), self.f.span);
-            (self.summary.party_starts).extend(Party::started_by(e).map(declared));
         }
         if let Some(k) = entry.offloads_blocking_arg {
             let static_method = self

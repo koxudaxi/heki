@@ -2420,16 +2420,16 @@ fn changes_made_in(
     let wanted = |state: &SharedState| every || state.is_change_of(cell);
     let direct = chain.is_empty();
     let made = |state: &SharedState, chain: Vec<Hop>, at: Location, direct: bool| {
-        let (name, cell_of, cell) = match state {
-            SharedState::Global(name) if !name.is_empty() => (name.clone(), None, None),
-            SharedState::Cell(c) => (
-                c.name.clone(),
-                Some(format!("{}.{}", func.module, c.owner)),
-                Some(c.clone()),
-            ),
-            _ => return None,
+        let cell = match state {
+            SharedState::Cell(c) => Some(c),
+            _ => None,
         };
-        Some(MadeChange {
+        let name = match state {
+            SharedState::Global(name) => name.clone(),
+            _ => cell.map_or_else(String::new, |c| c.name.clone()),
+        };
+        let cell_of = cell.map(|c| format!("{}.{}", func.module, c.owner));
+        (!name.is_empty()).then(|| MadeChange {
             change: GlobalChange {
                 name,
                 cell_of,
@@ -2437,7 +2437,7 @@ fn changes_made_in(
                 chain,
                 at,
             },
-            cell,
+            cell: cell.cloned(),
         })
     };
     let path = index.file_of(func).expect("summarized");

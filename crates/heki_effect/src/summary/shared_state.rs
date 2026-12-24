@@ -13,7 +13,13 @@ use heki_ast::Span;
 use heki_ir::walk::{Answer, Budget, Closure, Def, Join, KeySet, Use, Visit, reach};
 use heki_ir::{BlockId, InstKind, IrFunction, Terminator, VarId};
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::iter::repeat;
+
+/// How many states the variables of a function that nested functions read may be said to hold,
+/// all of which each call of one is handed. Of a variable past them, heki does not know the
+/// objects.
+const HELD_IN_CELLS: usize = 64;
 
 impl<'a> Extractor<'a> {
     /// The module globals and closure cells the object `at` may be reached from: the
@@ -89,12 +95,17 @@ impl<'a> Extractor<'a> {
             // What `*args` and `**kwargs` bind is new, not what it holds.
             let packs =
                 (self.f.params.get(usize::from(p))).is_some_and(|p| p.is_vararg || p.is_kwarg);
-            let counts = at.params && (at.is_below() || !packs);
-            return counts.then_some(Root::Param(p, at.is_below()));
+            return (at.is_below() || !packs).then_some(Root::Param(p, at.is_below()));
         };
         let kind = &self.f.block(b).insts[i as usize].kind;
         if matches!(kind, InstKind::Import { .. }) || self.names_library(kind) {
             return Some(Root::Named(v));
+        }
+        if let InstKind::AttrLoad { obj, attr, .. } = kind
+            && let Some(Val::Inst(class, _)) = self.val(*obj).map(Val::closed)
+            && self.cx.project.instances_share(class, attr)
+        {
+            return Some(Root::Class(*obj));
         }
         let hands_out = self.construction(kind).is_none()
             && self.part_handed_back(kind).is_none()
@@ -169,6 +180,9 @@ impl<'a> Extractor<'a> {
     fn root_states(&self, root: Root<'_>) -> Vec<SharedState> {
         let name = |v: VarId| match self.val(v).map(Val::closed) {
             Some(Val::Class(fqn) | Val::Ref(fqn)) => Some(self.cx.project.canonical(fqn)),
+            Some(Val::Inst(class, _)) if matches!(root, Root::Class(_)) => {
+                Some(self.cx.project.canonical(class))
+            }
             _ => None,
         };
         let one = match root {
@@ -208,23 +222,15 @@ impl<'a> Extractor<'a> {
     pub(super) fn change_state(&mut self, state: SharedState, span: Span) {
         for outer in self.state_depths() {
             if !outer {
-                self.changes_named_state(std::slice::from_ref(&state));
+                match &state {
+                    SharedState::Cell(cell) => {
+                        self.summary.shared_state_mut().cells.push(cell.clone());
+                    }
+                    _ => self.changes_a_global(),
+                }
             }
             let f = self.summary.shared_state_mut();
             f.changed_mut(outer).push((state.clone(), span));
-        }
-    }
-
-    /// What a change of `states`, held by a global or a closure cell, says of the function.
-    fn changes_named_state(&mut self, states: &[SharedState]) {
-        for state in states {
-            match state {
-                SharedState::Global(_) => self.changes_a_global(),
-                SharedState::Cell(cell) => {
-                    self.summary.shared_state_mut().cells.push(cell.clone());
-                }
-                _ => {}
-            }
         }
     }
 
@@ -376,19 +382,25 @@ impl<'a> Extractor<'a> {
         let here = callee.module == self.key.module;
         let shared = |(f, ..): &(&IrFunction, _, _)| here && nests(func_qualname(f), parent);
         let shared = self.cells().filter(shared).count();
+        let whole = |state| GivenState {
+            state,
+            below: false,
+        };
         let held = self.held_in_cells.get_or_init(|| {
             let bound = crate::infer::cell_bindings(self.f);
-            let mut held = Vec::new();
+            let mut held: Vec<(usize, u8, GivenState)> = Vec::new();
             for (at, (f, name, param)) in self.cells().enumerate() {
-                match bound.get(name).filter(|_| f.id == self.f.id) {
-                    Some(vars) => {
-                        let given = vars.iter().flat_map(|v| self.given_states(*v, true));
-                        held.extend(given.map(|given| (at, param, given)));
-                    }
-                    None => {
-                        let below = false;
-                        let state = SharedState::Param { param, below };
-                        held.push((at, param, GivenState { state, below }));
+                let (own, below) = (f.id == self.f.id, false);
+                let mut given: BTreeSet<GivenState> = match bound.get(name).filter(|_| own) {
+                    Some(vars) => (vars.iter().flat_map(|v| self.given_states(*v, true))).collect(),
+                    None => [whole(SharedState::Param { param, below })].into(),
+                };
+                if held.len() + given.len() > HELD_IN_CELLS {
+                    given = [whole(SharedState::Elsewhere(None))].into();
+                }
+                for given in given {
+                    if !held.iter().any(|(_, p, g)| (*p, g) == (param, &given)) {
+                        held.push((at, param, given));
                     }
                 }
             }
@@ -399,11 +411,7 @@ impl<'a> Extractor<'a> {
             (shared_with.map(|(_, param, given)| (*param, given.clone()))).collect();
         if !here || !nests(parent, &self.key.qualname) {
             let others = HandedState::CELLS.skip(shared);
-            let unknown = GivenState {
-                state: SharedState::Elsewhere(None),
-                below: false,
-            };
-            handed.extend(others.map(|param| (param, unknown.clone())));
+            handed.extend(others.map(|param| (param, whole(SharedState::Elsewhere(None)))));
         }
         handed
     }
@@ -411,17 +419,16 @@ impl<'a> Extractor<'a> {
     /// Hand the first iterable of a comprehension or generator expression to its own function,
     /// `child`.
     pub(super) fn hand_iterable(&mut self, child: &Callee, iterable: VarId, site: Span) {
-        let Callee::Project(funcs, _) = child else {
-            return;
-        };
-        if !self.opt_in.outer_state {
-            return;
-        }
-        let handed = self.handed(true, site, &funcs[0], None, &[(0, iterable)]);
-        if !handed.is_empty() {
-            if let Some(CallTarget::Project(made)) = self.sites.last_mut().map(|s| &mut s.target) {
-                made.iter_mut().for_each(|bc| bc.new_params &= !1);
+        let handed = match child {
+            Callee::Project(funcs, _) if self.opt_in.outer_state => {
+                self.handed(true, site, &funcs[0], None, &[(0, iterable)])
             }
+            _ => Vec::new(),
+        };
+        if !handed.is_empty()
+            && let Some(CallTarget::Project(made)) = self.sites.last_mut().map(|s| &mut s.target)
+        {
+            made.iter_mut().for_each(|bc| bc.new_params &= !1);
             (self.summary.shared_state_mut().handed_mut(true)).extend(handed);
         }
     }
@@ -431,7 +438,7 @@ impl<'a> Extractor<'a> {
     fn given_states(&self, var: VarId, outer: bool) -> Vec<GivenState> {
         let given = |below: bool| {
             let at = match outer {
-                true => ObjectAt::by(var).outer(true).or_below(below),
+                true => ObjectAt::by(var).outer().or_below(below),
                 false => ObjectAt::by(var),
             };
             let states = self.shared_states(at).into_iter();
@@ -527,8 +534,10 @@ impl<'a> Extractor<'a> {
     pub(super) fn change_object(&mut self, var: VarId, span: Span) {
         let at = ObjectAt::by(var);
         if self.opt_in.outer_state {
-            let unseen = !self.param_alias.contains_key(&var);
-            self.outer_changes.push((at.outer(unseen), span));
+            // The facts of the parameters ([`crate::EffectSummary::mutates_params`]) hold the
+            // change of this one, but of no object the function put in it.
+            let held = self.param_alias.get(&var).map(|(param, _)| *param);
+            self.outer_changes.push((at.outer(), held, span));
         }
         if self.opt_in.shared_state {
             let reached = self.reached_state(at);
@@ -556,8 +565,9 @@ impl<'a> Extractor<'a> {
     pub(super) fn add_object_changes(&mut self) {
         // An answer kept while the body was read may miss what the calls after it give.
         self.roots = Closure::new();
-        for (at, span) in std::mem::take(&mut self.outer_changes) {
-            let states = self.shared_states(at).into_iter();
+        for (at, held, span) in std::mem::take(&mut self.outer_changes) {
+            let unseen = |state: &SharedState| !matches!(state, SharedState::Param { param, .. } if Some(*param) == held);
+            let states = self.shared_states(at).into_iter().filter(unseen);
             let changed = states.map(|state| (state, span));
             (self.summary.shared_state_mut().changed_mut(true)).extend(changed);
         }
@@ -694,7 +704,7 @@ pub(super) enum Root<'a> {
     Cell(&'a str),
     /// What an import of the function binds, or a member of the library, by its name.
     Named(VarId),
-    /// The class object the value is.
+    /// The class object the value is, or the class of the instance it is.
     Class(VarId),
     /// The result of the call at this place of a function that may hand out an object it did
     /// not make ([`SharedState::Elsewhere`]), or an object below it.

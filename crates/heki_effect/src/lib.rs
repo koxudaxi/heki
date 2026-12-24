@@ -5463,11 +5463,10 @@ impl ProjectIndex {
             return None;
         }
         self.delivery(site, callee).or_else(|| {
-            let later = match site.role {
-                SiteRole::Call => true,
+            let later = match &site.role {
                 // The callee it is passed to does not iterate the generator, but got it.
                 SiteRole::Through { iterated, .. } => callee.is_generator && !iterated,
-                SiteRole::Iterate | SiteRole::Return => false,
+                role => *role == SiteRole::Call,
             };
             later.then(|| Delivery {
                 from: callee.body_facts(),

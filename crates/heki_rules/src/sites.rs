@@ -191,12 +191,8 @@ impl<'a> CheckContext<'a> {
         }
     }
 
-    /// The reference sites of every summarized function ([`reference_sites_by_caller`]), as
-    /// [`Self::sites_by_caller`] keeps the call sites.
-    pub fn reference_sites_by_caller(&self) -> Cow<'a, SitesByCaller<'a>> {
-        match self.sites {
-            Some(shared) => Cow::Borrowed(&shared.references),
-            None => Cow::Owned(reference_sites_by_caller(self.index)),
-        }
+    /// The reference sites of every summarized function ([`reference_sites_by_caller`]).
+    pub fn reference_sites_by_caller(&self) -> SitesByCaller<'a> {
+        reference_sites_by_caller(self.index)
     }
 }

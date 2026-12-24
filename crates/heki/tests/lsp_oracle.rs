@@ -4962,11 +4962,15 @@ fn steps_whose_objects() -> Vec<Step> {
         "from pkg.obj_fill import fill\n\n\ndef pass_on(rows):\n    return fill(rows)\n";
     const HAND: &str =
         "from pkg.obj_pass import pass_on\n\nKEPT = [[0]]\n\n\ndef hand():\n    pass_on(KEPT)\n";
+    const TABLE: &str = "class Table:\n    rows = []\n";
+    const ROWS: &str = "from pkg.obj_table import Table\n\n\nclass Rows(Table):\n    def __init__(self):\n        self.rows = []\n";
+    const PUT: &str =
+        "from pkg.obj_table import Table\n\n\ndef put(table: Table):\n    table.rows.append(1)\n";
     const RUNS: Reported = &[(5, "EFF201")];
     const MARKS: Reported = &[(6, "EFF201")];
     const HANDS: Reported = &[(7, "EFF201")];
     let config = format!(
-        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"state\"\nscopes = [\"pkg.obj_use.*\", \"pkg.obj_run.*\", \"pkg.obj_mark.*\", \"pkg.obj_hand.*\"]\nforbid = [\"global-state\"]\n"
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"state\"\nscopes = [\"pkg.obj_use.*\", \"pkg.obj_run.*\", \"pkg.obj_mark.*\", \"pkg.obj_hand.*\", \"pkg.obj_put.*\"]\nforbid = [\"global-state\"]\n"
     );
     let create = |rel: &'static str, text: &str| Action::Create(rel, text.to_owned());
     let changes = LEAF.replace("b[0]", "a[0]");
@@ -5065,8 +5069,37 @@ fn steps_whose_objects() -> Vec<Step> {
         )
         .reported("pkg/obj_run.py", RUNS),
         Step::new(
+            "a function changes a list the class body of another file binds",
+            vec![
+                create("pkg/obj_table.py", TABLE),
+                create("pkg/obj_put.py", PUT),
+            ],
+        )
+        .reported("pkg/obj_put.py", RUNS),
+        Step::new(
+            "a subclass in a third file gives each instance its own",
+            vec![create("pkg/obj_rows.py", ROWS)],
+        )
+        .reported("pkg/obj_put.py", &[]),
+        Step::new(
+            "the subclass no longer does",
+            vec![save(
+                "pkg/obj_rows.py",
+                &ROWS.replace("self.rows = []", "self.size = 0"),
+            )],
+        )
+        .reported("pkg/obj_put.py", RUNS),
+        Step::new(
+            "the class body only annotates the list",
+            vec![save("pkg/obj_table.py", &TABLE.replace(" = []", ": list"))],
+        )
+        .reported("pkg/obj_put.py", &[]),
+        Step::new(
             "the files and the contracts are restored",
             vec![
+                Action::Delete("pkg/obj_rows.py"),
+                Action::Delete("pkg/obj_put.py"),
+                Action::Delete("pkg/obj_table.py"),
                 Action::Delete("pkg/obj_hand.py"),
                 Action::Delete("pkg/obj_pass.py"),
                 Action::Delete("pkg/obj_fill.py"),

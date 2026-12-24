@@ -12,12 +12,8 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
-/// A `forbid` token: the effects it forbids, and the facts of another kind.
-struct Token {
-    name: &'static str,
-    effects: &'static [ExecEffectKind],
-    facts: &'static [Fact],
-}
+/// A `forbid` token: its name, the effects it forbids, and the facts of another kind.
+type Token = (&'static str, &'static [ExecEffectKind], &'static [Fact]);
 
 /// What a boundary can forbid besides the effects of calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -32,36 +28,20 @@ pub(crate) enum Fact {
     Access(CatalogToken),
 }
 
-const fn effects(name: &'static str, effects: &'static [ExecEffectKind]) -> Token {
-    Token {
-        name,
-        effects,
-        facts: &[],
-    }
-}
-
-const fn facts(name: &'static str, facts: &'static [Fact]) -> Token {
-    Token {
-        name,
-        effects: &[],
-        facts,
-    }
-}
-
 /// The `forbid` tokens of `[[tool.heki.effect-boundaries]]`.
 const FORBID_TOKENS: &[Token] = &[
-    effects("io", IO),
-    effects("net", &[ExecEffectKind::Net]),
-    effects("db", &[ExecEffectKind::Db]),
-    effects("fs", &[ExecEffectKind::Fs]),
-    effects("subprocess", &[ExecEffectKind::Subprocess]),
-    effects("spawns", SPAWNS),
-    facts("global-state", &[Fact::GlobalState]),
-    facts("unknown", &[Fact::Unknown]),
-    Token {
-        name: PURE,
-        effects: PURE_EFFECTS,
-        facts: &[
+    ("io", IO, &[]),
+    ("net", &[ExecEffectKind::Net], &[]),
+    ("db", &[ExecEffectKind::Db], &[]),
+    ("fs", &[ExecEffectKind::Fs], &[]),
+    ("subprocess", &[ExecEffectKind::Subprocess], &[]),
+    ("spawns", SPAWNS, &[]),
+    ("global-state", &[], &[Fact::GlobalState]),
+    ("unknown", &[], &[Fact::Unknown]),
+    (
+        PURE,
+        PURE_EFFECTS,
+        &[
             Fact::GlobalState,
             Fact::Unknown,
             Fact::MutatesParams,
@@ -70,33 +50,42 @@ const FORBID_TOKENS: &[Token] = &[
             Fact::Access(CatalogToken::WritesEnvironmentVariables),
             Fact::Access(CatalogToken::Nondeterminism),
         ],
-    },
-    effects("blocking", ExecEffectKind::BLOCKING),
-    effects("blocking-net", &[ExecEffectKind::BlockingNet]),
-    effects("blocking-db", &[ExecEffectKind::BlockingDb]),
-    effects("blocking-fs", &[ExecEffectKind::BlockingFs]),
-    effects("blocking-subprocess", &[ExecEffectKind::BlockingSubprocess]),
-    effects("blocking-sync", &[ExecEffectKind::BlockingSync]),
-    effects("sleep", &[ExecEffectKind::Sleep]),
-    facts("mutates-params", &[Fact::MutatesParams]),
-    facts(
+    ),
+    ("blocking", ExecEffectKind::BLOCKING, &[]),
+    ("blocking-net", &[ExecEffectKind::BlockingNet], &[]),
+    ("blocking-db", &[ExecEffectKind::BlockingDb], &[]),
+    ("blocking-fs", &[ExecEffectKind::BlockingFs], &[]),
+    (
+        "blocking-subprocess",
+        &[ExecEffectKind::BlockingSubprocess],
+        &[],
+    ),
+    ("blocking-sync", &[ExecEffectKind::BlockingSync], &[]),
+    ("sleep", &[ExecEffectKind::Sleep], &[]),
+    ("mutates-params", &[], &[Fact::MutatesParams]),
+    (
         CatalogToken::ReadsEnvironment.name(),
+        &[],
         &[Fact::Access(CatalogToken::ReadsEnvironment)],
     ),
-    facts(
+    (
         CatalogToken::ReadsEnvironmentVariables.name(),
+        &[],
         &[Fact::Access(CatalogToken::ReadsEnvironmentVariables)],
     ),
-    facts(
+    (
         CatalogToken::ImportProbes.name(),
+        &[],
         &[Fact::Access(CatalogToken::ImportProbes)],
     ),
-    facts(
+    (
         CatalogToken::WritesEnvironmentVariables.name(),
+        &[],
         &[Fact::Access(CatalogToken::WritesEnvironmentVariables)],
     ),
-    facts(
+    (
         CatalogToken::Nondeterminism.name(),
+        &[],
         &[Fact::Access(CatalogToken::Nondeterminism)],
     ),
 ];
@@ -190,7 +179,7 @@ impl Forbidden {
             ..Self::default()
         };
         for (position, name) in boundary.forbid.iter().enumerate() {
-            let Some(token) = FORBID_TOKENS.iter().find(|t| t.name == name) else {
+            let Some((_, effects, facts)) = FORBID_TOKENS.iter().find(|t| t.0 == name) else {
                 return Err(RuleConfigError::UnknownForbid {
                     boundary: boundary.name.clone(),
                     token: name.clone(),
@@ -198,10 +187,10 @@ impl Forbidden {
                     values: FORBID_NAMES.as_slice(),
                 });
             };
-            for &effect in token.effects {
+            for &effect in *effects {
                 forbidden.effects.entry(effect).or_insert(position);
             }
-            for &fact in token.facts {
+            for &fact in *facts {
                 forbidden.facts.entry(fact).or_insert(position);
             }
         }
@@ -256,10 +245,10 @@ impl Forbidden {
             self.effects.contains_key(e)
                 || (e.category()).is_some_and(|c| self.effects.contains_key(&c))
         };
-        FORBID_TOKENS.iter().any(|token| {
-            token.name == name
-                && token.effects.iter().all(forbids)
-                && token.facts.iter().all(|f| self.facts.contains_key(f))
+        FORBID_TOKENS.iter().any(|(token, effects, facts)| {
+            *token == name
+                && effects.iter().all(forbids)
+                && facts.iter().all(|f| self.facts.contains_key(f))
         })
     }
 
@@ -368,7 +357,7 @@ pub(crate) fn old_forbid(token: &str) -> Option<OldForbid> {
 
 /// The names of [`FORBID_TOKENS`].
 static FORBID_NAMES: LazyLock<Vec<&'static str>> =
-    LazyLock::new(|| FORBID_TOKENS.iter().map(|t| t.name).collect());
+    LazyLock::new(|| FORBID_TOKENS.iter().map(|t| t.0).collect());
 
 /// `UnknownForbid::expected`, built from [`FORBID_TOKENS`].
 static FORBID_EXPECTED: LazyLock<String> = LazyLock::new(|| {

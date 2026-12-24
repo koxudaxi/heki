@@ -3159,9 +3159,8 @@ fn add_handed_changes(
     t.change_shared_state(|f| {
         for state in changed {
             match state {
-                SharedState::Global(_) => f.globals = true,
                 SharedState::Cell(cell) => f.cells.push(cell.clone()),
-                _ => {}
+                _ => f.globals = true,
             }
         }
     });

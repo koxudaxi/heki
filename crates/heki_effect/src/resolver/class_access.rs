@@ -855,6 +855,27 @@ impl ProjectDecls {
         Self::facts_store_values(&facts, stores)
     }
 
+    /// Whether the instances of the project class `class` share the container they read as `attr`:
+    /// a class body binds it, and no code stores the name on an instance of a class theirs may be.
+    /// A base outside the project may give each instance its own.
+    pub(crate) fn instances_share(&self, class: &str, attr: &str) -> bool {
+        let class = self.canonical(class);
+        let own = |c: &String| {
+            self.class(c).is_some_and(|d| {
+                self.bound_on_instances(c, d, attr, Asker::Tests)
+                    || d.rebound_attrs.contains_key(attr)
+            })
+        };
+        let shared = |c: &String| {
+            let made = (self.class(c)?.named_attrs.get(attr)?.body_call).as_deref();
+            made.and_then(ContainerFamily::of)
+        };
+        !class.contains("<locals>")
+            && self.attr_read(&class, attr).unread_bases.is_empty()
+            && !self.value_classes(&class).iter().any(own)
+            && self.mro(&class).iter().find_map(shared).is_some()
+    }
+
     /// Whether storing or deleting `attr` on a value of the class `class` changes that
     /// instance's own attribute, or raises, on every class the value may be under R2: no class
     /// along their MROs defines `__setattr__` or `__delattr__`, binds `attr` to a property or to
