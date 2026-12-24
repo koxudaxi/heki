@@ -1955,6 +1955,10 @@ fn a_rule_right_in_under_70_percent_of_its_measured_reports_is_not_suggested() {
     }
     let block = report["config_toml"].as_str().unwrap();
     assert!(!block.contains("MUT112"), "{block}");
+    // A run that selects each of them has none to leave out.
+    let every = NOT_SUGGESTED.join(",");
+    let (_, out, _) = p.heki(&["recommend", "--all", "--extend-select", &every]);
+    assert!(!out.contains("Not suggested"), "{out}");
 }
 
 #[test]
@@ -2946,6 +2950,23 @@ invalidators = ["Index.refresh"]
     assert_eq!(
         reason(&r, &[]),
         "backend/main.py and main.py would each define module `main`"
+    );
+}
+
+#[test]
+fn the_text_counts_the_source_roots_past_the_first_ten() {
+    let p = Project::new("recommend_source_root_rows");
+    let mut main = String::new();
+    for i in 0..12 {
+        p.write(&format!("d{i}/m{i}.py"), "");
+        main.push_str(&format!("import m{i}\n"));
+    }
+    p.write("main.py", &main);
+    let (_, out, _) = p.heki(&["recommend", "--all"]);
+    assert_eq!(out.matches("\n  source root `d").count(), 10, "{out}");
+    assert!(
+        out.contains("\n  and 2 more source-root candidate(s)\n"),
+        "{out}"
     );
 }
 

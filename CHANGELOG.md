@@ -40,6 +40,7 @@ version, run `heki baseline upgrade` once
 
 ### Fixed
 
+- The commands `heki recommend` prints carry `--only-path`, `--only-private`, `--python`, `--discover-python` and `--no-discover-python` when the run has them. Before, `heki recommend --focus types --only-private` named a `--diff` command that also changed public functions.
 - The help of a question `heki init` cannot ask without a terminal names a command with the options of the run. Before, following it lost them.
 - `heki check --since REF` no longer stops at "No changed Python files" when the change only deletes or moves Python files, or edits only the configuration, an included file, the baseline or an ignore file.
 - `heki check --update-baseline` keeps an entry that a heuristic report matches when the run does not show the report. Before, the update removed the entry, and the next run with `--heuristic` reported the code as a regression. A run without `--update-baseline` no longer notes that such an entry can shrink.
