@@ -53,7 +53,7 @@ use patterns::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use shared_walk::SharedWalk;
 pub use shared_walk::UnjudgedImporters;
-pub(crate) use shared_walk::unjudged_importers;
+pub(crate) use shared_walk::{judged, unjudged_importers};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use tier::{leave_open, when_text};
@@ -562,6 +562,24 @@ impl<'c> ImportContracts<'c> {
         out
     }
 
+    /// The contracts that walk what their importers import.
+    fn walking(&self) -> Vec<usize> {
+        (0..self.contracts.len())
+            .filter(|&c| self.contracts[c].reach != Reach::Statement)
+            .collect()
+    }
+
+    /// By contract, the modules of `graph` it judges, ascending.
+    fn importers_in(&self, graph: &ImportGraph<'_>) -> Vec<Vec<u32>> {
+        let mut judged = vec![Vec::new(); self.contracts.len()];
+        for m in 0..graph.module_count() {
+            for c in self.judging(graph.name(ModuleRef::Project(m))) {
+                judged[c].push(m);
+            }
+        }
+        judged
+    }
+
     /// The contracts whose importers `importer` is, exempt or not, ascending.
     fn importing(&self, importer: &str) -> Vec<usize> {
         let (index, owners) = &self.importers;
@@ -937,6 +955,18 @@ enum Findings<'b> {
 struct Holders(FxHashMap<u32, usize>, usize);
 
 impl Holders {
+    /// The holders of the modules `importers` of `graph`.
+    fn of(graph: &ImportGraph<'_>, importers: &[u32]) -> Self {
+        let mut held = FxHashMap::default();
+        for &m in importers {
+            let packages = graph.parents(ModuleRef::Project(m)).into_iter();
+            for h in packages.filter_map(ModuleRef::project).chain([m]) {
+                *held.entry(h).or_default() += 1;
+            }
+        }
+        Self(held, importers.len())
+    }
+
     fn of_any(&self, k: ModuleRef) -> bool {
         k.project().is_some_and(|k| self.0.contains_key(&k))
     }
@@ -1140,25 +1170,22 @@ pub(crate) fn imp201_imp202(
         graph: &graph,
         out,
     };
-    for (c, contract) in contracts.contracts.iter().enumerate() {
-        if contract.reach == Reach::Statement
-            || !ids.iter().any(|&m| {
-                contracts
-                    .judging(graph.name(ModuleRef::Project(m)))
-                    .contains(&c)
-            })
-        {
-            continue;
-        }
-        if contract.marks.allowed.is_on() || contracts.judges_pairs(c) {
+    let mut walking = contracts.walking();
+    let importers = (!walking.is_empty()).then(|| contracts.importers_in(&graph));
+    let importers = importers.unwrap_or_default();
+    let checked = |m: u32| ids.binary_search(&m).is_ok();
+    walking.retain(|&c| importers[c].iter().any(|&m| checked(m)));
+    for &c in &walking {
+        if contracts.contracts[c].marks.allowed.is_on() || contracts.judges_pairs(c) {
             let probe = bare
                 .as_ref()
                 .or(unmarked.as_ref())
                 .expect("marking builds unmarked contracts");
-            mark_walked_allowances(cx, (&contracts, probe, bare.as_ref()), &graph, c, &ids);
+            let judged = (&contracts, probe, bare.as_ref());
+            mark_walked_allowances(cx, judged, &graph, (c, &importers[c]), &ids);
         }
-        reporting.judge_walks(c, last + 1, &|m| ids.binary_search(&m).is_ok(), true);
     }
+    reporting.judge_walks((&walking, &importers), last + 1, &checked, true);
     if let Some(bare) = &bare {
         mark_exempt_importers(cx, &contracts, bare, &graph, &ids);
     }
@@ -1463,49 +1490,6 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         }
     }
 
-    /// The walks of the `reach` contract `c` from its importers before the module `end`, in the
-    /// order of the modules, each reported when `checked` holds its importer. They share one
-    /// budget, as `heki check` and the language server both ask them: a walk after the last
-    /// checked module changes no answer before it. Past the budget, the importers left are not
-    /// judged: they are given back, after the importers judged.
-    fn judge_walks(
-        &mut self,
-        c: usize,
-        end: u32,
-        checked: &dyn Fn(u32) -> bool,
-        need_cuts: bool,
-    ) -> (Vec<u32>, Vec<u32>) {
-        let graph = self.graph;
-        let cut_tables = (need_cuts && self.contracts.contracts[c].reach == Reach::ImportTime)
-            .then(|| graph.budget("import_cut_tables"));
-        let shared = SharedWalk::of(
-            self,
-            c,
-            &graph.budget("import_reach_tables"),
-            cut_tables.as_ref(),
-        );
-        let budget = graph.budget("import_boundaries");
-        let (mut judged, mut left) = (Vec::new(), Vec::new());
-        for m in 0..end {
-            if !(self.contracts.judging(graph.name(ModuleRef::Project(m)))).contains(&c) {
-                continue;
-            }
-            // One budget for the searches of an importer's reports: past it, a report has the
-            // contract's help alone. It is the importer's own, as only its check spends it.
-            let cut_budget = checked(m).then(|| graph.budget("import_cuts"));
-            let findings = cut_budget
-                .as_ref()
-                .map_or(Findings::Skipped, Findings::Reported);
-            let done = shared.judge(self, c, m, &budget, findings);
-            if done {
-                judged.push(m);
-            } else {
-                left.push(m);
-            }
-        }
-        (judged, left)
-    }
-
     /// The walk of contract `c` from the importer `m`: every module a counted import of `m`
     /// leads to through the project's modules, each by a shortest chain, its findings judged as
     /// `findings` says. `false` when the walk ran out of `budget`.
@@ -1647,24 +1631,6 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 self.emit(c, m, first_site(&hops), &chain[1..], verdict, None);
             }
         }
-    }
-
-    /// The holders of the modules that contract `c` judges as importers.
-    fn holders(&self, c: usize) -> Holders {
-        let graph = self.graph;
-        let mut held = FxHashMap::default();
-        let mut importers = 0;
-        for m in (0..graph.module_count()).map(ModuleRef::Project) {
-            if self.contracts.judging(graph.name(m)).contains(&c) {
-                importers += 1;
-                for h in graph.parents(m).into_iter().chain([m]) {
-                    *held
-                        .entry(h.project().expect("a project module's packages"))
-                        .or_default() += 1;
-                }
-            }
-        }
-        Holders(held, importers)
     }
 
     /// Whether contract `c` does not allow the module `k` that a walk reaches, as `by` imports it

@@ -6,10 +6,12 @@ use crate::color::print_part;
 use crate::{CheckArgs, OutputFormat};
 use heki_ast::text::Sources;
 use heki_diagnostics::{
-    Cell, Certainty, Diagnostic, NoticeKind, RunNotice, Stylesheet, path_text, render, render_json,
+    Cell, Certainty, Diagnostic, NoticeKind, RunNotice, Stylesheet, WrittenContract, path_text,
+    render, render_json,
 };
 use heki_env::problem::INVALID_SYNTAX;
 use heki_env::{HekiConfig, Severity};
+use heki_rules::contract_view::reported_contracts;
 use heki_rules::project::FileError;
 use heki_rules::recommend;
 use std::borrow::Cow;
@@ -241,8 +243,9 @@ pub(crate) fn closing_lines(notes: [Option<String>; 3], passed: bool) {
 }
 
 /// After the summary of the full text format: where each reported rule is explained, one aligned
-/// row per rule: its code, its name, the `heki rule` command, and its page.
-pub(crate) fn rule_pages(diags: &[Diagnostic], styles: &Stylesheet) {
+/// row per rule: its code, its name, the `heki rule` command, and its page. Then what the reported
+/// contracts of `cfg` say of themselves, once for each however many reports it has.
+pub(crate) fn rule_pages(diags: &[Diagnostic], cfg: &HekiConfig, styles: &Stylesheet) {
     let rules: BTreeMap<&str, &str> = diags
         .iter()
         .map(|d| (d.rule_code.as_str(), d.rule_slug.as_str()))
@@ -265,6 +268,10 @@ pub(crate) fn rule_pages(diags: &[Diagnostic], styles: &Stylesheet) {
         })
         .collect();
     print_part(styles.rows(&rows));
+    print_part(WrittenContract::notes(
+        &reported_contracts(cfg, diags),
+        styles,
+    ));
 }
 
 /// After the summary of a text format: the reports it shows that do not fail the run at `fail_on`

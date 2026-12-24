@@ -185,11 +185,12 @@ $ uvx heki init --contracts high
 $ uvx heki check
 ```
 
-`heki init` writes a short `heki.toml` with at most three import [walls](https://heki.koxudaxi.dev/#walls-from-the-code) the
-code already keeps, denies suppression comments, and records today's reports and comments in a
-Ratchet baseline. From then on `heki check` fails on a new bug across files, a crossed wall, and a
-new `# type: ignore` or `# noqa`. Look over `heki.toml` before you commit it. Each wall is a decision
-once you keep it.
+`heki init` writes a short `heki.toml` with at most three contracts the code already keeps: import
+[walls](https://heki.koxudaxi.dev/#walls-from-the-code) first, and with fewer than three of them, one on who writes a shared
+attribute. It denies suppression comments and records today's reports and comments in a
+Ratchet baseline. From then on `heki check` fails on a new bug across files, a broken contract, and a
+new `# type: ignore` or `# noqa`. Look over `heki.toml` before you commit it. Each contract is a
+decision once you keep it.
 
 For a coding agent, this command also writes the heki section of `AGENTS.md` and installs the
 [Agent Skill](https://heki.koxudaxi.dev/coding-agents/#agent-skill-experimental) (experimental):
@@ -219,7 +220,8 @@ message = "Commit only through UnitOfWork.commit()."
 [Contracts](https://heki.koxudaxi.dev/contracts/) describes every kind of contract.
 
 `heki init --contracts high` enables the import walls it finds in the package structure, such as
-"in `app`, only `app.main` may import `app.api`", and `heki recommend --all` lists the other
+"in `app`, only `app.main` may import `app.api`". With fewer than three, it adds one contract on who
+may write a shared attribute. `heki recommend --all` lists the other
 contracts the code keeps today, with the evidence for each. Give `heki.toml` an owner in
 `CODEOWNERS`, so that a maintainer reviews every change to a wall.
 
@@ -442,8 +444,8 @@ $ heki check app/api.py
 ## Set up a repository: `heki init`
 
 `heki check` needs no configuration. In the second step, `heki init --contracts high` sets heki
-up in a repository. It writes `heki.toml` with the import walls the package structure already keeps,
-and a [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) of what `heki check` reports
+up in a repository. It writes `heki.toml` with at most three contracts the code already keeps, import
+walls first, and a [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) of what `heki check` reports
 now, so that only new reports fail. Run it in the project root after `heki check`:
 
 ```console
@@ -460,7 +462,7 @@ handler.py:4:5: EFF101 [error] `handler` runs the waiting call `time.sleep` on t
 `heki check --no-baseline` shows them.
 
 No wall is enabled: the imports of sample-service show no package that only the top of the project uses, none that the rest builds on, no private modules that stay inside their packages, and no test package the program leaves alone. Declare the walls you intend: https://heki.koxudaxi.dev/adoption/#a-layered-application
-heki recommend found 1 fine-grained ownership candidate(s): run `heki recommend --all` to inspect them.
+heki recommend found 1 fine-grained contract candidate(s): run `heki recommend --all` to inspect them.
 heki recommend found 1 exact type suggestion group(s): `heki recommend --focus types --diff | git apply` adds the annotations (heki init changes no Python file).
 Give heki.toml and heki-baseline.toml an owner in CODEOWNERS (.github/CODEOWNERS), so that a maintainer reviews every change to them.
 
@@ -497,12 +499,16 @@ when that takes more than a second), and writes:
   `"report"`, which looks only at the comments that suppress heki rules (`# heki: ignore[...]`, a
   bare `# noqa`, a `# noqa` list naming a heki rule).
 - With `--contracts high` (experimental), the [import walls](https://heki.koxudaxi.dev/recommend/#import-walls) of the
-  package structure that no import crosses, at most three, enabled with their `message`. A wall
+  package structure that no import crosses, enabled with their `message`: at most three contracts
+  in all. A wall
   crossed in up to three files is written commented out, below the imports crossing it and how to
-  remove them. Fine-grained ownership candidates
-  (`write-owners`, `read-owners`, `call-owners`) are left out of `heki.toml` by default; the
-  summary points to `heki recommend --all` to inspect them, and `--contracts all` enables the ready ones
-  too. `effect-boundaries` candidates are never enabled: heki sees not every call they are about.
+  remove them, and one whose names no import of the project writes with the `src` it may need. With
+  fewer than three walls, it also enables the `write-owners` contract on the public attribute most
+  modules read and one module writes ([Import walls](https://heki.koxudaxi.dev/recommend/#import-walls)). The other
+  candidates (`write-owners`, `call-owners`, and `effect-boundaries` with more than three scopes) are
+  left out of `heki.toml` by default; the
+  summary counts them and points to `heki recommend --all` to inspect them, and `--contracts all`
+  enables the ready ones too. `effect-boundaries` candidates are never enabled: heki sees not every call they are about.
   When an enabled contract needs the source roots `heki recommend` proposes, `src` is enabled with
   them. Otherwise `src`
   stays commented out with the other keys. The baseline holds what `heki check` reports with the
@@ -527,18 +533,18 @@ when that takes more than a second), and writes:
   that a second run does not add it again. A `CLAUDE.md` with an `@AGENTS.md` line reads the
   section there.
 
-Without `--contracts`, the last question asks whether to enable those import walls, and Enter keeps
+Without `--contracts`, the last question asks whether to enable those contracts, and Enter keeps
 them commented out:
 
 ```text
 Enable the 1 contract(s) the code keeps with high confidence (1 import-boundaries), so that heki check fails on a change that breaks one? [y/N]
 ```
 
-It is asked only when `heki recommend` found such a wall. When one of them needs the `src`
+It is asked only when `heki recommend` found such a contract. When one of them needs the `src`
 it proposes, the question names it, as `src` is enabled with them. `--contracts high` answers it with yes,
 `--contracts all` enables the ready ownership contracts too, and
 `--contracts commented` answers it with no. After a no, the summary names `heki init --force --contracts high`,
-which writes the walls enabled. When there is none, `--contracts high` enables nothing, and the summary
+which writes them enabled. When there is none, `--contracts high` enables nothing, and the summary
 says what heki looked for.
 
 `heki init` runs and imports no project code and changes no Python file: when `heki recommend` finds
@@ -599,12 +605,13 @@ Read-only parameters
   1 group(s) of parameters the code never changes: heki recommend --focus types --diff | git apply
     app/report.py:8  total(prices)  list[float] -> Sequence[float]
 
-heki recommend --all shows the evidence, 1 contract(s) on who may write, read or call what, and the code heki cannot see into.
+heki recommend --all shows the evidence, 1 contract(s) on who may write or call what, and the code heki cannot see into.
 ```
 
 `total` only reads `prices`, so its annotation can say so. `heki recommend --all` adds the rest: only
 `app.store` writes `Order.items`, with the keys that make that a contract, which
-`heki init --contracts all` enables (`--contracts high` leaves ownership contracts out). It also
+`heki init --contracts all` enables (`--contracts high` enables at most one such contract, on state
+more modules share). It also
 says that heki's catalog doesn't know what `stripe.Charge.create` does, so heki reports nothing
 through it. If the call waits on the network, `EFF101` would report it in `async def checkout`.
 
@@ -810,12 +817,12 @@ commands, run in the project root, then show today's findings, record them and a
 2. `uvx heki init --contracts high` writes `heki.toml` with
    `inline-suppressions = { deny = "all" }` (so a new `# noqa`, `# type: ignore`, or
    `# heki: ignore[...]` fails the run while existing ones enter the baseline) and at most three
-   [import walls](https://heki.koxudaxi.dev/recommend/#import-walls) that no import crosses today, plus a
+   contracts the code keeps today, [import walls](https://heki.koxudaxi.dev/recommend/#import-walls) first, plus a
    [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) of today's findings, so that heki fails only on new ones.
-   Run `heki recommend --all` to inspect fine-grained ownership candidates (or pass `--contracts all` to
+   Run `heki recommend --all` to inspect the other candidates (or pass `--contracts all` to
    enable the ready ones too).
 
-Look over `heki.toml` before you commit it. Each wall is a decision once you keep it, and a change
+Look over `heki.toml` before you commit it. Each contract is a decision once you keep it, and a change
 that breaks one fails the run. The [starter recipes](https://heki.koxudaxi.dev/adoption/#starter-recipes) below are the common setups
 as blocks to copy. The rest of this page goes further:
 
@@ -955,11 +962,14 @@ keeps apart, name them in its `exclude` (`"app.tests.*"`).
 `heki init --contracts high` enables the import walls the package structure already keeps, at most
 three ([Import walls](https://heki.koxudaxi.dev/recommend/#import-walls)): a package only the top of the program imports, a
 layer the rest builds on, private modules that stay inside their packages, or test code the program
-never imports. Declare the rest of the
-architecture as contracts, whose reports fail the run, and give the file an owner, so that a wall
-moves only in a reviewed change. To give the denied comments a message of your own, replace the
-`inline-suppressions` line that `heki init` wrote under `[lint]` with `[lint.inline-suppressions]`
-(keeping both is a duplicate TOML key):
+never imports. In a project that checks its imports with import-linter or tach, it converts those
+contracts too ([From import-linter](https://heki.koxudaxi.dev/contracts/migrating/#from-import-linter),
+[From tach](https://heki.koxudaxi.dev/contracts/migrating/#from-tach)). With fewer than three walls and converted contracts
+that hold, it adds one contract that keeps the writes of a shared public attribute in the module that
+writes it today. Declare the rest of the architecture as contracts, whose reports fail the run, and
+give the file an owner, so that a wall moves only in a reviewed change. To give the denied comments a
+message of your own, replace the `inline-suppressions` line that `heki init` wrote under `[lint]`
+with `[lint.inline-suppressions]` (keeping both is a duplicate TOML key):
 
 ```toml
 # heki.toml
@@ -2625,13 +2635,13 @@ Each diagnostic has:
 | `help` | what to do about it (`null` when the rule has no advice for the report) |
 | `qualname`, `target` | the function and the object involved |
 | `related` | every hop of the call chain behind the finding |
-| `contracts` | for a contract report, the `kind` and `name` of each contract it is of |
+| `contracts` | for a contract report, the `kind` and `name` of each contract it is of, with its `rationale` (why it exists and what may change it) and its `owner` (whom to ask) when the table sets them |
 | `evidence` | what was established (for `OPT` rules: the proof obligations) |
 | `blocker` | the obligation that blocks an automatic fix, if any |
 | `fix` | byte-span edits for proven-safe rewrites |
 | `sites` | the violation sites a contract report stands for, when more than one |
 | `unresolved_sites` | for an effect boundary's `unresolved-calls`, `unresolved-writes`, or `unresolved-reads` report, every site it stands for, with why heki cannot judge it ([Output Formats](https://heki.koxudaxi.dev/output-formats/#what-an-effect-boundary-cannot-judge)) |
-| `allowed_examples` | for a contract report, up to three public functions (`fqn`, `path`) that do the same from a place the contract allows, which `help` names |
+| `allowed_examples` | for a contract report, up to three public functions (`fqn`, `path`) that do the same kind of access from a place the contract allows, which `help` names. They are examples of the owner's API, not a replacement for the reported code. One may mean something else (`pay` for a refund). When none fits, a new function belongs in the owner's module, or the owner decides |
 
 A text run ends with one line per reported rule: `heki rule <CODE>` and the rule's page.
 
@@ -2787,9 +2797,11 @@ Without a baseline, write `heki check --since origin/main` in the first line.
 
 The `message` of a contract is what the agent reads as the fix, so write it as an instruction.
 Say in it why the wall exists and where the code goes instead: heki adds up to three allowed
-functions that do the same to the help (`allowed_examples`), and the reason lets an agent pick the
-fix the design intends. Leave advice on tests out of it, since an agent follows a report's help
-word for word.
+functions to the help, as examples (`allowed_examples`), and the reason lets an agent pick the
+fix the design intends. An agent follows a report's help word for word, so advice on tests goes into
+`test-message`, which replaces the help in test code. `rationale` says when a new function of the
+owner or a change of the contract is right, and `owner` whom the agent names to you when it stops
+([Why, whom to ask, and what tests do](https://heki.koxudaxi.dev/contracts/#why-whom-to-ask-and-what-tests-do)).
 
 A contract table fails the run unless it sets `fail = false`, so `heki check` exits with 1 on a
 crossed wall and every other warning stays advisory. A warning leaves the exit code at 0, so the check at the end does not hand it to
@@ -2881,11 +2893,11 @@ Three layers carry the checks, and only the last one is written by hand:
 3. A dedicated `heki.toml` holds the core boundaries the team wants enforced, and nothing else.
 
 A contract list nobody can review stops protecting anything. Keep a wall when breaking it is a
-decision for the maintainers. `heki init --contracts high` enables at most three
-[import walls](https://heki.koxudaxi.dev/recommend/#import-walls) that no import crosses today (and sets
+decision for the maintainers. `heki init --contracts high` enables at most three contracts the code
+keeps today, [import walls](https://heki.koxudaxi.dev/recommend/#import-walls) first (and sets
 `inline-suppressions = { deny = "all" }`, so that a new suppression comment of any tool fails
-`heki check`), leaving fine-grained
-ownership candidates to `heki recommend --all` (or `--contracts all`). Look over `heki.toml` before the
+`heki check`), leaving the other
+candidates to `heki recommend --all` (or `--contracts all`). Look over `heki.toml` before the
 commit, and delete a table that guards nothing the maintainers want kept.
 
 ### Draft walls over legacy code
@@ -2898,9 +2910,9 @@ the architecture. Declare the wall the team wants, and record what already cross
 a new one fails at once.
 
 [`heki init --contracts high`](https://heki.koxudaxi.dev/getting-started/#set-up-a-repository-heki-init) (experimental)
-enables at most three import walls that no import crosses today,
-and only when someone chooses it with the option or a `y` at its last question. `--yes` leaves them
-commented out. Fine-grained ownership contracts (`write-owners`, `read-owners`, `call-owners`)
+enables at most three contracts the code keeps today, import walls first, then one on who
+writes a shared attribute, and only when someone chooses it with the option or a `y` at its last question. `--yes` leaves them
+commented out. The other ownership contracts (`write-owners`, `call-owners`)
 stay out of `heki.toml` by default so the file stays reviewable; inspect them with `heki recommend --all`
 or opt in with `--contracts all`. Each enabled table is a decision once it is kept, moved in a
 reviewed change like any other. A test that needs the state a contract keeps to its owners reads it
@@ -3519,7 +3531,7 @@ app/checkout.py:7:5: MUT201 (write-owner-violation) [error, heuristic] `add_gift
 7 |     append_to(order.items, "gift-wrap")
   |     ^
   = related: app/checkout.py:7:5: `add_gift_wrap` calls `app.util.append_to`
-  = help: change Order.items through app.store; allowed writers of `app.models.Order.items`: `app.store.add_item`
+  = help: change Order.items through app.store; allowed writers of `app.models.Order.items`, as examples only: `app.store.add_item`. When none does what this code means, add a function where the contract allows it, or ask the contract's owner
 
 Found 1 error(s) in 4 file(s) (1 heuristic).
 ```
@@ -4952,6 +4964,9 @@ private names included.
 | --- | ------- | ------- |
 | `name` | its subject | The contract's name in reports and baselines ([below](https://heki.koxudaxi.dev/contracts/#naming-a-contract)). |
 | `message` | none | The help of every report of the contract, such as the function to call instead. |
+| `test-message` | none | The help of the reports in test code, in place of the whole help ([below](https://heki.koxudaxi.dev/contracts/#why-whom-to-ask-and-what-tests-do)). |
+| `rationale` | none | Why the contract exists and what may change it ([below](https://heki.koxudaxi.dev/contracts/#why-whom-to-ask-and-what-tests-do)). |
+| `owner` | none | Whom to ask about it, a team or a channel ([below](https://heki.koxudaxi.dev/contracts/#why-whom-to-ask-and-what-tests-do)). |
 | `fail` | `true` | `false` keeps the contract advisory ([below](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract)). |
 | `baseline` | `"allow"` | `"never"` keeps the reports of the contract out of a baseline ([Keeping a contract out of the baseline](https://heki.koxudaxi.dev/contracts/governance/#keeping-a-contract-out-of-the-baseline)). |
 
@@ -4983,6 +4998,42 @@ assign `Order.status`, and three functions of the module `shop.web`: `cancel_vie
 
 [Where an access is judged](https://heki.koxudaxi.dev/contracts/ownership/#where-an-access-is-judged) says why the first table
 reports `set_status` and not `refund_view`.
+
+### Why, whom to ask, and what tests do
+
+`message` tells the author of a change where the code goes instead. Three more keys hold what a
+person or an agent needs when that is not enough. None of them changes what heki reports.
+
+```toml
+[[write-owners]]
+name = "payment-status"
+targets = ["shop.models.Payment.status"]
+allowed-writers = ["shop.store.Store.*"]
+message = "status changes only in shop.store, which writes the ledger entry too"
+rationale = "A status without its ledger entry breaks the monthly report. A new way to change it is a new method of Store."
+owner = "payments team, #payments"
+test-message = "build the payment with tests.factories.paid_payment() instead of setting status"
+```
+
+- `rationale` says why the contract exists, and when the answer to a report is a new function of
+  the owner or a change of the contract.
+- `owner` is free text. heki does not check it.
+- The text output of `heki check` ends with both, once for each contract it reports:
+
+  ```text
+  write-owners `payment-status`  owner: payments team, #payments
+    why: A status without its ledger entry breaks the monthly report. A new way to change it is a new method of Store.
+  ```
+
+  JSON output has them in `contracts` of each report, and `heki inspect --contracts` shows them too.
+- `test-message` replaces the whole help of a report in test code: a fixture that sets
+  `payment.status` needs a factory, and the functions of the owner are the wrong hint there. Test
+  code is the files pytest collects tests or reads fixtures from: files below `tests/`, `test_*.py`,
+  `*_test.py`, `tests.py`, `conftest.py`, and what `python_files` of the pytest settings names. When
+  a report is of several contracts, the first that sets the key gives the help.
+
+A [defaults table](https://heki.koxudaxi.dev/contracts/advanced/#defaults-for-the-tables-of-a-kind) can set each of them for a kind,
+and an empty text (`owner = ""`) in a table takes the default back.
 
 ## Naming a contract
 
@@ -6279,8 +6330,9 @@ These hold for `write-owners`, `read-owners`, and `call-owners`:
   report shows from a place the contract allows (an `allowed-*` pattern names them, or the
   `forbidden-*` patterns leave them out. For `invalidation`, the functions announcing every
   write of the target on every path and the `allowed-writers`), by fully qualified name:
-  ``add entries through `Store`; allowed writers of `Registry.entries`: `pkg.store.Store.add` ``.
-  Private functions (`_name`) and special methods (`__init__`) are not named.
+  ``add entries through `Store`; allowed writers of `Registry.entries`, as examples only: `pkg.store.Store.add`. When none does what this code means, add a function where the contract allows it, or ask the contract's owner``.
+  They show the API of the owner. One may mean something else than the reported code, such as `pay`
+  for a refund. Private functions (`_name`) and special methods (`__init__`) are not named.
   JSON output gives them with their files as `allowed_examples` (`fqn`, `path`).
 
 ## When an object counts as new
@@ -8298,12 +8350,15 @@ Modules named one function at a time:
   of its own file first, then from the main file's. The last line names the keys most of their
   tables set another value for, each with the place of its defaults table: with that value in
   the defaults table, those tables could leave the key out.
+- The [`rationale` and the `owner`](https://heki.koxudaxi.dev/contracts/#why-whom-to-ask-and-what-tests-do) of the contracts in
+  the second table are below it, for those that set one.
 - The first table shows 20 contracts, those that checked nothing first, then those with the
   largest share of unresolved places.
 - The second table shows the 20 contracts with the most entries, at most 10 entries of each, and the
   lists naming at least 3 functions or methods of one module one at a time. JSON output
   (`--output-format json`, [inspect-contracts-1](https://heki.koxudaxi.dev/schemas/inspect-contracts-1.json)) gives
-  every contract with its counts (`matched_definitions`, `checked_sites`, `unresolved_sites`, and
+  every contract with the `message`, `rationale`, `owner`, and `test_message` it sets, its counts
+  (`matched_definitions`, `checked_sites`, `unresolved_sites`, and
   `violations` among them) and `named_by_module`, every entry with its `key`,
   `entry`, `at` (file, line, group, and reason), `granularity`, `used`, `matches`,
   `covered_by`, and `package_glob`, the `names` of a table with a
@@ -8734,7 +8789,8 @@ contract with its value:
   With `--output-format json` each contract with names has them as `names`, and every value in
   `instances` (`{ "values": { "domain": "billing" } }`).
 - **Every key.** A name has the same value in the whole table, also in selector tables and in
-  `message`. Text in braces that is no name of the table stays as it is in `message`.
+  `message`. Text in braces that is no name of the table stays as it is in `message`. `rationale`,
+  `owner`, and `test-message` are shown as they are written, with the name in braces.
 - **Several names.** `org.{domain}.{part}.*` is a contract for each pair that the modules have. A
   report writes it as `` `parts[orders, model]` ``.
 - **`layers`.** `layers = ["org.{domain}.api.*", "org.{domain}.store.*"]` orders the layers of each
@@ -9094,6 +9150,8 @@ these changes for each release, in the order to apply them.
   [From heki 0.33](https://heki.koxudaxi.dev/contracts/migrating/#from-heki-033).
 - For one that heki 0.28 reads, rewrite it as [From heki 0.28](https://heki.koxudaxi.dev/contracts/migrating/#from-heki-028) says, then as
   the two sections above say. Run `heki baseline upgrade` once, after all of them.
+- For a project that checks its imports with import-linter or tach, see
+  [From import-linter](https://heki.koxudaxi.dev/contracts/migrating/#from-import-linter) or [From tach](https://heki.koxudaxi.dev/contracts/migrating/#from-tach).
 
 ## From heki 0.33
 
@@ -9458,6 +9516,167 @@ def test_no_cached_property_on_models():
 [Keeping the test a guardrail](https://heki.koxudaxi.dev/contracts/project-checks/#keeping-the-test-a-guardrail) says how to keep
 such a test from changing without a review.
 
+## From import-linter
+
+`heki init` and `heki recommend` read the contracts of import-linter and write them as
+[`import-boundaries`](https://heki.koxudaxi.dev/contracts/imports/). They read the first file at the project root that holds a
+configuration, in the order of import-linter: `setup.cfg`, `.importlinter`, `pyproject.toml`,
+`importlinter.toml`. heki never changes that file. For a file in a directory below the root, such
+as `api/.importlinter`, run `heki recommend --all` in `api/`, with an empty `api/heki.toml` when heki
+has no configuration there.
+
+```console
+$ heki init --contracts high
+```
+
+This writes every converted contract. One that no import crosses is enabled. One that imports cross
+now is commented out, with the first of these imports, and with the last import of the chain where
+others lead to the forbidden module. The last one is not named when several contracts report the
+same import, as their chains can differ. To keep such a contract from now on, remove
+the `#` and record its imports in the baseline:
+`heki check --update-baseline --record-contract NAME`, or
+`heki check --baseline heki-baseline.toml --update-baseline` for a first baseline. Without
+`--contracts high`, all of them are commented out. When the project has a heki configuration
+already, `heki recommend --all` prints the tables.
+
+The options of a contract become these keys. `x` stands for a module of the file:
+
+| import-linter | `[[import-boundaries]]` |
+|---|---|
+| a module `x` | `x.*`, the module and those below it |
+| `as_packages = False` | `x.__init__` for a package, `x.*` for a file or a package outside the root packages |
+| `forbidden` | `importers`, `forbid-imports`, and `reach = "all"`. With `allow_indirect_imports`, no `reach` |
+| a source module that is also forbidden, or inside a forbidden one, or around one | an `exclude` pair that accepts the imports inside the inner one |
+| `protected` | `importers` with the root packages, `forbid-imports` with the protected modules, `exclude` with the allowed ones |
+| `private_modules` | `importers` with the root packages, `forbid-imports = ["<private>"]` |
+| `layers` | `layers` and `reach = "all"`. `a : b` is one layer, `{ modules = ["a.*", "b.*"] }`. An optional layer `(x)` is left out while the project does not have it |
+| `a \| b` in `layers` | one layer too, and a second table with `independent = ["a.*", "b.*"]`. In a container with a wildcard, two tables with `layers` that order `a` and `b` one way and the other, as `independent` keeps the containers apart too |
+| `containers` | a table for each container. `{name}` stands for the packages of a wildcard: `app.*` with the layer `api` is `"app.{name}.api.*"` ([One contract for each package](https://heki.koxudaxi.dev/contracts/advanced/#one-contract-for-each-package)) |
+| `independence` | `independent` and `reach = "all"`. `app.*` is `"app.{name}.*"`, an entry for each package |
+| `ignored_imports` | `exclude` pairs, with `unused-allowances = "error"`, or `"warning"` where `unmatched_ignored_imports_alerting` is `warn` |
+| `allowed_imports` | `exclude` pairs |
+| `x.**`, and `x.*` where the modules below count too | `x.?*`, every module below `x` |
+| `*` inside a source, forbidden, or protected module | `*`, which takes any number of segments |
+| `*` in an ignored import or an allowed importer, `**` in the imported module | an entry for each module it names now, at most 100 for one import |
+| `exclude_type_checking_imports` not set | `type-checking = "report"` |
+| `broken_contract_guidance` | `message` |
+
+`unused-allowances` judges every entry of `exclude`. So the table sets it only when all entries are
+ignored imports, and when each of them accepts an import now. Otherwise a comment beside `exclude`
+names the first entry that accepts none. A contract of several tables, or with an ignored import
+written out as several entries, never sets it.
+
+An ignored or allowed import with a side that names no module (`app.a -> app.b.load` for a function
+of `app.b`) matches nothing in import-linter. The table has no entry for it, so the contract judges
+the import, and a comment beside `name` names the first one.
+
+Each table of a contract `app-layers` has its own name: `app-layers in app.billing` for a container,
+and `app-layers, layer 2` for the packages `a | b` of the second layer. Each is enabled or commented
+out alone, and `heki init` counts them as parts: `5 of the 6 parts of the 3 contract(s)`.
+
+These contracts and parts of contracts stay with import-linter, and `heki init` names each one with
+the reason:
+
+- `acyclic_siblings`. [`IMP101`](https://heki.koxudaxi.dev/rules/import-cycle/) reports import cycles.
+- The `exhaustive` of a `layers` contract, whose layers are converted.
+  `heki inspect --contracts` lists the modules in no layer.
+- `layers` with fewer than two layers that the project has, and `independence` with one module.
+- A container, or a module of `independence`, with two wildcards or with one that names more than 256
+  packages.
+- A contract type of a plugin or of `contract_types`, and one with an option heki has no key for.
+- One whose modules overlap in a way that no `exclude` says.
+
+heki tries each table on the project before it writes it. These stay with import-linter too:
+
+- One with an entry `heki check` refuses, such as importers the project does not have, or a package
+  alone whose `__init__.py` holds no code.
+- One that judges a file where `per-file-ignores` hides `IMP201`.
+- One that only an import of a package by the code inside it breaks: `app/domain/a.py` imports
+  `app`, and `app/__init__.py` imports the forbidden module. heki does not follow such an import, as
+  the package runs before the code inside it.
+
+heki reports more than import-linter in these cases:
+
+- Importing `a.b` runs `a/__init__.py` first, so heki follows the imports of that file too. One
+  import in the `__init__.py` of a package that much of the project uses can cross many contracts.
+  The comments above their tables name that same place.
+- heki follows `importlib.import_module("app.web")` with a literal name.
+- heki follows modules in directories without `__init__.py`, and those outside the root packages.
+- A chain that leaves a module, which is both a source and forbidden, and comes back to it is a
+  report.
+- A `*` that takes any number of segments names more: `app.*.models` is `app.a.b.models` too. `x.?*`
+  also names what `x/__init__.py` defines, as `f` in `from x import f`.
+- Where an ignored import is written out, an import of a module added later is a report until you add
+  its entry.
+- Of `a | b`, a chain from `a` to `b` through another layer is a report. import-linter reports only
+  the import in it that leads to a higher layer.
+
+It reports less in these cases:
+
+- `<private>` judges no test code. It takes the outermost private name of a module: `app._a._b`
+  belongs to `app`, so `app.web` may import it. An import from another root package is not judged.
+- A forbidden module that the project does not have stops import-linter. `heki check` warns about it.
+- A layer without parentheses that one of the containers `app.*` does not have stops import-linter.
+  heki says nothing while another container has it.
+
+Keep `lint-imports` in CI until you have decided on the contracts that are commented out or not
+converted.
+
+## From tach
+
+`heki init` and `heki recommend` convert the modules of tach in the same way. They read `tach.toml`
+at the project root, or `[tool.tach]` in `pyproject.toml` when there is no `tach.toml`, and never
+change it. The commands, the tables that imports cross now, and a file in a directory below the root
+are as in [From import-linter](https://heki.koxudaxi.dev/contracts/migrating/#from-import-linter). In a project with both tools, heki converts the
+contracts of import-linter, and a note says that it leaves those of tach out.
+
+Each module `x` with a list or a layer gets a table `dependencies of x`, which names the modules it
+may not import. A module you add to the project later is in none of these lists, so add it by hand.
+A comment above the tables says so too.
+
+| tach | `[[import-boundaries]]` |
+|---|---|
+| a module `x` | `importers = ["x.*"]`, with the modules the file declares inside `x` in `exclude` |
+| `depends_on` | `forbid-imports` with every other module of the file |
+| `cannot_depend_on` | `forbid-imports` |
+| a module inside another one, where only one of the two may be imported | `allow-imports`, or a second table `dependencies of x (2)`, which is counted as a part |
+| `utility = true` | in no list, unless `cannot_depend_on` names it |
+| `unchecked = true` | no table for this module |
+| `layers` and `layer` | `forbid-imports` with the modules of higher layers. Those of lower ones are in the list only with `layers_explicit_depends_on`, as `depends_on` says |
+| `exclude` | `exclude` with the packages and files inside `x` that it matches now |
+| `ignore_type_checking_imports = false` | `type-checking = "report"` |
+
+`heki init` names what stays with tach, each with the reason, after "Keep tach in CI for":
+
+- Settings that no import boundary says: `interfaces`, `strict`, `visibility`, `exact`, `root_module`,
+  `include_string_imports`, `plugins`, the lists of external packages, `respect_gitignore = false`,
+  and `forbid_circular_dependencies` ([`IMP101`](https://heki.koxudaxi.dev/rules/import-cycle/) reports import cycles).
+  An empty `visibility` or `depends_on_external` allows nothing, so heki names it too.
+- A module with a glob in its lists, or with a key heki does not know, and one that heki does not
+  find. The other modules are converted.
+- All modules of a file with a glob in the path of a module, more than one source root, a closed
+  layer, a `tach.domain.toml`, or more than 300 modules.
+- All modules when `source_roots` gives a file another name than heki does. The line names the file
+  and both names. Set [`src`](https://heki.koxudaxi.dev/configuration/) to the same directory first.
+- All modules when none of their files is below the directory of `source_roots`, or `exclude` matches
+  all of them.
+
+heki reports more than tach in these cases:
+
+- An import with a `# tach-ignore` comment. Accept it with an `exclude` pair, or in the baseline.
+- `importlib.import_module("app.web")` with a literal name.
+- An import in the `else` of `if TYPE_CHECKING:`.
+- An import of a file that a pattern of `exclude` matches itself, such as `*_pb2.py`. tach and heki
+  both judge the import of a file in an excluded directory.
+- An import in a function when `rules.local_imports` turns those off.
+- `import lib`, when the top directory `lib` has no `__init__.py`.
+
+It reports less in one case: `from app.web import views`, when `app/web/__init__.py` gives the name
+`views` to something else. tach judges `app.web.views`, and heki judges `app.web`.
+
+Keep `tach check` in CI until you have decided on the tables that are commented out, and for what is
+not converted.
+
 
 ---
 
@@ -9721,7 +9940,8 @@ The default text holds five parts, each a repetition of fields of the JSON objec
   command that shows them, and another counts the other rules with reports here. When the keys add
   `src`, the rules among the keys are counted with it, and `heki check` shows their reports once
   the keys are added.
-- **Walls between packages**: at most 3 [import walls](https://heki.koxudaxi.dev/recommend/#import-walls). For a wall that imports
+- **Walls between packages**: the [contracts of import-linter](https://heki.koxudaxi.dev/recommend/#contracts-of-import-linter) in one
+  line, when the project has some, and at most 3 [import walls](https://heki.koxudaxi.dev/recommend/#import-walls). For a wall that imports
   cross, the number of these imports and the first of them.
 - **Read-only parameters**: the number of [suggestion](https://heki.koxudaxi.dev/recommend/#suggestions) groups heki is sure of, the
   command that applies them, and the first 3. With `--only-path` or `--only-private`, also how
@@ -9729,7 +9949,7 @@ The default text holds five parts, each a repetition of fields of the JSON objec
 - **The keys to add or change**: `src`, the rules, and the walls nothing crosses. The part is left
   out when there are none.
 
-The last line says what `--all` adds, with the number of contracts on who may write, read or call
+The last line says what `--all` adds, with the number of contracts on who may write or call
 what that the code keeps. It gives no number when `--all` has more of them, since those are not
 checked in this run.
 
@@ -9766,14 +9986,15 @@ for the analyzed files only.
   under 70% of its reports is not suggested: it has no row, the command does not name it, its
   reports are not counted, and a line of its own names it. The last lines show how to run `IMP107` and `MUT103`, also when a
   summary snapshot is saved or given with `--snapshot PATH` (`heki recommend --all --select IMP107 --snapshot base.json`).
-- **Rules the code already follows (contract candidates)**: the `write-owners`, `read-owners`,
-  `call-owners`, and `effect-boundaries` contracts the code already keeps, as blocks: the
+- **Rules the code already follows (contract candidates)**: the `write-owners`, `call-owners`,
+  and `effect-boundaries` contracts the code already keeps, as blocks: the
   candidates whose entries differ only in their targets or scopes are one entry. Each block has its confidence, evidence, and the trial run of
   its rules that verified it, and the class patterns tried for it ([below](https://heki.koxudaxi.dev/recommend/#blocks-and-class-patterns)).
   Then the
   sites heki cannot tie to a class that keep blocks at `unresolved = "ignore"`, each once with
   the candidates and blocks it holds back, and the candidates a trial rejected, with the report
-  it made.
+  it made. The last line counts the private attributes and methods left out, which Ruff's
+  `SLF001` covers.
 - **Import walls**: the boundaries the packages and file roles of the project show, at most three
   ([below](https://heki.koxudaxi.dev/recommend/#import-walls)), or what heki looked for when there is none.
 - **Contract entries that match nothing**: the entries of the contracts configured now that name
@@ -9827,7 +10048,7 @@ one.
 
 Calls in test code (as `relax-async-in-tests` finds it), in examples and documentation code (below
 an `examples/`, `example/`, `samples/`, `sample/`, `demos/`, `demo/`, `docs/`, or `doc/`
-directory), and in vendored code (below a `_vendor/`, `vendor/`, `_vendored/`, `vendored/`,
+directory, or a `docs_src/`, `tutorials/`, or `tutorial/` one), and in vendored code (below a `_vendor/`, `vendor/`, `_vendored/`, `vendored/`,
 `third_party/`, `_third_party/`, or `thirdparty/` directory) are listed apart, after the
 project's own code. The counts (the JSON's `totals`) keep every call, name, and group. The JSON
 lists the first 50 entries of each list (and of each package's names), and sets `truncated`
@@ -9881,10 +10102,16 @@ one before, never by a weight: the keys of each list are given with it below.
 - **Source roots**: a directory below the project root, neither a source root nor a regular
   package (a directory with `__init__.py` is imported by its own name, so heki never takes one
   for a source root), below which the dotted path of an import that names no project module is a
-  file (`backend/config/env.py` for `import config.env`) is a candidate for `src`. An import of
-  the standard library or of a package heki's catalog covers is no candidate's, and neither is
-  one whose path is below several directories none of which holds the importing file. The first
-  8 candidates by imports are tried, each added to `src` with those already taken (the source
+  file (`backend/config/env.py` for `import config.env`) is a candidate for `src`. So is, without
+  such an import, a directory that holds the project's own package, by the name its files are
+  installed under. The build settings give it (`packages`, `package-dir` and `packages.find` of
+  setuptools, and the package names of Hatch, uv and Flit). Where they name no package, the
+  project's name does (`lib/acme/__init__.py` in the project `acme`). An import of
+  the standard library or of a package heki's catalog covers is no candidate's, unless the package
+  is the project's own (`import sqlalchemy` in the repository of SQLAlchemy), and neither is
+  one whose path is below several directories none of which holds the importing file. A project
+  that sets `src` gets no directory for its package alone. The first
+  8 candidates, those holding the project's package first, then by imports, are tried, each added to `src` with those already taken (the source
   roots heki detects are written out with them, since setting `src` turns detection off). A
   trial computes the module names with the directory added for every Python file below the
   project root, those the paths given leave out included (heki reads them for this; when they
@@ -9892,10 +10119,13 @@ one before, never by a weight: the keys of each list are given with it below.
   does, and takes the directory into the block only when the imports it was tried for name its
   own files, no two files of one kind then define one module unless just those files did before,
   every import that names a module of the project now, and every import a directory already
-  taken was taken for, still names the same module of the same file, and every contract of the
-  configuration and every baseline entry still names what it names now (the rules' matchers
-  judge each definition by its name now and its name with the directory; a baseline entry must
-  not spell a module whose name would change). The block is then checked whole: when it would
+  taken was taken for, still names the same module of the same file, no baseline entry spells a
+  module whose name would change, and no entry of a contract can name code of a file whose module
+  name would change, by the old name or by the new one. The text of an entry before its first
+  wildcard decides that: `app.db.*` can name code of `app.db`, and `*.db`, or a selector table
+  without `modules`, code of every module. To add such a directory all the same, set `src` by hand
+  and compare `heki inspect --contracts` before and after: an entry may match nothing then, and a
+  contract that lost its code reports nothing. The block is then checked whole: when it would
   make some other import resolve into a file below a source root that does not hold the
   importing file (`import utils` in `tool.py`, below `svc_a/` and `svc_b/`, would name
   `svc_a/utils.py`), the directory that file is below stays out and the others are tried again.
@@ -9941,8 +10171,13 @@ Candidates are drawn from what the code does, never from names:
   smallest of `module.Class.*` and `module` that covers the writers. An attribute written
   only while its objects are constructed (by an initializer, or by a function filling the object
   it constructs) gets an entry that allows no writer.
-- `read-owners`: a private attribute (`_name`) read only by functions of its class's module,
-  whose class is used in at least two modules. The entry allows the readers as above.
+- No contract is proposed on a private name (`_name`) that the module of its class owns: an
+  attribute only that module writes, or only it reads, and a method only it calls. Ruff's
+  [`SLF001`](https://docs.astral.sh/ruff/rules/private-member-access/) reports a use of a
+  private name outside its class, so such a table would repeat it name by name. The section
+  counts the names left out (`private_left_out`). A private attribute that one other module
+  writes gets its `write-owners` candidate, since `SLF001` does not say which module that is. No
+  `read-owners` contract is proposed. Declare one for a reader you want to name.
 - An ownership candidate is judged by the accesses of its class's family, the class and its
   project subclasses, since its target covers them: their writers and readers, and the modules
   reading the attribute on objects of any of them. A method accessing the attribute only
@@ -9956,9 +10191,10 @@ Candidates are drawn from what the code does, never from names:
   one holding a function on the way of every write, the class's own module first: when every
   caller in other modules writes through `Resolver._register`, the entry allows
   `app.models.Resolver.*`.
-- Test code never defines an owner: an attribute a test function writes (or a private one it
-  reads) other than through its own receiver or a helper of the program gets no candidate, since
-  that access would be a report of the contract.
+- Test code, samples, vendored code, and scripts beside the program never define an owner, and
+  their reads and uses of a class do not count. An attribute such code writes other than through
+  its own receiver or a helper of the program gets no candidate, since that access would be a
+  report of the contract.
 - `call-owners`: a method that changes its object, called only by functions of its class's module,
   whose class is used in at least two modules. Such a method writes an attribute of its class
   through its own receiver (`self.items.append(x)`), itself or through a private helper it calls
@@ -10006,8 +10242,9 @@ set by design among them, so review its targets first.
 
 No candidate is drawn from a module holding test code, as `relax-async-in-tests` finds it: a
 test file (Django's `tests.py` and the files the project's pytest `python_files` setting names
-included, below `testpaths` when it is set), nor from examples and documentation code or vendored code (as "What heki
-cannot see" finds them): none of them is the program's code. Its classes get no ownership
+included, below `testpaths` when it is set), nor from examples and documentation code, vendored code (as "What heki
+cannot see" finds them), or a top-level folder of scripts (`scripts/`, `tools/`, `benchmarks/`)
+that the distribution does not ship: none of them is the program's code. Its classes get no ownership
 contract and its functions no boundary. Nor
 is one drawn from a module whose name, taken from its path, has a character a pattern cannot
 spell literally: a `:`, or glob syntax (`routes/[id].py`). Nor is a candidate proposed when any
@@ -10018,8 +10255,8 @@ with an entry that names nothing `heki check` accepts, such as one inherited fro
 table with `lint.unmatched-contract-entries = "error"`, is left out after the trial, and a note
 says which entry.
 
-What the configuration already declares is not proposed: an attribute a `write-owners` or
-`read-owners` target names, a method a `call-owners` target names, and a module an effect boundary
+What the configuration already declares is not proposed: an attribute a `write-owners` target
+names, a method a `call-owners` target names, and a module an effect boundary
 forbidding every blocking effect, or forbidding `reads-environment`, covers. A kind whose rule the
 configuration ignores is not proposed either. When the block sets `src`, a new source root renames modules and resolves imports heki does
 not resolve now: the candidates come from the discovery run again with it, and the contract trial,
@@ -10028,16 +10265,16 @@ each candidate as `heki check` names it once `src` is set. Each target is writte
 module path (`app.models.Order.items`).
 
 The contract trial declares every candidate and every import wall at once, the ownership contracts with
-`unresolved = "unique"`, and runs their rules (`MUT201` and `MUT205`, `MUT203` and `MUT206`,
-`MUT204` and `MUT207`, `EFF201`) as `heki check` would: inline suppressions and
+`unresolved = "unique"`, and runs their rules (`MUT201` and `MUT205`, `MUT204` and
+`MUT207`, `EFF201`) as `heki check` would: inline suppressions and
 `per-file-ignores` apply, and the reports inline suppressions drop are counted apart (a rule
 `per-file-ignores` turns off for a file reports nothing there). A candidate the rule of its
-contract (`MUT201`, `MUT203`, `MUT204`, `EFF201`) reports is rejected and listed with the first
-report. Reports of `MUT205`, `MUT206`, or `MUT207`, accesses
+contract (`MUT201`, `MUT204`, `EFF201`) reports is rejected and listed with the first
+report. Reports of `MUT205` or `MUT207`, accesses
 on objects of unknown class (for `MUT207`, calls of a method named like a target on such an
 object), reject no candidate: they make it medium (below). Of each kind, the trial declares the
 first 32 candidates: `write-owners` with the attributes changed in place first, then by the
-modules reading them; `read-owners` by the modules using the class; `call-owners` by the methods
+modules reading them; `call-owners` by the methods
 of the class times the functions calling them, the methods of one class taking one place
 together; boundaries by their functions times the functions calling into them from outside. Each
 family of boundaries (blocking calls, environment reads) has 32 places of its own, so that one
@@ -10046,8 +10283,8 @@ takes none from the other. The configuration's own `write-owners` contracts take
 
 | Confidence | When |
 | ---------- | ---- |
-| high | the trial reports nothing for the contract, and no inline suppression drops a report of it, every Python file below the project root was read, parsed, and analyzed (when the paths given leave part of the root out, the count of the files there got to its end and found none), no function of a boundary's scopes, a module body it holds included, reaches code heki does not see (a call it does not resolve, a library name without a catalog entry, a function it does not model), and no name of the block's targets that a project class they do not cover has too is public or, for `call-owners`, stands beside a public method |
-| medium | the trial reports no violation, but `MUT205`, `MUT206`, or `MUT207` reports accesses on objects of unknown class (they are listed), an inline suppression drops a report of it (each may be a crossing of the contract), files were left out (or the count of them stopped before the end) or could not be parsed, a scope function reaches code heki does not see (it is listed), or a project class the targets do not cover has a name they name that is public (no leading `_`), or the block is a `call-owners` one naming a public method (they are listed): such a name is often one of a protocol or of an API other code uses, so the table wants a review |
+| high | the trial reports nothing for the contract, and no inline suppression drops a report of it, every Python file below the project root was read, parsed, and analyzed (when the paths given leave part of the root out, the count of the files there got to its end and found none), no function of a boundary's scopes, a module body it holds included, reaches code heki does not see (a call it does not resolve, a library name without a catalog entry, a function it does not model), and no name of the block's targets that a project class they do not cover has too is public |
+| medium | the trial reports no violation, but `MUT205` or `MUT207` reports accesses on objects of unknown class (they are listed), an inline suppression drops a report of it (each may be a crossing of the contract), files were left out (or the count of them stopped before the end) or could not be parsed, a scope function reaches code heki does not see (it is listed), or a project class the targets do not cover has a name they name that is public (no leading `_`; they are listed): such a name is often one of a protocol or of an API other code uses, so the table wants a review |
 
 With `unresolved = "unique"`, an access on an object of unknown class of a name a class the
 targets do not cover has too is reported only where a caller binds the object to an instance of
@@ -10067,7 +10304,7 @@ Medium candidates are in the block too, an ownership one with `unresolved = "ign
 not see every access on objects of unknown class (in the files left out or not parsed, for one)
 that the rule of such accesses would report. A high one leaves `unresolved` out, so it takes the
 default, `"unique"` (written out when a `<kind>-defaults` table of the configuration sets another
-value), unless the configuration ignores that rule (`MUT205`, `MUT206`, `MUT207`): it stays
+value), unless the configuration ignores that rule (`MUT205`, `MUT207`): it stays
 ignored, so the entry sets `unresolved = "ignore"`. A candidate on a subclass is
 left out when the one on its base class is kept: a target covers the subclasses of its class.
 Every candidate carries the caveat that accesses inside code heki cannot follow are not seen.
@@ -10089,19 +10326,56 @@ order of this table. A key of a wall has few patterns, so that a person can revi
 | `tests` | `app` never imports `tests.*`. The test code inside `app` is left out | the package `tests` or `test` beside the project's package has at least 3 test modules, the project's package at least 5 modules, and none of them imports it. At most three names cover the test code inside the package |
 
 The contract trial below declares the walls too. A wall it reports nothing for goes into the block,
-and `heki init --contracts high` enables it. A wall that imports in at most three files cross is
+and `heki init --contracts high` enables it.
+
+A wall is enabled only when its patterns are the names the code writes. When a pattern starts with a
+directory without an `__init__.py` (`backend.app.*`) and no import of the project writes that name,
+the code may run from inside the directory and import `app.x`, which heki then cannot follow, and a
+new import of this kind would cross the wall unseen. `heki init` writes such a wall commented out with
+the `src` that would name the modules as the code does, and the default text leaves it out of the keys
+(`unconfirmed` in the JSON object names the directory). The test package of a `tests` wall needs no
+such import. A wall that imports in at most three files cross is
 nearly kept (a `private` or `tests` wall that anything crosses is not shown at all): it stays out of the block, and the section of `--all` shows each crossing by file and line, how to
 remove them, and the table. An import that an inline suppression hides is a crossing too. Once
 nothing crosses the wall, `heki recommend` proposes its table in the block, with the `src` it
-needs. A wall crossed in more files, or with a module name the project reads two
-ways, is listed as rejected. A wall is a description of today: enable it when the team means it.
+needs. A wall crossed in more files, with a module name the project reads two
+ways, with an entry `heki check` refuses, or judging a file where `per-file-ignores` hides `IMP201`,
+is listed as rejected. A wall is a description of today: enable it when the team means it.
 
-A configuration that hides what crosses a wall, or changes what one judges, gets none, and a note
-says why: it ignores `IMP201`, in `ignore` or for a file of the project's own code in
-`per-file-ignores`, or it has an `import-boundaries-defaults` table.
+A configuration that hides what crosses any wall, or changes what each judges, gets none, and a note
+says why: it ignores `IMP201`, or it has an `import-boundaries-defaults` table.
+
+With fewer than three walls to enable, [the contracts of import-linter](https://heki.koxudaxi.dev/recommend/#contracts-of-import-linter)
+that hold counted among them, `heki init --contracts high` also enables one `write-owners` table: the
+public state that one module changes and most of the others read. It is the table of high
+confidence, ready to enable, of attributes that each are public, written after construction by one
+module, the class's own or another with at least two functions writing them, and read in at least two
+other modules. Other attributes with the same writers get a table of their own, and the two tables
+name their attributes one by one. Only code of the program counts, no method of a test class. Of
+several tables, the one read in the most modules is taken, then the first by name. The other
+ownership tables are counted, and so is an `effect-boundaries` table of more than three scopes.
 
 The `exclude` of an entry wall names the modules that import the package now, and no test modules.
 When tests inside the package import it, add them (`"app.tests.*"`).
+
+### Contracts of import-linter
+
+When the project root holds a configuration of import-linter, its contracts are import walls of the
+form `converted`, listed before the others. The team decided on them already, so the limit of three
+does not count them, and none is rejected, however many imports cross it. The trial decides on them
+as on the other walls, and one it would reject for another reason is not converted. The walls of the
+structure take the places that remain: three, less the converted contracts that hold. A wall that one
+of these says already is left out. The screen counts the contracts in one line, with those the
+configuration declares already, and `--all` prints each with its table and the first three imports
+crossing it. A contract that needs several tables, such as `layers` with two containers, is counted
+as so many parts.
+[From import-linter](https://heki.koxudaxi.dev/contracts/migrating/#from-import-linter) says what each contract becomes, and
+which ones stay with import-linter. The modules of a `tach.toml` are converted in the same way
+([From tach](https://heki.koxudaxi.dev/contracts/migrating/#from-tach)).
+
+When only directories below the root hold such a configuration, a note names the first three of them:
+run `heki recommend --all` there, with an empty `heki.toml` when heki has no configuration there. A file
+import-linter could not read either is a warning that says where, and heki converts nothing.
 
 ### Blocks and class patterns
 
@@ -10114,12 +10388,9 @@ candidates', and it is named after its one target or scope, or else after what a
 targets (`attributes written by app.store.Store.*`, `methods called by app.ledger`) or where its
 scopes are.
 
-Where the census sees no function writing an attribute of a class or its subclasses (for
-`read-owners`: reading a private one, an `_` and a character other than `_` first) that the block
-does not allow, the block may name them all by one pattern, `module.Class.*`
-(`module.Class._[!_]*`), which also names the attributes the code adds later. A dunder name
-(`__iter__`) is no private name: any object may have it. A name written `__name` in a class body
-is held as `_Class__name`, which the pattern names. On an object of unknown class, the pattern
+Where the census sees no function writing an attribute of a class or its subclasses that the block
+does not allow, the block may name them all by one pattern, `module.Class.*`, which also names the
+attributes the code adds later. On an object of unknown class, the pattern
 names only the names the family has from project code, and with `unresolved = "unique"` only
 those no class outside the family has. The pattern also names the attributes of the subclasses
 and those added later, which their own methods use through `self`: a block naming a pattern sets
@@ -10131,14 +10402,14 @@ the block reports them (on an object of unknown class a pattern names the names 
 project subclass has, [Globs on objects of unknown class](https://heki.koxudaxi.dev/contracts/ownership/#globs-on-objects-of-unknown-class)), and by
 hiding a report of the configuration's own contracts. A refused pattern is listed with its first
 report. A block ready to enable is left out when another ready block of its kind, allowing the
-same functions, names its targets too, by its targets or by a pattern it names: a `Class._[!_]*`
-block allowing the methods through their own receiver stands for a block listing other private
+same functions, names its targets too, by its targets or by a pattern it names: a `Class.*`
+block allowing the methods through their own receiver stands for a block listing other
 attributes of the class.
 
 Blocks are ranked within each kind: `write-owners` with an attribute changed in place first,
 then by the modules reading their targets times their candidates; `call-owners` by the functions
 calling their methods times their methods. The first 3 of each kind are shown and declared;
-`--all` shows and declares every one. The sites of `MUT205`, `MUT206`, and `MUT207` reports
+`--all` shows and declares every one. The sites of `MUT205` and `MUT207` reports
 that keep blocks at `unresolved = "ignore"` are listed after the blocks, each once, with the
 candidates whose trial reported it and the blocks they are in (shown or not), the first 5 by
 the candidates they hold back (`--all`: up to 50). An annotation naming the object's class lets
@@ -10361,9 +10632,9 @@ are counted in the text and in `suggestions.narrowed_out` (`exact`, `heuristic`)
 `--output-format json` prints one object, described by the JSON Schema at
 [schemas/recommend-4.json](https://heki.koxudaxi.dev/schemas/recommend-4.json), the URL its `$schema` field names, which
 `heki recommend --output-format-json-schema` prints. Version 3 lists contracts as blocks, with
-`targets` in place of one `target`. In version 4, the `form` of an import wall can be `private` or
-`tests` too, and `reports_now.withheld_heuristic` counts the withheld reports of every rule that
-runs, not of the exact rules alone.
+`targets` in place of one `target`. In version 4, the `form` of an import wall can be `private`,
+`tests` or `converted` too, and `reports_now.withheld_heuristic` counts the withheld reports of every
+rule that runs, not of the exact rules alone.
 
 The `version` changes when a field is removed, renamed, or changes meaning, and when a field whose
 values the schema lists can have a new one, such as the `form` of an import wall, the `kind` of a
@@ -10378,11 +10649,13 @@ not know.
 | `runs` | the analyses the report was computed from: `discovery`, then `annotation-trial` (the files of the suggestions analyzed again with their edits) when there was a suggestion to try, `source-roots` (the source-root trial) and `hypothetical-catalog` (the trial of library names) when they ran, `slot-trial` (the project analyzed again with the annotations offered for `Any` slots) when there was an offer to try, `source-root-discovery` (the discovery run again with the source roots the block sets, which the later runs keep) when the block sets `src`, `contract-trial` when it tried a contract candidate (none when every candidate is past the places of its kind), `pattern-trial` when a block shown has a class pattern to try, and `verification` when the block adds rules or contracts |
 | `reports_now` | the counts of "Reports now", and `failing`: the reports shown (with a baseline, the regressions) that make `heki check` fail at the configuration's `fail-on` |
 | `open_premises` | the counts of "Why some reports are heuristic": by code; by premise or condition and cause, with what the cause states, what closes it, the reports, the reports it is the only open cause of, and the first 50 reports; the sets of causes that reports leave open together |
-| `blind_spots` | the counts of "Code heki cannot see into": the calls of library names without a catalog entry, by package and name, with what the trial run found; the names heki's catalog lacks in packages it covers; the calls heki does not resolve, by function and reason, an `any-value` group on the items of an attribute (iterated or subscripted) with its `slot`: the holder class, attribute, part (`items`, `values`, or `["key"]`), its annotation, the annotation `offer` naming the classes the project stores there in any instance of the class that writes the annotation, added in place or held by a container bound to the attribute or by the class's default (none when heki cannot type what such a container holds, or when a constructor heki does not see may bind the attribute, as for a dataclass field or a model a library base builds) (at most 3, each nameable in the module of the annotation, the whole union in quotes when the annotation is in the class body, evaluated when the class statement runs, and the module binds a class only below it; offered only when, in the trial run with it, the function makes fewer calls on `Any` items of the slot, so calls may still be left unresolved, a member no named class has, for example) or, for a literal key of a dict whose every key is literal, the `typed_dict` candidate, and the `stores` of those classes; each name and group with its `code` (`own`, `test`, `sample`, `vendored`), and each group with `reaches_blocking`; the source-root candidates and their trials; in `imports_by_path`, when there are any, the imports that name files below a detected source root by their path from the project root, with an example, its module name now, and the directories; the functions with an A1 hazard; the totals |
+| `blind_spots` | the counts of "Code heki cannot see into": the calls of library names without a catalog entry, by package and name, with what the trial run found; the names heki's catalog lacks in packages it covers; the calls heki does not resolve, by function and reason, an `any-value` group on the items of an attribute (iterated or subscripted) with its `slot`: the holder class, attribute, part (`items`, `values`, or `["key"]`), its annotation, the annotation `offer` naming the classes the project stores there in any instance of the class that writes the annotation, added in place or held by a container bound to the attribute or by the class's default (none when heki cannot type what such a container holds, or when a constructor heki does not see may bind the attribute, as for a dataclass field or a model a library base builds) (at most 3, each nameable in the module of the annotation, the whole union in quotes when the annotation is in the class body, evaluated when the class statement runs, and the module binds a class only below it; offered only when, in the trial run with it, the function makes fewer calls on `Any` items of the slot, so calls may still be left unresolved, a member no named class has, for example) or, for a literal key of a dict whose every key is literal, the `typed_dict` candidate, and the `stores` of those classes; each name and group with its `code` (`own`, `test`, `sample`, `vendored`), and each group with `reaches_blocking`; the source-root candidates, each with the project's own package below it (`holds`), and their trials; in `imports_by_path`, when there are any, the imports that name files below a detected source root by their path from the project root, with an example, its module name now, and the directories; the functions with an A1 hazard; the totals |
 | `rules` | each rule of "Rules to turn on": its metadata, the reports it would add, its published measurement, whether the block enables it, and why |
 | `contracts` | each block the configuration block declares, the first 3 of each kind (`--all`: every one): its kind, its targets (or the packages and modules of its scopes), the candidates it stands for, its entry, confidence, whether its table is ready to enable as it is (`ready`), the names its targets name that classes they do not cover have too (`shared_names`), evidence, what the trial reported for its candidates, the class patterns tried with what the pattern trial reported and whether the block names them, and caveats |
 | `contracts_not_shown` | per kind, the blocks past the first 3 and the candidates they stand for |
-| `import_walls` | the [import walls](https://heki.koxudaxi.dev/recommend/#import-walls): the project, how many modules heki looked at, each wall with its form, what it keeps, its entry, its table as TOML, the modules it judges, its evidence (the imports going the way it allows, for a foundation the modules using it, for the tests their modules), and the imports crossing it; how many the configuration declares already; and the rejected ones with the reason. `null` when the configuration gets none, as a note says |
+| `private_left_out` | the private attributes and methods left out because only the module of their class writes, reads, or calls them |
+| `import_walls` | the [import walls](https://heki.koxudaxi.dev/recommend/#import-walls): the project, how many modules heki looked at, each wall with its form, what it keeps, its entry, its table as TOML, the modules it judges, its evidence (the imports going the way it allows, for a foundation the modules using it, for the tests their modules), the imports crossing it (of a contract of another tool the first 3, and `more_crossings` for the others; `through` is the last import of a chain that crosses it), and the directory whose name no import writes (`unconfirmed`); how many the configuration declares already; and the rejected ones with the reason. `null` when the configuration gets none, as a note says |
+| `other_tool` | the tool whose import contracts the project declares (`import-linter` or `tach`), the file, how many contracts it holds, and those not converted, or the part of one, each with the reason. `null` without one, and when `import_walls` is |
 | `contract_blockers` | the sites of accesses heki cannot tie to a class that keep blocks at `unresolved = "ignore"`: how many, the first 5 (`--all`: 50) with the rule, path, line, function, the report as `heki check` writes it, and the candidates and blocks each holds back, and whether the list is cut |
 | `suggestions` | the standard types the code already keeps: per kind, the exact and heuristic groups; the type checker the project configures (`found`, `config`, or `null`); the groups, the exact ones by rank, the first 50 (`--focus types`: every exact one; `--all`: every one, the heuristic ones after them), each with its `id` (kind, module, qualified name, parameter; no line), `certainty`, `message`, `items` (path, line, column, the byte span of the annotation's head, qualified name, parameter, the annotation now and as proposed), byte-span `edits` with a path each (applied together; spans are offsets in the file's text as UTF-8, the file's own bytes unless a PEP 263 declaration names Latin-1), `premises` and whether each is established, the `open` ones with their cause and place, `related` places, `guards`, `leverage` (the calls binding it, and those passing an attribute), and `labels` (`public`, `list[str]`, `family`); `truncated`; `narrowed_out` (the exact and heuristic groups `--only-path` and `--only-private` left out); the groups the annotation trial withheld, by `reason` (`fact-would-change`, `report-would-change`, `trial-limit`), with what changed for the first 50; the parameters left out as test code, in generated files, or declared by a stub; per premise, the parameters it leaves out, the first 10 causes of those, and those it keeps heuristic; and where the project reads annotations at run time (`reader_sites`) |
 | `rejected_contracts` | the candidates a run reported for, each alone, with the run and its reports |
@@ -10440,7 +10713,7 @@ first line of the file:
 `heki check --output-format-json-schema config-1` prints the schema of the heki you run. A key
 without a `default` has no schema default. heki derives the value from the project
 (`target-version`, `src`), applies built-in behavior when the key is omitted (`exclude` keeps the
-built-in exclusions), or the key does nothing until it is set (`message`).
+built-in exclusions), or the key does nothing until it is set (`message`, `owner`).
 
 ## Where heki finds the configuration
 
@@ -10549,7 +10822,10 @@ are relative to the project root.
   the project's own imports name such files. When
   [`heki recommend`](https://heki.koxudaxi.dev/recommend/) keeps a directory out of `src`, for example because two
   directories hold a file of the same name, or its path has a character of a glob (`app[0]`), the
-  line gives its reason in place of the key. In a project that has heki settings, the line names
+  line gives its reason in place of the key. A directory also stays out when an entry of a contract
+  can name code of a file whose module name it changes: an entry on `backend.app.db`, on the
+  `app.db` it would be, or one that starts with a wildcard (`*.db`). Set `src` by hand then, and
+  compare `heki inspect --contracts` before and after. In a project that has heki settings, the line names
   only the key, which goes into their file. The line
   changes no report and no exit code. The `github` format has it as a `warning` annotation titled
   `heki`, which names no file. Setting `src` turns it off (`src = ["."]` for the project root
@@ -12327,7 +12603,7 @@ Options:
           Do not run `heki recommend`, which takes longer than `heki check` on a large project
 
       --contracts <WHICH>
-          Experimental: `high` writes the `import-boundaries` contracts the package structure shows and no import crosses, at most 3, enabled with their `message`, so that `heki check` fails on a change that breaks one, and leaves ownership contracts out (inspect them with `heki recommend`). `all` enables the ownership contracts (`write-owners`, `read-owners`, `call-owners`) the code keeps with high confidence too. When an enabled contract needs the source roots `heki recommend` proposes, `src` is enabled with them, and the baseline is of what `heki check` reports with the configuration written. `commented` (the default answer) comments them out. `effect-boundaries` candidates, up to 3, are always commented out. Without it, `heki init` asks when there are contracts to enable. With `high`, `all`, or yes to that question, a new suppression comment of any tool (`# noqa`, `# type: ignore`) fails `heki check` (`inline-suppressions = { deny = "all" }`), and the baseline records those the code has now
+          Experimental: `high` writes the `import-boundaries` contracts the package structure shows and no import crosses, at most 3, enabled with their `message`, so that `heki check` fails on a change that breaks one. The contracts of import-linter or tach that hold are enabled too, however many. With fewer than 3 of both together, it also enables one `write-owners` contract, on the public attribute most modules read and one module writes. It leaves the other ownership contracts out (inspect them with `heki recommend`). `all` enables the ownership contracts (`write-owners`, `call-owners`) the code keeps with high confidence too. When an enabled contract needs the source roots `heki recommend` proposes, `src` is enabled with them, and the baseline is of what `heki check` reports with the configuration written. `commented` (the default answer) comments them out. `effect-boundaries` candidates of at most 3 scopes, up to 3, are always commented out. Without it, `heki init` asks when there are contracts to enable. With `high`, `all`, or yes to that question, a new suppression comment of any tool (`# noqa`, `# type: ignore`) fails `heki check` (`inline-suppressions = { deny = "all" }`), and the baseline records those the code has now
           
           [possible values: commented, high, all]
 
@@ -12381,7 +12657,7 @@ Examples:
   heki init
       answer a few questions, then write the configuration and what the answers chose
   heki init --contracts high
-      the same, with the import walls no import crosses enabled, at most 3, so that `heki check` fails on a change that breaks one
+      the same, with at most 3 contracts the code keeps today enabled, import walls first, so that `heki check` fails on a change that breaks one
   heki init --yes --dry-run
       show what the default answers would write, and write nothing
   heki init --yes --skill claude-code --agents-md
@@ -12656,7 +12932,10 @@ another file whose call chain passes through them. The cache makes the next run 
   `certainty` alone. `fail = false` on a contract makes its reports warnings
   ([Failing on a contract](https://heki.koxudaxi.dev/contracts/#failing-on-a-contract)).
 - `contracts` names each contract the report is of, by its `kind` (`write-owners`,
-  `effect-boundaries`, ...) and its `name`. A report of no contract has no such field.
+  `effect-boundaries`, ...) and its `name`, with the `rationale` and the `owner` its table sets. A
+  report of no contract has no such field.
+- `allowed_examples` lists functions of the project that do the same kind of access from a place the
+  contract allows. They are examples, not a replacement for the reported code.
 - `fix` holds the edits of a rewrite, and is `null` for a rule or a report that has none. Its
   `span`s are byte offsets into the analyzed file, so run the check again after any edit before you
   apply another fix.

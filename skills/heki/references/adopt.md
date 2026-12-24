@@ -25,11 +25,15 @@ Show the user what it would write:
 $ heki init --yes --contracts high --agents-md --skill claude-code --dry-run
 ```
 
-It writes `heki.toml`, which denies every suppression comment and enables at most three import
-walls no import crosses today, a baseline of today's reports and comments so that only new ones
+It writes `heki.toml`, which denies every suppression comment and enables at most three contracts
+the code keeps today (import walls, then one on who writes a shared attribute), a baseline of today's reports and comments so that only new ones
 fail, the heki section of `AGENTS.md`, and this skill (`--skill codex` for Codex). Say that each
-wall is a decision once it is kept. `--contracts commented` keeps the walls commented out. Wait for
+contract is a decision once it is kept. `--contracts commented` keeps them commented out. Wait for
 the user's answer, then run the approved command without `--dry-run`.
+
+When the repository has contracts of import-linter, `heki init` converts them: the summary says how
+many hold, which imports cross the others, and which contracts it could not convert. Report these
+three to the user, and leave `lint-imports` in CI.
 
 When the repository configures heki already, `heki init` stops, and `--force` would replace the
 whole configuration: leave it, and go on with step 4.

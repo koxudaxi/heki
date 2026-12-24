@@ -24,6 +24,7 @@ mod entries;
 mod migration;
 mod modules;
 mod outside;
+pub(crate) mod reached;
 use definitions::bound_names;
 pub(crate) use definitions::matched_definitions;
 use entries::{judge_entry, keys_of, missed_by_all};
@@ -1842,8 +1843,7 @@ fn unmatched_functions(
     table: &FunctionTable,
 ) -> Result<Vec<(Option<String>, Missing)>, RuleConfigError> {
     let selector = FunctionSelector::new(table, context)?;
-    // A table of `scopes` or of a list of code selects the code nested in what it selects, as a
-    // scope pattern does.
+    // A table of scopes or of code selects what is nested in what it selects, as a pattern does.
     let selector = match shape {
         Shape::Definition(Definition::Scope) => selector.covering_nested(),
         Shape::Definition(Definition::Function) if lists_code(context) => {

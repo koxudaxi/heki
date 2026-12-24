@@ -484,7 +484,7 @@
           "type": "boolean"
         },
         "shared_names": {
-          "description": "The names its targets name that project classes they do not cover have too, sorted: an\naccess of one on an object of unknown class may be one of theirs, which\n`unresolved = \"unique\"` reports only where a caller binds the object to an instance of a\ntarget's class. A public one keeps the block at medium confidence, and so does one in a\n`call-owners` block naming a public method ([`shared_review`]).",
+          "description": "The names its targets name that project classes they do not cover have too, sorted: an\naccess of one on an object of unknown class may be one of theirs, which\n`unresolved = \"unique\"` reports only where a caller binds the object to an instance of a\ntarget's class. A public one keeps the block at medium confidence\n([`shared_review`]).",
           "items": {
             "type": "string"
           },
@@ -596,7 +596,6 @@
       "description": "The kinds of contract `heki recommend` proposes, by their key in the configuration.",
       "enum": [
         "write-owners",
-        "read-owners",
         "call-owners",
         "effect-boundaries"
       ],
@@ -643,7 +642,7 @@
       "description": "An import crossing a wall.",
       "properties": {
         "imported": {
-          "description": "The module or the name it imports.",
+          "description": "The module or the name it imports, or the first one of the contract that it leads to.",
           "type": "string"
         },
         "line": {
@@ -655,6 +654,13 @@
         "path": {
           "description": "The importing file, as `heki check` writes it.",
           "type": "string"
+        },
+        "through": {
+          "description": "The place of the import that ends the chain there; absent when this import does, and when\nother contracts report it too.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -733,11 +739,11 @@
       "properties": {
         "audience": {
           "$ref": "#/$defs/Listed",
-          "description": "The other modules reading the attribute (`write-owners`), using its class\n(`read-owners`, `call-owners`), or calling into the scopes (`effect-boundaries`)."
+          "description": "The other modules reading the attribute (`write-owners`), using its class\n(`call-owners`), or calling into the scopes (`effect-boundaries`)."
         },
         "functions": {
           "$ref": "#/$defs/Listed",
-          "description": "The functions the entry allows (`write-owners`: those writing the attribute after its\nobject is constructed; `read-owners`: those reading it; `call-owners`: those calling the\nmethod) or holds (`effect-boundaries`: the functions its scopes' modules define, without\nthe comprehensions and lambdas inside them), fully qualified."
+          "description": "The functions the entry allows (`write-owners`: those writing the attribute after its\nobject is constructed; `call-owners`: those calling the\nmethod) or holds (`effect-boundaries`: the functions its scopes' modules define, without\nthe comprehensions and lambdas inside them), fully qualified."
         },
         "in_place": {
           "description": "`write-owners`: a writer changes the attribute's object in place (a container).",
@@ -910,7 +916,7 @@
       "additionalProperties": false,
       "properties": {
         "crossings": {
-          "description": "The imports crossing it now, those an inline suppression hides too. Without any, `config_toml` holds the table, and\n`heki init --contracts high` enables it.",
+          "description": "The imports crossing it now, those an inline suppression hides too. Without any,\n`config_toml` holds the table, and `heki init --contracts high` enables it unless\n`unconfirmed` is set.",
           "items": {
             "$ref": "#/$defs/Crossing"
           },
@@ -922,7 +928,7 @@
           "type": "object"
         },
         "evidence": {
-          "description": "The imports going the way it allows; of a foundation, the modules using it; of the test\npackage, its modules.",
+          "description": "The imports going the way it allows; of a foundation, the modules using it; of the test\npackage, its modules; 0 for a contract of another tool.",
           "format": "uint",
           "minimum": 0,
           "type": "integer"
@@ -931,7 +937,7 @@
           "$ref": "#/$defs/WallForm"
         },
         "keeps": {
-          "description": "The boundary, as the wall's `message` names it.",
+          "description": "The boundary, as the wall's `message` names it, or the name of a contract of another tool.",
           "type": "string"
         },
         "modules": {
@@ -940,9 +946,22 @@
           "minimum": 0,
           "type": "integer"
         },
+        "more_crossings": {
+          "description": "How many more imports cross a contract of another tool, of which `crossings` holds the\nfirst 3.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
         "toml": {
           "description": "The table, as TOML for `config_file`.",
           "type": "string"
+        },
+        "unconfirmed": {
+          "description": "The directory without an `__init__.py` that one of its patterns starts with, when no\nimport of the project writes that name: heki may give the modules another name than the\ncode does, and then sees no absolute import that crosses the wall.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -984,7 +1003,7 @@
           "type": "array"
         },
         "walls": {
-          "description": "At most one of each form, and three in all.",
+          "description": "The contracts of another tool (`other_tool`), then at most one of each other form, and\nthree in all when no more of those contracts hold.",
           "items": {
             "$ref": "#/$defs/ImportWall"
           },
@@ -1263,6 +1282,24 @@
       ],
       "type": "object"
     },
+    "NotConverted": {
+      "additionalProperties": false,
+      "description": "A contract of another tool that heki did not convert.",
+      "properties": {
+        "name": {
+          "description": "Its name in the other tool's file, or the setting that declares it.",
+          "type": "string"
+        },
+        "why": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "why"
+      ],
+      "type": "object"
+    },
     "NotShown": {
       "additionalProperties": false,
       "description": "The blocks of one kind past the first [`MAX_BLOCKS_SHOWN`], which the report leaves out\n(`heki recommend --all` shows them).",
@@ -1433,6 +1470,40 @@
       ],
       "type": "object"
     },
+    "OtherTool": {
+      "additionalProperties": false,
+      "description": "The other tool whose contracts the project declares, and what heki made of them.",
+      "properties": {
+        "contracts": {
+          "description": "How many contracts it holds.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "file": {
+          "description": "The file of the project root that holds the contracts.",
+          "type": "string"
+        },
+        "not_converted": {
+          "description": "The contracts no table says, which stay with the tool.",
+          "items": {
+            "$ref": "#/$defs/NotConverted"
+          },
+          "type": "array"
+        },
+        "tool": {
+          "description": "The name of the tool (`import-linter`, `tach`).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool",
+        "file",
+        "contracts",
+        "not_converted"
+      ],
+      "type": "object"
+    },
     "PackageCalls": {
       "additionalProperties": false,
       "description": "The calls of the names of one package.",
@@ -1483,7 +1554,7 @@
     },
     "PatternAdvice": {
       "additionalProperties": false,
-      "description": "A pattern naming every attribute of a class and its subclasses (`module:Class.*`; for\n`read-owners`, the private ones, `module:Class._[!_]*`), tried in place of the targets of the\nclass a block lists: it also names the attributes the code adds later.",
+      "description": "A pattern naming every attribute of a class and its subclasses (`module:Class.*`), tried in\nplace of the targets of the class a block lists: it also names the attributes the code adds\nlater.",
       "properties": {
         "kept": {
           "description": "Whether the block names it in place of them: the pattern trial reported nothing for it\nthat they did not.",
@@ -2183,7 +2254,7 @@
     },
     "SourceRoot": {
       "additionalProperties": false,
-      "description": "A directory that, made a source root, resolves imports that name no project module now.",
+      "description": "A directory that, made a source root, resolves imports that name no project module now, or\nnames the project's own package as it is installed.",
       "properties": {
         "directory": {
           "description": "Relative to the project root.",
@@ -2195,6 +2266,13 @@
             "$ref": "#/$defs/ImportAt"
           },
           "type": "array"
+        },
+        "holds": {
+          "description": "The package directly below it that the project is named after or its build settings\ninstall from it.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "imports": {
           "description": "The imports of its files that name no project module now.",
@@ -2715,6 +2793,11 @@
           "const": "tests",
           "description": "The test package beside the program, which the program never imports.",
           "type": "string"
+        },
+        {
+          "const": "converted",
+          "description": "A contract the project declares in another tool (`other_tool`).",
+          "type": "string"
         }
       ]
     },
@@ -2852,6 +2935,23 @@
       "$ref": "#/$defs/OpenPremises",
       "description": "What keeps the heuristic reports of exact claims heuristic."
     },
+    "other_tool": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/OtherTool"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The other tool whose import contracts the project declares; `null` without one, and when\n`import_walls` is."
+    },
+    "private_left_out": {
+      "description": "The private attributes and methods only the module of their class writes, reads, or\ncalls: no contract is proposed on them, as Ruff's `SLF001` reports their use elsewhere.",
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
     "rejected_contracts": {
       "description": "The candidates a run with them declared reported for: not in the block.",
       "items": {
@@ -2918,6 +3018,7 @@
     "rules",
     "contracts",
     "contracts_not_shown",
+    "private_left_out",
     "contract_blockers",
     "suggestions",
     "rejected_contracts",

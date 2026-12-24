@@ -2,7 +2,7 @@
   "$defs": {
     "AllowedExample": {
       "additionalProperties": false,
-      "description": "A public project function that does what a contract report shows from a place its contract\nallows, and the file defining it (the report's help names it).",
+      "description": "A function of `allowed_examples`, which the help of the report names, and its file.",
       "properties": {
         "fqn": {
           "description": "Dotted fully qualified name (`pkg.store.Store.add`).",
@@ -92,7 +92,7 @@
       "description": "A report of `heki check`.",
       "properties": {
         "allowed_examples": {
-          "description": "The public project functions that do what a contract report shows from a place its\ncontract allows, at most three, by fully qualified name: its help names them. Empty for the other\nreports and when there is none; written to JSON only when not empty.",
+          "description": "Up to three public functions that do the same kind of access from a place the contract\nallows: examples of the owner's API, not a replacement for the reported code. One may mean\nsomething else (`pay` for a refund). When none fits, a new function belongs in the owner's\nmodule, or the owner decides. The help names them. Written to JSON only when not empty.",
           "items": {
             "$ref": "#/$defs/AllowedExample"
           },
@@ -319,7 +319,7 @@
     },
     "ReportContract": {
       "additionalProperties": false,
-      "description": "A contract a report is of.",
+      "description": "A contract a report is of, with what its table tells a reader of the report.",
       "properties": {
         "kind": {
           "description": "The kind of the contract: the key of its tables in the configuration (`write-owners`).",
@@ -328,6 +328,20 @@
         "name": {
           "description": "The `name` of the contract, or the one heki derives for a contract without it.",
           "type": "string"
+        },
+        "owner": {
+          "description": "Whom to ask about it, as its `owner` says. Left out when unset.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rationale": {
+          "description": "Why the contract exists and what may change it, as its `rationale` says. Left out when\nunset.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

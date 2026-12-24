@@ -57,13 +57,12 @@ impl<'d> ContractRuns<'d> {
     ) -> Self {
         let mut every = trial.clone();
         for candidate in &generated.candidates {
-            let (Entry::Write(_) | Entry::Read(_), Some((class, ..))) =
-                (&candidate.entry, &candidate.attribute)
+            let (Entry::Write(_), Some((class, ..))) = (&candidate.entry, &candidate.attribute)
             else {
                 continue;
             };
             let mut entry = candidate.entry.clone();
-            entry.set_subjects(vec![generated.classes[class].pattern(entry.kind())]);
+            entry.set_subjects(vec![generated.classes[class].pattern()]);
             entry.set_unresolved(true);
             entry.declare_in(&mut every);
         }

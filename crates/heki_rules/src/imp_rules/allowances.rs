@@ -341,7 +341,7 @@ pub(super) fn mark_walked_allowances(
         Option<&ImportContracts<'_>>,
     ),
     graph: &ImportGraph<'_>,
-    c: usize,
+    (c, importers): (usize, &[u32]),
     checked: &[u32],
 ) {
     let mut dropped = Vec::new();
@@ -351,27 +351,19 @@ pub(super) fn mark_walked_allowances(
         graph,
         out: &mut dropped,
     };
-    let importers: Vec<u32> = (0..graph.module_count())
-        .filter(|&m| {
-            contracts
-                .judging(graph.name(ModuleRef::Project(m)))
-                .contains(&c)
-        })
-        .collect();
-
-    let holders = run.holders(c);
+    let holders = Holders::of(graph, importers);
     let contract = &contracts.contracts[c];
     let want_named = bare.is_some() && contract.marks.allowed.is_on();
     let budget = graph.budget("import_allowance_walks");
 
     let touched_partial =
-        touched_partial_pkg_holders(&run, probe_contracts, c, &importers, &holders, &budget);
+        touched_partial_pkg_holders(&run, probe_contracts, c, importers, &holders, &budget);
 
     // Group importers by their blocked strict parent-package set `P`, keeping groups in order of
     // their first importer so `budget` and attribution are identical across cold and warm runs.
     let mut group_index: FxHashMap<Vec<ModuleRef>, usize> = FxHashMap::default();
     let mut groups: Vec<(Vec<ModuleRef>, Vec<u32>)> = Vec::new();
-    for &m in &importers {
+    for &m in importers {
         let mut blocked: Vec<ModuleRef> = graph
             .parents(ModuleRef::Project(m))
             .into_iter()

@@ -133,6 +133,13 @@
             "null"
           ]
         },
+        "message": {
+          "description": "Its `message`, the help of its reports. Left out when unset, as the three below.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "modules": {
           "description": "The entries naming a module or a package (`pkg.*`).",
           "format": "uint64",
@@ -172,11 +179,32 @@
           },
           "type": "array"
         },
+        "owner": {
+          "description": "Its `owner`: whom to ask about it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "patterns": {
           "description": "The other entries: globs (`Store.*`) and tables.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "rationale": {
+          "description": "Its `rationale`: why it exists and what may change it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "test_message": {
+          "description": "Its `test-message`, the help of its reports in test code.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "unresolved_sites": {
           "description": "The places that may be of the contract, where heki cannot tell the type of the object, or\nthe module an import loads, with `reach` also further along the chain, or what an effect\nboundary cannot judge: those of code the contract does not allow, whatever its `unresolved`\nsays. None in a run over part of the project, for a contract whose rule (`MUT205`,\n`MUT206`, `MUT207`, `IMP202`, `EFF201`) does not run, and for `invalidation` and\n`readonly-returns`.",

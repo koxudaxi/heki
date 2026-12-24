@@ -15,7 +15,7 @@ mod suppression;
 mod withheld;
 
 pub use fix::{PythonFixPass, apply_fixes, fix_python_source, unified_diff};
-pub use json::{ReportContract, WrittenDiagnostic, json_text, render_json};
+pub use json::{ReportContract, WrittenContract, WrittenDiagnostic, json_text, render_json};
 pub use notice::{NoticeKind, RunNotice};
 pub use reached::Reached;
 pub use sources::{FileLines, file_line};
@@ -106,8 +106,7 @@ impl ContractEntry {
     }
 }
 
-/// A public project function that does what a contract report shows from a place its contract
-/// allows, and the file defining it (the report's help names it).
+/// A function of `allowed_examples`, which the help of the report names, and its file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct AllowedExample {
@@ -467,9 +466,10 @@ pub struct Diagnostic {
     /// format.
     #[serde(skip)]
     pub contract_entries: Vec<ContractEntry>,
-    /// The public project functions that do what a contract report shows from a place its
-    /// contract allows, at most three, by fully qualified name: its help names them. Empty for the other
-    /// reports and when there is none; written to JSON only when not empty.
+    /// Up to three public functions that do the same kind of access from a place the contract
+    /// allows: examples of the owner's API, not a replacement for the reported code. One may mean
+    /// something else (`pay` for a refund). When none fits, a new function belongs in the owner's
+    /// module, or the owner decides. The help names them. Written to JSON only when not empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_examples: Vec<AllowedExample>,
     /// The report stands for a group of modules, which its `target` lists (`IMP101`): its

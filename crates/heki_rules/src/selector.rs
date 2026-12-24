@@ -15,7 +15,6 @@ use heki_effect::{Asker, ContractClass, FuncKey, ProjectDecls};
 use heki_env::{AttributeTable, ClassEntry, ClassTable, FunctionEntry, FunctionTable, TESTS};
 use heki_semantic::mangling;
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::borrow::Cow;
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// What a selector table selects in the analyzed files, told in the words of
@@ -343,8 +342,12 @@ impl TableKeys {
     /// object each class decorator is bound to.
     fn decorated(&self, cx: &CheckContext<'_>) -> FxHashSet<String> {
         let listed = decorators(cx.decls, &self.decorated_with);
-        let classes = cx.index.files.values().flat_map(|f| {
-            (f.decls.classes.iter()).map(move |(q, decl)| (format!("{}.{q}", f.module_name), decl))
+        let modules: FxHashSet<&str> =
+            (cx.index.files.values().map(|f| f.module_name.as_str())).collect();
+        // A stub or a shadowed file has the module's name too: only what runs carries a decorator.
+        let decls = (modules.into_iter()).filter_map(|m| Some((m, cx.decls.module(m)?)));
+        let classes = decls.flat_map(|(module, decls)| {
+            (decls.classes.iter()).map(move |(q, decl)| (format!("{module}.{q}"), decl))
         });
         (classes.filter(|(_, decl)| carries(cx.decls, decl, &listed)))
             .map(|(fqn, _)| fqn)
@@ -536,10 +539,6 @@ pub(crate) struct FunctionSelector {
     keys: FunctionKeys,
     /// Each `exclude` entry as written, with its last node in `nodes`.
     exclude: Vec<(String, usize)>,
-    literal_excludes: FxHashSet<String>,
-    /// Top-level `exclude` node indices not covered by `literal_excludes`.
-    other_excludes: Vec<usize>,
-    literal_nodes: FxHashSet<usize>,
     nodes: Vec<FunctionNode>,
     /// The table is an entry of `scopes` or of a list of code ([`Self::covering_nested`]): it
     /// and its `exclude` entries select the code nested in what they select, as a scope pattern
@@ -602,45 +601,10 @@ fn name_parts(texts: &[String], context: &'static str) -> Result<Vec<NamePart>, 
     texts.iter().map(|t| NamePart::new(t, t, context)).collect()
 }
 
-/// Pre-resolved `subclasses-of` and `decorated-with` sets for one [`ProjectDecls`], so
-/// evaluating a selector across many functions avoids rebuilding them per function.
-pub(crate) struct ResolvedRefs {
-    root: KeyRefs,
-    nodes: Vec<Option<KeyRefs>>,
-}
-
-struct KeyRefs {
-    bases: FxHashSet<String>,
-    decorators: FxHashSet<String>,
-}
-
-impl KeyRefs {
-    fn of(keys: &FunctionKeys, project: &ProjectDecls) -> Self {
-        let bases = if keys.subclasses_of.is_empty() {
-            FxHashSet::default()
-        } else {
-            named_bases(project, &keys.subclasses_of)
-                .into_iter()
-                .collect()
-        };
-        let decorators = if keys.decorated_with.is_empty() {
-            FxHashSet::default()
-        } else {
-            decorators(project, &keys.decorated_with)
-        };
-        Self { bases, decorators }
-    }
-}
-
 /// Whether the project class `fqn` is or derives from one of the classes `bases` names, a base
 /// outside the project included ([`ProjectDecls::derives_from`], [`named_bases`]).
 fn derives_from(project: &ProjectDecls, fqn: &str, bases: &[String]) -> bool {
     (named_bases(project, bases).iter()).any(|base| project.derives_from(fqn, base))
-}
-
-fn derives_from_cached(project: &ProjectDecls, fqn: &str, bases: &FxHashSet<String>) -> bool {
-    let canon = project.canonical(fqn);
-    bases.contains(&canon) || bases.iter().any(|base| project.derives_from(&canon, base))
 }
 
 /// Whether the definitions of the project function `key` that `every` asks for
@@ -788,42 +752,19 @@ impl FunctionKeys {
         }
     }
 
-    fn uses_declarations(&self) -> bool {
-        self.tests
-            || self.methods.is_some()
-            || !self.subclasses_of.is_empty()
-            || !self.decorated_with.is_empty()
-    }
-
     /// Whether `key` of the table holds for the project function `func`.
     fn holds(&self, key: FunctionKey, project: &ProjectDecls, func: &FuncKey) -> bool {
-        self.holds_as(key, project, func, &func.module, None)
-    }
-
-    fn holds_as(
-        &self,
-        key: FunctionKey,
-        project: &ProjectDecls,
-        func: &FuncKey,
-        module: &str,
-        refs: Option<&KeyRefs>,
-    ) -> bool {
         match key {
             FunctionKey::Tests => (project.module(&func.module)).is_some_and(|m| m.test_module),
             FunctionKey::Modules => {
-                self.literal_modules.contains(module)
-                    || self.glob_modules.iter().any(|g| g.is_match(module))
+                self.literal_modules.contains(&func.module)
+                    || self.glob_modules.iter().any(|g| g.is_match(&func.module))
             }
             FunctionKey::Names => self.names.iter().any(|g| g.is_match(&func.qualname)),
-            FunctionKey::SubclassesOf => owner_class(project, func).is_some_and(|c| match refs {
-                Some(refs) => derives_from_cached(project, &c, &refs.bases),
-                None => derives_from(project, &c, &self.subclasses_of),
-            }),
+            FunctionKey::SubclassesOf => owner_class(project, func)
+                .is_some_and(|c| derives_from(project, &c, &self.subclasses_of)),
             FunctionKey::DecoratedWith => {
-                let listed = refs.map_or_else(
-                    || Cow::Owned(decorators(project, &self.decorated_with)),
-                    |refs| Cow::Borrowed(&refs.decorators),
-                );
+                let listed = decorators(project, &self.decorated_with);
                 decorated_in(project, func, &listed, self.every_definition)
             }
             FunctionKey::Methods => {
@@ -836,17 +777,6 @@ impl FunctionKeys {
 
     fn hold(&self, project: &ProjectDecls, func: &FuncKey) -> bool {
         self.given().all(|key| self.holds(key, project, func))
-    }
-
-    fn hold_as(
-        &self,
-        project: &ProjectDecls,
-        func: &FuncKey,
-        module: &str,
-        refs: Option<&KeyRefs>,
-    ) -> bool {
-        self.given()
-            .all(|key| self.holds_as(key, project, func, module, refs))
     }
 }
 
@@ -895,30 +825,9 @@ impl FunctionSelector {
         let mut nodes = Vec::new();
         let every = every_definition(context);
         let exclude = function_excluded(table, context, every.map(|e| !e), &mut nodes)?;
-        let mut literal_excludes = FxHashSet::default();
-        let mut other_excludes = Vec::new();
-        let mut literal_nodes = FxHashSet::default();
-        for (text, idx) in &exclude {
-            if matches!(
-                &nodes[*idx],
-                FunctionNode {
-                    selects: FunctionSelects::Pattern(_),
-                    exclude,
-                } if exclude.is_empty()
-            ) && crate::names_module_literally(text)
-            {
-                literal_excludes.insert(text.clone());
-                literal_nodes.insert(*idx);
-            } else {
-                other_excludes.push(*idx);
-            }
-        }
         Ok(Self {
             keys: FunctionKeys::new(table, context, every)?,
             exclude,
-            literal_excludes,
-            other_excludes,
-            literal_nodes,
             nodes,
             nested: false,
         })
@@ -974,90 +883,6 @@ impl FunctionSelector {
     pub(crate) fn selects(&self, project: &ProjectDecls, key: &FuncKey) -> bool {
         self.keys_hold_within(&self.keys, project, key)
             && !self.excluded(&self.judged(project, key))
-    }
-
-    pub(crate) fn uses_declarations(&self) -> bool {
-        self.keys.uses_declarations()
-            || self.nodes.iter().any(|node| match &node.selects {
-                FunctionSelects::Table(keys) => keys.uses_declarations(),
-                FunctionSelects::Pattern(_) => false,
-            })
-    }
-
-    pub(crate) fn resolve_refs(&self, project: &ProjectDecls) -> ResolvedRefs {
-        ResolvedRefs {
-            root: KeyRefs::of(&self.keys, project),
-            nodes: self
-                .nodes
-                .iter()
-                .map(|node| match &node.selects {
-                    FunctionSelects::Table(keys) => Some(KeyRefs::of(keys, project)),
-                    FunctionSelects::Pattern(_) => None,
-                })
-                .collect(),
-        }
-    }
-
-    fn judge_nodes_as(
-        &self,
-        project: &ProjectDecls,
-        key: &FuncKey,
-        module: &str,
-        refs: Option<&ResolvedRefs>,
-    ) -> Vec<bool> {
-        let pattern_key = (module != key.module).then(|| FuncKey {
-            module: module.to_owned(),
-            qualname: key.qualname.clone(),
-        });
-        let mut judged: Vec<bool> = vec![false; self.nodes.len()];
-        for (i, node) in self.nodes.iter().enumerate() {
-            if self.literal_nodes.contains(&i) {
-                continue;
-            }
-            let named = match &node.selects {
-                FunctionSelects::Pattern(m) => {
-                    let k = pattern_key.as_ref().unwrap_or(key);
-                    if self.nested {
-                        m.encloses(k)
-                    } else {
-                        m.matches(k)
-                    }
-                }
-                FunctionSelects::Table(keys) => {
-                    let node_refs = refs.and_then(|r| r.nodes[i].as_ref());
-                    self.within(key, |k| keys.hold_as(project, k, module, node_refs))
-                }
-            };
-            judged[i] = named && !node.exclude.iter().any(|(_, e)| judged[*e]);
-        }
-        judged
-    }
-
-    /// Whether `key` (whose declarations are under `key.module`) is selected when its module is
-    /// named `module`, without allocating an exclusion vector when all excludes are literals.
-    pub(crate) fn is_selected_as(
-        &self,
-        project: &ProjectDecls,
-        key: &FuncKey,
-        module: &str,
-        refs: Option<&ResolvedRefs>,
-    ) -> bool {
-        let root_refs = refs.map(|r| &r.root);
-        if !self.within(key, |k| self.keys.hold_as(project, k, module, root_refs)) {
-            return false;
-        }
-        if !self.literal_excludes.is_empty()
-            && crate::contracts::literal_key_hit(module, &key.qualname, self.nested, |s| {
-                self.literal_excludes.contains(s)
-            })
-        {
-            return false;
-        }
-        if self.other_excludes.is_empty() {
-            return true;
-        }
-        let judged = self.judge_nodes_as(project, key, module, refs);
-        !self.other_excludes.iter().any(|&e| judged[e])
     }
 
     /// Whether an `exclude` entry of the table selects the function `judged` is of.
@@ -1117,91 +942,5 @@ impl FunctionSelector {
         let removes = |e: usize| judged.iter().any(|j| j[e]);
         let exclude = (self.exclude.iter()).map(|(text, e)| (text.as_str(), removes(*e)));
         Selection::after_exclude(exclude, selects)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use heki_env::{EffectBoundaryRule, HekiConfig, InvalidationRule, ScopeEntry};
-
-    #[test]
-    fn mixed_exclusions_and_non_nested_selector_branches_are_exercised() {
-        let mut sub = FunctionTable::default();
-        sub.modules = vec!["pkg.sub".to_owned()];
-        sub.decorated_with = vec!["pkg.d".to_owned()];
-        sub.exclude = vec![FunctionEntry::Pattern("pkg.sub.keep".to_owned())];
-        let mut table = FunctionTable::default();
-        table.modules = vec!["pkg.*".to_owned()];
-        table.exclude = vec![
-            FunctionEntry::Pattern("pkg.lit".to_owned()),
-            FunctionEntry::Pattern("pkg.glob_*".to_owned()),
-            FunctionEntry::Table(Box::new(sub)),
-        ];
-        let selector = FunctionSelector::new(&table, "scopes").unwrap();
-        let decls = ProjectDecls::default();
-        assert!(selector.uses_declarations());
-        let refs = selector.resolve_refs(&decls);
-        let key = |m: &str, q: &str| FuncKey {
-            module: m.to_owned(),
-            qualname: q.to_owned(),
-        };
-        assert!(!selector.is_selected_as(&decls, &key("old", "lit"), "pkg", Some(&refs)));
-        assert!(selector.is_selected_as(&decls, &key("old.lit", "f"), "pkg.lit", Some(&refs)));
-        assert!(!selector.is_selected_as(
-            &decls,
-            &key("old.glob_a", "f"),
-            "pkg.glob_a",
-            Some(&refs)
-        ));
-        assert!(selector.is_selected_as(&decls, &key("old.ok", "f"), "pkg.ok", Some(&refs)));
-        let nested = FunctionSelector::new(&table, "scopes")
-            .unwrap()
-            .covering_nested();
-        assert!(!nested.is_selected_as(&decls, &key("old.glob_b", "f"), "pkg.glob_b", Some(&refs)));
-        assert!(nested.is_selected_as(&decls, &key("old.sub", "f"), "pkg.sub", Some(&refs)));
-        assert!(!nested.is_selected_as(&decls, &key("old.lit", "f"), "pkg.lit", Some(&refs)));
-
-        let mut scope_table = FunctionTable::default();
-        scope_table.modules = vec!["pkg.*".to_owned()];
-        scope_table.decorated_with = vec!["pkg.d".to_owned()];
-        scope_table.exclude = vec![FunctionEntry::Pattern("pkg.exc".to_owned())];
-        let mut bad_table = FunctionTable::default();
-        bad_table.modules = vec!["[bad".to_owned()];
-        let mut cfg = HekiConfig::default();
-        cfg.effect_boundaries.push(EffectBoundaryRule {
-            scopes: vec![
-                ScopeEntry::Code(FunctionEntry::Table(Box::new(scope_table))),
-                ScopeEntry::Code(FunctionEntry::Table(Box::new(bad_table.clone()))),
-            ],
-            ..EffectBoundaryRule::default()
-        });
-
-        let mut inv_table = FunctionTable::default();
-        inv_table.modules = vec!["pkg".to_owned()];
-        cfg.invalidation.push(InvalidationRule {
-            name: "inv".to_owned(),
-            invalidators: vec![
-                FunctionEntry::Table(Box::new(inv_table)),
-                FunctionEntry::Table(Box::new(bad_table)),
-            ],
-            ..InvalidationRule::default()
-        });
-        cfg.write_owners.push(heki_env::WriteOwnerRule {
-            name: "wo".to_owned(),
-            targets: vec![heki_env::AttributeEntry::Pattern("pkg.x".to_owned())],
-            ..heki_env::WriteOwnerRule::default()
-        });
-        let configured = crate::contracts::configured_names(&cfg);
-        let same_rows = [("pkg", "pkg", &["f"][..])];
-        assert!(
-            crate::contracts::first_name_change(
-                &configured,
-                &same_rows,
-                (&decls, None),
-                DottedPattern::names_as_imported,
-            )
-            .is_none()
-        );
     }
 }

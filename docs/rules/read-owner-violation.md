@@ -141,9 +141,11 @@ subprotocols of the protocols it matches too.
 The help starts with the contract's `message` and then names up to three allowed readers that
 read the member the report names themselves: public functions and methods an `allowed-readers`
 pattern names (with `forbidden-readers`, every function outside them), by fully qualified name
-(``allowed readers of `Reference.children`: `pkg.index.GenerationIndex.children_of` ``). Private
+(``allowed readers of `Reference.children`, as examples only: `pkg.index.GenerationIndex.children_of` ``). Private
 functions (`_name`) and special methods do not count. JSON output gives them
 with their files as `allowed_examples` (`fqn`, `path`).
+They are examples of the owner's API: when none does what the code means, a new function belongs
+where the contract allows it.
 
 ## What a report states
 

@@ -2,7 +2,7 @@
 //! of the packages the project distributes. The rules and contracts ask here; none decides it
 //! itself.
 
-use crate::resolver::{ModuleLayout, ProjectDecls};
+use crate::resolver::{ModuleLayout, ProjectDecls, module_name_for_path};
 use heki_env::{HekiConfig, TestFiles, normalize_distribution};
 use serde::Serialize;
 use std::path::Path;
@@ -155,6 +155,49 @@ pub fn names_import_package(cfg: &HekiConfig, top: &str) -> bool {
     named || built
 }
 
+/// The module name the file `rel_path` (POSIX, relative to the project root) is installed under:
+/// the one setuptools ships it by ([`heki_env::Declared::shipped_name`]), else its path from the
+/// outermost directories that spell a package the build backend's settings name
+/// ([`heki_env::Declared::packages`], `package_dirs`), or the project's name where no setting
+/// names a package.
+/// `None` when none does. Below another directory only a regular package counts (`holds_init`
+/// tells whether a project-relative directory holds an `__init__.py`): a folder there may have
+/// the name of the project by chance.
+pub fn installed_name(
+    cfg: &HekiConfig,
+    rel_path: &str,
+    holds_init: &dyn Fn(&str) -> bool,
+) -> Option<String> {
+    let declared = cfg.declared.as_ref();
+    let shipped = declared.and_then(|d| d.shipped_name(rel_path, holds_init));
+    if shipped.is_some() {
+        return shipped;
+    }
+    let named = declared.into_iter();
+    let named = named.flat_map(|d| d.packages.iter().chain(d.package_dirs.keys()));
+    let mut packages: Vec<&String> = named.filter(|package| !package.is_empty()).collect();
+    if packages.is_empty() && declared.is_none_or(|d| d.packages_find.is_none()) {
+        packages.extend(&cfg.project_name);
+    }
+    let parts: Vec<&str> = rel_path.split('/').collect();
+    let directories = &parts[..parts.len() - 1];
+    let is_package = |start: usize| {
+        packages.iter().any(|package| {
+            let end = start + package.split('.').count();
+            let placed = declared.and_then(|d| d.directory_of(package));
+            directories.get(start..end).is_some_and(|spelled| {
+                let place = directories[..end].join("/");
+                let is = |a: &str, b: &str| normalize_distribution(a) == normalize_distribution(b);
+                is(&spelled.join("."), package)
+                    && placed.is_none_or(|dir| is(&dir, &place))
+                    && (start == 0 || holds_init(&place))
+            })
+        })
+    };
+    let start = (0..directories.len()).find(|start| is_package(*start))?;
+    module_name_for_path(Path::new(&parts[start..].join("/"))).map(|(name, _)| name)
+}
+
 /// Under a `test/` or `tests/` directory, or a `test_*.py` or `*_test.py` file.
 fn in_test_location(rel_path: &str) -> bool {
     let in_tests = rel_path
@@ -178,8 +221,40 @@ const VENDORED_DIRECTORIES: [&str; 7] = [
 
 /// The directories that hold examples and documentation code (`examples/`, `docs/conf.py`):
 /// code shown to the package's users, not code they run through it.
-const SAMPLE_DIRECTORIES: [&str; 8] = [
-    "examples", "example", "samples", "sample", "demos", "demo", "docs", "doc",
+const SAMPLE_DIRECTORIES: [&str; 11] = [
+    "examples",
+    "example",
+    "samples",
+    "sample",
+    "demos",
+    "demo",
+    "docs",
+    "doc",
+    "docs_src",
+    "tutorials",
+    "tutorial",
+];
+
+/// The top-level names of scripts and settings beside the program.
+const TOOLING: [&str; 18] = [
+    "scripts",
+    "script",
+    "tools",
+    "benchmarks",
+    "benchmark",
+    "bench",
+    "setup",
+    "conftest",
+    "fuzz",
+    "fuzzers",
+    "release",
+    "ci",
+    "docker",
+    "contrib_docs",
+    "bin",
+    "dev",
+    "evals",
+    "testing_utils",
 ];
 
 /// Below a directory of vendored code ([`VENDORED_DIRECTORIES`]).
@@ -190,6 +265,14 @@ pub fn is_vendored(rel_path: &str) -> bool {
 /// Below a directory of examples or documentation code ([`SAMPLE_DIRECTORIES`]).
 pub fn is_sample(rel_path: &str) -> bool {
     in_directory(rel_path, &SAMPLE_DIRECTORIES)
+}
+
+/// Whether the module `module`, which the distribution installs as `installed`
+/// ([`installed_name`]), is a script or a setting beside the program, by its top-level name
+/// ([`TOOLING`]). A package the distribution ships under that name is the program.
+pub fn is_tooling(module: &str, installed: Option<&str>) -> bool {
+    let top = module.split('.').next().unwrap_or(module);
+    TOOLING.contains(&top) && installed != Some(module)
 }
 
 /// Whether a directory of `rel_path` is named one of `names`.
@@ -495,11 +578,57 @@ mod tests {
             ("vendor.py", false, false),
             ("examples/basic.py", false, true),
             ("docs/conf.py", false, true),
+            ("docs_src/first_steps/tutorial001.py", false, true),
+            ("pkg/tutorials/start.py", false, true),
             ("pkg/docs.py", false, false),
             ("pkg/core.py", false, false),
         ] {
             assert_eq!(is_vendored(path), vendored, "{path}");
             assert_eq!(is_sample(path), sample, "{path}");
+        }
+    }
+
+    /// The settings that name packages are the answer; the project's name is one without them.
+    #[test]
+    fn a_file_is_installed_under_the_name_the_settings_give() {
+        let cfg = |packages: &[&str]| HekiConfig {
+            project_name: Some("Tools".to_owned()),
+            declared: Some(Declared {
+                packages: packages.iter().map(|p| (*p).to_owned()).collect(),
+                ..Declared::default()
+            }),
+            ..HekiConfig::default()
+        };
+        let regular = |dir: &str| dir != "lib/plain/tools";
+        for (path, packages, installed) in [
+            ("tools/run.py", &[][..], Some("tools.run")),
+            ("lib/tools/run.py", &[], Some("tools.run")),
+            ("lib/plain/tools/run.py", &[], None),
+            ("tools.py", &[], None),
+            ("tools/run.py", &["acme"], None),
+            ("lib/acme/tools/run.py", &["acme"], Some("acme.tools.run")),
+            ("src/acme/io/__init__.py", &["acme.io"], Some("acme.io")),
+            ("src/acme/db.py", &["acme.io"], None),
+        ] {
+            let found = installed_name(&cfg(packages), path, &regular);
+            assert_eq!(found.as_deref(), installed, "{path} {packages:?}");
+        }
+        assert_eq!(
+            installed_name(&HekiConfig::default(), "a/b.py", &regular),
+            None
+        );
+    }
+
+    #[test]
+    fn tooling_is_no_package_the_project_builds() {
+        for (module, installed, tooling) in [
+            ("scripts.release", None, true),
+            ("setup", None, true),
+            ("acme.scripts.run", None, false),
+            ("tools.run", Some("tools.run"), false),
+            ("tools.acme.run", Some("acme.run"), true),
+        ] {
+            assert_eq!(is_tooling(module, installed), tooling, "{module}");
         }
     }
 }

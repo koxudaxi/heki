@@ -8,8 +8,17 @@ The text output is the one to read. Use JSON when you need a field the text leav
 
 A list of diagnostics. `message` says what happens, `help` what to do about it, `path`, `line` and
 `column` where, and `related` lists every hop of the call chain. `certainty` is `exact` or
-`heuristic`, `contracts` names the contracts a report is of, and `allowed_examples` lists functions
-that do the same from a place the contract allows. `blocker` says what stops an automatic fix.
+`heuristic`, `contracts` names the contracts a report is of, and `blocker` says what stops an
+automatic fix.
+
+### A contract report
+
+`allowed_examples`, which the help lists too, holds up to three public functions that do the same
+kind of access from a place the contract allows. They show what the owner's API looks like. They are
+no replacement to paste: one may mean something else, such as `pay` for a refund. Call one only when
+it means what your change means. Otherwise add a function to the owner's module when the contract's
+`rationale` allows it, or stop and name the contract's `owner` to the user. In a test, use the
+fixture or factory the help names, and do not assert what the fixture has just set.
 
 ## `heki inspect <function> --output-format json` (experimental)
 

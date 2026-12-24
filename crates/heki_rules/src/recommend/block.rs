@@ -35,6 +35,10 @@ pub struct ProposedContract {
     keys: serde_json::Map<String, serde_json::Value>,
     ready: bool,
     needs_src: bool,
+    /// [`ContractTable::is_wall`].
+    pub(super) is_wall: bool,
+    /// What a comment above the table says to the people who keep it.
+    pub(super) above: Option<&'static str>,
 }
 
 impl ProposedContract {
@@ -53,6 +57,8 @@ impl ProposedContract {
             keys: set_keys(entry),
             ready,
             needs_src,
+            is_wall: false,
+            above: None,
         }
     }
 
@@ -98,6 +104,9 @@ pub struct ContractTable {
     /// Whether it names a definition as only the `src` of the block names it, a file below a
     /// source root the block adds: the table enabled needs `src` enabled too.
     pub needs_src: bool,
+    /// Whether it is one of the few contracts `heki init` writes as the walls of the project: an
+    /// import wall, or the one state field ([`Section::state_field`](super::contracts::Section)).
+    pub is_wall: bool,
 }
 
 /// The lines of the keys of `entry` whose values differ from the type's default, those a user
@@ -219,10 +228,14 @@ pub fn render(additions: &Additions, current: &HekiConfig, layout: ConfigLayout)
     let mut contracts = Vec::new();
     let mut arrays: BTreeMap<&str, Vec<serde_json::Value>> = BTreeMap::new();
     for proposed in &additions.contracts {
+        let above = proposed
+            .above
+            .map_or_else(String::new, |line| format!("# {line}\n"));
         contracts.push(ContractTable {
-            toml: format!("[{}]\n{}", header(proposed.kind), proposed.lines),
+            toml: format!("{above}[{}]\n{}", header(proposed.kind), proposed.lines),
             ready: proposed.ready,
             needs_src: proposed.needs_src,
+            is_wall: proposed.is_wall,
         });
         (arrays.entry(proposed.kind).or_default())
             .push(serde_json::Value::Object(proposed.keys.clone()));

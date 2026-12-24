@@ -41,7 +41,8 @@ The default text holds five parts, each a repetition of fields of the JSON objec
   command that shows them, and another counts the other rules with reports here. When the keys add
   `src`, the rules among the keys are counted with it, and `heki check` shows their reports once
   the keys are added.
-- **Walls between packages**: at most 3 [import walls](#import-walls). For a wall that imports
+- **Walls between packages**: the [contracts of import-linter](#contracts-of-import-linter) in one
+  line, when the project has some, and at most 3 [import walls](#import-walls). For a wall that imports
   cross, the number of these imports and the first of them.
 - **Read-only parameters**: the number of [suggestion](#suggestions) groups heki is sure of, the
   command that applies them, and the first 3. With `--only-path` or `--only-private`, also how
@@ -49,7 +50,7 @@ The default text holds five parts, each a repetition of fields of the JSON objec
 - **The keys to add or change**: `src`, the rules, and the walls nothing crosses. The part is left
   out when there are none.
 
-The last line says what `--all` adds, with the number of contracts on who may write, read or call
+The last line says what `--all` adds, with the number of contracts on who may write or call
 what that the code keeps. It gives no number when `--all` has more of them, since those are not
 checked in this run.
 
@@ -86,14 +87,15 @@ for the analyzed files only.
   under 70% of its reports is not suggested: it has no row, the command does not name it, its
   reports are not counted, and a line of its own names it. The last lines show how to run `IMP107` and `MUT103`, also when a
   summary snapshot is saved or given with `--snapshot PATH` (`heki recommend --all --select IMP107 --snapshot base.json`).
-- **Rules the code already follows (contract candidates)**: the `write-owners`, `read-owners`,
-  `call-owners`, and `effect-boundaries` contracts the code already keeps, as blocks: the
+- **Rules the code already follows (contract candidates)**: the `write-owners`, `call-owners`,
+  and `effect-boundaries` contracts the code already keeps, as blocks: the
   candidates whose entries differ only in their targets or scopes are one entry. Each block has its confidence, evidence, and the trial run of
   its rules that verified it, and the class patterns tried for it ([below](#blocks-and-class-patterns)).
   Then the
   sites heki cannot tie to a class that keep blocks at `unresolved = "ignore"`, each once with
   the candidates and blocks it holds back, and the candidates a trial rejected, with the report
-  it made.
+  it made. The last line counts the private attributes and methods left out, which Ruff's
+  `SLF001` covers.
 - **Import walls**: the boundaries the packages and file roles of the project show, at most three
   ([below](#import-walls)), or what heki looked for when there is none.
 - **Contract entries that match nothing**: the entries of the contracts configured now that name
@@ -147,7 +149,7 @@ one.
 
 Calls in test code (as `relax-async-in-tests` finds it), in examples and documentation code (below
 an `examples/`, `example/`, `samples/`, `sample/`, `demos/`, `demo/`, `docs/`, or `doc/`
-directory), and in vendored code (below a `_vendor/`, `vendor/`, `_vendored/`, `vendored/`,
+directory, or a `docs_src/`, `tutorials/`, or `tutorial/` one), and in vendored code (below a `_vendor/`, `vendor/`, `_vendored/`, `vendored/`,
 `third_party/`, `_third_party/`, or `thirdparty/` directory) are listed apart, after the
 project's own code. The counts (the JSON's `totals`) keep every call, name, and group. The JSON
 lists the first 50 entries of each list (and of each package's names), and sets `truncated`
@@ -201,10 +203,16 @@ one before, never by a weight: the keys of each list are given with it below.
 - **Source roots**: a directory below the project root, neither a source root nor a regular
   package (a directory with `__init__.py` is imported by its own name, so heki never takes one
   for a source root), below which the dotted path of an import that names no project module is a
-  file (`backend/config/env.py` for `import config.env`) is a candidate for `src`. An import of
-  the standard library or of a package heki's catalog covers is no candidate's, and neither is
-  one whose path is below several directories none of which holds the importing file. The first
-  8 candidates by imports are tried, each added to `src` with those already taken (the source
+  file (`backend/config/env.py` for `import config.env`) is a candidate for `src`. So is, without
+  such an import, a directory that holds the project's own package, by the name its files are
+  installed under. The build settings give it (`packages`, `package-dir` and `packages.find` of
+  setuptools, and the package names of Hatch, uv and Flit). Where they name no package, the
+  project's name does (`lib/acme/__init__.py` in the project `acme`). An import of
+  the standard library or of a package heki's catalog covers is no candidate's, unless the package
+  is the project's own (`import sqlalchemy` in the repository of SQLAlchemy), and neither is
+  one whose path is below several directories none of which holds the importing file. A project
+  that sets `src` gets no directory for its package alone. The first
+  8 candidates, those holding the project's package first, then by imports, are tried, each added to `src` with those already taken (the source
   roots heki detects are written out with them, since setting `src` turns detection off). A
   trial computes the module names with the directory added for every Python file below the
   project root, those the paths given leave out included (heki reads them for this; when they
@@ -212,10 +220,13 @@ one before, never by a weight: the keys of each list are given with it below.
   does, and takes the directory into the block only when the imports it was tried for name its
   own files, no two files of one kind then define one module unless just those files did before,
   every import that names a module of the project now, and every import a directory already
-  taken was taken for, still names the same module of the same file, and every contract of the
-  configuration and every baseline entry still names what it names now (the rules' matchers
-  judge each definition by its name now and its name with the directory; a baseline entry must
-  not spell a module whose name would change). The block is then checked whole: when it would
+  taken was taken for, still names the same module of the same file, no baseline entry spells a
+  module whose name would change, and no entry of a contract can name code of a file whose module
+  name would change, by the old name or by the new one. The text of an entry before its first
+  wildcard decides that: `app.db.*` can name code of `app.db`, and `*.db`, or a selector table
+  without `modules`, code of every module. To add such a directory all the same, set `src` by hand
+  and compare `heki inspect --contracts` before and after: an entry may match nothing then, and a
+  contract that lost its code reports nothing. The block is then checked whole: when it would
   make some other import resolve into a file below a source root that does not hold the
   importing file (`import utils` in `tool.py`, below `svc_a/` and `svc_b/`, would name
   `svc_a/utils.py`), the directory that file is below stays out and the others are tried again.
@@ -261,8 +272,13 @@ Candidates are drawn from what the code does, never from names:
   smallest of `module.Class.*` and `module` that covers the writers. An attribute written
   only while its objects are constructed (by an initializer, or by a function filling the object
   it constructs) gets an entry that allows no writer.
-- `read-owners`: a private attribute (`_name`) read only by functions of its class's module,
-  whose class is used in at least two modules. The entry allows the readers as above.
+- No contract is proposed on a private name (`_name`) that the module of its class owns: an
+  attribute only that module writes, or only it reads, and a method only it calls. Ruff's
+  [`SLF001`](https://docs.astral.sh/ruff/rules/private-member-access/) reports a use of a
+  private name outside its class, so such a table would repeat it name by name. The section
+  counts the names left out (`private_left_out`). A private attribute that one other module
+  writes gets its `write-owners` candidate, since `SLF001` does not say which module that is. No
+  `read-owners` contract is proposed. Declare one for a reader you want to name.
 - An ownership candidate is judged by the accesses of its class's family, the class and its
   project subclasses, since its target covers them: their writers and readers, and the modules
   reading the attribute on objects of any of them. A method accessing the attribute only
@@ -276,9 +292,10 @@ Candidates are drawn from what the code does, never from names:
   one holding a function on the way of every write, the class's own module first: when every
   caller in other modules writes through `Resolver._register`, the entry allows
   `app.models.Resolver.*`.
-- Test code never defines an owner: an attribute a test function writes (or a private one it
-  reads) other than through its own receiver or a helper of the program gets no candidate, since
-  that access would be a report of the contract.
+- Test code, samples, vendored code, and scripts beside the program never define an owner, and
+  their reads and uses of a class do not count. An attribute such code writes other than through
+  its own receiver or a helper of the program gets no candidate, since that access would be a
+  report of the contract.
 - `call-owners`: a method that changes its object, called only by functions of its class's module,
   whose class is used in at least two modules. Such a method writes an attribute of its class
   through its own receiver (`self.items.append(x)`), itself or through a private helper it calls
@@ -326,8 +343,9 @@ set by design among them, so review its targets first.
 
 No candidate is drawn from a module holding test code, as `relax-async-in-tests` finds it: a
 test file (Django's `tests.py` and the files the project's pytest `python_files` setting names
-included, below `testpaths` when it is set), nor from examples and documentation code or vendored code (as "What heki
-cannot see" finds them): none of them is the program's code. Its classes get no ownership
+included, below `testpaths` when it is set), nor from examples and documentation code, vendored code (as "What heki
+cannot see" finds them), or a top-level folder of scripts (`scripts/`, `tools/`, `benchmarks/`)
+that the distribution does not ship: none of them is the program's code. Its classes get no ownership
 contract and its functions no boundary. Nor
 is one drawn from a module whose name, taken from its path, has a character a pattern cannot
 spell literally: a `:`, or glob syntax (`routes/[id].py`). Nor is a candidate proposed when any
@@ -338,8 +356,8 @@ with an entry that names nothing `heki check` accepts, such as one inherited fro
 table with `lint.unmatched-contract-entries = "error"`, is left out after the trial, and a note
 says which entry.
 
-What the configuration already declares is not proposed: an attribute a `write-owners` or
-`read-owners` target names, a method a `call-owners` target names, and a module an effect boundary
+What the configuration already declares is not proposed: an attribute a `write-owners` target
+names, a method a `call-owners` target names, and a module an effect boundary
 forbidding every blocking effect, or forbidding `reads-environment`, covers. A kind whose rule the
 configuration ignores is not proposed either. When the block sets `src`, a new source root renames modules and resolves imports heki does
 not resolve now: the candidates come from the discovery run again with it, and the contract trial,
@@ -348,16 +366,16 @@ each candidate as `heki check` names it once `src` is set. Each target is writte
 module path (`app.models.Order.items`).
 
 The contract trial declares every candidate and every import wall at once, the ownership contracts with
-`unresolved = "unique"`, and runs their rules (`MUT201` and `MUT205`, `MUT203` and `MUT206`,
-`MUT204` and `MUT207`, `EFF201`) as `heki check` would: inline suppressions and
+`unresolved = "unique"`, and runs their rules (`MUT201` and `MUT205`, `MUT204` and
+`MUT207`, `EFF201`) as `heki check` would: inline suppressions and
 `per-file-ignores` apply, and the reports inline suppressions drop are counted apart (a rule
 `per-file-ignores` turns off for a file reports nothing there). A candidate the rule of its
-contract (`MUT201`, `MUT203`, `MUT204`, `EFF201`) reports is rejected and listed with the first
-report. Reports of `MUT205`, `MUT206`, or `MUT207`, accesses
+contract (`MUT201`, `MUT204`, `EFF201`) reports is rejected and listed with the first
+report. Reports of `MUT205` or `MUT207`, accesses
 on objects of unknown class (for `MUT207`, calls of a method named like a target on such an
 object), reject no candidate: they make it medium (below). Of each kind, the trial declares the
 first 32 candidates: `write-owners` with the attributes changed in place first, then by the
-modules reading them; `read-owners` by the modules using the class; `call-owners` by the methods
+modules reading them; `call-owners` by the methods
 of the class times the functions calling them, the methods of one class taking one place
 together; boundaries by their functions times the functions calling into them from outside. Each
 family of boundaries (blocking calls, environment reads) has 32 places of its own, so that one
@@ -366,8 +384,8 @@ takes none from the other. The configuration's own `write-owners` contracts take
 
 | Confidence | When |
 | ---------- | ---- |
-| high | the trial reports nothing for the contract, and no inline suppression drops a report of it, every Python file below the project root was read, parsed, and analyzed (when the paths given leave part of the root out, the count of the files there got to its end and found none), no function of a boundary's scopes, a module body it holds included, reaches code heki does not see (a call it does not resolve, a library name without a catalog entry, a function it does not model), and no name of the block's targets that a project class they do not cover has too is public or, for `call-owners`, stands beside a public method |
-| medium | the trial reports no violation, but `MUT205`, `MUT206`, or `MUT207` reports accesses on objects of unknown class (they are listed), an inline suppression drops a report of it (each may be a crossing of the contract), files were left out (or the count of them stopped before the end) or could not be parsed, a scope function reaches code heki does not see (it is listed), or a project class the targets do not cover has a name they name that is public (no leading `_`), or the block is a `call-owners` one naming a public method (they are listed): such a name is often one of a protocol or of an API other code uses, so the table wants a review |
+| high | the trial reports nothing for the contract, and no inline suppression drops a report of it, every Python file below the project root was read, parsed, and analyzed (when the paths given leave part of the root out, the count of the files there got to its end and found none), no function of a boundary's scopes, a module body it holds included, reaches code heki does not see (a call it does not resolve, a library name without a catalog entry, a function it does not model), and no name of the block's targets that a project class they do not cover has too is public |
+| medium | the trial reports no violation, but `MUT205` or `MUT207` reports accesses on objects of unknown class (they are listed), an inline suppression drops a report of it (each may be a crossing of the contract), files were left out (or the count of them stopped before the end) or could not be parsed, a scope function reaches code heki does not see (it is listed), or a project class the targets do not cover has a name they name that is public (no leading `_`; they are listed): such a name is often one of a protocol or of an API other code uses, so the table wants a review |
 
 With `unresolved = "unique"`, an access on an object of unknown class of a name a class the
 targets do not cover has too is reported only where a caller binds the object to an instance of
@@ -387,7 +405,7 @@ Medium candidates are in the block too, an ownership one with `unresolved = "ign
 not see every access on objects of unknown class (in the files left out or not parsed, for one)
 that the rule of such accesses would report. A high one leaves `unresolved` out, so it takes the
 default, `"unique"` (written out when a `<kind>-defaults` table of the configuration sets another
-value), unless the configuration ignores that rule (`MUT205`, `MUT206`, `MUT207`): it stays
+value), unless the configuration ignores that rule (`MUT205`, `MUT207`): it stays
 ignored, so the entry sets `unresolved = "ignore"`. A candidate on a subclass is
 left out when the one on its base class is kept: a target covers the subclasses of its class.
 Every candidate carries the caveat that accesses inside code heki cannot follow are not seen.
@@ -409,19 +427,56 @@ order of this table. A key of a wall has few patterns, so that a person can revi
 | `tests` | `app` never imports `tests.*`. The test code inside `app` is left out | the package `tests` or `test` beside the project's package has at least 3 test modules, the project's package at least 5 modules, and none of them imports it. At most three names cover the test code inside the package |
 
 The contract trial below declares the walls too. A wall it reports nothing for goes into the block,
-and `heki init --contracts high` enables it. A wall that imports in at most three files cross is
+and `heki init --contracts high` enables it.
+
+A wall is enabled only when its patterns are the names the code writes. When a pattern starts with a
+directory without an `__init__.py` (`backend.app.*`) and no import of the project writes that name,
+the code may run from inside the directory and import `app.x`, which heki then cannot follow, and a
+new import of this kind would cross the wall unseen. `heki init` writes such a wall commented out with
+the `src` that would name the modules as the code does, and the default text leaves it out of the keys
+(`unconfirmed` in the JSON object names the directory). The test package of a `tests` wall needs no
+such import. A wall that imports in at most three files cross is
 nearly kept (a `private` or `tests` wall that anything crosses is not shown at all): it stays out of the block, and the section of `--all` shows each crossing by file and line, how to
 remove them, and the table. An import that an inline suppression hides is a crossing too. Once
 nothing crosses the wall, `heki recommend` proposes its table in the block, with the `src` it
-needs. A wall crossed in more files, or with a module name the project reads two
-ways, is listed as rejected. A wall is a description of today: enable it when the team means it.
+needs. A wall crossed in more files, with a module name the project reads two
+ways, with an entry `heki check` refuses, or judging a file where `per-file-ignores` hides `IMP201`,
+is listed as rejected. A wall is a description of today: enable it when the team means it.
 
-A configuration that hides what crosses a wall, or changes what one judges, gets none, and a note
-says why: it ignores `IMP201`, in `ignore` or for a file of the project's own code in
-`per-file-ignores`, or it has an `import-boundaries-defaults` table.
+A configuration that hides what crosses any wall, or changes what each judges, gets none, and a note
+says why: it ignores `IMP201`, or it has an `import-boundaries-defaults` table.
+
+With fewer than three walls to enable, [the contracts of import-linter](#contracts-of-import-linter)
+that hold counted among them, `heki init --contracts high` also enables one `write-owners` table: the
+public state that one module changes and most of the others read. It is the table of high
+confidence, ready to enable, of attributes that each are public, written after construction by one
+module, the class's own or another with at least two functions writing them, and read in at least two
+other modules. Other attributes with the same writers get a table of their own, and the two tables
+name their attributes one by one. Only code of the program counts, no method of a test class. Of
+several tables, the one read in the most modules is taken, then the first by name. The other
+ownership tables are counted, and so is an `effect-boundaries` table of more than three scopes.
 
 The `exclude` of an entry wall names the modules that import the package now, and no test modules.
 When tests inside the package import it, add them (`"app.tests.*"`).
+
+### Contracts of import-linter
+
+When the project root holds a configuration of import-linter, its contracts are import walls of the
+form `converted`, listed before the others. The team decided on them already, so the limit of three
+does not count them, and none is rejected, however many imports cross it. The trial decides on them
+as on the other walls, and one it would reject for another reason is not converted. The walls of the
+structure take the places that remain: three, less the converted contracts that hold. A wall that one
+of these says already is left out. The screen counts the contracts in one line, with those the
+configuration declares already, and `--all` prints each with its table and the first three imports
+crossing it. A contract that needs several tables, such as `layers` with two containers, is counted
+as so many parts.
+[From import-linter](contracts/migrating.md#from-import-linter) says what each contract becomes, and
+which ones stay with import-linter. The modules of a `tach.toml` are converted in the same way
+([From tach](contracts/migrating.md#from-tach)).
+
+When only directories below the root hold such a configuration, a note names the first three of them:
+run `heki recommend --all` there, with an empty `heki.toml` when heki has no configuration there. A file
+import-linter could not read either is a warning that says where, and heki converts nothing.
 
 ### Blocks and class patterns
 
@@ -434,12 +489,9 @@ candidates', and it is named after its one target or scope, or else after what a
 targets (`attributes written by app.store.Store.*`, `methods called by app.ledger`) or where its
 scopes are.
 
-Where the census sees no function writing an attribute of a class or its subclasses (for
-`read-owners`: reading a private one, an `_` and a character other than `_` first) that the block
-does not allow, the block may name them all by one pattern, `module.Class.*`
-(`module.Class._[!_]*`), which also names the attributes the code adds later. A dunder name
-(`__iter__`) is no private name: any object may have it. A name written `__name` in a class body
-is held as `_Class__name`, which the pattern names. On an object of unknown class, the pattern
+Where the census sees no function writing an attribute of a class or its subclasses that the block
+does not allow, the block may name them all by one pattern, `module.Class.*`, which also names the
+attributes the code adds later. On an object of unknown class, the pattern
 names only the names the family has from project code, and with `unresolved = "unique"` only
 those no class outside the family has. The pattern also names the attributes of the subclasses
 and those added later, which their own methods use through `self`: a block naming a pattern sets
@@ -451,14 +503,14 @@ the block reports them (on an object of unknown class a pattern names the names 
 project subclass has, [Globs on objects of unknown class](contracts/ownership.md#globs-on-objects-of-unknown-class)), and by
 hiding a report of the configuration's own contracts. A refused pattern is listed with its first
 report. A block ready to enable is left out when another ready block of its kind, allowing the
-same functions, names its targets too, by its targets or by a pattern it names: a `Class._[!_]*`
-block allowing the methods through their own receiver stands for a block listing other private
+same functions, names its targets too, by its targets or by a pattern it names: a `Class.*`
+block allowing the methods through their own receiver stands for a block listing other
 attributes of the class.
 
 Blocks are ranked within each kind: `write-owners` with an attribute changed in place first,
 then by the modules reading their targets times their candidates; `call-owners` by the functions
 calling their methods times their methods. The first 3 of each kind are shown and declared;
-`--all` shows and declares every one. The sites of `MUT205`, `MUT206`, and `MUT207` reports
+`--all` shows and declares every one. The sites of `MUT205` and `MUT207` reports
 that keep blocks at `unresolved = "ignore"` are listed after the blocks, each once, with the
 candidates whose trial reported it and the blocks they are in (shown or not), the first 5 by
 the candidates they hold back (`--all`: up to 50). An annotation naming the object's class lets
@@ -685,9 +737,9 @@ are counted in the text and in `suggestions.narrowed_out` (`exact`, `heuristic`)
 `--output-format json` prints one object, described by the JSON Schema at
 [schemas/recommend-4.json](schemas/recommend-4.json), the URL its `$schema` field names, which
 `heki recommend --output-format-json-schema` prints. Version 3 lists contracts as blocks, with
-`targets` in place of one `target`. In version 4, the `form` of an import wall can be `private` or
-`tests` too, and `reports_now.withheld_heuristic` counts the withheld reports of every rule that
-runs, not of the exact rules alone.
+`targets` in place of one `target`. In version 4, the `form` of an import wall can be `private`,
+`tests` or `converted` too, and `reports_now.withheld_heuristic` counts the withheld reports of every
+rule that runs, not of the exact rules alone.
 
 The `version` changes when a field is removed, renamed, or changes meaning, and when a field whose
 values the schema lists can have a new one, such as the `form` of an import wall, the `kind` of a
@@ -702,11 +754,13 @@ not know.
 | `runs` | the analyses the report was computed from: `discovery`, then `annotation-trial` (the files of the suggestions analyzed again with their edits) when there was a suggestion to try, `source-roots` (the source-root trial) and `hypothetical-catalog` (the trial of library names) when they ran, `slot-trial` (the project analyzed again with the annotations offered for `Any` slots) when there was an offer to try, `source-root-discovery` (the discovery run again with the source roots the block sets, which the later runs keep) when the block sets `src`, `contract-trial` when it tried a contract candidate (none when every candidate is past the places of its kind), `pattern-trial` when a block shown has a class pattern to try, and `verification` when the block adds rules or contracts |
 | `reports_now` | the counts of "Reports now", and `failing`: the reports shown (with a baseline, the regressions) that make `heki check` fail at the configuration's `fail-on` |
 | `open_premises` | the counts of "Why some reports are heuristic": by code; by premise or condition and cause, with what the cause states, what closes it, the reports, the reports it is the only open cause of, and the first 50 reports; the sets of causes that reports leave open together |
-| `blind_spots` | the counts of "Code heki cannot see into": the calls of library names without a catalog entry, by package and name, with what the trial run found; the names heki's catalog lacks in packages it covers; the calls heki does not resolve, by function and reason, an `any-value` group on the items of an attribute (iterated or subscripted) with its `slot`: the holder class, attribute, part (`items`, `values`, or `["key"]`), its annotation, the annotation `offer` naming the classes the project stores there in any instance of the class that writes the annotation, added in place or held by a container bound to the attribute or by the class's default (none when heki cannot type what such a container holds, or when a constructor heki does not see may bind the attribute, as for a dataclass field or a model a library base builds) (at most 3, each nameable in the module of the annotation, the whole union in quotes when the annotation is in the class body, evaluated when the class statement runs, and the module binds a class only below it; offered only when, in the trial run with it, the function makes fewer calls on `Any` items of the slot, so calls may still be left unresolved, a member no named class has, for example) or, for a literal key of a dict whose every key is literal, the `typed_dict` candidate, and the `stores` of those classes; each name and group with its `code` (`own`, `test`, `sample`, `vendored`), and each group with `reaches_blocking`; the source-root candidates and their trials; in `imports_by_path`, when there are any, the imports that name files below a detected source root by their path from the project root, with an example, its module name now, and the directories; the functions with an A1 hazard; the totals |
+| `blind_spots` | the counts of "Code heki cannot see into": the calls of library names without a catalog entry, by package and name, with what the trial run found; the names heki's catalog lacks in packages it covers; the calls heki does not resolve, by function and reason, an `any-value` group on the items of an attribute (iterated or subscripted) with its `slot`: the holder class, attribute, part (`items`, `values`, or `["key"]`), its annotation, the annotation `offer` naming the classes the project stores there in any instance of the class that writes the annotation, added in place or held by a container bound to the attribute or by the class's default (none when heki cannot type what such a container holds, or when a constructor heki does not see may bind the attribute, as for a dataclass field or a model a library base builds) (at most 3, each nameable in the module of the annotation, the whole union in quotes when the annotation is in the class body, evaluated when the class statement runs, and the module binds a class only below it; offered only when, in the trial run with it, the function makes fewer calls on `Any` items of the slot, so calls may still be left unresolved, a member no named class has, for example) or, for a literal key of a dict whose every key is literal, the `typed_dict` candidate, and the `stores` of those classes; each name and group with its `code` (`own`, `test`, `sample`, `vendored`), and each group with `reaches_blocking`; the source-root candidates, each with the project's own package below it (`holds`), and their trials; in `imports_by_path`, when there are any, the imports that name files below a detected source root by their path from the project root, with an example, its module name now, and the directories; the functions with an A1 hazard; the totals |
 | `rules` | each rule of "Rules to turn on": its metadata, the reports it would add, its published measurement, whether the block enables it, and why |
 | `contracts` | each block the configuration block declares, the first 3 of each kind (`--all`: every one): its kind, its targets (or the packages and modules of its scopes), the candidates it stands for, its entry, confidence, whether its table is ready to enable as it is (`ready`), the names its targets name that classes they do not cover have too (`shared_names`), evidence, what the trial reported for its candidates, the class patterns tried with what the pattern trial reported and whether the block names them, and caveats |
 | `contracts_not_shown` | per kind, the blocks past the first 3 and the candidates they stand for |
-| `import_walls` | the [import walls](#import-walls): the project, how many modules heki looked at, each wall with its form, what it keeps, its entry, its table as TOML, the modules it judges, its evidence (the imports going the way it allows, for a foundation the modules using it, for the tests their modules), and the imports crossing it; how many the configuration declares already; and the rejected ones with the reason. `null` when the configuration gets none, as a note says |
+| `private_left_out` | the private attributes and methods left out because only the module of their class writes, reads, or calls them |
+| `import_walls` | the [import walls](#import-walls): the project, how many modules heki looked at, each wall with its form, what it keeps, its entry, its table as TOML, the modules it judges, its evidence (the imports going the way it allows, for a foundation the modules using it, for the tests their modules), the imports crossing it (of a contract of another tool the first 3, and `more_crossings` for the others; `through` is the last import of a chain that crosses it), and the directory whose name no import writes (`unconfirmed`); how many the configuration declares already; and the rejected ones with the reason. `null` when the configuration gets none, as a note says |
+| `other_tool` | the tool whose import contracts the project declares (`import-linter` or `tach`), the file, how many contracts it holds, and those not converted, or the part of one, each with the reason. `null` without one, and when `import_walls` is |
 | `contract_blockers` | the sites of accesses heki cannot tie to a class that keep blocks at `unresolved = "ignore"`: how many, the first 5 (`--all`: 50) with the rule, path, line, function, the report as `heki check` writes it, and the candidates and blocks each holds back, and whether the list is cut |
 | `suggestions` | the standard types the code already keeps: per kind, the exact and heuristic groups; the type checker the project configures (`found`, `config`, or `null`); the groups, the exact ones by rank, the first 50 (`--focus types`: every exact one; `--all`: every one, the heuristic ones after them), each with its `id` (kind, module, qualified name, parameter; no line), `certainty`, `message`, `items` (path, line, column, the byte span of the annotation's head, qualified name, parameter, the annotation now and as proposed), byte-span `edits` with a path each (applied together; spans are offsets in the file's text as UTF-8, the file's own bytes unless a PEP 263 declaration names Latin-1), `premises` and whether each is established, the `open` ones with their cause and place, `related` places, `guards`, `leverage` (the calls binding it, and those passing an attribute), and `labels` (`public`, `list[str]`, `family`); `truncated`; `narrowed_out` (the exact and heuristic groups `--only-path` and `--only-private` left out); the groups the annotation trial withheld, by `reason` (`fact-would-change`, `report-would-change`, `trial-limit`), with what changed for the first 50; the parameters left out as test code, in generated files, or declared by a stub; per premise, the parameters it leaves out, the first 10 causes of those, and those it keeps heuristic; and where the project reads annotations at run time (`reader_sites`) |
 | `rejected_contracts` | the candidates a run reported for, each alone, with the run and its reports |

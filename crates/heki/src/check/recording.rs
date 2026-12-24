@@ -40,12 +40,14 @@ pub(super) fn named_keys(
     for (at, d) in diags.iter().enumerate() {
         let contracts = heki_rules::contracts_of(cfg, d);
         let recorded = !contracts.is_empty()
-            && contracts.iter().all(records)
+            && contracts.iter().all(|of| records(&of.contract))
             && had.as_ref().is_none_or(|had| had[at]);
         for (key, _) in baseline.keys_of(d, key_path(&d.path)) {
             let of_key = named.entry(key).or_insert_with(|| Some(BTreeSet::new()));
             match of_key {
-                Some(names) if recorded => names.extend(contracts.iter().map(|of| of.name.clone())),
+                Some(names) if recorded => {
+                    names.extend(contracts.iter().map(|of| of.contract.name.clone()));
+                }
                 _ => *of_key = None,
             }
         }

@@ -1726,9 +1726,10 @@ fn mut208_requires_an_invalidator_on_every_path_after_a_write() {
     // not (the exempt store operation), by fully qualified name.
     assert_eq!(
         narrow["help"],
-        "tell the store which models changed; announcing writers of `DataType.data_types`: \
-         `pkg.generation.GenerationStore.set_types`, `pkg.passes.branches_ok`, \
-         `pkg.passes.compare_flag_ok`"
+        "tell the store which models changed; announcing writers of `DataType.data_types`, \
+         as examples only: `pkg.generation.GenerationStore.set_types`, `pkg.passes.branches_ok`, \
+         `pkg.passes.compare_flag_ok`. When none does what this code means, \
+         add a function where the contract allows it, or ask the contract's owner"
     );
     // A helper write is reported at the call, with the hops down to the write.
     let two = by_name("two_level_helper");

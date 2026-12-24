@@ -36,7 +36,7 @@ first line of the file:
 `heki check --output-format-json-schema config-1` prints the schema of the heki you run. A key
 without a `default` has no schema default. heki derives the value from the project
 (`target-version`, `src`), applies built-in behavior when the key is omitted (`exclude` keeps the
-built-in exclusions), or the key does nothing until it is set (`message`).
+built-in exclusions), or the key does nothing until it is set (`message`, `owner`).
 
 ## Where heki finds the configuration
 
@@ -145,7 +145,10 @@ are relative to the project root.
   the project's own imports name such files. When
   [`heki recommend`](recommend.md) keeps a directory out of `src`, for example because two
   directories hold a file of the same name, or its path has a character of a glob (`app[0]`), the
-  line gives its reason in place of the key. In a project that has heki settings, the line names
+  line gives its reason in place of the key. A directory also stays out when an entry of a contract
+  can name code of a file whose module name it changes: an entry on `backend.app.db`, on the
+  `app.db` it would be, or one that starts with a wildcard (`*.db`). Set `src` by hand then, and
+  compare `heki inspect --contracts` before and after. In a project that has heki settings, the line names
   only the key, which goes into their file. The line
   changes no report and no exit code. The `github` format has it as a `warning` annotation titled
   `heki`, which names no file. Setting `src` turns it off (`src = ["."]` for the project root

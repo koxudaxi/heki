@@ -374,7 +374,7 @@ fn the_proposed_keys_are_commented_out_and_hold_once_uncommented() {
     );
     assert!(!text.contains("write-owners"), "{text}");
     for line in [
-        "heki recommend found 1 fine-grained ownership candidate(s): run `heki recommend --all` to inspect them.\n",
+        "heki recommend found 1 fine-grained contract candidate(s): run `heki recommend --all` to inspect them.\n",
         "heki recommend found 1 exact type suggestion group(s): `heki recommend --focus types --diff | git apply` adds the annotations (heki init changes no Python file).\n",
     ] {
         assert!(stderr.contains(line), "{line}: {stderr}");
@@ -1779,7 +1779,7 @@ fn all_writes_the_ready_contracts_enabled_and_heki_check_keeps_them() {
     );
     assert!(
         stderr.contains(
-            "heki recommend found 1 fine-grained ownership candidate(s): run `heki recommend --all` to inspect them.\n"
+            "heki recommend found 1 fine-grained contract candidate(s): run `heki recommend --all` to inspect them.\n"
         ),
         "{stderr}"
     );
@@ -1957,8 +1957,14 @@ fn every_ready_contract_is_enabled_and_the_commented_ones_are_the_first_three_of
         p.write(
             &format!("app/meter_{module}.py"),
             &format!(
-                "class Meter{name}:\n    def __init__(self) -> None:\n        self._{module}_ticks = 0\n\n\
-                 \x20   def ticks(self) -> int:\n        return self._{module}_ticks\n"
+                "class Meter{name}:\n    def __init__(self) -> None:\n        self.{module}_ticks = 0\n"
+            ),
+        )
+        .write(
+            &format!("app/clock_{module}.py"),
+            &format!(
+                "from app.meter_{module} import Meter{name}\n\n\n\
+                 def step(meter: Meter{name}) -> None:\n    meter.{module}_ticks += 1\n"
             ),
         );
         let _ = writeln!(uses, "from app.meter_{module} import Meter{name}");
@@ -1967,12 +1973,12 @@ fn every_ready_contract_is_enabled_and_the_commented_ones_are_the_first_three_of
         p.write(
             &format!("app/{function}.py"),
             &format!(
-                "{uses}\n\ndef {function}() -> int:\n    return MeterA().ticks() + MeterB().ticks() + \
-                 MeterC().ticks() + MeterD().ticks()\n"
+                "{uses}\n\ndef {function}(a: MeterA, b: MeterB, c: MeterC, d: MeterD) -> int:\n    \
+                 return a.a_ticks + b.b_ticks + c.c_ticks + d.d_ticks\n"
             ),
         );
     }
-    // Under the default coarse preset, fine-grained `read-owners` are omitted and the user is
+    // Under the default coarse preset, fine-grained `write-owners` are omitted and the user is
     // pointed to `heki recommend`.
     let (code, _, stderr) = answered(
         &p,
@@ -1983,11 +1989,11 @@ fn every_ready_contract_is_enabled_and_the_commented_ones_are_the_first_three_of
     assert!(!stderr.contains("Enable the"), "{stderr}");
     assert!(
         stderr.contains(
-            "heki recommend found 4 fine-grained ownership candidate(s): run `heki recommend --all` to inspect them.\n"
+            "heki recommend found 4 fine-grained contract candidate(s): run `heki recommend --all` to inspect them.\n"
         ),
         "{stderr}"
     );
-    assert!(!p.read("heki.toml").contains("read-owners"));
+    assert!(!p.read("heki.toml").contains("write-owners"));
 
     // With `--contracts all`, every ready contract is enabled.
     let (code, _, stderr) = p.heki(&["init", "--yes", "--force", "--contracts", "all"]);
@@ -1999,10 +2005,10 @@ fn every_ready_contract_is_enabled_and_the_commented_ones_are_the_first_three_of
     assert_eq!(
         names,
         [
-            "\"MeterA._[!_]* readers\"",
-            "\"MeterB._[!_]* readers\"",
-            "\"MeterC._[!_]* readers\"",
-            "\"MeterD._[!_]* readers\""
+            "\"MeterA.* writers\"",
+            "\"MeterB.* writers\"",
+            "\"MeterC.* writers\"",
+            "\"MeterD.* writers\""
         ],
         "{enabled}"
     );
@@ -2093,14 +2099,17 @@ fn a_contract_short_of_high_confidence_stays_commented_out_beside_one_enabled() 
         )
         .write(
             "app/meter.py",
-            "class Meter:\n    def __init__(self) -> None:\n        self._ticks = 0\n\n\
-             \x20   def ticks(self) -> int:\n        return self._ticks\n",
+            "class Meter:\n    def __init__(self) -> None:\n        self.ticks = 0\n",
+        )
+        .write(
+            "app/clock.py",
+            "from app.meter import Meter\n\n\ndef step(meter: Meter) -> None:\n    meter.ticks += 1\n",
         );
     for function in ["first", "second"] {
         p.write(
             &format!("app/{function}.py"),
             &format!(
-                "from app.meter import Meter\n\n\ndef {function}() -> int:\n    return Meter().ticks()\n"
+                "from app.meter import Meter\n\n\ndef {function}(meter: Meter) -> int:\n    return meter.ticks\n"
             ),
         );
     }
@@ -2113,12 +2122,12 @@ fn a_contract_short_of_high_confidence_stays_commented_out_beside_one_enabled() 
         "{text}"
     );
     assert!(
-        enabled.starts_with("[[read-owners]]\nname = \"Meter._[!_]* readers\"\n"),
+        enabled.starts_with("[[write-owners]]\nname = \"Meter.* writers\"\n"),
         "{text}"
     );
-    assert!(!enabled.contains("write-owners"), "{text}");
+    assert!(!enabled.contains("Order"), "{text}");
     assert!(
-        stderr.contains("\nheki.toml enables the 1 contract(s) the code keeps with high confidence (1 read-owners), and heki check fails on a change that breaks one. Look over them before you commit heki.toml.\nheki.toml holds the other keys heki recommend proposes, commented out: review them (`heki recommend --all` shows the evidence of each) and remove the `#` of those you keep.\n"),
+        stderr.contains("\nheki.toml enables the 1 contract(s) the code keeps with high confidence (1 write-owners), and heki check fails on a change that breaks one. Look over them before you commit heki.toml.\nheki.toml holds the other keys heki recommend proposes, commented out: review them (`heki recommend --all` shows the evidence of each) and remove the `#` of those you keep.\n"),
         "{stderr}"
     );
     assert_eq!(concise(&p), (0, String::new()));
@@ -2371,6 +2380,37 @@ fn preexisting_heki_ignore_is_recorded_in_baseline_and_new_one_fails() {
 }
 
 #[test]
+fn an_effect_boundary_of_more_than_three_scopes_is_counted() {
+    for (packages, is_written) in [(3, true), (4, false)] {
+        let p = Project::new(&format!("init_boundary_scopes_{packages}"));
+        // Packages that neither block nor read the environment, beside one that does both.
+        for i in 0..packages {
+            p.write(&format!("a{i}/__init__.py"), "");
+            p.write(
+                &format!("a{i}/mod.py"),
+                "def f0() -> int:\n    return 0\n\n\ndef f1() -> int:\n    return 1\n\n\n\
+                 def f2() -> int:\n    return 2\n\n\nasync def serve() -> int:\n    return f0()\n",
+            );
+        }
+        p.write("beta/__init__.py", "");
+        p.write(
+            "beta/mod.py",
+            "import os\nimport time\n\n\ndef g0() -> None:\n    time.sleep(0)\n\n\n\
+             def g1() -> str:\n    return os.environ.get(\"A\", \"\")\n",
+        );
+        let (code, _, stderr) = p.heki(&["init", "--yes", "--no-baseline", "--contracts", "high"]);
+        assert_eq!(code, 0, "{stderr}");
+        let config = p.read("heki.toml");
+        let written = config.matches("\n# [[effect-boundaries]]\n").count();
+        assert_eq!(written, if is_written { 2 } else { 0 }, "{config}");
+        let counted = "heki recommend found 8 fine-grained contract candidate(s): run `heki \
+                       recommend --all` to inspect them.";
+        assert_eq!(stderr.contains(counted), !is_written, "{stderr}");
+        assert_eq!(stderr.contains("fine-grained"), !is_written, "{stderr}");
+    }
+}
+
+#[test]
 fn effect_boundaries_are_written_commented_out_up_to_three_and_ownership_tables_only_with_all() {
     let p = Project::new("init_coarse_cap");
     // `alpha` stays free of blocking calls (reads env), `beta` stays free of env reads (sleeps
@@ -2420,7 +2460,7 @@ fn effect_boundaries_are_written_commented_out_up_to_three_and_ownership_tables_
     assert!(!commented.contains("write-owners"), "{commented}");
     assert!(
         stderr.contains(
-            "heki recommend found 2 fine-grained ownership candidate(s): run `heki recommend --all` to inspect them."
+            "heki recommend found 2 fine-grained contract candidate(s): run `heki recommend --all` to inspect them."
         ),
         "{stderr}"
     );
@@ -2435,7 +2475,7 @@ fn effect_boundaries_are_written_commented_out_up_to_three_and_ownership_tables_
     );
     assert!(
         stderr.contains(
-            "fine-grained ownership candidate(s): run `heki recommend --all` to inspect them."
+            "fine-grained contract candidate(s): run `heki recommend --all` to inspect them."
         ),
         "{stderr}"
     );
@@ -2448,7 +2488,7 @@ fn effect_boundaries_are_written_commented_out_up_to_three_and_ownership_tables_
     assert!(!all.contains("\n[[effect-boundaries]]\n"), "{all}");
     assert!(all.contains("\n[[write-owners]]\n"), "{all}");
     assert!(
-        !stderr.contains("fine-grained ownership candidate(s)"),
+        !stderr.contains("fine-grained contract candidate(s)"),
         "{stderr}"
     );
 }
@@ -2521,79 +2561,59 @@ fn provisional_baseline_does_not_block_required_src_on_contracts_high() {
     assert!(stdout.contains("IMP201"), "{stdout}");
 }
 
+/// A table that can name code of a renamed file keeps the source root out, also where it would
+/// select the same code: what it selects is not compared.
 #[test]
-fn table_module_selector_matches_complete_module_names_only() {
-    let p = Project::new("init_module_selector_whole_match");
-    p.write("app/config/env.py", "X = 1\n");
-    p.write("backend/config/mod.py", "X = 1\n");
-    p.write(
-        "backend/main.py",
-        "from config.mod import X\n\n\ndef run() -> int:\n    return X\n",
-    );
-    p.write(
-        "heki.toml",
-        "[[effect-boundaries]]\nname = \"env\"\nscopes = [{ modules = [\"*.config.env\"] }]\nforbid = [\"blocking\"]\n",
-    );
-    let (code, stdout, stderr) = p.heki(&["recommend", "--output-format", "json"]);
-    assert_eq!(code, 0, "{stderr}");
-    let rec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    let src = rec["config"]["src"]
-        .as_array()
-        .map(|xs| xs.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>());
-    assert_eq!(src, Some(vec!["backend"]), "{stdout}");
-}
-
-#[test]
-fn method_selector_ignores_free_functions_for_source_roots() {
-    let p = Project::new("init_method_selector_src");
-    p.write(
-        "app.py",
-        "class C:\n    def run(self) -> int:\n        return 1\n",
-    );
-    p.write("backend/helper.py", "def run() -> int:\n    return 1\n");
-    p.write(
-        "backend/main.py",
-        "from helper import run\n\n\ndef use() -> int:\n    return run()\n",
-    );
-    p.write(
-        "heki.toml",
-        "[[effect-boundaries]]\nname = \"methods\"\nscopes = [{ modules = [\"app\", \"backend.helper\"], methods = \"run\" }]\nforbid = [\"blocking\"]\n",
-    );
-    let (code, stdout, stderr) = p.heki(&["recommend", "--output-format", "json"]);
-    assert_eq!(code, 0, "{stderr}");
-    let rec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    let src = rec["config"]["src"]
-        .as_array()
-        .map(|xs| xs.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>());
-    assert_eq!(src, Some(vec!["backend"]), "{stdout}");
-}
-
-#[test]
-fn nested_exclude_in_table_selector_allows_source_root() {
-    let p = Project::new("init_nested_exclude_src");
-    p.write(
-        "app.py",
-        "class C:\n    def run(self) -> int:\n        return 1\n",
-    );
+fn a_table_that_reaches_a_renamed_module_keeps_the_source_root_out() {
+    let p = Project::new("init_table_reaches_renamed");
+    p.write("app.py", "VALUE = 1\n");
+    p.write("shared.py", "def mark(f):\n    return f\n");
     p.write(
         "backend/helper.py",
-        "class C:\n    def run(self) -> int:\n        return 1\n",
+        "from shared import mark\n\n\nclass Base:\n    def run(self) -> int:\n        return 1\n",
     );
     p.write(
         "backend/main.py",
-        "from helper import C\n\n\ndef use() -> int:\n    return C().run()\n",
+        "from helper import Base, mark\n\n\n@mark\ndef work(b: Base) -> int:\n    return b.run()\n",
     );
     p.write(
-        "heki.toml",
-        "[[effect-boundaries]]\nname = \"nested\"\nscopes = [{ modules = [\"app\", \"backend.helper\"], names = [\"*.run\"], exclude = [\"C\"] }]\nforbid = [\"blocking\"]\n",
+        "backend/tests/test_a.py",
+        "from helper import Base\n\n\ndef test_ok() -> None:\n    assert Base().run() == 1\n",
     );
-    let (code, stdout, stderr) = p.heki(&["recommend", "--output-format", "json"]);
-    assert_eq!(code, 0, "{stderr}");
-    let rec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    let src = rec["config"]["src"]
-        .as_array()
-        .map(|xs| xs.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>());
-    assert_eq!(src, Some(vec!["backend"]), "{stdout}");
+    let src_beside = |scope: &str| {
+        p.write(
+            "heki.toml",
+            &format!(
+                "[[effect-boundaries]]\nname = \"c\"\nscopes = [{scope}]\nforbid = [\"blocking\"]\n"
+            ),
+        );
+        let (code, stdout, stderr) = p.heki(&["recommend", "--output-format", "json"]);
+        assert_eq!(code, 0, "{stderr}");
+        let rec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        rec["config"].get("src").cloned()
+    };
+    for scope in [
+        "{ modules = [\"*.config.env\"] }",
+        "{ modules = [\"app\", \"backend.helper\"], methods = \"run\" }",
+        "{ modules = [\"app\", \"backend.helper\"], names = [\"*.run\"], exclude = [\"Base\"] }",
+        "{ modules = [\"app.*\"], exclude = [\"*.helper\"] }",
+        "{ modules = [\"backend.helper\", \"helper\"] }",
+        "{ modules = [\"backend.*\", \"app\"], names = [\"*Config\"] }",
+        "{ subclasses-of = [\"backend.helper.Base\", \"helper.Base\"], methods = \"run\" }",
+        "{ decorated-with = [\"backend.helper.mark\", \"shared.mark\"] }",
+        "{ decorated-with = [\"shared.mark\"] }",
+        "{ methods = \"run\" }",
+    ] {
+        assert_eq!(src_beside(scope), None, "{scope}");
+    }
+    for scope in [
+        "{ modules = [\"app\"], names = [\"*.run\"] }",
+        "{ modules = [\"app.*\"], decorated-with = [\"shared.mark\"] }",
+        "\"<tests>\"",
+    ] {
+        let src = src_beside(scope);
+        assert_eq!(src, Some(serde_json::json!(["backend"])), "{scope}");
+    }
 }
 
 #[test]
@@ -2606,50 +2626,6 @@ fn invalid_module_glob_without_opening_char_is_rejected() {
     );
     let (code, _, stderr) = p.heki(&["check"]);
     assert_eq!(code, 2, "{stderr}");
-}
-
-#[test]
-fn exclusion_outside_positive_scope_allows_source_root() {
-    let p = Project::new("init_exclusion_outside_scope");
-    p.write("app/mod.py", "X = 1\n");
-    p.write("backend/helper.py", "X = 1\n");
-    p.write(
-        "backend/main.py",
-        "from helper import X\n\n\ndef use() -> int:\n    return X\n",
-    );
-    p.write(
-        "heki.toml",
-        "[[effect-boundaries]]\nname = \"scoped\"\nscopes = [{ modules = [\"app.*\"], exclude = [\"*.helper\"] }]\nforbid = [\"blocking\"]\n",
-    );
-    let (code, stdout, stderr) = p.heki(&["recommend", "--output-format", "json"]);
-    assert_eq!(code, 0, "{stderr}");
-    let rec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    let src = rec["config"]["src"]
-        .as_array()
-        .map(|xs| xs.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>());
-    assert_eq!(src, Some(vec!["backend"]), "{stdout}");
-}
-
-#[test]
-fn table_selector_is_compared_as_a_whole_for_source_roots() {
-    let p = Project::new("init_table_selector_whole_compare");
-    p.write("backend/helper.py", "def other() -> int:\n    return 1\n");
-    p.write(
-        "backend/main.py",
-        "from helper import other\n\n\ndef run() -> int:\n    return other()\n",
-    );
-    p.write(
-        "heki.toml",
-        "[[effect-boundaries]]\nname = \"either\"\nscopes = [{ modules = [\"backend.helper\", \"helper\"] }]\nforbid = [\"blocking\"]\n\n\
-         [[effect-boundaries]]\nname = \"filtered\"\nscopes = [{ modules = [\"backend.helper\"], names = [\"only_here\"] }]\nforbid = [\"blocking\"]\n",
-    );
-    let (code, stdout, stderr) = p.heki(&["recommend", "--output-format", "json"]);
-    assert_eq!(code, 0, "{stderr}");
-    let rec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    let src = rec["config"]["src"]
-        .as_array()
-        .map(|xs| xs.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>());
-    assert_eq!(src, Some(vec!["backend"]), "{stdout}");
 }
 
 #[test]
@@ -2698,203 +2674,6 @@ fn forced_pyproject_update_removes_stale_commented_contracts() {
     assert_eq!(code, 0, "{stderr}");
     let after = p.read("pyproject.toml");
     assert!(!after.contains("write-owners"), "{after}");
-}
-
-#[test]
-fn selector_class_and_decorator_lists_are_compared_as_whole_predicates() {
-    // Both old and new spellings cover Base.run.
-    let p = Project::new("init_selector_subclasses_both");
-    p.write(
-        "backend/base.py",
-        "class Base:\n    def run(self) -> int:\n        return 1\n",
-    );
-    p.write(
-        "backend/main.py",
-        "from base import Base\n\n\nclass Impl(Base):\n    def run(self) -> int:\n        return 2\n",
-    );
-    p.write(
-        "heki.toml",
-        "[[effect-boundaries]]\nname = \"both\"\nscopes = [{ subclasses-of = [\"backend.base.Base\", \"base.Base\"], methods = \"run\" }]\nforbid = [\"blocking\"]\n",
-    );
-    let (code, stdout, stderr) = p.heki(&["recommend", "--output-format", "json"]);
-    assert_eq!(code, 0, "{stderr}");
-    let rec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    let src = rec["config"]["src"]
-        .as_array()
-        .map(|xs| xs.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>());
-    assert_eq!(src, Some(vec!["backend"]), "{stdout}");
-
-    // Only the old spelling is listed, so src = ["backend"] would drop Base.run.
-    let q = Project::new("init_selector_subclasses_old_only");
-    q.write(
-        "backend/base.py",
-        "class Base:\n    def run(self) -> int:\n        return 1\n",
-    );
-    q.write(
-        "backend/main.py",
-        "from base import Base\n\n\ndef go(b: Base) -> int:\n    return b.run()\n",
-    );
-    q.write(
-        "heki.toml",
-        "[[effect-boundaries]]\nname = \"old_only\"\nscopes = [{ subclasses-of = [\"backend.base.Base\"], methods = \"run\" }]\nforbid = [\"blocking\"]\n",
-    );
-    let (code, stdout, stderr) = q.heki(&["recommend", "--output-format", "json"]);
-    assert_eq!(code, 0, "{stderr}");
-    let rec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    assert!(rec["config"].get("src").is_none(), "{stdout}");
-
-    // Both old and new decorator spellings cover @mark.
-    let d = Project::new("init_selector_decorated_both");
-    d.write("backend/dec.py", "def mark(f):\n    return f\n");
-    d.write(
-        "backend/main.py",
-        "from dec import mark\n\n\n@mark\ndef work() -> int:\n    return 1\n",
-    );
-    d.write(
-        "heki.toml",
-        "[[effect-boundaries]]\nname = \"dec_both\"\nscopes = [{ decorated-with = [\"backend.dec.mark\", \"dec.mark\"] }]\nforbid = [\"blocking\"]\n",
-    );
-    let (code, stdout, stderr) = d.heki(&["recommend", "--output-format", "json"]);
-    assert_eq!(code, 0, "{stderr}");
-    let rec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    let src = rec["config"]["src"]
-        .as_array()
-        .map(|xs| xs.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>());
-    assert_eq!(src, Some(vec!["backend"]), "{stdout}");
-
-    // Relative import of a decorator re-export keeps resolving to shared.mark.
-    let r = Project::new("init_selector_decorated_relative");
-    r.write("shared.py", "def mark(f):\n    return f\n");
-    r.write("backend/helper.py", "def value() -> int:\n    return 1\n");
-    r.write("backend/pkg/__init__.py", "");
-    r.write("backend/pkg/dec.py", "from shared import mark\n");
-    r.write(
-        "backend/pkg/user.py",
-        "from helper import value\nfrom .dec import mark\n\n\n@mark\ndef work() -> int:\n    return value()\n",
-    );
-    r.write(
-        "heki.toml",
-        "[[effect-boundaries]]\nname = \"dec_rel\"\nscopes = [{ decorated-with = [\"shared.mark\"] }]\nforbid = [\"blocking\"]\n",
-    );
-    let (code, stdout, stderr) = r.heki(&["recommend", "--output-format", "json"]);
-    assert_eq!(code, 0, "{stderr}");
-    let rec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    let src = rec["config"]["src"]
-        .as_array()
-        .map(|xs| xs.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>());
-    assert_eq!(src, Some(vec!["backend"]), "{stdout}");
-
-    // Only the old decorator spelling is listed while main.py imports backend.dec.mark.
-    let e = Project::new("init_selector_decorated_old_only");
-    e.write("backend/dec.py", "def mark(f):\n    return f\n");
-    e.write("backend/helper.py", "def value() -> int:\n    return 1\n");
-    e.write(
-        "backend/main.py",
-        "from backend.dec import mark\nfrom helper import value\n\n\n@mark\ndef work() -> int:\n    return value()\n",
-    );
-    e.write(
-        "heki.toml",
-        "[[effect-boundaries]]\nname = \"dec_old_only\"\nscopes = [{ decorated-with = [\"backend.dec.mark\"] }]\nforbid = [\"blocking\"]\n",
-    );
-    let (code, stdout, stderr) = e.heki(&["recommend", "--output-format", "json"]);
-    assert_eq!(code, 0, "{stderr}");
-    let rec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    assert!(rec["config"].get("src").is_none(), "{stdout}");
-}
-
-#[test]
-fn methods_and_tests_selectors_use_trial_declarations() {
-    let p = Project::new("init_methods_only_selector_src");
-    p.write(
-        "backend/helper.py",
-        "class C:\n    def run(self) -> int:\n        return 1\n",
-    );
-    p.write(
-        "backend/main.py",
-        "from helper import C\n\n\ndef go() -> int:\n    return C().run()\n",
-    );
-    p.write(
-        "heki.toml",
-        "[[effect-boundaries]]\nname = \"methods\"\nscopes = [{ methods = \"run\" }]\nforbid = [\"blocking\"]\n",
-    );
-    let (code, stdout, stderr) = p.heki(&["recommend", "--output-format", "json"]);
-    assert_eq!(code, 0, "{stderr}");
-    let rec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    let src = rec["config"]["src"]
-        .as_array()
-        .map(|xs| xs.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>());
-    assert_eq!(src, Some(vec!["backend"]), "{stdout}");
-
-    let t = Project::new("init_tests_selector_src");
-    t.write("backend/helper.py", "def value() -> int:\n    return 1\n");
-    t.write(
-        "backend/tests/test_a.py",
-        "from helper import value\n\n\ndef test_ok() -> None:\n    assert value() == 1\n",
-    );
-    t.write(
-        "heki.toml",
-        "[[effect-boundaries]]\nname = \"tests_only\"\nscopes = [\"<tests>\"]\nforbid = [\"blocking\"]\n",
-    );
-    let (code, stdout, stderr) = t.heki(&["recommend", "--output-format", "json"]);
-    assert_eq!(code, 0, "{stderr}");
-    let rec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    let src = rec["config"]["src"]
-        .as_array()
-        .map(|xs| xs.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>());
-    assert_eq!(src, Some(vec!["backend"]), "{stdout}");
-}
-
-#[test]
-fn partial_path_recommend_includes_left_out_decorator_reexport() {
-    let p = Project::new("init_partial_path_left_out_dec");
-    p.write("shared.py", "def mark(f):\n    return f\n");
-    p.write("backend/helper.py", "def value() -> int:\n    return 1\n");
-    p.write("backend/pkg/__init__.py", "");
-    p.write("backend/pkg/dec.py", "from shared import mark\n");
-    p.write("backend/pkg/sub/__init__.py", "");
-    p.write(
-        "backend/pkg/sub/user.py",
-        "from helper import value\nfrom ..dec import mark\n\n\n@mark\ndef work() -> int:\n    return value()\n",
-    );
-    p.write(
-        "heki.toml",
-        "[[effect-boundaries]]\nname = \"dec\"\nscopes = [{ decorated-with = [\"backend.pkg.dec.mark\", \"shared.mark\"] }]\nforbid = [\"blocking\"]\n",
-    );
-    let (code, stdout, stderr) = p.heki(&[
-        "recommend",
-        "backend/pkg/sub",
-        "backend/helper.py",
-        "--output-format",
-        "json",
-    ]);
-    assert_eq!(code, 0, "{stderr}");
-    let rec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    let src = rec["config"]["src"]
-        .as_array()
-        .map(|xs| xs.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>());
-    assert_eq!(src, Some(vec!["backend"]), "{stdout}");
-}
-
-#[test]
-fn local_methodless_class_does_not_block_source_root_selector() {
-    let p = Project::new("init_local_methodless_class_selector");
-    p.write("app.py", "VALUE = 1\n");
-    p.write("backend/helper.py", "def value() -> int:\n    return 1\n");
-    p.write(
-        "backend/main.py",
-        "from helper import value\n\n\ndef make() -> int:\n    class TempConfig:\n        pass\n    return value()\n",
-    );
-    p.write(
-        "heki.toml",
-        "[[effect-boundaries]]\nname = \"configs\"\nscopes = [{ modules = [\"backend.*\", \"app\"], names = [\"*Config\"] }]\nforbid = [\"blocking\"]\n",
-    );
-    let (code, stdout, stderr) = p.heki(&["recommend", "--output-format", "json"]);
-    assert_eq!(code, 0, "{stderr}");
-    let rec: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    let src = rec["config"]["src"]
-        .as_array()
-        .map(|xs| xs.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>());
-    assert_eq!(src, Some(vec!["backend"]), "{stdout}");
 }
 
 #[test]

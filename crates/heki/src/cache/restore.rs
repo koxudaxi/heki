@@ -457,9 +457,7 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
     }
     let mut errors = sources.errors.clone();
     errors.extend(syntax_errors.iter().cloned());
-    // The trial behind a line reads the definitions contracts name too.
-    let stands = imports_stand && (missed_roots.is_none() || !env.cfg.declares_contracts());
-    let missed_roots = if stands || !run.whole_project || env.cfg.src.is_some() {
+    let missed_roots = if imports_stand || !run.whole_project || env.cfg.src.is_some() {
         missed_roots
     } else {
         let files: Vec<ParsedFile> = (sources.files.par_iter())
@@ -471,8 +469,7 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
             errors: &errors,
             data_directories: &sources.data_directories,
         };
-        let decls = ws.declarations();
-        missed_line(searched, decls, run.baseline, &shown_text)
+        missed_line(searched, run.baseline, &shown_text)
     };
 
     let (unused_allowances, checking_nothing) = match ws.allowance_uses() {

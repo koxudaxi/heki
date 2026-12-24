@@ -283,12 +283,14 @@ fn mut204_calls_constructions_and_delegation() {
     // The contract's `message` starts the help of each report, not part of its message, and
     // the allowed callers making the same call follow it.
     let note = "use a GenerationStore operation instead";
-    let store = "`pkg.store.GenerationStore.replace_data_type_ref`";
+    let store = "as examples only: `pkg.store.GenerationStore.replace_data_type_ref`. When none \
+        does what this code means, add a function where the contract allows it, or ask the \
+        contract's owner";
     for d in &diags {
         let help = match d["target"].as_str().unwrap() {
-            "DataType.replace_reference" => format!("{note}; allowed callers of `{t}`: {store}"),
+            "DataType.replace_reference" => format!("{note}; allowed callers of `{t}`, {store}"),
             "pkg.util.reset_cache" => {
-                format!("{note}; allowed callers of `pkg.util.reset_cache`: {store}")
+                format!("{note}; allowed callers of `pkg.util.reset_cache`, {store}")
             }
             _ => note.to_owned(),
         };

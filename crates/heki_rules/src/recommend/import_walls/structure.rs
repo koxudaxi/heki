@@ -36,11 +36,6 @@ const TEST_PACKAGES: [&str; 2] = ["tests", "test"];
 const TEST_MODULES: usize = 3;
 const TESTED_MODULES: usize = 5;
 
-/// The top-level names of scripts and settings beside the program.
-const BESIDE_THE_PROGRAM: &str = "scripts script tools benchmarks benchmark bench setup conftest \
-                                  fuzz fuzzers release ci docker contrib_docs bin dev evals \
-                                  testing_utils docs_src";
-
 /// A module of the project's own code.
 #[derive(Default)]
 pub(super) struct Module {
@@ -114,9 +109,7 @@ fn best(walls: Vec<Shown>) -> Option<Shown> {
 impl<'a> Structure<'a> {
     /// The structure of `modules`, sorted by name, beside the test modules `tests`.
     pub(super) fn of(modules: &'a [Module], tests: &'a [String]) -> Self {
-        let beside = |top: &str| BESIDE_THE_PROGRAM.split(' ').any(|name| name == top);
         let mut program: Vec<&Module> = modules.iter().collect();
-        program.retain(|m| !beside(head(&m.name, 1)));
         let (mut root, mut depth) = (String::new(), 0);
         // The package with six of ten modules is the root, and so is one below it that holds
         // nearly everything (`src.app`).

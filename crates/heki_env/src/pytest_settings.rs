@@ -2,7 +2,7 @@
 //! fixtures and which files hold tests (assumption R9: pytest runs with the configuration in the
 //! project's files; options from the command line and the environment are not read).
 
-use crate::settings_files;
+use crate::{ini, settings_files};
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use std::path::Path;
 
@@ -168,43 +168,15 @@ fn split_posix(text: &str) -> Option<Vec<String>> {
     Some(words)
 }
 
-/// The section `section` of an ini file, each value as iniconfig reads it (its continuation
-/// lines joined) split into arguments.
+/// The section `section` of an ini file, each value split into arguments.
 fn ini_section(text: &str, section: &str) -> Option<Entries> {
-    let mut found = None::<Vec<(String, Vec<String>)>>;
-    let mut inside = false;
-    for line in text.lines() {
-        let trimmed = line.trim();
-        // iniconfig reads a header only at column zero and cuts it at the first `#` or `;`, so
-        // `[pytest] # note` is one and an indented `[ab]` continues the value above it.
-        if line.starts_with('[') {
-            let header = (line.split(['#', ';']).next()).map_or("", str::trim_end);
-            if let Some(name) = header.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-                inside = name == section;
-                if inside {
-                    found.get_or_insert_default();
-                }
-                continue;
-            }
-        }
-        let Some(entries) = found.as_mut().filter(|_| inside) else {
-            continue;
-        };
-        if trimmed.starts_with(['#', ';']) || trimmed.is_empty() {
-            continue;
-        }
-        let continues = line.starts_with([' ', '\t', '[']);
-        if let Some((_, lines)) = entries.last_mut().filter(|_| continues) {
-            lines.push(trimmed.to_owned());
-            continue;
-        }
-        let (key, value) = trimmed.split_once(['=', ':']).unwrap_or((trimmed, ""));
-        entries.push((key.trim().to_owned(), vec![value.trim().to_owned()]));
-    }
+    let options = ini::iniconfig_section(text, section)?;
+    let arguments = |lines: Vec<String>| Some(shell_words(&lines.join("\n")));
     Some(
-        (found?.into_iter())
-            .map(|(key, lines)| (key, Some(shell_words(&lines.join("\n")))))
-            .collect(),
+        (options
+            .into_iter()
+            .map(|(key, lines)| (key, arguments(lines))))
+        .collect(),
     )
 }
 

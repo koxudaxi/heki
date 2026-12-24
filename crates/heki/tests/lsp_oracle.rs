@@ -18539,6 +18539,55 @@ fn steps_allowed_examples() -> Vec<Step> {
     ]
 }
 
+/// The `test-message` of a contract is the help of its reports in test code only: the key comes and
+/// changes, and the file that breaks the contract moves into the tests and back.
+fn steps_contract_metadata() -> Vec<Step> {
+    let config = |more: &str| {
+        let message = "message = \"add entries through `Store`\"\n";
+        CONFIG.replacen(message, &format!("{message}{more}"), 1)
+    };
+    const IN_TESTS: &str = "tests/test_ops.py";
+    vec![
+        Step::new(
+            "a file outside the tests breaks a contract with a test message",
+            vec![
+                save("pkg/store.py", STORE_WRITING),
+                Action::Configure(config("test-message = \"use the fixture\"\n")),
+            ],
+        )
+        .present(&[("pkg/ops.py", "MUT201")]),
+        Step::new(
+            "the file moves into the tests",
+            vec![
+                Action::Delete("pkg/ops.py"),
+                Action::Create(IN_TESTS, OPS.to_owned()),
+            ],
+        )
+        .present(&[(IN_TESTS, "MUT201")]),
+        Step::new(
+            "the test message changes",
+            vec![Action::Configure(config(
+                "test-message = \"use the factory\"\nrationale = \"The store counts.\"\nowner = \"storage\"\n",
+            ))],
+        )
+        .present(&[(IN_TESTS, "MUT201")]),
+        Step::new(
+            "the contract has no test message",
+            vec![Action::Configure(CONFIG.to_owned())],
+        )
+        .present(&[(IN_TESTS, "MUT201")]),
+        Step::new(
+            "the file moves back",
+            vec![
+                Action::Configure(config("test-message = \"use the fixture\"\n")),
+                Action::Delete(IN_TESTS),
+                Action::Create("pkg/ops.py", OPS.to_owned()),
+            ],
+        )
+        .present(&[("pkg/ops.py", "MUT201")]),
+    ]
+}
+
 // A write owner and an invalidation contract whose function tables select a method and its
 // overrides in the subclasses of its class. The classes are in one module, a middle
 // class in a second, the subclasses in a third, and a private helper in a fourth.
@@ -21731,6 +21780,7 @@ sessions!(editing, Session::start, {
     attribute_tables: steps_attribute_tables,
     contracts: steps_contracts,
     allowed_examples: steps_allowed_examples,
+    contract_metadata: steps_contract_metadata,
     contract_extensions: steps_contract_extensions,
     override_tables: steps_override_tables,
     references: steps_references,

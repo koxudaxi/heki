@@ -1319,6 +1319,36 @@ fn recommend_analyzes_again_after_a_change_of_what_its_report_reads() {
     changes("the baseline's entries", &baseline, &|| {
         p.write("b.toml", &p.read("b.toml").replace("EFF101", "EFF102"));
     });
+    changes("the contracts of another tool", &json, &|| {
+        p.write("tach.toml", TACH);
+    });
+    changes("a further file of that tool", &json, &|| {
+        p.write("pkg/tach.domain.toml", "");
+    });
+}
+
+const TACH: &str =
+    "modules = [{ path = \"pkg.mod\", depends_on = [] }, { path = \"pkg.other\" }]\n";
+
+/// The key says what a tool declares, and nothing that differs from one run to the next.
+#[test]
+fn recommend_keeps_one_report_beside_the_contracts_of_another_tool() {
+    let linter = "[importlinter]\nroot_package = pkg\n[importlinter:contract:c]\nname = c\n\
+                  type = forbidden\nsource_modules = pkg.mod\nforbidden_modules = pkg.other\n";
+    for (file, text) in [("tach.toml", TACH), (".importlinter", linter)] {
+        let p = project();
+        p.write("pkg/other.py", "").write(file, text);
+        let cold = recommend(&p.dir, &[], &[]);
+        let says = format!("1 contract(s) of {file}");
+        assert!(
+            String::from_utf8_lossy(&cold.stdout).contains(&says),
+            "{cold:?}"
+        );
+        for _ in 0..2 {
+            assert_eq!(recommend(&p.dir, &[], &[]), cold, "{file}");
+        }
+        assert_eq!(packs(&p.dir.join(".heki_cache")).len(), 1, "{file}");
+    }
 }
 
 /// What a left-out file imports decides whether a source root keeps every module it resolves, so

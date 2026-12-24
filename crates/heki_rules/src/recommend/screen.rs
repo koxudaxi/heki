@@ -4,7 +4,7 @@
 //! adds no claim; `--all` prints the sections with the evidence.
 
 use super::commands::{check_command, recommend_command};
-use super::import_walls::ImportWalls;
+use super::import_walls::{ImportWalls, WallForm};
 use super::rules::{self, RuleAdvice};
 use super::{RecommendReport, left_out_files, render_keys, types};
 use heki_diagnostics::{Cell, Stylesheet};
@@ -40,8 +40,8 @@ pub(super) fn render(out: &mut String, report: &RecommendReport, styles: &Styles
         report.contracts_not_shown.is_empty(),
     ) {
         (0, true) => String::new(),
-        (n, true) => format!("{n} contract(s) on who may write, read or call what, "),
-        (_, false) => "every contract on who may write, read or call what, ".to_owned(),
+        (n, true) => format!("{n} contract(s) on who may write or call what, "),
+        (_, false) => "every contract on who may write or call what, ".to_owned(),
     };
     let _ = writeln!(
         out,
@@ -159,6 +159,9 @@ fn shown_by_check(
 
 fn render_walls(out: &mut String, walls: &ImportWalls, all: &str, styles: &Stylesheet) {
     let _ = writeln!(out, "\n{}", styles.heading("Walls between packages"));
+    if let Some(line) = walls.converted_line(all) {
+        let _ = writeln!(out, "  {line}");
+    }
     if let Some(none) = walls.none_found() {
         let _ = writeln!(out, "  None: {none}");
     } else if walls.walls.is_empty() {
@@ -175,7 +178,7 @@ fn render_walls(out: &mut String, walls: &ImportWalls, all: &str, styles: &Style
             ),
         };
     }
-    for wall in &walls.walls {
+    for wall in (walls.walls.iter()).filter(|wall| wall.form != WallForm::Converted) {
         let _ = writeln!(out, "  {}", wall.keeps);
         if let [first, rest @ ..] = wall.crossings.as_slice() {
             let more = match rest.len() {
@@ -188,6 +191,8 @@ fn render_walls(out: &mut String, walls: &ImportWalls, all: &str, styles: &Style
                 wall.crossings.len(),
                 styles.path_line(&first.path, first.line)
             );
+        } else if let Some(why) = wall.not_seen() {
+            let _ = writeln!(out, "    {why}");
         }
     }
 }

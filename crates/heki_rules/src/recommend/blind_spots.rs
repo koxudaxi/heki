@@ -1079,13 +1079,16 @@ pub(super) fn render(out: &mut String, section: &BlindSpotsSection, styles: &Sty
         } else {
             format!("stays out: {}", root.reason)
         };
-        let _ = writeln!(
-            out,
-            "  source root `{}`: {} import(s) name its files ({}{more}): {verdict}",
-            root.directory,
-            root.imports,
-            names.join(", ")
-        );
+        let mut shows = Vec::new();
+        if let Some(package) = &root.holds {
+            shows.push(format!("the project's own package `{package}` is below it"));
+        }
+        if root.imports > 0 {
+            let (count, names) = (root.imports, names.join(", "));
+            shows.push(format!("{count} import(s) name its files ({names}{more})"));
+        }
+        let (directory, shows) = (&root.directory, shows.join(", and "));
+        let _ = writeln!(out, "  source root `{directory}`: {shows}: {verdict}");
     }
     let shown_roots = section.source_roots.len().min(MAX_TEXT_ROWS);
     if t.source_root_candidates > shown_roots {

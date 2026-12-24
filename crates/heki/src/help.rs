@@ -259,7 +259,7 @@ pub(crate) const INIT: LongHelp = LongHelp {
         ),
         (
             "heki init --contracts high",
-            "the same, with the import walls no import crosses enabled, at most 3, so that `heki check` fails on a change that breaks one",
+            "the same, with at most 3 contracts the code keeps today enabled, import walls first, so that `heki check` fails on a change that breaks one",
         ),
         (
             "heki init --yes --dry-run",

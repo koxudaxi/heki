@@ -622,12 +622,15 @@ Modules named one function at a time:
   of its own file first, then from the main file's. The last line names the keys most of their
   tables set another value for, each with the place of its defaults table: with that value in
   the defaults table, those tables could leave the key out.
+- The [`rationale` and the `owner`](index.md#why-whom-to-ask-and-what-tests-do) of the contracts in
+  the second table are below it, for those that set one.
 - The first table shows 20 contracts, those that checked nothing first, then those with the
   largest share of unresolved places.
 - The second table shows the 20 contracts with the most entries, at most 10 entries of each, and the
   lists naming at least 3 functions or methods of one module one at a time. JSON output
   (`--output-format json`, [inspect-contracts-1](../schemas/inspect-contracts-1.json)) gives
-  every contract with its counts (`matched_definitions`, `checked_sites`, `unresolved_sites`, and
+  every contract with the `message`, `rationale`, `owner`, and `test_message` it sets, its counts
+  (`matched_definitions`, `checked_sites`, `unresolved_sites`, and
   `violations` among them) and `named_by_module`, every entry with its `key`,
   `entry`, `at` (file, line, group, and reason), `granularity`, `used`, `matches`,
   `covered_by`, and `package_glob`, the `names` of a table with a

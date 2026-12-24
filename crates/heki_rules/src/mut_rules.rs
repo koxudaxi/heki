@@ -123,7 +123,7 @@ fn writes_may_run_descriptors(decls: &ProjectDecls, m: &Method<'_>) -> bool {
 /// A private function or method name (`_name`, not a dunder), or a synthetic scope
 /// (`<listcomp>`, `<genexpr>`, `<lambda>`, ...): neither is an API of its own, so either hands
 /// its reports to its callers.
-fn is_private(name: &str) -> bool {
+pub(crate) fn is_private(name: &str) -> bool {
     heki_effect::delegates_to_callers(name)
 }
 

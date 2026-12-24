@@ -175,8 +175,14 @@ pub(super) fn contract_help(
     // By fully qualified name, which names the module: the file's path is written relative to
     // the working directory by `heki check` and absolute by the language server.
     let listed: Vec<String> = examples.iter().map(|e| format!("`{}`", e.fqn)).collect();
-    let examples_text =
-        (!listed.is_empty()).then(|| format!("{who} of {named}: {}", listed.join(", ")));
+    // A reader who takes them for the fix calls `pay` for a refund.
+    let examples_text = (!listed.is_empty()).then(|| {
+        let listed = listed.join(", ");
+        format!(
+            "{who} of {named}, as examples only: {listed}. When none does what this code means, \
+             add a function where the contract allows it, or ask the contract's owner"
+        )
+    });
     (crate::message_then_help(note, examples_text), examples)
 }
 

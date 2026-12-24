@@ -34,6 +34,9 @@ pub struct Declared {
     /// (directories: the last component), `[tool.uv.build-backend] module-name`, and
     /// `[tool.flit.module] name`.
     pub packages: BTreeSet<String>,
+    /// The project-relative directory `[tool.setuptools] package-dir` gives a package, whether
+    /// the distribution ships it or not, and by the empty name the one all packages are below.
+    pub package_dirs: BTreeMap<String, String>,
     /// `[tool.setuptools.packages.find]`: the packages setuptools finds and ships.
     pub packages_find: Option<PackagesFind>,
     /// `[tool.setuptools] py-modules`: the modules setuptools ships outside its packages, by
@@ -293,6 +296,17 @@ impl Declared {
             .chain(self.groups.values().flatten())
     }
 
+    /// The directory setuptools takes `package` from: the one `package-dir` gives it, or the one
+    /// it has below the package or the directory around it that `package-dir` places.
+    pub fn directory_of(&self, package: &str) -> Option<String> {
+        let parts: Vec<&str> = package.split('.').collect();
+        (0..=parts.len()).rev().find_map(|end| {
+            let dir = self.package_dirs.get(&parts[..end].join("."))?;
+            let path = [&[dir.as_str()], &parts[end..]].concat().join("/");
+            Some(project_directory(&path))
+        })
+    }
+
     /// The declarations of the `pyproject.toml` parsed as `table`: `None` when it has neither a
     /// `[project]` nor a `[tool.poetry]` table, where the dependencies live elsewhere
     /// (`setup.py`, `setup.cfg`) or nowhere.
@@ -337,6 +351,10 @@ impl Declared {
         declared
             .packages
             .extend(strings(packages).map(str::to_owned));
+        let moved = setuptools.and_then(|s| s.get("package-dir")?.as_table());
+        declared.package_dirs = (moved.into_iter().flatten())
+            .filter_map(|(package, dir)| Some((package.clone(), project_directory(dir.as_str()?))))
+            .collect();
         declared.packages_find =
             (packages.and_then(|p| p.get("find")?.as_table())).map(PackagesFind::of);
         declared.py_modules = strings(setuptools.and_then(|s| s.get("py-modules")))

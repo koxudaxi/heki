@@ -6,8 +6,7 @@ use crate::unmatched::holds_no_code;
 use heki_effect::{FuncKey, ProjectDecls, ProjectIndex};
 use heki_env::with_defaults;
 use heki_env::{
-    CallOwnerRule, EffectBoundaryRule, FunctionEntry, FunctionTable, HekiConfig, ReadOwnerRule,
-    WriteOwnerRule,
+    CallOwnerRule, EffectBoundaryRule, FunctionEntry, FunctionTable, HekiConfig, WriteOwnerRule,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -124,14 +123,6 @@ impl<'a> AmbiguityFilter<'a> {
                         };
                         only.write_owners
                             .push(with_defaults(&e, cfg.write_owners_defaults.as_ref()));
-                    }
-                    ContractKind::ReadOwners => {
-                        let e = ReadOwnerRule {
-                            allowed_readers: probe(),
-                            ..ReadOwnerRule::default()
-                        };
-                        only.read_owners
-                            .push(with_defaults(&e, cfg.read_owners_defaults.as_ref()));
                     }
                     ContractKind::CallOwners => {
                         let e = CallOwnerRule {

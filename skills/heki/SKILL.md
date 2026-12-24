@@ -32,6 +32,8 @@ its error says why.
 - `[error]` and `[warning]` are proved. `[error, heuristic]` and `[warning, heuristic]` on a
   report that names no contract rest on a premise heki could not prove: check it in the code, and
   tell the user when it does not hold.
+- The functions a contract report lists are examples, not a replacement to paste. Call one only
+  when it means what your change means ([otherwise](references/output.md)).
 - An `inline-suppression` report is on a new `# type: ignore`, `# noqa`, or other suppression
   comment: remove the comment and fix what it silenced.
 - The heki configuration (`heki.toml` or `[tool.heki]`, and the files its `include` lists), the

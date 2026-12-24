@@ -401,7 +401,8 @@ contract with its value:
   With `--output-format json` each contract with names has them as `names`, and every value in
   `instances` (`{ "values": { "domain": "billing" } }`).
 - **Every key.** A name has the same value in the whole table, also in selector tables and in
-  `message`. Text in braces that is no name of the table stays as it is in `message`.
+  `message`. Text in braces that is no name of the table stays as it is in `message`. `rationale`,
+  `owner`, and `test-message` are shown as they are written, with the name in braces.
 - **Several names.** `org.{domain}.{part}.*` is a contract for each pair that the modules have. A
   report writes it as `` `parts[orders, model]` ``.
 - **`layers`.** `layers = ["org.{domain}.api.*", "org.{domain}.store.*"]` orders the layers of each

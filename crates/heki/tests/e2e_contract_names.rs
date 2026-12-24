@@ -969,6 +969,42 @@ fn an_access_of_unknown_class_is_one_report() {
     );
 }
 
+/// A report of no one value of a name, of an access on an object of unknown class or of an import by
+/// an entry without the name, does what the table says of its reports.
+#[test]
+fn a_report_of_a_whole_table_does_what_the_table_says() {
+    let p = Project::new("names_whole_table");
+    p.write("org/__init__.py", "");
+    domain(&p, "d00", "d00");
+    domain(&p, "d01", "d01");
+    p.write(
+        "tests/test_loose.py",
+        "import org.d01.model\n\n\ndef put(state) -> None:\n    state.value = 1\n",
+    );
+    let apart = "[[import-boundaries]]\nname = \"apart\"\nindependent = [\"tests.*\", \"org.{domain}.*\"]\n";
+    let said =
+        "fail = false\nbaseline = \"never\"\ntest-message = \"use the fixture of {domain}\"\n";
+    for (keys, says, baseline) in [("", false, "all.toml"), (said, true, "none.toml")] {
+        let text = format!("{DOMAIN_STATE}unresolved = \"report\"\n{keys}\n{apart}{keys}");
+        p.write("heki.toml", &text);
+        let of_tests = diagnostics(&p, &[]);
+        let rules: BTreeSet<&str> = (of_tests.iter())
+            .map(|d| d["rule_code"].as_str().unwrap())
+            .collect();
+        assert_eq!(rules, BTreeSet::from(["IMP201", "MUT205"]), "{of_tests:#?}");
+        for d in &of_tests {
+            assert_eq!(d["help"] == "use the fixture of {domain}", says, "{d:#}");
+        }
+        assert_eq!(p.heki(&["check"]).0, i32::from(!says));
+        let (code, _, err) = p.check(&["--baseline", baseline, "--update-baseline"]);
+        assert_eq!(code, 0, "{err}");
+        let recorded = std::fs::read_to_string(p.dir.join(baseline)).unwrap_or_default();
+        for rule in rules {
+            assert_eq!(recorded.contains(rule), !says, "{rule}: {recorded}");
+        }
+    }
+}
+
 /// A project of [`DOMAINS`] whose shared code and whose stores and jobs use the objects of a domain
 /// without a type: in functions of their own, and in helpers that several of them call.
 fn untyped(name: &str, seed: u64) -> Project {

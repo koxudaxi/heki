@@ -25,6 +25,14 @@ fn diagnostics(p: &Project, rules: &str) -> Vec<Value> {
     serde_json::from_str(&stdout).unwrap()
 }
 
+/// The help that lists `functions`, which `who` allows (``allowed writers of `C.a` ``).
+fn examples(who: &str, functions: &str) -> String {
+    format!(
+        "{who}, as examples only: {functions}. When none does what this code means, add a \
+         function where the contract allows it, or ask the contract's owner"
+    )
+}
+
 /// The diagnostic of `rule` in the function `qualname`.
 fn of<'d>(diags: &'d [Value], rule: &str, qualname: &str) -> &'d Value {
     diags
@@ -167,8 +175,9 @@ fn write_owner_reports_name_the_allowed_writers_that_write_the_target() {
     // The contract's `message` comes first.
     assert_eq!(
         sneak["help"],
-        "add entries through `Store`; allowed writers of `Registry.entries`: `pkg.more.a_write`, \
-         `pkg.more.b_write`, `pkg.store.Store.add`"
+        "add entries through `Store`; allowed writers of `Registry.entries`, as examples only: \
+         `pkg.more.a_write`, `pkg.more.b_write`, `pkg.store.Store.add`. When none does what this \
+         code means, add a function where the contract allows it, or ask the contract's owner"
     );
     // No allowed writer writes `Registry.tags` of an object that existed before (`Store.make`
     // constructs the one it writes): the help is the message alone.
@@ -178,7 +187,7 @@ fn write_owner_reports_name_the_allowed_writers_that_write_the_target() {
     // Each contract names its own allowed writers; one without a `message` starts with them.
     assert_eq!(
         of(&diags, "MUT201", "steal")["help"],
-        "allowed writers of `Vault.secret`: `pkg.keeper.rotate`"
+        examples("allowed writers of `Vault.secret`", "`pkg.keeper.rotate`")
     );
     // A write on an object of unknown class names the allowed writers of the targets of its
     // attribute.
@@ -188,16 +197,18 @@ fn write_owner_reports_name_the_allowed_writers_that_write_the_target() {
         "{untyped:#}"
     );
     assert!(
-        untyped["help"]
-            .as_str()
-            .unwrap()
-            .starts_with("add entries through `Store`; allowed writers of `entries`: `pkg.more"),
+        untyped["help"].as_str().unwrap().starts_with(
+            "add entries through `Store`; allowed writers of `entries`, as examples only: `pkg.more"
+        ),
         "{untyped:#}"
     );
     // The full output prints the help line.
     let (_, full, _) = p.check(&["--select", "MUT201"]);
     assert!(
-        full.contains("  = help: allowed writers of `Vault.secret`: `pkg.keeper.rotate`\n"),
+        full.contains(&format!(
+            "  = help: {}\n",
+            examples("allowed writers of `Vault.secret`", "`pkg.keeper.rotate`")
+        )),
         "{full}"
     );
 }
@@ -250,7 +261,10 @@ fn read_owner_reports_name_the_allowed_readers_that_read_the_target() {
     let diags = diagnostics(&p, "MUT203,MUT206");
     assert_eq!(
         of(&diags, "MUT203", "leak")["help"],
-        "allowed readers of `Vault.secret`: `pkg.store.Store.peek`"
+        examples(
+            "allowed readers of `Vault.secret`",
+            "`pkg.store.Store.peek`"
+        )
     );
     // With `forbidden-readers`, every function outside them reads from an allowed place.
     assert_eq!(
@@ -259,7 +273,7 @@ fn read_owner_reports_name_the_allowed_readers_that_read_the_target() {
     );
     assert_eq!(
         of(&diags, "MUT206", "untyped")["help"],
-        "allowed readers of `secret`: `pkg.store.Store.peek`"
+        examples("allowed readers of `secret`", "`pkg.store.Store.peek`")
     );
 }
 
@@ -283,11 +297,20 @@ fn the_help_follows_the_message_whether_or_not_it_ends_a_sentence() {
     let diags = diagnostics(&p, "MUT203");
     assert_eq!(
         of(&diags, "MUT203", "leak")["help"],
-        "Only Store reads the secret. Allowed readers of `Vault.secret`: `pkg.store.Store.peek`"
+        format!(
+            "Only Store reads the secret. {}",
+            examples(
+                "Allowed readers of `Vault.secret`",
+                "`pkg.store.Store.peek`"
+            )
+        )
     );
     assert_eq!(
         of(&diags, "MUT203", "view")["help"],
-        "read balances outside the layer; allowed readers of `Ledger.balance`: `pkg.store.audit`"
+        format!(
+            "read balances outside the layer; {}",
+            examples("allowed readers of `Ledger.balance`", "`pkg.store.audit`")
+        )
     );
 }
 
@@ -342,7 +365,10 @@ fn call_owner_reports_name_the_allowed_callers_that_make_the_call() {
     let diags = diagnostics(&p, "MUT204,MUT207");
     assert_eq!(
         of(&diags, "MUT204", "post")["help"],
-        "allowed callers of `Ledger.post`: `pkg.store.Store.record`"
+        examples(
+            "allowed callers of `Ledger.post`",
+            "`pkg.store.Store.record`"
+        )
     );
     // `bill` constructs `Receipt` from where its contract allows, and `Store.record` from
     // outside it.
@@ -352,7 +378,7 @@ fn call_owner_reports_name_the_allowed_callers_that_make_the_call() {
     );
     assert_eq!(
         of(&diags, "MUT207", "untyped")["help"],
-        "allowed callers of `post`: `pkg.store.Store.record`"
+        examples("allowed callers of `post`", "`pkg.store.Store.record`")
     );
 }
 
@@ -429,7 +455,12 @@ fn invalidation_reports_name_the_writers_that_announce_the_change() {
     }
     assert_eq!(
         of(&diags, "MUT208", "careless")["help"],
-        "tell the index; announcing writers of `Node.kids`: `pkg.tree.Builder.graft`, \
-         `pkg.tree.attach`"
+        format!(
+            "tell the index; {}",
+            examples(
+                "announcing writers of `Node.kids`",
+                "`pkg.tree.Builder.graft`, `pkg.tree.attach`"
+            )
+        )
     );
 }

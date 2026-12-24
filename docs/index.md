@@ -177,11 +177,12 @@ $ uvx heki init --contracts high
 $ uvx heki check
 ```
 
-`heki init` writes a short `heki.toml` with at most three import [walls](#walls-from-the-code) the
-code already keeps, denies suppression comments, and records today's reports and comments in a
-Ratchet baseline. From then on `heki check` fails on a new bug across files, a crossed wall, and a
-new `# type: ignore` or `# noqa`. Look over `heki.toml` before you commit it. Each wall is a decision
-once you keep it.
+`heki init` writes a short `heki.toml` with at most three contracts the code already keeps: import
+[walls](#walls-from-the-code) first, and with fewer than three of them, one on who writes a shared
+attribute. It denies suppression comments and records today's reports and comments in a
+Ratchet baseline. From then on `heki check` fails on a new bug across files, a broken contract, and a
+new `# type: ignore` or `# noqa`. Look over `heki.toml` before you commit it. Each contract is a
+decision once you keep it.
 
 For a coding agent, this command also writes the heki section of `AGENTS.md` and installs the
 [Agent Skill](coding-agents.md#agent-skill-experimental) (experimental):
@@ -211,7 +212,8 @@ message = "Commit only through UnitOfWork.commit()."
 [Contracts](contracts/index.md) describes every kind of contract.
 
 `heki init --contracts high` enables the import walls it finds in the package structure, such as
-"in `app`, only `app.main` may import `app.api`", and `heki recommend --all` lists the other
+"in `app`, only `app.main` may import `app.api`". With fewer than three, it adds one contract on who
+may write a shared attribute. `heki recommend --all` lists the other
 contracts the code keeps today, with the evidence for each. Give `heki.toml` an owner in
 `CODEOWNERS`, so that a maintainer reviews every change to a wall.
 

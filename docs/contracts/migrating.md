@@ -9,6 +9,8 @@ these changes for each release, in the order to apply them.
   [From heki 0.33](#from-heki-033).
 - For one that heki 0.28 reads, rewrite it as [From heki 0.28](#from-heki-028) says, then as
   the two sections above say. Run `heki baseline upgrade` once, after all of them.
+- For a project that checks its imports with import-linter or tach, see
+  [From import-linter](#from-import-linter) or [From tach](#from-tach).
 
 ## From heki 0.33
 
@@ -372,3 +374,164 @@ def test_no_cached_property_on_models():
 
 [Keeping the test a guardrail](project-checks.md#keeping-the-test-a-guardrail) says how to keep
 such a test from changing without a review.
+
+## From import-linter
+
+`heki init` and `heki recommend` read the contracts of import-linter and write them as
+[`import-boundaries`](imports.md). They read the first file at the project root that holds a
+configuration, in the order of import-linter: `setup.cfg`, `.importlinter`, `pyproject.toml`,
+`importlinter.toml`. heki never changes that file. For a file in a directory below the root, such
+as `api/.importlinter`, run `heki recommend --all` in `api/`, with an empty `api/heki.toml` when heki
+has no configuration there.
+
+```console
+$ heki init --contracts high
+```
+
+This writes every converted contract. One that no import crosses is enabled. One that imports cross
+now is commented out, with the first of these imports, and with the last import of the chain where
+others lead to the forbidden module. The last one is not named when several contracts report the
+same import, as their chains can differ. To keep such a contract from now on, remove
+the `#` and record its imports in the baseline:
+`heki check --update-baseline --record-contract NAME`, or
+`heki check --baseline heki-baseline.toml --update-baseline` for a first baseline. Without
+`--contracts high`, all of them are commented out. When the project has a heki configuration
+already, `heki recommend --all` prints the tables.
+
+The options of a contract become these keys. `x` stands for a module of the file:
+
+| import-linter | `[[import-boundaries]]` |
+|---|---|
+| a module `x` | `x.*`, the module and those below it |
+| `as_packages = False` | `x.__init__` for a package, `x.*` for a file or a package outside the root packages |
+| `forbidden` | `importers`, `forbid-imports`, and `reach = "all"`. With `allow_indirect_imports`, no `reach` |
+| a source module that is also forbidden, or inside a forbidden one, or around one | an `exclude` pair that accepts the imports inside the inner one |
+| `protected` | `importers` with the root packages, `forbid-imports` with the protected modules, `exclude` with the allowed ones |
+| `private_modules` | `importers` with the root packages, `forbid-imports = ["<private>"]` |
+| `layers` | `layers` and `reach = "all"`. `a : b` is one layer, `{ modules = ["a.*", "b.*"] }`. An optional layer `(x)` is left out while the project does not have it |
+| `a \| b` in `layers` | one layer too, and a second table with `independent = ["a.*", "b.*"]`. In a container with a wildcard, two tables with `layers` that order `a` and `b` one way and the other, as `independent` keeps the containers apart too |
+| `containers` | a table for each container. `{name}` stands for the packages of a wildcard: `app.*` with the layer `api` is `"app.{name}.api.*"` ([One contract for each package](advanced.md#one-contract-for-each-package)) |
+| `independence` | `independent` and `reach = "all"`. `app.*` is `"app.{name}.*"`, an entry for each package |
+| `ignored_imports` | `exclude` pairs, with `unused-allowances = "error"`, or `"warning"` where `unmatched_ignored_imports_alerting` is `warn` |
+| `allowed_imports` | `exclude` pairs |
+| `x.**`, and `x.*` where the modules below count too | `x.?*`, every module below `x` |
+| `*` inside a source, forbidden, or protected module | `*`, which takes any number of segments |
+| `*` in an ignored import or an allowed importer, `**` in the imported module | an entry for each module it names now, at most 100 for one import |
+| `exclude_type_checking_imports` not set | `type-checking = "report"` |
+| `broken_contract_guidance` | `message` |
+
+`unused-allowances` judges every entry of `exclude`. So the table sets it only when all entries are
+ignored imports, and when each of them accepts an import now. Otherwise a comment beside `exclude`
+names the first entry that accepts none. A contract of several tables, or with an ignored import
+written out as several entries, never sets it.
+
+An ignored or allowed import with a side that names no module (`app.a -> app.b.load` for a function
+of `app.b`) matches nothing in import-linter. The table has no entry for it, so the contract judges
+the import, and a comment beside `name` names the first one.
+
+Each table of a contract `app-layers` has its own name: `app-layers in app.billing` for a container,
+and `app-layers, layer 2` for the packages `a | b` of the second layer. Each is enabled or commented
+out alone, and `heki init` counts them as parts: `5 of the 6 parts of the 3 contract(s)`.
+
+These contracts and parts of contracts stay with import-linter, and `heki init` names each one with
+the reason:
+
+- `acyclic_siblings`. [`IMP101`](../rules/import-cycle.md) reports import cycles.
+- The `exhaustive` of a `layers` contract, whose layers are converted.
+  `heki inspect --contracts` lists the modules in no layer.
+- `layers` with fewer than two layers that the project has, and `independence` with one module.
+- A container, or a module of `independence`, with two wildcards or with one that names more than 256
+  packages.
+- A contract type of a plugin or of `contract_types`, and one with an option heki has no key for.
+- One whose modules overlap in a way that no `exclude` says.
+
+heki tries each table on the project before it writes it. These stay with import-linter too:
+
+- One with an entry `heki check` refuses, such as importers the project does not have, or a package
+  alone whose `__init__.py` holds no code.
+- One that judges a file where `per-file-ignores` hides `IMP201`.
+- One that only an import of a package by the code inside it breaks: `app/domain/a.py` imports
+  `app`, and `app/__init__.py` imports the forbidden module. heki does not follow such an import, as
+  the package runs before the code inside it.
+
+heki reports more than import-linter in these cases:
+
+- Importing `a.b` runs `a/__init__.py` first, so heki follows the imports of that file too. One
+  import in the `__init__.py` of a package that much of the project uses can cross many contracts.
+  The comments above their tables name that same place.
+- heki follows `importlib.import_module("app.web")` with a literal name.
+- heki follows modules in directories without `__init__.py`, and those outside the root packages.
+- A chain that leaves a module, which is both a source and forbidden, and comes back to it is a
+  report.
+- A `*` that takes any number of segments names more: `app.*.models` is `app.a.b.models` too. `x.?*`
+  also names what `x/__init__.py` defines, as `f` in `from x import f`.
+- Where an ignored import is written out, an import of a module added later is a report until you add
+  its entry.
+- Of `a | b`, a chain from `a` to `b` through another layer is a report. import-linter reports only
+  the import in it that leads to a higher layer.
+
+It reports less in these cases:
+
+- `<private>` judges no test code. It takes the outermost private name of a module: `app._a._b`
+  belongs to `app`, so `app.web` may import it. An import from another root package is not judged.
+- A forbidden module that the project does not have stops import-linter. `heki check` warns about it.
+- A layer without parentheses that one of the containers `app.*` does not have stops import-linter.
+  heki says nothing while another container has it.
+
+Keep `lint-imports` in CI until you have decided on the contracts that are commented out or not
+converted.
+
+## From tach
+
+`heki init` and `heki recommend` convert the modules of tach in the same way. They read `tach.toml`
+at the project root, or `[tool.tach]` in `pyproject.toml` when there is no `tach.toml`, and never
+change it. The commands, the tables that imports cross now, and a file in a directory below the root
+are as in [From import-linter](#from-import-linter). In a project with both tools, heki converts the
+contracts of import-linter, and a note says that it leaves those of tach out.
+
+Each module `x` with a list or a layer gets a table `dependencies of x`, which names the modules it
+may not import. A module you add to the project later is in none of these lists, so add it by hand.
+A comment above the tables says so too.
+
+| tach | `[[import-boundaries]]` |
+|---|---|
+| a module `x` | `importers = ["x.*"]`, with the modules the file declares inside `x` in `exclude` |
+| `depends_on` | `forbid-imports` with every other module of the file |
+| `cannot_depend_on` | `forbid-imports` |
+| a module inside another one, where only one of the two may be imported | `allow-imports`, or a second table `dependencies of x (2)`, which is counted as a part |
+| `utility = true` | in no list, unless `cannot_depend_on` names it |
+| `unchecked = true` | no table for this module |
+| `layers` and `layer` | `forbid-imports` with the modules of higher layers. Those of lower ones are in the list only with `layers_explicit_depends_on`, as `depends_on` says |
+| `exclude` | `exclude` with the packages and files inside `x` that it matches now |
+| `ignore_type_checking_imports = false` | `type-checking = "report"` |
+
+`heki init` names what stays with tach, each with the reason, after "Keep tach in CI for":
+
+- Settings that no import boundary says: `interfaces`, `strict`, `visibility`, `exact`, `root_module`,
+  `include_string_imports`, `plugins`, the lists of external packages, `respect_gitignore = false`,
+  and `forbid_circular_dependencies` ([`IMP101`](../rules/import-cycle.md) reports import cycles).
+  An empty `visibility` or `depends_on_external` allows nothing, so heki names it too.
+- A module with a glob in its lists, or with a key heki does not know, and one that heki does not
+  find. The other modules are converted.
+- All modules of a file with a glob in the path of a module, more than one source root, a closed
+  layer, a `tach.domain.toml`, or more than 300 modules.
+- All modules when `source_roots` gives a file another name than heki does. The line names the file
+  and both names. Set [`src`](../configuration.md) to the same directory first.
+- All modules when none of their files is below the directory of `source_roots`, or `exclude` matches
+  all of them.
+
+heki reports more than tach in these cases:
+
+- An import with a `# tach-ignore` comment. Accept it with an `exclude` pair, or in the baseline.
+- `importlib.import_module("app.web")` with a literal name.
+- An import in the `else` of `if TYPE_CHECKING:`.
+- An import of a file that a pattern of `exclude` matches itself, such as `*_pb2.py`. tach and heki
+  both judge the import of a file in an excluded directory.
+- An import in a function when `rules.local_imports` turns those off.
+- `import lib`, when the top directory `lib` has no `__init__.py`.
+
+It reports less in one case: `from app.web import views`, when `app/web/__init__.py` gives the name
+`views` to something else. tach judges `app.web.views`, and heki judges `app.web`.
+
+Keep `tach check` in CI until you have decided on the tables that are commented out, and for what is
+not converted.
