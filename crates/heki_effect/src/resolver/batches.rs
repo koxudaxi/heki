@@ -215,9 +215,7 @@ impl Batching<'_, '_> {
         else {
             return None;
         };
-        let [lower, upper, step] = made(*index)?.operands()[..] else {
-            return None;
-        };
+        let [lower, upper, step] = *made(*index)?.operands().first_chunk::<3>()?;
         let is_item = |v| match ix.f.block(lp.header).insts.first().map(|i| &i.kind) {
             Some(InstKind::IterNext { dst, .. }) => *dst == shape.copy_root(v),
             _ => false,

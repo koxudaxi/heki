@@ -26553,6 +26553,34 @@ fn many_returns_of_one_wrapper_stay_linear() {
     );
 }
 
+/// Many functions under one decorator that a call with many options makes: the options are read
+/// once.
+#[test]
+fn many_functions_under_one_call_of_a_library_decorator_stay_linear() {
+    let shape = |n: usize| {
+        let options: Vec<String> = (0..n).map(|i| i.to_string()).collect();
+        let mut lines = vec![
+            "import time".to_owned(),
+            "from tenacity import before_log, retry".to_owned(),
+            format!("d = retry(before=before_log({}))", options.join(", ")),
+        ];
+        for i in 0..n {
+            lines.push(format!("@d\ndef load_{i}():\n    time.sleep(1)"));
+        }
+        lines.push(format!("async def handler():\n    load_{}()", n - 1));
+        let p = Project::new(&format!("bounds_one_decorator_call_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(1000, shape);
+    assert!(
+        (found.iter()).any(|d| d["rule_code"] == "EFF101"
+            && d["qualname"] == "handler"
+            && d["certainty"] == "exact"),
+        "{found:#?}"
+    );
+}
+
 /// Many methods of one class, each under a decorator of a name of its own that the class binds:
 /// whether the module's binding decorates one is looked up, not searched for.
 #[test]

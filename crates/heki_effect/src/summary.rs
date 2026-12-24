@@ -12210,7 +12210,7 @@ impl<'a> Extractor<'a> {
     ) -> Option<(usize, Vec<(FuncKey, Vec<(u8, VarId)>)>)> {
         let loop_depth = self.shape.loop_depth(bb);
         self.call_escapes(callee, call);
-        match callee {
+        let made = match callee {
             Callee::External(symbol) => {
                 if self.opt_in.imports {
                     self.import_by_name(bb, symbol, call);
@@ -12287,11 +12287,6 @@ impl<'a> Extractor<'a> {
                         cleanup: self.in_cleanup(bb, call.span),
                         ..CallSite::project(key, call.span, loop_depth, Vec::new(), Some(class))
                     });
-                }
-                for validator in self.validators_of(bb, symbol, call) {
-                    let target = CallTarget::Project(vec![validator]);
-                    let site = self.site(bb, (target, Targets::Incomplete), false, call.span);
-                    self.sites.push(site);
                 }
                 if self.opt_in.unawaited_handoffs {
                     self.unawaited_handoff(bb, symbol, call);
@@ -12782,7 +12777,12 @@ impl<'a> Extractor<'a> {
                 });
                 None
             }
+        };
+        for validator in self.validators_of(callee, call) {
+            let target = (CallTarget::Project(vec![validator]), Targets::Incomplete);
+            self.sites.push(self.site(bb, target, false, call.span));
         }
+        made
     }
 
     /// The class line of the method's own class: what its `self` is an instance of.

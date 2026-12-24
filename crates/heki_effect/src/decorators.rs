@@ -27,9 +27,13 @@ pub(crate) struct Decorator {
     /// ([`keeps_returned_value`]); a cache hands out one object instead.
     pub keeps_return: bool,
     /// A call that returns has run the body on the caller's thread (awaited it, in the caller's
-    /// task, for a coroutine function) at least once, unless the decorator is called with one of
-    /// these options, `""` for one by position. `None`: it may not have.
-    pub runs: Option<&'static [&'static str]>,
+    /// task, for a coroutine function) at least once, when the decorator is called with these
+    /// options (words, one by position under its index) and those of `any_value` only. The library
+    /// uses these before it runs the body. `None`: it may not have.
+    pub runs: Option<&'static str>,
+    /// The options that let the body run whatever they hold: the library uses them after the first
+    /// run, or tests only whether they are true.
+    pub any_value: &'static str,
     /// Reading the attribute on an instance runs the function (a getter).
     pub getter: bool,
     /// A `functools` cache beside it still keeps the function's own results (`MUT114`): it
@@ -104,7 +108,8 @@ const KEEPS: Decorator = Decorator {
     keeps_call: true,
     keeps_arguments: true,
     keeps_return: true,
-    runs: Some(&[]),
+    runs: Some(""),
+    any_value: "",
     getter: false,
     beside_cache: false,
     annotations: ReadsAnnotations::Nothing,
@@ -119,6 +124,19 @@ const REPLACES: Decorator = Decorator {
     keeps_return: false,
     runs: None,
     ..KEEPS
+};
+
+/// A retry, which calls the function at least once, with the options of backoff. `on_exception`
+/// raises when it gives up, but with `raise_on_giveup=False` returns `None`, and `backoff.runtime`
+/// has its `value` called before the function is.
+const RETRIES: Decorator = Decorator {
+    modules: Some(&["backoff"]),
+    runs: Some("0 wait_gen max_tries max_time base factor max_value interval"),
+    any_value: "1 exception predicate jitter giveup on_success on_backoff on_giveup logger \
+        backoff_log_level giveup_log_level",
+    annotations: ReadsAnnotations::Unknown,
+    takes_arguments: true,
+    ..REPLACES
 };
 
 pub(crate) const DECORATORS: &[Decorator] = &[
@@ -257,7 +275,7 @@ pub(crate) const DECORATORS: &[Decorator] = &[
         keeps_arguments: true,
         annotations: ReadsAnnotations::Unknown,
         takes_arguments: true,
-        runs: Some(&[]),
+        runs: Some("0 1 2 using savepoint durable"),
         ..REPLACES
     },
     // OpenTelemetry's `Tracer.start_as_current_span(name, ...)`, applied as a decorator
@@ -285,10 +303,26 @@ pub(crate) const DECORATORS: &[Decorator] = &[
     Decorator {
         name: "retry",
         modules: Some(&["tenacity"]),
-        runs: Some(&["", "sleep", "retry_error_callback"]),
-        annotations: ReadsAnnotations::Unknown,
-        takes_arguments: true,
-        ..REPLACES
+        runs: Some("before"),
+        any_value: "stop wait retry after before_sleep reraise retry_error_cls enabled name",
+        ..RETRIES
+    },
+    Decorator {
+        name: "on_exception",
+        ..RETRIES
+    },
+    Decorator {
+        name: "on_predicate",
+        ..RETRIES
+    },
+    // stamina's `retry` calls the function at least once and lets its last exception through, also
+    // with retries turned off. Only its test mode uses `attempts` before the first call.
+    Decorator {
+        name: "retry",
+        modules: Some(&["stamina"]),
+        runs: Some("attempts"),
+        any_value: "on timeout wait_initial wait_max wait_jitter wait_exp_base",
+        ..RETRIES
     },
     // pydantic's `computed_field` makes a property of a function, and hands on a property it is
     // given.
@@ -317,10 +351,11 @@ pub(crate) fn resolved_entry(decorator: &str, symbol: &str) -> Option<&'static D
 
 /// The decorator of the table the object `symbol` is, `called` with its options or applied itself.
 pub(crate) fn applied_symbol(symbol: &str, called: bool) -> Option<&'static Decorator> {
-    // `@functools.wraps` without a call makes the function the one that is wrapped.
+    // Without a call `@functools.wraps` makes the function the one that is wrapped, and
+    // `@backoff.on_predicate` its wait generator.
     of_symbol(symbol).filter(|d| match called {
         true => d.takes_arguments,
-        false => d.name != "wraps",
+        false => !matches!(d.name, "wraps" | "on_predicate"),
     })
 }
 

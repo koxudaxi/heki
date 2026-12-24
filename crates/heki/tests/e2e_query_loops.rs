@@ -142,6 +142,11 @@ def spread(*items, size=500):
         yield items[i : i + size]
 
 
+def of_a_fixed_size(items):
+    for i in range(0, len(items), 500):
+        yield items[i : i + 500]
+
+
 def one_of_two(items):
     for i in range(0, len(items), 2):
         yield items[i : i + 1]
@@ -186,6 +191,18 @@ def cut_short(items, size):
 def up_to(items, size):
     for i in range(0, len(items), size):
         yield items[i:size]
+
+
+def from_starts(items, starts, size):
+    for i in starts:
+        yield items[i : i + size]
+
+
+def by_hand(items, size):
+    i = 0
+    while i < len(items):
+        yield items[i : i + size]
+        i += size
 
 
 def offsets(items, size):
@@ -575,6 +592,7 @@ fn a_helper_giving_batches_is_kept_out() {
         "batches.renamed_later(ids)",
         "batches.Sized(ids, 500).chunks()",
         "batches.by_constant(ids)",
+        "batches.of_a_fixed_size(ids)",
         "batches.by_a_growing_size(ids, 500)",
         "batches.spread(1, 6, 7, size=500)",
         "batches.spread(1, *ids)",
@@ -676,6 +694,8 @@ fn a_helper_giving_anything_else_stays_exact() {
         "batches.around(ids, 500)",
         "batches.cut_short(ids, 500)",
         "batches.up_to(ids, 500)",
+        "batches.from_starts(ids, ids, 500)",
+        "batches.by_hand(ids, 500)",
     ] {
         shown(&loop_over_batches(items), &every);
     }
