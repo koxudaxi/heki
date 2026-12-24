@@ -815,6 +815,77 @@ fn a_locked_run_leaves_out_a_build_file_the_change_adds() {
     assert!(!reports(LOCKED));
 }
 
+/// A project file the change adds beside code of the ref changes nothing in a locked run.
+#[test]
+fn a_locked_run_leaves_out_a_project_file_added_beside_old_code() {
+    let r = Repo::new(
+        "added_project_file",
+        &[
+            ("heki.toml", "[lint]\nextend-select = [\"IMP107\"]\n"),
+            ("src/pkg/__init__.py", ""),
+            ("src/pkg/api.py", "def run():\n    return 1\n"),
+        ],
+    );
+    assert_eq!(r.0.heki(&["snapshot", "--write"]).0, 0);
+    r.commit("snapshot");
+    std::fs::remove_file(r.0.dir.join("src/pkg/api.py")).unwrap();
+    let (code, locked, stderr) = r.since(LOCKED);
+    assert_eq!(code, 1, "{locked}{stderr}");
+    r.edit(&[(
+        "pyproject.toml",
+        "[build-system]\nrequires = [\"cython\"]\n",
+    )]);
+    assert_eq!(r.since(&[]).0, 0);
+    let (code, stdout, stderr) = r.since(LOCKED);
+    assert_eq!((code, stdout), (1, locked), "{stderr}");
+}
+
+#[test]
+fn a_change_of_the_workspace_members_is_one_of_the_settings() {
+    let workspace = |members: &str| format!("[tool.uv.workspace]\nmembers = [{members}]\n");
+    let r = Repo::new(
+        "workspace_members",
+        &[
+            ("pyproject.toml", &workspace("\"packages/*\"")),
+            (
+                "packages/a/pyproject.toml",
+                "[project]\nname = \"a\"\nversion = \"1\"\n",
+            ),
+            (
+                "packages/a/src/util/__init__.py",
+                "import time\n\n\ndef pause():\n    time.sleep(1)\n",
+            ),
+            ("app.py", "x = 1\n"),
+        ],
+    );
+    r.edit(&[
+        (
+            "app.py",
+            "import util\n\n\nasync def handler():\n    util.pause()\n",
+        ),
+        ("pyproject.toml", &workspace("")),
+    ]);
+    let edits = "note: this change edits `pyproject.toml`, and the run uses the edited settings";
+    let stderr = r.passes(&[]);
+    assert!(stderr.starts_with(edits), "{stderr}");
+    let stderr = r.fails_on(LOCKED, &["app.py:5:5: EFF101"]);
+    assert!(
+        stderr.contains("what this change does to `pyproject.toml` counts"),
+        "{stderr}"
+    );
+}
+
+/// Its name is not the one Git lists as changed.
+#[cfg(unix)]
+#[test]
+fn a_linked_file_that_does_not_decode_any_more_fails_the_run() {
+    let r = Repo::new("linked_source", &[("made.template", "x = 1\n")]);
+    std::os::unix::fs::symlink("made.template", r.0.dir.join("made.py")).unwrap();
+    r.commit("linked");
+    std::fs::write(r.0.dir.join("made.template"), b"x = '\xff'\n").unwrap();
+    r.fails_on(&[], &["made.py:1:1: invalid-syntax"]);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_locked_run_keeps_a_package_whose_manifest_is_a_link() {

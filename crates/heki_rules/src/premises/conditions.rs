@@ -114,7 +114,7 @@ pub const WHILE_LOOP: ConditionCause = ConditionCause {
 pub const BATCHES: ConditionCause = ConditionCause {
     id: "batches",
     condition: &ROUND_TRIP_PER_ITEM,
-    states: "each item of the loop stands for many items of the data (a `range` with a step, `itertools.batched`), so each statement can already ask for many",
+    states: "each item of the loop stands for many items of the data (a `range` with a step, `itertools.batched`, a project function giving such batches), so each statement can already ask for many",
     closer: Closer::None,
 };
 

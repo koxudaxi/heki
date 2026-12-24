@@ -21,6 +21,8 @@ import time
 from typing import TYPE_CHECKING, overload
 
 from django.db import transaction
+from pydantic import BaseModel, field_validator
+from tenacity import retry
 from vendor import audited
 
 
@@ -1303,6 +1305,54 @@ async def handler_wait_while_running_tp(process: subprocess.Popen) -> None:
     if process.poll() is None:
         # EXPECT: EFF101 (the child still runs)
         process.wait()
+
+
+def timed(fn):
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        started = time.monotonic()
+        result = fn(*args, **kwargs)
+        print(fn.__name__, time.monotonic() - started)
+        return result
+
+    return wrapper
+
+
+@timed
+def timed_sleep() -> None:
+    time.sleep(0.1)
+
+
+@retry
+def retried_sleep() -> None:
+    time.sleep(0.1)
+
+
+class CheckedName(BaseModel):
+    name: str
+
+    @field_validator("name")
+    @classmethod
+    def check(cls, value: str) -> str:
+        time.sleep(0.1)
+        return value
+
+
+async def handler_through_decorators_tp() -> None:
+    # EXPECT: EFF101 (the wrapper calls the function on every path)
+    timed_sleep()
+    # EXPECT: EFF101 (a retry calls the function at least once)
+    retried_sleep()
+
+
+async def handler_model_construction_tp(name: str) -> None:
+    # EXPECT: EFF101 (building the model runs the validator of its required field)
+    CheckedName(name=name)
+
+
+async def handler_model_construct_tn(name: str) -> None:
+    # MUST NOT report EFF101: `model_construct` validates nothing
+    CheckedName.model_construct(name=name)
 
 
 class RetryJob:

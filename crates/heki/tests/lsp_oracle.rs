@@ -1387,7 +1387,7 @@ const EXACT_JOINED_PATCH_STORES: &str = "from pkg import exact_joined\n\n\ndef m
 // library defines.
 const EXACT_BASE_FINAL: &str = "from typing import final\n\nimport requests\n\n\nclass Base:\n    @final\n    def fetch(self, url):\n        return requests.get(url)\n";
 const EXACT_BASE_OTHER_FINAL: &str = "from mylib import final\n\nimport requests\n\n\nclass Base:\n    @final\n    def fetch(self, url):\n        return requests.get(url)\n";
-const EXACT_BASE_TRACED: &str = "from typing import final\n\nimport requests\n\n\ndef traced(fn):\n    return fn\n\n\nclass Base:\n    @final\n    @traced\n    def fetch(self, url):\n        return requests.get(url)\n";
+const EXACT_BASE_TRACED: &str = "from typing import final\n\nimport requests\n\nTRACERS = {}\n\n\ndef traced(fn):\n    return TRACERS.get(fn, fn)\n\n\nclass Base:\n    @final\n    @traced\n    def fetch(self, url):\n        return requests.get(url)\n";
 
 // Store types (`ModuleDecls::global_types`, `ClassDecl::attr_stores`): an `async def` calls a
 // method on a module global, in its module and through an import, and on an instance attribute;
@@ -3279,7 +3279,7 @@ fn steps_exact_effects() -> Vec<Step> {
         .present(&[("pkg/exact_use.py", "EFF101")])
         .absent(&[("pkg/exact_use.py", "EFF101 [heuristic]")]),
         Step::new(
-            "a decorator heki does not know is added below it",
+            "a decorator that may return another function is added below it",
             vec![save("pkg/exact_base.py", EXACT_BASE_TRACED)],
         )
         .present(&[("pkg/exact_use.py", "EFF101 [heuristic]")])
@@ -6718,6 +6718,151 @@ fn steps_library_state_unfollowed() -> Vec<Step> {
             "pkg/unfol_use.py",
             &[(7, "EFF101"), (11, "EFF101 [heuristic]")],
         ),
+    ]
+}
+
+/// Whether a decorator of another module runs the function on every return (`RunsDecorated`).
+fn steps_decorator_runs_the_function() -> Vec<Step> {
+    const ALWAYS: &str = "def traced(fn):\n    def wrapper(*args):\n        value = fn(*args)\n        return [value]\n\n    return wrapper\n";
+    const USE: &str = "import time\n\nfrom pkg.decrun_deco import traced\n\n\n@traced\ndef load(key):\n    time.sleep(1)\n\n\nasync def handler(key):\n    load(key)\n";
+    let sometimes = ALWAYS.replace(
+        "        value",
+        "        if not args:\n            return None\n        value",
+    );
+    vec![
+        Step::new(
+            "the wrapper calls the function on every return",
+            vec![
+                Action::Create("pkg/decrun_deco.py", ALWAYS.to_owned()),
+                Action::Create("pkg/decrun_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/decrun_use.py", &[(12, "EFF101")]),
+        Step::new(
+            "the wrapper returns early on a condition",
+            vec![save("pkg/decrun_deco.py", &sometimes)],
+        )
+        .reported("pkg/decrun_use.py", &[(12, "EFF101 [heuristic]")]),
+        Step::new(
+            "the wrapper calls the function on every return again",
+            vec![save("pkg/decrun_deco.py", ALWAYS)],
+        )
+        .reported("pkg/decrun_use.py", &[(12, "EFF101")]),
+    ]
+}
+
+/// Where the decorators of another module read their names (`SparseDecls::shadowed_decorators`).
+fn steps_decorator_name_bound_in_a_class() -> Vec<Step> {
+    const MODULE: &str = "import time\n\nfrom tenacity import retry\n\n\nclass Client:\n    timeout = 5\n\n    @retry\n    def load(key):\n        time.sleep(1)\n";
+    const USE: &str = "from pkg.decname_client import Client\n\n\nasync def handler(key):\n    Client.load(key)\n";
+    let bound = MODULE.replace("    timeout = 5\n", "    retry = print\n");
+    let is = |label, text: &str, tier| {
+        Step::new(label, vec![save("pkg/decname_client.py", text)])
+            .reported("pkg/decname_use.py", tier)
+    };
+    vec![
+        Step::new(
+            "the decorator is the module's import",
+            vec![
+                Action::Create("pkg/decname_client.py", MODULE.to_owned()),
+                Action::Create("pkg/decname_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/decname_use.py", &[(5, "EFF101")]),
+        is(
+            "the class binds its name",
+            &bound,
+            &[(5, "EFF101 [heuristic]")],
+        ),
+        is(
+            "the decorator is the import again",
+            MODULE,
+            &[(5, "EFF101")],
+        ),
+    ]
+}
+
+/// The validators of a model of another module (`SparseDecls::validators`), its fields'
+/// defaults, and its bases.
+fn steps_validators_of_a_model() -> Vec<Step> {
+    const MODEL: &str = "import time\n\nfrom pydantic import BaseModel, field_validator\n\n\nclass Base(BaseModel):\n    pass\n\n\nclass User(Base):\n    email: str\n\n    @field_validator(\"email\")\n    @classmethod\n    def check(cls, value):\n        time.sleep(1)\n        return value\n";
+    const USE: &str =
+        "from pkg.valmod_model import User\n\n\nasync def handler(email):\n    User(email=email)\n";
+    let defaulted = MODEL.replace("email: str", "email: str = \"\"");
+    let removed = MODEL.replace("    @field_validator(\"email\")\n", "");
+    let no_model = MODEL.replace("class Base(BaseModel):", "class Base:");
+    let assigned = MODEL.replace(
+        "    pass\n",
+        "    _skip = field_validator(\"email\", mode=\"wrap\")(print)\n",
+    );
+    let overriding = format!(
+        "{}\n\nclass User(Full):\n    def check(cls, value):\n        time.sleep(1)\n        return value\n",
+        MODEL.replace("class User(", "class Full(")
+    );
+    let is = |label, text: &str, reported| {
+        Step::new(label, vec![save("pkg/valmod_model.py", text)])
+            .reported("pkg/valmod_use.py", reported)
+    };
+    vec![
+        Step::new(
+            "the field is required",
+            vec![
+                Action::Create("pkg/valmod_model.py", MODEL.to_owned()),
+                Action::Create("pkg/valmod_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/valmod_use.py", &[(5, "EFF101")]),
+        is(
+            "the field gets a default",
+            &defaulted,
+            &[(5, "EFF101 [heuristic]")],
+        ),
+        is("the field is required again", MODEL, &[(5, "EFF101")]),
+        is("the method is no validator", &removed, &[]),
+        is("the method is a validator again", MODEL, &[(5, "EFF101")]),
+        is("the base is no model", &no_model, &[]),
+        is("the base is a model again", MODEL, &[(5, "EFF101")]),
+        is(
+            "the base binds another validator of the field",
+            &assigned,
+            &[(5, "EFF101 [heuristic]")],
+        ),
+        is("the base binds none again", MODEL, &[(5, "EFF101")]),
+        is(
+            "a subclass overrides the validator without a decorator",
+            &overriding,
+            &[(5, "EFF101 [heuristic]")],
+        ),
+    ]
+}
+
+/// Whether a function of another module gives batches (`ReturnFact::batches`).
+fn steps_helper_gives_batches() -> Vec<Step> {
+    const BATCHES: &str = "def chunked(items, size):\n    for i in range(0, len(items), size):\n        yield items[i : i + size]\n";
+    const USE: &str = "from sqlalchemy import select\nfrom sqlalchemy.orm import Session\n\nfrom pkg.batgiv_helper import chunked\n\n\ndef run(db: Session, ids: list[int]):\n    for x in chunked(ids, 500):\n        db.execute(select(x))\n";
+    let single = BATCHES.replace(
+        "        yield items[i : i + size]",
+        "        yield from items[i : i + size]",
+    );
+    vec![
+        Step::new(
+            "the helper yields slices",
+            vec![
+                Action::Create("pkg/batgiv_helper.py", BATCHES.to_owned()),
+                Action::Create("pkg/batgiv_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/batgiv_use.py", &[(9, "EFF103 [heuristic]")]),
+        Step::new(
+            "the helper yields the items of each slice",
+            vec![save("pkg/batgiv_helper.py", &single)],
+        )
+        .reported("pkg/batgiv_use.py", &[(9, "EFF103")]),
+        Step::new(
+            "the helper yields slices again",
+            vec![save("pkg/batgiv_helper.py", BATCHES)],
+        )
+        .reported("pkg/batgiv_use.py", &[(9, "EFF103 [heuristic]")]),
     ]
 }
 
@@ -20944,6 +21089,10 @@ sessions!(editing, Session::start, {
     library_state_set: steps_library_state_set,
     library_state_handed: steps_library_state_handed,
     library_state_unfollowed: steps_library_state_unfollowed,
+    decorator_runs_the_function: steps_decorator_runs_the_function,
+    decorator_name_bound_in_a_class: steps_decorator_name_bound_in_a_class,
+    validators_of_a_model: steps_validators_of_a_model,
+    helper_gives_batches: steps_helper_gives_batches,
     library_client_decorated: steps_library_client_decorated,
     library_client_mounted: steps_library_client_mounted,
     stored_constructed: steps_stored_constructed,
