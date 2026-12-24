@@ -52,7 +52,7 @@ version, run `heki baseline upgrade` once
 
 ### Fixed
 
-- A decorator whose name is bound twice, by a second statement of the module, the class body or a function around the `def`, is no longer taken for the library's: no exact report goes through it. `@functools.wraps` without a call is not followed either.
+- A decorator is resolved like the callee of any other call, in the scope that holds the `def`. One whose name a second statement or the class body binds, or that stands beside a star import, or that comes from a project module named like the library, is no longer taken for the library's: no exact report goes through it. `@functools.wraps` without a call is not followed either.
 - The commands `heki recommend` prints carry `--only-path`, `--only-private`, `--python`, `--discover-python` and `--no-discover-python` when the run has them. Before, `heki recommend --focus types --only-private` named a `--diff` command that also changed public functions.
 - The help of a question `heki init` cannot ask without a terminal names a command with the options of the run. Before, following it lost them.
 - `heki check --since REF` no longer stops at "No changed Python files" when the change only deletes or moves Python files, or edits only the configuration, an included file, the baseline or an ignore file.

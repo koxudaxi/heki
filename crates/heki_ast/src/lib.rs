@@ -780,40 +780,6 @@ pub fn call_arguments(
     Some(Applied::Called(passed))
 }
 
-/// Whether the expression `text` is a dotted name, or a call of one that passes only options
-/// `option` takes, by their keyword (`None` for one passed by position), each a literal, or a
-/// dotted name `known` takes or a call of one that is passed nothing else.
-pub fn passes_only(
-    text: &str,
-    option: &dyn Fn(Option<&str>) -> bool,
-    known: &dyn Fn(&str) -> bool,
-) -> bool {
-    use ruff_python_ast::Expr;
-    fn is_known(value: &Expr, known: &dyn Fn(&str) -> bool) -> bool {
-        match value {
-            Expr::Call(call) => {
-                let keywords = call.arguments.keywords.iter().map(|k| &k.value);
-                (call
-                    .arguments
-                    .args
-                    .iter()
-                    .chain(keywords)
-                    .chain([&*call.func]))
-                .all(|part| is_known(part, known))
-            }
-            _ => value.is_literal_expr() || dotted_name(value).is_some_and(|name| known(&name)),
-        }
-    }
-    let Some(Expr::Call(call)) = parse_expression(text) else {
-        return parse_expression(text).is_some_and(|e| dotted_name(&e).is_some());
-    };
-    let (args, keywords) = (&call.arguments.args, &call.arguments.keywords);
-    dotted_name(&call.func).is_some()
-        && args.iter().all(|a| option(None) && is_known(a, known))
-        && (keywords.iter())
-            .all(|k| option(k.arg.as_ref().map(|a| a.as_str())) && is_known(&k.value, known))
-}
-
 /// The dotted name an expression spells (`a`, `a.b.c`), or `None` for any other expression.
 fn dotted_name(expr: &ruff_python_ast::Expr) -> Option<String> {
     match expr {
