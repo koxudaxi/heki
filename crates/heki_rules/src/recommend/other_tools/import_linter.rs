@@ -2,11 +2,13 @@
 //! import-linter"). Where heki has no key that says exactly the same, the table checks more: a
 //! contract that would check less is not converted.
 
-use super::{Fault, Packages, within};
+use super::{Fault, Modules, within};
+use globset::GlobBuilder;
 use heki_env::ini::{Section, configparser_sections};
 use heki_env::problem::line_column;
-use heki_env::{ImportBoundaryRule, ImportExclusion, UnusedAllowances, settings_files};
+use heki_env::{ImportBoundaryRule, ImportExclusion, Layer, UnusedAllowances, settings_files};
 use std::collections::{BTreeMap, BTreeSet};
+use std::iter::once;
 use std::path::Path;
 
 pub(super) const TOOL: &str = "import-linter";
@@ -44,6 +46,9 @@ const OPTIONS: [&str; 6] = [
     "unmatched_ignored_imports_alerting",
     "broken_contract_guidance",
 ];
+
+/// The most imports one ignored import with a wildcard may be written out as.
+const MAX_WRITTEN_OUT: usize = 100;
 
 /// The keys of a section or a table, each with its values: the lines of an ini value, the items
 /// of a TOML array, or the one value.
@@ -188,8 +193,8 @@ fn of_toml(text: &str, file: &str) -> Result<Read, Fault> {
     Ok(Some((Options::of_table(tool), contracts)))
 }
 
-/// What names the modules of a contract: its file, and the packages heki finds.
-type Names<'c> = (&'c Configured, &'c Packages);
+/// What names the modules of a contract: its file, and the modules heki finds.
+type Names<'c> = (&'c Configured, &'c Modules);
 
 /// The pattern of the package or the file `module` with everything below it.
 fn package(module: &str) -> String {
@@ -204,17 +209,60 @@ fn pair(importer: String, imported: String) -> ImportExclusion {
     table.try_into().expect("a pair table has two sides")
 }
 
+/// The layer of the modules `patterns` name.
+fn layer(patterns: Vec<String>) -> Layer {
+    if let [one] = patterns.as_slice() {
+        return Layer::Module(one.clone());
+    }
+    let table = toml::Table::from_iter([("modules".to_owned(), patterns.into())]);
+    let layer = toml::Value::Table(table).try_into();
+    layer.expect("a table of modules is a layer")
+}
+
+/// The table that keeps the modules of each of `patterns` from those of the others.
+fn independent(name: String, patterns: &[String]) -> ImportBoundaryRule {
+    let entries = patterns.iter().cloned().map(Layer::Module);
+    ImportBoundaryRule {
+        name,
+        independent: Some(entries.collect()),
+        reach: Some("all".to_owned()),
+        ..ImportBoundaryRule::default()
+    }
+}
+
+/// `module` and the packages above it.
+fn upward(module: &str) -> impl Iterator<Item = &str> {
+    let above = module.rmatch_indices('.').map(|(end, _)| &module[..end]);
+    once(module).chain(above)
+}
+
 /// Why no `exclude` says that the imports inside each of `packages` are fine and those between
 /// them are not: one is inside another.
-fn nested<'m>(packages: impl IntoIterator<Item = &'m String>) -> Result<(), String> {
-    // Sorted, a package comes before those inside it.
-    let sorted: BTreeSet<&String> = packages.into_iter().collect();
-    for (i, inner) in sorted.iter().enumerate() {
-        if let Some(outer) = sorted.iter().take(i).find(|outer| within(inner, outer)) {
+fn nested(packages: &BTreeSet<&str>) -> Result<(), String> {
+    for inner in packages {
+        if let Some(outer) = upward(inner).skip(1).find(|up| packages.contains(up)) {
             return Err(format!("`{inner}` is inside `{outer}`"));
         }
     }
     Ok(())
+}
+
+/// Whether `expression` of the tool names a module: `*` is one segment, and `**` one or more.
+fn naming(expression: &str) -> impl Fn(&str) -> bool {
+    let glob = expression.replace("**.", "*.**.").replace('.', "/");
+    let glob = GlobBuilder::new(&glob).literal_separator(true).build();
+    let glob = glob
+        .expect("names and wildcards are a glob")
+        .compile_matcher();
+    move |module| glob.is_match(module.replace('.', "/"))
+}
+
+/// The packages `expression` names and all below them, as one pattern for each value of `{name}`.
+fn for_each_name(expression: &str) -> Result<String, String> {
+    if expression.matches('*').count() > 1 {
+        return Err(format!("`{expression}`; heki takes one `*` there"));
+    }
+    Ok(package(&expression.replace('*', "{name}")))
 }
 
 impl Contract {
@@ -222,8 +270,16 @@ impl Contract {
         self.0.one("name").unwrap_or("a contract without a name")
     }
 
-    /// The contract as an import boundary without a name, or why it is none.
-    pub(super) fn boundary(&self, names: Names<'_>) -> Result<ImportBoundaryRule, String> {
+    /// What no table says of a contract that has some.
+    pub(super) fn left(&self) -> Option<String> {
+        self.0.is("exhaustive", "true").then(|| {
+            "its `exhaustive`; `heki inspect --contracts` lists the modules in no layer".to_owned()
+        })
+    }
+
+    /// The contract as import boundaries, or why it is none. Of several, the name of each says
+    /// which part of the contract it is.
+    pub(super) fn boundaries(&self, names: Names<'_>) -> Result<Vec<ImportBoundaryRule>, String> {
         let (configured, _) = names;
         let options = &self.0;
         let kind = options.one("type").unwrap_or("no type");
@@ -231,33 +287,21 @@ impl Contract {
         if own_types.any(|own| own.split(':').next().map(str::trim) == Some(kind)) {
             return Err(format!("{kind}; the project defines this type itself"));
         }
-        let (rule, own): (_, &[&str]) = match kind {
-            "forbidden" => (
-                self.forbidden(names),
-                &[
-                    "source_modules",
-                    "forbidden_modules",
-                    "allowed_imports",
-                    "allow_indirect_imports",
-                    "as_packages",
-                ],
-            ),
-            "protected" => (
-                self.protected(names),
-                &["protected_modules", "allowed_importers", "as_packages"],
-            ),
-            "private_modules" => (
-                Ok(ImportBoundaryRule {
-                    importers: Some(configured.packages()),
-                    forbid_imports: vec!["<private>".to_owned()],
-                    ..ImportBoundaryRule::default()
-                }),
-                &[],
-            ),
+        let own: &[&str] = match kind {
+            "forbidden" => &[
+                "source_modules",
+                "forbidden_modules",
+                "allowed_imports",
+                "allow_indirect_imports",
+                "as_packages",
+            ],
+            "protected" => &["protected_modules", "allowed_importers", "as_packages"],
+            "layers" => &["layers", "containers", "exhaustive", "exhaustive_ignores"],
+            "independence" => &["modules"],
+            "private_modules" => &[],
             "acyclic_siblings" => {
                 return Err("acyclic_siblings; IMP101 reports import cycles".to_owned());
             }
-            "layers" | "independence" => return Err(format!("{kind}; not supported yet")),
             _ => return Err(format!("{kind}; heki does not know this contract type")),
         };
         let known = |key: &&String| OPTIONS.contains(&key.as_str()) || own.contains(&key.as_str());
@@ -268,15 +312,32 @@ impl Contract {
             .0
             .iter()
             .filter(|(key, _)| own.contains(&key.as_str()) || key.as_str() == "ignored_imports");
-        for entry in lists.flat_map(|(_, v)| v) {
-            if entry.contains('*') {
-                return Err(format!("the wildcard in `{entry}`; not supported yet"));
-            }
-            if !crate::names_module_literally(entry) {
+        for (key, entry) in lists.flat_map(|(k, v)| v.iter().map(move |entry| (k, entry))) {
+            let (ends, wildcards): (&[char], &[&str]) = match key.as_str() {
+                "layers" => (&['.', '|', ':'], &[]),
+                _ => (&['.'], &["*", "**"]),
+            };
+            let mut segments = entry.split("->").flat_map(|side| side.trim().split(ends));
+            if !segments.all(|s| wildcards.contains(&s) || crate::names_module_literally(s)) {
                 return Err(format!("`{entry}` names no module"));
             }
         }
-        self.with_exceptions(rule?, names)
+        let rules = match kind {
+            "forbidden" => vec![self.forbidden(names)?],
+            "protected" => vec![self.protected(names)?],
+            "layers" => self.layers(names)?,
+            "independence" => vec![self.independence()?],
+            _ => vec![ImportBoundaryRule {
+                importers: Some(configured.packages()),
+                forbid_imports: vec!["<private>".to_owned()],
+                ..ImportBoundaryRule::default()
+            }],
+        };
+        let alone = rules.len() == 1;
+        let rules = rules.into_iter();
+        rules
+            .map(|rule| self.with_exceptions(rule, alone, names))
+            .collect()
     }
 
     /// Each source module may not reach a forbidden one. Where the two overlap, the imports
@@ -285,13 +346,14 @@ impl Contract {
         let packages = self.as_packages();
         let sources = self.required("source_modules")?;
         let forbidden = self.required("forbidden_modules")?;
-        let inner: BTreeSet<&String> = (sources.iter())
-            .flat_map(|source| forbidden.iter().map(move |other| (source, other)))
-            .filter(|(source, other)| within(source, other) || within(other, source))
-            .map(|(source, other)| if within(other, source) { other } else { source })
-            .filter(|_| packages)
-            .collect();
-        nested(inner.iter().copied())?;
+        let [from, to] = [sources, forbidden].map(|list| names.0.named(list, names.1));
+        let overlaps = |module: &&str| {
+            let within = |outer: &BTreeSet<&str>| upward(module).any(|up| outer.contains(up));
+            (from.contains(module) && within(&to)) || (to.contains(module) && within(&from))
+        };
+        let inner = from.union(&to).copied().filter(|_| packages);
+        let inner: BTreeSet<&str> = inner.filter(overlaps).collect();
+        nested(&inner)?;
         let patterns = |modules: &[String]| self.patterns(modules, names);
         let direct = self.0.is("allow_indirect_imports", "true");
         Ok(ImportBoundaryRule {
@@ -306,20 +368,26 @@ impl Contract {
     /// Only the allowed importers and the modules inside a protected package import it.
     fn protected(&self, names: Names<'_>) -> Result<ImportBoundaryRule, String> {
         let protected = self.required("protected_modules")?;
-        nested(protected)?;
+        let (configured, modules) = names;
+        let named = configured.named(protected, modules);
+        nested(&named)?;
         if !self.0.0.contains_key("allowed_importers") {
             return Err("it sets no `allowed_importers`".to_owned());
         }
         let patterns = self.patterns(protected, names);
-        let allowed = self.patterns(self.0.all("allowed_importers"), names);
+        let packages = self.as_packages();
+        let allowed = self.0.all("allowed_importers").iter();
+        let allowed = allowed.flat_map(|m| configured.importers(m, packages, modules));
         // Of several protected packages, one may not import another.
-        let inside: Vec<ImportExclusion> = match patterns.as_slice() {
-            [one] => vec![ImportExclusion::Importers(one.clone())],
-            several => (several.iter())
-                .map(|p| pair(p.clone(), p.clone()))
-                .collect(),
+        let inside: Vec<ImportExclusion> = match protected {
+            [one] if !one.contains('*') => vec![ImportExclusion::Importers(patterns[0].clone())],
+            _ => (named
+                .iter()
+                .map(|m| configured.pattern(m, packages, modules)))
+            .map(|p| pair(p.clone(), p))
+            .collect(),
         };
-        let allowed = allowed.into_iter().map(ImportExclusion::Importers);
+        let allowed = allowed.map(ImportExclusion::Importers);
         Ok(ImportBoundaryRule {
             importers: Some(names.0.packages()),
             exclude: inside.into_iter().chain(allowed).collect(),
@@ -328,30 +396,100 @@ impl Contract {
         })
     }
 
+    /// No package of a higher layer is imported by a lower one: a table for each container, and
+    /// one for each layer whose packages may not import each other.
+    fn layers(&self, (_, modules): Names<'_>) -> Result<Vec<ImportBoundaryRule>, String> {
+        let layers = self.required("layers")?;
+        let containers = self.0.all("containers");
+        let above: Vec<String> = match containers {
+            [] => vec![String::new()],
+            containers => containers.iter().map(|c| format!("{c}.")).collect(),
+        };
+        let mut rules = Vec::new();
+        for above in &above {
+            let place = match containers.len() {
+                0 | 1 => String::new(),
+                _ => format!(" in {}", above.trim_end_matches('.')),
+            };
+            let (mut held, mut siblings) = (Vec::new(), Vec::new());
+            for (i, written) in layers.iter().enumerate() {
+                let mut packages = Vec::new();
+                for part in written.split(['|', ':']).map(str::trim) {
+                    let optional = part.strip_prefix('(').and_then(|p| p.strip_suffix(')'));
+                    let module = format!("{above}{}", optional.unwrap_or(part));
+                    let named = naming(&module);
+                    if optional.is_none() || modules.keys().flat_map(|m| upward(m)).any(named) {
+                        packages.push(for_each_name(&module)?);
+                    }
+                }
+                if written.contains('|') && packages.len() > 1 {
+                    let name = format!("{place}, layer {}", i + 1);
+                    siblings.push(independent(name, &packages));
+                }
+                held.extend((!packages.is_empty()).then(|| layer(packages)));
+            }
+            if held.len() > 1 {
+                rules.push(ImportBoundaryRule {
+                    name: place,
+                    layers: Some(held),
+                    reach: Some("all".to_owned()),
+                    ..ImportBoundaryRule::default()
+                });
+            }
+            rules.append(&mut siblings);
+        }
+        if rules.is_empty() {
+            return Err("fewer than two of its layers are there".to_owned());
+        }
+        Ok(rules)
+    }
+
+    /// None of the packages imports another.
+    fn independence(&self) -> Result<ImportBoundaryRule, String> {
+        let packages = self.required("modules")?;
+        if let Some(wild) = packages.iter().find(|m| m.contains('*')) {
+            return Err(format!("the wildcard in `{wild}`; not supported yet"));
+        }
+        if let [one] = packages {
+            return Err(format!("it names `{one}` alone"));
+        }
+        let packages: Vec<String> = packages.iter().map(|m| package(m)).collect();
+        Ok(independent(String::new(), &packages))
+    }
+
     /// `rule` with what every type of contract takes: the imports it leaves out, and its text.
+    /// `alone` says whether no other table has a part of the contract.
     fn with_exceptions(
         &self,
         mut rule: ImportBoundaryRule,
-        (configured, packages): Names<'_>,
+        alone: bool,
+        (configured, modules): Names<'_>,
     ) -> Result<ImportBoundaryRule, String> {
-        let side = |module: &str| configured.alone(module, packages);
-        let accepted = |entry: &String| -> Result<ImportExclusion, String> {
+        let ignored = self.0.all("ignored_imports");
+        let allowed = self.0.all("allowed_imports");
+        // The key judges every entry of `exclude`, and only an ignored import has to be there.
+        let mut judged = alone && rule.exclude.is_empty() && allowed.is_empty();
+        for entry in ignored.iter().chain(allowed) {
             let (importer, imported) =
                 (entry.split_once("->")).ok_or_else(|| format!("`{entry}` names no import"))?;
-            Ok(pair(side(importer.trim()), side(imported.trim())))
-        };
-        let ignored = self.0.all("ignored_imports");
-        // The key judges every entry of `exclude`, and only an ignored import has to be there.
-        let judged = rule.exclude.is_empty() && self.0.all("allowed_imports").is_empty();
+            let importers = configured.importers(importer.trim(), false, modules);
+            let imported = configured.imported(imported.trim(), modules);
+            let count = importers.len() * imported.len();
+            if count > MAX_WRITTEN_OUT {
+                return Err(format!("`{entry}` stands for {count} imports"));
+            }
+            judged &= count == 1;
+            for importer in &importers {
+                let pairs = imported.iter().map(|m| pair(importer.clone(), m.clone()));
+                rule.exclude.extend(pairs);
+            }
+        }
         if judged && !ignored.is_empty() {
             rule.unused_allowances = match self.0.one("unmatched_ignored_imports_alerting") {
                 Some("none") => None,
                 Some("warn") => Some(UnusedAllowances::Warning),
                 _ => Some(UnusedAllowances::Error),
             };
-        }
-        for entry in ignored.iter().chain(self.0.all("allowed_imports")) {
-            rule.exclude.push(accepted(entry)?);
         }
         let skips = (configured.session).is("exclude_type_checking_imports", "true");
         rule.type_checking = (!skips).then(|| "report".to_owned());
@@ -365,13 +503,9 @@ impl Contract {
         !self.0.is("as_packages", "false")
     }
 
-    fn patterns(&self, modules: &[String], (configured, packages): Names<'_>) -> Vec<String> {
-        let with_below = self.as_packages();
-        let pattern = |module: &String| match with_below {
-            true => package(module),
-            false => configured.alone(module, packages),
-        };
-        modules.iter().map(pattern).collect()
+    fn patterns(&self, expressions: &[String], (configured, modules): Names<'_>) -> Vec<String> {
+        let pattern = |m: &String| configured.pattern(m, self.as_packages(), modules);
+        expressions.iter().map(pattern).collect()
     }
 
     fn required(&self, key: &str) -> Result<&[String], String> {
@@ -389,14 +523,64 @@ impl Configured {
         self.roots.iter().map(|root| package(root)).collect()
     }
 
-    /// The pattern of `module` without the modules below it, those a package without any may get
-    /// too. The pattern of a file is a glob too: a dotted name alone may also name an object the
-    /// package of the file binds to it. A package outside the roots is one module to the tool.
-    fn alone(&self, module: &str, packages: &Packages) -> String {
-        if packages.contains(module) && self.roots.iter().any(|root| within(module, root)) {
-            format!("{module}.__init__")
-        } else {
-            package(module)
+    /// Whether the tool follows the imports of `module`.
+    fn follows(&self, module: &str) -> bool {
+        self.roots.iter().any(|root| within(module, root))
+    }
+
+    /// The modules `expressions` name: one without a wildcard names itself, there or not.
+    fn named<'m>(&self, expressions: &'m [String], modules: &'m Modules) -> BTreeSet<&'m str> {
+        let named = |expression: &'m String| -> Vec<&str> {
+            if !expression.contains('*') {
+                return vec![expression];
+            }
+            let (own, named) = (modules.keys().map(String::as_str), naming(expression));
+            own.filter(|m| self.follows(m) && named(m)).collect()
+        };
+        expressions.iter().flat_map(named).collect()
+    }
+
+    /// The pattern of the modules `expression` names, and of those below them if `with_below`. A
+    /// `*` takes any number of segments, which is what `**` says: it names more than `*` does. A
+    /// file has the pattern of a package, which may get modules below it: a dotted name alone may
+    /// also name an object the package of the file binds to it. A package outside the roots is one
+    /// module to the tool.
+    fn pattern(&self, expression: &str, with_below: bool, modules: &Modules) -> String {
+        let glob = expression.replace("**", "*");
+        let is_package = modules.get(expression) == Some(&true) && self.follows(expression);
+        match glob.strip_suffix('*') {
+            Some(above) => format!("{above}?*"),
+            None if !with_below && is_package => format!("{glob}.__init__"),
+            None if !with_below && glob.contains('*') => glob,
+            None => package(&glob),
         }
+    }
+
+    /// The patterns of the importers `expression` names, and of no other.
+    fn importers(&self, expression: &str, with_below: bool, modules: &Modules) -> Vec<String> {
+        let all_below = expression.strip_suffix(".*").filter(|_| with_below);
+        if (all_below.unwrap_or(expression).split('.')).any(|segment| segment == "*") {
+            return self.written_out(expression, with_below, modules);
+        }
+        vec![self.pattern(expression, with_below, modules)]
+    }
+
+    /// The patterns of the imported modules `expression` names, and of no other: a glob takes the
+    /// names that a module defines too.
+    fn imported(&self, expression: &str, modules: &Modules) -> Vec<String> {
+        match expression.strip_suffix("**") {
+            Some("") => vec!["*".to_owned()],
+            Some(above) => self.written_out(&format!("{above}*"), true, modules),
+            None => self.written_out(expression, false, modules),
+        }
+    }
+
+    /// A pattern for each module that `expression` names now.
+    fn written_out(&self, expression: &str, with_below: bool, modules: &Modules) -> Vec<String> {
+        let expressions = [expression.to_owned()];
+        let named = self.named(&expressions, modules).into_iter();
+        named
+            .map(|m| self.pattern(m, with_below, modules))
+            .collect()
     }
 }

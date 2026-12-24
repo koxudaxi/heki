@@ -4,6 +4,8 @@
 //! contract.
 
 mod common;
+#[path = "other_tools/layers.rs"]
+mod layers;
 
 use common::Project;
 use serde_json::{Value, json};
@@ -36,8 +38,6 @@ const FORBIDDEN: &str =
 /// Only `app.shared` may import `app.web`.
 const PROTECTED: &str =
     "type = protected\nprotected_modules = app.web\nallowed_importers = app.shared\n";
-/// `app.web` is above `app.domain`.
-const LAYERS: &str = "type = layers\nlayers =\n    app.web\n    app.domain\n";
 
 const ONE_IMPORT: (&str, &str) = ("app/domain/a.py", "import app.web.views\n");
 /// `app.domain.a` reaches `app.web.views` through `app.shared.u`.
@@ -438,6 +438,219 @@ fn ignored_imports_are_exclude_pairs() {
     );
 }
 
+/// heki's `*` takes any number of segments, so a table names at least what the contract does.
+#[test]
+fn a_wildcard_forbids_at_least_what_it_did() {
+    let deep = |import: &'static str| {
+        [
+            ("app/domain/a.py", import),
+            ("app/x/__init__.py", ""),
+            ("app/x/internal.py", ""),
+            ("app/x/y/__init__.py", ""),
+            ("app/x/y/internal.py", ""),
+        ]
+    };
+    let one_deep = deep("import app.x.internal\n");
+    let two_deep = deep("import app.x.y.internal\n");
+    let forbids = |modules: &str| {
+        format!("type = forbidden\nsource_modules = app.domain\nforbidden_modules = {modules}\n")
+    };
+    let from = |sources: &str| {
+        format!("type = forbidden\nsource_modules = {sources}\nforbidden_modules = app.web\n")
+    };
+    let within = ("app/web/forms.py", "import app.web.views\n");
+    let a_name = [
+        ("app/web/__init__.py", "def f(): ...\n"),
+        ("app/domain/a.py", "from app.web import f\n"),
+    ];
+    check_all(
+        "wildcard",
+        &[
+            (
+                "one_segment",
+                &one_deep,
+                "",
+                &forbids("app.*.internal"),
+                BROKEN,
+                Crossed,
+            ),
+            (
+                "two_segments",
+                &two_deep,
+                "",
+                &forbids("app.*.internal"),
+                KEPT,
+                Crossed,
+            ),
+            (
+                "any_segments",
+                &two_deep,
+                "",
+                &forbids("app.**.internal"),
+                BROKEN,
+                Crossed,
+            ),
+            (
+                "below",
+                &[ONE_IMPORT],
+                "",
+                &forbids("app.web.**"),
+                BROKEN,
+                Crossed,
+            ),
+            (
+                "not_itself",
+                &[("app/domain/a.py", "import app.web\n")],
+                "",
+                &forbids("app.web.**"),
+                KEPT,
+                Holds,
+            ),
+            // The pattern names what `app/web/__init__.py` defines too.
+            ("a_name", &a_name, "", &forbids("app.web.**"), KEPT, Crossed),
+            (
+                "sources",
+                &[ONE_IMPORT],
+                "",
+                &from("app.*"),
+                BROKEN,
+                Crossed,
+            ),
+            ("overlap", &[within], "", &from("app.*"), KEPT, Holds),
+            (
+                "nested",
+                &[within],
+                "",
+                &from("app.**"),
+                BROKEN,
+                Left("`app.web.forms` is inside `app.web`"),
+            ),
+            (
+                "part_of_a_segment",
+                &[],
+                "",
+                &from("app.do*"),
+                BROKEN,
+                Left("`app.do*` names no module"),
+            ),
+            (
+                "protected",
+                &[ONE_IMPORT],
+                "",
+                "type = protected\nprotected_modules = app.web.*\n\
+                 allowed_importers = app.domain.**\n",
+                KEPT,
+                Holds,
+            ),
+            (
+                "protected_from_each_other",
+                &[within],
+                "",
+                "type = protected\nprotected_modules = app.web.*\n\
+                 allowed_importers = app.*.a\n",
+                BROKEN,
+                Crossed,
+            ),
+            (
+                "protected_from_a_deeper_one",
+                &deep("import app.web.views\n"),
+                "",
+                "type = protected\nprotected_modules = app.*.views\n\
+                 allowed_importers = app.x.*\n",
+                BROKEN,
+                Crossed,
+            ),
+        ],
+    );
+}
+
+/// What an `exclude` accepts is never more than the contract does.
+#[test]
+fn a_wildcard_accepts_what_it_did_and_no_more() {
+    let files = [
+        ONE_IMPORT,
+        ("app/domain/deep/__init__.py", ""),
+        ("app/domain/deep/b.py", "import app.web.views\n"),
+    ];
+    let pairs = |sides: &[[&str; 2]]| {
+        let pair = |[from, to]: &[&str; 2]| json!({ "importer": from, "imported": to });
+        json!(sides.iter().map(pair).collect::<Vec<_>>())
+    };
+    let (a, deep, b) = (
+        "app.domain.a.*",
+        "app.domain.deep.__init__",
+        "app.domain.deep.b.*",
+    );
+    let views = "app.web.views.*";
+    for (name, ignored, heki, exclude, unused) in [
+        (
+            "one_segment",
+            "app.domain.* -> app.web.views",
+            Crossed,
+            pairs(&[[a, views], [deep, views]]),
+            Value::Null,
+        ),
+        (
+            "below",
+            "app.domain.** -> app.web.**",
+            Holds,
+            pairs(&[["app.domain.?*", views]]),
+            json!("error"),
+        ),
+        (
+            "inner",
+            "app.**.b -> app.**.views",
+            Crossed,
+            pairs(&[["app.*.b", views]]),
+            json!("error"),
+        ),
+        (
+            "two_segments",
+            "app.*.*.b -> **",
+            Crossed,
+            pairs(&[[b, "*"]]),
+            json!("error"),
+        ),
+    ] {
+        let p = project(&format!("other_tools_wild_ignored_{name}"), &files);
+        let contract = format!("{FORBIDDEN}ignored_imports = {ignored}\n");
+        p.write(".importlinter", &linter("", &contract));
+        let (found, entry) = judged(&p);
+        assert_eq!(
+            (&found, &entry["exclude"], &entry["unused-allowances"]),
+            (&heki, &exclude, &unused),
+            "{name}"
+        );
+    }
+
+    // `app.web.**` is no import of `app.web` itself.
+    let contract = format!("{FORBIDDEN}ignored_imports = app.domain.a -> app.web.**\n");
+    let from = ("app/domain/a.py", "from app.web import f\n");
+    let p = project(
+        "other_tools_wild_ignored_name",
+        &[from, ("app/web/__init__.py", "def f(): ...\n")],
+    );
+    p.write(".importlinter", &linter("", &contract));
+    assert_eq!(judged(&p).0, Crossed);
+
+    // The importers below a package are one pattern, and those of one segment are written out.
+    let contract = "type = protected\nprotected_modules = app.web\nas_packages = False\n\
+                    allowed_importers =\n    app.domain.**\n    app.domain.*\n";
+    let p = project("other_tools_wild_importers", &files);
+    p.write(".importlinter", &linter("", contract));
+    let exclude = json!(["app.web.__init__", "app.domain.?*", a, deep]);
+    assert_eq!(judged(&p).1["exclude"], exclude);
+
+    let p = project("other_tools_wild_too_many", &files);
+    for i in 0..101 {
+        p.write(&format!("app/shared/m{i}.py"), "");
+    }
+    let contract = format!("{FORBIDDEN}ignored_imports = app.shared.* -> app.web\n");
+    p.write(".importlinter", &linter("", &contract));
+    let many = Left("`app.shared.* -> app.web` stands for 101 imports");
+    assert_eq!(judged(&p).0, many);
+}
+
 /// The `exclude` and `unused-allowances` of the forbidden contract with the options `more`, in
 /// a project with one import of `app.web.views` by `app.domain.a`, and the text of its table.
 fn exceptions(name: &str, more: &str) -> (Value, Value, String) {
@@ -628,111 +841,9 @@ fn private_modules_are_a_group_of_forbidden_imports() {
 
 #[test]
 fn a_contract_heki_does_not_convert_is_named_with_the_reason() {
-    let deep = [
-        ("app/domain/a.py", "import app.x.y.internal\n"),
-        ("app/x/__init__.py", ""),
-        ("app/x/internal.py", ""),
-        ("app/x/y/__init__.py", ""),
-        ("app/x/y/internal.py", ""),
-    ];
-    let siblings = [
-        ("app/domain/a.py", ""),
-        ("app/shared/u.py", "import app.domain.a\n"),
-    ];
-    let below = [
-        ONE_IMPORT,
-        ("app/domain/deep/__init__.py", ""),
-        ("app/domain/deep/b.py", "import app.web.views\n"),
-    ];
-    let layers = Left("layers; not supported yet");
     check_all(
         "left",
         &[
-            ("layers_up", &[ONE_IMPORT], "", LAYERS, BROKEN, layers),
-            (
-                "layers_up_chain",
-                &CHAIN,
-                "",
-                LAYERS,
-                BROKEN,
-                Left("layers; not supported yet"),
-            ),
-            (
-                "layers_ignored_chain",
-                &CHAIN,
-                "",
-                &format!("{LAYERS}ignore_imports = app.shared.u -> app.web.views\n"),
-                KEPT,
-                Left("layers; not supported yet"),
-            ),
-            (
-                "layers_package_init",
-                &[
-                    ("app/__init__.py", "import app.web.views\n"),
-                    ("app/domain/a.py", "import app\n"),
-                ],
-                "",
-                LAYERS,
-                BROKEN,
-                Left("layers; not supported yet"),
-            ),
-            (
-                "layers_siblings",
-                &siblings,
-                "",
-                "type = layers\nlayers =\n    app.web\n    app.domain | app.shared\n",
-                BROKEN,
-                Left("layers; not supported yet"),
-            ),
-            (
-                "layers_siblings_open",
-                &siblings,
-                "",
-                "type = layers\nlayers =\n    app.web\n    app.domain : app.shared\n",
-                KEPT,
-                Left("layers; not supported yet"),
-            ),
-            (
-                "layers_containers",
-                &[ONE_IMPORT],
-                "",
-                "type = layers\ncontainers = app\nlayers =\n    web\n    domain\n",
-                BROKEN,
-                Left("layers; not supported yet"),
-            ),
-            (
-                "layers_optional_gone",
-                &[],
-                "",
-                "type = layers\nlayers =\n    app.web\n    (app.gone)\n    app.domain\n",
-                KEPT,
-                Left("layers; not supported yet"),
-            ),
-            (
-                "independence",
-                &[],
-                "",
-                "type = independence\nmodules =\n    app.web\n    app.domain\n",
-                KEPT,
-                Left("independence; not supported yet"),
-            ),
-            (
-                "wildcard_one_segment",
-                &deep,
-                "",
-                "type = forbidden\nsource_modules = app.domain\n\
-                 forbidden_modules = app.*.internal\n",
-                KEPT,
-                Left("the wildcard in `app.*.internal`; not supported yet"),
-            ),
-            (
-                "ignored_star",
-                &below,
-                "",
-                &format!("{FORBIDDEN}ignore_imports = app.domain.* -> app.web.views\n"),
-                BROKEN,
-                Left("the wildcard in `app.domain.* -> app.web.views`; not supported yet"),
-            ),
             (
                 "cycles",
                 &[],
@@ -1527,9 +1638,10 @@ fn without_a_choice_the_converted_contracts_are_commented_out() {
 
     // Without a converted contract, only what stays with the tool is said.
     let p = project("other_tools_none_converted", &[]);
-    p.write(".importlinter", &linter("", LAYERS));
+    let cycles = "type = acyclic_siblings\nancestors = app\n";
+    p.write(".importlinter", &linter("", cycles));
     let (_, _, err) = p.heki(&["init", "--yes"]);
-    let line = "Not converted: `c` (layers; not supported yet).";
+    let line = "Not converted: `c` (acyclic_siblings; IMP101 reports import cycles).";
     assert!(err.lines().any(|l| l == line), "{err}");
     assert!(!err.contains("contract(s) of .importlinter"), "{err}");
 }

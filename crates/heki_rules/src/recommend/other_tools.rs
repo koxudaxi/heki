@@ -13,7 +13,7 @@ pub(super) use import_linter::Configured;
 use import_linter::{COMMAND, TOOL};
 use schemars::JsonSchema;
 use serde::Serialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Why heki reports a chain through the `__init__.py` of a package where the other tool may not.
 pub(super) const PACKAGES_RUN: &str = "`import a.b` runs `a/__init__.py` too, so heki follows the \
@@ -29,6 +29,9 @@ pub struct OtherTool {
     pub file: String,
     /// How many contracts it holds.
     pub contracts: usize,
+    /// The tables that say them, and the contracts and the parts of one that no table says.
+    #[serde(skip)]
+    parts: usize,
     /// The contracts no table says, which stay with the tool.
     pub not_converted: Vec<NotConverted>,
 }
@@ -95,39 +98,67 @@ impl Found {
     }
 }
 
-/// The names of the project's packages.
-pub(super) type Packages = BTreeSet<String>;
+/// The names of the project's modules, each with whether it is a package.
+type Modules = BTreeMap<String, bool>;
+
+fn modules_of(project: &Project) -> Modules {
+    let files = project.files.iter().map(|f| (&f.module_name, f.is_package));
+    let unread = (project.unread.iter()).map(|m| (&m.module_name, m.is_package));
+    let mut modules = Modules::new();
+    for (name, is_package) in files.chain(unread) {
+        *modules.entry(name.clone()).or_default() |= is_package;
+    }
+    modules
+}
 
 /// Whether `module` is `package` or below it.
 fn within(module: &str, package: &str) -> bool {
     (module.strip_prefix(package)).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
 }
 
-/// The contracts of `configured` as import boundaries of a project with `packages`, and the tool
-/// with those that are none.
+/// The contracts of `configured` as import boundaries of `project`, and the tool with those that
+/// are none.
 pub(super) fn convert(
     configured: &Configured,
-    packages: &Packages,
+    project: &Project,
 ) -> (Vec<ImportBoundaryRule>, OtherTool) {
+    let modules = modules_of(project);
     let mut converted = Vec::new();
     let mut not_converted = Vec::new();
     for contract in &configured.contracts {
         let name = contract.name().to_owned();
-        match contract.boundary((configured, packages)) {
-            Ok(rule) => converted.push(ImportBoundaryRule { name, ..rule }),
-            Err(why) => not_converted.push(NotConverted { name, why }),
-        }
+        let left = match contract.boundaries((configured, &modules)) {
+            Ok(rules) => {
+                converted.extend(rules.into_iter().map(|rule| ImportBoundaryRule {
+                    name: format!("{name}{}", rule.name),
+                    ..rule
+                }));
+                contract.left()
+            }
+            Err(why) => Some(why),
+        };
+        not_converted.extend(left.map(|why| NotConverted { name, why }));
     }
     let tool = OtherTool {
         tool: TOOL.to_owned(),
         file: configured.file.to_owned(),
         contracts: configured.contracts.len(),
+        parts: converted.len() + not_converted.len(),
         not_converted,
     };
     (converted, tool)
 }
 
 impl OtherTool {
+    /// Its contracts, and their parts where one is more than one table.
+    fn counted(&self) -> String {
+        let contracts = format!("{} contract(s)", self.contracts);
+        if self.parts == self.contracts {
+            return contracts;
+        }
+        format!("{} parts of the {contracts}", self.parts)
+    }
+
     /// The contracts not converted, each with the reason, as one sentence.
     fn left(&self) -> Option<String> {
         let left: Vec<String> = (self.not_converted.iter())
@@ -148,14 +179,14 @@ impl ImportWalls {
         let tool = self.other_tool.as_ref()?;
         let crossed = self.converted().filter(|w| !w.crossings.is_empty()).count();
         let (converted, left) = (self.converted().count(), tool.not_converted.len());
-        let declared = match tool.contracts - converted - left {
+        let declared = match tool.parts - converted - left {
             0 => String::new(),
             n => format!(", {n} declared already"),
         };
         Some(format!(
-            "{} contract(s) of {} ({}): {} hold, imports cross {crossed}, {left} not \
-             converted{declared}. {all} prints them as {KIND}",
-            tool.contracts,
+            "{} of {} ({}): {} hold, imports cross {crossed}, {left} not converted{declared}. \
+             {all} prints them as {KIND}",
+            tool.counted(),
             tool.file,
             tool.tool,
             converted - crossed,
@@ -199,8 +230,9 @@ impl ImportWalls {
                 ),
             };
             lines.push(format!(
-                "{config} holds {written} of the {} contract(s) of {}: {which} commented out{why}",
-                tool.contracts, tool.file
+                "{config} holds {written} of the {} of {}: {which} commented out{why}",
+                tool.counted(),
+                tool.file
             ));
         }
         if !crossed.is_empty() {

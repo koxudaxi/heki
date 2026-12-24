@@ -408,20 +408,38 @@ The options of a contract become these keys. `x` stands for a module of the file
 | a source module that is also forbidden, or inside a forbidden one, or around one | an `exclude` pair that accepts the imports inside the inner one |
 | `protected` | `importers` with the root packages, `forbid-imports` with the protected modules, `exclude` with the allowed ones |
 | `private_modules` | `importers` with the root packages, `forbid-imports = ["<private>"]` |
+| `layers` | `layers` and `reach = "all"`. `a : b` is one layer, `{ modules = ["a.*", "b.*"] }`. An optional layer `(x)` is left out while the project does not have it |
+| `a \| b` in `layers` | one layer too, and a second table with `independent = ["a.*", "b.*"]` |
+| `containers` | a table for each container. `{name}` stands for the packages of a wildcard: `app.*` with the layer `api` is `"app.{name}.api.*"` ([One contract for each package](advanced.md#one-contract-for-each-package)) |
+| `independence` | `independent` and `reach = "all"` |
 | `ignored_imports` | `exclude` pairs, with `unused-allowances = "error"`, or `"warning"` where `unmatched_ignored_imports_alerting` is `warn` |
 | `allowed_imports` | `exclude` pairs |
+| `x.**`, and `x.*` where the modules below count too | `x.?*`, every module below `x` |
+| `*` inside a source, forbidden, or protected module | `*`, which takes any number of segments |
+| `*` in an ignored import or an allowed importer, `**` in the imported module | an entry for each module it names now, at most 100 for one import |
 | `exclude_type_checking_imports` not set | `type-checking = "report"` |
 | `broken_contract_guidance` | `message` |
 
 `unused-allowances` judges every entry of `exclude`. So the table sets it only when all entries are
 ignored imports, and when each of them accepts an import now. Otherwise a comment beside `exclude`
-names the first entry that accepts none.
+names the first entry that accepts none. A contract of several tables, or with an ignored import
+written out as several entries, never sets it.
 
-These contracts stay with import-linter, and `heki init` names each one with the reason: `layers`
-and `independence`, a contract with a wildcard (`app.*.models`), `acyclic_siblings`
-([`IMP101`](../rules/import-cycle.md) reports import cycles), a contract type of a plugin or of
-`contract_types`, one with an option heki has no key for, and one whose modules overlap in a way
-that no `exclude` says. You can write [layers](imports.md#layers) by hand.
+Each table of a contract `app-layers` has its own name: `app-layers in app.billing` for a container,
+and `app-layers, layer 2` for the packages `a | b` of the second layer. Each is enabled or commented
+out alone, and `heki init` counts them as parts: `5 of the 6 parts of the 3 contract(s)`.
+
+These contracts and parts of contracts stay with import-linter, and `heki init` names each one with
+the reason:
+
+- `acyclic_siblings`. [`IMP101`](../rules/import-cycle.md) reports import cycles.
+- The `exhaustive` of a `layers` contract, whose layers are converted.
+  `heki inspect --contracts` lists the modules in no layer.
+- `layers` with fewer than two layers that the project has, and `independence` with one module or a
+  wildcard.
+- A container with two wildcards, or with one that names more than 256 packages.
+- A contract type of a plugin or of `contract_types`, and one with an option heki has no key for.
+- One whose modules overlap in a way that no `exclude` says.
 
 heki tries each table on the project before it writes it. These stay with import-linter too:
 
@@ -441,12 +459,20 @@ heki reports more than import-linter in these cases:
 - heki follows modules in directories without `__init__.py`, and those outside the root packages.
 - A chain that leaves a module, which is both a source and forbidden, and comes back to it is a
   report.
+- A `*` that takes any number of segments names more: `app.*.models` is `app.a.b.models` too. `x.?*`
+  also names what `x/__init__.py` defines, as `f` in `from x import f`.
+- Where an ignored import is written out, an import of a module added later is a report until you add
+  its entry.
+- Of `a | b`, a chain from `a` to `b` through another layer is a report. import-linter reports only
+  the import in it that leads to a higher layer.
 
 It reports less in these cases:
 
 - `<private>` judges no test code. It takes the outermost private name of a module: `app._a._b`
   belongs to `app`, so `app.web` may import it. An import from another root package is not judged.
 - A forbidden module that the project does not have stops import-linter. `heki check` warns about it.
+- A layer without parentheses that one of the containers `app.*` does not have stops import-linter.
+  heki says nothing while another container has it.
 
 Keep `lint-imports` in CI until you have decided on the contracts that are commented out or not
 converted.

@@ -338,9 +338,7 @@ impl ImportWalls {
         let configured = &env.cfg.import_boundaries;
         let mut taken: FxHashSet<String> = configured.iter().map(|r| r.name.clone()).collect();
         if let Some(elsewhere) = configured_elsewhere {
-            let files = discovery.project.files.iter().filter(|f| f.is_package);
-            let packages = files.map(|f| f.module_name.clone()).collect();
-            let converted = other_tools::convert(elsewhere, &packages);
+            let converted = other_tools::convert(elsewhere, &discovery.project);
             out.add_converted(converted, discovery, &mut taken);
         }
         for shown in structure.walls() {
