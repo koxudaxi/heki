@@ -11,7 +11,6 @@ use crate::cli_boundary;
 use crate::construction::{Escape, Made, Pos, Recorder};
 use crate::consumption::{ItemArgs, IterFlow, PerItemCall, Roots, param_iteration};
 use crate::data_values;
-use crate::decorators::keeps_returned_value;
 use crate::environment::{self, AccessKind, ExternalAccess};
 use crate::fresh;
 use crate::fs_paths;
@@ -55,11 +54,10 @@ use crate::{
     ContainerParams, ContractClass, Contracts, Dispatch, EffectSummary, EntryKey, ExitTests,
     FileSummary, FuncKey, GuardSubject, GuardTest, HandedBy, HandedCallable, HandedOn, HandedState,
     HeldClasses, Implementers, InputGuard, Items, KeptFacts, ListedCache, MayGiven, ModuleInput,
-    MustExec, NameEnds, NewArg, NewCond, NewFrom, NewKind, OnEveryReturn, OptInFacts,
-    OverrideRoles, ParamCall, PerItem, ProjectDecls, RareOrigin, ReadKind, ReturnsNew, Runner,
-    SharedLine, SharedState, SharedStateFacts, SiteRole, Slot, TypedFieldReadSite,
-    TypedFieldWriteSite, UnawaitedHandoff, Unresolved, UnresolvedAccessSite, UnresolvedWriteSite,
-    WriteKind,
+    MustExec, NameEnds, NewArg, NewFrom, NewKind, OnEveryReturn, OptInFacts, OverrideRoles,
+    ParamCall, PerItem, ProjectDecls, RareOrigin, ReadKind, ReturnsNew, Runner, SharedLine,
+    SharedState, SharedStateFacts, SiteRole, Slot, TypedFieldReadSite, TypedFieldWriteSite,
+    UnawaitedHandoff, Unresolved, UnresolvedAccessSite, UnresolvedWriteSite, WriteKind,
 };
 use crate::{ClassObjectOf, ClassOwner, ConstArg, PassedFunctions, attempts};
 use heki_ast::{Place, Span};
@@ -92,6 +90,7 @@ mod references;
 mod result_caches;
 mod sentinels;
 pub(crate) mod statements;
+mod validators;
 
 use computed_names::{Adds, ComputedName};
 use keywords::KwArg;
@@ -2474,7 +2473,7 @@ impl<'a> Extractor<'a> {
                 .then_some(ResultCache::Decorator),
             owner_class_qualname: f.owner_class_qualname.clone(),
             decorators: f.decorators.clone(),
-            decorator_may_replace: !keeps_returned_value(&f.decorators, cx.module),
+            through_decorators: cx.through_decorators(f),
             // `eval`, `exec`, `locals()`, frame introspection (Assumption A1): code heki cannot
             // follow runs here, or reads and changes this frame's state.
             unknown_calls: !f.a1_hazards.is_empty(),
@@ -2765,7 +2764,7 @@ impl<'a> Extractor<'a> {
             constants: &self.cx.ir().constants,
             captured: &captured,
             captures_of: &captures_of,
-            may_be_replaced: self.summary.decorator_may_replace,
+            may_be_replaced: self.summary.decorator_may_replace(),
         })
     }
 
@@ -5165,7 +5164,7 @@ impl<'a> Extractor<'a> {
         // A decorator that may replace the method runs other code at construction.
         if f.owner_class_qualname.is_some()
             && self.key.qualname.rsplit('.').next() == Some("__init__")
-            && !self.summary.decorator_may_replace
+            && !self.summary.decorator_may_replace()
         {
             self.summary.holds_params = self.params_held_as_self_attrs();
         }
@@ -7628,7 +7627,8 @@ impl<'a> Extractor<'a> {
     fn class_returns(&mut self) {
         use attempts::{ClassReturn, Instance, Returned};
         let f = self.f;
-        if f.kind != FunctionKind::Sync || f.is_module_body || self.summary.decorator_may_replace {
+        if f.kind != FunctionKind::Sync || f.is_module_body || self.summary.decorator_may_replace()
+        {
             return;
         }
         let live = &self.live;
@@ -7797,7 +7797,7 @@ impl<'a> Extractor<'a> {
                 _ => None,
             })
             .collect();
-        if returned.is_empty() || self.summary.decorator_may_replace {
+        if returned.is_empty() || self.summary.decorator_may_replace() {
             return;
         }
         let callees = self.callees_by_result();
@@ -8117,7 +8117,7 @@ impl<'a> Extractor<'a> {
         // Calling a generator or an `async def` returns a generator or a coroutine.
         let returns = self.f.kind == FunctionKind::Sync
             && !self.f.is_module_body
-            && !self.summary.decorator_may_replace;
+            && !self.summary.decorator_may_replace();
         let sites = &self.sites;
         // Hand-overs are to project callees of the function's own call sites.
         let handed_to = |site: u32, callee: u16, known: &[InputGuard]| {
@@ -12210,7 +12210,7 @@ impl<'a> Extractor<'a> {
     ) -> Option<(usize, Vec<(FuncKey, Vec<(u8, VarId)>)>)> {
         let loop_depth = self.shape.loop_depth(bb);
         self.call_escapes(callee, call);
-        match callee {
+        let made = match callee {
             Callee::External(symbol) => {
                 if self.opt_in.imports {
                     self.import_by_name(bb, symbol, call);
@@ -12280,58 +12280,12 @@ impl<'a> Extractor<'a> {
                 // project callees.
                 let built = (call.constructs.clone()).or_else(|| self.built_receiver(symbol, call));
                 if let Some(class) = built {
+                    let key = self.key.clone();
                     self.sites.push(CallSite {
-                        caller: self.key.clone(),
-                        target: CallTarget::Project(Vec::new()),
                         is_awaited: call.is_awaited,
-                        span: call.span,
-                        loop_depth,
                         recv_is_self: call.recv_is_self,
-                        recv_is_super: false,
-                        drives_coroutine_manually: false,
-                        enters_result: false,
-                        constructs: Some(class),
-                        role: SiteRole::Call,
-                        returned: None,
-                        returned_flows: None,
-                        gives: None,
-                        flow: None,
-                        guards: Vec::new(),
-                        once_per: None,
-                        forced: crate::MayGiven::default(),
-                        once_loops: 0,
-                        drops_last: false,
-                        kept: Vec::new(),
-                        kept_drops: Vec::new(),
-                        caught_in_loops: 0,
-                        runner: Runner::Caller,
-                        offloads_to: OffloadsTo::Thread,
-                        worker_unstarted: false,
-                        binds_recv: false,
-                        handed_callable: None,
-                        handed_by: None,
-                        per_item: None,
-                        dispatch: None,
-                        result_discarded: false,
-                        queues: None,
-                        result_held: false,
-                        after: None,
-                        is_base: false,
-                        is_read: false,
-                        into_wrapper: false,
-                        state_tests: None,
-                        locks: crate::LockHeld::None,
-                        held_locks: None,
-                        shield: crate::ShieldAt::Unshielded,
-                        complete: false,
-                        unlocked: false,
-                        on_every_return: crate::OnEveryReturn::default(),
-                        made_by: None,
-                        module_member: None,
-                        one_of: None,
-                        left_out: false,
                         cleanup: self.in_cleanup(bb, call.span),
-                        off_windows: false,
+                        ..CallSite::project(key, call.span, loop_depth, Vec::new(), Some(class))
                     });
                 }
                 if self.opt_in.unawaited_handoffs {
@@ -12413,20 +12367,7 @@ impl<'a> Extractor<'a> {
                         let receiver = if decl.is_classmethod {
                             ArgOrigin::default()
                         } else if let Some(new) = new_recv {
-                            let made = call.dst.map_or((None, false), |made| self.class_line(made));
-                            ArgOrigin {
-                                new_object: if new {
-                                    NewArg::New {
-                                        kind: NewKind::Own,
-                                        cond: NewCond::default(),
-                                    }
-                                } else {
-                                    NewArg::Old
-                                },
-                                class: made.0,
-                                exact: made.1,
-                                ..ArgOrigin::default()
-                            }
+                            self.made_instance(call, new)
                         } else {
                             handed_recv = call.recv_var.or(call.value);
                             let mut recv = (call.recv.clone())
@@ -12723,7 +12664,8 @@ impl<'a> Extractor<'a> {
                             .push((self.pos.0, self.pos.1, invalidates));
                     }
                 }
-                let site = self.site(bb, CallTarget::Project(callees), call.is_awaited, call.span);
+                let target = (CallTarget::Project(callees), self.site_targets());
+                let site = self.site(bb, target, call.is_awaited, call.span);
                 if call.recv_is_self && self.f.block(bb).exc_target.is_some() {
                     self.summary
                         .caught_self_calls
@@ -12835,7 +12777,12 @@ impl<'a> Extractor<'a> {
                 });
                 None
             }
+        };
+        for validator in self.validators_of(callee, call) {
+            let target = (CallTarget::Project(vec![validator]), Targets::Incomplete);
+            self.sites.push(self.site(bb, target, false, call.span));
         }
+        made
     }
 
     /// The class line of the method's own class: what its `self` is an instance of.
@@ -13259,7 +13206,8 @@ impl<'a> Extractor<'a> {
                 .calls
                 .push((self.pos.0, self.pos.1, self.sites.len()));
         }
-        let site = self.site(bb, CallTarget::Project(callees), false, call.span);
+        let target = (CallTarget::Project(callees), self.site_targets());
+        let site = self.site(bb, target, false, call.span);
         self.sites.push(CallSite {
             recv_is_self: call.recv_is_self,
             runner: Runner::Worker,
@@ -14380,31 +14328,30 @@ impl<'a> Extractor<'a> {
         out
     }
 
-    fn site(&self, bb: BlockId, target: CallTarget, is_awaited: bool, span: Span) -> CallSite {
+    /// What heki knows of the targets of a site made at [`Self::pos`], where a rule asks.
+    fn site_targets(&self) -> Targets {
+        let known = (self.opt_in.site_paths()).then(|| self.targets_at(self.pos));
+        known.unwrap_or(Targets::Incomplete)
+    }
+
+    fn site(&self, bb: BlockId, to: (CallTarget, Targets), awaited: bool, span: Span) -> CallSite {
+        let (target, targets) = to;
         let cx = self.guard_inputs();
         let lazy = self.guards.once_per_at(&cx, bb);
-        let (complete, unlocked, on_every_return) = if self.opt_in.site_paths() {
-            // A site made at an instruction that is no call (a `with` entering a catalogued
-            // manager, the creation of a generator expression) has only its reachability.
-            let placed = OnEveryReturn {
-                unreached: self.dead_blocks.contains(&self.pos.0),
-                ..OnEveryReturn::default()
-            };
-            let targets = self.targets_at(self.pos);
-            (
-                targets == Targets::Complete,
-                targets == Targets::Unlocked,
-                self.must_run.get(&self.pos).copied().unwrap_or(placed),
-            )
-        } else {
-            (false, false, OnEveryReturn::default())
+        // A site made at an instruction that is no call (a `with` entering a catalogued
+        // manager, the creation of a generator expression) has only its reachability.
+        let placed = OnEveryReturn {
+            unreached: self.dead_blocks.contains(&self.pos.0),
+            ..OnEveryReturn::default()
         };
+        let placed = self.must_run.get(&self.pos).copied().unwrap_or(placed);
+        let on_every_return = self.opt_in.site_paths().then_some(placed);
         let drops_last =
             matches!(target, CallTarget::Project(_)) && self.guards.drops_last(&cx, self.pos);
         CallSite {
             caller: self.key.clone(),
             target,
-            is_awaited,
+            is_awaited: awaited,
             span,
             loop_depth: self.shape.loop_depth(bb),
             recv_is_self: false,
@@ -14460,9 +14407,9 @@ impl<'a> Extractor<'a> {
                 None
             },
             shield: self.shield_here(),
-            complete,
-            unlocked,
-            on_every_return,
+            complete: targets == Targets::Complete,
+            unlocked: targets == Targets::Unlocked,
+            on_every_return: on_every_return.unwrap_or_default(),
             made_by: None,
             module_member: None,
             one_of: None,
@@ -16032,7 +15979,7 @@ impl<'a> Extractor<'a> {
             async_safe: entry.async_safe,
             unconditional,
         };
-        let mut site = self.site(bb, target, is_awaited, span);
+        let mut site = self.site(bb, (target, self.site_targets()), is_awaited, span);
         site.complete &= own;
         site.left_out = left_out;
         if let Some(hop) = hop {

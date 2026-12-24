@@ -961,14 +961,14 @@ fn offloading_decorators_and_plain_ones() {
         .write("app/views.py", VIEWS);
     let diags = diagnostics(&p, &[]);
     // The decorator factory form, `asyncify`, `database_sync_to_async` on a method, and a
-    // project decorator declared in `[[tool.heki.ecosystem]]` offload; a plain
-    // `functools.wraps` decorator is followed, and so is a function only one of whose
-    // definitions is offloaded. The `typing.overload` signatures of an offloaded function are
+    // project decorator declared in `[[tool.heki.ecosystem]]` offload; a decorator whose wrapper
+    // calls the function is followed, and so is a function only one of whose definitions is
+    // offloaded. The `typing.overload` signatures of an offloaded function are
     // no definitions that run on the event loop.
     assert_eq!(
         found(&diags),
         vec![
-            d("app/views.py", 64, 12, "EFF101 [heuristic]", "view_logged"),
+            d("app/views.py", 64, 12, "EFF101", "view_logged"),
             d("app/views.py", 80, 18, "EFF101 [heuristic]", "view_either"),
         ],
         "{diags:#?}"

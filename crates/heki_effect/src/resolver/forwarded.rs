@@ -299,7 +299,7 @@ impl<'i> Cells<'i> {
     /// The one variable the nearest function around `f` capturing the cell `name` binds it to,
     /// with the instructions defining that function's values. `None` when it binds the cell more
     /// than once, or another scope may rebind it.
-    fn binding(
+    pub(super) fn binding(
         &mut self,
         f: &'i IrFunction,
         name: &str,

@@ -196,7 +196,8 @@ the data's as `EFF102`'s Origin establishes them (a loop over an attribute of `s
 function's result, `range` of a configured number, or a `while` loop runs as many times as the
 program has parts). An `EFF103` report has a condition of its own, "Round trip per item": its claim says
 nothing of what the loop steps through, and a report over items heki does not follow is heuristic when
-the loop is a `while` loop, a loop over batches, or one whose count the code fixes, or when the
+the loop is a `while` loop, a loop over batches (also those a project function gives), or one whose
+count the code fixes, or when the
 statement goes to `sqlite3` or `duckdb`. The report records the condition, with its cause, in the
 same list as the premises it left open, if any.
 

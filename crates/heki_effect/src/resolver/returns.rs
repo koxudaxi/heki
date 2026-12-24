@@ -9,9 +9,10 @@
 //! the order in which modules were edited. A value another module gives is of no type there, and
 //! a function returning one gets no fact.
 
+use super::batches::{Batches, Batching};
 use super::{
     Asker, Callee, ClassBinding, FunctionDecl, KeyKind, LookupOn, MADE, ModuleDecls, ProjectDecls,
-    Ty, TypeCtx, Val, complete_decls, is_generator_function, is_summarized_function,
+    Ty, TypeCtx, Val, complete_decls, is_generator_function, is_overload, is_summarized_function,
     keeps_body_result, reads_body_result,
 };
 use crate::infer::{Called, HandedArgs, Inferred, MAX_HANDED_CALLS};
@@ -86,6 +87,9 @@ pub struct ReturnFact {
     /// decided on Windows as on the test (`EFF125`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub windows: Option<bool>,
+    /// Each item every definition gives is a batch of its input's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batches: Option<Batches>,
 }
 
 impl ReturnFact {
@@ -861,6 +865,12 @@ pub(super) fn record_return_facts(
     let mut passed: FxHashMap<&str, Option<PassedItems>> = FxHashMap::default();
     let mut classes: FxHashMap<&str, Option<ConstClass>> = FxHashMap::default();
     let mut none_after_catch: FxHashMap<&str, bool> = FxHashMap::default();
+    let mut batches: FxHashMap<&str, Option<Batches>> = FxHashMap::default();
+    // What every batch is cut with: a `range` with a step, or a function of `itertools` or
+    // `more_itertools`.
+    let may_batch = ["range", "itertools"]
+        .iter()
+        .any(|cut| input.source.contains(cut));
     for f in input
         .ir
         .functions
@@ -882,6 +892,18 @@ pub(super) fn record_return_facts(
                 }
             })
             .or_insert(this);
+        if may_batch && !is_overload(f) {
+            let this = Batching {
+                f,
+                ir: input.ir,
+                decls,
+                origins: &origins,
+            }
+            .read();
+            (batches.entry(&f.qualname))
+                .and_modify(|agreed| *agreed = agreed.filter(|b| Some(*b) == this))
+                .or_insert(this);
+        }
         let class = definition_class(decls, f);
         classes
             .entry(&f.qualname)
@@ -904,6 +926,11 @@ pub(super) fn record_return_facts(
     for (qualname, class) in classes {
         if let Some(class) = class {
             decided.entry(qualname).or_default().class = Some(class);
+        }
+    }
+    for (qualname, agreed) in batches {
+        if agreed.is_some() {
+            decided.entry(qualname).or_default().batches = agreed;
         }
     }
     for (qualname, agreed) in none_after_catch {
@@ -1338,7 +1365,7 @@ fn returns_open(inferred: &Inferred, f: &IrFunction) -> bool {
 /// The value of every `return` of `f`, when calling it runs its body and gives what it returns,
 /// or reading it on an instance does (a property's getter: [`super::reads_body_result`]), and
 /// each `return` gives a value.
-fn returned_values(decls: &ModuleDecls, f: &IrFunction) -> Option<Vec<VarId>> {
+pub(super) fn returned_values(decls: &ModuleDecls, f: &IrFunction) -> Option<Vec<VarId>> {
     if !matches!(f.kind, FunctionKind::Sync | FunctionKind::Async)
         || is_generator_function(f, decls)
         || !(keeps_body_result(f, decls) || reads_body_result(f, decls))

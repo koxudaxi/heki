@@ -36,6 +36,7 @@ mod construction;
 pub mod consumption;
 mod contracts;
 pub(crate) mod decorators;
+pub use decorators::ThroughDecorators;
 mod edited;
 pub use edited::{FactChange, OffsetMap, Restated};
 mod environment;
@@ -2136,12 +2137,11 @@ pub struct EffectSummary {
     /// Module-relative class qualname of a method (`Outer.Inner`), as in `IrFunction`.
     pub owner_class_qualname: Option<String>,
     pub decorators: Vec<String>,
-    /// A decorator may not run the body on every call or may hand out another object than it
-    /// returns: not every decorator is bound, in the function's module, to one that keeps the
-    /// result (`decorators::keeps_returned_value`). Callers read it here, without the module's
-    /// bindings (`MustGap::Decorated`).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub decorator_may_replace: bool,
+    /// Whether a call through the decorators that returns has run the body (`MustGap::Decorated`)
+    /// and gives what it returns ([`Self::decorator_may_replace`]), decided with the bindings of
+    /// the function's module (`TypeCtx::through_decorators`).
+    #[serde(default, skip_serializing_if = "ThroughDecorators::is_as_written")]
+    pub through_decorators: ThroughDecorators,
 
     /// The guards every occurrence of an execution effect depends on (`guards`); an effect
     /// without an entry runs whenever the function does.
@@ -5646,7 +5646,7 @@ impl ProjectIndex {
                     by.complete
                         && call.on_every_return
                         && (self.summary(&by.helper.callee))
-                            .is_some_and(|h| !h.decorator_may_replace)
+                            .is_some_and(|h| !h.decorator_may_replace())
                 }))
     }
 

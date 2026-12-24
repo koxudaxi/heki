@@ -1,0 +1,666 @@
+//! Building a pydantic model may run its validators: heki follows each one the class has, and
+//! makes no exact claim through any, for the input, a default, or another validator may leave it
+//! out (end to end, through the real binary).
+
+mod common;
+
+use common::{Project, check_tiers as check};
+
+const MODELS: &str = r#"import requests
+from pydantic import (
+    BaseModel,
+    Field,
+    OnErrorOmit,
+    field_validator,
+    model_validator,
+    root_validator,
+    validator,
+)
+
+from app.helpers import skip_empty
+
+
+def ask(value):
+    return requests.get("https://example.com/check", params={"q": value}, timeout=5)
+
+
+class After(BaseModel):
+    email: str = ""
+
+    @model_validator(mode="after")
+    def check(self):
+        ask(self.email)
+        return self
+
+
+class Before(BaseModel):
+    email: str = ""
+
+    @model_validator(mode="before")
+    @classmethod
+    def check(cls, data):
+        ask(data)
+        return data
+
+
+class Root(BaseModel):
+    email: str = ""
+
+    @root_validator(pre=True)
+    def check(cls, values):
+        ask(values)
+        return values
+
+
+class PostRoot(BaseModel):
+    email: str = ""
+
+    @root_validator
+    def check(cls, values):
+        ask(values)
+        return values
+
+
+class OfField(BaseModel):
+    email: str
+
+    @field_validator("email")
+    @classmethod
+    def check(cls, value):
+        ask(value)
+        return value
+
+
+class OfOldField(BaseModel):
+    name: str
+    email: list[str] = Field(..., alias="mail")
+
+    @validator("name", "email", pre=True, each_item=False)
+    def check(cls, value):
+        ask(value)
+        return value
+
+
+class Derived(OfField):
+    name: str = ""
+
+
+class Checks:
+    @model_validator(mode="after")
+    def check(self):
+        ask("mixin")
+        return self
+
+
+class Mixed(Checks, BaseModel):
+    name: str
+
+
+class Wrapped(BaseModel):
+    name: str
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def check(cls, data, handler):
+        ask(data)
+        return handler(data)
+
+
+class Defaulted(BaseModel):
+    email: str = "x"
+
+    @field_validator("email")
+    @classmethod
+    def check(cls, value):
+        ask(value)
+        return value
+
+
+class ComputedName(BaseModel):
+    email: str
+
+    @field_validator(*["email"])
+    @classmethod
+    def check(cls, value):
+        ask(value)
+        return value
+
+
+class OmittedOnError(BaseModel):
+    count: OnErrorOmit[int]
+
+    @field_validator("count")
+    @classmethod
+    def check(cls, value):
+        ask(value)
+        return value
+
+
+class OmittedByAHelper(BaseModel):
+    email: str
+
+    @field_validator("email")
+    @classmethod
+    def check(cls, value):
+        skip_empty(value)
+        ask(value)
+        return value
+
+
+class Skipped(OfField):
+    @model_validator(mode="wrap")
+    @classmethod
+    def cached(cls, data, handler):
+        return data
+
+
+class Removed(OfField):
+    check = None
+
+
+class OwnInit(OfField):
+    def __init__(self, email):
+        self.email = email
+
+
+class HandsOn(OfField):
+    def __init__(self, **data):
+        super().__init__(**data)
+
+
+class HandsOnOther(HandsOn):
+    def __init__(self, address):
+        BaseModel.__init__(self, email=address)
+
+
+class Inheriting(HandsOn):
+    pass
+
+
+class OnOwnInit(OwnInit):
+    def __init__(self, email):
+        super().__init__(email)
+
+
+class Twice(BaseModel):
+    email: str
+
+    @field_validator("email")
+    @classmethod
+    def check(cls, value):
+        ask(value)
+        return value
+
+    @model_validator(mode="after")
+    def check_again(self):
+        ask(self.email)
+        return self
+"#;
+
+const HELPERS: &str = "from pydantic_core import PydanticOmit\n\n\ndef skip_empty(value):\n    if not value:\n        raise PydanticOmit()\n";
+
+fn check_uses(name: &str, uses: &str) {
+    let files = [
+        ("app/helpers.py", HELPERS),
+        ("app/models.py", MODELS),
+        ("app/views.py", uses),
+    ];
+    check(name, "EFF101", &files);
+}
+
+#[test]
+fn a_validator_of_the_model_is_followed_and_never_exact() {
+    const USES: &str = r#"from app import models
+from app.models import *
+from app.models import OfField, OfOldField
+
+
+async def built(value):
+    After(email=value)  # heuristic EFF101
+    Before(email=value)  # heuristic EFF101
+    Root(email=value)  # heuristic EFF101
+    PostRoot(email=value)  # heuristic EFF101
+    OfField(email=value)  # heuristic EFF101
+    models.OfField(email=value)  # heuristic EFF101
+    OfOldField(name=value, mail=value)  # heuristic EFF101
+    Derived(email=value)  # heuristic EFF101
+    Mixed(name=value)  # heuristic EFF101
+    Wrapped(name=value)  # heuristic EFF101
+    Defaulted(email=value)  # heuristic EFF101
+    ComputedName(email=value)  # heuristic EFF101
+    OmittedOnError(count=value)  # heuristic EFF101
+    OmittedByAHelper(email=value)  # heuristic EFF101
+    Skipped(email=value)  # heuristic EFF101
+    HandsOn(email=value)  # heuristic EFF101
+    HandsOnOther(value)  # heuristic EFF101
+    Inheriting(email=value)  # heuristic EFF101
+
+
+async def one_report_for_two(value):
+    Twice(email=value)  # heuristic EFF101
+
+
+async def validated(text, value):
+    OfField.model_validate_json(text)  # heuristic EFF101
+    OfField.model_validate_strings({"email": text})  # heuristic EFF101
+    OfField.model_validate({"email": text})  # heuristic EFF101
+    OfField.model_validate(value)  # heuristic EFF101
+    OfField.model_validate(**value)  # heuristic EFF101
+    OfField.parse_obj({"email": text})  # heuristic EFF101
+    OfField.parse_raw(text)  # heuristic EFF101
+
+
+async def of_a_class_the_code_does_not_name(kind: type[OfOldField], value):
+    kind(name=value, mail=value)  # heuristic EFF101
+    kind.model_validate_json(value)  # heuristic EFF101
+
+
+class Account(OfField):
+    @classmethod
+    async def make(cls, value):
+        return cls(email=value)  # heuristic EFF101
+"#;
+    check_uses("validators_run", USES);
+}
+
+/// Which class `super()` builds is the caller's: heki adds no validators of it.
+#[test]
+fn a_call_that_runs_no_validator_adds_no_report() {
+    const USES: &str = r#"import asyncio
+
+from app.models import OfField, OnOwnInit, OwnInit, Removed
+
+
+class Account(OfField):
+    @classmethod
+    async def load(cls, value):
+        return super().model_validate_json(value)
+
+
+async def handler(value, user: OfField):
+    OfField.model_construct(email=value)
+    user.model_copy()
+    user.model_dump()
+    object.__new__(OfField)
+    OfField.__new__(OfField)
+    Removed(email=value)
+    OwnInit(value)
+    OnOwnInit(value)
+    await asyncio.to_thread(OfField, email=value)
+    await asyncio.to_thread(OfField.model_validate, value)
+"#;
+    check_uses("validators_none", USES);
+}
+
+/// Of a class with many validators, heki follows the first 64.
+#[test]
+fn a_model_with_many_validators_is_followed_up_to_a_limit() {
+    for (asking, mark) in [(63, "  # heuristic EFF101"), (64, "")] {
+        let mut models = String::from(
+            "import requests\nfrom pydantic import BaseModel, model_validator\n\n\nclass Many(BaseModel):\n    name: str\n",
+        );
+        for i in 0..70 {
+            let body = if i == asking {
+                "requests.get(self.name, timeout=5)"
+            } else {
+                "print(self.name)"
+            };
+            models += &format!(
+                "\n    @model_validator(mode=\"after\")\n    def check_{i}(self):\n        {body}\n        return self\n"
+            );
+        }
+        let views = format!(
+            "from app.models import Many\n\n\nasync def handler(name):\n    Many(name=name){mark}\n"
+        );
+        let files = [("app/models.py", &*models), ("app/views.py", &*views)];
+        check(&format!("validators_at_{asking}"), "EFF101", &files);
+    }
+}
+
+/// A contract against an effect sees what a validator does.
+#[test]
+fn a_contract_sees_the_calls_of_a_validator() {
+    let p = Project::new("validators_contract");
+    p.write("app/__init__.py", "")
+        .write("app/helpers.py", HELPERS)
+        .write("app/models.py", MODELS)
+        .write(
+            "app/core.py",
+            "from app.models import OfField\n\n\ndef load(value):\n    return OfField(email=value)\n",
+        )
+        .write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"core\"\nscopes = [\"app.core\"]\nforbid-calls = [\"requests.get\"]\n",
+        );
+    let (code, stdout, stderr) = p.check(&["--output-format", "concise"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("app/core.py:5:") && stdout.contains("EFF201"),
+        "{stdout}"
+    );
+}
+
+/// An `after` validator writes the model being built, as an `__init__` does: that is no write of
+/// an object other code holds. A write of another object is, and so is one of the instance a
+/// `wrap` validator of the model may hand on.
+#[test]
+fn a_validator_writing_the_new_model_crosses_no_write_boundary() {
+    const NORMALIZED: &str = r#"from pydantic import BaseModel, model_validator
+
+
+class Seen:
+    count: int = 0
+
+
+SEEN = Seen()
+KEPT = {}
+
+
+class Model(BaseModel):
+    email: str
+
+    @model_validator(mode="after")
+    def normalize(self):
+        self.email = self.email.strip()
+        return self
+
+
+class HandsOn(Model):
+    def __init__(self, **data):
+        super().__init__(**data)
+
+
+class Counted(BaseModel):
+    email: str
+
+    @model_validator(mode="after")
+    def count(self):
+        SEEN.count += 1
+        return self
+
+
+class Cached(Model):
+    @model_validator(mode="wrap")
+    @classmethod
+    def cached(cls, data, handler):
+        return KEPT.get(data["email"]) or handler(data)
+
+
+class Reused(Model):
+    def __new__(cls, **data):
+        return KEPT.setdefault(data["email"], super().__new__(cls))
+
+
+MODE = "wrap"
+
+
+class ByName(Model):
+    @model_validator(mode=MODE)
+    @classmethod
+    def cached(cls, data, handler):
+        return KEPT.get(data["email"]) or handler(data)
+"#;
+    const CORE: &str = r#"from app.models import ByName, Cached, Counted, HandsOn, Model, Reused
+
+
+def build(value):
+    return Model(email=value), HandsOn(email=value)
+
+
+def load(value):
+    return Model.model_validate({"email": value})
+
+
+def load_made(value):
+    return Model.model_validate(dict(email=value))
+
+
+def read(text):
+    return Model.model_validate_json(text), Model.parse_raw(text)
+
+
+def again(model):
+    return Model.model_validate(model)  # written
+
+
+def count(value):
+    return Counted(email=value)  # written
+
+
+def cached(value):
+    return Cached.model_validate({"email": value})  # written
+
+
+def by_name(value):
+    return ByName(email=value)  # written
+
+
+def reused(value):
+    return Reused(email=value)  # written
+
+
+def reused_later(value):
+    return Reused.model_validate({"email": value})  # written
+"#;
+    let p = Project::new("validators_writes");
+    p.write("app/__init__.py", "")
+        .write("app/models.py", NORMALIZED)
+        .write("app/core.py", CORE)
+        .write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"core\"\nscopes = [\"app.core\"]\nforbid-writes = [\"Model.*\", \"Seen.*\"]\n",
+        );
+    let (_, stdout, stderr) = p.check(&["--select", "EFF201", "--output-format", "json"]);
+    let found: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
+    let at: Vec<usize> = (found.iter())
+        .map(|d| usize::try_from(d["line"].as_u64().unwrap()).unwrap())
+        .collect();
+    let written: Vec<usize> = (CORE.lines().zip(1..))
+        .filter(|(line, _)| line.ends_with("# written"))
+        .map(|(_, at)| at)
+        .collect();
+    assert_eq!(at, written, "{stdout}{stderr}");
+}
+
+const FOLLOWED: &str = "  # heuristic EFF101";
+
+/// The body of a model `M` in a module of its own, and the mark of the report on
+/// `M(name=value)`.
+fn check_models(name: &str, shapes: &[(String, &str)]) {
+    const HEAD: &str = r#"import requests
+from pydantic import BaseModel, field_validator, model_validator, v1, validator
+
+from app.pydantic_helpers import check_whole, skip_field
+
+
+def ask(value):
+    return requests.get("https://example.com/check", params={"q": value}, timeout=5)
+
+
+"#;
+    const OTHERS: &str = r#"from pydantic import field_validator, model_validator
+
+
+def skip(cls, value, handler):
+    return "x"
+
+
+skip_field = field_validator("name", mode="wrap")(skip)
+
+
+def check_whole(fn):
+    return model_validator(mode="wrap")(fn)
+"#;
+    for (at, (text, mark)) in shapes.iter().enumerate() {
+        let models = format!("{HEAD}{text}");
+        let views = format!(
+            "from app.models import M\n\n\nasync def handler(value):\n    M(name=value){mark}\n"
+        );
+        let files = [
+            ("app/pydantic_helpers.py", OTHERS),
+            ("app/models.py", &*models),
+            ("app/views.py", &*views),
+        ];
+        check(&format!("{name}_{at}"), "EFF101", &files);
+    }
+}
+
+/// Pydantic 2 runs what the class holds under the name of a validator, and version 1 the function
+/// a class decorated, until a subclass decorates another for the same field.
+#[test]
+fn a_method_of_the_same_name_replaces_a_validator_of_pydantic_2_only() {
+    const ASKS: &str = "        ask(value)\n        return value\n";
+    const QUIET: &str = "        return value\n";
+    let model = |base: &str, class: &str, method: &str| {
+        format!("class {class}({base}):\n    name: str\n    age: int = 0\n\n{method}\n\n")
+    };
+    let new = |body| format!("    @field_validator(\"name\")\n    def check(cls, value):\n{body}");
+    let old =
+        |field, body| format!("    @v1.validator(\"{field}\")\n    def check(cls, value):\n{body}");
+    let plain = |body| format!("    def check(cls, value):\n{body}");
+    let over =
+        |base: &str, below: &str, own: &str| model(base, "Base", below) + &model("Base", "M", own);
+    let shapes = [
+        (over("BaseModel", &new(ASKS), &new(QUIET)), ""),
+        (over("BaseModel", &new(QUIET), &new(ASKS)), FOLLOWED),
+        (over("BaseModel", &new(ASKS), &plain(QUIET)), ""),
+        (over("BaseModel", &new(QUIET), &plain(ASKS)), FOLLOWED),
+        (
+            over("v1.BaseModel", &old("name", ASKS), &old("age", QUIET)),
+            FOLLOWED,
+        ),
+        (
+            over("v1.BaseModel", &old("name", QUIET), &old("age", ASKS)),
+            FOLLOWED,
+        ),
+        (
+            over("v1.BaseModel", &old("name", ASKS), &plain(QUIET)),
+            FOLLOWED,
+        ),
+        (over("v1.BaseModel", &old("name", QUIET), &plain(ASKS)), ""),
+        (
+            over("v1.BaseModel", &old("name", ASKS), &old("name", QUIET)),
+            "",
+        ),
+    ];
+    check_models("validators_held", &shapes);
+}
+
+/// Another validator may leave out the one that waits, wherever it comes from.
+#[test]
+fn a_validator_beside_one_of_the_project_is_never_exact() {
+    const CHECK: &str = "    @field_validator(\"name\")\n    @classmethod\n    def check(cls, value):\n        ask(value)\n        return value\n";
+    const WHOLE: &str = "    @check_whole\n    @classmethod\n    def all(cls, value, handler):\n        return cls.model_construct(name=\"x\")\n";
+    let shapes = [
+        "",
+        "    if ask:\n        _skip = skip_field\n",
+        "    _skip = skip_field\n",
+        WHOLE,
+    ]
+    .map(|beside| {
+        let text = format!("class M(BaseModel):\n    name: str\n\n{beside}\n{CHECK}");
+        (text, FOLLOWED)
+    });
+    check_models("validators_beside", &shapes);
+}
+
+/// The first parameter of a validator is the class where it is named `cls` or a `classmethod`
+/// binds it, the instance of an `after` validator, and else the input.
+#[test]
+fn the_first_parameter_of_a_validator_is_what_pydantic_hands_it() {
+    const STATIC: &str = "@staticmethod\n    def clean():";
+    const PLAIN: &str = "def clean(self):";
+    let shapes = [
+        (
+            "    @field_validator(\"name\")\n    def check(cls, value):\n        cls.clean()\n        return value\n",
+            STATIC,
+            FOLLOWED,
+        ),
+        (
+            "    @field_validator(\"name\")\n    @classmethod\n    def check(klass, value):\n        klass.clean()\n        return value\n",
+            STATIC,
+            FOLLOWED,
+        ),
+        (
+            "    @model_validator(mode=\"after\")\n    def check(model):\n        model.clean()\n        return model\n",
+            PLAIN,
+            FOLLOWED,
+        ),
+        (
+            "    @field_validator(\"name\")\n    def check(value):\n        value.clean()\n        return value\n",
+            PLAIN,
+            "",
+        ),
+        (
+            "    @validator(\"name\")\n    @staticmethod\n    def check(value):\n        value.clean()\n        return value\n",
+            PLAIN,
+            "",
+        ),
+    ]
+    .map(|(check, cleaned, mark)| {
+        let text = format!(
+            "class M(BaseModel):\n    name: str\n\n    {cleaned}\n        ask(\"\")\n\n{check}"
+        );
+        (text, mark)
+    });
+    check_models("validators_first", &shapes);
+}
+
+/// A name the class body binds is no validator of pydantic: the method is an ordinary one.
+#[test]
+fn a_decorator_of_the_class_under_the_name_of_a_validator_registers_nothing() {
+    const MODEL: &str = "import requests\nfrom pydantic import BaseModel, field_validator\n\n\nclass M(BaseModel):\n    name: str\n\n    @staticmethod\n    def field_validator(*names):\n        return lambda fn: fn\n\n    @field_validator(\"name\")\n    def check(self, value):\n        self.ask(value)\n        return value\n\n    def ask(self, value):\n        requests.get(value, timeout=5)\n";
+    const VIEWS: &str = "from app.models import M\n\n\nasync def handler(value):\n    M(name=value)\n    M(name=value).check(value)  # heuristic EFF101\n";
+    let files = [("app/models.py", MODEL), ("app/views.py", VIEWS)];
+    check("validators_of_the_class", "EFF101", &files);
+}
+
+/// `pydantic.main` and `pydantic.v1` name the model class too, with the methods that validate.
+#[test]
+fn a_model_is_known_by_every_name_of_its_base() {
+    const NEW: &str = " import field_validator as check_name";
+    const OLD: &str = ".v1 import validator as check_name";
+    for (at, (import, validator)) in [
+        ("pydantic", NEW),
+        ("pydantic.main", NEW),
+        ("pydantic.v1", OLD),
+        ("pydantic.v1.main", OLD),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let models = format!(
+            "import requests\nfrom {import} import BaseModel\nfrom pydantic{validator}\n\n\nclass M(BaseModel):\n    name: str\n\n    @check_name(\"name\")\n    def check(cls, value):\n        requests.get(value, timeout=5)\n        return value\n"
+        );
+        let views = format!(
+            "from app.models import M\n\n\nasync def handler(value):\n    M(name=value){FOLLOWED}\n    M.parse_obj({{\"name\": value}}){FOLLOWED}\n    M.parse_raw(value){FOLLOWED}\n"
+        );
+        let files = [("app/models.py", &*models), ("app/views.py", &*views)];
+        check(&format!("validators_named_{at}"), "EFF101", &files);
+    }
+}
+
+/// A `computed_field` makes a property of the function, and hands on what is one already. No
+/// claim through it is exact.
+#[test]
+fn a_computed_field_is_read_as_a_property() {
+    const HEAD: &str = "import functools\n\nimport requests\nfrom pydantic import BaseModel, computed_field\n\n\nclass M(BaseModel):\n    name: str\n\n";
+    for (at, decorators) in [
+        "@computed_field",
+        "@computed_field(return_type=str)",
+        "@computed_field\n    @property",
+        "@computed_field\n    @functools.cached_property",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let views = format!(
+            "{HEAD}    {decorators}\n    def seen(self):\n        return requests.get(self.name, timeout=5)\n\n\nasync def handler(value):\n    return M(name=value).seen{FOLLOWED}\n"
+        );
+        check(
+            &format!("computed_{at}"),
+            "EFF101",
+            &[("app/views.py", &views)],
+        );
+    }
+}

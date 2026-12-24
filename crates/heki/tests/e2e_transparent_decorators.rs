@@ -1,0 +1,1246 @@
+//! Calls through a decorator that runs the function it decorates whenever the call returns: the
+//! report on the caller is exact for the wrappers and the library decorators heki knows to do so,
+//! and heuristic behind any other (end to end, through the real binary).
+
+mod common;
+
+use common::check_tiers as check;
+
+const DECORATORS: &str = r#"import functools
+import time
+
+
+def logged(fn):
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        start = time.monotonic()
+        result = fn(*args, **kwargs)
+        print(fn.__name__, time.monotonic() - start)
+        return result
+
+    return wrapper
+
+
+def with_session(fn):
+    def wrapper(url, quiet=False):
+        if quiet:
+            return fn("session", url)
+        value = fn("session", url)
+        print(url)
+        return [value]
+
+    return wrapper
+
+
+def awaited(fn):
+    @functools.wraps(fn)
+    async def wrapper(*args, **kwargs):
+        task = fn(*args, **kwargs)
+        value = await task
+        print(value)
+        return value
+
+    return wrapper
+
+
+def passed_on(fn):
+    def wrapper(*args):
+        print("start")
+        return fn(*args)
+
+    return wrapper
+
+
+def retried(times):
+    def decorate(fn):
+        def wrapper(*args, **kwargs):
+            while True:
+                try:
+                    return fn(*args, **kwargs)
+                except OSError:
+                    print(times)
+
+        return wrapper
+
+    return decorate
+
+
+def registered(fn):
+    HANDLERS.append(fn)
+    return fn
+
+
+HANDLERS = []
+
+
+class Tools:
+    @staticmethod
+    def counted(fn):
+        def wrapper(*args):
+            print("counted")
+            return fn(*args)
+
+        return wrapper
+"#;
+
+const FOLLOWED: &str = r#"import requests
+
+from app import decorators, shared
+from app.decorators import logged, registered, retried, with_session
+from app.shared import timed
+
+
+def noted(fn):
+    def wrapper(*args):
+        value = fn(*args)
+        return value
+
+    return wrapper
+
+
+@logged
+def fetch(url):
+    return requests.get(url, timeout=5)
+
+
+@noted
+def of_the_module(url):
+    return requests.get(url, timeout=5)
+
+
+@timed
+def reexported(url):
+    return requests.get(url, timeout=5)
+
+
+@shared.timed
+def through_a_module(url):
+    return requests.get(url, timeout=5)
+
+
+@with_session
+def other_arguments(session, url):
+    return requests.get(url, timeout=5)
+
+
+@logged
+@noted
+def stacked(url):
+    return requests.get(url, timeout=5)
+
+
+@retried(3)
+def through_a_factory(url):
+    return requests.get(url, timeout=5)
+
+
+@registered
+def handed_back(url):
+    return requests.get(url, timeout=5)
+
+
+@decorators.Tools.counted
+def by_a_static_method(url):
+    return requests.get(url, timeout=5)
+
+
+class Client:
+    @logged
+    def get(self, url):
+        return requests.get(url, timeout=5)
+
+    @staticmethod
+    @logged
+    def ping(url):
+        return requests.get(url, timeout=5)
+
+    @classmethod
+    @logged
+    def probe(cls, url):
+        return requests.get(url, timeout=5)
+
+    @property
+    @logged
+    def status(self):
+        return requests.get("https://example.com", timeout=5)
+
+    @logged
+    @property
+    def wrapped_status(self):
+        return requests.get("https://example.com", timeout=5)
+
+    @logged
+    @staticmethod
+    def wrapped_ping(url):
+        return requests.get(url, timeout=5)
+
+
+async def handler(url):
+    fetch(url)  # exact EFF101
+    of_the_module(url)  # exact EFF101
+    reexported(url)  # exact EFF101
+    through_a_module(url)  # exact EFF101
+    other_arguments(url)  # exact EFF101
+    stacked(url)  # exact EFF101
+    through_a_factory(url)  # heuristic EFF101
+    handed_back(url)  # heuristic EFF101
+    by_a_static_method(url)  # heuristic EFF101
+
+
+async def methods(client: Client, url):
+    client.get(url)  # exact EFF101
+    Client.ping(url)  # exact EFF101
+    Client.probe(url)  # exact EFF101
+    client.status  # exact EFF101
+    client.wrapped_status  # heuristic EFF101
+    Client.wrapped_ping(url)  # heuristic EFF101
+"#;
+
+#[test]
+fn a_wrapper_that_calls_the_function_on_every_return_is_followed() {
+    check(
+        "deco_followed",
+        "EFF101",
+        &[
+            ("app/decorators.py", DECORATORS),
+            (
+                "app/shared.py",
+                "from app.decorators import logged as timed\n",
+            ),
+            ("app/views.py", FOLLOWED),
+        ],
+    );
+}
+
+/// A coroutine function runs whenever awaiting the call ends: `await` of what the wrapper gets,
+/// or a plain wrapper handing the coroutine to its caller.
+#[test]
+fn a_query_in_a_loop_is_followed_through_a_decorator() {
+    const JOBS: &str = r#"from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
+
+from app.decorators import awaited, logged, passed_on
+
+
+@logged
+def save(db: Session, key: int):
+    db.execute(select(key))
+
+
+@awaited
+async def load(db: AsyncSession, key: int):
+    await db.execute(select(key))
+
+
+@passed_on
+async def load_later(db: AsyncSession, key: int):
+    await db.execute(select(key))
+
+
+@logged
+async def logged_only(db: AsyncSession, key: int):
+    await db.execute(select(key))
+
+
+@awaited
+def not_async(db: Session, key: int):
+    db.execute(select(key))
+
+
+def run(db: Session, keys: list[int]):
+    for key in keys:
+        save(db, key)  # exact EFF103
+
+
+async def run_async(db: AsyncSession, keys: list[int]):
+    for key in keys:
+        await load(db, key)  # exact EFF103
+    for key in keys:
+        await load_later(db, key)  # exact EFF103
+    for key in keys:
+        await logged_only(db, key)  # exact EFF103
+
+
+async def run_plain(db: Session, keys: list[int]):
+    for key in keys:
+        await not_async(db, key)  # heuristic EFF103
+"#;
+    check(
+        "deco_loop",
+        "EFF103",
+        &[("app/decorators.py", DECORATORS), ("app/jobs.py", JOBS)],
+    );
+}
+
+/// A client per iteration and file access on the event loop are followed like a request.
+#[test]
+fn a_client_in_a_loop_and_a_file_are_followed_through_decorators() {
+    const FILES: &str = r#"import requests
+from tenacity import retry, stop_after_attempt
+
+from app.decorators import logged, retried
+
+
+def note(state):
+    raise RuntimeError(state)
+
+
+@logged
+def fetch(url):
+    return requests.get(url, timeout=5)
+
+
+@retry(stop=stop_after_attempt(3))
+def fetch_again(url):
+    return requests.get(url, timeout=5)
+
+
+@retried(3)
+def fetch_by_a_factory(url):
+    return requests.get(url, timeout=5)
+
+
+@retry(before=note)
+def fetch_after_a_note(url):
+    return requests.get(url, timeout=5)
+
+
+def crawl(urls: list[str]):
+    for url in urls:
+        fetch(url)  # exact EFF102
+    for url in urls:
+        fetch_again(url)  # exact EFF102
+    for url in urls:
+        fetch_by_a_factory(url)  # heuristic EFF102
+    for url in urls:
+        fetch_after_a_note(url)  # heuristic EFF102
+
+
+@logged
+def read(path):
+    return open(path)
+
+
+@retry(stop=stop_after_attempt(3))
+def read_again(path):
+    return open(path)
+
+
+@retried(3)
+def read_by_a_factory(path):
+    return open(path)
+
+
+@retry(before=note)
+def read_after_a_note(path):
+    return open(path)
+
+
+async def handler(path):
+    read(path)  # exact EFF105
+    read_again(path)  # exact EFF105
+    read_by_a_factory(path)  # heuristic EFF105
+    read_after_a_note(path)  # heuristic EFF105
+"#;
+    check(
+        "deco_clients_and_files",
+        "EFF102,EFF105",
+        &[("app/decorators.py", DECORATORS), ("app/files.py", FILES)],
+    );
+}
+
+/// What a call passes decides nothing through a decorator, which may hand the function other
+/// arguments: another order, or keywords it changed.
+#[test]
+fn a_fact_about_the_arguments_is_never_exact_through_a_decorator() {
+    const CONNECTIONS: &str = r#"import sqlite3
+import time
+
+import stamina
+from tenacity import retry
+
+from app.decorators import logged
+
+
+def swapped(fn):
+    def wrapper(backup, primary):
+        return fn(backup, primary)
+
+    return wrapper
+
+
+def use_in_memory(options):
+    options["database"] = ":memory:"
+
+
+def changed(fn):
+    def wrapper(**kwargs):
+        use_in_memory(kwargs)
+        return fn(**kwargs)
+
+    return wrapper
+
+
+@swapped
+def connect(primary, backup):
+    return sqlite3.connect(primary)
+
+
+@changed
+def open_database(database):
+    return sqlite3.connect(database)
+
+
+@retry
+def nap(seconds):
+    time.sleep(seconds)
+
+
+@stamina.retry(on=OSError)
+def doze(seconds):
+    time.sleep(seconds)
+
+
+@logged
+def rest(seconds):
+    time.sleep(seconds)
+
+
+@staticmethod
+def pause(seconds):
+    time.sleep(seconds)
+
+
+async def handler():
+    connect(primary="app.db", backup=":memory:")  # heuristic EFF101
+    open_database(database="app.db")  # heuristic EFF101
+    nap(5)  # heuristic EFF101
+    doze(5)  # heuristic EFF101
+    rest(5)  # heuristic EFF101
+    pause(5)  # exact EFF101
+"#;
+    check(
+        "deco_arguments",
+        "EFF101",
+        &[
+            ("app/decorators.py", DECORATORS),
+            ("app/views.py", CONNECTIONS),
+        ],
+    );
+}
+
+/// Decorators each applied to a function that waits, called in an `async def`.
+const OPEN: &[(&str, &str)] = &[
+    (
+        "on_a_condition",
+        "def d(fn):\n    def w(*a):\n        if READY:\n            return fn(*a)\n        return None\n    return w\n",
+    ),
+    (
+        "in_a_loop_that_may_end",
+        "def d(fn):\n    def w(*a):\n        for _ in range(ready()):\n            return fn(*a)\n    return w\n",
+    ),
+    (
+        "after_a_cache_hit",
+        "def d(fn):\n    def w(*a):\n        if a in SEEN:\n            return SEEN[a]\n        SEEN[a] = fn(*a)\n        return SEEN[a]\n    return w\n",
+    ),
+    (
+        "swallowing_the_failure",
+        "def d(fn):\n    def w(*a):\n        try:\n            return fn(*a)\n        except OSError:\n            return None\n    return w\n",
+    ),
+    (
+        "inside_a_manager",
+        "def d(fn):\n    def w(*a):\n        with LOCK:\n            return fn(*a)\n    return w\n",
+    ),
+    (
+        "in_a_nested_function",
+        "def d(fn):\n    def w(*a):\n        def run():\n            return fn(*a)\n        return POOL.submit(run)\n    return w\n",
+    ),
+    (
+        "in_a_lambda",
+        "def d(fn):\n    def w(*a):\n        return ready(lambda: fn(*a))\n    return w\n",
+    ),
+    (
+        "handed_to_a_pool",
+        "def d(fn):\n    def w(*a):\n        return POOL.submit(fn, *a)\n    return w\n",
+    ),
+    (
+        "never_called",
+        "def d(fn):\n    def w(*a):\n        return fn.__name__\n    return w\n",
+    ),
+    (
+        "a_generator_wrapper",
+        "def d(fn):\n    def w(*a):\n        yield fn(*a)\n    return w\n",
+    ),
+    (
+        "a_decorated_wrapper",
+        "def d(fn):\n    @functools.cache\n    def w(*a):\n        return fn(*a)\n    return w\n",
+    ),
+    (
+        "one_wrapper_of_two",
+        "def d(fn):\n    def w(*a):\n        return fn(*a)\n    def quiet(*a):\n        return None\n    if READY:\n        return w\n    return quiet\n",
+    ),
+    (
+        "another_function_in_the_cell",
+        "def d(fn):\n    fn = ready(fn)\n    def w(*a):\n        return fn(*a)\n    return w\n",
+    ),
+    (
+        "a_rebound_cell",
+        "def d(fn):\n    def w(*a):\n        return fn(*a)\n    def swap():\n        nonlocal fn\n        fn = print\n    SWAPS.append(swap)\n    return w\n",
+    ),
+    (
+        "defined_twice",
+        "if READY:\n    def d(fn):\n        def w(*a):\n            return fn(*a)\n        return w\nelse:\n    def d(fn):\n        def w(*a):\n            return None\n        return w\n",
+    ),
+    (
+        "a_decorated_decorator",
+        "@functools.cache\ndef d(fn):\n    def w(*a):\n        return fn(*a)\n    return w\n",
+    ),
+    (
+        "a_class_method",
+        "class Tools:\n    @classmethod\n    def d(cls, fn):\n        def w(*a):\n            return cls(*a)\n        return w\n\nd = Tools.d\n",
+    ),
+    (
+        "a_class",
+        "class d:\n    def __init__(self, fn):\n        self.fn = fn\n    def __call__(self, *a):\n        return self.fn(*a)\n",
+    ),
+    (
+        "a_class_for_a_wrapper",
+        "def d(fn):\n    class Wrapper:\n        value = fn(\"https://example.com\")\n        def __init__(self, *a):\n            pass\n    return Wrapper\n",
+    ),
+    (
+        "a_wrapper_under_a_name_of_the_decorator",
+        "from typing import final\n\n\ndef d(fn):\n    def final(wrapper):\n        return print\n    @final\n    def w(*a):\n        return fn(*a)\n    return w\n",
+    ),
+    (
+        "a_wrapper_under_wraps_of_the_decorator",
+        "def d(fn, functools=FAKE):\n    @functools.wraps(fn)\n    def w(*a):\n        return fn(*a)\n    return w\n",
+    ),
+    (
+        "a_wrapper_with_the_mark_of_a_coroutine_function",
+        "from inspect import markcoroutinefunction\n\n\ndef d(fn):\n    @functools.wraps(markcoroutinefunction(fn))\n    def w(*a):\n        return fn(*a)\n    return w\n",
+    ),
+    (
+        "a_wrapper_under_wraps_of_another_function",
+        "def d(fn):\n    @functools.wraps(ready)\n    def w(*a):\n        return fn(*a)\n    return w\n",
+    ),
+    (
+        "a_wrapper_under_two_decorators",
+        "from typing import final\n\n\ndef d(fn):\n    @final\n    @functools.wraps(fn)\n    def w(*a):\n        return fn(*a)\n    return w\n",
+    ),
+    (
+        "a_decorator_under_a_name_of_the_module",
+        "from typing import final\n\n\ndef final(decorator):\n    return ready\n\n\n@final\ndef d(fn):\n    def w(*a):\n        return fn(*a)\n    return w\n",
+    ),
+];
+
+#[test]
+fn a_decorator_that_may_not_run_the_function_leaves_the_report_heuristic() {
+    const HEAD: &str = "import functools\n\nfrom app.state import FAKE, LOCK, POOL, READY, SEEN, SWAPS, ready\n\n\n";
+    const STATE: &str = "import threading\nfrom concurrent.futures import ThreadPoolExecutor\n\nLOCK = threading.Lock()\nPOOL = ThreadPoolExecutor()\nSEEN = {}\nSWAPS = []\n\n\ndef ready(*a):\n    return a\n\n\nclass Fake:\n    def wraps(self, fn):\n        return lambda wrapper: print\n\n\nREADY = ready()\nFAKE = Fake()\n";
+    const VIEWS: &str = "import requests\n\nfrom app.decorators import d\n\n\n@d\ndef fetch(url):\n    return requests.get(url, timeout=5)\n\n\nasync def handler(url):\n    fetch(url)  # heuristic EFF101\n";
+    for (name, decorator) in OPEN {
+        let decorators = format!("{HEAD}{decorator}");
+        let files = [
+            ("app/state.py", STATE),
+            ("app/decorators.py", &decorators),
+            ("app/views.py", VIEWS),
+        ];
+        check(&format!("deco_open_{name}"), "EFF101", &files);
+    }
+}
+
+/// How a decorator is written where it is applied, with the decorators of [`DECORATORS`].
+#[test]
+fn a_decorator_expression_that_may_apply_another_leaves_the_report_heuristic() {
+    const USES: &str = r#"import functools
+
+import requests
+
+from app import decorators, patched
+from app.decorators import logged, retried
+
+traced = logged
+
+
+def retry(fn):
+    return print
+
+
+@logged if decorators.HANDLERS else functools.cache
+def either(url):
+    return requests.get(url, timeout=5)
+
+
+@logged()
+def called_too_often(url):
+    return requests.get(url, timeout=5)
+
+
+@retried
+def not_called(url):
+    return requests.get(url, timeout=5)
+
+
+@patched.traced
+def rebound(url):
+    return requests.get(url, timeout=5)
+
+
+@retry
+def own_retry(url):
+    return requests.get(url, timeout=5)
+
+
+@traced
+def assigned(url):
+    return requests.get(url, timeout=5)
+
+
+@logged
+@functools.cache
+def cached(url):
+    return requests.get(url, timeout=5)
+
+
+try:
+    import uvloop
+finally:
+
+    @logged
+    def in_a_finally(url):
+        return requests.get(url, timeout=5)
+
+
+async def handler(url):
+    either(url)  # heuristic EFF101
+    called_too_often(url)  # heuristic EFF101
+    not_called(url)  # heuristic EFF101
+    rebound(url)  # heuristic EFF101
+    own_retry(url)  # heuristic EFF101
+    assigned(url)  # exact EFF101
+    cached(url)  # heuristic EFF101
+    in_a_finally(url)  # heuristic EFF101
+"#;
+    const PATCHED: &str = "def traced(fn):\n    def wrapper(*args):\n        return fn(*args)\n\n    return wrapper\n";
+    const PATCHES: &str = "from app import patched\n\npatched.traced = print\n";
+    check(
+        "deco_uses",
+        "EFF101",
+        &[
+            ("app/decorators.py", DECORATORS),
+            ("app/patched.py", PATCHED),
+            ("app/patches.py", PATCHES),
+            ("app/views.py", USES),
+        ],
+    );
+}
+
+/// The function runs on another loop's thread: only the wait in its own body is reported, as
+/// before.
+#[test]
+fn a_decorator_running_a_coroutine_on_a_worker_adds_no_report() {
+    const CONCURRENT: &str = r#"import asyncio
+import inspect
+import time
+
+
+def concurrent(fn):
+    if inspect.iscoroutinefunction(fn):
+        async def _concurrent(*args):
+            def run():
+                loop = asyncio.new_event_loop()
+                loop.run_until_complete(fn(*args))
+                loop.close()
+
+            await asyncio.get_running_loop().run_in_executor(None, run)
+    else:
+        async def _concurrent(*args):
+            def run():
+                fn(*args)
+
+            await asyncio.get_running_loop().run_in_executor(None, run)
+
+    return _concurrent
+
+
+@concurrent
+async def request(flow) -> None:
+    time.sleep(5)  # exact EFF101
+
+
+async def handler(flow) -> None:
+    await request(flow)
+"#;
+    check("deco_worker", "EFF101", &[("app/proxy.py", CONCURRENT)]);
+}
+
+/// The scope holding a `def` evaluates its decorators, when it runs the `def`: where a class body,
+/// a function around it, or a second statement of the module binds the name, before or after,
+/// another object may decorate.
+#[test]
+fn a_decorator_name_bound_again_leaves_the_report_heuristic() {
+    const HEAD: &str = "from contextlib import nullcontext\n\nimport requests\nfrom tenacity import retry\n\n\ndef skip(fn):\n    return print\n\n\n";
+    const FETCH: &str =
+        "    @NAME\n    def fetch(url):\n        return requests.get(url, timeout=5)\n";
+    let in_class = |binds: &str| format!("class C:\n{binds}\n{FETCH}");
+    let in_function = |around: &str| {
+        let class = in_class("").replace('\n', "\n    ");
+        format!(
+            "{around}\n    {class}\n    async def handler(url):\n        CALL\n\n    return handler\n"
+        )
+    };
+    let shapes = [
+        ("read_from_the_module", in_class(""), "exact"),
+        (
+            "in_a_class_of_a_function",
+            in_function("def make():"),
+            "exact",
+        ),
+        (
+            "in_another_class",
+            format!(
+                "class Other:\n    def NAME(fn):\n        return print\n\n\n{}",
+                in_class("")
+            ),
+            "exact",
+        ),
+        ("an_assignment", in_class("    NAME = skip"), "heuristic"),
+        (
+            "a_method",
+            in_class("    def NAME(fn):\n        return print"),
+            "heuristic",
+        ),
+        (
+            "a_loop",
+            in_class("    for NAME in [skip]:\n        pass"),
+            "heuristic",
+        ),
+        (
+            "a_walrus",
+            in_class("    if (NAME := skip):\n        pass"),
+            "heuristic",
+        ),
+        (
+            "a_manager",
+            in_class("    with nullcontext(skip) as NAME:\n        pass"),
+            "heuristic",
+        ),
+        (
+            "a_pattern",
+            in_class("    match skip:\n        case NAME:\n            pass"),
+            "heuristic",
+        ),
+        (
+            "a_global",
+            in_class("    global NAME\n    NAME = skip"),
+            "heuristic",
+        ),
+        (
+            "a_parameter_around",
+            in_function("def make(NAME):"),
+            "heuristic",
+        ),
+        (
+            "a_module_walrus",
+            format!("if (NAME := skip):\n    pass\n\n\n{}", in_class("")),
+            "heuristic",
+        ),
+        (
+            "a_store_in_a_function",
+            format!(
+                "def swap():\n    global NAME\n    NAME = skip\n\n\nswap()\n\n\n{}",
+                in_class("")
+            ),
+            "heuristic",
+        ),
+    ];
+    for name in ["retry", "staticmethod"] {
+        for (shape, class, tier) in &shapes {
+            // The module binds no `staticmethod` of its own there: the name is unknown.
+            let class = class.replace("NAME", name);
+            let call = format!("C.fetch(url)  # {tier} EFF101");
+            let views = if class.contains("CALL") {
+                format!("{HEAD}{}", class.replace("CALL", &call))
+            } else {
+                format!("{HEAD}{class}\n\nasync def handler(url):\n    {call}\n")
+            };
+            check(
+                &format!("deco_{name}_{shape}"),
+                "EFF101",
+                &[("app/views.py", &views)],
+            );
+        }
+    }
+    // An attribute, a keyword and a string read no name of the module.
+    let not_read = "import requests\nimport tenacity\nfrom django.db import transaction\nfrom tenacity import retry\n\nstop = using = replica = 1\n\n\nclass C:\n    @tenacity.retry(stop = tenacity.stop_never)\n    def fetch(self, url):\n        return requests.get(url, timeout=5)\n\n    @transaction.atomic(using=\"replica-db\")\n    def ask(self, url):\n        return requests.get(url, timeout=5)\n\n\nstop = using = replica = 2\n\n\nasync def handler(c: C, url):\n    c.fetch(url)  # exact EFF101\n    c.ask(url)  # exact EFF101\n";
+    check("deco_not_read", "EFF101", &[("app/views.py", not_read)]);
+    let imported_after = "from functools import cache as retry\n\nimport requests\n\n\n@retry\ndef fetch(url):\n    return requests.get(url, timeout=5)\n\n\nfrom tenacity import retry\n\n\nasync def handler(url):\n    fetch(url)  # heuristic EFF101\n    fetch(url)  # heuristic EFF101\n";
+    check(
+        "deco_imported_after",
+        "EFF101",
+        &[("app/views.py", imported_after)],
+    );
+}
+
+/// A name of the module may hold the decorator a call makes, or an option of one. Where a function
+/// binds the name again before the `def` runs, it holds another object.
+#[test]
+fn a_decorator_held_by_a_name_is_followed_when_the_name_is_bound_once() {
+    const SWAP: &str = "\n\ndef swap():\n    global NAME\n    NAME = skip\n\n\nswap()\n";
+    let made = "patient = backoff.on_exception(backoff.expo, OSError, max_tries=TRIES)\n";
+    let again = "again = patient\n";
+    for (shape, held, name, tier) in [
+        ("once", made.to_owned(), "patient", "exact"),
+        (
+            "swapped",
+            format!("{made}{}", SWAP.replace("NAME", "patient")),
+            "patient",
+            "heuristic",
+        ),
+        (
+            "copied_after_the_swap",
+            format!("{made}{}{again}", SWAP.replace("NAME", "patient")),
+            "again",
+            "heuristic",
+        ),
+        (
+            "copy_swapped",
+            format!("{made}{again}{}", SWAP.replace("NAME", "again")),
+            "again",
+            "heuristic",
+        ),
+        (
+            "option_swapped",
+            format!("{}{made}", SWAP.replace("NAME", "TRIES")),
+            "patient",
+            "heuristic",
+        ),
+    ] {
+        let views = format!(
+            "import backoff\nimport requests\n\nTRIES = 3\n\n\ndef skip(fn):\n    return print\n\n\n{held}\n\n@{name}\ndef fetch(url):\n    return requests.get(url, timeout=5)\n\n\nasync def handler(url):\n    fetch(url)  # {tier} EFF101\n"
+        );
+        check(
+            &format!("deco_held_{shape}"),
+            "EFF101",
+            &[("app/views.py", &views)],
+        );
+    }
+    // The same holds for a copy that another module makes.
+    for (shape, swap, tier) in [
+        ("imported_copy", String::new(), "exact"),
+        (
+            "imported_copy_after_the_swap",
+            SWAP.replace("NAME", "patient"),
+            "heuristic",
+        ),
+    ] {
+        let helpers = format!(
+            "from tenacity import retry as patient\n\n\ndef skip(fn):\n    return print\n{swap}\n\nagain = patient\n"
+        );
+        let views = format!(
+            "import requests\n\nfrom app.helpers import again\n\n\n@again\ndef fetch(url):\n    return requests.get(url, timeout=5)\n\n\nasync def handler(url):\n    fetch(url)  # {tier} EFF101\n"
+        );
+        check(
+            &format!("deco_held_{shape}"),
+            "EFF101",
+            &[("app/helpers.py", &helpers), ("app/views.py", &views)],
+        );
+    }
+}
+
+/// `@d` calls `d`: what the name is follows the imports as it does for any other call.
+#[test]
+fn a_decorator_is_resolved_as_the_callee_of_a_call() {
+    const RUNS: &str =
+        "def NAME(fn):\n    def wrapper(*a):\n        return fn(*a)\n    return wrapper\n";
+    const SKIPS: &str = "def NAME(fn):\n    return print\n";
+    let other = "def other(fn):\n    return print\n";
+    let views = |imports: &str, name: &str, tier: &str| {
+        format!(
+            "{imports}\n\nimport requests\n\n\n@{name}\ndef fetch(url):\n    return requests.get(url, timeout=5)\n\n\nasync def handler(url):\n    fetch(url)  # {tier} EFF101\n"
+        )
+    };
+    let logged = |text: &str| text.replace("NAME", "logged");
+    let retry = |text: &str| text.replace("NAME", "retry");
+    let import = "from app.logged import logged\n";
+    let star = "from app.helpers import *\n";
+    let (runs, skips) = (logged(RUNS), logged(SKIPS));
+    let shapes = [
+        (
+            "a_star_after",
+            format!("{import}{star}"),
+            "logged",
+            &skips,
+            "heuristic",
+        ),
+        (
+            "a_star_before",
+            format!("{star}{import}"),
+            "logged",
+            &skips,
+            "heuristic",
+        ),
+        (
+            "a_star_of_others",
+            format!("{import}{star}"),
+            "logged",
+            &other.to_owned(),
+            "heuristic",
+        ),
+        ("a_star_alone", star.to_owned(), "logged", &runs, "exact"),
+        (
+            "a_star_alone_skipping",
+            star.to_owned(),
+            "logged",
+            &skips,
+            "heuristic",
+        ),
+        (
+            "a_star_of_a_library",
+            format!("{import}from tkinter import *\n"),
+            "logged",
+            &runs,
+            "heuristic",
+        ),
+        (
+            "two_statements",
+            format!("{import}from app.helpers import logged\n"),
+            "logged",
+            &skips,
+            "heuristic",
+        ),
+        (
+            "a_name_bound_to_itself_below_a_star",
+            format!("{import}{star}logged = logged\n"),
+            "logged",
+            &skips,
+            "heuristic",
+        ),
+        (
+            "an_alias_below_a_star",
+            format!("{import}{star}traced = logged\n"),
+            "traced",
+            &skips,
+            "heuristic",
+        ),
+        (
+            "an_alias_above_a_star",
+            format!("{import}traced = logged\n{star}"),
+            "traced",
+            &skips,
+            "heuristic",
+        ),
+        (
+            "an_alias_of_a_name_bound_again",
+            format!("{import}traced = logged\nlogged = print\n"),
+            "traced",
+            &skips,
+            "heuristic",
+        ),
+        (
+            "an_alias_of_the_first_of_two_imports",
+            format!("from app.helpers import logged\ntraced = logged\n{import}"),
+            "traced",
+            &skips,
+            "heuristic",
+        ),
+        (
+            "an_alias",
+            format!("{import}traced = logged\n"),
+            "traced",
+            &skips,
+            "exact",
+        ),
+        (
+            "through_the_module",
+            "from app import logged, helpers\n".to_owned(),
+            "helpers.logged",
+            &runs,
+            "exact",
+        ),
+    ];
+    for (shape, imports, name, helpers, tier) in &shapes {
+        check(
+            &format!("deco_callee_{shape}"),
+            "EFF101",
+            &[
+                ("app/logged.py", &runs),
+                ("app/helpers.py", helpers),
+                ("app/views.py", &views(imports, name, tier)),
+            ],
+        );
+    }
+    // A module of the project under the name of a library is the project's.
+    for (own, tier) in [(retry(RUNS), "exact"), (retry(SKIPS), "heuristic")] {
+        let text = views("from tenacity import retry\n", "retry", tier);
+        let files = [("tenacity.py", own.as_str()), ("app/views.py", &text)];
+        check(&format!("deco_own_library_{tier}"), "EFF101", &files);
+    }
+    let local = format!(
+        "{import}\nimport requests\n\n\ndef make():\n    from tenacity import retry as logged\n\n    @logged\n    def fetch(url):\n        return requests.get(url, timeout=5)\n\n    async def handler(url):\n        fetch(url)  # exact EFF101\n\n    return handler\n"
+    );
+    check(
+        "deco_local_import",
+        "EFF101",
+        &[("app/logged.py", &skips), ("app/views.py", &local)],
+    );
+}
+
+/// A class with a `property` of its own leaves the builtin to the others.
+#[test]
+fn a_property_of_one_class_hides_the_builtin_there_only() {
+    const VIEWS: &str = r#"import requests
+
+
+class Quiet:
+    def property(fn):
+        return fn
+
+    @property
+    def status(self):
+        return requests.get("https://example.com", timeout=5)
+
+
+class Client:
+    @property
+    def status(self):
+        return requests.get("https://example.com", timeout=5)
+
+
+async def handler(client: Client, quiet: Quiet):
+    client.status  # exact EFF101
+    quiet.status  # heuristic EFF101
+"#;
+    check("deco_own_property", "EFF101", &[("app/views.py", VIEWS)]);
+}
+
+/// The forms the documentation of tenacity, backoff and stamina gives: exception classes of other
+/// libraries and of the project, predicates, logging, and two decorators on one function.
+#[test]
+fn the_usual_forms_of_the_retry_libraries_are_followed() {
+    const CLIENT: &str = r#"import datetime as dt
+import logging
+
+import backoff
+import requests
+import stamina
+from tenacity import before_sleep_log, retry, retry_if_exception_type, stop_after_attempt
+
+logger = logging.getLogger(__name__)
+
+
+class NotReady(Exception):
+    pass
+
+
+def fatal_code(error):
+    return 400 <= error.response.status_code < 500
+
+
+@retry(
+    retry=retry_if_exception_type((requests.ConnectionError, NotReady)),
+    stop=stop_after_attempt(3),
+    before_sleep=before_sleep_log(logger, logging.WARNING),
+)
+def with_tenacity():
+    return requests.get("https://example.com", timeout=5)
+
+
+@backoff.on_exception(
+    backoff.expo, requests.exceptions.RequestException, max_time=300, giveup=fatal_code
+)
+def with_backoff():
+    return requests.get("https://example.com", timeout=5)
+
+
+@backoff.on_predicate(backoff.fibo, lambda found: found == [], max_value=13)
+@backoff.on_exception(backoff.expo, requests.exceptions.Timeout, max_time=300)
+def polled():
+    return requests.get("https://example.com", timeout=5)
+
+
+@stamina.retry(on=requests.HTTPError, attempts=3, timeout=dt.timedelta(seconds=10))
+def with_stamina():
+    return requests.get("https://example.com", timeout=5)
+
+
+class Client:
+    @backoff.on_exception(backoff.expo, NotReady, jitter=None)
+    def fetch(self):
+        return requests.get("https://example.com", timeout=5)
+
+
+async def handler():
+    with_tenacity()  # exact EFF101
+    with_backoff()  # exact EFF101
+    polled()  # exact EFF101
+    with_stamina()  # exact EFF101
+    Client().fetch()  # exact EFF101
+"#;
+    const JOBS: &str = r#"import backoff
+import httpx
+import stamina
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from tenacity import retry, retry_if_exception_type
+
+
+@retry(retry=retry_if_exception_type(httpx.HTTPError))
+async def with_tenacity(db: AsyncSession, key: int):
+    await db.execute(select(key))
+
+
+@backoff.on_exception(backoff.expo, httpx.HTTPError, max_tries=3)
+async def with_backoff(db: AsyncSession, key: int):
+    await db.execute(select(key))
+
+
+@stamina.retry(on=(httpx.HTTPError, OSError), attempts=3)
+async def with_stamina(db: AsyncSession, key: int):
+    await db.execute(select(key))
+
+
+async def run(db: AsyncSession, keys: list[int]):
+    for key in keys:
+        await with_tenacity(db, key)  # exact EFF103
+    for key in keys:
+        await with_backoff(db, key)  # exact EFF103
+    for key in keys:
+        await with_stamina(db, key)  # exact EFF103
+"#;
+    check("deco_usual", "EFF101", &[("app/client.py", CLIENT)]);
+    check("deco_usual_async", "EFF103", &[("app/jobs.py", JOBS)]);
+}
+
+/// An option a library decorator uses before it runs the function is a literal, or a call or a
+/// name of the library itself: anything else may be code that changes what the library does. One
+/// it uses only after the first run holds any value, but for `retry` of tenacity, which is handed
+/// the state of the call and may set a result there.
+#[test]
+fn a_library_decorator_is_followed_with_options_that_let_the_function_run() {
+    const HEAD: &str = r#"import functools
+import logging
+import time
+
+import backoff
+import requests
+import stamina
+import tenacity
+from django.db import transaction
+from opentelemetry import trace
+from tenacity import before_log, retry, retry_if_exception, stop_after_attempt, stop_any, wait_fixed
+
+tracer = trace.get_tracer(__name__)
+logger = logging.getLogger(__name__)
+OPTIONS = {}
+wait_longer = backoff.expo
+
+
+class SwitchToMemory:
+    def __call__(self, state):
+        state.kwargs["wait"] = 0
+
+
+def seen(state):
+    state.kwargs["wait"] = 0
+
+
+"#;
+    let forms = [
+        ("retry", "exact"),
+        ("retry()", "exact"),
+        ("tenacity.retry", "exact"),
+        (
+            "retry(stop=stop_after_attempt(3), wait=wait_fixed(1), reraise=True)",
+            "exact",
+        ),
+        (
+            "tenacity.retry(stop=stop_any(tenacity.stop_after_attempt(max_attempt_number=3)), wait=tenacity.wait_none())",
+            "exact",
+        ),
+        ("retry(before=None, retry=tenacity.retry_always)", "exact"),
+        ("retry(retry=seen)", "heuristic"),
+        ("retry(retry=lambda state: False)", "heuristic"),
+        ("retry(retry=retry_if_exception(seen))", "exact"),
+        ("retry(retry=retry_if_exception(seen) | seen)", "heuristic"),
+        ("retry(retry=seen & retry_if_exception(seen))", "heuristic"),
+        (
+            "retry(retry=retry_if_exception(seen) | tenacity.retry_unless_exception_type(KeyError))",
+            "exact",
+        ),
+        (
+            "retry(retry=tenacity.retry_any(retry_if_exception(seen), tenacity.retry_if_result(seen)))",
+            "exact",
+        ),
+        (
+            "retry(retry=tenacity.retry_any(retry_if_exception(seen), seen))",
+            "heuristic",
+        ),
+        ("transaction.atomic", "exact"),
+        ("transaction.atomic(using=\"replica\")", "exact"),
+        ("functools.wraps(seen)", "exact"),
+        ("functools.wraps", "heuristic"),
+        ("retry(retry_error_callback=seen)", "heuristic"),
+        ("retry(retry_error_callback=None)", "heuristic"),
+        ("retry(sleep=tenacity.nap.sleep)", "heuristic"),
+        ("retry(stop_after_attempt(3))", "heuristic"),
+        ("retry(before=before_log(None, 10))", "exact"),
+        (
+            "retry(before=before_log(logger, logging.DEBUG))",
+            "heuristic",
+        ),
+        ("retry(before=seen)", "heuristic"),
+        ("retry(stop=stop_any(SwitchToMemory()))", "exact"),
+        ("retry(stop=OPTIONS.stop, enabled=OPTIONS)", "exact"),
+        ("retry(wait=lambda state: seen(state))", "exact"),
+        ("retry(wait=wait_fixed(1) + wait_fixed(2))", "exact"),
+        (
+            "retry(retry=tenacity.retry_if_exception_type(requests.ConnectionError))",
+            "exact",
+        ),
+        ("retry(**OPTIONS)", "heuristic"),
+        (
+            "(retry)(retry_error_callback=print, stop=stop_after_attempt(1))",
+            "heuristic",
+        ),
+        ("retry(stop=stop_after_attempt(1))(print)", "heuristic"),
+        ("transaction.atomic(\"replica\", savepoint=False)", "exact"),
+        ("transaction.atomic(using=OPTIONS)", "heuristic"),
+        (
+            "backoff.on_exception(wait_longer, (OSError, KeyError), max_tries=3, giveup=seen)",
+            "exact",
+        ),
+        (
+            "backoff.on_exception(wait_gen=backoff.constant, exception=OSError, interval=1)",
+            "exact",
+        ),
+        ("backoff.on_exception(seen, OSError)", "heuristic"),
+        (
+            "backoff.on_exception(backoff.expo, OSError, max_time=seen)",
+            "heuristic",
+        ),
+        (
+            "backoff.on_exception(backoff.expo, OSError, raise_on_giveup=False)",
+            "heuristic",
+        ),
+        (
+            "backoff.on_predicate(backoff.runtime, value=lambda found: found.wait)",
+            "heuristic",
+        ),
+        ("backoff.on_predicate", "heuristic"),
+        ("stamina.retry(on=seen, wait_max=OPTIONS)", "exact"),
+        ("stamina.retry(on=OSError, attempts=OPTIONS)", "heuristic"),
+        ("tracer.start_as_current_span(\"nap\")", "heuristic"),
+    ];
+    for (at, (decorator, tier)) in forms.iter().enumerate() {
+        let views = format!(
+            "{HEAD}@{decorator}\ndef nap():\n    time.sleep(1)\n\n\nasync def handler():\n    nap()  # {tier} EFF101\n"
+        );
+        check(
+            &format!("deco_form_{at}"),
+            "EFF101",
+            &[("app/views.py", &views)],
+        );
+    }
+}

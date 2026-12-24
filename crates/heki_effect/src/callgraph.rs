@@ -22,8 +22,8 @@ use crate::{
     GuardTest, InputGuard, Keep, KeptBy, LocalOrigins, MayGiven, Need, NewArg, NewCond, NewFrom,
     NewKind, Origins, PROVIDED_CHAIN_LIMIT, PROVIDED_LIMIT, ParamCall, ParamChange, Prior,
     ProjectIndex, ProtectedReturn, ReturnsHolding, ReturnsNew, Runner, SharedChain, SharedState,
-    SiteRole, Slot, TypedFieldWriteSite, UnresolvedWriteSite, WayFact, WriteKind, cache_flow,
-    readonly,
+    SiteRole, Slot, ThroughDecorators, TypedFieldWriteSite, UnresolvedWriteSite, WayFact,
+    WriteKind, cache_flow, readonly,
 };
 use heki_ast::Span;
 use heki_ir::walk::{Answer, Budget, Join, Metered, Sparse, fixpoint};
@@ -1275,7 +1275,7 @@ fn through_hand_ons(
                             && theirs.on_every_return
                             && callees.len() == 1
                             && site.complete
-                            && !callee.decorator_may_replace,
+                            && !callee.decorator_may_replace(),
                         handed_on: None,
                     };
                     match &mut joined {
@@ -1699,7 +1699,7 @@ fn instance_facts_at<'i>(
     (binds_instance
         && (callee.binds_self() || callee.owner_class_qualname.is_none())
         && runs_at_call(callee, site)
-        && !callee.decorator_may_replace
+        && !callee.decorator_may_replace()
         && !in_scc(&bc.callee))
     .then_some(callee)
 }
@@ -1823,7 +1823,7 @@ fn self_call_targets<'i, 's>(
                 callee.binds_self()
                     && !in_scc(&bc.callee)
                     && runs_at_call(callee, site)
-                    && !callee.decorator_may_replace
+                    && !callee.decorator_may_replace()
             }),
         ));
     }
@@ -1958,7 +1958,7 @@ impl ProjectIndex {
                 continue;
             }
             let as_written = runs_at_call(callee, site)
-                && !callee.decorator_may_replace
+                && !callee.decorator_may_replace()
                 && !callee.must_exec.as_ref().is_some_and(|m| m.bound_twice);
             if !as_written {
                 return None;
@@ -2282,22 +2282,22 @@ fn target_steps<G: FnMut(MustGap) -> ControlFlow<()>>(
                     }
                     continue;
                 }
-                if callee.is_some_and(|c| c.decorator_may_replace)
+                if callee.is_some_and(|c| c.through_decorators == ThroughDecorators::MayReplace)
                     && steps.stops_at(MustGap::Decorated(key()))
                 {
                     return None;
                 }
-                // A summary without facts has none.
                 let must = callee.and_then(|c| c.must_exec.as_deref());
-                // The chain, and the calls the callee's own implementations end in when they
-                // differ.
+                let as_written = callee.is_some_and(|c| !c.decorator_may_replace());
+                // The chain, and the calls the callee's implementations end in when they differ.
                 let found = match must.and_then(|m| Some((m.chain(e)?, m))) {
                     Some((chain, m)) => {
                         let ends = m.alternatives.get(&e).map_or(&[][..], Vec::as_slice);
                         Some((Vec::new(), chain, ends))
                     }
+                    // A decorator may hand the body other arguments than the call binds.
                     None => must
-                        .filter(|m| !m.bound_twice)
+                        .filter(|m| !m.bound_twice && as_written)
                         .and_then(|m| given_chain(m, e, bc, caller_binds))
                         .map(|(needs, g)| (needs, g.chain.as_slice(), g.witnesses.as_slice())),
                 };

@@ -126,7 +126,7 @@ It does not report:
 - functions decorated to run on a thread: `@sync_to_async` (also as a factory,
   `@sync_to_async(thread_sensitive=False)`), `channels`' `@database_sync_to_async`, `@asyncify`,
   and any decorator declared with `offloads-blocking-arg = 0`. `@d def f` is `f = d(f)`, so
-  calling `f` calls `d(f)`. Other decorators (`functools.wraps` wrappers) are followed.
+  calling `f` calls `d(f)`. A wrapper that calls the function itself is followed.
 - generators that leave the `async def` without being iterated there: returned, stored, or
   handed to a call that is not a consuming one, such as `StreamingResponse(rows())` or
   `iterate_in_threadpool(rows())` (whatever iterates them later, often a thread pool, is not
@@ -248,10 +248,32 @@ Each step of the chain is established, not assumed:
   `super()` read is in (a class finding a class attribute, a method, a value stored on the class
   outside its body, or nothing instead, a base heki does not know before the getter,
   `__getattribute__`, or a metaclass heki does not know leaves the read not followed). A
-  decorator other than `staticmethod`, `classmethod`, `property`, `abstractmethod`, `override`,
-  or `final` may not run the body, and is not followed, each known by what its name is bound to
-  in the decorated function's module (the builtins, `abc`, `typing`, or `typing_extensions`: a
-  `final` the project defines or imports from elsewhere is another). A function defined twice
+  decorated function is followed where each of its decorators is one of these. The name of a decorator,
+  and each name in its options, is resolved like the callee of any other call, in the scope that holds
+  the `def`. It has one binding there: a second statement that binds it, or a star import in the module
+  beside the statement that does, leaves the decorator not followed. So does a second binding of a name of
+  the module that holds the decorator (`patient = retry(...)`, then `@patient`):
+  - `staticmethod`, `classmethod`, `property`, `abstractmethod`, `override`, `final`, and
+    `functools.wraps(...)`.
+  - A function of the project, `def logged(fn)`, that returns one function it defines, which calls `fn` on
+    every path to a return. For an `async def`, that function awaits the call on every path, or is a plain
+    one that returns the coroutine. `logged` has no decorator, and the function it returns none but
+    `functools.wraps(fn)`.
+  - `tenacity.retry`, `backoff.on_exception`, `backoff.on_predicate`, `stamina.retry`, and Django's
+    `transaction.atomic`. An option the library uses before it calls the function is a literal, or a name
+    or a call of the same library: `before=` of tenacity, `attempts=` of stamina, `max_tries=`,
+    `max_time=`, and the wait generator of backoff with its options (`backoff.expo, base=3`), and each
+    option of `atomic`. An option it uses only after the first attempt may be anything, such as the
+    exception classes, `stop=`, `giveup=`, or `on_backoff=`. `retry=` of tenacity is a name or a call of
+    tenacity (`retry_if_exception_type(NotReady)`, `retry_if_exception(is_transient)`), or some of them
+    joined with `|`, `&`, `retry_any`, or `retry_all`: a function given there itself may set the result of
+    the call. A decorator called with another option is not followed: `sleep=` or `retry_error_callback=`
+    of tenacity, `raise_on_giveup=` of backoff, or the `value=` of `backoff.runtime`.
+
+  Beside one of the last two kinds, `staticmethod`, `classmethod`, and `property` are on the list as the
+  outermost decorator only. What such a call passes decides nothing: a connection to the path the caller gives stays
+  heuristic. Any other decorator may not run the body, and is not followed. Neither is a pydantic
+  validator, which a construction may leave out. A function defined twice
   is not followed, and neither is a function, class, or method whose name the project binds to another
   object (assumption R1: a name its module body or class body binds last to one named object on
   every path is that object): another store or a `del` of the name in its module (also on a

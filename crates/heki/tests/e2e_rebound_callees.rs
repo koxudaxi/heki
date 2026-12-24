@@ -2634,7 +2634,7 @@ async def build() -> None:
 
 
 async def traced_fetch(c: Client) -> None:
-    c.traced_fetch()  # EFF101 [heuristic] decorated
+    c.traced_fetch()  # EFF101
 
 
 async def sealed(s: Sealed) -> None:
@@ -2651,8 +2651,8 @@ def cached(c: Client) -> None:
 /// `typing.final` and `typing.override` (also of `typing_extensions`, and through a module
 /// alias) only set `__final__` or `__override__` on what they are handed and return it: on a
 /// method, a class method, a class, beside each other, and beside a `functools` cache, the call
-/// runs the function as defined and the cache keeps its results. A decorator outside them
-/// leaves the target open. No rule reports the attribute they set.
+/// runs the function as defined and the cache keeps its results. No rule reports the attribute
+/// they set.
 #[test]
 fn final_and_override_return_what_they_decorate() {
     let files = [("pkg/marked.py", MARKED), ("pkg/app.py", MARKED_CALLS)];
@@ -3644,5 +3644,60 @@ fn ordinary_instance_fields_named_code_or_bases_keep_typing_and_contracts() {
     assert!(
         found.iter().all(|d| d["rule_code"] != "EFF101"),
         "rebound instance field `__code__` must not produce an exact EFF101: {stdout}"
+    );
+}
+
+/// A class constructed under a copy of its name is the class the copied name is bound to once.
+/// One a function binds again before the copy is taken may give another class.
+#[test]
+fn a_class_made_under_a_copy_of_its_name_is_exact_where_each_name_is_bound_once() {
+    const JOBS: &str = r#"import time
+
+
+class Job:
+    def run(self):
+        time.sleep(1)
+
+
+class Quiet(Job):
+    def run(self):
+        return None
+
+
+Held = Job
+Kept = Held
+Current = Job
+
+
+def swap():
+    global Current
+    Current = Quiet
+
+
+swap()
+Taken = Current
+
+
+async def here():
+    Kept().run()  # exact EFF101
+
+
+async def taken_here():
+    Taken().run()  # heuristic EFF101
+"#;
+    const USE: &str = r#"from app.jobs import Kept, Taken
+
+
+async def imported():
+    Kept().run()  # exact EFF101
+
+
+async def taken_imported():
+    Taken().run()  # heuristic EFF101
+"#;
+    common::check_tiers(
+        "rebound_class_copies",
+        "EFF101",
+        &[("app/jobs.py", JOBS), ("app/use.py", USE)],
     );
 }

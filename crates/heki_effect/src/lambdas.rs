@@ -493,35 +493,36 @@ fn subscripted_class(
 /// length per call.
 const MAX_CALLEE_NAMES: usize = 16;
 
-/// The dotted name the value `v` of the function `shape` reads: a name it loads as a global (or
-/// as a name of a class body), a variable of the module body, whose variables are its globals,
-/// and attributes of one, at most [`MAX_CALLEE_NAMES`] of them.
-pub(crate) fn dotted_name(shape: &FnShape<'_>, module_body: bool, v: VarId) -> Option<String> {
-    let mut attrs: Vec<&str> = Vec::new();
+/// The value the attributes `v` is read through start from, and those attributes in the order
+/// they are read, none for a value that is no attribute: fewer than [`MAX_CALLEE_NAMES`].
+pub(crate) fn name_path<'f>(shape: &FnShape<'f>, v: VarId) -> Option<(VarId, Vec<&'f str>)> {
+    let mut attrs = Vec::new();
     let mut v = v;
-    loop {
+    while let Some(InstKind::AttrLoad { obj, attr, .. }) =
+        shape.inst(shape.copy_root(v)).map(|i| &i.kind)
+    {
+        attrs.push(attr.as_str());
+        v = *obj;
         if attrs.len() >= MAX_CALLEE_NAMES {
             return None;
         }
-        let root = shape.copy_root(v);
-        match shape.inst(root).map(|i| &i.kind) {
-            Some(InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. }) => {
-                attrs.push(name);
-                break;
-            }
-            Some(InstKind::AttrLoad { obj, attr, .. }) => {
-                attrs.push(attr);
-                v = *obj;
-            }
-            _ if module_body => {
-                attrs.push(shape.f.var_name(v).or_else(|| shape.f.var_name(root))?);
-                break;
-            }
-            _ => return None,
-        }
     }
     attrs.reverse();
-    Some(attrs.join("."))
+    Some((v, attrs))
+}
+
+/// The dotted name the value `v` of the function `shape` reads: a name it loads as a global (or
+/// as a name of a class body), a variable of the module body, whose variables are its globals,
+/// and attributes of one ([`name_path`]).
+pub(crate) fn dotted_name(shape: &FnShape<'_>, module_body: bool, v: VarId) -> Option<String> {
+    let (v, attrs) = name_path(shape, v)?;
+    let root = shape.copy_root(v);
+    let name = match shape.inst(root).map(|i| &i.kind) {
+        Some(InstKind::LoadGlobal { name, .. } | InstKind::LoadName { name, .. }) => name,
+        _ if module_body => shape.f.var_name(v).or_else(|| shape.f.var_name(root))?,
+        _ => return None,
+    };
+    Some([&[name], &attrs[..]].concat().join("."))
 }
 
 /// The types of the parameters of each lambda of `lambdas` that a passed-to table of `scopes`

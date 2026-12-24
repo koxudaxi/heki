@@ -4,7 +4,8 @@
 //! project defines, or one of another library, may replace the function. Any decorator the
 //! table does not name may replace the function, so a premise it touches is open.
 
-use crate::ModuleDecls;
+use crate::{EffectSummary, ModuleDecls};
+use serde::{Deserialize, Serialize};
 
 /// One decorator heki knows, and which premises about the function it keeps.
 pub(crate) struct Decorator {
@@ -25,6 +26,15 @@ pub(crate) struct Decorator {
     /// Every call runs the body and returns what it returns, a new object each time
     /// ([`keeps_returned_value`]); a cache hands out one object instead.
     pub keeps_return: bool,
+    /// A call that returns has run the body on the caller's thread (awaited it, in the caller's
+    /// task, for a coroutine function) at least once, when the decorator is called with these
+    /// options (words, one by position under its index) and those of `any_value` only. The library
+    /// uses these before it runs the body, or to decide what the call returns. `None`: it may not
+    /// have.
+    pub runs: Option<&'static str>,
+    /// The options that let the body run whatever they hold: the library uses them after the first
+    /// run, or tests only whether they are true.
+    pub any_value: &'static str,
     /// Reading the attribute on an instance runs the function (a getter).
     pub getter: bool,
     /// A `functools` cache beside it still keeps the function's own results (`MUT114`): it
@@ -38,6 +48,40 @@ pub(crate) struct Decorator {
     /// It hands what it decorates to code heki does not see, which calls it on its own: pytest
     /// runs a fixture for the tests that request it.
     pub hands_on: bool,
+}
+
+impl Decorator {
+    /// Whether what it gives is no function, but an object a read of the attribute binds:
+    /// anything written above it is handed that object.
+    pub(crate) fn gives_descriptor(&self) -> bool {
+        self.getter || matches!(self.name, "staticmethod" | "classmethod")
+    }
+}
+
+/// What the decorators of a function leave of a call of it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ThroughDecorators {
+    /// Each hands out what the body returns, each time ([`keeps_returned_value`]).
+    #[default]
+    AsWritten,
+    /// A call that returns has run the body ([`Decorator::runs`]), and may return another object,
+    /// or have run it with other arguments (a retry, a logging wrapper).
+    RunsBody,
+    /// The body may not run, or not there.
+    MayReplace,
+}
+
+impl ThroughDecorators {
+    pub(crate) fn is_as_written(&self) -> bool {
+        matches!(self, Self::AsWritten)
+    }
+}
+
+impl EffectSummary {
+    /// Whether a call may skip the body or return another object than the body does.
+    pub fn decorator_may_replace(&self) -> bool {
+        !self.through_decorators.is_as_written()
+    }
 }
 
 /// What a decorator of the table reads of annotations: a different annotation elsewhere changes
@@ -58,104 +102,103 @@ pub(crate) enum ReadsAnnotations {
 /// (`__override__`, `__final__`) and return it; `typing_extensions` defines the same functions.
 const TYPING: &[&str] = &["typing", "typing_extensions"];
 
+/// Every premise kept: a call runs the body with the call's arguments and returns its result.
+const KEEPS: Decorator = Decorator {
+    name: "",
+    modules: None,
+    keeps_call: true,
+    keeps_arguments: true,
+    keeps_return: true,
+    runs: Some(""),
+    any_value: "",
+    getter: false,
+    beside_cache: false,
+    annotations: ReadsAnnotations::Nothing,
+    takes_arguments: false,
+    hands_on: false,
+};
+
+/// No premise kept.
+const REPLACES: Decorator = Decorator {
+    keeps_call: false,
+    keeps_arguments: false,
+    keeps_return: false,
+    runs: None,
+    ..KEEPS
+};
+
+/// A retry, which calls the function at least once, with the options of backoff. `on_exception`
+/// raises when it gives up, but with `raise_on_giveup=False` returns `None`, and `backoff.runtime`
+/// has its `value` called before the function is.
+const RETRIES: Decorator = Decorator {
+    modules: Some(&["backoff"]),
+    runs: Some("0 wait_gen max_tries max_time base factor max_value interval"),
+    any_value: "1 exception predicate jitter giveup on_success on_backoff on_giveup logger \
+        backoff_log_level giveup_log_level",
+    annotations: ReadsAnnotations::Unknown,
+    takes_arguments: true,
+    ..REPLACES
+};
+
+/// Whether the call of tenacity's `symbol` hands what it is passed an exception or a result only
+/// (`retry_if_exception(f)`). `retry_any(f)` hands `f` the state of the call.
+pub(crate) fn hands_an_outcome(symbol: &str) -> bool {
+    symbol.contains(".retry_if_") || symbol.contains(".retry_unless_")
+}
+
 pub(crate) const DECORATORS: &[Decorator] = &[
     Decorator {
         name: "staticmethod",
         modules: Some(&["builtins"]),
-        keeps_call: true,
-        keeps_arguments: true,
-        keeps_return: true,
-        getter: false,
         beside_cache: true,
-        annotations: ReadsAnnotations::Nothing,
-        takes_arguments: false,
-        hands_on: false,
+        ..KEEPS
     },
     Decorator {
         name: "classmethod",
         modules: Some(&["builtins"]),
-        keeps_call: true,
-        keeps_arguments: true,
-        keeps_return: true,
-        getter: false,
         beside_cache: true,
-        annotations: ReadsAnnotations::Nothing,
-        takes_arguments: false,
-        hands_on: false,
+        ..KEEPS
     },
     Decorator {
         name: "abstractmethod",
         modules: Some(&["abc"]),
-        keeps_call: true,
-        keeps_arguments: true,
-        keeps_return: true,
-        getter: false,
-        beside_cache: false,
-        annotations: ReadsAnnotations::Nothing,
-        takes_arguments: false,
-        hands_on: false,
+        ..KEEPS
     },
     Decorator {
         name: "override",
         modules: Some(TYPING),
-        keeps_call: true,
-        keeps_arguments: true,
-        keeps_return: true,
-        getter: false,
         beside_cache: true,
-        annotations: ReadsAnnotations::Nothing,
-        takes_arguments: false,
-        hands_on: false,
+        ..KEEPS
     },
     Decorator {
         name: "final",
         modules: Some(TYPING),
-        keeps_call: true,
-        keeps_arguments: true,
-        keeps_return: true,
-        getter: false,
         beside_cache: true,
-        annotations: ReadsAnnotations::Nothing,
-        takes_arguments: false,
-        hands_on: false,
+        ..KEEPS
     },
     Decorator {
         name: "property",
         modules: Some(&["builtins"]),
         keeps_call: false,
-        keeps_arguments: true,
-        keeps_return: true,
         getter: true,
-        beside_cache: false,
-        annotations: ReadsAnnotations::Nothing,
-        takes_arguments: false,
-        hands_on: false,
+        ..KEEPS
     },
     Decorator {
         name: "cached_property",
         modules: Some(&["functools"]),
-        keeps_call: false,
         keeps_arguments: true,
-        keeps_return: false,
         getter: true,
-        beside_cache: false,
-        annotations: ReadsAnnotations::Nothing,
-        takes_arguments: false,
-        hands_on: false,
+        ..REPLACES
     },
     // A `cached_property` of another module (`werkzeug.utils`, the project's own) after the
     // `functools` one, which [`of_symbol`] finds first.
     Decorator {
         name: "cached_property",
         modules: None,
-        keeps_call: false,
         keeps_arguments: true,
-        keeps_return: false,
         getter: true,
-        beside_cache: false,
         annotations: ReadsAnnotations::Unknown,
-        takes_arguments: false,
-        hands_on: false,
+        ..REPLACES
     },
     // Decorators that keep none of the premises above and read no annotation of what they
     // decorate but `dataclass`: the class-body annotations (its fields), and the constructor's
@@ -164,76 +207,39 @@ pub(crate) const DECORATORS: &[Decorator] = &[
     Decorator {
         name: "dataclass",
         modules: Some(&["dataclasses"]),
-        keeps_call: false,
-        keeps_arguments: false,
-        keeps_return: false,
-        getter: false,
-        beside_cache: false,
         annotations: ReadsAnnotations::ConstructorWithoutDocstring,
         takes_arguments: true,
-        hands_on: false,
+        ..REPLACES
     },
     Decorator {
         name: "total_ordering",
         modules: Some(&["functools"]),
-        keeps_call: false,
-        keeps_arguments: false,
-        keeps_return: false,
-        getter: false,
-        beside_cache: false,
-        annotations: ReadsAnnotations::Nothing,
-        takes_arguments: false,
-        hands_on: false,
+        ..REPLACES
     },
     Decorator {
         name: "unique",
         modules: Some(&["enum"]),
-        keeps_call: false,
-        keeps_arguments: false,
-        keeps_return: false,
-        getter: false,
-        beside_cache: false,
-        annotations: ReadsAnnotations::Nothing,
-        takes_arguments: false,
-        hands_on: false,
+        ..REPLACES
     },
     Decorator {
         name: "contextmanager",
         modules: Some(&["contextlib"]),
-        keeps_call: false,
         keeps_arguments: true,
-        keeps_return: false,
-        getter: false,
-        beside_cache: false,
-        annotations: ReadsAnnotations::Nothing,
-        takes_arguments: false,
-        hands_on: false,
+        ..REPLACES
     },
     Decorator {
         name: "asynccontextmanager",
         modules: Some(&["contextlib"]),
-        keeps_call: false,
         keeps_arguments: true,
-        keeps_return: false,
-        getter: false,
-        beside_cache: false,
-        annotations: ReadsAnnotations::Nothing,
-        takes_arguments: false,
-        hands_on: false,
+        ..REPLACES
     },
     // OpenTelemetry's `_agnosticcontextmanager` is `contextmanager` with a `__call__` that also
     // wraps a coroutine function: a generator function it decorates makes a context manager.
     Decorator {
         name: "_agnosticcontextmanager",
         modules: Some(&["opentelemetry.util._decorator"]),
-        keeps_call: false,
         keeps_arguments: true,
-        keeps_return: false,
-        getter: false,
-        beside_cache: false,
-        annotations: ReadsAnnotations::Nothing,
-        takes_arguments: false,
-        hands_on: false,
+        ..REPLACES
     },
     // `functools.wraps(wrapped)` copies the name, the docstring and the annotations of `wrapped`
     // onto the function it decorates and returns that function: calling it runs its body. What
@@ -241,14 +247,10 @@ pub(crate) const DECORATORS: &[Decorator] = &[
     Decorator {
         name: "wraps",
         modules: Some(&["functools"]),
-        keeps_call: true,
-        keeps_arguments: true,
-        keeps_return: true,
-        getter: false,
         beside_cache: true,
         annotations: ReadsAnnotations::Unknown,
         takes_arguments: true,
-        hands_on: false,
+        ..KEEPS
     },
     // A fixture: pytest runs the generator to its `yield` before each test requesting it and
     // resumes it after, so a generator fixture is a context manager. `pytest_asyncio` drives
@@ -256,28 +258,19 @@ pub(crate) const DECORATORS: &[Decorator] = &[
     Decorator {
         name: "fixture",
         modules: Some(&["pytest", "_pytest.fixtures", "pytest_asyncio"]),
-        keeps_call: false,
-        keeps_arguments: false,
-        keeps_return: false,
-        getter: false,
-        beside_cache: false,
         annotations: ReadsAnnotations::Unknown,
         takes_arguments: true,
         hands_on: true,
+        ..REPLACES
     },
     // `trio.as_safe_channel` runs the async generator it decorates in a task of its own and
     // hands its items through a channel, entered as a context manager.
     Decorator {
         name: "as_safe_channel",
         modules: Some(&["trio"]),
-        keeps_call: false,
         keeps_arguments: true,
-        keeps_return: false,
-        getter: false,
-        beside_cache: false,
         annotations: ReadsAnnotations::Unknown,
-        takes_arguments: false,
-        hands_on: false,
+        ..REPLACES
     },
     // Django's `transaction.atomic`, bare or called with its options (`atomic(using="replica")`),
     // decorates with an `Atomic`, a `contextlib.ContextDecorator`: each call runs the function
@@ -286,14 +279,11 @@ pub(crate) const DECORATORS: &[Decorator] = &[
     Decorator {
         name: "atomic",
         modules: Some(&["django.db.transaction"]),
-        keeps_call: false,
         keeps_arguments: true,
-        keeps_return: false,
-        getter: false,
-        beside_cache: false,
         annotations: ReadsAnnotations::Unknown,
         takes_arguments: true,
-        hands_on: false,
+        runs: Some("0 1 2 using savepoint durable"),
+        ..REPLACES
     },
     // OpenTelemetry's `Tracer.start_as_current_span(name, ...)`, applied as a decorator
     // (`@tracer.start_as_current_span("upsert")`), returns a manager `contextmanager` or
@@ -308,28 +298,72 @@ pub(crate) const DECORATORS: &[Decorator] = &[
             "opentelemetry.trace.NoOpTracer",
             "opentelemetry.sdk.trace.Tracer",
         ]),
-        keeps_call: false,
         keeps_arguments: true,
-        keeps_return: false,
-        getter: false,
-        beside_cache: false,
         annotations: ReadsAnnotations::Unknown,
         takes_arguments: true,
-        hands_on: false,
+        ..REPLACES
+    },
+    // tenacity's `retry` calls the function at least once and raises when it gives up. `sleep` may
+    // be a coroutine function, which makes the wrapper of a plain function a coroutine function
+    // too, `retry_error_callback` gives a call that failed each time a result, as a function given
+    // as `retry` can, and a callable passed by position is taken for the function.
+    Decorator {
+        name: "retry",
+        modules: Some(&["tenacity"]),
+        runs: Some("before retry"),
+        any_value: "stop wait after before_sleep reraise retry_error_cls enabled name",
+        ..RETRIES
+    },
+    Decorator {
+        name: "on_exception",
+        ..RETRIES
+    },
+    Decorator {
+        name: "on_predicate",
+        ..RETRIES
+    },
+    // stamina's `retry` calls the function at least once and lets its last exception through, also
+    // with retries turned off. Only its test mode uses `attempts` before the first call.
+    Decorator {
+        name: "retry",
+        modules: Some(&["stamina"]),
+        runs: Some("attempts"),
+        any_value: "on timeout wait_initial wait_max wait_jitter wait_exp_base",
+        ..RETRIES
+    },
+    // pydantic's `computed_field` makes a property of a function, and hands on a property it is
+    // given.
+    Decorator {
+        name: "computed_field",
+        modules: Some(&["pydantic", "pydantic.fields"]),
+        keeps_arguments: true,
+        getter: true,
+        annotations: ReadsAnnotations::Unknown,
+        takes_arguments: true,
+        ..REPLACES
     },
 ];
 
 /// The decorator of the table that `decorator` (its source text, on a function of the module
 /// `decls` describes) is: the one its head is bound to there, written without a call
 /// (`@final()` decorates with what calling `final` returns).
-fn entry(decorator: &str, decls: &ModuleDecls) -> Option<&'static Decorator> {
+pub(crate) fn entry(decorator: &str, decls: &ModuleDecls) -> Option<&'static Decorator> {
     resolved_entry(decorator, &decls.decorator_symbol(decorator)?)
 }
 
 /// Match a decorator after the caller has resolved its head in the enclosing scope.
 pub(crate) fn resolved_entry(decorator: &str, symbol: &str) -> Option<&'static Decorator> {
-    let found = of_symbol(symbol)?;
-    (!decorator.contains('(') || found.takes_arguments).then_some(found)
+    applied_symbol(symbol, decorator.contains('('))
+}
+
+/// The decorator of the table the object `symbol` is, `called` with its options or applied itself.
+pub(crate) fn applied_symbol(symbol: &str, called: bool) -> Option<&'static Decorator> {
+    // Without a call `@functools.wraps` makes the function the one that is wrapped, and
+    // `@backoff.on_predicate` its wait generator.
+    of_symbol(symbol).filter(|d| match called {
+        true => d.takes_arguments,
+        false => !matches!(d.name, "wraps" | "on_predicate"),
+    })
 }
 
 /// Whether `decorator` (its source text, on a function of the module `decls` describes) keeps
@@ -338,20 +372,20 @@ pub(crate) fn entry_keeps_call(decorator: &str, decls: &ModuleDecls) -> Option<b
     entry(decorator, decls).map(|d| d.keeps_call)
 }
 
-/// Whether `decorator` (its source text, on a function of the module `decls` describes) hands the
-/// function the arguments of each call as written: a decorator of the table that keeps them, or a
-/// `functools` cache, which calls the function with them when it holds no result for them.
-pub(crate) fn keeps_arguments(decorator: &str, decls: &ModuleDecls) -> bool {
-    is(decorator, decls, |d| d.keeps_arguments) || is_functools_cache(decorator, decls)
+/// Whether the decorator `symbol` is ([`applied_symbol`]) hands the function the arguments of each
+/// call as written: one of the table that keeps them, or a `functools` cache, which calls the
+/// function with them when it holds no result for them.
+pub(crate) fn keeps_arguments(symbol: &str, called: bool) -> bool {
+    applied_symbol(symbol, called).is_some_and(|d| d.keeps_arguments)
+        || FUNCTOOLS_CACHES.contains(&symbol)
 }
+
+const FUNCTOOLS_CACHES: &[&str] = &["functools.cache", "functools.lru_cache"];
 
 /// Whether `decorator` is `functools.cache` or `functools.lru_cache`, applied directly or called
 /// with its options (`@lru_cache(maxsize=None)`).
 pub(crate) fn is_functools_cache(decorator: &str, decls: &ModuleDecls) -> bool {
-    matches!(
-        decls.decorator_symbol(decorator).as_deref(),
-        Some("functools.cache" | "functools.lru_cache")
-    )
+    (decls.decorator_symbol(decorator)).is_some_and(|s| FUNCTOOLS_CACHES.contains(&&*s))
 }
 
 /// The decorator of the table the object `symbol` names (`dataclasses.dataclass`).

@@ -1136,6 +1136,16 @@ pub fn unchecked_default(text: &str, keywords: &[&str]) -> bool {
     defaulted && !validated
 }
 
+/// The value of a string literal, or a boolean one as its text (`True`, `False`).
+fn literal_text(value: &ruff_python_ast::Expr) -> Option<String> {
+    use ruff_python_ast::Expr;
+    match value {
+        Expr::StringLiteral(s) => Some(s.value.to_str().to_owned()),
+        Expr::BooleanLiteral(b) => Some(if b.value { "True" } else { "False" }.to_owned()),
+        _ => None,
+    }
+}
+
 /// What the body of a class statement binds a configuration name to, read for one key
 /// ([`class_setting`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1243,11 +1253,6 @@ pub fn class_setting(
         return Some(ClassSetting::Open);
     };
     let binds = |target: &Expr| matches!(target, Expr::Name(n) if n.id.as_str() == name);
-    let literal = |value: &Expr| match value {
-        Expr::StringLiteral(s) => Some(s.value.to_str().to_owned()),
-        Expr::BooleanLiteral(b) => Some(if b.value { "True" } else { "False" }.to_owned()),
-        _ => None,
-    };
     let mut values = Vec::new();
     let mut elsewhere = false;
     let mut nested = Vec::new();
@@ -1310,7 +1315,7 @@ pub fn class_setting(
                 _ => return Some(ClassSetting::Open),
             }
         }
-        return Some(match given.map(literal) {
+        return Some(match given.map(literal_text) {
             None => ClassSetting::Unset { callee: None },
             Some(Some(value)) => ClassSetting::Literal {
                 callee: None,
@@ -1356,7 +1361,7 @@ pub fn class_setting(
     let given = keys.iter().position(|k| *k == Some(key));
     Some(match given {
         None => ClassSetting::Unset { callee },
-        Some(i) => match literal(entries[i].1) {
+        Some(i) => match literal_text(entries[i].1) {
             Some(value) => ClassSetting::Literal { callee, value },
             None => ClassSetting::Open,
         },
