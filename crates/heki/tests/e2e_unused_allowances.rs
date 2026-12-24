@@ -1080,6 +1080,36 @@ fn a_name_entry_stopping_a_walk_is_used_only_where_the_walk_past_it_breaks_the_c
     }
 }
 
+/// What a module left out of the run loads is not known, so the entry that stops a walk at a name
+/// of it is used, whatever the packages above it load.
+#[test]
+fn a_name_entry_that_stops_a_walk_at_a_module_left_out_is_used() {
+    let keys = "importers = [\"pkg.api\"]\nforbid-imports = [\"pkg.db\"]\nallow-imports = [\"lib.made.run\"]\nreach = \"all\"\n";
+    let takes = "from lib.made import run\n";
+    for (api, init, is_used) in [
+        (takes, "import pkg.db\n", true),
+        (takes, "", true),
+        ("import pkg.util\n", "import pkg.db\n", true),
+        ("", "import pkg.db\n", false),
+    ] {
+        let p = contract_project(
+            "name_of_a_module_left_out",
+            keys,
+            &[
+                ("pkg/api.py", api),
+                ("pkg/util.py", takes),
+                ("lib/__init__.py", init),
+                ("lib/made.py", "def run():\n    pass\n"),
+                (".hekiignore", "made.py\n"),
+            ],
+        );
+        let (code, stdout, stderr) = p.heki(&["check"]);
+        assert_eq!(stdout, "", "{stderr}");
+        assert_eq!(unused(&stderr).is_empty(), is_used, "{api}{init}: {stderr}");
+        assert_eq!(code, i32::from(!is_used), "{stderr}");
+    }
+}
+
 #[test]
 fn an_accepted_import_of_a_relative_module_is_used_only_where_it_is_written_in_full() {
     let contract = "importers = [\"pkg.api\"]\nallow-imports = [\"<stdlib>\"]\n\

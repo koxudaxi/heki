@@ -193,6 +193,23 @@ fn a_left_out_file_is_found_below_each_source_root() {
     );
 }
 
+/// The module beside a stub is the one that runs.
+#[test]
+fn a_stub_does_not_hide_the_left_out_module_beside_it() {
+    let p = bot("left_out_stub", "");
+    p.write("cogs/config.pyi", "")
+        .write(".hekiignore", "config.py\n");
+    assert_eq!(told(&p).1.len(), 1, "{:?}", told(&p));
+    assert!(told(&p).1[0].contains("`cogs.config` (cogs/config.py, by an ignore file)"));
+    for file in ["cogs/config.py", "cogs/config.pyi"] {
+        std::fs::remove_file(p.dir.join(file)).unwrap();
+    }
+    p.write("cogs/config/__init__.pyi", "")
+        .write("cogs/config/__init__.py", "")
+        .write(".hekiignore", "cogs/config/__init__.py\n");
+    assert!(told(&p).1[0].contains("`cogs.config` (cogs/config/__init__.py, by an ignore file)"));
+}
+
 /// The wall names a module that no analyzed file defines: the import of it breaks the wall
 /// whether the module is there or not.
 #[test]

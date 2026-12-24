@@ -8,17 +8,18 @@ use heki_effect::imports::{ImportSite, Target};
 use rustc_hash::FxHashSet;
 
 impl ImportContracts<'_> {
-    /// Why contract `c` forbids importing the missing `module`: the contract names it as
+    /// Why contract `c` forbids importing the missing module `name`: the contract names it as
     /// forbidden, or allows it only through a relative import. That it is not among the allowed
     /// modules says nothing of a module heki does not see.
     pub(super) fn forbids_missing(
         &self,
         c: usize,
         importer: &str,
-        module: Imported<'_>,
+        (name, site, by): (&str, &ImportSite, Option<Importer<'_>>),
         absolute: bool,
     ) -> Option<Breach> {
-        let relative = || first_matched(&self.matched(module.name), c, Side::Relative).is_some();
+        let module = Imported::named(name, true).at(site).by(by);
+        let relative = || first_matched(&self.matched(name), c, Side::Relative).is_some();
         (self.contracts[c].forbids() || relative())
             .then(|| self.judge(c, importer, module, absolute, true))?
     }

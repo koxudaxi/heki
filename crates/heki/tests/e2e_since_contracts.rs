@@ -871,6 +871,27 @@ fn a_shared_report_counts_for_each_contract_only_what_it_finds() {
     );
 }
 
+/// Several contracts of a kind may have one name. What two of them find at one site is no
+/// allowance for a second site.
+#[test]
+fn contracts_with_one_name_are_compared_one_by_one() {
+    let twice = format!("{STATUS}\n{STATUS}");
+    let r = Repo::new("one_name", &[SHOP, &[("heki.toml", &twice)]].concat());
+    r.edit(&[("notes.txt", "")]);
+    r.passes(&[]);
+    let two_writes = format!("{VIEWS}    order.status = \"gone\"\n");
+    for walls in [STATUS, &twice] {
+        r.edit(&[("heki.toml", walls), ("shop/web/views.py", &two_writes)]);
+        r.fails_on(
+            &[],
+            &[
+                "shop/web/views.py:5:5: MUT201",
+                "shop/web/views.py:6:5: MUT201",
+            ],
+        );
+    }
+}
+
 /// A run after an edit that only moves lines takes the reports of the file from the judgment an
 /// earlier run kept, for the rules that judge over the whole index.
 #[test]

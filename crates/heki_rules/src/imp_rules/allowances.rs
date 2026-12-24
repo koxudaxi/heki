@@ -196,6 +196,40 @@ impl<'r> NamedSteps<'r> {
     }
 }
 
+impl ImportContracts<'_> {
+    /// Whether contract `c` stops a walk at its step importing `module` by `importer`: it accepts
+    /// the import (an import pair of `exclude`), or names the name the import takes, as an allowed import
+    /// or as an accepted one of `importer`. The pairs are marked without following the chain past
+    /// them, whatever lies there. `Some` holds the `allow-imports` entries naming the name: one
+    /// is used only where the walk past the step reaches an import that breaks the contract with
+    /// its allowing keys empty ([`mark_group_named`]), as at a statement.
+    pub(super) fn cuts<'r>(
+        &self,
+        c: usize,
+        importer: &str,
+        module: Imported<'r>,
+        named: Option<(&mut NamedSteps<'r>, ModuleRef)>,
+    ) -> Option<Option<&'r str>> {
+        let pairs = self.ignoring(c, importer, |p| p.matches(module) || p.names(module));
+        let marks = &self.contracts[c].marks;
+        pairs.iter().for_each(|&p| marks.excluded.set(p));
+        // The taken name is recorded only for a caller that judges named cuts; matching
+        // `allow-imports` entry positions are deferred until a cut actually leads to a breach.
+        if let Some((named, t)) = named {
+            let taken =
+                named.matches_name(t, module.taken, || self.naming(c, module).next().is_some());
+            (!pairs.is_empty() || taken.is_some()).then_some(taken)
+        } else {
+            // What a module no analyzed file defines loads is not known, so nothing says that an
+            // entry naming a name of it is unused.
+            if module.project && !module.analyzed {
+                (self.naming(c, module)).for_each(|position| marks.allowed.set(position));
+            }
+            (!pairs.is_empty() || self.naming(c, module).next().is_some()).then_some(None)
+        }
+    }
+}
+
 /// Three-state reachability in a shared multi-source BFS over one importer group `P`.
 ///
 /// Absent from the map means unvisited. Every node enters the queue at most twice: once on

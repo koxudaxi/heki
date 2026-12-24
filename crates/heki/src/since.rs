@@ -14,9 +14,9 @@ use crate::check::{RunBaseline, project_wide_files};
 use crate::{CheckArgs, OutputFormat};
 use anyhow::{Result, bail};
 use base::{Base, Reports};
-use contracts::by_contract;
+use contracts::{Which, by_contract, ordinals};
 use heki_ast::LineIndex;
-use heki_diagnostics::{Diagnostic, FileLines, RatchetBaseline, ReportContract, TextEdit};
+use heki_diagnostics::{Diagnostic, FileLines, RatchetBaseline, TextEdit};
 use heki_env::{
     Docs, HekiConfig, InlineSuppressionTable, InlineSuppressionWord, InlineSuppressions,
     LintConfig, Problem,
@@ -428,10 +428,11 @@ impl ResolvedSince {
         project: &ProjectSources<()>,
     ) -> Vec<bool> {
         let (none, key_path) = (RatchetBaseline::default(), project.baseline_key());
-        let then = |of: &Option<ReportContract>| old.get(of).unwrap_or(&none);
+        let then = |of: &Option<Which>| old.get(of).unwrap_or(&none);
+        let (cfg, ordinals) = (&project.env.cfg, ordinals(&project.env.cfg));
         let mut are_new: Vec<bool> = all.iter().map(|d| self.always_new(d)).collect();
         let diags = (all.iter().enumerate()).filter(|(_, d)| !self.always_new(d));
-        for (contract, (counts, reports)) in by_contract(&project.env.cfg, diags, then, &key_path) {
+        for (contract, (counts, reports)) in by_contract(cfg, &ordinals, diags, then, &key_path) {
             for grown in then(&contract).compare(&counts).regressions {
                 (reports[&grown.key].iter()).for_each(|at| are_new[*at] = true);
             }

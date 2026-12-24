@@ -6,7 +6,7 @@
 //! those of the run. Nothing is checked out. What git cannot tell of the base stops the analysis,
 //! and every report of the run is shown.
 
-use super::contracts::{self, by_contract};
+use super::contracts::{self, Which, by_contract};
 use super::locked::{AtCommit, IgnoreFiles, untracked};
 use super::{ResolvedSince, SinceRun, run_git};
 use crate::check::add_file_reports;
@@ -48,7 +48,7 @@ pub(super) struct Base {
 }
 
 /// The reports of each contract, and of none under `None`, as a Ratchet baseline would record them.
-pub(super) type Reports = BTreeMap<Option<ReportContract>, RatchetBaseline>;
+pub(super) type Reports = BTreeMap<Option<Which>, RatchetBaseline>;
 
 /// What the analysis of the base finds, by the names its files, modules and contracts have now.
 #[derive(Debug)]
@@ -134,7 +134,7 @@ impl Base {
         let (then, now) = (contracts::named(cfg), contracts::named(&project.env.cfg));
         // A name heki derived from an entry follows the module in it when the change edits it.
         let pairs = contracts::paired(&then, &now, &|name| names.names_in(name, true));
-        let key_path = indexed.project.baseline_key();
+        let (key_path, ordinals) = (indexed.project.baseline_key(), contracts::ordinals(cfg));
         let called_now = |counts: BTreeMap<BaselineKey, Tally>| {
             let counts = counts.into_iter();
             counts.filter_map(|(key, sites)| Some((names.key(key)?, sites)))
@@ -142,10 +142,9 @@ impl Base {
         let recorded = |diags: &[Diagnostic]| {
             let (mut reports, none) = (Reports::new(), RatchetBaseline::default());
             let diags = diags.iter().enumerate();
-            for (contract, found) in by_contract(cfg, diags, |_| &none, &key_path) {
+            for (contract, found) in by_contract(cfg, &ordinals, diags, |_| &none, &key_path) {
                 let now = (contract.as_ref())
-                    .and_then(|contract| pairs.get(contract))
-                    .cloned();
+                    .and_then(|(ordinal, contract)| Some((*ordinal, pairs.get(contract)?.clone())));
                 if now.is_some() || contract.is_none() {
                     let counts = called_now(found.0).collect();
                     let of_it = RatchetBaseline::from_counts(counts, BTreeMap::new());

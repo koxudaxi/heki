@@ -3,7 +3,7 @@
 //! allowing keys and the reach of a contract act on each other, and an edit taken for a harmless
 //! one by mistake would pass in silence.
 
-use super::contracts::{added, by_contract, listed, named, paired};
+use super::contracts::{added, by_contract, listed, named, ordinals, paired};
 use super::{ResolvedSince, SinceDiff, SinceRun};
 use crate::check::{
     Notices, RunBaseline, log_line, output_base, shown_path_from, shown_text, tallies,
@@ -195,7 +195,17 @@ fn edited_settings(old: &HekiConfig, new: &HekiConfig) -> Vec<String> {
     if old.target_version == new.target_version && python(old) != python(new) {
         edited.push("project.requires-python".to_owned());
     }
+    if old.project_name != new.project_name {
+        edited.push("project.name".to_owned());
+    }
     edited
+}
+
+/// What the build settings heki reads for `cfg` say about the files a build ships.
+fn shipped(cfg: &HekiConfig) -> impl PartialEq {
+    let build = cfg.build.clone().filter(|build| build.declares);
+    let of = cfg.declared.clone().unwrap_or_default();
+    (build, of.packages, of.packages_find, of.py_modules)
 }
 
 /// The pattern by which the ignore file with the text `now` may leave out a file that it does not
@@ -238,11 +248,15 @@ impl SinceDiff {
                     let message = format!("this change edits the setting `{key}` of `{git_ref}`");
                     edits.add(None, None, message);
                 }
-                if old.test_files != now.test_files {
-                    let message = format!(
-                        "this change edits which files the pytest settings of `{git_ref}` name as tests"
-                    );
-                    edits.add(None, None, message);
+                for (differs, what, does) in [
+                    (old.test_files != now.test_files, "files the pytest settings", "name as tests"),
+                    (old.workspaces != now.workspaces, "directories the workspace", "takes in"),
+                    (shipped(old) != shipped(&now), "files a build", "ships"),
+                ] {
+                    if differs {
+                        let message = format!("this change edits which {what} of `{git_ref}` {does}");
+                        edits.add(None, None, message);
+                    }
                 }
             }
             Some(Err(cause)) => edits.add(None, None, format!(
@@ -366,20 +380,23 @@ impl ResolvedSince {
         let new = then.map(|then| added(then, cfg)).unwrap_or_default();
         let same_place =
             |a: &Diagnostic, b: &Diagnostic| a.path == b.path && a.span.start == b.span.start;
+        let ordinals = ordinals(cfg);
         let mut of_added: BTreeMap<BaselineKey, Tally> = BTreeMap::new();
         for place in (reports.into_iter()).flat_map(|reports| reports.chunk_by(same_place)) {
-            // The most sites one contract of the ref finds under each key, and an added one.
-            let mut most: BTreeMap<BaselineKey, [Tally; 2]> = BTreeMap::new();
+            // The sites the contracts of the ref find under each key, and those of added ones. Two
+            // may find different sites, so theirs are added up. One that both find counts twice:
+            // that may refuse an entry, and lets none of theirs pass.
+            let mut sum: BTreeMap<BaselineKey, [Tally; 2]> = BTreeMap::new();
             let diags = place.iter().enumerate();
-            for (contract, (counts, _)) in by_contract(cfg, diags, |_| &edit.new, &key_path) {
-                let is_added = contract.is_some_and(|of| new.contains(&of));
+            for (of, (counts, _)) in by_contract(cfg, &ordinals, diags, |_| &edit.new, &key_path) {
+                let is_added = of.is_some_and(|(_, contract)| new.contains(&contract));
                 for (key, found) in counts {
-                    let most = &mut most.entry(key).or_default()[usize::from(is_added)];
-                    *most = found.max(*most);
+                    let sum = &mut sum.entry(key).or_default()[usize::from(is_added)];
+                    *sum = *sum + found;
                 }
             }
             for (key, sites) in edit.new.counts_of(place, &key_path) {
-                let [others, added] = most.get(&key).copied().unwrap_or_default();
+                let [others, added] = sum.get(&key).copied().unwrap_or_default();
                 if added.count > 0 {
                     let own = of_added.entry(key).or_default();
                     *own = *own + sites.beyond(others);

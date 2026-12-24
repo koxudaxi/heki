@@ -71,6 +71,21 @@ pub(super) fn added(then: &HekiConfig, now: &HekiConfig) -> BTreeSet<ReportContr
     new.cloned().collect()
 }
 
+/// A contract with its ordinal: several of a kind may have one name.
+pub(super) type Which = (usize, ReportContract);
+pub(super) type Ordinals = BTreeMap<(&'static str, usize), usize>;
+
+/// The ordinal of each contract of `cfg`, by kind and place, among those of its kind and name.
+pub(super) fn ordinals(cfg: &HekiConfig) -> Ordinals {
+    let mut named = BTreeMap::new();
+    let ordinals = heki_rules::contract_names(cfg).map(|(kind, index, name)| {
+        let ordinal = named.entry((kind, name)).or_insert(0);
+        *ordinal += 1;
+        ((kind, index), *ordinal)
+    });
+    ordinals.collect()
+}
+
 /// What one contract finds by itself, by its keys: the sites, and its reports.
 type Found = (ByKey<Tally>, ByKey<Vec<usize>>);
 type ByKey<T> = BTreeMap<BaselineKey, T>;
@@ -79,16 +94,18 @@ type ByKey<T> = BTreeMap<BaselineKey, T>;
 /// none under `None`, by the keys they have in the baseline `keyed_by` gives for each.
 pub(super) fn by_contract<'d, 'b>(
     cfg: &HekiConfig,
+    ordinals: &Ordinals,
     diags: impl Iterator<Item = (usize, &'d Diagnostic)>,
-    keyed_by: impl Fn(&Option<ReportContract>) -> &'b RatchetBaseline,
+    keyed_by: impl Fn(&Option<Which>) -> &'b RatchetBaseline,
     key_path: &dyn Fn(&Path) -> String,
-) -> BTreeMap<Option<ReportContract>, Found> {
+) -> BTreeMap<Option<Which>, Found> {
     let mut out = BTreeMap::<_, Found>::new();
     for (at, d) in diags {
         let contracts = heki_rules::contracts_of(cfg, d);
         let of_none = contracts.is_empty().then_some(None);
         let contracts = contracts.into_iter().map(Some).chain(of_none);
         for (contract, of) in contracts.zip(d.contracts.iter().chain([&0])) {
+            let contract = contract.map(|c| (ordinals[&(c.kind, *of as usize)], c));
             let baseline = keyed_by(&contract);
             let by_member = baseline.version.keys_by_code();
             let keys = baseline.keys_of(d, key_path(&d.path));

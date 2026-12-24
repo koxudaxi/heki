@@ -715,33 +715,6 @@ impl<'c> ImportContracts<'c> {
             .collect()
     }
 
-    /// Whether contract `c` stops a walk at its step importing `module` by `importer`: it accepts
-    /// the import (an import pair of `exclude`), or names the name the import takes, as an allowed import
-    /// or as an accepted one of `importer`. The pairs are marked without following the chain past
-    /// them, whatever lies there. `Some` holds the `allow-imports` entries naming the name: one
-    /// is used only where the walk past the step reaches an import that breaks the contract with
-    /// its allowing keys empty ([`Run::mark_named`]), as at a statement.
-    fn cuts<'r>(
-        &self,
-        c: usize,
-        importer: &str,
-        module: Imported<'r>,
-        named: Option<(&mut NamedSteps<'r>, ModuleRef)>,
-    ) -> Option<Option<&'r str>> {
-        let pairs = self.ignoring(c, importer, |p| p.matches(module) || p.names(module));
-        let marks = &self.contracts[c].marks;
-        pairs.iter().for_each(|&p| marks.excluded.set(p));
-        // The taken name is recorded only for a caller that judges named cuts; matching
-        // `allow-imports` entry positions are deferred until a cut actually leads to a breach.
-        if let Some((named, t)) = named {
-            let taken =
-                named.matches_name(t, module.taken, || self.naming(c, module).next().is_some());
-            (!pairs.is_empty() || taken.is_some()).then_some(taken)
-        } else {
-            (!pairs.is_empty() || self.naming(c, module).next().is_some()).then_some(None)
-        }
-    }
-
     /// The places of the `allow-imports` entries of contract `c` naming the name that the
     /// import of `module` takes.
     fn naming(&self, c: usize, module: Imported<'_>) -> impl Iterator<Item = usize> {
@@ -1408,12 +1381,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         let under =
             |head: &str, i: usize| contracts.may_break_under(self.cx, c, head, absolute(i), by);
         let missing = |name: &str, i: usize| {
-            contracts.forbids_missing(
-                c,
-                importer,
-                Imported::named(name, true).at(site).by(by),
-                absolute(i),
-            )
+            contracts.forbids_missing(c, importer, (name, site, by), absolute(i))
         };
         match target {
             Target::Module(module) => Verdict::of(graph.name(*module), one(*module, 0, !walked)),

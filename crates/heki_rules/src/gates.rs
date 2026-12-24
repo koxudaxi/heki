@@ -184,13 +184,13 @@ fn same_of(a: &Diagnostic, b: &Diagnostic) -> bool {
 /// sites of the one that gives it more. A report of no contract adds nothing. The report names
 /// each contract as broken, so it is exact only when it is for all of them.
 fn stand_for(kept: &mut Diagnostic, mut other: Diagnostic) {
-    for r in other.reached {
-        match kept.reached.iter_mut().find(|own| own.name == r.name) {
-            Some(own) => own.join(&r),
-            None => kept.reached.push(r),
-        }
+    let mut reached: BTreeMap<String, Reached> = BTreeMap::new();
+    for r in kept.reached.drain(..).chain(other.reached) {
+        reached.entry(r.name.clone()).or_default().join(&r);
     }
-    kept.reached.sort_by(|a, b| a.name.cmp(&b.name));
+    kept.reached = (reached.into_iter())
+        .map(|(name, r)| Reached { name, ..r })
+        .collect();
     // A target two folded reports name counts as one report of it did, with the sites of the
     // one that gives it more.
     let folded = std::iter::once((other.target.to_string(), other.sites)).chain(other.folded);

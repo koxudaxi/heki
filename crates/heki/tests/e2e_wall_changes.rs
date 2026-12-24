@@ -275,9 +275,7 @@ fn a_contract_that_is_added_moved_or_written_otherwise_passes() {
     let table = STATUS.replace("[[", "[[tool.heki.");
     r.edit(&[(
         "pyproject.toml",
-        &format!(
-            "[project]\nname = \"shop\"\nversion = \"2\"\ndependencies = [\"attrs\"]\n\n{table}"
-        ),
+        &format!("[project]\nname = \"t\"\nversion = \"2\"\ndependencies = [\"attrs\"]\n\n{table}"),
     )]);
     r.passes();
     // The order of layers is what they say.
@@ -332,6 +330,25 @@ fn every_other_setting_is_refused_by_its_key() {
     r.refuses(&[&setting("extend-exclude")]);
     r.edit(&[("pytest.ini", "[pytest]\npython_files = shop/web/*.py\n")]);
     r.refuses(&["this change edits which files the pytest settings of `HEAD` name as tests"]);
+    // What the metadata says about the names of modules and the files that are shipped.
+    let with = |table: &str| format!("{project}\n{table}\n");
+    let ships = "this change edits which files a build of `HEAD` ships";
+    let takes_in = "this change edits which directories the workspace of `HEAD` takes in";
+    for (text, edit) in [
+        (
+            project.replace("\"shop\"", "\"store\""),
+            &*setting("project.name"),
+        ),
+        (
+            with("[tool.uv.workspace]\nmembers = [\"packages/*\"]"),
+            takes_in,
+        ),
+        (with("[tool.setuptools]\npy-modules = [\"run\"]"), ships),
+        (with("[build-system]\nbuild-backend = \"own\""), ships),
+    ] {
+        r.edit(&[("pyproject.toml", &text)]);
+        r.refuses(&[edit]);
+    }
     // The rest of the project's metadata checks nothing.
     let bumped = project.replace("\"1\"", "\"2\"") + "dependencies = [\"attrs\"]\n";
     r.edit(&[("pyproject.toml", &bumped)]);
@@ -839,35 +856,38 @@ fn an_added_contract_brings_no_entry_for_what_an_old_one_finds() {
 }
 
 /// Each of two contracts allows another helper: an entry one of them has holds no site of the
-/// other.
+/// other, also where one call reaches both helpers.
 #[test]
 fn an_added_contract_covers_no_site_of_the_old_ones() {
     let [first, second] = [("first", "_open"), ("second", "_shut")].map(|(name, helper)| {
         let allowed = format!(", \"shop.admin.{helper}\"");
         owners(name, "status", &allowed)
     });
-    let admin = |more: &str| {
-        format!(
-            "from shop.models import Order\n\n\ndef _open(order: Order) -> None:\n    order.status = \"open\"\n\n\ndef _shut(order: Order) -> None:\n    order.status = \"shut\"\n\n\ndef run(order: Order) -> None:\n    _open(order)\n{more}"
-        )
-    };
-    let r = Repo::new(
-        "sites_of_two",
-        &[
-            ("heki.toml", &format!("{RECORDED}{first}{second}")),
-            ("b.toml", &entries_of_run(&[("status", 1)])),
-            ("shop/admin.py", &admin("")),
-        ],
-    );
     let every = owners("every", "*", "");
-    r.edit(&[
-        ("heki.toml", &format!("{RECORDED}{first}{second}{every}")),
-        ("b.toml", &entries_of_run(&[("status", 2)])),
-        ("shop/admin.py", &admin("    _shut(order)\n")),
-    ]);
-    r.refuses(&[
-        "this change lets the baseline entry shop/admin.py::run MUT201 `shop.models.Order.status` allow 2 site(s), where `HEAD` allows 1",
-    ]);
+    let through = "\n\ndef run(order: Order) -> None:\n    _both(order)\n";
+    for (caller, run) in [("run", ""), ("_both", through)] {
+        let admin = |more: &str| {
+            format!(
+                "from shop.models import Order\n\n\ndef _open(order: Order) -> None:\n    order.status = \"open\"\n\n\ndef _shut(order: Order) -> None:\n    order.status = \"shut\"\n\n\ndef {caller}(order: Order) -> None:\n    _open(order)\n{more}{run}"
+            )
+        };
+        let r = Repo::new(
+            &format!("sites_of_two_{caller}"),
+            &[
+                ("heki.toml", &format!("{RECORDED}{first}{second}")),
+                ("b.toml", &entries_of_run(&[("status", 1)])),
+                ("shop/admin.py", &admin("")),
+            ],
+        );
+        r.edit(&[
+            ("heki.toml", &format!("{RECORDED}{first}{second}{every}")),
+            ("b.toml", &entries_of_run(&[("status", 2)])),
+            ("shop/admin.py", &admin("    _shut(order)\n")),
+        ]);
+        r.refuses(&[
+            "this change lets the baseline entry shop/admin.py::run MUT201 `shop.models.Order.status` allow 2 site(s), where `HEAD` allows 1",
+        ]);
+    }
 }
 
 /// Which files a pattern hides is for a person to say, also for a file the run does not check.
