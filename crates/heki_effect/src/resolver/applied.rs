@@ -44,7 +44,7 @@ pub(crate) struct Applied {
     pub object: String,
     /// It is called with its options (`@d(...)`).
     called: bool,
-    /// The strings its call is passed, by position (`None`) or by keyword.
+    /// The strings the call of one of pydantic is passed, by position (`None`) or by keyword.
     pub texts: Vec<(Option<String>, String)>,
     /// What heki knows that object does, where a call of the name runs it for certain.
     known: Option<Known>,
@@ -103,17 +103,15 @@ impl<'a> TypeCtx<'a> {
     pub(super) fn record_decorators(&self, decls: &mut ModuleDecls) {
         let defined = |f: &&IrFunction| is_summarized_function(f) && !is_overload(f);
         for f in self.ir.functions.iter().filter(defined) {
-            if let Some(decl) = decls.functions.get_mut(&f.qualname) {
-                for d in self.applied(f) {
-                    let (object, called) =
-                        (d.as_ref()).map_or(("", false), |d| (&d.object, d.called));
-                    let object = object.into();
-                    let one = DecoratorUse { object, called };
-                    if !decorators::keeps_arguments(&one.object, called)
-                        && !decl.call_arguments.contains(&one)
-                    {
-                        decl.call_arguments.push(one);
-                    }
+            for d in self.applied(f) {
+                let (object, called) = (d.as_ref()).map_or(("", false), |d| (&d.object, d.called));
+                let object = object.into();
+                let one = DecoratorUse { object, called };
+                if !decorators::keeps_arguments(&one.object, called)
+                    && let Some(decl) = decls.functions.get_mut(&f.qualname)
+                    && !decl.call_arguments.contains(&one)
+                {
+                    decl.call_arguments.push(one);
                 }
             }
         }
@@ -245,7 +243,8 @@ impl Names<'_, '_> {
             _ if call.is_none() => (self.cx.project.wrapper(&object).cloned()).map(Known::Project),
             _ => None,
         };
-        let (_, args, options, _) = call.and_then(call_operands).unwrap_or_default();
+        let validates = call.filter(|_| object.starts_with("pydantic"));
+        let (_, args, options, _) = validates.and_then(call_operands).unwrap_or_default();
         let passed = (args.iter().map(|v| (None, *v))).chain(options.iter().cloned());
         let text = |(name, v)| Some((name, self.scope.str_const(v)?.to_owned()));
         Some(Applied {
@@ -302,8 +301,9 @@ impl Names<'_, '_> {
 
     /// Whether a call through the row `row`, the library decorator `named` with the options of
     /// `call`, that returns has run the body: the row lists each option, and one the library uses
-    /// before that is a constant, or a name of the decorator's own library or a call of one with
-    /// such arguments. Any other object may be code that changes what the library does.
+    /// before that is a constant, a name of the decorator's own library, a call of one with such
+    /// arguments, or two of these under an operator. Any other object may be code that changes what
+    /// the library does.
     fn library_runs(&self, named: &str, call: Option<&InstKind>, row: &Decorator) -> bool {
         let Some(first) = row.runs else {
             return false;
@@ -320,29 +320,30 @@ impl Names<'_, '_> {
         if unpacked.is_some() || !used_first.iter().all(|(o, _)| listed(first, o)) {
             return false;
         }
-        let own = |v, member| {
-            self.named_object(v, member)
-                .is_some_and(|(object, certain)| {
-                    certain
-                        && object.split('.').next() == named.split('.').next()
-                        && matches!(self.cx.called_symbol(&object), Symbol::External)
-                })
+        let own = |(v, member)| {
+            let (object, certain) = self.named_object(v, member)?;
+            let same = object.split('.').next() == named.split('.').next()
+                && matches!(self.cx.called_symbol(&object), Symbol::External);
+            (certain && same).then_some(object)
         };
         let foreign = reach(
             self.budget,
             used_first.iter().map(|(_, v)| *v),
             |v, next| {
-                if let Some((_, args, options, _)) = self.made(v).and_then(call_operands) {
+                if let Some(InstKind::BinOp { lhs, rhs, .. }) = self.made(v) {
+                    next.extend([lhs, rhs]);
+                } else if let Some((_, args, options, _)) = self.made(v).and_then(call_operands) {
                     next.extend(args.iter().chain(options.iter().map(|(_, v)| v)));
                 }
             },
             |v| match self.made(v) {
                 Some(InstKind::Const { .. }) => Visit::Prune,
-                Some(k) if callee(k).is_some_and(|(name, member)| own(name, member)) => {
-                    Visit::Expand
-                }
-                _ if own(v, None) => Visit::Prune,
-                _ => Visit::Stop(()),
+                Some(InstKind::BinOp { .. }) => Visit::Expand,
+                made => match own(made.and_then(callee).unwrap_or((v, None))) {
+                    Some(object) if decorators::hands_an_outcome(&object) => Visit::Prune,
+                    Some(_) => Visit::Expand,
+                    None => Visit::Stop(()),
+                },
             },
         );
         matches!(foreign, Answer::Known(None))
