@@ -26,9 +26,10 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 
 /// What heki takes for a setting in a `pyproject.toml`; the rest of it says what the project is.
-const SETTINGS_IN_PYPROJECT: [&[&str]; 12] = [
+const SETTINGS_IN_PYPROJECT: [&[&str]; 15] = [
     &["build-system"],
     &["project", "requires-python"],
+    &["tool", "flit", "module"],
     &["tool", "hatch", "build"],
     &["tool", "hatch", "envs"],
     &["tool", "heki"],
@@ -36,6 +37,8 @@ const SETTINGS_IN_PYPROJECT: [&[&str]; 12] = [
     &["tool", "pytest"],
     &["tool", "ruff"],
     &["tool", "setuptools", "package-dir"],
+    &["tool", "setuptools", "packages"],
+    &["tool", "setuptools", "py-modules"],
     &["tool", "ty"],
     &["tool", "uv", "build-backend"],
     &["tool", "uv", "workspace"],
