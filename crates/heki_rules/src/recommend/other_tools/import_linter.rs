@@ -3,7 +3,7 @@
 //! contract that would check less is not converted.
 
 use super::{
-    Contracts, Converted, Fault, Find, Held, Modules, Tool, modules_of, package, toml_table,
+    Contracts, Converted, Fault, Find, Held, Modules, Table, Tool, modules_of, package, toml_table,
     upward, within,
 };
 use crate::project::Project;
@@ -272,7 +272,7 @@ impl Contract {
 
     /// The contract as import boundaries, or why it is none. Of several, the name of each says
     /// which part of the contract it is.
-    fn boundaries(&self, names: Names<'_>) -> Result<Vec<ImportBoundaryRule>, String> {
+    fn boundaries(&self, names: Names<'_>) -> Result<Vec<Table>, String> {
         let (configured, _) = names;
         let options = &self.0;
         let kind = options.one("type").unwrap_or("no type");
@@ -459,7 +459,8 @@ impl Contract {
         mut rule: ImportBoundaryRule,
         alone: bool,
         (configured, modules): Names<'_>,
-    ) -> Result<ImportBoundaryRule, String> {
+    ) -> Result<Table, String> {
+        let mut unmatched = None;
         let ignored = self.0.all("ignored_imports");
         let allowed = self.0.all("allowed_imports");
         // The key judges every entry of `exclude`, and only an ignored import has to be there.
@@ -467,8 +468,14 @@ impl Contract {
         for entry in ignored.iter().chain(allowed) {
             let (importer, imported) =
                 (entry.split_once("->")).ok_or_else(|| format!("`{entry}` names no import"))?;
-            let importers = configured.importers(importer.trim(), false, modules);
-            let imported = configured.imported(imported.trim(), modules);
+            let (importer, imported) = (importer.trim(), imported.trim());
+            let there = |side: &str| configured.names_one(side, modules);
+            if !(there(importer) && there(imported)) {
+                unmatched.get_or_insert_with(|| entry.clone());
+                continue;
+            }
+            let importers = configured.importers(importer, false, modules);
+            let imported = configured.imported(imported, modules);
             let count = importers.len() * imported.len();
             if count > MAX_WRITTEN_OUT {
                 return Err(format!("`{entry}` stands for {count} imports"));
@@ -479,7 +486,7 @@ impl Contract {
                 rule.exclude.extend(pairs);
             }
         }
-        if judged && !ignored.is_empty() {
+        if judged && !rule.exclude.is_empty() {
             rule.unused_allowances = match self.0.one("unmatched_ignored_imports_alerting") {
                 Some("none") => None,
                 Some("warn") => Some(UnusedAllowances::Warning),
@@ -491,7 +498,7 @@ impl Contract {
         let guidance = self.0.all("broken_contract_guidance").iter();
         let words: Vec<&str> = guidance.flat_map(|line| line.split_whitespace()).collect();
         rule.message = (!words.is_empty()).then(|| words.join(" "));
-        Ok(rule)
+        Ok((rule, unmatched))
     }
 
     fn as_packages(&self) -> bool {
@@ -536,6 +543,13 @@ impl Configured {
     /// Whether the tool follows the imports of `module`.
     fn follows(&self, module: &str) -> bool {
         self.roots.iter().any(|root| within(module, root))
+    }
+
+    /// Whether `expression` names a module: one the tool follows, or any outside its packages.
+    fn names_one(&self, expression: &str, modules: &Modules) -> bool {
+        let expression = [expression.to_owned()];
+        let mut named = self.named(&expression, modules).into_iter();
+        named.any(|m| !self.follows(m) || modules.contains_key(m))
     }
 
     /// The modules `expressions` name: one without a wildcard names itself, there or not.

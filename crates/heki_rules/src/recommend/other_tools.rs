@@ -54,11 +54,15 @@ impl Debug for Tool {
 /// The first file with a name in the directories of the project, those below the configuration.
 type Find<'a> = dyn Fn(&str) -> Option<String> + 'a;
 
+/// A contract as an import boundary, and the first import the tool accepts in it, as its file
+/// writes it, that has a side without a module.
+pub(super) type Table = (ImportBoundaryRule, Option<String>);
+
 /// What heki makes of a contract: the tables that say it, each named after its part of it, and
 /// why no table says all of it.
 struct Converted {
     name: String,
-    rules: Vec<ImportBoundaryRule>,
+    rules: Vec<Table>,
     left: Option<String>,
 }
 
@@ -256,14 +260,14 @@ fn toml_table(text: &str) -> Result<toml::Table, Fault> {
 
 impl Configured {
     /// The contracts as import boundaries of `project`, and the tool with those that are none.
-    pub fn converted(&self, project: &Project) -> (Vec<ImportBoundaryRule>, OtherTool) {
+    pub(super) fn converted(&self, project: &Project) -> (Vec<Table>, OtherTool) {
         let contracts = self.contracts.converted(project);
         let (mut converted, mut not_converted) = (Vec::new(), Vec::new());
         let count = contracts.len();
         for Converted { name, rules, left } in contracts {
-            converted.extend(rules.into_iter().map(|rule| ImportBoundaryRule {
-                name: format!("{name}{}", rule.name),
-                ..rule
+            converted.extend(rules.into_iter().map(|(mut rule, unmatched)| {
+                rule.name.insert_str(0, &name);
+                (rule, unmatched)
             }));
             not_converted.extend(left.map(|why| NotConverted { name, why }));
         }

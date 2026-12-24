@@ -128,6 +128,9 @@ pub struct ImportWall {
     /// The first `exclude` entry that accepts no import now, of a contract of another tool.
     #[serde(skip)]
     idle: Option<String>,
+    /// The first import another tool accepts in it that has a side without a module.
+    #[serde(skip)]
+    unmatched: Option<String>,
     /// Why its table is not proposed whatever its reports.
     #[serde(skip)]
     refused: Option<String>,
@@ -388,11 +391,11 @@ impl ImportWalls {
     /// The contracts `converted` from another tool that the configuration does not declare.
     fn add_converted(
         &mut self,
-        (converted, mut tool): (Vec<ImportBoundaryRule>, OtherTool),
+        (converted, mut tool): (Vec<other_tools::Table>, OtherTool),
         discovery: &Indexed,
         taken: &mut FxHashSet<String>,
     ) {
-        for mut rule in converted {
+        for (mut rule, unmatched) in converted {
             let configured = &discovery.project.env.cfg.as_written().import_boundaries;
             if configured.iter().any(|r| covers(r, &rule)) {
                 self.declared += 1;
@@ -408,6 +411,7 @@ impl ImportWalls {
                 form: WallForm::Converted,
                 keeps: format!("`{}` of {}", rule.name, tool.file),
                 entry: set_keys(&rule),
+                unmatched,
                 rule,
                 ..ImportWall::default()
             });
@@ -665,6 +669,10 @@ impl ImportWall {
         let mut table = ProposedContract::of(KIND, rule, self.is_ready(), self.needs_src);
         table.is_wall = true;
         table.above = self.upkeep;
+        if let Some(entry) = &self.unmatched {
+            let note = "names no module in the analyzed files, so it accepts no import";
+            table = table.noting("name", &format!("`{entry}` {note}"));
+        }
         match &self.idle {
             Some(entry) => table.noting(
                 "exclude",

@@ -656,9 +656,11 @@ fn a_wildcard_accepts_what_it_did_and_no_more() {
 }
 
 /// The `exclude` and `unused-allowances` of the forbidden contract with the options `more`, in
-/// a project with one import of `app.web.views` by `app.domain.a`, and the text of its table.
-fn exceptions(name: &str, more: &str) -> (Value, Value, String) {
-    let p = project(&format!("other_tools_unused_{name}"), &[ONE_IMPORT]);
+/// a project with one import of `app.web.views` by `app.domain.a`, the text of its table, and
+/// whether the import crosses it.
+fn exceptions(name: &str, more: &str) -> (Value, Value, String, bool) {
+    let one_import = ("app/domain/a.py", "from app.web.views import X\n");
+    let p = project(&format!("other_tools_unused_{name}"), &[one_import]);
     p.write(".importlinter", &linter("", &format!("{FORBIDDEN}{more}")));
     let report = recommended(&p);
     let wall = converted(&report)[0];
@@ -667,6 +669,7 @@ fn exceptions(name: &str, more: &str) -> (Value, Value, String) {
         entry["exclude"].clone(),
         entry["unused-allowances"].clone(),
         wall["toml"].as_str().unwrap().to_owned(),
+        wall["crossings"] != json!([]),
     )
 }
 
@@ -698,16 +701,46 @@ fn an_ignored_import_has_to_be_there_as_the_file_asks() {
             Value::Null,
         ),
     ] {
-        let (exclude, unused, _) = exceptions(name, &format!("{used}{alerting}"));
+        let (exclude, unused, ..) = exceptions(name, &format!("{used}{alerting}"));
         assert_eq!((&exclude[0], &unused), (&pair, &expected), "{name}");
     }
-    let two = "ignored_imports =\n    app.domain.a -> app.web.views\n    app.domain.b -> app.web\n    \
-               app.domain.c -> app.web\n";
-    let (_, unused, toml) = exceptions("idle", two);
+    let two = "ignored_imports =\n    app.domain.a -> app.web.views\n    app.domain -> app.web\n    \
+               app.shared -> app.web\n";
+    let (_, unused, toml, _) = exceptions("idle", two);
     assert_eq!(unused, Value::Null);
-    let note = "  # { importer = \"app.domain.b.*\", imported = \"app.web.__init__\" } accepts no \
+    let note = "  # { importer = \"app.domain.__init__\", imported = \"app.web.__init__\" } accepts no \
                 import now, so `unused-allowances` is not set\n";
     assert!(toml.contains(note), "{toml}");
+}
+
+/// To import-linter an ignored import matches nothing when one of its sides is no module, and
+/// the contract judges the import it seems to name.
+#[test]
+fn an_ignored_import_of_no_module_accepts_nothing() {
+    for (name, ignored) in [
+        ("object", "app.domain.a -> app.web.views.X"),
+        ("importer", "app.domain.b -> app.web.views"),
+        ("segment", "app.gone.* -> app.web.views"),
+        ("below", "app.gone.** -> app.web.views"),
+    ] {
+        let (exclude, unused, toml, crossed) =
+            exceptions(name, &format!("ignored_imports = {ignored}\n"));
+        assert_eq!((exclude, unused, crossed), (Value::Null, Value::Null, true));
+        let note = format!(
+            "name = \"c\"  # `{ignored}` names no module in the analyzed files, so it accepts no \
+             import\n"
+        );
+        assert!(toml.contains(&note), "{toml}");
+    }
+    let one_there = "ignored_imports =\n    app.domain.a -> app.web.views\n    \
+                     app.domain.a -> app.web.gone\n";
+    let (exclude, unused, toml, crossed) = exceptions("one_there", one_there);
+    let pair = json!([{ "importer": "app.domain.a.*", "imported": "app.web.views.*" }]);
+    assert_eq!((exclude, unused, crossed), (pair, json!("error"), false));
+    assert!(
+        toml.contains("# `app.domain.a -> app.web.gone` names no module"),
+        "{toml}"
+    );
 }
 
 #[test]
@@ -760,7 +793,8 @@ fn protected_modules_are_imported_by_the_allowed_ones() {
             ),
         ],
     );
-    let p = project("other_tools_protected_table", &CHAIN);
+    let files = [CHAIN[0], CHAIN[1], ("app/domain/b.py", "")];
+    let p = project("other_tools_protected_table", &files);
     let ignored = format!("{PROTECTED}ignored_imports = app.domain.b -> app.web\n");
     p.write(".importlinter", &linter("", &ignored));
     assert_eq!(

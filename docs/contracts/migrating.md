@@ -425,6 +425,10 @@ ignored imports, and when each of them accepts an import now. Otherwise a commen
 names the first entry that accepts none. A contract of several tables, or with an ignored import
 written out as several entries, never sets it.
 
+An ignored or allowed import with a side that names no module (`app.a -> app.b.load` for a function
+of `app.b`) matches nothing in import-linter. The table has no entry for it, so the contract judges
+the import, and a comment beside `name` names the first one.
+
 Each table of a contract `app-layers` has its own name: `app-layers in app.billing` for a container,
 and `app-layers, layer 2` for the packages `a | b` of the second layer. Each is enabled or commented
 out alone, and `heki init` counts them as parts: `5 of the 6 parts of the 3 contract(s)`.

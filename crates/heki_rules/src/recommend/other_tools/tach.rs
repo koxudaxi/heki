@@ -376,7 +376,8 @@ impl Configured {
             ..ImportBoundaryRule::default()
         };
         let name = format!("dependencies of {path}");
-        let (rules, left) = (lists.chunks(2).map(table).collect(), None);
+        let tables = lists.chunks(2).map(|lists| (table(lists), None));
+        let (rules, left) = (tables.collect(), None);
         Converted { name, rules, left }
     }
 }
