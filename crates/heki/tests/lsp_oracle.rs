@@ -19888,12 +19888,17 @@ fn steps_ignored_contract_rule() -> Vec<Step> {
     let low: &[(&str, &str)] = &[("pkg/ign_low.py", "IMP201")];
     vec![
         Step::new(
-            "`ignore` lists the rule of a contract that is broken",
+            "`ignore` lists the rule of a contract that is broken, and that of effect boundaries",
             vec![
-                Action::Configure(config("ignore = [\"IMP2\"]")),
+                Action::Configure(config("ignore = [\"IMP2\", \"EFF201\"]")),
                 Action::Create("pkg/ign_high.py", String::new()),
                 Action::Create("pkg/ign_low.py", "import pkg.ign_high\n".to_owned()),
             ],
+        )
+        .absent(low),
+        Step::new(
+            "the imported module changes while both rules are ignored",
+            vec![save("pkg/ign_high.py", "LIMITS = []\n")],
         )
         .absent(low),
         Step::new(
