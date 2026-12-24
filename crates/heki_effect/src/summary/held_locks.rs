@@ -81,7 +81,8 @@ impl<'f> Extractor<'f> {
         bound: impl Iterator<Item = &'b (u8, VarId)>,
     ) {
         let points = self.thread_lock_points();
-        if !points.holds_at(self.pos.0, self.pos.1) {
+        let given_back = points.released_entry_at(self.pos.0, self.pos.1);
+        if !given_back && !points.holds_at(self.pos.0, self.pos.1) {
             return;
         }
         let origins = self.origins();
@@ -96,7 +97,10 @@ impl<'f> Extractor<'f> {
                     let locks = points.own_at(self.pos, Some(&object)).into_iter();
                     locks.map(move |lock| (field.clone(), lock))
                 });
-            params[usize::from(*p)].change_rare(|r| r.own_locks = own.collect());
+            params[usize::from(*p)].change_rare(|r| {
+                r.own_locks = own.collect();
+                r.lock_given_back = given_back;
+            });
         }
     }
 
@@ -154,7 +158,8 @@ impl<'f> Extractor<'f> {
                 span,
                 locks: points.named_at(at.0, at.1),
                 own: points.own_at(at, object.as_ref()),
-                param: object.and_then(|o| o.param(self.shape)),
+                param: (object.and_then(|o| o.param(self.shape)))
+                    .filter(|_| !points.released_entry_at(at.0, at.1)),
             };
             match out.entry(span) {
                 Entry::Vacant(first) => {

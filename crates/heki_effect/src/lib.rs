@@ -3616,6 +3616,9 @@ pub struct RareOrigin {
     /// attribute it is (`self._evict(self._files)` inside `with self._lock:`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub own_locks: Vec<(Option<String>, String)>,
+    /// The call runs after the function gave back a lock its callers hold.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lock_given_back: bool,
     /// The project class holding items ([`ITEMS_ATTR`]) the argument is an instance of: a callee
     /// changing the argument in place changes its items (`fill(imports)`), also when the
     /// argument is the attribute [`Self::typed_field`] (`fill(model.imports)`).

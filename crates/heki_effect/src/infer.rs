@@ -1707,10 +1707,12 @@ impl<'a> TypeCtx<'a> {
         let Some(o) = ty.and_then(Ty::obj) else {
             return Elem::Unknown;
         };
+        // What a class says of its items is as open as the object.
+        let of_object = |item: Ty| Elem::Of(item.opened_as(ty.and_then(Ty::opening)));
         let iterated = Ty::Inst(o.clone()).val();
         if self.iterates_by_subscript(iterated.as_ref()) {
             let item = self.dunder(o, "__getitem__", Overloads::Index(Index::Item));
-            return item.map_or(Elem::Unknown, Elem::Of);
+            return item.map_or(Elem::Unknown, of_object);
         }
         if o.args != Args::None {
             return match o.args {
@@ -1730,6 +1732,7 @@ impl<'a> TypeCtx<'a> {
         };
         match items {
             Elem::Of(t) if partial() => Elem::Of(t.opened_as(self.why_partial(o, "__iter__"))),
+            Elem::Of(t) => of_object(t),
             items => items,
         }
     }

@@ -212,6 +212,10 @@ def find_all(cls: type[T]) -> list[T]:
 
 def first(items: list[T]) -> T:
     return items[0]
+
+
+def rest(items: list[T]) -> list[T]:
+    return items[1:]
 "#;
 
 const CONFIGURED_SHAPES: &str = r#"import shopdb
@@ -768,6 +772,7 @@ def replaces_a_job(session: Session, kind, other) -> None:
 const JOBS: &str = r#"import queue
 import threading
 import time
+from collections.abc import Sequence
 from typing import TypeVar
 
 from sqlalchemy import text
@@ -796,6 +801,18 @@ class Job:
 
     def load(self, session: Session, id: int) -> None:
         session.execute(text("select 1"))
+
+
+class Jobs(list[Job]):
+    pass
+
+
+class Shelf(Sequence):
+    def __len__(self) -> int:
+        return 1
+
+    def __getitem__(self, place: int) -> Job:
+        return Job()
 "#;
 
 /// [`JOBS`], its class a model where `views` reads a manager, which finds instances of a model
@@ -989,6 +1006,24 @@ fn every_result_named_by_an_argument_stays_heuristic() {
     }
     // On an object a parameter declares, the report is exact on each way.
     assert_eq!(certainties(ORM, "kind"), ["exact"; WAYS.len()]);
+}
+
+/// An item is no more certain than the object it is read from, also where the class of that
+/// object says what its items are.
+#[test]
+fn an_item_is_as_certain_as_the_object_holding_it() {
+    let imports = "from sqlalchemy.orm import Session\n\nfrom app.jobs import Jobs, Shelf\nfrom app.repo import find, first, rest";
+    for (one, certainty) in [
+        ("first(Jobs())", "heuristic"),
+        ("rest(Jobs())[0]", "heuristic"),
+        ("first(rest(Jobs()))", "heuristic"),
+        ("list(find(Jobs))[0]", "heuristic"),
+        ("list(find(Shelf))[0]", "heuristic"),
+        ("list(Jobs())[0]", "exact"),
+        ("list(Shelf())[0]", "exact"),
+    ] {
+        assert_eq!(certainties(imports, one), [certainty; WAYS.len()], "{one}");
+    }
 }
 
 /// A coroutine has a `close()` of its own, which is not the one of the object awaiting it gives.

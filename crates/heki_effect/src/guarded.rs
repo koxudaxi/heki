@@ -79,6 +79,13 @@ pub fn passes_own_self(caller_is_method: bool, bc: &crate::BoundCallee) -> bool 
     caller_is_method && bc.params.first().and_then(|p| p.param.as_ref()) == Some(&(0, None))
 }
 
+impl crate::ArgOrigin {
+    /// [`Self::param`], where the locks the function's callers hold still count at the call.
+    pub fn held_param(&self) -> Option<&(u8, Option<String>)> {
+        (self.param.as_ref()).filter(|_| !self.rare().lock_given_back)
+    }
+}
+
 /// State that outlives the calls of the functions writing it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -571,7 +578,8 @@ pub struct LockedAccess {
     /// cache.lock: cache.data.append(1)`), at most [`NAMED_LOCKS`] of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub own: Vec<String>,
-    /// The parameter of the function that the object is on every path, as itself.
+    /// The parameter of the function that the object is on every path, as itself, before the
+    /// function gives back a lock its callers hold.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub param: Option<u8>,
 }

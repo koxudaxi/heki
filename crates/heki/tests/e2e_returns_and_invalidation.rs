@@ -4286,12 +4286,14 @@ fn an_api_that_runs_a_helper_may_hand_it_the_changed_object() {
 /// Changes of one object among announcements of others, each unannounced one marked with the
 /// invalidator that is called on another object, or with `handled` where an exception skips the
 /// announcement.
-const VERY_OBJECT: &str = r#"import sys
+const VERY_OBJECT: &str = r#"import functools
+import sys
 
 import vendor
+from pkg.base import Titled
 
 
-class Item:
+class Item(Titled):
     totals: dict[int, int] = {}
     version = 0
 
@@ -4333,10 +4335,51 @@ class Item:
     def blank(self) -> None:
         self.shown = ""
 
+    def blank_by_name(self) -> None:
+        setattr(self, "shown", "")
+
+    def untitle(self) -> None:
+        del self.title
+
+    def relabel(self) -> None:
+        self.label = ""
+
+    @functools.lru_cache
+    def total(self) -> int:
+        return self.price
+
+    def recount(self) -> None:
+        self.total.cache_clear()
+
+    def drop_the_last(self) -> None:
+        Item.totals.pop(-1, self.price)
+
+    def empty_the_first(self) -> None:
+        self.parts[0]._shown = ""
+
+
+class Sale(Item):
+    @property
+    def label(self) -> str:
+        return self._shown
+
+    @label.setter
+    def label(self, text: str) -> None:
+        self._shown = text
+        Item.totals.clear()
+
 
 class Shop:
     def __init__(self, item: Item) -> None:
         self.item = item
+
+    @property
+    def _shown(self) -> str:
+        return ""
+
+    @_shown.setter
+    def _shown(self, text: str) -> None:
+        Item.totals.clear()
 
 
 def _show(item: Item) -> None:
@@ -4409,6 +4452,41 @@ def handed_on(a: Item, b: Item) -> None:
 def blanked(a: Item, b: Item) -> None:
     a.price = 1
     b.blank()
+
+
+def blanked_by_name(a: Item, b: Item) -> None:
+    a.price = 1
+    b.blank_by_name()
+
+
+def untitled(a: Item, b: Item) -> None:
+    a.price = 1
+    b.untitle()
+
+
+def relabeled(a: Item, b: Item) -> None:
+    a.price = 1  # Item.relabel
+    b.relabel()
+
+
+def relabeled_on_sale(a: Item, b: Sale) -> None:
+    a.price = 1
+    b.relabel()
+
+
+def recounted(a: Item, b: Item) -> None:
+    a.price = 1
+    b.recount()
+
+
+def dropped(a: Item, b: Item) -> None:
+    a.price = 1
+    b.drop_the_last()
+
+
+def emptied(a: Item, b: Item) -> None:
+    a.price = 1
+    b.empty_the_first()
 
 
 def witness(a: Item, b: Item) -> None:
@@ -4501,6 +4579,20 @@ else:
             b.refresh()
 "#;
 
+/// A base of [`VERY_OBJECT`]'s item in another module, with a property that has a deleter.
+const TITLED: &str = r#"titles: dict[int, str] = {}
+
+
+class Titled:
+    @property
+    def title(self) -> str:
+        return titles[id(self)]
+
+    @title.deleter
+    def title(self) -> None:
+        titles.clear()
+"#;
+
 #[test]
 fn a_change_is_announced_of_the_very_object_on_every_path() {
     let p = Project::new("mut208_very_object");
@@ -4512,10 +4604,11 @@ name = "pkg"
 [[tool.heki.invalidation]]
 name = "price"
 targets = ["pkg.items.Item.price"]
-invalidators = ["Item.refresh", "Item.flush", "Item.renumber", "Item.unlink", "Item.forget", "Item.hand_on", "Item.blank"]
+invalidators = ["Item.refresh", "Item.flush", "Item.renumber", "Item.unlink", "Item.forget", "Item.hand_on", "Item.blank", "Item.blank_by_name", "Item.untitle", "Item.relabel", "Item.recount", "Item.drop_the_last", "Item.empty_the_first"]
 "#,
     )
     .write("pkg/__init__.py", "")
+    .write("pkg/base.py", TITLED)
     .write("pkg/items.py", VERY_OBJECT);
     let diags = diagnostics(&p, &["--select", "MUT208"]);
     let why = |message: &str| match message.split_once(": ").map(|(_, why)| why) {

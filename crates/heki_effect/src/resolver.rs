@@ -3445,9 +3445,9 @@ pub struct SparseDecls {
     /// ([`ProjectDecls::default_globals`]).
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub default_globals: Box<[DefaultGlobals]>,
-    /// The methods [`own_changes`] finds.
-    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
-    pub changes_only_self: Box<[Box<str>]>,
+    /// The methods [`own_changes`] finds, each with the attributes it assigns or deletes.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub changes_only_self: BTreeMap<Box<str>, Box<[Box<str>]>>,
     /// The members the module's code reads off an object it names to run them on an object of
     /// its choice ([`sentinels::taken_reads`]), sorted, each once: what
     /// [`ProjectDecls::taken_members`] files.

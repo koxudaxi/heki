@@ -106,18 +106,20 @@ impl<'a, 't, 'i> Origins<'a, 't, 'i> {
     }
 
     /// What reading `attr` of `obj` gives. A `cached_property` keeps what its getter returned
-    /// first; any other getter may return another object each time it runs.
-    fn read(&self, obj: VarId, attr: &'a str) -> Read<'a> {
-        if let Some(Val::Inst(class, _)) = self.types.get(&obj)
-            && let Some((getter, handed)) =
-                (self.tcx.project).property_hands_out(class, attr, self.tcx.asker())
+    /// first; any other getter may return another object each time it runs, unless it returns
+    /// what an attribute holds, which may be a property again.
+    fn read(&self, obj: VarId, mut attr: &'a str) -> Read<'a> {
+        let (project, asker) = (self.tcx.project, self.tcx.asker());
+        let mut steps = 0..MAX_STEPS;
+        while let Some(Val::Inst(class, _)) = self.types.get(&obj)
+            && let Some((getter, handed)) = project.property_hands_out(class, attr, asker)
         {
             let mut decorators = getter.decorator_objects.iter().flatten().flatten();
-            return match handed.filter(|_| getter.returns_param.is_some()) {
-                Some(handed) => Read::Held(handed),
-                None if decorators.any(|d| d.ends_with("cached_property")) => Read::Held(attr),
-                None => Read::Computed,
-            };
+            match handed.filter(|_| getter.returns_param.is_some() && steps.next().is_some()) {
+                Some(handed) => attr = handed,
+                None if decorators.any(|d| d.ends_with("cached_property")) => break,
+                None => return Read::Computed,
+            }
         }
         Read::Held(attr)
     }

@@ -12530,8 +12530,8 @@ impl<'a> Extractor<'a> {
                     self.bind_captured(key, decl, &mut params);
                     if self.events.is_some() {
                         if !decl.is_abstract {
-                            let recv = handed_args.iter().find(|(p, _)| *p == 0);
-                            announced.callee(self.announces(key, decl), recv.map(|(_, v)| *v));
+                            let recv = handed_args.iter().find(|a| a.0 == 0).map(|a| a.1);
+                            announced.callee(self.announces(key, decl, recv), recv);
                         }
                         let handed = self.handed_objects(call, &handed_args, passing.unpacks);
                         handed_objects.extend(handed);

@@ -8,7 +8,7 @@ use crate::{CheckContext, DottedPattern, RuleConfigError};
 use heki_ast::Span;
 use heki_effect::guarded::{self, Conditions, LockKey, LockedAccess, StateKey};
 use heki_effect::{
-    ArgOrigin, Asker, CallHop, CallSite, FuncKey, ProjectDecls, PropagatedFieldWrite,
+    ArgOrigin, Asker, BoundCallee, CallHop, CallSite, FuncKey, ProjectDecls, PropagatedFieldWrite,
     PropagatedLock, SiteRole, TypedFieldReadSite, TypedFieldWriteSite,
 };
 use heki_env::HekiConfig;
@@ -104,6 +104,14 @@ struct HeldCall<'k> {
     site: &'k CallSite,
     caller_is_method: bool,
     locks: Box<[LockKey]>,
+}
+
+impl HeldCall<'_> {
+    /// [`guarded::passes_own_self`], where the locks the caller's callers hold still count.
+    fn passes_self(&self, bc: &BoundCallee) -> bool {
+        let handed = bc.params.first().and_then(ArgOrigin::held_param);
+        self.caller_is_method && handed == Some(&(0, None))
+    }
 }
 
 /// The locks every one of `calls` holds; `None` without one.
@@ -408,9 +416,9 @@ impl<'k> HeldLocks<'k> {
             if !args.is_empty() && args.iter().all(holds) {
                 return true;
             }
-            let handed = args.first().and_then(|arg| arg.param.as_ref());
+            let handed = args.first().and_then(|arg| arg.held_param());
             param = handed
-                .filter(|of| args.iter().all(|arg| arg.param.as_ref() == Some(of)))
+                .filter(|of| args.iter().all(|arg| arg.held_param() == Some(of)))
                 .and_then(|(q, field)| field.is_none().then_some(*q));
         }
         false
@@ -530,7 +538,7 @@ impl<'k> HeldLocks<'k> {
         let binding = |call: &HeldCall<'k>, returned: bool| {
             call.site.project_callees().iter().find_map(|bc| {
                 let callee = bc.callee.fqn() == hop.callee;
-                let passes = guarded::passes_own_self(call.caller_is_method, bc);
+                let passes = call.passes_self(bc);
                 if returned {
                     (self.returning(&bc.callee, &hop.callee)).map(|own| passes && own)
                 } else {
@@ -556,7 +564,7 @@ impl<'k> HeldLocks<'k> {
         for call in calls {
             for bc in call.site.project_callees() {
                 if bc.callee.fqn() == callee {
-                    let own = guarded::passes_own_self(call.caller_is_method, bc);
+                    let own = call.passes_self(bc);
                     found = Some(found.unwrap_or(true) && own);
                 }
             }
@@ -586,7 +594,7 @@ impl<'k> HeldLocks<'k> {
                         caller: &call.site.caller,
                         held: !call.locks.is_empty(),
                         locks: &call.locks,
-                        passes_self: guarded::passes_own_self(call.caller_is_method, bc),
+                        passes_self: call.passes_self(bc),
                     });
                 }
             }

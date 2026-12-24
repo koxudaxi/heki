@@ -225,7 +225,8 @@ guarded-by = "pkg.state._LOCK"
   write comes through (`with cache._lock: _fill(cache)`, and `self._evict(self._entries)`
   inside `with self._lock:`), or when every project call of the helper holds it (two calls up). A
   public function, and a function handed on as a value, have callers heki does not see: they
-  hold the lock themselves.
+  hold the lock themselves. After the helper releases a lock it does not take itself, no lock
+  its callers hold on the object counts.
 - A generator's write runs where the generator is iterated, and holds the locks held there: a
   generator a helper call iterates (`consume(self._count())` inside `with self._lock:`) holds
   the locks held at that call, and a generator a plain function returns
@@ -1123,9 +1124,9 @@ An invalidator that is a method of the written object's class and changes only i
 announces the change of the object it is called on. After `a.price = 1`, `b.refresh()` and
 `Item.refresh(b)` announce nothing for `a`. Any other invalidator announces the change of every
 object: a function, a class method, a method of another class, a method that changes a class
-attribute or a variable of the module, a method that assigns a property with a setter, and a
-method that calls anything but what changes a container (`clear`, `pop`) or a plain builtin such
-as `id`.
+attribute, a variable of the module or an attribute of another object, a method that assigns a
+property with a setter, and a method that calls anything but what changes a container (`clear`,
+`pop`) or a plain builtin such as `id`.
 
 These need no announcement:
 

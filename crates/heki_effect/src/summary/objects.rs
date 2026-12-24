@@ -58,9 +58,14 @@ impl Announced {
 }
 
 impl Extractor<'_> {
-    /// The contracts a call of the project function `key` announces when its body runs there,
-    /// and those of them it announces for its receiver only.
-    pub(super) fn announces(&self, key: &FuncKey, decl: &FunctionDecl) -> (u64, u64) {
+    /// The contracts a call of the project function `key` on `recv` announces when its body runs
+    /// there, and those of them it announces for its receiver only.
+    pub(super) fn announces(
+        &self,
+        key: &FuncKey,
+        decl: &FunctionDecl,
+        recv: Option<VarId>,
+    ) -> (u64, u64) {
         // A generator's body runs only where it is iterated, an offloaded one on another thread.
         let Some(c) =
             (self.contracts).filter(|_| !decl.is_generator && decl.offloaded_by.is_none())
@@ -71,7 +76,11 @@ impl Extractor<'_> {
         let all =
             c.invalidator_of(&key.fqn(), &key.qualname) | c.overriding_invalidator(key, project);
         let class = guarded::defining_class(key).filter(|_| all != 0);
-        let own = (class.filter(|_| project.changes_only_self(key))).map_or(0, |class| {
+        let only_self = |class: &String| {
+            let on = recv.and_then(|v| self.project_class(v));
+            project.changes_only_self(key, on.as_ref().unwrap_or(class), self.cx.asker())
+        };
+        let own = class.filter(only_self).map_or(0, |class| {
             let mut kept = self.objects.of_receiver.borrow_mut();
             let of_class = kept.entry(class);
             *of_class.or_insert_with_key(|class| c.speaks_for_receiver(class, project))

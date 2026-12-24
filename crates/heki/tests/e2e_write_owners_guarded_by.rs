@@ -1350,6 +1350,7 @@ fn a_private_helper_holds_the_lock_of_the_object_it_is_handed() {
 /// marked. `under_one_of_two` may write `SHARED`, `failed_in_finally` returns past the failed
 /// `acquire()` through the same `finally`, and each read of `App.cache` gives another object.
 const VERY_OBJECT: &str = r#"import threading
+from functools import cached_property
 
 
 class Cache:
@@ -1374,6 +1375,26 @@ class App:
     @property
     def main(self) -> Cache:
         return self.own
+
+    @property
+    def current(self) -> Cache:
+        return self.cache
+
+    @property
+    def first(self) -> Cache:
+        return self.main
+
+    @cached_property
+    def kept(self) -> Cache:
+        return self.caches.pop()
+
+    @property
+    def last(self) -> Cache:
+        return self.kept
+
+
+class Caches:
+    shared = Cache()
 
 
 def _reset(c: Cache, flag: bool) -> None:
@@ -1488,6 +1509,69 @@ def handed_out(app: App) -> None:
         print(app.main.data)
 
 
+def getter_of_a_getter(app: App) -> None:
+    with app.current.lock:
+        app.current.data = []  # unlocked
+        print(app.current.data)  # unlocked
+
+
+def handed_out_twice(app: App) -> None:
+    with app.first.lock:
+        app.own.data = []
+        print(app.first.data)
+
+
+def handed_out_and_kept(app: App) -> None:
+    with app.last.lock:
+        app.kept.data = []
+        print(app.last.data)
+
+
+def of_a_class() -> None:
+    with Caches.shared.lock:
+        Caches.shared.data = []
+        print(SHARED.data)  # unlocked
+
+
+def _fill_and_free(c: Cache) -> None:
+    c.data = []
+    print(c.data)
+    c.lock.release()
+
+
+def _free_and_fill(c: Cache) -> None:
+    c.lock.release()
+    c.data = []
+
+
+def _free_and_count(c: Cache) -> None:
+    c.lock.release()
+    print(c.data)
+
+
+def _free_and_hand_on(c: Cache) -> None:
+    c.lock.release()
+    _fill(c)
+
+
+def _free_and_ask(c: Cache) -> None:
+    c.lock.release()
+    _count(c)
+
+
+def freed_by_a_helper(c: Cache) -> None:
+    c.lock.acquire()
+    _fill_and_free(c)
+    c.lock.acquire()
+    _free_and_fill(c)  # unlocked
+    c.lock.acquire()
+    _free_and_count(c)  # unlocked
+    c.lock.acquire()
+    _free_and_hand_on(c)  # unlocked
+    c.lock.acquire()
+    _free_and_ask(c)  # unlocked
+
+
 def another_lock(c: Cache, lock, make_lock) -> None:
     with lock:
         c.data = []  # unlocked
@@ -1569,6 +1653,28 @@ class Meter:
         with self.lock:
             x.data = []  # unlocked
             print(x.data)  # unlocked
+
+    def _set(self) -> None:
+        self.data = []
+
+    def _show(self) -> None:
+        print(self.data)
+
+    def _free_and_set(self) -> None:
+        self.lock.release()
+        self._set()
+
+    def _free_and_show(self) -> None:
+        self.lock.release()
+        self._show()
+
+    def freed_by_a_helper(self) -> None:
+        self.lock.acquire()
+        self._set()
+        self._show()
+        self._free_and_set()  # unlocked
+        self.lock.acquire()
+        self._free_and_show()  # unlocked
 "#;
 
 /// The lock the contract names is one of `App`; `Cache`, whose state it guards, has a lock of its

@@ -735,7 +735,8 @@ fn object_in_caller<'g>(
     arg.flat_map(move |arg| {
         let own =
             (arg.rare().own_locks.iter()).filter(move |(f, _)| direct && f.as_deref() == field);
-        let param = (arg.param.iter()).filter(move |(_, attr)| attr.as_deref() == field);
+        let param =
+            (arg.held_param().into_iter()).filter(move |(_, attr)| attr.as_deref() == field);
         own.map(|(_, lock)| PropagatedLock::Written(lock.clone()))
             .chain(param.map(|(p, _)| PropagatedLock::Param(*p)))
     })
