@@ -642,7 +642,7 @@
       "description": "An import crossing a wall.",
       "properties": {
         "imported": {
-          "description": "The module or the name it imports.",
+          "description": "The module or the name it imports, or the first one of the contract that it leads to.",
           "type": "string"
         },
         "line": {
@@ -654,6 +654,13 @@
         "path": {
           "description": "The importing file, as `heki check` writes it.",
           "type": "string"
+        },
+        "through": {
+          "description": "The place of the import that ends the chain there; absent when this import does, and when\nother contracts report it too.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -921,7 +928,7 @@
           "type": "object"
         },
         "evidence": {
-          "description": "The imports going the way it allows; of a foundation, the modules using it; of the test\npackage, its modules.",
+          "description": "The imports going the way it allows; of a foundation, the modules using it; of the test\npackage, its modules; 0 for a contract of another tool.",
           "format": "uint",
           "minimum": 0,
           "type": "integer"
@@ -930,11 +937,17 @@
           "$ref": "#/$defs/WallForm"
         },
         "keeps": {
-          "description": "The boundary, as the wall's `message` names it.",
+          "description": "The boundary, as the wall's `message` names it, or the name of a contract of another tool.",
           "type": "string"
         },
         "modules": {
           "description": "The modules whose imports it judges.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "more_crossings": {
+          "description": "How many more imports cross a contract of another tool, of which `crossings` holds the\nfirst 3.",
           "format": "uint",
           "minimum": 0,
           "type": "integer"
@@ -990,7 +1003,7 @@
           "type": "array"
         },
         "walls": {
-          "description": "At most one of each form, and three in all.",
+          "description": "The contracts of another tool (`other_tool`), then at most one of each other form, and\nthree in all when no more of those contracts hold.",
           "items": {
             "$ref": "#/$defs/ImportWall"
           },
@@ -1269,6 +1282,24 @@
       ],
       "type": "object"
     },
+    "NotConverted": {
+      "additionalProperties": false,
+      "description": "A contract of another tool that heki did not convert.",
+      "properties": {
+        "name": {
+          "description": "Its name in the other tool's file.",
+          "type": "string"
+        },
+        "why": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "why"
+      ],
+      "type": "object"
+    },
     "NotShown": {
       "additionalProperties": false,
       "description": "The blocks of one kind past the first [`MAX_BLOCKS_SHOWN`], which the report leaves out\n(`heki recommend --all` shows them).",
@@ -1436,6 +1467,40 @@
         "kind",
         "name",
         "cause"
+      ],
+      "type": "object"
+    },
+    "OtherTool": {
+      "additionalProperties": false,
+      "description": "The other tool whose contracts the project declares, and what heki made of them.",
+      "properties": {
+        "contracts": {
+          "description": "How many contracts it holds.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "file": {
+          "description": "The file of the project root that holds the contracts.",
+          "type": "string"
+        },
+        "not_converted": {
+          "description": "The contracts no table says, which stay with the tool.",
+          "items": {
+            "$ref": "#/$defs/NotConverted"
+          },
+          "type": "array"
+        },
+        "tool": {
+          "description": "The name of the tool (`import-linter`).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool",
+        "file",
+        "contracts",
+        "not_converted"
       ],
       "type": "object"
     },
@@ -2728,6 +2793,11 @@
           "const": "tests",
           "description": "The test package beside the program, which the program never imports.",
           "type": "string"
+        },
+        {
+          "const": "converted",
+          "description": "A contract the project declares in another tool (`other_tool`).",
+          "type": "string"
         }
       ]
     },
@@ -2864,6 +2934,17 @@
     "open_premises": {
       "$ref": "#/$defs/OpenPremises",
       "description": "What keeps the heuristic reports of exact claims heuristic."
+    },
+    "other_tool": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/OtherTool"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The other tool whose import contracts the project declares; `null` without one, and when\n`import_walls` is."
     },
     "private_left_out": {
       "description": "The private attributes and methods only the module of their class writes, reads, or\ncalls: no contract is proposed on them, as Ruff's `SLF001` reports their use elsewhere.",
