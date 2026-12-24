@@ -796,3 +796,55 @@ fn imports_are_counted_where_the_rule_runs() {
     p.write("heki.toml", &config(ignored));
     assert_eq!(counted(&p), [json!(5), json!(3), json!(0), json!(1)]);
 }
+
+/// The contracts of a table with a name are one row. What two of them find counts once: the state
+/// of `org.b` has the attribute and the method of the state of `org.a`, and `org.common.api` is an
+/// importer for two values of the name.
+#[test]
+fn what_two_values_of_a_name_share_counts_once() {
+    let state = "class State:\n    value = 0\n\n    def close(self) -> None:\n        pass\n";
+    let p = Project::new("coverage_names");
+    p.write("org/a/model.py", state)
+        .write("org/b/model.py", "from org.a.model import State as Base\n\n\nclass State(Base):\n    pass\n")
+        .write("org/c/model.py", state)
+        .write(
+            "org/b/store.py",
+            "from org.b.model import State\n\n\ndef use(state: State, other) -> None:\n    state.value = 1\n    print(state.value)\n    state.close()\n    other.value = 2\n    print(other.value)\n    other.close()\n",
+        )
+        .write("org/common/api.py", "import org.a.model\nimport org.b.model\n");
+    // `org.{domain}.store` has no module of `org.a` and `org.c`: the entry names something for
+    // one value.
+    let owners = |kind: &str, attribute: &str, allowed: &str| {
+        ["{domain}", "none.{domain}", "b"]
+            .map(|domain| {
+                format!(
+                    "[[{kind}-owners]]\nname = \"{domain}\"\ntargets = [\"org.{domain}.model.State.{attribute}\"]\n"
+                )
+            })
+            .concat()
+            .replacen("]\n[[", &format!("]\n{allowed} = [\"org.{{domain}}.store.*\"]\n[["), 1)
+    };
+    let imports = "[[import-boundaries]]\nname = \"named\"\nimporters = [\"org.{domain}.*\", \"org.common.{domain}\"]\nforbid-imports = [\"org.a.*\"]\n\n[[import-boundaries]]\nname = \"plain\"\nimporters = [\"org.common.*\"]\nforbid-imports = [\"*\"]\n";
+    p.write(
+        "heki.toml",
+        &[
+            &owners("write", "value", "allowed-writers"),
+            &owners("read", "value", "allowed-readers"),
+            &owners("call", "close", "allowed-callers"),
+            imports,
+        ]
+        .concat(),
+    );
+    let report = inspected(&p, &["--extend-select", "MUT205,MUT206,MUT207,IMP202"]);
+    let contracts = report["contracts"].as_array().unwrap();
+    let rows: Vec<[Value; 4]> = contracts.iter().map(numbers).collect();
+    for owners in rows[..9].chunks(3) {
+        assert_eq!(owners[0], [2, 1, 1, 1].map(Value::from), "{report:#}");
+        assert_eq!(owners[1], [0, 0, 0, 0].map(Value::from), "{report:#}");
+        assert_eq!(owners[2], [1, 1, 1, 1].map(Value::from), "{report:#}");
+    }
+    assert_eq!(rows[9], [5, 4, 0, 2].map(Value::from), "{report:#}");
+    assert_eq!(rows[10], [1, 2, 0, 2].map(Value::from), "{report:#}");
+    let entry = &contracts[0]["entries"][0];
+    assert_eq!(entry["matches"], true, "{entry:#}");
+}

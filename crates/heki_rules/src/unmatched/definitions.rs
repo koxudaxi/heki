@@ -1,5 +1,5 @@
-//! How many definitions the targets of each contract name in the analyzed files (`heki inspect
-//! --contracts`), by the matchers that judge the accesses of them.
+//! How many definitions the targets of each contract table name in the analyzed files (`heki
+//! inspect --contracts`), by the matchers that judge the accesses of them.
 
 use super::modules::ModuleNames;
 use super::{ProjectNames, guards_reads};
@@ -12,7 +12,8 @@ use heki_env::AttributeEntry;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::Arc;
 
-/// The definitions of each contract, by its kind and its position among those of the kind.
+/// The definitions of each contract table, by its kind and its position among those written of
+/// the kind.
 pub(crate) type Definitions = FxHashMap<(&'static str, usize), u64>;
 
 /// The definitions the owner contracts whose rules run guard: the attributes, items, and module
@@ -20,57 +21,60 @@ pub(crate) type Definitions = FxHashMap<(&'static str, usize), u64>;
 /// `call-owners` targets, each with the names outside the project they name and the code uses.
 pub(crate) fn matched_definitions(cx: &CheckContext<'_>) -> Result<Definitions, RuleConfigError> {
     let (config, mut out) = (cx.config, Definitions::default());
-    let running = |kind: &str, contracts: usize| -> Vec<usize> {
-        (0..contracts)
-            .filter(|&i| runs(config, kind, i, cx.selection))
+    let written = config.as_written();
+    let running = |kind: &str, tables: usize| -> Vec<usize> {
+        (0..tables)
+            .filter(|&table| runs(written, kind, table, cx.selection))
             .collect()
     };
     let mut names = ProjectNames::new(cx);
     let writes: Vec<&[AttributeEntry]> =
         config.write_owners.iter().map(|r| &r.targets[..]).collect();
     let reads: Vec<&[AttributeEntry]> = config.read_owners.iter().map(|r| &r.targets[..]).collect();
+    let (writing, reading) = (written.write_owners.len(), written.read_owners.len());
     for (kind, context, lists) in [
-        ("write-owners", "write-owners.targets", writes),
-        ("read-owners", "read-owners.targets", reads),
+        ("write-owners", "write-owners.targets", (writes, writing)),
+        ("read-owners", "read-owners.targets", (reads, reading)),
     ] {
-        let running = running(kind, lists.len());
+        let running = running(kind, lists.1);
         if !running.is_empty() {
-            let counts = member_definitions(cx, &mut names, &lists, (kind, context))?;
-            out.extend((running.into_iter()).map(|i| ((kind, i), counts[i])));
+            let counts = member_definitions(cx, &mut names, lists, (kind, context))?;
+            out.extend((running.into_iter()).map(|table| ((kind, table), counts[table])));
         }
     }
     let kind = "call-owners";
-    let running = running(kind, config.call_owners.len());
+    let running = running(kind, written.call_owners.len());
     if !running.is_empty() {
         let counts = call_definitions(cx, &names.classes, (&names.functions, &names.outside_calls));
         let counts = counts?;
-        out.extend((running.into_iter()).map(|i| ((kind, i), counts[i])));
+        out.extend((running.into_iter()).map(|table| ((kind, table), counts[table])));
     }
     Ok(out)
 }
 
-/// How many attributes, items, and module names the targets of each contract of `lists` name, with
-/// the names outside the project among those the code reads or writes.
+/// How many attributes, items, and module names the targets of each of the `tables` written name,
+/// with the names outside the project among those the code reads or writes. `lists` holds the
+/// targets of each contract the tables stand for.
 fn member_definitions<'a>(
     cx: &CheckContext<'a>,
     names: &mut ProjectNames<'a>,
-    lists: &[&[AttributeEntry]],
+    (lists, tables): (Vec<&[AttributeEntry]>, usize),
     (kind, context): (&'static str, &'static str),
 ) -> Result<Vec<u64>, RuleConfigError> {
     let classes = Arc::clone(&names.classes);
     let mut out = Vec::new();
     let (mut outside, mut owners) = (Vec::new(), Vec::new());
-    for (contract, entries) in lists.iter().enumerate() {
-        let targets = parse_targets(cx, &classes, entries, kind, context)?;
-        out.push(members_named(cx, names, &targets, guards_reads(context)) as u64);
-        for text in entries.iter().filter_map(AttributeEntry::pattern) {
-            outside.push(FunctionMatcher::outside_names(
-                cx.kb,
-                named_part(text),
-                context,
-            )?);
-            owners.push(contract);
+    for table in 0..tables {
+        let mut targets = Vec::new();
+        for entries in &lists[cx.config.sources.made_of(kind, table)] {
+            targets.extend(parse_targets(cx, &classes, entries, kind, context)?);
+            for text in entries.iter().filter_map(AttributeEntry::pattern) {
+                let text = named_part(text);
+                outside.push(FunctionMatcher::outside_names(cx.kb, text, context)?);
+                owners.push(table);
+            }
         }
+        out.push(members_named(cx, names, &targets, guards_reads(context)) as u64);
     }
     let outside = FunctionMatchers::new(outside, context)?;
     let used = if guards_reads(context) {
@@ -83,7 +87,7 @@ fn member_definitions<'a>(
             .map(|m| owners[m])
             .collect();
         naming.dedup();
-        naming.into_iter().for_each(|contract| out[contract] += 1);
+        naming.into_iter().for_each(|table| out[table] += 1);
     }
     Ok(out)
 }

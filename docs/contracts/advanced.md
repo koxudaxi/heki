@@ -388,22 +388,27 @@ contract with its value:
 ```
 
 - **Values.** A name takes its values from the entries of the key that says what the contract
-  guards (`targets`, `scopes`, `producers`, `importers`, `layers`, or `entry-packages`). Its values
-  are the modules and packages of the analyzed files at its place, whatever follows the name in the
-  entry. `org.utils` is a value of `org.{domain}.model.State.*` too, and its contract guards nothing.
-  A directory whose name is no Python identifier (`org/two-words`) is no value. A new package has
-  its contract from its first file on, and a table without any value is no contract: the entries
-  that hold its names are told as entries that match nothing.
+  guards (`targets`, `scopes`, `producers`, `importers`, `layers`, `independent`, or
+  `entry-packages`). Its values are the modules and packages of the analyzed files at its place,
+  whatever follows the name in the entry. `org.utils` is a value of
+  `org.{domain}.model.State.*` too, and its contract guards nothing. A directory whose name is no
+  Python identifier (`org/two-words`) is no value. A new package has its contract from its first
+  file on, and a table without any value is no contract: the entries that hold its names are told
+  as entries that match nothing.
 - **Every key.** A name has the same value in the whole table, also in selector tables and in
   `message`. Text in braces that is no name of the table stays as it is in `message`.
 - **Several names.** `org.{domain}.{part}.*` is a contract for each pair that the modules have. A
   report writes it as `` `parts[orders, model]` ``.
 - **`layers`.** `layers = ["org.{domain}.api.*", "org.{domain}.store.*"]` orders the layers of each
   package. An import of another package is no report of it.
+- **`independent`.** `independent = ["org.{domain}.api.*", "org.{domain}.jobs.*"]` keeps the two
+  parts of each package apart. To keep the packages apart, list them without a name
+  ([Independent packages](imports.md#independent-packages)).
 - **One table.** In a baseline, in `--record-contract`, and in `heki inspect --contracts` the table
-  is one contract under its own name. An entry that matches nothing, or that allows nothing
-  (`unused-allowances`), is told once, when it does so for every value, with the reason of one of
-  them. A package without a `store` gives no warning.
+  is one contract under its own name, and a place that two of its values share counts once. An
+  entry that matches nothing, or that allows nothing (`unused-allowances`), is told once, when it
+  does so for every value, with the reason of one of them. A package without a `store` gives no
+  warning.
 - **Groups, `include`, and defaults.** They are written out first, so an entry with a name may come
   from any of them.
 

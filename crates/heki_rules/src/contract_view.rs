@@ -418,12 +418,11 @@ pub fn contracts_report(
         }
         let mut contract_report =
             contract_report(contract, (place, lists), &code, (columns, sites.as_ref()));
-        let counted = (kind, contract.index);
-        let places = (judged.sites).map(|s| s.of(counted.0, counted.1));
-        let places = places.unwrap_or_default();
+        let table = (kind, contract.index);
+        let places = (judged.sites.map(|s| s.of(table))).unwrap_or_default();
         contract_report.counts = Counts {
             matched_definitions: (definitions.as_ref())
-                .and_then(|d| d.get(&counted).copied())
+                .and_then(|d| d.get(&table).copied())
                 .or(places.importers),
             checked_sites: places.checked,
             unresolved_sites: places.unresolved,

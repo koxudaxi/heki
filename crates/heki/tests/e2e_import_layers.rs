@@ -802,47 +802,49 @@ fn an_import_known_by_its_start_enters_a_layer_through_a_module() {
 /// allows each module of one with such a name, and the entries that do are used.
 #[test]
 fn an_import_known_by_its_start_may_be_allowed() {
-    let layers = "layers = [\"*.api\", \"mid.*\", \"low\"]";
-    let load =
-        "import importlib\n\n\ndef load(name):\n    importlib.import_module(\"app.\" + name)\n";
-    let p = layered(
-        "layers_open_allowed",
-        "",
-        &[("app/api.py", ""), ("mid/a.py", ""), ("low.py", load)],
-    );
-    let run_as = |unresolved: &str, allowed: &str| {
-        let keys = format!(
-            "{layers}\nallow-imports = [{allowed}]\nunresolved = \"{unresolved}\"\nunused-allowances = \"error\"\n\n\
-             [lint]\nextend-select = [\"IMP202\"]"
+    for list in ["layers", "independent"] {
+        let layers = format!("{list} = [\"*.api\", \"mid.*\", \"low\"]");
+        let load =
+            "import importlib\n\n\ndef load(name):\n    importlib.import_module(\"app.\" + name)\n";
+        let p = layered(
+            "layers_open_allowed",
+            "",
+            &[("app/api.py", ""), ("mid/a.py", ""), ("low.py", load)],
         );
-        contract(&p, &keys);
-        let (_, out, err) = p.check(&[]);
-        let unused: Vec<String> = (err.lines())
-            .filter(|line| line.contains("allowed no"))
-            .map(|line| line.split('`').nth(3).unwrap().to_owned())
-            .collect();
-        (out.matches("IMP202").count(), unused)
-    };
-    let run = |allowed: &str| run_as("report", allowed);
-    for allowed in [
-        "\"app.api.*\"",
-        "\"app.api\"",
-        "\"*.api\"",
-        "\"app.*\"",
-        "\"<project>\"",
-    ] {
-        assert_eq!(run(allowed), (0, vec![]), "{allowed}");
+        let run_as = |unresolved: &str, allowed: &str| {
+            let keys = format!(
+                "{layers}\nallow-imports = [{allowed}]\nunresolved = \"{unresolved}\"\nunused-allowances = \"error\"\n\n\
+             [lint]\nextend-select = [\"IMP202\"]"
+            );
+            contract(&p, &keys);
+            let (_, out, err) = p.check(&[]);
+            let unused: Vec<String> = (err.lines())
+                .filter(|line| line.contains("allowed no"))
+                .map(|line| line.split('`').nth(3).unwrap().to_owned())
+                .collect();
+            (out.matches("IMP202").count(), unused)
+        };
+        let run = |allowed: &str| run_as("report", allowed);
+        for allowed in [
+            "\"app.api.*\"",
+            "\"app.api\"",
+            "\"*.api\"",
+            "\"app.*\"",
+            "\"<project>\"",
+        ] {
+            assert_eq!(run(allowed), (0, vec![]), "{list} {allowed}");
+        }
+        assert_eq!(run("\"mid.*\""), (1, vec!["mid.*".to_owned()]));
+        // An import the contract would not report needs no entry.
+        assert_eq!(
+            run_as("ignore", "\"app.api\""),
+            (0, vec!["app.api".to_owned()])
+        );
+        // One module is left that no entry allows, and the entry still allows the other.
+        p.write("app/web/api.py", "");
+        assert_eq!(run("\"app.api\""), (1, vec![]));
+        assert_eq!(run("\"app.api\", \"app.web.*\""), (0, vec![]));
     }
-    assert_eq!(run("\"mid.*\""), (1, vec!["mid.*".to_owned()]));
-    // An import the contract would not report needs no entry.
-    assert_eq!(
-        run_as("ignore", "\"app.api\""),
-        (0, vec!["app.api".to_owned()])
-    );
-    // One module is left that no entry allows, and the entry still allows the other.
-    p.write("app/web/api.py", "");
-    assert_eq!(run("\"app.api\""), (1, vec![]));
-    assert_eq!(run("\"app.api\", \"app.web.*\""), (0, vec![]));
 }
 
 /// `from pkg import api` may take a name of the package or the submodule: it may enter the layer

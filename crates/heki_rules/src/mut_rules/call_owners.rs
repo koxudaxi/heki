@@ -992,10 +992,11 @@ fn add_call_report<'c>(
     );
 }
 
-/// How many definitions the targets of each contract name, by what matches a call of one: the
-/// functions and methods of the project (of `functions`), under the name of a class inheriting
-/// one or of a module importing one too, the classes they construct, and the names outside the
-/// project among those the code calls (`outside`) or, where class statements count, subclasses.
+/// How many definitions the targets of each table written name, by what matches a call of one:
+/// the functions and methods of the project (of `functions`), under the name of a class
+/// inheriting one or of a module importing one too, the classes they construct, and the names
+/// outside the project among those the code calls (`outside`) or, where class statements count,
+/// subclasses.
 pub(crate) fn call_definitions(
     cx: &CheckContext<'_>,
     classes: &ContractClasses,
@@ -1010,10 +1011,12 @@ pub(crate) fn call_definitions(
         parsed.push(targets);
     }
     let calls = ContractCalls::new(parsed.iter())?;
-    let mut named: Vec<FxHashSet<String>> = vec![FxHashSet::default(); rules.len()];
+    let tables = cx.config.as_written().call_owners.len();
+    let table_of = |contract| cx.config.sources.written("call-owners", contract);
+    let mut named: Vec<FxHashSet<String>> = vec![FxHashSet::default(); tables];
     let mut name = |matchers: Vec<usize>, definition: &str| {
         for m in matchers {
-            named[calls.owners[m].0].insert(definition.to_owned());
+            named[table_of(calls.owners[m].0)].insert(definition.to_owned());
         }
     };
     for key in functions {
@@ -1052,7 +1055,9 @@ pub(crate) fn call_definitions(
         name(naming, base);
     }
     for (class, owners) in &calls.constructors {
-        (owners.iter()).for_each(|&(contract, _)| _ = named[contract].insert(class.clone()));
+        for &(contract, _) in owners {
+            named[table_of(contract)].insert(class.clone());
+        }
     }
     Ok(named.iter().map(|names| names.len() as u64).collect())
 }

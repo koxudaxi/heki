@@ -9,7 +9,9 @@ impl Run<'_, '_, '_> {
     /// Add to what the table of contract `c` judged, in a run that counts it.
     pub(super) fn note_imports(&self, c: usize, add: impl FnOnce(&mut JudgedImports)) {
         if let Some(notes) = self.contracts.notes {
-            notes.with_imports(self.contracts.contracts[c].rule, add);
+            let rule = self.contracts.contracts[c].rule;
+            let table = (self.cx.config.sources).written("import-boundaries", rule);
+            notes.with_imports(table, add);
         }
     }
 

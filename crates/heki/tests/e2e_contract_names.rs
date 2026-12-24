@@ -189,6 +189,44 @@ fn a_table_with_a_name_equals_the_tables_written_by_hand() {
     assert!(every.iter().all(|r| rules.contains(*r)), "{rules:?}");
 }
 
+/// What a table with a name counts is what the tables written by hand count together: no two
+/// domains share a class, a function, or a module.
+#[test]
+fn a_table_with_a_name_counts_what_the_tables_written_by_hand_do() {
+    let numbers = |contract: &Value| {
+        ["matched_definitions", "checked_sites", "violations"].map(|key| contract[key].as_u64())
+    };
+    let hand: String = (TABLES.iter())
+        .flat_map(|table| DOMAINS.map(|value| table.replace("{domain}", value).replace("NAME", "")))
+        .collect();
+    for seed in 0..3 {
+        let p = drawn("names_counted_by_hand", seed);
+        p.write("heki.toml", &hand);
+        let mut expected = vec![[None; 3]; TABLES.len()];
+        for (i, contract) in summary(&p)["contracts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+        {
+            let sum = &mut expected[i / DOMAINS.len()];
+            for (sum, own) in sum.iter_mut().zip(numbers(contract)) {
+                *sum = own.map(|own| sum.unwrap_or(0) + own);
+            }
+        }
+        p.write("heki.toml", &TABLES.concat().replace("NAME", ""));
+        let found = summary(&p);
+        let found: Vec<_> = (found["contracts"].as_array().unwrap().iter())
+            .map(numbers)
+            .collect();
+        assert_eq!(found, expected, "seed {seed}");
+        assert!(
+            expected[0].iter().all(|n| n.is_some_and(|n| n > 0)),
+            "{expected:?}"
+        );
+    }
+}
+
 /// Each report as `path:line contract message`.
 fn told(p: &Project) -> Vec<String> {
     let of = |d: &Value| {
@@ -473,6 +511,42 @@ fn a_package_named_alone_is_told_once() {
         );
         assert!(told.contains(&words), "{found:?}");
     }
+}
+
+/// The entries of `independent` hold the name of their table, as layers do.
+#[test]
+fn independent_entries_hold_a_name() {
+    let p = Project::new("names_independent");
+    let modules = [
+        ("api.py", "import org.{d}.db\nimport org.a.db\n"),
+        ("db.py", ""),
+    ];
+    packages(&p, &["a", "b"], &modules);
+    p.write(
+        "heki.toml",
+        "[[import-boundaries]]\nname = \"apart\"\nindependent = [\"org.{domain}.api\", \"org.{domain}.db\"]\n",
+    );
+    let found = told(&p);
+    assert_eq!(found.len(), 3, "{found:?}");
+    let own = "org/b/api.py:1 [apart] `<module>` imports `org.b.db` while `org.b.api` loads, in `org.b.db`, which is independent of `org.b.api`, a forbidden import of `apart[b]`";
+    assert!(found.contains(&own.to_owned()), "{found:?}");
+    let apart = &summary(&p)["contracts"][0];
+    let entries: Vec<(&Value, &Value)> = (apart["independent"].as_array().unwrap().iter())
+        .map(|entry| (&entry["entry"], &entry["modules"]))
+        .collect();
+    assert_eq!(
+        entries,
+        [
+            (&"org.{domain}.api".into(), &2.into()),
+            (&"org.{domain}.db".into(), &2.into())
+        ],
+        "{apart:#}"
+    );
+    assert_eq!(apart["violations"], 3, "{apart:#}");
+    // One entry is no list of packages, however many the name stands for.
+    let one = "[[import-boundaries]]\nname = \"apart\"\nindependent = [\"org.{domain}.*\"]\n";
+    let said = error(&p, one);
+    assert!(said.contains("only one entry in `independent`"), "{said}");
 }
 
 /// A new domain is guarded by itself: its reports are new, and the recorded ones stay.
@@ -829,14 +903,19 @@ fn a_table_without_values_is_no_contract() {
     let entries = quiet["entries"].as_array().unwrap();
     assert_eq!(entries[0]["entry"], "org.{domain}.run", "{quiet:#}");
     assert_eq!(entries[0]["matches"], false, "{quiet:#}");
-    // Every module is in none of the layers.
-    p.write(
-        "heki.toml",
-        "[[import-boundaries]]\nname = \"stack\"\nlayers = [\"org.{domain}.api\", \"org.{domain}.db\"]\n",
-    );
-    let stack = &summary(&p)["contracts"][0];
-    assert_eq!(stack["in_no_layer"]["modules"], 1, "{stack:#}");
-    assert_eq!(stack["in_no_layer"]["examples"][0], "org", "{stack:#}");
+    // Every module is in none of the layers or entries, and the table judges none.
+    for key in ["layers", "independent"] {
+        p.write(
+            "heki.toml",
+            &format!("[[import-boundaries]]\nname = \"stack\"\n{key} = [\"org.{{domain}}.api\", \"org.{{domain}}.db\"]\n"),
+        );
+        let stack = &summary(&p)["contracts"][0];
+        assert_eq!(stack["in_no_layer"]["modules"], 1, "{stack:#}");
+        assert_eq!(stack["in_no_layer"]["examples"][0], "org", "{stack:#}");
+        assert_eq!(stack[key][0]["modules"], 0, "{stack:#}");
+        assert_eq!(stack["matched_definitions"], 0, "{stack:#}");
+        assert_eq!(stack["checked_sites"], 0, "{stack:#}");
+    }
 }
 
 /// An entry of a table that is no contract is not judged, and takes nothing from the same entry

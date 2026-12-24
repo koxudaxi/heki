@@ -5,6 +5,8 @@
 //! nobody, and one heki cannot tie is one it reports with `unresolved = "report"`: the rules run
 //! again with the contracts changed so, and note the sites each report stands for. An import
 //! boundary notes each import as it comes to a verdict on it ([`JudgedImports`]).
+//!
+//! The contracts of a table with a name count as the table: a place two of them check is one.
 
 use crate::allowance_uses::AllowanceUses;
 use crate::imp_rules::{UnjudgedImporters, unjudged_importers};
@@ -13,7 +15,7 @@ use crate::project::Indexed;
 use crate::{CheckContext, RuleConfigError, contract_table_of_rule};
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
-use heki_env::HekiConfig;
+use heki_env::{ConfigSources, HekiConfig};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -28,15 +30,15 @@ const RULES: [(&str, &str); 4] = [
     ("IMP201", "IMP202"),
 ];
 
-/// The sites the reports of a run stand for, by report, and what each `import-boundaries`
-/// contract judged, by its position.
+/// The sites the reports of a run stand for, by report, and what each `import-boundaries` table
+/// judged, by its position among those written.
 #[derive(Debug, Default)]
 pub(crate) struct SiteNotes {
     reports: Mutex<Vec<Noted>>,
     imports: Mutex<FxHashMap<usize, JudgedImports>>,
 }
 
-/// What an `import-boundaries` contract judged, by the number of each module in the import graph.
+/// What an `import-boundaries` table judged, by the number of each module in the import graph.
 #[derive(Debug, Default)]
 pub(crate) struct JudgedImports {
     pub importers: FxHashSet<u32>,
@@ -46,13 +48,13 @@ pub(crate) struct JudgedImports {
     pub unresolved: FxHashSet<(u32, Span)>,
 }
 
-/// The sites one report stands for, with the contracts reporting them.
+/// The sites one report stands for, with the tables whose contracts report them.
 #[derive(Debug)]
 struct Noted {
     rule: String,
     path: PathBuf,
     span: Span,
-    contracts: Vec<u32>,
+    tables: Vec<u32>,
     sites: Arc<BTreeSet<SiteId>>,
 }
 
@@ -63,46 +65,53 @@ impl SiteNotes {
         all.push(noted);
     }
 
-    /// Add to what `contract`, an import boundary, judged.
-    pub(crate) fn with_imports(&self, contract: usize, add: impl FnOnce(&mut JudgedImports)) {
+    /// Add to what `table` of the import boundaries judged.
+    pub(crate) fn with_imports(&self, table: usize, add: impl FnOnce(&mut JudgedImports)) {
         let mut all = self.imports.lock().unwrap_or_else(PoisonError::into_inner);
-        add(all.entry(contract).or_default());
+        add(all.entry(table).or_default());
     }
 
     /// A number of what each import boundary judged, under `rule`.
     fn imports(&self, rule: &str, number: impl Fn(&JudgedImports) -> usize) -> Counted {
         let all = self.imports.lock().unwrap_or_else(PoisonError::into_inner);
         (all.iter())
-            .map(|(&contract, judged)| ((rule.to_owned(), contract as u32), number(judged) as u64))
+            .map(|(&table, judged)| ((rule.to_owned(), table as u32), number(judged) as u64))
             .collect()
     }
 
-    /// The number of distinct sites of the reports `counts` takes, by rule and contract.
-    fn by_contract(&self, counts: impl Fn(&Noted) -> bool) -> Counted {
+    /// The number of distinct sites of the reports `counts` takes, by rule and table.
+    fn by_table(&self, counts: impl Fn(&Noted) -> bool) -> Counted {
         let all = self.reports.lock().unwrap_or_else(PoisonError::into_inner);
         let mut sites: FxHashMap<(&str, u32), FxHashSet<&SiteId>> = FxHashMap::default();
         // The reports standing for one set of sites share it.
         let mut counted = FxHashSet::default();
         for noted in all.iter().filter(|n| counts(n)) {
-            for &contract in &noted.contracts {
-                let key = (noted.rule.as_str(), contract);
+            for &table in &noted.tables {
+                let key = (noted.rule.as_str(), table);
                 if counted.insert((key, Arc::as_ptr(&noted.sites))) {
                     sites.entry(key).or_default().extend(&*noted.sites);
                 }
             }
         }
         (sites.into_iter())
-            .map(|((rule, contract), sites)| ((rule.to_owned(), contract), sites.len() as u64))
+            .map(|((rule, table), sites)| ((rule.to_owned(), table), sites.len() as u64))
             .collect()
     }
 }
 
-/// A number of each contract, by a rule of its kind and its position.
+/// A number of each table, by a rule of its kind and its position among those written.
 type Counted = FxHashMap<(String, u32), u64>;
+
+/// The tables whose contracts `d` names.
+fn tables<'d>(sources: &'d ConfigSources, d: &'d Diagnostic) -> impl Iterator<Item = u32> + 'd {
+    let kind = contract_table_of_rule(&d.rule_code).unwrap_or_default();
+    (d.contracts.iter()).map(move |&contract| sources.written(kind, contract as usize) as u32)
+}
 
 /// The notes of the reports one rule makes, where the run counts sites.
 pub(crate) struct Noting<'n> {
     notes: &'n SiteNotes,
+    sources: &'n ConfigSources,
     /// The sites noted so far, by the number the rule gives equal ones.
     sets: FxHashMap<usize, Arc<BTreeSet<SiteId>>>,
 }
@@ -111,6 +120,7 @@ impl<'n> Noting<'n> {
     pub(crate) fn of(cx: &CheckContext<'n>) -> Option<Self> {
         Some(Self {
             notes: cx.allowance_uses?.site_notes()?,
+            sources: &cx.config.sources,
             sets: FxHashMap::default(),
         })
     }
@@ -127,7 +137,7 @@ impl<'n> Noting<'n> {
             rule: d.rule_code.clone(),
             path: d.path.clone(),
             span: d.span,
-            contracts: d.contracts.clone(),
+            tables: tables(self.sources, d).collect(),
             sites: Arc::clone(sites),
         });
     }
@@ -146,28 +156,28 @@ pub struct Places {
     pub importers: Option<u64>,
 }
 
-/// The places each contract of a run checked, by its kind and its position among those of the
-/// kind.
+/// The places each contract table of a run checked, by its kind and its position among those
+/// written of the kind.
 #[derive(Debug, Default)]
 pub struct ContractSites {
     counted: FxHashMap<(&'static str, usize), Places>,
-    /// The numbers of a contract no rule noted a place of, by kind.
+    /// The numbers of a table no rule noted a place of, by kind.
     none_noted: FxHashMap<&'static str, Places>,
 }
 
 impl ContractSites {
-    pub(crate) fn of(&self, kind: &'static str, contract: usize) -> Places {
-        let counted = self.counted.get(&(kind, contract));
+    pub(crate) fn of(&self, (kind, table): (&'static str, usize)) -> Places {
+        let counted = self.counted.get(&(kind, table));
         (counted.or_else(|| self.none_noted.get(kind)).copied()).unwrap_or_default()
     }
 
-    /// Write each of `counts` into the number of the contract that `of` picks, where the rules of
-    /// the run give it.
+    /// Write each of `counts` into the number of the table that `of` picks, where the rules of the
+    /// run give it.
     fn write(&mut self, counts: Counted, of: impl Fn(&mut Places) -> &mut Option<u64>) {
-        for ((rule, contract), count) in counts {
+        for ((rule, table), count) in counts {
             let kind = contract_table_of_rule(&rule).expect("a contract rule noted the sites");
             let none = self.none_noted[kind];
-            let places = (self.counted.entry((kind, contract as usize))).or_insert(none);
+            let places = (self.counted.entry((kind, table as usize))).or_insert(none);
             if let Some(number) = of(places) {
                 *number = count;
             }
@@ -276,14 +286,15 @@ impl Indexed {
             .collect();
         let notes = self.allowance_uses.as_ref().and_then(|u| u.site_notes());
         let mut out = notes.map_or_else(FxHashMap::default, |notes| {
-            notes.by_contract(|n| left.contains(&(n.rule.as_str(), n.path.as_path(), n.span)))
+            notes.by_table(|n| left.contains(&(n.rule.as_str(), n.path.as_path(), n.span)))
         });
+        let sources = &self.project.env.cfg.sources;
         let imports = reported.iter().filter(|d| d.rule_code == "IMP201");
         let broken: FxHashSet<(u32, &Path, Span)> = imports
-            .flat_map(|d| (d.contracts.iter()).map(|&c| (c, d.path.as_path(), d.span)))
+            .flat_map(|d| tables(sources, d).map(|table| (table, d.path.as_path(), d.span)))
             .collect();
-        for (contract, ..) in broken {
-            *out.entry(("IMP201".to_owned(), contract)).or_default() += 1;
+        for (table, ..) in broken {
+            *out.entry(("IMP201".to_owned(), table)).or_default() += 1;
         }
         out.retain(|(rule, _), _| RULES.iter().any(|(tied, _)| tied == rule));
         out
@@ -297,7 +308,7 @@ impl Indexed {
         let units = self.project.units();
         self.reports_with(run, &self.index, (Some(&uses), None), &units, false)?;
         let notes = uses.site_notes().expect("the run notes its sites");
-        let mut out = notes.by_contract(|_| true);
+        let mut out = notes.by_table(|_| true);
         out.extend(notes.imports("IMP202", |j| j.unresolved.len()));
         Ok(out)
     }

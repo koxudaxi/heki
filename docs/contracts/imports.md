@@ -195,7 +195,10 @@ shop/sales/order.py:1:8: IMP201 (import-boundary-violation) [error] `<module>` i
 
 - An entry is written as one of `layers` is, and a table or a group that lists several modules is
   one entry. The table stands for one contract for each entry: its modules as `importers`, the
-  modules of all other entries as `forbid-imports`.
+  modules of all other entries as `forbid-imports`. The packages are written out:
+  `independent = ["shop.{domain}.*"]` is the error "only one entry in `independent`", because each
+  value of `{domain}` is a contract of its own
+  ([One contract for each package](advanced.md#one-contract-for-each-package)).
 - `allow-imports` lists the modules every entry offers to the others. `exclude` accepts one import
   with a pair, or takes modules out of the contract.
 - `reach`, `unresolved`, and `heki inspect --contracts` work as for `layers`: a chain of imports
