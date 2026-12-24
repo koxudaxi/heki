@@ -3098,7 +3098,7 @@ impl RatchetBaseline {
     /// The text of the baseline file at `path`, which [`Self::from_toml_str`] reads. A run reads
     /// the file once: a pipe or a FIFO gives its bytes only to the first read.
     pub fn read_text(path: &Path) -> Result<String, BaselineError> {
-        std::fs::read_to_string(path).map_err(|cause| BaselineError::Read {
+        heki_env::settings_files::read(path).map_err(|cause| BaselineError::Read {
             path: path.to_path_buf(),
             cause,
         })

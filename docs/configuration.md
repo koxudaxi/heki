@@ -815,7 +815,9 @@ a.py:4:30: inline-suppression [error] `# noqa` suppresses heki rules inline
   new comment of any tool fails the run. A project that wants only heki's own comments checked sets
   `inline-suppressions = { deny = ["heki"] }`. A comment for other tools that the code had at `REF`
   is not reported again when its line moves within the function or is reformatted, unless it then
-  holds for more code ([Continuous integration](adoption.md#continuous-integration)).
+  holds for more code ([Continuous integration](adoption.md#continuous-integration)). A change can
+  loosen the setting itself: `--locked-config` reads it as `REF` has it
+  ([A change that edits its own check](adoption.md#a-change-that-edits-its-own-check)).
 
 Written as a table, the setting denies the suppression comments of other tools as well as heki's
 own: a linter's `# noqa`, a type checker's `# type: ignore`, coverage's `# pragma: no cover`. A

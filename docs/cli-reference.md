@@ -102,7 +102,12 @@ Options:
           Show and fail on only the diagnostics in one of these files or with a hop of their call chain (`related`) in one, such as the files a commit or a pull request changed, and let `--fix` and `--diff` rewrite only these files; the analysis still covers PATHS (put PATHS before the option). With a baseline, every Ratchet regression is shown, wherever it is; without one, a note counts the diagnostics that would fail the run and are not shown. A configuration file (`pyproject.toml`, `heki.toml`, a file its `include` lists, the `pyproject.toml` of a workspace member, the baseline) or an ignore file (`.hekiignore`, `.gitignore`, `.ignore`, at any level) shows every diagnostic. Another TOML file is passed over, and another path that is not an analyzed file is named in a warning (an error with `--unmatched-paths error`)
 
       --since <REF>
-          Check only code added or modified since git REF (for example `origin/main` or `HEAD~1`), plus untracked Python files. The analysis still covers PATHS for cross-file soundness, while reported findings are filtered to added/modified lines, touched functions, and call-chain hops introduced by the diff, and those the code had at REF already are left out (a note counts them). Inline suppression comments of every tool (`# heki: ignore`, `# noqa`, `# type: ignore`, ...) introduced on added/modified lines are denied, unless the configuration sets `lint.inline-suppressions` to `"allow"` or to a table, which then decides
+          Show and fail on only the diagnostics the project did not have at git REF (for example `origin/main` or `HEAD~1`; the merge base with it). PATHS are analyzed whole, now and as REF had them, so a change is reported wherever it breaks something, also in a file it does not edit; a note counts the diagnostics REF had already. A new exact diagnostic outside test code fails the run whatever its rule's default severity. Inline suppression comments of every tool (`# heki: ignore`, `# noqa`, `# type: ignore`, ...) on lines the change adds or modifies are denied, unless the configuration sets `lint.inline-suppressions` to `"allow"` or to a table, which then decides
+
+      --locked-config
+          With `--since`, read the settings as REF has them: the configuration and the files its `include` lists, the baseline, the summary snapshot, and the ignore files. A change cannot loosen its own check then; what it does to them counts once it is merged. A REF without a heki configuration is checked with the default settings
+          
+          [alias: --config-from-base]
 
       --show-parse-errors
           Show every individual `invalid-syntax` diagnostic in text output even when more than five files fail to parse or decode (by default, larger bursts are collapsed into a 1-line summary)
@@ -249,7 +254,7 @@ Examples:
   heki check --touched app/users.py app/api.py
       analyze the project, report only what touches the two files (pre-commit, a pull request)
   heki check --since origin/main
-      check only code added or modified since `origin/main` and block new inline suppressions on diff lines
+      report only what the project did not have at `origin/main`, and block new inline suppressions on diff lines
   heki check --diff
       show the fixes heki proves safe; `--fix` applies them
   heki check --baseline heki-baseline.toml --update-baseline

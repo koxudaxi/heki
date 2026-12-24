@@ -4,8 +4,9 @@
 //! leave the project, return to it or take the text they had. The disk gives the rest, with what
 //! git does not track, and the settings, the rules and the contracts are those of the run.
 //! Nothing is checked out. What git cannot tell of the base stops the analysis, and every report
-//! of the changes is shown.
+//! of the run is shown.
 
+use super::locked::{AtCommit, Lock, untracked};
 use super::{ResolvedSince, SinceRun, run_git};
 use crate::check::add_file_reports;
 use anyhow::{Context as _, Result, bail};
@@ -15,7 +16,6 @@ use heki_diagnostics::{
 use heki_effect::code_kind::is_test_module;
 use heki_effect::{ProjectDecls, ProjectTree, module_prefix};
 use heki_env::TestFiles;
-use heki_rules::inline_policy::is_on_heki_comment;
 use heki_rules::matching_code_families;
 use heki_rules::project::{Facts, Indexed, ProjectSources, is_suppression_report, own_path};
 use rustc_hash::FxHashMap;
@@ -24,7 +24,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead as _, BufReader, ErrorKind, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
-use std::sync::{Mutex, PoisonError};
+use std::rc::Rc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// The base of a diff, analyzed when its reports are first asked for.
 #[derive(Debug)]
@@ -32,6 +33,9 @@ pub(super) struct Base {
     pub(super) repo_root: PathBuf,
     /// The commit or tree the diff is taken against.
     pub(super) oid: String,
+    /// Given when the run reads its settings from the base.
+    pub(super) lock: Option<Rc<Lock>>,
+    commit: OnceCell<Arc<AtCommit>>,
     /// The reports as a Ratchet baseline would record them, those a run shows and those with the
     /// heuristic ones it withholds, or why there are none.
     pub(super) reports: OnceCell<Result<[RatchetBaseline; 2], String>>,
@@ -40,6 +44,26 @@ pub(super) struct Base {
 }
 
 impl Base {
+    pub(super) fn new(repo_root: PathBuf, oid: String) -> Self {
+        Self {
+            repo_root,
+            oid,
+            lock: None,
+            commit: OnceCell::new(),
+            reports: OnceCell::new(),
+            renamed: OnceCell::new(),
+        }
+    }
+
+    /// The files of the base: one reader for all that ask.
+    pub(super) fn commit(&self) -> Result<&Arc<AtCommit>> {
+        if self.commit.get().is_none() {
+            let commit = Arc::new(AtCommit::of(&self.repo_root, &self.oid)?);
+            _ = self.commit.set(commit);
+        }
+        Ok(self.commit.get().expect("just set"))
+    }
+
     /// The reports of the base under the settings of the run.
     pub(super) fn reports(&self, run: SinceRun<'_>) -> Option<&[RatchetBaseline; 2]> {
         let reports = self.reports.get_or_init(|| {
@@ -82,7 +106,7 @@ impl Base {
         let names = NamesNow::of(&indexed, project, renamed);
         let key_path = indexed.project.baseline_key();
         let recorded = |diags: &mut [Diagnostic]| {
-            judge_all(diags);
+            judge_all(diags, |_| false);
             let counts = baseline_counts(diags, &key_path, BaselineVersion::default());
             let counts = counts.into_iter();
             let counts = counts.filter_map(|(key, sites)| Some((names.key(key)?, sites)));
@@ -135,10 +159,8 @@ impl Base {
                 there.insert(place);
             }
         }
-        let untracked = ["ls-files", "--others", "--exclude-standard", "-z"];
-        let untracked = run_git(&self.repo_root, &untracked)?;
-        let untracked = untracked.split_terminator('\0');
-        gone.extend(untracked.map(|path| own_path(&self.repo_root.join(path))));
+        let untracked = untracked(&self.repo_root, self.lock.as_deref())?;
+        gone.extend((untracked.iter()).map(|path| own_path(&self.repo_root.join(path))));
         let blobs = Blobs::of(&self.repo_root)?;
         let contents = move |path: &Path| Some(blobs.read(texts.get(path)?));
         let top = &self.repo_root;
@@ -164,7 +186,7 @@ impl Base {
 
     /// What `git diff --raw` with `options` lists of `paths` (of every path without one): the
     /// files of the working tree that differ from the base.
-    fn differing(&self, options: &str, paths: &[&str]) -> Result<String> {
+    pub(super) fn differing(&self, options: &str, paths: &[&str]) -> Result<String> {
         let args = ["diff", "--raw", "-z", "--no-ext-diff"].into_iter();
         let args = args.chain(options.split(' ')).chain([&*self.oid, "--"]);
         let args: Vec<&str> = args.chain(paths.iter().copied()).collect();
@@ -174,8 +196,8 @@ impl Base {
 
 /// The modes by which `git diff --raw` tells what is at a path.
 const ABSENT: &str = "000000";
-const LINK: &str = "120000";
-const SUBMODULE: &str = "160000";
+pub(super) const LINK: &str = "120000";
+pub(super) const SUBMODULE: &str = "160000";
 
 /// What the files of the base and their modules are called now: a file keeps its reports when it
 /// moves, and so does code that names something in it. One that leaves the test code does not: a
@@ -271,12 +293,12 @@ impl<'b> NamesNow<'b> {
     }
 }
 
-/// Let the comparison judge every report but those on the comments heki obeys, as an old one can
-/// hide a new report: also one of a contract that no recorded baseline may hold, and one on
-/// another tool's comment by its message, which says how far the comment reaches.
-pub(super) fn judge_all(diags: &mut [Diagnostic]) {
+/// Let the comparison judge every report but the `new` ones, which no base holds: also one of a
+/// contract that no recorded baseline may hold, and one on a suppression comment by its message,
+/// which says how far the comment reaches.
+pub(super) fn judge_all(diags: &mut [Diagnostic], new: impl Fn(&Diagnostic) -> bool) {
     for d in diags {
-        d.baseline_never = is_on_heki_comment(d);
+        d.baseline_never = new(d);
         if is_suppression_report(&d.rule_code) {
             d.key_target = Some(d.message.to_string());
         }
@@ -285,10 +307,11 @@ pub(super) fn judge_all(diags: &mut [Diagnostic]) {
 
 /// The blobs of a repository, read one at a time by a `git cat-file --batch` that waits for the
 /// next name.
-struct Blobs(Mutex<(Child, BufReader<ChildStdout>)>);
+#[derive(Debug)]
+pub(super) struct Blobs(Mutex<(Child, BufReader<ChildStdout>)>);
 
 impl Blobs {
-    fn of(repo_root: &Path) -> Result<Self> {
+    pub(super) fn of(repo_root: &Path) -> Result<Self> {
         let mut git = Command::new("git")
             .args(["cat-file", "--batch"])
             .current_dir(repo_root)
@@ -300,16 +323,16 @@ impl Blobs {
         Ok(Self(Mutex::new((git, BufReader::new(answers)))))
     }
 
-    /// The contents of `blob`. git answers `<name> blob <size>`, the contents and a line end, or
-    /// `<name> missing` (a partial clone without its remote).
-    fn read(&self, blob: &str) -> std::io::Result<Vec<u8>> {
+    /// The contents of `blob`. git answers `<name> <kind> <size>`, the contents and a line end, or
+    /// `<name> missing` (also in a partial clone without its remote).
+    pub(super) fn read(&self, blob: &str) -> std::io::Result<Vec<u8>> {
         let mut git = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let (git, answers) = &mut *git;
         writeln!(git.stdin.as_mut().expect("stdin is piped"), "{blob}")?;
         let mut header = String::new();
         answers.read_line(&mut header)?;
-        let size = header.trim_end().rsplit(' ').next().map(str::parse);
-        let size: usize = size.and_then(Result::ok).ok_or(ErrorKind::NotFound)?;
+        let size = header.trim_end().rsplit(' ').next();
+        let size: usize = (size.and_then(|size| size.parse().ok())).ok_or(ErrorKind::NotFound)?;
         let mut contents = vec![0; size + 1];
         answers.read_exact(&mut contents)?;
         contents.truncate(size);

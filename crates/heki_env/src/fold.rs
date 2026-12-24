@@ -11,6 +11,7 @@ pub use places::TablePlaces;
 use crate::defaults::SUFFIX;
 use crate::problem::{LineStarts, line_column, settings_root, tables_at};
 use crate::selector;
+use crate::settings_files;
 use crate::{ConfigError, ConfigLayout, Docs, HekiConfig, Problem, Setting};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -424,7 +425,7 @@ fn include_entries(
 /// not valid TOML. The language server watches them, also while the configuration does not
 /// load.
 pub fn included_files(path: &Path) -> Vec<PathBuf> {
-    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let text = settings_files::read(path).unwrap_or_default();
     let doc = toml_edit::Document::parse(text).ok();
     (include_entries(doc.as_ref(), ConfigLayout::of(path)).into_iter())
         .filter_map(|(entry, _)| included_path(path, &entry).ok())
@@ -452,14 +453,12 @@ fn read_files_checked(
     check: impl Fn(&File) -> Result<(), ConfigError>,
 ) -> Result<Vec<File>, ConfigError> {
     let main = File::new(path.to_path_buf(), text.to_owned(), layout, doc);
-    let main_identity = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let main_identity = settings_files::identity(path);
     let mut seen: Vec<PathBuf> = Vec::new();
     let mut included = Vec::new();
     for (entry, at) in include_entries(main.doc(), layout) {
         let file = included_path(path, &entry).map_err(|problem| main.error(at, problem))?;
-        let read = std::fs::canonicalize(&file)
-            .and_then(|identity| Ok((identity, std::fs::read_to_string(&file)?)));
-        let (identity, text) = read.map_err(|cause| {
+        let text = settings_files::read(&file).map_err(|cause| {
             main.error(
                 at,
                 FoldProblem::Unreadable {
@@ -468,6 +467,7 @@ fn read_files_checked(
                 },
             )
         })?;
+        let identity = settings_files::identity(&file);
         if identity == main_identity {
             return Err(main.error(at, FoldProblem::IncludesMain(entry)));
         }
@@ -1429,7 +1429,7 @@ impl Defined<'_> {
 pub(crate) fn group_origin(main: &Path, setting: &Setting) -> Option<(PathBuf, (u32, u32))> {
     let kind = (HekiConfig::CONTRACT_KEYS.iter()).position(|k| *k == setting.table)?;
     let value = setting.value.as_deref()?;
-    let text = std::fs::read_to_string(main).ok()?;
+    let text = settings_files::read(main).ok()?;
     let layout = ConfigLayout::of(main);
     // The project root only gives metadata that the places of entries do not depend on.
     let root = main.parent().unwrap_or(Path::new(""));

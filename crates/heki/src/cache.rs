@@ -2007,7 +2007,7 @@ mod tests {
 
     /// The arguments of `heki check` that do not change what the analysis finds, with why. Every
     /// other argument is part of the key: those of `AnalysisArgs` and the selection whole, the
-    /// paths with the project.
+    /// paths and the settings `--locked-config` reads with the project.
     const OUTPUT_ONLY: &[(&str, &str)] = &[
         ("fix", "fix passes keep no result of their own"),
         ("unsafe_fixes", "chooses which fixes apply"),
@@ -2029,7 +2029,7 @@ mod tests {
         ("output_format_json_schema", "prints a schema, no analysis"),
         ("walk_steps", "a run that writes it keeps no cache"),
         ("include_size_dependent", "removed: stops before the cache"),
-        ("since", "filters output; inline override is in config"),
+        ("since", "filters output; its rules are in the key"),
         ("show_parse_errors", "controls text syntax rendering"),
     ];
 
@@ -2044,7 +2044,7 @@ mod tests {
                 .collect()
         };
         let analysis = ids(crate::AnalysisArgs::augment_args(clap::Command::new("a")));
-        let keyed_with_the_project = ["paths"];
+        let keyed_with_the_project = ["paths", "locked_config"];
         let unplaced: Vec<String> = ids(crate::CheckArgs::augment_args(clap::Command::new("c")))
             .into_iter()
             .filter(|id| {

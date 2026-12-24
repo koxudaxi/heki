@@ -1499,7 +1499,7 @@ Start with this workflow. It fails a pull request only on what it adds, so it ne
 The other setups:
 
 - `uvx heki==0.37.0 check`, the whole project, with a [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines): take it
-  when the job should also fail on a new report in code the change neither touches nor calls through.
+  when the old reports should be on record, with reasons, and go down over time.
 - [`--touched`](https://heki.koxudaxi.dev/adoption/#a-list-of-changed-files): take it when another tool gives you the changed files, as
   pre-commit does.
 - [The comparison with the base branch](https://heki.koxudaxi.dev/coding-agents/#the-whole-setup-end-to-end): take it when a
@@ -1567,22 +1567,29 @@ For code scanning, write SARIF:
 For custom tooling, `--output-format json` gives every field: see
 [Coding Agents](https://heki.koxudaxi.dev/coding-agents/#before-finishing-heki-check).
 
-`--since <ref>` still analyzes the whole project for cross-file soundness, then reports only
-findings on added or modified lines, in touched functions, or with a call-chain hop on a changed
-line (plus untracked Python files). Of those, it leaves out the ones the code had at `<ref>`
-already, so adding a log line to a function with an old finding does not fail the run. A note on
-stderr counts them, in every output format:
+`--since <ref>` reports what the project has now and did not have at `<ref>`. It compares the whole
+project on both sides, so a change is reported wherever it breaks something, also in a file it does
+not edit: a `@lru_cache` on a function whose callers change the result in place (`MUT114`), a deleted
+early return that makes a caller in an `async def` always wait (`EFF101`), a `yield` that turns a
+function into a generator nobody iterates (`EFF116`), or a file that `git mv` puts in a layer whose
+contract it breaks. What the project had already does not fail the run, and a note on stderr counts
+it in every output format:
 
 ```text
-note: 2 report(s) in the changed code were there at `origin/main` and do not fail this run
+note: 2 report(s) were there at `origin/main` and do not fail this run
 ```
+
+A new exact report outside test code fails the run also when its rule is a warning by default, such
+as a query in a loop (`EFF103`). To let one pass, set its severity
+(`severity = { EFF103 = "warning" }` under `[tool.heki.lint]`).
 
 To know them, heki also analyzes the project as it was at the merge base of `<ref>` and `HEAD`, in
 memory: the files Git has in that commit, with the text they had. The configuration, the ignore
 files, the Python environment and the files Git ignores are those of the run. It does so only when
-the change has a finding to compare, and such a run takes up to twice as long. When the change has
-only comments for other tools to compare, heki analyzes just the changed files of the base, which
-takes little time. The two sides are matched as a [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) matches its
+the project has a finding to compare, and such a run takes up to twice as long. When it has only
+comments for other tools to compare, heki analyzes just the changed files of the base, which takes
+little time. In a project without contracts, heki analyzes nothing when no file was deleted or moved
+and no Python file, ignore file or settings file changed. The two sides are matched as a [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) matches its
 entries: by rule, path, function, target, the number of sites, and exact against heuristic. So a
 second blocking call of the same kind in a function is new and shows both, a finding that turns from
 heuristic to exact is new, and renaming a function brings its findings back. A file that Git shows
@@ -1591,8 +1598,8 @@ as renamed keeps its findings, unless it moves out of the
 in its new place, so its findings are new.
 A contract that names the new name of a renamed module finds nothing in the old one, so its
 findings are new. With a baseline configured, a finding fails the run only when neither the
-baseline nor `<ref>` has it. heki reports every finding of the change, and the note says why, when
-it cannot tell what the base was: Git cannot read a file the analysis needs (a partial clone
+baseline nor `<ref>` has it. When heki cannot tell what the base was, it reports every finding of
+the project, and the note says why: Git cannot read a file the analysis needs (a partial clone
 without its remote), a submodule with analyzed files changed or is gone, or a symbolic link to a
 Python file changed.
 
@@ -1614,10 +1621,41 @@ reported, whatever it silences. A project that wants only heki's own comments ch
 comment is reported.
 
 On a project with no heki configuration, run without a baseline, the line
-`Not shown: N heuristic report(s)` counts the heuristic reports of the change. With `--since` it is
-printed on stderr in every output format. heki does not analyze the base for this line alone: when
-the change has no other finding, the count may include reports `<ref>` had, and the line says that
-`--heuristic` lists only the ones it did not have.
+`Not shown: N heuristic report(s)` counts the heuristic reports `<ref>` did not have. With `--since`
+it is printed on stderr in every output format. heki does not analyze the base for this line alone:
+when the project has no other finding, it counts those in and through the changed files, also ones
+`<ref>` had, and the line says that `--heuristic` lists only the new ones.
+
+#### A change that edits its own check
+
+A pull request may edit `heki.toml` or the baseline together with the code: an `ignore`, an
+`inline-suppressions = "allow"`, a baseline entry for its own report, a line in `.hekiignore`. The run
+uses the edited files and says so in a note. With `--locked-config` it reads the settings as `<ref>`
+has them, at the merge base of `<ref>` and `HEAD`: one that `<ref>` got since then counts once the
+branch has it.
+
+```console
+$ heki check --since origin/main --locked-config
+```
+
+They are the configuration (`heki.toml`, `.heki.toml`, `[tool.heki]` and the other tables heki reads
+in `pyproject.toml`) with the files its `include` lists, pytest's settings files, the baseline, the
+summary snapshot, and the ignore files. `setup.cfg` is that of `<ref>` too, and so are the manifests
+of workspace members. A `pyproject.toml` that `<ref>` does not have counts only in a directory that is
+new as well. Of files `--config`, `--baseline` and `--snapshot` name in
+the repository, heki also reads the version of `<ref>`. What the change does to them counts once it is
+merged, and a note names the ones it edits. A run that cannot read one of them from Git (a partial
+clone without its remote) ends with exit code 2. So:
+
+- A pull request that adds heki to a project is checked with the default settings, since `<ref>` has
+  none.
+- A contract the pull request adds is first checked after the merge. Run `heki check` without the
+  option as well to see its reports.
+- A pull request that renames what a contract names, and updates the contract, fails: the contract
+  of `<ref>` names nothing now. A person looks at such a change and runs the check without the option.
+
+Take it for a coding agent's work and for pull requests nobody reviews line by line. With the GitHub
+Action, pass `args: --locked-config`.
 
 ### A list of changed files
 
@@ -2307,10 +2345,9 @@ $ heki check --touched app/users.py
 ```
 
 Or compare with the code before the change. `heki check --since HEAD` analyzes `HEAD` too and
-reports what the uncommitted changes and the untracked files add, so an old report in a function
-the change touches does not fail the run and nothing has to be recorded first. When the change is
-committed already, name the branch it goes to (`--since origin/main`). A new report in code the
-change neither touches nor calls through shows only in a check of the whole project.
+reports what the uncommitted changes and the untracked files add, in every file of the project, so an
+old report does not fail the run and nothing has to be recorded first. When the change is committed
+already, name the branch it goes to (`--since origin/main`).
 
 ```console
 $ heki check --since HEAD
@@ -2651,7 +2688,10 @@ Action `uses: koxudaxi/heki@v0.37.0`) fails only on reports the base did not hav
 the inline suppression comments a change adds (`# heki: ignore`, `# noqa`, `# type: ignore`, and
 other tools'). On a line the change edits it leaves the ones for other tools that the base had
 alone, and reports the ones that silence heki. A project that wants only heki's own comments
-checked sets `lint.inline-suppressions = { deny = ["heki"] }`.
+checked sets `lint.inline-suppressions = { deny = ["heki"] }`. Add `--locked-config` when an agent may
+edit `heki.toml` or the baseline: the run then uses the settings of the base branch, and nothing the
+change does to them loosens its check
+([A change that edits its own check](https://heki.koxudaxi.dev/adoption/#a-change-that-edits-its-own-check)).
 For whole-repository enforcement,
 [`lint.inline-suppressions`](https://heki.koxudaxi.dev/configuration/#denying-inline-suppressions) written as a table
 reports every suppression comment, heki's and other tools', except where an `allow` table in
@@ -10645,7 +10685,9 @@ a.py:4:30: inline-suppression [error] `# noqa` suppresses heki rules inline
   new comment of any tool fails the run. A project that wants only heki's own comments checked sets
   `inline-suppressions = { deny = ["heki"] }`. A comment for other tools that the code had at `REF`
   is not reported again when its line moves within the function or is reformatted, unless it then
-  holds for more code ([Continuous integration](https://heki.koxudaxi.dev/adoption/#continuous-integration)).
+  holds for more code ([Continuous integration](https://heki.koxudaxi.dev/adoption/#continuous-integration)). A change can
+  loosen the setting itself: `--locked-config` reads it as `REF` has it
+  ([A change that edits its own check](https://heki.koxudaxi.dev/adoption/#a-change-that-edits-its-own-check)).
 
 Written as a table, the setting denies the suppression comments of other tools as well as heki's
 own: a linter's `# noqa`, a type checker's `# type: ignore`, coverage's `# pragma: no cover`. A
@@ -11067,7 +11109,12 @@ Options:
           Show and fail on only the diagnostics in one of these files or with a hop of their call chain (`related`) in one, such as the files a commit or a pull request changed, and let `--fix` and `--diff` rewrite only these files; the analysis still covers PATHS (put PATHS before the option). With a baseline, every Ratchet regression is shown, wherever it is; without one, a note counts the diagnostics that would fail the run and are not shown. A configuration file (`pyproject.toml`, `heki.toml`, a file its `include` lists, the `pyproject.toml` of a workspace member, the baseline) or an ignore file (`.hekiignore`, `.gitignore`, `.ignore`, at any level) shows every diagnostic. Another TOML file is passed over, and another path that is not an analyzed file is named in a warning (an error with `--unmatched-paths error`)
 
       --since <REF>
-          Check only code added or modified since git REF (for example `origin/main` or `HEAD~1`), plus untracked Python files. The analysis still covers PATHS for cross-file soundness, while reported findings are filtered to added/modified lines, touched functions, and call-chain hops introduced by the diff, and those the code had at REF already are left out (a note counts them). Inline suppression comments of every tool (`# heki: ignore`, `# noqa`, `# type: ignore`, ...) introduced on added/modified lines are denied, unless the configuration sets `lint.inline-suppressions` to `"allow"` or to a table, which then decides
+          Show and fail on only the diagnostics the project did not have at git REF (for example `origin/main` or `HEAD~1`; the merge base with it). PATHS are analyzed whole, now and as REF had them, so a change is reported wherever it breaks something, also in a file it does not edit; a note counts the diagnostics REF had already. A new exact diagnostic outside test code fails the run whatever its rule's default severity. Inline suppression comments of every tool (`# heki: ignore`, `# noqa`, `# type: ignore`, ...) on lines the change adds or modifies are denied, unless the configuration sets `lint.inline-suppressions` to `"allow"` or to a table, which then decides
+
+      --locked-config
+          With `--since`, read the settings as REF has them: the configuration and the files its `include` lists, the baseline, the summary snapshot, and the ignore files. A change cannot loosen its own check then; what it does to them counts once it is merged. A REF without a heki configuration is checked with the default settings
+          
+          [alias: --config-from-base]
 
       --show-parse-errors
           Show every individual `invalid-syntax` diagnostic in text output even when more than five files fail to parse or decode (by default, larger bursts are collapsed into a 1-line summary)
@@ -11214,7 +11261,7 @@ Examples:
   heki check --touched app/users.py app/api.py
       analyze the project, report only what touches the two files (pre-commit, a pull request)
   heki check --since origin/main
-      check only code added or modified since `origin/main` and block new inline suppressions on diff lines
+      report only what the project did not have at `origin/main`, and block new inline suppressions on diff lines
   heki check --diff
       show the fixes heki proves safe; `--fix` applies them
   heki check --baseline heki-baseline.toml --update-baseline

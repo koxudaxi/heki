@@ -265,7 +265,7 @@ fn discovered(root: &Path, process: &Process, notes: &mut Vec<String>) -> Vec<(P
 fn ty_environment(root: &Path) -> Option<(PathBuf, String)> {
     let read = |name: &str, table: &[&str]| -> Option<(PathBuf, String)> {
         let file = root.join(name);
-        let text = std::fs::read_to_string(&file).ok()?;
+        let text = crate::settings_files::read(&file).ok()?;
         let parsed: toml::Table = toml::from_str(&text).ok()?;
         let mut value = &toml::Value::Table(parsed);
         for key in table {

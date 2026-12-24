@@ -263,7 +263,9 @@ pub(crate) fn add_contract_facts(cx: &CheckContext<'_>, diags: &mut [Diagnostic]
         if let Some(rule) = find_rule(&d.rule_code) {
             let fails = d.fails_run_by_config;
             let in_test_code = is_test_module(&cx.rel_path(&d.path), &config.test_files);
-            d.severity = rule.report_severity(config, d.certainty, fails, in_test_code);
+            let fail_on_exact = selection.fail_on_exact;
+            d.severity =
+                rule.report_severity(config, d.certainty, fails, in_test_code, fail_on_exact);
         }
     }
 }

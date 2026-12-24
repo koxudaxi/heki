@@ -1,6 +1,7 @@
-//! `heki check --since` over generated git histories: its reports are those of the changes that a
-//! full check of the new tree has and a full check of a checkout of the base does not, matched
-//! as a Ratchet baseline matches its entries.
+//! `heki check --since` over generated git histories: its reports are those that a full check of the
+//! new tree has and a full check of a checkout of the base does not, wherever they are, matched as
+//! a Ratchet baseline matches its entries. Only a suppression comment counts by its line: one is
+//! new on a line the changes add or modify.
 //!
 //! `HEKI_SINCE_HISTORIES=<first>..<end>` runs other histories than the ones listed here, and
 //! `HEKI_SINCE_KEEP=1` keeps their directories.
@@ -11,7 +12,7 @@ mod common;
 use rayon::prelude::*;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
-use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -377,13 +378,9 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-/// `heki` in `dir`, with the directory `tools` first on the path.
-fn heki(dir: &Path, args: &[&str], tools: Option<&Path>) -> (String, String) {
+/// `heki` in `dir`.
+fn heki(dir: &Path, args: &[&str]) -> (String, String) {
     let mut command = common::heki_command();
-    if let Some(tools) = tools {
-        let path = std::env::var("PATH").unwrap();
-        command.env("PATH", format!("{}:{path}", tools.display()));
-    }
     let out = command.args(args).current_dir(dir).output().unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     // `heki inspect` ends with 2 where a file does not parse, and tells of the others.
@@ -396,9 +393,9 @@ fn heki(dir: &Path, args: &[&str], tools: Option<&Path>) -> (String, String) {
 }
 
 /// The reports of a check with `args`, each by its place, rule, certainty and target.
-fn reports(dir: &Path, args: &[&str], tools: Option<&Path>) -> (BTreeSet<String>, String) {
+fn reports(dir: &Path, args: &[&str]) -> (BTreeSet<String>, String) {
     let shown = ["check", "--heuristic", "--output-format", "json"];
-    let (stdout, stderr) = heki(dir, &[&shown[..], args].concat(), tools);
+    let (stdout, stderr) = heki(dir, &[&shown[..], args].concat());
     let reports: Vec<Value> = serde_json::from_str(&stdout).unwrap();
     let part = |report: &Value, key: &str| report[key].to_string();
     let named = reports.iter().map(|report| {
@@ -411,7 +408,7 @@ fn reports(dir: &Path, args: &[&str], tools: Option<&Path>) -> (BTreeSet<String>
 
 /// The module each file of the project at `dir` defines, as `heki inspect` names it.
 fn modules_of(dir: &Path) -> BTreeMap<String, String> {
-    let (facts, _) = heki(dir, &["inspect", "--project"], None);
+    let (facts, _) = heki(dir, &["inspect", "--project"]);
     let of = |fact: Value| {
         let text = |key: &str| fact[key].as_str().unwrap().to_owned();
         (text("path"), text("module"))
@@ -470,13 +467,69 @@ fn renamed_entries(
     toml::to_string(&file).unwrap()
 }
 
+/// The lines the changes of a history add or modify, by the resolved path of their file.
+struct AddedLines {
+    dir: PathBuf,
+    lines: BTreeSet<(PathBuf, u64)>,
+    untracked: BTreeSet<PathBuf>,
+}
+
+impl AddedLines {
+    fn since(h: &History, base: &str) -> Self {
+        let dir = std::fs::canonicalize(&h.dir).unwrap();
+        // A link has no lines of its own: git tells of the path it leads to. Where the file system
+        // ignores case, git may spell a file as it was before.
+        let file = |rel: &str| {
+            let path = Some(dir.join(rel)).filter(|path| !path.is_symlink())?;
+            std::fs::canonicalize(path).ok()
+        };
+        let args = [
+            "diff",
+            "-M",
+            "-U0",
+            "--relative",
+            "--no-color",
+            "--diff-filter=ACMRT",
+        ];
+        let diff = h.git(&[&args[..], &[base, "--", "*.py", "*.pyi"]].concat());
+        let mut lines = BTreeSet::new();
+        let mut current = None;
+        for line in diff.lines() {
+            if let Some(rel) = line.strip_prefix("+++ b/") {
+                current = file(rel);
+            } else if let (Some(path), Some(hunk)) = (&current, line.strip_prefix("@@ ")) {
+                let now = hunk.split(['+', ' ']).nth(2).unwrap();
+                let (start, count) = now.split_once(',').unwrap_or((now, "1"));
+                let (start, count): (u64, u64) = (start.parse().unwrap(), count.parse().unwrap());
+                lines.extend((start..start + count).map(|line| (path.clone(), line)));
+            }
+        }
+        let untracked = h.git(&["ls-files", "--others", "--exclude-standard", "-z"]);
+        let untracked = untracked.split_terminator('\0').filter_map(file).collect();
+        Self {
+            dir,
+            lines,
+            untracked,
+        }
+    }
+
+    /// Whether the report starts on one of them.
+    fn hold(&self, report: &str) -> bool {
+        let mut parts = report.split(' ');
+        let path = parts.next().unwrap().trim_matches('"');
+        let line = parts.next().unwrap().parse().unwrap();
+        let path = std::fs::canonicalize(self.dir.join(path)).unwrap();
+        self.untracked.contains(&path) || self.lines.contains(&(path, line))
+    }
+}
+
 /// What some histories compared.
 #[derive(Debug, Default)]
 struct Compared {
     /// The histories, and those with a base git could tell.
     histories: usize,
     known: usize,
-    /// The reports of the changes, and those of them the base did not have.
+    /// The reports of the new tree, and those of them the base did not have.
     reports: usize,
     new: usize,
 }
@@ -562,7 +615,7 @@ fn compare(seed: usize) -> Compared {
     let file = |name: &str| scratch.join(name).to_str().unwrap().to_owned();
     let (of_base, of_now, recorded) = (file("base"), file("now"), file("recorded"));
     let record = ["check", "--heuristic", "--update-baseline", "--baseline"];
-    heki(&old, &[&record[..], &[&of_base]].concat(), None);
+    heki(&old, &[&record[..], &[&of_base]].concat());
     let args = [
         "diff",
         "-M",
@@ -580,48 +633,46 @@ fn compare(seed: usize) -> Compared {
     let entries = std::fs::read_to_string(&of_base).unwrap();
     let entries = renamed_entries(&entries, &renamed, &modules_of(&old), &modules_of(&h.dir));
     std::fs::write(&of_now, entries).unwrap();
-    let (not_in_base, _) = reports(&h.dir, &["--baseline", &of_now], None);
+    let (not_in_base, _) = reports(&h.dir, &["--baseline", &of_now]);
 
-    // Every report of the changes, shown where git does not tell what the base was.
-    let tools = scratch.join("tools");
-    std::fs::create_dir(&tools).unwrap();
-    let wrapper = tools.join("git");
-    std::fs::write(
-        &wrapper,
-        "#!/bin/sh\ncase \"$*\" in *--no-renames*|*cat-file*) exit 1 ;; esac\nPATH=\"${PATH#*:}\" exec git \"$@\"\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (of_tree, _) = reports(&h.dir, &[]);
+    let added = AddedLines::since(&h, &base);
     let since = ["--since", &base];
-    let (of_changes, _) = reports(&h.dir, &since, Some(&tools));
 
     let index = std::fs::read(top.join(".git/index")).unwrap();
     let status = h.git(&["--no-optional-locks", "status", "--porcelain", "-z"]);
-    let (shown, stderr) = reports(&h.dir, &since, None);
+    let (shown, stderr) = reports(&h.dir, &since);
     let known = !stderr.contains("could not analyze the project at");
     let linked = h.git(&["diff", "--raw", &base]);
     assert!(
         known || linked.contains("\n:120000") || linked.starts_with(":120000"),
         "history {seed}: {stderr}"
     );
-    let expected: BTreeSet<String> = (of_changes.iter())
-        // A comment that heki obeys may hide a new report: it is one whatever the base had.
-        .filter(|report| !known || not_in_base.contains(*report) || report.ends_with("\"# noqa\""))
+    let expected: BTreeSet<String> = (of_tree.iter())
+        .filter(|report| {
+            let new = !known || not_in_base.contains(*report);
+            if report.contains("\"inline-suppression\"") {
+                // A comment that heki obeys may hide a new report: it is one whatever the base had.
+                added.hold(report) && (new || report.ends_with("\"# noqa\""))
+            } else {
+                new
+            }
+        })
         .cloned()
         .collect();
     assert_eq!(shown, expected, "history {seed} in {}", h.dir.display());
 
     // Beside a recorded baseline that holds some of the reports, a report is new to both.
-    heki(&h.dir, &[&record[..], &[&recorded]].concat(), None);
+    heki(&h.dir, &[&record[..], &[&recorded]].concat());
     let entries = std::fs::read_to_string(&recorded).unwrap();
     let kept: String = (entries.lines())
         .filter(|line| !line.contains("rule_code = ") || h.rng.one_in(2))
         .map(|line| format!("{line}\n"))
         .collect();
     std::fs::write(&recorded, kept).unwrap();
-    let (not_recorded, _) = reports(&h.dir, &["--baseline", &recorded], None);
+    let (not_recorded, _) = reports(&h.dir, &["--baseline", &recorded]);
     let beside = [&since[..], &["--baseline", &recorded]].concat();
-    let (shown, _) = reports(&h.dir, &beside, None);
+    let (shown, _) = reports(&h.dir, &beside);
     let expected = &expected & &not_recorded;
     assert_eq!(shown, expected, "history {seed} beside a baseline");
     assert_eq!(index, std::fs::read(top.join(".git/index")).unwrap());
@@ -633,8 +684,8 @@ fn compare(seed: usize) -> Compared {
     Compared {
         histories: 1,
         known: usize::from(known),
-        reports: of_changes.len(),
-        new: of_changes.intersection(&not_in_base).count(),
+        reports: of_tree.len(),
+        new: of_tree.intersection(&not_in_base).count(),
     }
 }
 

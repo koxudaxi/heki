@@ -33,7 +33,7 @@ impl TablePlaces {
         wanted: &HashMap<PathBuf, Vec<(u32, u32)>>,
         wanted_values: &HashSet<&str>,
     ) -> Option<Self> {
-        let text = std::fs::read_to_string(main).ok()?;
+        let text = crate::settings_files::read(main).ok()?;
         let layout = ConfigLayout::of(main);
         let files = read_files(layout, main, &text, None, root).ok()?;
         let shown: Vec<String> = files.iter().map(|f| shown_path(&f.path, root)).collect();

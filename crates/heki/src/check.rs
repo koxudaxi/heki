@@ -20,10 +20,11 @@ use heki_diagnostics::{
     Release, RunNotice, StaleEntry, Stylesheet, Tally, TextEdit, UpgradeCause, baseline_contracts,
     baseline_counts, fix_python_source, github_escape, path_bytes, path_text, unified_diff,
 };
-use heki_effect::ProjectIndex;
+use heki_effect::{ProjectIndex, ProjectTree};
 use heki_env::problem::INVALID_SYNTAX;
 use heki_env::{
     Docs, HekiConfig, LintConfig, Problem, Reasons, Setting, Severity, UnmatchedEntries,
+    settings_files,
 };
 use heki_rules::project::{
     CommandPaths, Facts, FileError, Hidden, IndexFacts, Indexed, LeftOutImport, ParsedModule,
@@ -101,7 +102,7 @@ fn snapshot_for(
         return Ok(None);
     }
     let path = root.join(SNAPSHOT_FILE);
-    if path.exists() {
+    if settings_files::exists(&path) {
         return Ok(Some(loaded_snapshot(&path, selection, format)?));
     }
     if selection.is_enabled("MUT103") {
@@ -163,7 +164,7 @@ pub(crate) fn read(
     format: OutputFormat,
     overrides: Option<&FxHashMap<PathBuf, String>>,
 ) -> Result<(ProjectSources, RuleSelection, Option<SummarySnapshot>)> {
-    read_with_policy(paths, analysis, selectors, format, overrides, false)
+    read_with_policy(paths, analysis, selectors, format, overrides, None)
 }
 
 fn read_with_policy(
@@ -172,35 +173,33 @@ fn read_with_policy(
     selectors: &Selectors,
     format: OutputFormat,
     overrides: Option<&FxHashMap<PathBuf, String>>,
-    deny_inline_suppressions: bool,
+    since: Option<&SinceDiff>,
 ) -> Result<(ProjectSources, RuleSelection, Option<SummarySnapshot>)> {
     let mut project = Project::read(&ProjectOptions {
         paths,
-        config: analysis.config.as_deref(),
+        config: settings_files::known(analysis.config.as_deref()),
         working_dir: None,
         target_version: analysis.target_version.as_deref(),
         overrides,
         python: analysis.environment.choices(),
         ..ProjectOptions::default()
     })?;
-    if deny_inline_suppressions {
+    if since.is_some() {
         crate::since::apply_inline_policy(&mut project.env.cfg.lint);
     }
     warn_missing_source_roots(&project.env.cfg, &project.env.root, format);
     crate::library_env::warn(&project.env, format);
-    let selection = selection(selectors, &project)?;
+    let mut selection = selection(selectors, &project)?;
+    selection.fail_on_exact = since.is_some();
     warn_each(format, selection.warnings());
     warn_each(
         format,
         heki_rules::unselected_unresolved_warnings(&project.env.cfg, &selection),
     );
-    let snapshot = snapshot_for(
-        &selection,
-        &project.env.root,
-        analysis.snapshot.as_deref(),
-        format,
-    )?;
-    project.note_data_directories(&selection, snapshot.as_ref(), &Default::default());
+    let named = settings_files::known(analysis.snapshot.as_deref());
+    let snapshot = snapshot_for(&selection, &project.env.root, named, format)?;
+    project.note_data_directories(&selection, snapshot.as_ref(), ProjectTree::disk());
+    crate::since::settings_were_read()?;
     Ok((project, selection, snapshot))
 }
 
@@ -266,13 +265,9 @@ impl Analyzed {
         (&self.project, &self.selection, self.snapshot.as_ref())
     }
 
-    /// The file errors the run reports on: of the files of `--since` or `--touched`.
+    /// The file errors the run reports on: of the files of `--touched`.
     fn shown_errors(&self, format: OutputFormat) -> Vec<&FileError> {
-        let errors = &self.project.errors;
-        match &self.since {
-            Some(since) => since.filter_errors(errors, format),
-            None => Touched::errors(self.touched.as_ref(), errors, format),
-        }
+        Touched::errors(self.touched.as_ref(), &self.project.errors, format)
     }
 }
 
@@ -292,6 +287,7 @@ fn read_pass(
     args: &CheckArgs,
     paths: &CommandPaths,
     overrides: Option<&FxHashMap<PathBuf, String>>,
+    since: Option<&SinceDiff>,
 ) -> Result<Read> {
     let reading = heki_ir::walk::phase("read");
     let (sources, selection, snapshot) = read_with_policy(
@@ -300,7 +296,7 @@ fn read_pass(
         &selectors(&args.analysis),
         args.output_format,
         overrides,
-        args.since.is_some(),
+        since,
     )?;
     drop(reading);
     Ok(Read {
@@ -1130,7 +1126,7 @@ fn fix_in_memory(
         if pass == 0 || passes == MAX_FIX_PASSES {
             break a;
         }
-        let read = read_pass(args, paths, Some(&overrides))?;
+        let read = read_pass(args, paths, Some(&overrides), since_diff)?;
         a = analyze(args, paths, read, baseline, remapped_since.as_ref())?;
     };
     let files = originals
@@ -1243,18 +1239,13 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
     if args.watch {
         return crate::watch::run(args, &styles);
     }
-    let since_diff = args
-        .since
-        .as_deref()
-        .map(|git_ref| crate::since::collect(git_ref, &paths.analyzed))
-        .transpose()?;
-    let read = read_pass(args, &paths, None)?;
+    let since_diff = SinceDiff::of(args, &paths.analyzed)?;
+    let read = read_pass(args, &paths, None, since_diff.as_ref())?;
     // A baseline that cannot be read stops the run before a fix is planned or a file written.
     // It is read once, before the cache key takes its digest.
     let baseline = RunBaseline::load(args, &read.sources.env)?;
     if let Some(diff) = &since_diff
-        && diff.is_empty()
-        && !read.sources.env.cfg.declares_contracts()
+        && !diff.moves_reports(args, &read.sources, &read.selection)
     {
         Touched::of_run(args, &paths, &read.sources)?;
         return crate::since::finish_empty(&diff.git_ref, args, &styles);
@@ -1307,7 +1298,7 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
             let refreshed = (since_diff.as_ref())
                 .map(|since| since.again(&paths.analyzed, &run.last.project.env.root))
                 .transpose()?;
-            let read = read_pass(args, &paths, None)?;
+            let read = read_pass(args, &paths, None, refreshed.as_ref())?;
             analyze(args, &paths, read, &baseline, refreshed.as_ref())?
         };
     }
@@ -1326,6 +1317,7 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
     drop(output);
     // The process ends here: freeing the index and the parsed files one allocation at a time
     // would only cost time.
+    drop(analyzed.since.take());
     std::mem::forget(analyzed);
     let refused: Vec<Problem> = refused.iter().map(Problem::new).collect();
     finish(args.output_format, &refused, code)
@@ -1765,6 +1757,7 @@ impl RunBaseline {
         let path = (!args.no_baseline)
             .then(|| baseline_path(&args.analysis, env))
             .flatten();
+        let path = settings_files::known(path.as_deref()).map(Path::to_path_buf);
         if let Some(name) =
             (args.record_contract.iter()).find(|name| !heki_rules::names_contract(&env.cfg, name))
         {

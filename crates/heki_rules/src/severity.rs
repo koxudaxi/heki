@@ -50,8 +50,8 @@ impl RuleMeta {
 
     /// The final severity of a report of the rule, once its tier and the facts of its contracts
     /// are known: `error` when it fails the run by the configuration, else the severity
-    /// `lint.severity` gives the rule, else [`Self::default_severity`], a `warning` for a
-    /// heuristic report, for a report of a contract, whose table says whether it fails the run,
+    /// `lint.severity` gives the rule, else [`Self::default_severity`] (`error` with
+    /// `fail_on_exact`, [`crate::RuleSelection::fail_on_exact`]), a `warning` for a heuristic report, for a report of a contract, whose table says whether it fails the run,
     /// and for a report of a default rule in test code. Severity is then what fails a run: an
     /// `error` fails it by default.
     pub(crate) fn report_severity(
@@ -60,6 +60,7 @@ impl RuleMeta {
         certainty: Certainty,
         fails_run_by_config: bool,
         in_test_code: bool,
+        fail_on_exact: bool,
     ) -> Severity {
         if fails_run_by_config {
             return Severity::Error;
@@ -70,6 +71,7 @@ impl RuleMeta {
             Activation::OptIn => false,
         };
         self.configured_severity(config).unwrap_or(match certainty {
+            Certainty::Exact if !relaxed && fail_on_exact => Severity::Error,
             Certainty::Exact if !relaxed => self.default_severity(),
             _ => Severity::Warning,
         })

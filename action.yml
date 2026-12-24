@@ -10,7 +10,7 @@ inputs:
     required: false
     default: ""
   since:
-    description: "Git ref to diff against (`heki check --since <ref>`). On pull requests, defaults to the pull request base SHA when omitted; set to `none` to check the whole repository."
+    description: "Git ref to compare with (`heki check --since <ref>`). On pull requests, defaults to the pull request base SHA when omitted; set to `none` to check the whole repository."
     required: false
     default: ""
   args:

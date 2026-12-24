@@ -17,6 +17,7 @@ pub mod regex;
 mod ruff;
 mod schema;
 mod selector;
+pub mod settings_files;
 mod stdlib;
 
 pub use config_schema::config_schema;
@@ -1829,8 +1830,7 @@ impl PyProjectWrapper {
 /// The `hatch.toml` beside the `pyproject.toml` at `path`, parsed: `None` when there is none or
 /// it does not parse.
 fn hatch_toml(path: &Path) -> Option<toml::Value> {
-    let text = std::fs::read_to_string(path.parent()?.join("hatch.toml")).ok()?;
-    toml::from_str(&text).ok()
+    toml::from_str(&settings_files::read(&path.parent()?.join("hatch.toml")).ok()?).ok()
 }
 
 impl WorkspaceMembers {
@@ -1863,7 +1863,7 @@ impl WorkspaceMembers {
 fn project_pyproject(
     pyproject: &Path,
 ) -> Result<Option<(PyProjectWrapper, toml::Table)>, ConfigError> {
-    let Ok(text) = std::fs::read_to_string(pyproject) else {
+    let Ok(text) = settings_files::read(pyproject) else {
         return Ok(None);
     };
     let mut table: toml::Table = toml::from_str(&text).map_err(|e| ConfigError::Syntax {
@@ -2299,7 +2299,7 @@ impl HekiConfig {
     /// `[tool.heki]` table of a `pyproject.toml` (empty config when absent), the top-level keys of
     /// any other file.
     pub fn load_from_file(path: &Path, root: &Path) -> Result<Self, ConfigError> {
-        let text = std::fs::read_to_string(path).map_err(|cause| ConfigError::Io {
+        let text = settings_files::read(path).map_err(|cause| ConfigError::Io {
             path: path.to_path_buf(),
             cause,
         })?;
@@ -2315,7 +2315,7 @@ impl HekiConfig {
         Self::FILES
             .into_iter()
             .map(|candidate| root.join(candidate))
-            .find(|p| p.is_file())
+            .find(|p| settings_files::is_file(p))
     }
 
     /// The configuration of `path` with its `src` entries in their project-relative form

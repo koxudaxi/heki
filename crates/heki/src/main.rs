@@ -283,14 +283,14 @@ struct CheckArgs {
         conflicts_with_all = ["watch", "update_baseline"]
     )]
     touched: Vec<PathBuf>,
-    /// Check only code added or modified since git REF (for example `origin/main` or `HEAD~1`),
-    /// plus untracked Python files. The analysis still covers PATHS for cross-file soundness,
-    /// while reported findings are filtered to added/modified lines, touched functions, and
-    /// call-chain hops introduced by the diff, and those the code had at REF already are left out
-    /// (a note counts them). Inline suppression comments of every tool
-    /// (`# heki: ignore`, `# noqa`, `# type: ignore`, ...) introduced on added/modified lines are
-    /// denied, unless the configuration sets `lint.inline-suppressions` to `"allow"` or to a table,
-    /// which then decides.
+    /// Show and fail on only the diagnostics the project did not have at git REF (for example
+    /// `origin/main` or `HEAD~1`; the merge base with it). PATHS are analyzed whole, now and as
+    /// REF had them, so a change is reported wherever it breaks something, also in a file it does
+    /// not edit; a note counts the diagnostics REF had already. A new exact diagnostic outside
+    /// test code fails the run whatever its rule's default severity. Inline suppression comments
+    /// of every tool (`# heki: ignore`, `# noqa`, `# type: ignore`, ...) on lines the change adds
+    /// or modifies are denied, unless the configuration sets `lint.inline-suppressions` to
+    /// `"allow"` or to a table, which then decides.
     #[arg(
         long,
         value_name = "REF",
@@ -303,6 +303,12 @@ struct CheckArgs {
         ]
     )]
     since: Option<String>,
+    /// With `--since`, read the settings as REF has them: the configuration and the files its
+    /// `include` lists, the baseline, the summary snapshot, and the ignore files. A change cannot
+    /// loosen its own check then; what it does to them counts once it is merged. A REF without a
+    /// heki configuration is checked with the default settings.
+    #[arg(long, requires = "since", visible_alias = "config-from-base")]
+    locked_config: bool,
     /// Show every individual `invalid-syntax` diagnostic in text output even when more than five
     /// files fail to parse or decode (by default, larger bursts are collapsed into a 1-line
     /// summary).
@@ -421,6 +427,7 @@ impl CheckArgs {
             diff: false,
             touched: Vec::new(),
             since: None,
+            locked_config: false,
             show_parse_errors: false,
             analysis: args.analysis,
             fail_on: None,

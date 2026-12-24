@@ -43,10 +43,8 @@ fn shows(p: &Project, reports: &[(&str, &str)], old: usize) {
         })
         .collect();
     assert_eq!(shown, reports, "{stderr}");
-    let mut notes = (stderr.lines()).filter(|line| line.contains("in the changed code were there"));
-    let note = format!(
-        "note: {old} report(s) in the changed code were there at `HEAD` and do not fail this run"
-    );
+    let mut notes = (stderr.lines()).filter(|line| line.contains("report(s) were there at"));
+    let note = format!("note: {old} report(s) were there at `HEAD` and do not fail this run");
     assert_eq!(notes.next(), (old > 0).then_some(note.as_str()), "{stderr}");
 }
 

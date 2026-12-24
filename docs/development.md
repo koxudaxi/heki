@@ -33,7 +33,7 @@ $ cargo fmt --all -- --check
   analyzes the whole project (`none`: no limit). Both are for tests and measurements only.
 - `e2e_since_histories.rs` generates small Git histories and compares the reports of
   `heki check --since` with those of two full checks, one of the new files and one of a checkout of
-  the base. `HEKI_SINCE_HISTORIES=0..1000` runs that range of histories: run some hundreds after a
+  the base: every report the base did not have, in any file. `HEKI_SINCE_HISTORIES=0..1000` runs that range of histories: run some hundreds after a
   change to discovery, the module layout or baseline keys.
 
 ### Coverage

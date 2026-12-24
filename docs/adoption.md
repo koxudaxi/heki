@@ -808,7 +808,7 @@ Start with this workflow. It fails a pull request only on what it adds, so it ne
 The other setups:
 
 - `uvx heki==0.37.0 check`, the whole project, with a [Ratchet baseline](#ratchet-baselines): take it
-  when the job should also fail on a new report in code the change neither touches nor calls through.
+  when the old reports should be on record, with reasons, and go down over time.
 - [`--touched`](#a-list-of-changed-files): take it when another tool gives you the changed files, as
   pre-commit does.
 - [The comparison with the base branch](coding-agents.md#the-whole-setup-end-to-end): take it when a
@@ -876,22 +876,29 @@ For code scanning, write SARIF:
 For custom tooling, `--output-format json` gives every field: see
 [Coding Agents](coding-agents.md#before-finishing-heki-check).
 
-`--since <ref>` still analyzes the whole project for cross-file soundness, then reports only
-findings on added or modified lines, in touched functions, or with a call-chain hop on a changed
-line (plus untracked Python files). Of those, it leaves out the ones the code had at `<ref>`
-already, so adding a log line to a function with an old finding does not fail the run. A note on
-stderr counts them, in every output format:
+`--since <ref>` reports what the project has now and did not have at `<ref>`. It compares the whole
+project on both sides, so a change is reported wherever it breaks something, also in a file it does
+not edit: a `@lru_cache` on a function whose callers change the result in place (`MUT114`), a deleted
+early return that makes a caller in an `async def` always wait (`EFF101`), a `yield` that turns a
+function into a generator nobody iterates (`EFF116`), or a file that `git mv` puts in a layer whose
+contract it breaks. What the project had already does not fail the run, and a note on stderr counts
+it in every output format:
 
 ```text
-note: 2 report(s) in the changed code were there at `origin/main` and do not fail this run
+note: 2 report(s) were there at `origin/main` and do not fail this run
 ```
+
+A new exact report outside test code fails the run also when its rule is a warning by default, such
+as a query in a loop (`EFF103`). To let one pass, set its severity
+(`severity = { EFF103 = "warning" }` under `[tool.heki.lint]`).
 
 To know them, heki also analyzes the project as it was at the merge base of `<ref>` and `HEAD`, in
 memory: the files Git has in that commit, with the text they had. The configuration, the ignore
 files, the Python environment and the files Git ignores are those of the run. It does so only when
-the change has a finding to compare, and such a run takes up to twice as long. When the change has
-only comments for other tools to compare, heki analyzes just the changed files of the base, which
-takes little time. The two sides are matched as a [Ratchet baseline](#ratchet-baselines) matches its
+the project has a finding to compare, and such a run takes up to twice as long. When it has only
+comments for other tools to compare, heki analyzes just the changed files of the base, which takes
+little time. In a project without contracts, heki analyzes nothing when no file was deleted or moved
+and no Python file, ignore file or settings file changed. The two sides are matched as a [Ratchet baseline](#ratchet-baselines) matches its
 entries: by rule, path, function, target, the number of sites, and exact against heuristic. So a
 second blocking call of the same kind in a function is new and shows both, a finding that turns from
 heuristic to exact is new, and renaming a function brings its findings back. A file that Git shows
@@ -900,8 +907,8 @@ as renamed keeps its findings, unless it moves out of the
 in its new place, so its findings are new.
 A contract that names the new name of a renamed module finds nothing in the old one, so its
 findings are new. With a baseline configured, a finding fails the run only when neither the
-baseline nor `<ref>` has it. heki reports every finding of the change, and the note says why, when
-it cannot tell what the base was: Git cannot read a file the analysis needs (a partial clone
+baseline nor `<ref>` has it. When heki cannot tell what the base was, it reports every finding of
+the project, and the note says why: Git cannot read a file the analysis needs (a partial clone
 without its remote), a submodule with analyzed files changed or is gone, or a symbolic link to a
 Python file changed.
 
@@ -923,10 +930,41 @@ reported, whatever it silences. A project that wants only heki's own comments ch
 comment is reported.
 
 On a project with no heki configuration, run without a baseline, the line
-`Not shown: N heuristic report(s)` counts the heuristic reports of the change. With `--since` it is
-printed on stderr in every output format. heki does not analyze the base for this line alone: when
-the change has no other finding, the count may include reports `<ref>` had, and the line says that
-`--heuristic` lists only the ones it did not have.
+`Not shown: N heuristic report(s)` counts the heuristic reports `<ref>` did not have. With `--since`
+it is printed on stderr in every output format. heki does not analyze the base for this line alone:
+when the project has no other finding, it counts those in and through the changed files, also ones
+`<ref>` had, and the line says that `--heuristic` lists only the new ones.
+
+#### A change that edits its own check
+
+A pull request may edit `heki.toml` or the baseline together with the code: an `ignore`, an
+`inline-suppressions = "allow"`, a baseline entry for its own report, a line in `.hekiignore`. The run
+uses the edited files and says so in a note. With `--locked-config` it reads the settings as `<ref>`
+has them, at the merge base of `<ref>` and `HEAD`: one that `<ref>` got since then counts once the
+branch has it.
+
+```console
+$ heki check --since origin/main --locked-config
+```
+
+They are the configuration (`heki.toml`, `.heki.toml`, `[tool.heki]` and the other tables heki reads
+in `pyproject.toml`) with the files its `include` lists, pytest's settings files, the baseline, the
+summary snapshot, and the ignore files. `setup.cfg` is that of `<ref>` too, and so are the manifests
+of workspace members. A `pyproject.toml` that `<ref>` does not have counts only in a directory that is
+new as well. Of files `--config`, `--baseline` and `--snapshot` name in
+the repository, heki also reads the version of `<ref>`. What the change does to them counts once it is
+merged, and a note names the ones it edits. A run that cannot read one of them from Git (a partial
+clone without its remote) ends with exit code 2. So:
+
+- A pull request that adds heki to a project is checked with the default settings, since `<ref>` has
+  none.
+- A contract the pull request adds is first checked after the merge. Run `heki check` without the
+  option as well to see its reports.
+- A pull request that renames what a contract names, and updates the contract, fails: the contract
+  of `<ref>` names nothing now. A person looks at such a change and runs the check without the option.
+
+Take it for a coding agent's work and for pull requests nobody reviews line by line. With the GitHub
+Action, pass `args: --locked-config`.
 
 ### A list of changed files
 

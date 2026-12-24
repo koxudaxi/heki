@@ -43,10 +43,9 @@ $ heki check --touched app/users.py
 ```
 
 Or compare with the code before the change. `heki check --since HEAD` analyzes `HEAD` too and
-reports what the uncommitted changes and the untracked files add, so an old report in a function
-the change touches does not fail the run and nothing has to be recorded first. When the change is
-committed already, name the branch it goes to (`--since origin/main`). A new report in code the
-change neither touches nor calls through shows only in a check of the whole project.
+reports what the uncommitted changes and the untracked files add, in every file of the project, so an
+old report does not fail the run and nothing has to be recorded first. When the change is committed
+already, name the branch it goes to (`--since origin/main`).
 
 ```console
 $ heki check --since HEAD
@@ -387,7 +386,10 @@ Action `uses: koxudaxi/heki@v0.37.0`) fails only on reports the base did not hav
 the inline suppression comments a change adds (`# heki: ignore`, `# noqa`, `# type: ignore`, and
 other tools'). On a line the change edits it leaves the ones for other tools that the base had
 alone, and reports the ones that silence heki. A project that wants only heki's own comments
-checked sets `lint.inline-suppressions = { deny = ["heki"] }`.
+checked sets `lint.inline-suppressions = { deny = ["heki"] }`. Add `--locked-config` when an agent may
+edit `heki.toml` or the baseline: the run then uses the settings of the base branch, and nothing the
+change does to them loosens its check
+([A change that edits its own check](adoption.md#a-change-that-edits-its-own-check)).
 For whole-repository enforcement,
 [`lint.inline-suppressions`](configuration.md#denying-inline-suppressions) written as a table
 reports every suppression comment, heki's and other tools', except where an `allow` table in

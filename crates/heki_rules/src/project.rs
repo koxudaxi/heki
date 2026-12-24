@@ -41,7 +41,7 @@ use thiserror::Error;
 mod file_reports;
 mod places;
 pub use places::own_path;
-use places::{place_in, restored_files, rules_of};
+use places::{RulesRead, place_in, restored_files};
 
 /// Directories skipped during discovery unless `exclude` replaces this list (Ruff-style).
 pub const DEFAULT_EXCLUDE: &[&str] = &[
@@ -66,9 +66,6 @@ pub const DEFAULT_EXCLUDE: &[&str] = &[
     "site-packages",
     "venv",
 ];
-
-/// The files that hold a configuration and so mark the project root.
-const CONFIG_MARKERS: &[&str] = &["heki.toml", ".heki.toml", "pyproject.toml"];
 
 #[derive(Debug, Error)]
 pub enum ProjectError {
@@ -317,7 +314,7 @@ pub fn display_path(path: &Path) -> PathBuf {
 
 /// The project root of a run from `working_dir` whose first path is `start` (a file or a
 /// directory): the nearest directory at or above `start` holding a configuration file
-/// ([`CONFIG_MARKERS`]), searched up to the top of the enclosing Git working tree
+/// ([`HekiConfig::FILES`]), searched up to the top of the enclosing Git working tree
 /// ([`working_tree_top`]; a configuration above it belongs to another project). Without one, the root is
 /// `working_dir` when that holds `start`, as Ruff and ty take it, but never a directory above the
 /// top of the working tree: then the top itself. Outside both, it is `start`'s own directory.
@@ -364,7 +361,7 @@ fn locate_root(start: &Path, working_dir: &Path) -> FoundRoot {
     };
     let git_top = working_tree_top(&dir);
     for d in dir.ancestors() {
-        if CONFIG_MARKERS.iter().any(|m| d.join(m).exists()) {
+        if HekiConfig::file_in(d).is_some() {
             return FoundRoot {
                 dir: d.to_path_buf(),
                 marked: true,
@@ -569,40 +566,6 @@ impl ScopeRules {
     }
 }
 
-/// The rules of each scope that the walks given them read: one walk compiles the ignore files of a
-/// scope, and the next ones ask the same rules.
-type RulesRead = FxHashMap<PathBuf, Arc<Mutex<ScopeRules>>>;
-
-/// The ignore files that apply to a walk of the directory `dir` (canonical) besides those of
-/// `dir` and below: those of `scope` ([`ignore_scope`]) and of the directories on the way from it
-/// to `dir`, with that way. A directory on the way, or `dir`, that those ignore files leave out (or
-/// a hidden one) starts the scope itself: the walk was given what is below it. `None` when the
-/// scope is `dir`.
-fn ignore_rules_above(
-    dir: &Path,
-    mut scope: PathBuf,
-    in_working_tree: bool,
-    hidden: bool,
-    read: &mut RulesRead,
-) -> Option<(Arc<Mutex<ScopeRules>>, PathBuf)> {
-    loop {
-        let on_the_way = (dir.strip_prefix(&scope).ok())
-            .filter(|way| !way.as_os_str().is_empty())?
-            .to_path_buf();
-        let rules = rules_of(&scope, in_working_tree, hidden, read);
-        let mut walked = PathBuf::new();
-        let left_out = on_the_way.components().find_map(|c| {
-            walked.push(c);
-            let mut rules = rules.lock().unwrap_or_else(PoisonError::into_inner);
-            rules.ignores(&walked, true).then(|| walked.clone())
-        });
-        match left_out {
-            Some(left_out) => scope.push(left_out),
-            None => return Some((rules, on_the_way)),
-        }
-    }
-}
-
 /// The Git working trees below the scope of a walk that is outside any working tree. The ignore
 /// crate takes a `.git` above the walk for a repository, so the walk itself reads no Git ignore
 /// file; a working tree it enters ([`holds_repository`]) judges what is below it with its own
@@ -660,7 +623,7 @@ impl NestedTrees {
 /// The walk of the directory `dir` that `collect_files` makes (`root`: the project root), by name
 /// when `sorted`: hidden files and directories (when `hidden`), the entries of the ignore files of
 /// `dir` and below ([`read_ignore_files`]) and of those above it that apply
-/// ([`ignore_rules_above`]), those of the working trees below a scope that is outside any
+/// ([`RulesRead::above`]), those of the working trees below a scope that is outside any
 /// ([`NestedTrees`]), and the entries `keep` rejects are left out. `read` holds the rules that
 /// other walks of the same look at the disk read.
 fn walk<K: Fn(&ignore::DirEntry) -> bool + Send + Sync + 'static>(
@@ -668,7 +631,7 @@ fn walk<K: Fn(&ignore::DirEntry) -> bool + Send + Sync + 'static>(
     root: &Path,
     sorted: bool,
     hidden: bool,
-    read: &mut RulesRead,
+    read: &mut RulesRead<'_>,
     keep: K,
 ) -> impl Iterator<Item = Result<ignore::DirEntry, ignore::Error>> + use<K> {
     let mut builder = ignore::WalkBuilder::new(dir);
@@ -678,7 +641,14 @@ fn walk<K: Fn(&ignore::DirEntry) -> bool + Send + Sync + 'static>(
     }
     let canonical_dir = canonical_or_given(dir);
     let (scope, in_working_tree) = ignore_scope(&canonical_dir, root);
-    match ignore_rules_above(&canonical_dir, scope, in_working_tree, hidden, read) {
+    let above = read.above(&canonical_dir, scope, in_working_tree, hidden);
+    // The walk itself reads the ignore files of the disk only.
+    let above = above.or_else(|| {
+        read.tree.ignore_files_of(&canonical_dir)?;
+        let own = read.of_scope(&canonical_dir, in_working_tree, hidden);
+        Some((own, PathBuf::new()))
+    });
+    match above {
         None if in_working_tree => {
             read_ignore_files(&mut builder, dir, in_working_tree);
             builder.filter_entry(keep);
@@ -723,14 +693,15 @@ fn walk_project(
     root: &Path,
     exclude: &ExcludeSet,
     sorted: bool,
-) -> impl Iterator<Item = Result<ignore::DirEntry, ignore::Error>> {
+    tree: &ProjectTree,
+) -> impl Iterator<Item = Result<ignore::DirEntry, ignore::Error>> + use<> {
     let (dir_root, dir_exclude) = (root.to_path_buf(), exclude.clone());
     walk(
         dir,
         root,
         sorted,
         true,
-        &mut RulesRead::default(),
+        &mut RulesRead::of(tree),
         move |e| {
             !e.file_type().is_some_and(|t| t.is_dir())
                 || !is_excluded(&rel_posix(e.path(), &dir_root), &dir_exclude)
@@ -762,7 +733,7 @@ pub fn data_directories<'a>(
     files: impl Iterator<Item = (&'a str, &'a Path)>,
     tree: &ProjectTree,
 ) -> BTreeMap<String, ModuleFound> {
-    let mut read = RulesRead::default();
+    let mut read = RulesRead::of(tree);
     let mut holds_file = |dir: &Path| {
         let source = |e: &ignore::DirEntry| e.file_name() != "__pycache__";
         let mut walked = walk(dir, root, false, false, &mut read, source).flatten();
@@ -838,12 +809,10 @@ pub fn collect_files(
     root: &Path,
     exclude: &ExcludeSet,
 ) -> Result<Vec<PathBuf>, ProjectError> {
-    Ok(
-        discovered_files(paths, root, exclude, &ProjectTree::default())?
-            .into_iter()
-            .map(|f| f.path)
-            .collect(),
-    )
+    Ok(discovered_files(paths, root, exclude, ProjectTree::disk())?
+        .into_iter()
+        .map(|f| f.path)
+        .collect())
 }
 
 struct DiscoveredFile {
@@ -868,7 +837,7 @@ fn discovered_files(
             candidates.push((p.clone(), true));
             continue;
         }
-        for entry in walk_project(p, root, exclude, false) {
+        for entry in walk_project(p, root, exclude, false, tree) {
             let entry = entry.map_err(|cause| ProjectError::Walk {
                 path: p.clone(),
                 cause,
@@ -910,7 +879,8 @@ fn files_left_out(
 ) -> (Vec<(PathBuf, String)>, bool) {
     let mut found = Vec::new();
     let mut complete = true;
-    for (seen, entry) in walk_project(root, root, exclude, true).enumerate() {
+    let walked = walk_project(root, root, exclude, true, ProjectTree::disk());
+    for (seen, entry) in walked.enumerate() {
         if seen == max_entries || found.len() == limit {
             return (found, false);
         }
@@ -1168,7 +1138,7 @@ pub fn discovers(dir: &Path, root: &Path, exclude: &ExcludeSet, file: &Path) -> 
         root,
         false,
         true,
-        &mut RulesRead::default(),
+        &mut RulesRead::of(ProjectTree::disk()),
         on_the_way,
     )
     .flatten()
@@ -1277,7 +1247,7 @@ pub struct ProjectOptions<'a> {
     /// In-memory sources replacing files on disk (keyed like [`ParsedFile::path`]); one that is
     /// not on the disk is a file of the project when discovery would find it there.
     pub overrides: Option<&'a FxHashMap<PathBuf, String>>,
-    /// What the project holds where that is not the disk: discovery, the module layout and the
+    /// What the project holds where that is not [`ProjectTree::disk`]: discovery, the module layout and the
     /// texts read are of this tree. An open document is no file of it that is gone: its text is
     /// in `overrides`.
     pub tree: Option<&'a ProjectTree>,
@@ -1420,7 +1390,7 @@ impl ProjectEnv<CatalogInputs> {
         let python =
             environment::select(&root, &cfg.library_types, opts.python, &Process::current())
                 .map_err(ProjectError::Environment)?;
-        let layout = ModuleLayout::detect_in(&root, &cfg, opts.tree.unwrap_or(&Default::default()));
+        let layout = ModuleLayout::detect_in(&root, &cfg, opts.tree.unwrap_or(ProjectTree::disk()));
         Ok(Self {
             root,
             config_file,
@@ -1594,8 +1564,8 @@ pub type ProjectSources<C = CatalogInputs> = Project<(), C>;
 impl ProjectSources {
     /// Discover and decode the inputs once, before deciding whether they need analysis.
     pub fn read(opts: &ProjectOptions<'_>) -> Result<Self, ProjectError> {
-        let (env, disk) = (ProjectEnv::read(opts)?, ProjectTree::default());
-        Self::discover(env, opts.paths, opts.overrides, opts.tree.unwrap_or(&disk))
+        let tree = opts.tree.unwrap_or(ProjectTree::disk());
+        Self::discover(ProjectEnv::read(opts)?, opts.paths, opts.overrides, tree)
     }
 
     fn discover(

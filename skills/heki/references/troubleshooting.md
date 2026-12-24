@@ -86,8 +86,7 @@ report's help says what the project wants instead. If the code cannot be fixed, 
 
 `Not shown: N heuristic report(s)` counts the reports of the default rules that may be wrong
 about the code. It shows only on a project with no heki configuration, run without a baseline.
-With `--since` it counts those of the change, which the ref may have had already, and shows in
-every output format.
+With `--since` it counts those the ref did not have, and shows in every output format.
 `--heuristic` shows them: run it only when a person asks, as the maintainers did not turn them on.
 A heuristic rule runs only when `extend-select` names it or, for a contract rule, when its
 contract is declared.
@@ -96,8 +95,10 @@ contract is declared.
 
 With a Ratchet baseline (`--baseline` or `baseline` in the configuration), `heki check` reports
 only the findings the baseline does not allow. Do not update the baseline to make a run pass.
-With `--since REF`, it reports only the findings of the change that the code did not have at `REF`,
-and a note on stderr counts the ones it had. Those do not fail the run.
+With `--since REF`, it reports only the findings the project did not have at `REF`, also in files the
+change does not edit, and a note on stderr counts the ones it had. Those do not fail the run. With
+`--locked-config` the settings are those of `REF`: an edit of `heki.toml` or the baseline changes
+nothing in this run.
 
 ## `--fix` leaves a reported rewrite
 

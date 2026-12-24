@@ -536,7 +536,7 @@ fn settings_in_files(
     )> = std::iter::once((main.to_path_buf(), ConfigLayout::of(main)))
         .chain(included.into_iter().map(|p| (p, ConfigLayout::TopLevel)))
         .map(|(path, layout)| {
-            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            let text = crate::settings_files::read(&path).unwrap_or_default();
             let doc = toml_edit::Document::parse(text.clone()).ok();
             (path, text, layout, doc)
         })
