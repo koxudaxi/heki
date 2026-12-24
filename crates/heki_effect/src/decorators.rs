@@ -29,7 +29,8 @@ pub(crate) struct Decorator {
     /// A call that returns has run the body on the caller's thread (awaited it, in the caller's
     /// task, for a coroutine function) at least once, when the decorator is called with these
     /// options (words, one by position under its index) and those of `any_value` only. The library
-    /// uses these before it runs the body. `None`: it may not have.
+    /// uses these before it runs the body, or to decide what the call returns. `None`: it may not
+    /// have.
     pub runs: Option<&'static str>,
     /// The options that let the body run whatever they hold: the library uses them after the first
     /// run, or tests only whether they are true.
@@ -138,6 +139,12 @@ const RETRIES: Decorator = Decorator {
     takes_arguments: true,
     ..REPLACES
 };
+
+/// Whether the call of tenacity's `symbol` hands what it is passed an exception or a result only
+/// (`retry_if_exception(f)`). `retry_any(f)` hands `f` the state of the call.
+pub(crate) fn hands_an_outcome(symbol: &str) -> bool {
+    symbol.contains(".retry_if_") || symbol.contains(".retry_unless_")
+}
 
 pub(crate) const DECORATORS: &[Decorator] = &[
     Decorator {
@@ -298,13 +305,13 @@ pub(crate) const DECORATORS: &[Decorator] = &[
     },
     // tenacity's `retry` calls the function at least once and raises when it gives up. `sleep` may
     // be a coroutine function, which makes the wrapper of a plain function a coroutine function
-    // too, `retry_error_callback` gives a call that failed each time a result, and a callable
-    // passed by position is taken for the function.
+    // too, `retry_error_callback` gives a call that failed each time a result, as a function given
+    // as `retry` can, and a callable passed by position is taken for the function.
     Decorator {
         name: "retry",
         modules: Some(&["tenacity"]),
-        runs: Some("before"),
-        any_value: "stop wait retry after before_sleep reraise retry_error_cls enabled name",
+        runs: Some("before retry"),
+        any_value: "stop wait after before_sleep reraise retry_error_cls enabled name",
         ..RETRIES
     },
     Decorator {
