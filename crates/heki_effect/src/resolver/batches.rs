@@ -39,16 +39,18 @@ pub struct Batches {
     pub size: Option<(u8, bool)>,
 }
 
-/// The size of the batches the call `inst` of the library function `symbol` gives, unless
-/// `fixed_int`, the integers the calling function fixes, says they hold one item each.
+/// The size of the batches the call `inst` of the library function `symbol` gives, `None` inside
+/// where the call unpacks it, unless `fixed_int`, the integers the calling function fixes, says
+/// they hold one item each.
 pub fn batch_size(
     symbol: &str,
     inst: &Inst,
     fixed_int: impl Fn(VarId) -> Option<i64>,
-) -> Option<VarId> {
+) -> Option<Option<VarId>> {
     let (_, args, kwargs, star_from) = call_operands(&inst.kind)?;
-    let size = Passed::new(args, kwargs, star_from).bound_argument(1, |name| name == "n")?;
-    (BATCHING_CALLS.contains(&symbol) && !fixed_int(size).is_some_and(is_one)).then_some(size)
+    let size = Passed::new(args, kwargs, star_from).bound_argument(1, |name| name == "n");
+    let one_each = size.and_then(fixed_int).is_some_and(is_one);
+    (BATCHING_CALLS.contains(&symbol) && !one_each).then_some(size)
 }
 
 /// A step or a size with which the items come one by one.
@@ -102,7 +104,7 @@ impl Batching<'_, '_> {
                     _ => {
                         let callee = self.imported_callee(&ix, inst)?;
                         let size = batch_size(&callee, inst, |v| ix.fixed_int(v))?;
-                        sizes.push(self.size_param(g, size));
+                        sizes.push(size.and_then(|size| self.size_param(g, size)));
                     }
                 }
             }
