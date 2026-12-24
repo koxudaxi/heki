@@ -788,9 +788,9 @@ fn an_import_known_by_its_start_may_be_allowed() {
         "",
         &[("app/api.py", ""), ("mid/a.py", ""), ("low.py", load)],
     );
-    let run = |allowed: &str| {
+    let run_as = |unresolved: &str, allowed: &str| {
         let keys = format!(
-            "{layers}\nallow-imports = [{allowed}]\nunresolved = \"report\"\nunused-allowances = \"error\"\n\n\
+            "{layers}\nallow-imports = [{allowed}]\nunresolved = \"{unresolved}\"\nunused-allowances = \"error\"\n\n\
              [lint]\nextend-select = [\"IMP202\"]"
         );
         contract(&p, &keys);
@@ -801,6 +801,7 @@ fn an_import_known_by_its_start_may_be_allowed() {
             .collect();
         (out.matches("IMP202").count(), unused)
     };
+    let run = |allowed: &str| run_as("report", allowed);
     for allowed in [
         "\"app.api.*\"",
         "\"app.api\"",
@@ -811,6 +812,11 @@ fn an_import_known_by_its_start_may_be_allowed() {
         assert_eq!(run(allowed), (0, vec![]), "{allowed}");
     }
     assert_eq!(run("\"mid.*\""), (1, vec!["mid.*".to_owned()]));
+    // An import the contract would not report needs no entry.
+    assert_eq!(
+        run_as("ignore", "\"app.api\""),
+        (0, vec!["app.api".to_owned()])
+    );
     // One module is left that no entry allows, and the entry still allows the other.
     p.write("app/web/api.py", "");
     assert_eq!(run("\"app.api\""), (1, vec![]));
