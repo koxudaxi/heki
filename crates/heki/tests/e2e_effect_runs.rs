@@ -3657,6 +3657,10 @@ def x_delattr() -> None:
     delattr(Built(), "x")
 
 
+def helped_read(b: Built) -> str:
+    return b.helped
+
+
 def quiet_read(b: Built) -> str:
     return b.quiet
 
@@ -3802,6 +3806,14 @@ class Built:
         print("set")
 
     @property
+    def helped(self) -> str:
+        return self._get()
+
+    @helped.setter
+    def helped(self, value: str) -> None:
+        self._helped = value
+
+    @property
     def quiet(self) -> str:
         return self._quiet
 
@@ -3901,6 +3913,7 @@ class Changing:
         ("x_getattr", open),
         ("x_setattr", open),
         ("x_delattr", open),
+        ("helped_read", open),
         ("quiet_read", ""),
         ("quiet_set", ""),
         ("quiet_set_on", "mutates-params"),

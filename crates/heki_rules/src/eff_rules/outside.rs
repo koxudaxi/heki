@@ -137,11 +137,9 @@ impl Boundary {
         if let Some(known) = self.keep_to_object.borrow().get(property) {
             return *known;
         }
-        let quiet = |(_, site): &(_, &CallSite)| match &site.target {
-            CallTarget::Layer2 { effects, .. } => {
-                (effects.iter()).all(|e| self.forbidden.effect(*e).is_none())
-            }
-            CallTarget::Project(_) => false,
+        let quiet = |(_, site): &(_, &CallSite)| {
+            matches!(&site.target, CallTarget::Layer2 { effects, .. }
+                if effects.iter().all(|e| self.forbidden.effect(*e).is_none()))
         };
         let keeps = sites.followed(property).iter().all(quiet) && self.only_stores(cx, property);
         (self.keep_to_object.borrow_mut()).insert(property.clone(), keeps);
