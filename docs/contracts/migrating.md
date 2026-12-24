@@ -9,8 +9,8 @@ these changes for each release, in the order to apply them.
   [From heki 0.33](#from-heki-033).
 - For one that heki 0.28 reads, rewrite it as [From heki 0.28](#from-heki-028) says, then as
   the two sections above say. Run `heki baseline upgrade` once, after all of them.
-- For a project that checks its imports with import-linter, see
-  [From import-linter](#from-import-linter).
+- For a project that checks its imports with import-linter or tach, see
+  [From import-linter](#from-import-linter) or [From tach](#from-tach).
 
 ## From heki 0.33
 
@@ -476,3 +476,62 @@ It reports less in these cases:
 
 Keep `lint-imports` in CI until you have decided on the contracts that are commented out or not
 converted.
+
+## From tach
+
+`heki init` and `heki recommend` convert the modules of tach in the same way. They read `tach.toml`
+at the project root, or `[tool.tach]` in `pyproject.toml` when there is no `tach.toml`, and never
+change it. The commands, the tables that imports cross now, and a file in a directory below the root
+are as in [From import-linter](#from-import-linter). In a project with both tools, heki converts the
+contracts of import-linter, and a note says that it leaves those of tach out.
+
+Each module `x` with a list or a layer gets a table `dependencies of x`, which names the modules it
+may not import. A module you add to the project later is in none of these lists, so add it by hand.
+A comment above the tables says so too.
+
+| tach | `[[import-boundaries]]` |
+|---|---|
+| a module `x` | `importers = ["x.*"]`, with the modules the file declares inside `x` in `exclude` |
+| `depends_on` | `forbid-imports` with every other module of the file |
+| `cannot_depend_on` | `forbid-imports` |
+| a module inside another one, where only one of the two may be imported | `allow-imports`, or a second table `dependencies of x (2)`, which is counted as a part |
+| `utility = true` | in no list, unless `cannot_depend_on` names it |
+| `unchecked = true` | no table for this module |
+| `layers` and `layer` | `forbid-imports` with the modules of higher layers. Those of lower ones are in the list only with `layers_explicit_depends_on`, as `depends_on` says |
+| `exclude` | `exclude` with the packages and files inside `x` that it matches now |
+| `ignore_type_checking_imports = false` | `type-checking = "report"` |
+
+`heki init` names what stays with tach, each with the reason, after "Keep tach in CI for":
+
+- Settings that no import boundary says: `interfaces`, `strict`, `visibility`, `exact`, `root_module`,
+  `include_string_imports`, `plugins`, the lists of external packages, `respect_gitignore = false`,
+  and `forbid_circular_dependencies` ([`IMP101`](../rules/import-cycle.md) reports import cycles).
+  An empty `visibility` or `depends_on_external` allows nothing, so heki names it too.
+- A module with a glob in its lists, or with a key heki does not know, and one that heki does not
+  find. The other modules are converted.
+- All modules of a file with a glob in the path of a module, more than one source root, a closed
+  layer, a `tach.domain.toml`, or more than 300 modules.
+- All modules when `source_roots` gives a file another name than heki does. The line names the file
+  and both names. Set [`src`](../configuration.md) to the same directory first.
+- All modules when none of their files is below the directory of `source_roots`, or `exclude` matches
+  all of them.
+
+heki reports more than tach in these cases:
+
+- An import with a `# tach-ignore` comment. Accept it with an `exclude` pair, or in the baseline.
+- `importlib.import_module("app.web")` with a literal name.
+- An import in the `else` of `if TYPE_CHECKING:`.
+- An import of a file that a pattern of `exclude` matches itself, such as `*_pb2.py`. tach and heki
+  both judge the import of a file in an excluded directory.
+- An import in a function when `rules.local_imports` turns those off.
+- `import lib`, when the top directory `lib` has no `__init__.py`.
+
+It reports less in these cases:
+
+- An import of a module that does not exist.
+- `import app.lib`, when the directory `lib` has no `__init__.py`. Both judge an import of a file in it.
+- `from app.web import views`, when `app/web/__init__.py` gives the name `views` to something else.
+  tach judges `app.web.views`, and heki judges `app.web`.
+
+Keep `tach check` in CI until you have decided on the tables that are commented out, and for what is
+not converted.

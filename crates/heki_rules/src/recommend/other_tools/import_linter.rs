@@ -2,27 +2,30 @@
 //! import-linter"). Where heki has no key that says exactly the same, the table checks more: a
 //! contract that would check less is not converted.
 
-use super::{Fault, Modules, within};
+use super::{
+    Contracts, Converted, Fault, Find, Held, Modules, Tool, modules_of, package, toml_table,
+    upward, within,
+};
+use crate::project::Project;
 use globset::GlobBuilder;
 use heki_env::ini::{Section, configparser_sections};
-use heki_env::problem::line_column;
-use heki_env::{ImportBoundaryRule, ImportExclusion, Layer, UnusedAllowances, settings_files};
+use heki_env::{ImportBoundaryRule, ImportExclusion, Layer, UnusedAllowances};
 use std::collections::{BTreeMap, BTreeSet};
-use std::iter::once;
-use std::path::Path;
 
-pub(super) const TOOL: &str = "import-linter";
-/// The command that checks its contracts.
-pub(super) const COMMAND: &str = "lint-imports";
-
-/// The files import-linter looks for its configuration in, in its order: it takes the first that
-/// has one.
-pub(super) const FILES: [&str; 4] = [
-    "setup.cfg",
-    ".importlinter",
-    "pyproject.toml",
-    "importlinter.toml",
-];
+pub(super) static TOOL: Tool = Tool {
+    name: "import-linter",
+    command: "lint-imports",
+    files: &[
+        "setup.cfg",
+        ".importlinter",
+        "pyproject.toml",
+        "importlinter.toml",
+    ],
+    read,
+    counts_more: "follows the `__init__.py` of each package an import loads",
+    stays: "Not converted",
+    upkeep: None,
+};
 
 /// The section, or the table below `tool`, that holds the configuration.
 const SECTION: &str = "importlinter";
@@ -104,29 +107,22 @@ impl Options {
 
 /// The configuration of import-linter in one file.
 #[derive(Debug)]
-pub(in super::super) struct Configured {
-    pub(super) file: &'static str,
+struct Configured {
     /// The packages whose imports it follows.
     roots: Vec<String>,
     session: Options,
-    pub(super) contracts: Vec<Contract>,
+    contracts: Vec<Contract>,
 }
 
 /// A contract as the file writes it.
 #[derive(Debug)]
-pub(super) struct Contract(Options);
+struct Contract(Options);
 
-/// The configuration the file `file` at `path` holds, `None` without one.
-pub(super) fn read(path: &Path, file: &'static str) -> Result<Option<Configured>, Fault> {
-    let fault = |line, why| Fault { line, why };
-    if !settings_files::is_file(path) {
-        return Ok(None);
-    }
-    let text = settings_files::read(path).map_err(|e| fault(None, e.to_string()))?;
+fn read(text: &str, file: &str, _: &Find<'_>) -> Result<Option<Held>, Fault> {
     let found = if file.ends_with(".toml") {
-        of_toml(&text, file)?
+        of_toml(text, file)?
     } else {
-        of_ini(&text)?
+        of_ini(text)?
     };
     let Some((session, contracts)) = found else {
         return Ok(None);
@@ -134,15 +130,16 @@ pub(super) fn read(path: &Path, file: &'static str) -> Result<Option<Configured>
     let several = session.0.contains_key("root_packages");
     let roots = session.all(["root_package", "root_packages"][usize::from(several)]);
     if roots.is_empty() {
-        let why = "it sets no `root_package` or `root_packages`";
-        return Err(fault(None, why.to_owned()));
+        return Err(Fault {
+            line: None,
+            why: "it sets no `root_package` or `root_packages`".to_owned(),
+        });
     }
-    Ok(Some(Configured {
-        file,
+    Ok(Some(Box::new(Configured {
         roots: roots.to_vec(),
         session,
         contracts: contracts.into_iter().map(Contract).collect(),
-    }))
+    })))
 }
 
 /// The options of the tool, and of each of its contracts.
@@ -170,10 +167,7 @@ fn of_ini(text: &str) -> Result<Read, Fault> {
 }
 
 fn of_toml(text: &str, file: &str) -> Result<Read, Fault> {
-    let table: toml::Table = toml::from_str(text).map_err(|e| Fault {
-        line: e.span().map(|s| line_column(text, s.start).0),
-        why: e.message().trim().replace('\n', "; "),
-    })?;
+    let table = toml_table(text)?;
     let of_tool = (table.get("tool")).and_then(|tool| tool.get(SECTION)?.as_table());
     // A file of its own may hold the keys at the top.
     let flat = file != "pyproject.toml"
@@ -195,11 +189,6 @@ fn of_toml(text: &str, file: &str) -> Result<Read, Fault> {
 
 /// What names the modules of a contract: its file, and the modules heki finds.
 type Names<'c> = (&'c Configured, &'c Modules);
-
-/// The pattern of the package or the file `module` with everything below it.
-fn package(module: &str) -> String {
-    format!("{module}.*")
-}
 
 /// The `exclude` entry that accepts the imports of `imported` by `importer`.
 fn pair(importer: String, imported: String) -> ImportExclusion {
@@ -240,12 +229,6 @@ fn independent(name: String, patterns: &[String]) -> ImportBoundaryRule {
     }
 }
 
-/// `module` and the packages above it.
-fn upward(module: &str) -> impl Iterator<Item = &str> {
-    let above = module.rmatch_indices('.').map(|(end, _)| &module[..end]);
-    once(module).chain(above)
-}
-
 /// Why no `exclude` says that the imports inside each of `packages` are fine and those between
 /// them are not: one is inside another.
 fn nested(packages: &BTreeSet<&str>) -> Result<(), String> {
@@ -276,12 +259,12 @@ fn for_each_name(expression: &str) -> Result<String, String> {
 }
 
 impl Contract {
-    pub(super) fn name(&self) -> &str {
+    fn name(&self) -> &str {
         self.0.one("name").unwrap_or("a contract without a name")
     }
 
     /// What no table says of a contract that has some.
-    pub(super) fn left(&self) -> Option<String> {
+    fn left(&self) -> Option<String> {
         self.0.is("exhaustive", "true").then(|| {
             "its `exhaustive`; `heki inspect --contracts` lists the modules in no layer".to_owned()
         })
@@ -289,7 +272,7 @@ impl Contract {
 
     /// The contract as import boundaries, or why it is none. Of several, the name of each says
     /// which part of the contract it is.
-    pub(super) fn boundaries(&self, names: Names<'_>) -> Result<Vec<ImportBoundaryRule>, String> {
+    fn boundaries(&self, names: Names<'_>) -> Result<Vec<ImportBoundaryRule>, String> {
         let (configured, _) = names;
         let options = &self.0;
         let kind = options.one("type").unwrap_or("no type");
@@ -526,6 +509,21 @@ impl Contract {
             return Err(format!("it sets no `{key}`"));
         }
         Ok(values)
+    }
+}
+
+impl Contracts for Configured {
+    fn converted(&self, project: &Project) -> Vec<Converted> {
+        let modules = modules_of(project);
+        let convert = |contract: &Contract| {
+            let (rules, left) = match contract.boundaries((self, &modules)) {
+                Ok(rules) => (rules, contract.left()),
+                Err(why) => (Vec::new(), Some(why)),
+            };
+            let name = contract.name().to_owned();
+            Converted { name, rules, left }
+        };
+        self.contracts.iter().map(convert).collect()
     }
 }
 

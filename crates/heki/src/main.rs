@@ -782,8 +782,8 @@ struct InitArgs {
     no_recommend: bool,
     /// Experimental: `high` writes the `import-boundaries` contracts the package structure shows
     /// and no import crosses, at most 3, enabled with their `message`, so that `heki check` fails
-    /// on a change that breaks one. The contracts of import-linter that hold are enabled too,
-    /// however many. With fewer than 3 of both together, it also enables one `write-owners`
+    /// on a change that breaks one. The contracts of import-linter or tach that hold are enabled
+    /// too, however many. With fewer than 3 of both together, it also enables one `write-owners`
     /// contract, on the public attribute most modules read and one module writes. It leaves the
     /// other ownership contracts out (inspect them with `heki recommend`). `all` enables the
     /// ownership contracts (`write-owners`, `call-owners`) the code keeps with high confidence too.

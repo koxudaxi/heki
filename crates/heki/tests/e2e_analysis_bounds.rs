@@ -12506,6 +12506,40 @@ fn contracts_that_judge_every_module_keep_no_file_of_each() {
     assert_eq!(crossed, (0, 0));
 }
 
+/// A `tach.toml` with as many modules as heki converts, half of them inside another one, over
+/// thousands of files: the table of each names up to half of the others.
+#[test]
+fn the_most_modules_of_tach_name_each_other() {
+    let crossed = timed_linear(30, 300, |n| {
+        let p = Project::new(&format!("bounds_recommend_tach_{n}"));
+        let path = |i: usize| format!("app.m{}{}", i / 2, ["", ".inner"][i % 2]);
+        let mut modules = String::new();
+        for i in 0..n {
+            let on: Vec<String> = (0..n)
+                .filter(|other| (i + other) % 3 == 0)
+                .map(|other| format!("{:?}", path(other)))
+                .collect();
+            modules.push_str(&format!(
+                "[[modules]]\npath = \"{}\"\ndepends_on = [{}]\n",
+                path(i),
+                on.join(", ")
+            ));
+            let dir = path(i).replace('.', "/");
+            p.write(&format!("{dir}/__init__.py"), "");
+            // Of the modules its list names, but for one file of the last module.
+            let next = (n - 1 - i) / 3 * 3 + (3 - i % 3) % 3;
+            for file in 0..20 {
+                let to = if (i + 1, file) == (n, 0) { 0 } else { next };
+                let imported = format!("import {}.f{}\n", path(to), (file + 1) % 20);
+                p.write(&format!("{dir}/f{file}.py"), &imported);
+            }
+        }
+        p.write("tach.toml", &modules);
+        crossed_walls(&p)
+    });
+    assert_eq!(crossed, (1, 1));
+}
+
 /// Thousands of dataclasses, each with attributes of names no other class has, written in one
 /// module and read in two others: a class pattern names no other class's names, so the pattern
 /// trial can try one for each class.

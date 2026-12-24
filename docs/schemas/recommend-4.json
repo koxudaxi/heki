@@ -1287,7 +1287,7 @@
       "description": "A contract of another tool that heki did not convert.",
       "properties": {
         "name": {
-          "description": "Its name in the other tool's file.",
+          "description": "Its name in the other tool's file, or the setting that declares it.",
           "type": "string"
         },
         "why": {
@@ -1492,7 +1492,7 @@
           "type": "array"
         },
         "tool": {
-          "description": "The name of the tool (`import-linter`).",
+          "description": "The name of the tool (`import-linter`, `tach`).",
           "type": "string"
         }
       },

@@ -138,6 +138,9 @@ pub struct ImportWall {
     /// The module it does not allow that the code imports ([`judged`]).
     #[serde(skip)]
     leads_to: Option<String>,
+    /// What a person who keeps the tables of another tool's contracts does, above the first.
+    #[serde(skip)]
+    upkeep: Option<&'static str>,
     #[serde(skip)]
     rule: ImportBoundaryRule,
 }
@@ -338,7 +341,7 @@ impl ImportWalls {
         let configured = &env.cfg.import_boundaries;
         let mut taken: FxHashSet<String> = configured.iter().map(|r| r.name.clone()).collect();
         if let Some(elsewhere) = configured_elsewhere {
-            let converted = other_tools::convert(elsewhere, &discovery.project);
+            let converted = elsewhere.converted(&discovery.project);
             out.add_converted(converted, discovery, &mut taken);
         }
         for shown in structure.walls() {
@@ -515,6 +518,12 @@ impl ImportWalls {
         }
         let converted = |wall: &ImportWall| wall.form == WallForm::Converted;
         let (mut walls, mut shown): (Vec<_>, Vec<_>) = self.walls.drain(..).partition(converted);
+        // The configuration keeps those that hold apart from the others.
+        for ready in [true, false] {
+            if let Some(first) = walls.iter_mut().find(|wall| wall.is_ready() == ready) {
+                first.upkeep = self.other_tool.as_ref().and_then(|tool| tool.from.upkeep);
+            }
+        }
         let hold: Vec<_> = walls.iter().filter(|w| w.is_ready()).collect();
         shown.retain(|wall| !hold.iter().any(|held| covers(&held.rule, &wall.rule)));
         let places = MAX_WALLS.saturating_sub(hold.len());
@@ -652,6 +661,7 @@ impl ImportWall {
         };
         let mut table = ProposedContract::of(KIND, rule, self.is_ready(), self.needs_src);
         table.is_wall = true;
+        table.above = self.upkeep;
         match &self.idle {
             Some(entry) => table.noting(
                 "exclude",

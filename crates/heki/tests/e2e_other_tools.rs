@@ -6,6 +6,8 @@
 mod common;
 #[path = "other_tools/layers.rs"]
 mod layers;
+#[path = "other_tools/tach.rs"]
+mod tach;
 
 use common::Project;
 use serde_json::{Value, json};

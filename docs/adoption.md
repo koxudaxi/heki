@@ -154,14 +154,14 @@ keeps apart, name them in its `exclude` (`"app.tests.*"`).
 `heki init --contracts high` enables the import walls the package structure already keeps, at most
 three ([Import walls](recommend.md#import-walls)): a package only the top of the program imports, a
 layer the rest builds on, private modules that stay inside their packages, or test code the program
-never imports. In a project that checks its imports with import-linter, it converts those contracts
-too ([From import-linter](contracts/migrating.md#from-import-linter)). With fewer than three walls
-and converted contracts that hold, it adds one contract that keeps the writes of a shared public
-attribute in the module that writes it today. Declare the rest of the architecture as contracts,
-whose reports fail the run, and give the file an owner, so that a wall moves only in a reviewed
-change. To give the denied comments a message of your own, replace the
-`inline-suppressions` line that `heki init` wrote under `[lint]` with `[lint.inline-suppressions]`
-(keeping both is a duplicate TOML key):
+never imports. In a project that checks its imports with import-linter or tach, it converts those
+contracts too ([From import-linter](contracts/migrating.md#from-import-linter),
+[From tach](contracts/migrating.md#from-tach)). With fewer than three walls and converted contracts
+that hold, it adds one contract that keeps the writes of a shared public attribute in the module that
+writes it today. Declare the rest of the architecture as contracts, whose reports fail the run, and
+give the file an owner, so that a wall moves only in a reviewed change. To give the denied comments a
+message of your own, replace the `inline-suppressions` line that `heki init` wrote under `[lint]`
+with `[lint.inline-suppressions]` (keeping both is a duplicate TOML key):
 
 ```toml
 # heki.toml

@@ -37,6 +37,8 @@ pub struct ProposedContract {
     needs_src: bool,
     /// [`ContractTable::is_wall`].
     pub(super) is_wall: bool,
+    /// What a comment above the table says to the people who keep it.
+    pub(super) above: Option<&'static str>,
 }
 
 impl ProposedContract {
@@ -56,6 +58,7 @@ impl ProposedContract {
             ready,
             needs_src,
             is_wall: false,
+            above: None,
         }
     }
 
@@ -225,8 +228,11 @@ pub fn render(additions: &Additions, current: &HekiConfig, layout: ConfigLayout)
     let mut contracts = Vec::new();
     let mut arrays: BTreeMap<&str, Vec<serde_json::Value>> = BTreeMap::new();
     for proposed in &additions.contracts {
+        let above = proposed
+            .above
+            .map_or_else(String::new, |line| format!("# {line}\n"));
         contracts.push(ContractTable {
-            toml: format!("[{}]\n{}", header(proposed.kind), proposed.lines),
+            toml: format!("{above}[{}]\n{}", header(proposed.kind), proposed.lines),
             ready: proposed.ready,
             needs_src: proposed.needs_src,
             is_wall: proposed.is_wall,
