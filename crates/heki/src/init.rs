@@ -989,9 +989,9 @@ struct Table<'a> {
     /// An import wall, the state field, or a short boundary: what [`ContractScope::Coarse`]
     /// writes.
     is_coarse: bool,
-    /// Whether it can be enabled: the wall is ready ([`ImportWall::is_ready`]), or the trial kept
-    /// the contract with high confidence. A boundary never is: heki sees not every call it is
-    /// about.
+    /// Whether it can be enabled: the wall is ready ([`import_walls::ImportWall::is_ready`]), or the
+    /// trial kept the contract with high confidence. A boundary never is: heki sees not every call
+    /// it is about.
     ready: bool,
     needs_src: bool,
     /// The candidates it stands for.

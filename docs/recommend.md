@@ -446,8 +446,9 @@ is listed as rejected. A wall is a description of today: enable it when the team
 A configuration that hides what crosses any wall, or changes what each judges, gets none, and a note
 says why: it ignores `IMP201`, or it has an `import-boundaries-defaults` table.
 
-With fewer than three walls to enable, `heki init --contracts high` also enables one `write-owners`
-table: the public state that one module changes and most of the others read. It is the table of high
+With fewer than three walls to enable, [the contracts of import-linter](#contracts-of-import-linter)
+that hold counted among them, `heki init --contracts high` also enables one `write-owners` table: the
+public state that one module changes and most of the others read. It is the table of high
 confidence, ready to enable, of attributes that each are public, written after construction by one
 module, the class's own or another with at least two functions writing them, and read in at least two
 other modules. Other attributes with the same writers get a table of their own, and the two tables

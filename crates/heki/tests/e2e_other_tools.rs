@@ -1610,3 +1610,63 @@ fn walls_of_the_structure_fill_the_places_the_contracts_leave() {
     let crossed = format!("{of_tests}    app.shared\n");
     assert_eq!(walls(1, &crossed), ["converted", "converted", "tests"]);
 }
+
+/// A project that declares contracts in import-linter, shares a state field, and has a directory
+/// that is a source root: `heki init` enables what holds of each, and `heki check` has nothing to
+/// say. The state field comes only with fewer than three walls, converted contracts among them.
+#[test]
+fn contracts_shared_state_and_a_source_root_are_enabled_together() {
+    const STATE: [(&str, &str); 4] = [
+        (
+            "app/job.py",
+            "class Job:\n    def __init__(self) -> None:\n        self.state = \"\"\n",
+        ),
+        (
+            "app/runner.py",
+            "from app.job import Job\n\n\ndef on(job: Job) -> None:\n    job.state = \"on\"\n\n\n\
+             def off(job: Job) -> None:\n    job.state = \"off\"\n",
+        ),
+        (
+            "app/show.py",
+            "from app.job import Job\n\n\ndef show(job: Job) -> str:\n    return job.state\n",
+        ),
+        (
+            "app/feed.py",
+            "from app.job import Job\n\n\ndef feed(job: Job) -> str:\n    return job.state\n",
+        ),
+    ];
+    // The program below the source root, and beside it.
+    for (place, program) in [("below", "backend/"), ("beside", "")] {
+        for contracts in 1..=3 {
+            let p = Project::new(&format!("other_tools_state_{place}_{contracts}"));
+            for (path, text) in PLAIN.iter().chain(&STATE) {
+                p.write(&format!("{program}{path}"), text);
+            }
+            p.write("backend/helper.py", "X = 1\n")
+                .write("backend/start.py", "import helper\n");
+            let mut ini = "[importlinter]\nroot_package = app\n".to_owned();
+            for (i, source) in ["job", "show", "feed"].iter().take(contracts).enumerate() {
+                ini.push_str(&format!(
+                    "[importlinter:contract:{i}]\nname = c{i}\ntype = forbidden\n\
+                     source_modules = app.{source}\nforbidden_modules = app.web\n"
+                ));
+            }
+            p.write(".importlinter", &ini);
+            let (code, _, err) = p.heki(&["init", "--yes", "--contracts", "high"]);
+            assert_eq!(code, 0, "{err}");
+            let config = p.read("heki.toml");
+            let enabled = |table: &str| config.matches(&format!("\n[[{table}]]\n")).count();
+            assert_eq!(
+                (enabled("import-boundaries"), enabled("write-owners")),
+                (contracts, usize::from(contracts < 3)),
+                "{place}: {config}"
+            );
+            assert!(
+                config.contains("\nsrc = [\"backend\"]\n"),
+                "{place}: {config}"
+            );
+            let (code, out, err) = p.heki(&["check"]);
+            assert_eq!(code, 0, "{place}: {config}\n{out}{err}");
+        }
+    }
+}
