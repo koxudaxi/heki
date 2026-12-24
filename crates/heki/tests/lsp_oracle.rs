@@ -2326,6 +2326,10 @@ enum Action {
     Open(&'static str, String),
     /// As many empty modules (`m0.py`, `m1.py`, ...) in a package, announced together.
     Modules(&'static str, usize),
+    /// Close the document, put a symbolic link to the target in the place of the file, and
+    /// announce the change.
+    #[cfg(unix)]
+    Link(&'static str, &'static str),
 }
 
 struct Step {
@@ -21851,6 +21855,13 @@ impl Session {
                     json!({"changes": changes}),
                 );
             }
+            #[cfg(unix)]
+            Action::Link(rel, target) => {
+                self.apply(&Action::Close(rel));
+                std::fs::remove_file(self.p.dir.join(rel)).unwrap();
+                std::os::unix::fs::symlink(target, self.p.dir.join(rel)).unwrap();
+                self.watched(rel, 2);
+            }
         }
     }
 
@@ -22110,6 +22121,8 @@ impl Session {
                 | Action::Write(rel, _)
                 | Action::Open(rel, _)
                 | Action::Modules(rel, _) => self.uri(rel),
+                #[cfg(unix)]
+                Action::Link(rel, _) => self.uri(rel),
                 Action::Configure(_) => self.uri("pyproject.toml"),
             })
             .collect();
@@ -28815,6 +28828,44 @@ def run(m: Model, flag: bool) -> None:
     for step in &steps {
         failures.extend(s.run(step));
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    s.lsp.stop(true);
+}
+
+/// A file that becomes a link is the module of the file it leads to, and the module it was is
+/// gone, also when both hold the same text. Discovery finds the other file by the link alone,
+/// since it is in a hidden folder.
+#[cfg(unix)]
+#[test]
+fn a_file_replaced_by_a_link_is_no_longer_the_module_it_was() {
+    let waits = "import time\n\n\ndef wait() -> None:\n    time.sleep(1)\n";
+    let caller = "from pkg.waits import wait\n\n\nasync def run() -> None:\n    wait()\n";
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/waits.py", waits.to_owned()),
+        ("pkg/caller.py", caller.to_owned()),
+        (".shared/waits.py", waits.to_owned()),
+        (".shared/other.py", format!("{waits}# Another file.\n")),
+    ];
+    let config = "[project]\nname = \"t\"\n";
+    let mut s = Session::start_with("lsp_oracle_link", config, files, false);
+    let link = |target| vec![Action::Link("pkg/waits.py", target)];
+    let steps = [
+        Step::new("the caller waits", Vec::new()).present(&[("pkg/caller.py", "EFF101")]),
+        Step::new("a link to the same text", link("../.shared/waits.py"))
+            .absent(&[("pkg/caller.py", "EFF101")]),
+        Step::new(
+            "a file again",
+            vec![
+                Action::Delete("pkg/waits.py"),
+                Action::Create("pkg/waits.py", waits.to_owned()),
+            ],
+        )
+        .present(&[("pkg/caller.py", "EFF101")]),
+        Step::new("a link to another text", link("../.shared/other.py"))
+            .absent(&[("pkg/caller.py", "EFF101")]),
+    ];
+    let failures: Vec<String> = steps.iter().flat_map(|step| s.run(step)).collect();
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
     s.lsp.stop(true);
 }

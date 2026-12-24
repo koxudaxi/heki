@@ -13,10 +13,12 @@ use heki_effect::ProjectIndex;
 use heki_effect::resolver::{ModuleDecls, ProjectDecls};
 use heki_kb::EnvironmentReads;
 use heki_lsp::engine::Workspace;
-use heki_rules::project::{Facts, FileError, Indexed, ProjectSources};
+use heki_rules::project::{Facts, FileError, Indexed, ProjectSources, rel_posix, unread_module};
+use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 /// The run whose base is asked for, with the analysis it kept.
 #[derive(Clone, Copy)]
@@ -73,13 +75,35 @@ impl BoundNames {
     }
 }
 
+/// Whether each file of the base is, by its path, the same file on the disk. A link that a change
+/// put in its place leads elsewhere, and the analysis names some files by where their paths lead:
+/// what it finds then holds for the links of this run alone.
+fn lies_as_on_disk(sources: &ProjectSources, project: &ProjectSources<()>) -> bool {
+    let env = &sources.env;
+    let now: FxHashSet<(&Path, &str)> = (project.files.iter())
+        .map(|file| (file.path.as_path(), file.rel.as_str()))
+        .collect();
+    let of_unread = |path| unread_module(path, &env.root, &env.layout).module_name;
+    (sources.files.iter()).all(|file| {
+        now.contains(&(file.path.as_path(), file.rel.as_str()))
+            || rel_posix(&file.path, &env.root) == file.rel
+    }) && (sources.unread.iter()).all(|unread| of_unread(&unread.path) == unread.module_name)
+}
+
 /// What the base with `sources` has, and its project without the files that do not parse. A run
 /// that kept its analysis looks for it in the cache first.
 pub(super) fn found(
     run: SinceRun<'_>,
     mut sources: ProjectSources,
 ) -> Result<(Found, ProjectSources<()>)> {
-    let Some(kept) = run.kept else {
+    let kept = run.kept.filter(|_| {
+        let lies = lies_as_on_disk(&sources, run.project);
+        if !lies {
+            trace(|| "base cold (a path of the base leads to another file now)".to_owned());
+        }
+        lies
+    });
+    let Some(kept) = kept else {
         let (found, project, _) = analyzed(run, sources)?;
         return Ok((found, project));
     };

@@ -257,6 +257,32 @@ fn a_deleted_file_is_analyzed_again_in_the_base() {
     }
 }
 
+/// Where a link took the place of a file, the path of the base leads to another file on the disk.
+/// Such a base is neither kept nor taken from the cache.
+#[cfg(unix)]
+#[test]
+fn a_file_replaced_by_a_link_analyzes_the_base_by_itself() {
+    let r = Repo::new("link");
+    r.write("pkg/plain.py", &plain_with_a_handler("new_handler"))
+        .write(".shared/waits.py", WAITS)
+        .write(".shared/broken.py", "def (:\n");
+    r.since(&[]);
+    let path = r.p.dir.join("pkg/waits.py");
+    let cold = "base cold (a path of the base leads to another file now)";
+    for target in ["../.shared/waits.py", "../.shared/broken.py"] {
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(target, &path).unwrap();
+        for _ in 0..2 {
+            let (_, ways) = r.since(&[]);
+            assert_eq!(ways[1], cold, "{target}");
+        }
+    }
+    std::fs::remove_file(&path).unwrap();
+    r.write("pkg/waits.py", WAITS);
+    let (_, ways) = r.since(&[]);
+    assert_eq!(ways[1], "base hit");
+}
+
 /// The base has the contracts of its commit: a change of one makes the settings of its analysis
 /// others, so it is analyzed by itself, and once, whatever the contracts of the run become.
 #[test]

@@ -380,7 +380,8 @@ module layout moved, and with `--fix` or `--diff`.
 base with the same files and settings takes it from there. Another base starts from the analysis of
 the project, with the files that differ analyzed again, and its result replaces the one before. heki
 analyzes the whole base when its contracts are others than those of the project, and where a run
-after an edit would analyze the whole project.
+after an edit would analyze the whole project. A base with a file that is a symbolic link now is
+analyzed in every run.
 
 - `heki check -n` (`--no-cache`, or `HEKI_NO_CACHE=true`) reads and writes no cache.
 - `heki clean` removes the cache folder a run in the current directory uses (`--cache-dir`,
