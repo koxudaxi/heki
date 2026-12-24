@@ -19,7 +19,7 @@ use crate::guards::{self, GuardInputs, LocalGuards, per_item_bit};
 use crate::held;
 use crate::imports::{ImportSite, Named as NamedModule, module_imports};
 use crate::infer::CellKey;
-use crate::invalidation::{self, Events, FlowWrite, FuncFlow, Reach, SiteFlow};
+use crate::invalidation::{self, ANY_HANDED, Events, FlowWrite, FuncFlow, Point, Reach};
 use crate::invokes;
 use crate::iterations::{
     self, BetweenSteps, ContainerChange, IteratedContainer, IteratedResult, ResultIteration,
@@ -82,8 +82,10 @@ use std::sync::Arc;
 mod calls;
 mod computed_names;
 mod entries;
+mod held_locks;
 mod imports;
 mod keywords;
+mod objects;
 mod patch_undos;
 mod reads;
 mod references;
@@ -508,21 +510,16 @@ fn extract_module(
                 .map(|after| Box::new(rebased(*after, offset)));
         }
         if let Some(mut flow) = flow {
-            let rebase = |f: &mut SiteFlow| {
-                f.next_call = f.next_call.map(|i| i.saturating_add(offset));
+            let definitions = file.flows.entry(key.clone()).or_default();
+            let rebase = |point: &mut Point| {
+                point.next_call = point.next_call.map(|i| i.saturating_add(offset));
             };
-            for site in &mut sites {
-                if let Some(f) = &mut site.flow {
-                    rebase(f);
-                }
+            for call in sites.iter_mut().filter_map(|s| s.flow.as_deref_mut()) {
+                call.definition = u32::try_from(definitions.len()).unwrap_or(u32::MAX);
+                rebase(&mut call.point);
             }
-            flow.entries.iter_mut().for_each(rebase);
-            for w in &mut flow.writes {
-                rebase(&mut w.flow);
-            }
-            let slot = file.flows.entry(key.clone()).or_default();
-            slot.entries.extend(flow.entries);
-            slot.writes.extend(flow.writes);
+            flow.points_mut().for_each(rebase);
+            definitions.push(flow);
         }
         // A replaced value is still kept: only removals make a getter run again.
         for point in &kept_points {
@@ -1052,13 +1049,7 @@ fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKe
     if let Some(walks) = into.walks.as_deref_mut() {
         walks.forget_returned_call();
     }
-    // The threads either definition starts.
-    if let Some(starts) = (other.guarded.as_deref()).map(|g| &g.thread_starts)
-        && !starts.is_empty()
-    {
-        let guarded = into.guarded.get_or_insert_with(Box::default);
-        guarded.thread_starts.extend(starts.iter().cloned());
-    }
+    guarded::GuardFacts::merge(&mut into.guarded, other.guarded.as_deref());
     // The parties either definition starts.
     into.party_starts.extend(other.party_starts.iter().cloned());
     join_waits(into, other.waits.as_deref());
@@ -1979,9 +1970,12 @@ struct Extractor<'a> {
     /// Allocations, escapes, and construction queries (`construction`).
     rec: Recorder,
     pending_sites: Vec<(TypedFieldWriteSite, usize)>,
-    /// The instruction of each of the function's own typed write sites, by the site's span, while
-    /// `EFF117`'s facts are computed ([`guarded::GuardFacts::locked_field_writes`]).
-    typed_write_at: Vec<(Span, (BlockId, usize))>,
+    /// The function's own accesses a contract with `guarded-by` may judge, by span, each with
+    /// its instruction and the object written or read ([`Self::accesses`]).
+    accessed_at: Vec<(Span, Position, Option<VarId>)>,
+    /// What [`Self::origins`] reads of the whole function.
+    rebound_names: OnceCell<guarded::origin::Bound<'a>>,
+    objects: objects::Kept,
     /// `(call site, callee, parameter, query)`: arguments waiting for `ArgOrigin::new_object`.
     pending_args: Vec<(usize, usize, usize, usize)>,
     /// An unresolved method may later bind the helper's parameter to its receiver.
@@ -2573,7 +2567,9 @@ impl<'a> Extractor<'a> {
             indexed: ElementWalks::new(scopes),
             rec: Recorder::default(),
             pending_sites: Vec::new(),
-            typed_write_at: Vec::new(),
+            accessed_at: Vec::new(),
+            rebound_names: OnceCell::new(),
+            objects: objects::Kept::new(f),
             pending_args: Vec::new(),
             pending_receivers: Vec::new(),
             param_origins: Vec::new(),
@@ -4731,8 +4727,7 @@ impl<'a> Extractor<'a> {
             implementers,
             held: self.held_classes(var),
             reach: self.reach_of(var),
-            targets: None,
-            origins: None,
+            ..RareOrigin::default()
         });
         let instances: Vec<&String> = origin.instance_classes().collect();
         if let Some(targets) = self.arg_targets(origin.rare().typed_field.as_ref(), &instances) {
@@ -5180,17 +5175,10 @@ impl<'a> Extractor<'a> {
         if let Some(state) = &mut self.summary.shared_state {
             Arc::make_mut(state).normalize();
         }
-        let flow = self.events.take().map(|events| {
-            let n = self.contracts.map_or(0, |c| c.invalidations());
-            let (entry, calls, writes) = invalidation::analyze(self.shape, events, n);
-            for (site, flow) in calls {
-                self.sites[site].flow = Some(flow);
-            }
-            FuncFlow {
-                entries: vec![entry],
-                writes,
-            }
-        });
+        let flow = self
+            .events
+            .take()
+            .map(|events| self.invalidation_flow(events));
         let cells = self.own_cell_aliases();
         let passed_functions = (self.passed_values.iter())
             .map(|v| self.passed_function(*v))
@@ -7158,7 +7146,7 @@ impl<'a> Extractor<'a> {
                 site.caught_in_loops = (self.guards).caught_in_loops(&cx, b, self.loops_around(b));
             }
             if let (Some(events), Some((b, i))) = (self.events.as_mut(), at) {
-                events.calls.push((b, i, base + k));
+                events.follow((b, i), base + k, vec![ANY_HANDED], false);
             }
             self.sites.push(site);
         }
@@ -10336,8 +10324,9 @@ impl<'a> Extractor<'a> {
         // `MUT208`: a write to a contract target of an object that existed before the call,
         // unless it is the class's own initialization of `self`.
         let reach = obj.reach;
-        if let (Some(c), Some(events)) = (self.contracts, self.events.as_mut())
-            && reach.any()
+        if let Some(c) = self
+            .contracts
+            .filter(|_| self.events.is_some() && reach.any())
         {
             let initializer = invalidation::is_initializer(self.key);
             let own_init = invalidation::builds_written_object(initializer, reach, obj.params);
@@ -10354,30 +10343,28 @@ impl<'a> Extractor<'a> {
                     });
             }
             if mask != 0 && !own_init {
-                events.writes.push((
-                    self.pos.0,
-                    self.pos.1,
-                    FlowWrite {
-                        contracts: mask & !exempt,
-                        exempt,
-                        class_qualname: class.clone(),
-                        attr: attr.to_owned(),
-                        kind,
-                        span,
-                        reach,
-                        obj_params: obj.params,
-                        flow: SiteFlow::default(),
-                    },
-                ));
+                let on = obj.holder.and_then(|v| self.object_of(v));
+                let write = FlowWrite {
+                    contracts: mask & !exempt,
+                    exempt,
+                    class_qualname: class.clone(),
+                    attr: attr.to_owned(),
+                    kind,
+                    span,
+                    reach,
+                    obj_params: obj.params,
+                    object: None,
+                    point: Point::default(),
+                };
+                let events = self.events.iter_mut();
+                events.for_each(|e| e.writes.push((self.pos, write.clone(), on.clone())));
             }
         }
         let through_protocol = self.contracts.is_some_and(|c| c.write_protocols())
             && obj.holder.and_then(|v| self.val(v)).is_some_and(
                 |v| matches!(v, Val::Inst(p, _) if self.cx.project.protocol_declares(p, attr)),
             );
-        if self.opt_in.guarded {
-            self.typed_write_at.push((span, self.pos));
-        }
+        self.keep_access(self.opt_in.guards_writes, span, obj.holder);
         let mut site = TypedFieldWriteSite::direct(
             class,
             attr.to_owned(),
@@ -10404,6 +10391,7 @@ impl<'a> Extractor<'a> {
     /// class object of one (`Model.KIND`, `cls.KIND`, `kind.KIND` of a `kind: type[Model]`).
     fn typed_read(&mut self, owner: Owner, attr: &str, kind: ReadKind, span: Span) {
         let project = self.cx.project;
+        self.keep_access(self.reads_guarded(attr), span, owner.var);
         // A read through classes heki guessed is one of those that may have the name; when none
         // can, heki cannot tell the object's class. A declared class keeps the read: the
         // declaration states what the object is.
@@ -12275,9 +12263,8 @@ impl<'a> Extractor<'a> {
             Callee::Project(keys, binds_recv) => {
                 // A constructor call returns the new instance, not what `__init__` returns.
                 let constructor = call.constructs.is_some();
-                // The contracts the call announces: those every callee whose body may run at
-                // the call is an invalidator of (an abstract method never runs).
-                let mut invalidates: Option<u64> = None;
+                let mut announced = objects::Announced::default();
+                let mut handed_objects = Vec::new();
                 let mut callees = Vec::new();
                 let mut bindings = Vec::new();
                 // The queues the call binds exactly (`SiteQueues::handed`).
@@ -12316,19 +12303,6 @@ impl<'a> Extractor<'a> {
                         offloaders.push(symbol.clone());
                     }
                     any_async |= decl.is_async && !offloaded;
-                    if let (Some(c), Some(_)) = (self.contracts, &self.events)
-                        && !decl.is_abstract
-                    {
-                        // A generator's body runs only where it is iterated, an offloaded
-                        // one on another thread.
-                        let here = if decl.is_generator || offloaded {
-                            0
-                        } else {
-                            c.invalidator_of(&key.fqn(), &key.qualname)
-                                | c.overriding_invalidator(key, cx.project)
-                        };
-                        invalidates = Some(invalidates.map_or(here, |i| i & here));
-                    }
                     let offset = usize::from(*binds_recv && !decl.is_staticmethod);
                     let mut params = std::mem::take(&mut buffer);
                     // The receiver the call hands over (a constructor's is its new object).
@@ -12512,6 +12486,10 @@ impl<'a> Extractor<'a> {
                             usize::from(decl.positional_params),
                         );
                     }
+                    if self.opt_in.guarded && decl.runs_body_at_call(call.is_awaited) {
+                        let recv = handed_recv.filter(|_| receiver_binds).map(|r| (0, r));
+                        self.keep_own_locks(&mut params, recv.iter().chain(&bound));
+                    }
                     while params.last().is_some_and(ArgOrigin::is_empty) {
                         params.pop();
                     }
@@ -12550,6 +12528,14 @@ impl<'a> Extractor<'a> {
                         }
                     }
                     self.bind_captured(key, decl, &mut params);
+                    if self.events.is_some() {
+                        if !decl.is_abstract {
+                            let recv = handed_args.iter().find(|(p, _)| *p == 0);
+                            announced.callee(self.announces(key, decl), recv.map(|(_, v)| *v));
+                        }
+                        let handed = self.handed_objects(call, &handed_args, passing.unpacks);
+                        handed_objects.extend(handed);
+                    }
                     if self.ownership && !offloaded {
                         handovers.push((decl, callees.len(), handed_args));
                     }
@@ -12629,17 +12615,13 @@ impl<'a> Extractor<'a> {
                 let drives = any_async
                     && !call.is_awaited
                     && call.dst.is_some_and(|d| self.drives_manually(d));
+                let dropped = call.dst.is_none_or(|d| self.drops(d));
                 if let Some(events) = self.events.as_mut() {
-                    events
-                        .calls
-                        .push((self.pos.0, self.pos.1, self.sites.len()));
+                    events.follow(self.pos, self.sites.len(), handed_objects, dropped);
                     // An `async` invalidator only runs when it is awaited or driven, and a
                     // generator's body only where it is iterated.
-                    let invalidates = invalidates.unwrap_or(0);
-                    if invalidates != 0 && (!any_async || call.is_awaited || drives) {
-                        events
-                            .invalidators
-                            .push((self.pos.0, self.pos.1, invalidates));
+                    if !any_async || call.is_awaited || drives {
+                        self.keep_announced(&announced);
                     }
                 }
                 let target = (CallTarget::Project(callees), self.site_targets());
@@ -13180,9 +13162,7 @@ impl<'a> Extractor<'a> {
             return;
         }
         if let Some(events) = self.events.as_mut() {
-            events
-                .calls
-                .push((self.pos.0, self.pos.1, self.sites.len()));
+            events.follow(self.pos, self.sites.len(), vec![ANY_HANDED], false);
         }
         let target = (CallTarget::Project(callees), self.site_targets());
         let site = self.site(bb, target, false, call.span);
@@ -13508,6 +13488,7 @@ impl<'a> Extractor<'a> {
             })
         });
         let (site, _) = self.call(bb, &callee, &handed)?;
+        self.keep_unshown_arguments(takes_call_args && !passed.is_empty());
         let handed_site = &mut self.sites[site];
         handed_site.runner = runner;
         handed_site.handed_callable = position.map(|position| HandedCallable {
@@ -14190,6 +14171,15 @@ impl<'a> Extractor<'a> {
         !self.uses.contains_key(&v) && !self.flow_uses().contains(&v)
     }
 
+    /// Nothing reads the result `v` of a call, awaited or not.
+    fn drops(&self, v: VarId) -> bool {
+        let awaited = self.uses.get(&v).and_then(|uses| match uses.as_slice() {
+            [InstKind::Await { dst, .. }] => Some(*dst),
+            _ => None,
+        });
+        self.discards(awaited.unwrap_or(v))
+    }
+
     /// The variables a phi or a block's terminator reads.
     fn flow_uses(&self) -> &FxHashSet<VarId> {
         self.flow_uses.get_or_init(|| {
@@ -14369,11 +14359,7 @@ impl<'a> Extractor<'a> {
             },
             locks: crate::LockHeld::of(
                 self.opt_in.exclusive && self.lock_held_at(self.pos),
-                self.opt_in.guarded
-                    && !self
-                        .thread_lock_points()
-                        .held_at(self.pos.0, self.pos.1)
-                        .is_empty(),
+                self.opt_in.guarded && (self.thread_lock_points()).holds_at(self.pos.0, self.pos.1),
             ),
             held_locks: if self.opt_in.guarded {
                 let named = self.thread_lock_points().named_at(self.pos.0, self.pos.1);
@@ -14731,135 +14717,10 @@ impl<'a> Extractor<'a> {
         }
     }
 
-    /// The thread locks the function holds, by its own acquisitions and releases: the facts of
-    /// its callees are not known yet ([`guarded::LockPoints::of`]).
-    fn thread_lock_points(&self) -> &guarded::LockPoints {
-        self.thread_locks.get_or_init(|| {
-            guarded::LockPoints::of(self.cx, self.shape, &self.types, &self.live, &|_, _, _| {
-                Vec::new()
-            })
-        })
-    }
-
-    /// `EFF117`: the thread locks the function returns holding, its writes of shared state made
-    /// holding a named one, the attributes it binds through `self`, and what can run before each
-    /// of its calls with project callees.
-    fn guarded_facts(&mut self) {
-        let thread_starts = self.calls_after();
-        let returns_alive = guarded::returns_alive(self.cx, self.shape, &self.types, &self.live);
-        let self_stores = self.self_stores();
-        let conditions = guarded::condition_bindings(self.cx, self.shape, &self.types);
-        let points = self.thread_lock_points();
-        if points.is_empty()
-            && returns_alive.is_none()
-            && self_stores.is_empty()
-            && conditions.is_empty()
-            && thread_starts.is_empty()
-        {
-            return;
-        }
-        let locked_writes: Vec<guarded::LockedWrite> = if points.is_empty() {
-            Vec::new()
-        } else {
-            guarded::state_writes(self.cx, self.shape, &self.types, &self.live)
-                .into_iter()
-                .filter_map(|w| {
-                    let locks = points.named_at(w.at.0, w.at.1);
-                    if locks.is_empty() {
-                        return None;
-                    }
-                    Some(guarded::LockedWrite {
-                        state: w.state,
-                        locks,
-                        kind: w.kind,
-                        written: w.written,
-                        span: w.span,
-                    })
-                })
-                .collect()
-        };
-        let mut seen: FxHashSet<Span> = locked_writes.iter().map(|w| w.span).collect();
-        let locked_field_writes: Vec<guarded::LockedFieldWrite> = (self.typed_write_at.iter())
-            .filter(|(span, _)| seen.insert(*span))
-            .filter_map(|&(span, (b, i))| {
-                let locks = points.named_at(b, i);
-                (!locks.is_empty()).then_some(guarded::LockedFieldWrite { locks, span })
-            })
-            .collect();
-        let locked_reads = self.locked_reads(points);
-        let facts = guarded::GuardFacts {
-            returns_holding: points.returns_holding().clone(),
-            locked_writes,
-            locked_field_writes,
-            locked_reads,
-            returns_alive,
-            self_stores,
-            conditions,
-            thread_starts,
-        };
-        if !facts.is_empty() {
-            self.summary.guarded = Some(Box::new(facts));
-        }
-    }
-
-    /// [`guarded::GuardFacts::locked_reads`]: the function's reads of the attributes and module
-    /// names a `read-owners` contract with `guarded-by` names, made holding a named thread lock.
-    /// A read is found at the first instruction of its span.
-    fn locked_reads(&self, points: &guarded::LockPoints) -> Vec<guarded::LockedRead> {
-        let Some(contracts) = self.contracts.filter(|_| !points.is_empty()) else {
-            return Vec::new();
-        };
-        let last_name = |name: &str| name.rsplit(['.', ':']).next().unwrap_or(name).to_owned();
-        let typed = (self.summary.typed_field_read_sites.iter())
-            .filter(|r| contracts.guarded_read(&r.attr))
-            .map(|r| r.span);
-        let named = (self.external.iter())
-            .filter(|a| a.kind.reads() && contracts.guarded_read(&last_name(&a.name)))
-            .map(|a| a.span);
-        let spans: BTreeSet<Span> = typed.chain(named).collect();
-        if spans.is_empty() {
-            return Vec::new();
-        }
-        let mut at_span: FxHashMap<Span, Position> = FxHashMap::default();
-        for bb in &self.f.blocks {
-            for (i, inst) in bb.insts.iter().enumerate() {
-                if spans.contains(&inst.span) {
-                    at_span.entry(inst.span).or_insert((bb.id, i));
-                }
-            }
-        }
-        (spans.into_iter())
-            .filter_map(|span| {
-                let &(b, i) = at_span.get(&span)?;
-                let locks = points.named_at(b, i);
-                (!locks.is_empty()).then_some(guarded::LockedRead { span, locks })
-            })
-            .collect()
-    }
-
-    /// [`guarded::GuardFacts::self_stores`] of a method.
-    fn self_stores(&self) -> BTreeMap<String, guarded::SelfBinding> {
-        let mut out: BTreeMap<String, guarded::SelfBinding> = BTreeMap::new();
-        if self.self_vars.is_empty() {
-            return out;
-        }
-        let callees = self.callees_by_result();
-        for inst in self.f.blocks.iter().flat_map(|b| &b.insts) {
-            if let InstKind::AttrStore { obj, attr, value } = &inst.kind
-                && self.self_vars.contains(obj)
-            {
-                let binding = self.self_binding(*value, &callees);
-                let weakest = out.entry(attr.clone()).or_insert(binding);
-                *weakest = (*weakest).min(binding);
-            }
-        }
-        out
-    }
-
     /// What a binding of `var` through `self` holds ([`guarded::SelfBinding`]). A join is read
     /// one level deep: each value it takes is an object the method makes, a parameter
     /// [`Self::typed_set`] vouches for, or one a test found set on the way in
-    /// ([`guards::tested_set_on`]).
+    /// ([`guards::tested::tested_set_on`]).
     fn self_binding(
         &self,
         var: VarId,
@@ -14874,7 +14735,7 @@ impl<'a> Extractor<'a> {
                 (self.f.block(b).phis[i as usize].incoming.iter()).all(|&(pred, v)| {
                     self.made_here(v, callees)
                         || self.typed_set(v)
-                        || guards::tested_set_on(self.shape, pred, b, v)
+                        || guards::tested::tested_set_on(self.shape, pred, b, v)
                 })
             }
             _ => self.typed_set(root),

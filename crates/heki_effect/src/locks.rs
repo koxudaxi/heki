@@ -695,7 +695,7 @@ pub enum LockStep {
 /// The lock step of `kind`, when its value is a non-reentrant lock (`class_of` gives the
 /// catalog class of a value, [`lock_class`]). A sync `acquire()` counts only where the catalog
 /// says it blocks (`threading.Lock.acquire`) and its arguments normalize to `blocking=True,
-/// timeout=-1` ([`acquire_waits_without_limit`]): a timeout or
+/// timeout=-1` ([`acquisition`]): a timeout or
 /// `blocking=False` returns.
 pub fn lock_step<'i>(
     tcx: &TypeCtx<'_>,
@@ -726,9 +726,8 @@ pub fn lock_step<'i>(
                     let entry = tcx.kb.lookup(&format!("{class}.acquire"));
                     let blocks = class.is_empty()
                         || entry.is_some_and(|e| e.effects.contains(&ExecEffectKind::BlockingSync));
-                    let waits =
-                        star_from.is_none() && acquire_waits_without_limit(def, args, kwargs);
-                    (blocks && waits).then_some(LockStep::Acquire(*recv))
+                    let waits = acquisition(&class, def, (args, *star_from), kwargs);
+                    (blocks && waits == Acquisition::Waits).then_some(LockStep::Acquire(*recv))
                 }
                 _ => None,
             }
@@ -737,27 +736,39 @@ pub fn lock_step<'i>(
     }
 }
 
-/// Whether `acquire(blocking=True, timeout=-1)`, called with `args` and `kwargs` (the
-/// documented signature of `threading.Lock.acquire`), waits without limit: `blocking` is true
-/// and `timeout` is -1, each given or defaulted. An argument that is not a literal, a wrong
-/// number or an unknown keyword is unknown, so no wait is reported.
-fn acquire_waits_without_limit<'i>(
+/// What a sync `acquire()` of a thread lock does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Acquisition {
+    /// It returns only once it holds the lock.
+    Waits,
+    /// It may return `False` without the lock.
+    MayFail,
+}
+
+/// What `acquire(blocking=True, timeout=-1)` of the lock class `class`, called with `args` (and
+/// where `*` starts in them) and `kwargs`, does (the documented signature of
+/// `threading.Lock.acquire`): it waits without limit where `blocking` is true and `timeout` is
+/// -1, each given or defaulted. The default `timeout` of a semaphore is `None`, and a negative
+/// one returns at once. An argument that is not a literal, a wrong number or an unknown keyword
+/// may fail.
+pub fn acquisition<'i>(
+    class: &str,
     def: &dyn Fn(VarId) -> Option<&'i Inst>,
-    args: &[VarId],
+    (args, star_from): (&[VarId], Option<u8>),
     kwargs: &[(Option<String>, VarId)],
-) -> bool {
-    if args.len() > 2 {
-        return false;
+) -> Acquisition {
+    if args.len() > 2 || star_from.is_some() {
+        return Acquisition::MayFail;
     }
     let mut slots = [args.first().copied(), args.get(1).copied()];
     for (name, arg) in kwargs {
         let index = match name.as_deref() {
             Some("blocking") => 0,
             Some("timeout") => 1,
-            _ => return false,
+            _ => return Acquisition::MayFail,
         };
         if slots[index].replace(*arg).is_some() {
-            return false;
+            return Acquisition::MayFail;
         }
     }
     let [blocking, timeout] = slots;
@@ -765,7 +776,12 @@ fn acquire_waits_without_limit<'i>(
         Some(InstKind::Const { literal, .. }) => Some(literal),
         _ => None,
     };
-    let blocks = blocking.is_none_or(|v| matches!(literal(v), Some(ConstLiteral::Bool(true))));
+    let blocks = blocking.is_none_or(|v| {
+        matches!(
+            literal(v),
+            Some(ConstLiteral::Bool(true) | ConstLiteral::Int(1))
+        )
+    });
     let is_minus_one = |v: VarId| match def(v).map(|i| &i.kind) {
         // The IR folds an integer `-1` into one constant; `-1.0` stays a negation of a float.
         Some(InstKind::Const {
@@ -781,8 +797,19 @@ fn acquire_waits_without_limit<'i>(
         }
         _ => false,
     };
-    let unlimited = timeout.is_none_or(is_minus_one);
-    blocks && unlimited
+    let semaphore = matches!(class, "threading.Semaphore" | "threading.BoundedSemaphore");
+    let unlimited = timeout.is_none_or(|v| {
+        if semaphore {
+            matches!(literal(v), Some(ConstLiteral::None))
+        } else {
+            is_minus_one(v)
+        }
+    });
+    if blocks && unlimited {
+        Acquisition::Waits
+    } else {
+        Acquisition::MayFail
+    }
 }
 
 /// The catalog class of `var` when it is an instance of a non-reentrant lock: from its inferred

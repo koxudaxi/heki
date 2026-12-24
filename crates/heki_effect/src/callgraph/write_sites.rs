@@ -10,7 +10,7 @@ use super::{Through, bound_params, extend_chain, indirect_writes, is_fqn_of, may
 use crate::guarded::{self, LockKey, StateKey};
 use crate::{
     BoundCallee, CallHop, CallSite, EffectSummary, EntryKey, Facts, FuncKey, NewArg, ProjectIndex,
-    SharedChain, TypedFieldWrite, TypedFieldWriteSite, WriteKind, zero_hop_spans,
+    SharedChain, SiteRole, TypedFieldWrite, TypedFieldWriteSite, WriteKind, zero_hop_spans,
 };
 use heki_ast::{Place, Span};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -274,7 +274,8 @@ impl ObjectTarget {
     }
 }
 
-/// A named thread lock carried on a propagated write (`OptInFacts::guards_writes`).
+/// What every path to a propagated write has: a named thread lock held, or the parameter that
+/// the written object is (`OptInFacts::guards_writes`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PropagatedLock {
@@ -285,6 +286,11 @@ pub enum PropagatedLock {
     },
     /// Module global or class attribute lock, fully qualified.
     Global(String),
+    /// The attribute of the written object that holds the lock, in the class written
+    /// (`cache.lock` for a write of `cache.data`).
+    Written(String),
+    /// The written object is this parameter of the function carrying the write, as itself.
+    Param(u8),
 }
 
 fn no_locks(locks: &Arc<[PropagatedLock]>) -> bool {
@@ -560,19 +566,13 @@ fn build_own_templates(
         .flatten();
 
     let mut locked_writes_by_span: FxHashMap<Span, (bool, &[LockKey])> = FxHashMap::default();
-    let mut locked_fields_by_span: FxHashMap<Span, Vec<&LockKey>> = FxHashMap::default();
-    if guards_writes && let Some(g) = callee_summary.guarded.as_deref() {
+    let guard_facts = (callee_summary.guarded.as_deref()).filter(|_| guards_writes);
+    if let Some(g) = guard_facts {
         for lw in &g.locked_writes {
             let through_self = matches!(lw.state, StateKey::Attr { .. });
             locked_writes_by_span
                 .entry(lw.span)
                 .or_insert((through_self, lw.locks.as_slice()));
-        }
-        for lfw in &g.locked_field_writes {
-            locked_fields_by_span
-                .entry(lfw.span)
-                .or_default()
-                .extend(lfw.locks.iter());
         }
     }
 
@@ -589,7 +589,7 @@ fn build_own_templates(
                 w,
                 defining_class.as_deref(),
                 &locked_writes_by_span,
-                &locked_fields_by_span,
+                guard_facts.and_then(|g| g.access(w.place.span)),
             )
         } else {
             empty_locks()
@@ -700,19 +700,21 @@ fn seed_locks_for_own(
     w: &TypedFieldWriteSite,
     defining_class: Option<&str>,
     locked_writes: &FxHashMap<Span, (bool, &[LockKey])>,
-    locked_fields: &FxHashMap<Span, Vec<&LockKey>>,
+    access: Option<&guarded::LockedAccess>,
 ) -> Arc<[PropagatedLock]> {
     let mut out = Vec::new();
+    if let Some(access) = access {
+        out.extend(access.own.iter().cloned().map(PropagatedLock::Written));
+        out.extend(access.param.map(PropagatedLock::Param));
+    }
     if let Some(&(through_self, locks)) = locked_writes.get(&w.place.span) {
         for lock in locks {
             push_lock(&mut out, lock, defining_class, through_self);
         }
         return finalize_locks(out);
     }
-    if let Some(locks) = locked_fields.get(&w.place.span) {
-        for lock in locks {
-            push_lock(&mut out, lock, defining_class, false);
-        }
+    for lock in access.iter().flat_map(|a| &a.locks) {
+        push_lock(&mut out, lock, defining_class, false);
     }
     if let Some(meta) = w.indirect.as_deref() {
         out.extend(meta.held_locks.iter().cloned());
@@ -720,33 +722,59 @@ fn seed_locks_for_own(
     finalize_locks(out)
 }
 
+/// What the call `site` tells of the object it binds to parameter `param` of the callee, or
+/// whose attribute `field` it binds: the locks of the object it holds, and the parameter of the
+/// caller the object is.
+fn object_in_caller<'g>(
+    (site, bc): (&'g CallSite, &'g BoundCallee),
+    param: u8,
+    field: Option<&'g str>,
+) -> impl Iterator<Item = PropagatedLock> + use<'g> {
+    let direct = site.role == SiteRole::Call;
+    let arg = bc.params.get(usize::from(param)).into_iter();
+    arg.flat_map(move |arg| {
+        let own =
+            (arg.rare().own_locks.iter()).filter(move |(f, _)| direct && f.as_deref() == field);
+        let param = (arg.param.iter()).filter(move |(_, attr)| attr.as_deref() == field);
+        own.map(|(_, lock)| PropagatedLock::Written(lock.clone()))
+            .chain(param.map(|(p, _)| PropagatedLock::Param(*p)))
+    })
+}
+
+/// What every path to a write has, `base` in the callee, in the caller's names, with the locks
+/// the caller holds at the call.
 fn locks_in_caller(
     guards_writes: bool,
     base: &Arc<[PropagatedLock]>,
-    site: &CallSite,
-    bc: &BoundCallee,
+    (site, bc): (&CallSite, &BoundCallee),
     caller_is_method: bool,
     caller_class: Option<&str>,
-    caller_obj: ObjectTarget,
 ) -> Arc<[PropagatedLock]> {
     if !guards_writes {
         return empty_locks();
     }
-    let Some(held) = site.held_locks.as_deref().filter(|h| !h.is_empty()) else {
-        return Arc::clone(base);
-    };
-    let allow_self = caller_obj.may_be_own_self() && guarded::passes_own_self(caller_is_method, bc);
-    let mut extra = Vec::new();
-    for lock in held {
-        push_lock(&mut extra, lock, caller_class, allow_self);
+    let param = base.iter().find_map(|l| match l {
+        PropagatedLock::Param(p) => Some(*p),
+        _ => None,
+    });
+    let object = param
+        .into_iter()
+        .flat_map(|p| object_in_caller((site, bc), p, None));
+    let mut here: Vec<PropagatedLock> = object.collect();
+    let allow_self = caller_is_method && here.contains(&PropagatedLock::Param(0));
+    for lock in site.held_locks.iter().flatten() {
+        push_lock(&mut here, lock, caller_class, allow_self);
     }
-    if extra.is_empty() || extra.iter().all(|l| base.binary_search(l).is_ok()) {
+    here.extend(
+        (base.iter())
+            .filter(|l| !matches!(l, PropagatedLock::Param(_)))
+            .cloned(),
+    );
+    let locks = finalize_locks(here);
+    if locks == *base {
         return Arc::clone(base);
     }
-    let mut merged = Vec::with_capacity(base.len() + extra.len());
-    merged.extend(base.iter().cloned());
-    merged.extend(extra);
-    finalize_locks(merged)
+    locks
 }
 
 fn binding_for_callee(bc: &BoundCallee, class_qualname: &str, attr: &str) -> (u64, u64) {
@@ -1377,9 +1405,10 @@ pub(super) fn transfer_typed_writes(
             (0, 0)
         };
         let held_locks = if guards_writes {
-            let allow_self =
-                w.obj_params & 1 != 0 && guarded::passes_own_self(caller_is_method, bc);
-            let mut locks = Vec::new();
+            let field = (w.through == Through::Field).then_some(w.attr);
+            let mut locks: Vec<PropagatedLock> =
+                object_in_caller((site, bc), w.param, field).collect();
+            let allow_self = caller_is_method && locks.contains(&PropagatedLock::Param(0));
             for lock in site.held_locks.iter().flatten() {
                 push_lock(&mut locks, lock, caller_class.as_deref(), allow_self);
             }
@@ -1439,11 +1468,9 @@ pub(super) fn transfer_typed_writes(
         let held_locks = locks_in_caller(
             guards_writes,
             &tmpl.seed_locks,
-            site,
-            bc,
+            (site, bc),
             caller_is_method,
             caller_class.as_deref(),
-            caller_obj,
         );
         let via_chain = extend_chain(lead, &tmpl.via_chain, rewrite);
         let via_escaping = own_templates.via_chain_escapes(&via_chain, via_chain.len(), tmpl.kind);
@@ -1526,11 +1553,9 @@ pub(super) fn transfer_typed_writes(
         let held_locks = locks_in_caller(
             guards_writes,
             &w.held_locks,
-            site,
-            bc,
+            (site, bc),
             caller_is_method,
             caller_class.as_deref(),
-            caller_obj,
         );
         let via_chain = extend_chain(lead, &w.via_chain, rewrite);
         let via_escaping =

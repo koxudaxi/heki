@@ -90,6 +90,8 @@ impl<T> Acquisitions<T> {
 pub enum Change {
     Take(usize),
     Give(Vec<usize>),
+    /// Give back the first ones, then take the second ones.
+    Swap(Vec<usize>, Vec<usize>),
     /// The function hands control to code it does not see, which may give back anything it
     /// holds (a generator's consumer, at a `yield`), then takes the acquisition given, if any.
     /// With none, every acquisition is given back (`EFF125`: a change of the working directory
@@ -102,12 +104,19 @@ pub enum Change {
 pub struct HeldSet(Vec<u64>);
 
 impl HeldSet {
-    fn empty(n: usize) -> Self {
-        Self(vec![0; n.div_ceil(64)])
+    /// The first `k` of `n` acquisitions.
+    pub fn first(k: usize, n: usize) -> Self {
+        let mut set = Self(vec![0; n.div_ceil(64)]);
+        (0..k).for_each(|k| set.apply(Some(&Change::Take(k))));
+        set
     }
 
     pub fn is_empty(&self) -> bool {
         self.0.iter().all(|w| *w == 0)
+    }
+
+    pub fn holds(&self, k: usize) -> bool {
+        self.0[k / 64] & (1u64 << (k % 64)) != 0
     }
 
     /// The indices held, in order.
@@ -122,9 +131,11 @@ impl HeldSet {
     pub fn apply(&mut self, change: Option<&Change>) {
         match change {
             Some(Change::Take(k)) => self.0[k / 64] |= 1u64 << (k % 64),
-            Some(Change::Give(ks)) => {
-                for k in ks {
-                    self.0[k / 64] &= !(1u64 << (k % 64));
+            Some(Change::Give(ks)) => self.give(ks),
+            Some(Change::Swap(given, taken)) => {
+                self.give(given);
+                for k in taken {
+                    self.0[k / 64] |= 1u64 << (k % 64);
                 }
             }
             Some(Change::Suspend(take)) => {
@@ -134,6 +145,12 @@ impl HeldSet {
                 }
             }
             None => {}
+        }
+    }
+
+    fn give(&mut self, ks: &[usize]) {
+        for k in ks {
+            self.0[k / 64] &= !(1u64 << (k % 64));
         }
     }
 
@@ -158,22 +175,22 @@ pub fn at_entry<'c>(
     n: usize,
     change: impl Fn(BlockId, usize) -> Option<&'c Change>,
 ) -> Vec<Option<HeldSet>> {
-    at_entry_by_edges(shape, n, change, |_, _| None)
+    at_entry_by_edges(shape, HeldSet::first(0, n), change, |_, _| None)
 }
 
 /// [`at_entry`] where an edge changes the acquisitions too: `edge(from, to)` is what the edge
 /// does after everything `from` did, on a normal edge and on an exception edge alike. A change
 /// that follows one way out of a block, not every way (a loop running out of items, as against
-/// leaving it by `break`), is told here.
+/// leaving it by `break`), is told here. The function is entered with those of `start`.
 pub fn at_entry_by_edges<'c>(
     shape: &FnShape<'_>,
-    n: usize,
+    start: HeldSet,
     change: impl Fn(BlockId, usize) -> Option<&'c Change>,
     edge: impl Fn(BlockId, BlockId) -> Option<&'c Change>,
 ) -> Vec<Option<HeldSet>> {
     let f = shape.f;
     let mut ins: Vec<Option<HeldSet>> = vec![None; f.blocks.len()];
-    ins[0] = Some(HeldSet::empty(n));
+    ins[0] = Some(start.clone());
     let meet = |slot: &mut Option<HeldSet>, incoming: &HeldSet, along: Option<&Change>| -> bool {
         let shifted;
         let incoming = match along {
@@ -198,9 +215,7 @@ pub fn at_entry_by_edges<'c>(
         // Reverse postorder reaches every block from an already visited predecessor first.
         for &b in shape.rpo() {
             // Reverse postorder visits a predecessor of every block but the first before it.
-            let mut state = ins[b.0 as usize]
-                .clone()
-                .unwrap_or_else(|| HeldSet::empty(n));
+            let mut state = ins[b.0 as usize].clone().unwrap_or_else(|| start.clone());
             let bb = f.block(b);
             let mut throughout = state.clone();
             for i in 0..bb.insts.len() {

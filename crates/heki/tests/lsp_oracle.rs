@@ -15994,6 +15994,90 @@ const GB_USE: &str = "from pkg.gb_cache import Cache\n\n\nclass Store(Cache):\n 
 // function in another module calling it.
 const GB_LIB: &str = "import threading\n\nfrom pkg.gb_cache import Cache\n\n_LOCK = threading.Lock()\n\n\ndef _clear(cache: Cache) -> None:\n    with _LOCK:\n        cache.entries = {}\n";
 const GB_RUN: &str = "from pkg.gb_cache import Cache\nfrom pkg.gb_lib import _clear\n\n\ndef run(cache: Cache) -> None:\n    _clear(cache)\n";
+// A class with a lock under the name of the cache's.
+const GB_BASE: &str = "import threading\n\nfrom pkg.gb_cache import Cache\n\n\nclass Locked:\n    _lock = threading.Lock()\n";
+
+// An item kept with its shown text, whose `refresh` drops its own text, and a helper of another
+// module; the function changes one item and hands the helper another, or the item itself.
+const OBJ_ITEM: &str = "class Item:\n    texts: dict[int, str] = {}\n\n    def __init__(self) -> None:\n        self.price = 0\n        self.shown = \"\"\n\n    def refresh(self) -> None:\n        self.shown = \"\"\n";
+const OBJ_LIB: &str =
+    "from pkg.obj_item import Item\n\n\ndef announce(item: Item) -> None:\n    item.refresh()\n";
+const OBJ_USE: &str = "from pkg.obj_item import Item\nfrom pkg.obj_lib import announce\n\n\ndef another(a: Item, b: Item) -> None:\n    a.price = 1\n    b.refresh()\n\n\ndef handed(a: Item) -> None:\n    a.price = 1\n    announce(a)\n";
+
+/// `MUT208`: whether an invalidator announces the change of another object than its own comes
+/// from its body in another file, and whether a helper announces that of the object it is handed
+/// from the helper's, also where the function or the helper handles an exception before it.
+fn steps_changed_objects() -> Vec<Step> {
+    let contract = format!(
+        "{CONFIG}\n[[tool.heki.invalidation]]\nname = \"obj\"\ntargets = [\"pkg.obj_item.Item.price\"]\ninvalidators = [\"pkg.obj_item.Item.refresh\"]\n"
+    );
+    let clearing = format!("{OBJ_ITEM}        Item.texts.clear()\n");
+    let silent_lib = OBJ_LIB.replace("item.refresh()", "item.shown");
+    let same_use = OBJ_USE.replace("b.refresh()", "a.refresh()");
+    let handling_use = same_use.replace(
+        "    announce(a)\n",
+        "    try:\n        int(\"x\")\n    except Exception:\n        announce(a)\n        return\n    a.refresh()\n",
+    );
+    let handling_lib = OBJ_LIB.replace(
+        "    item.refresh()\n",
+        "    try:\n        int(\"x\")\n        item.refresh()\n    except Exception:\n        pass\n",
+    );
+    vec![
+        Step::new(
+            "a function changes one item and refreshes another",
+            vec![
+                Action::Configure(contract),
+                Action::Create("pkg/obj_item.py", OBJ_ITEM.to_owned()),
+                Action::Create("pkg/obj_lib.py", OBJ_LIB.to_owned()),
+                Action::Create("pkg/obj_use.py", OBJ_USE.to_owned()),
+            ],
+        )
+        .present(&[("pkg/obj_use.py", "MUT208")]),
+        Step::new(
+            "refreshing one item clears the texts of all",
+            vec![save("pkg/obj_item.py", &clearing)],
+        )
+        .absent(&[("pkg/obj_use.py", "MUT208")]),
+        Step::new(
+            "the helper stops refreshing the item it is handed",
+            vec![save("pkg/obj_lib.py", &silent_lib)],
+        )
+        .present(&[("pkg/obj_use.py", "MUT208")]),
+        Step::new(
+            "the helper refreshes it again, and an item only its own text",
+            vec![
+                save("pkg/obj_lib.py", OBJ_LIB),
+                save("pkg/obj_item.py", OBJ_ITEM),
+                save("pkg/obj_use.py", &same_use),
+            ],
+        )
+        .absent(&[("pkg/obj_use.py", "MUT208")]),
+        Step::new(
+            "the helper handles an exception before it refreshes the item",
+            vec![save("pkg/obj_lib.py", &handling_lib)],
+        )
+        .present(&[("pkg/obj_use.py", "MUT208")]),
+        Step::new(
+            "the function calls the helper where it handles an exception itself",
+            vec![save("pkg/obj_use.py", &handling_use)],
+        )
+        .present(&[("pkg/obj_use.py", "MUT208")]),
+        Step::new(
+            "the helper refreshes the item on every path",
+            vec![save("pkg/obj_lib.py", OBJ_LIB)],
+        )
+        .absent(&[("pkg/obj_use.py", "MUT208")]),
+        Step::new(
+            "the files and the contract are removed",
+            vec![
+                Action::Delete("pkg/obj_use.py"),
+                Action::Delete("pkg/obj_lib.py"),
+                Action::Delete("pkg/obj_item.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
 
 /// `guarded-by` on `write-owners`: whether the private clearing method's write is reported comes
 /// from the module calling it, whose call holds the contract's lock, a lock of its own (unlike
@@ -16001,7 +16085,10 @@ const GB_RUN: &str = "from pkg.gb_cache import Cache\nfrom pkg.gb_lib import _cl
 /// write holds the lock comes from the attribute the class file binds it to, renamed away from
 /// the contract's lock and back. With a module's lock, whether the write a function makes
 /// through the helper of another module holds it comes from that module's write through the
-/// cache it is handed.
+/// cache it is handed. With the cache's own lock, it comes from the function's call, which holds
+/// the lock of the cache it hands on or not, and from the helper, which takes it itself. Whether
+/// that lock is the one the contract names in a class of another module comes from the bases of
+/// that class.
 fn steps_guarded_by() -> Vec<Step> {
     let contract = format!(
         "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"gb\"\ntargets = [\"pkg.gb_cache.Cache.entries\"]\nguarded-by = \"pkg.gb_cache.Cache._lock\"\n"
@@ -16016,11 +16103,17 @@ fn steps_guarded_by() -> Vec<Step> {
         "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"gb\"\ntargets = [\"pkg.gb_cache.Cache.entries\"]\nguarded-by = \"pkg.gb_lib._LOCK\"\n"
     );
     let unheld_lib = GB_LIB.replace("    with _LOCK:\n        cache", "    cache");
+    let own_lib = GB_LIB.replace("with _LOCK:", "with cache._lock:");
+    let either_lib = GB_LIB.replace(
+        "    with _LOCK:\n        cache",
+        "    cache = cache or Cache()\n    cache",
+    );
+    let held_run = GB_RUN.replace("    _clear", "    with cache._lock:\n        _clear");
     vec![
         Step::new(
             "the subclass calls the clearing method holding the contract's lock",
             vec![
-                Action::Configure(contract),
+                Action::Configure(contract.clone()),
                 Action::Create("pkg/gb_cache.py", GB_CACHE.to_owned()),
                 Action::Create("pkg/gb_use.py", GB_USE.to_owned()),
             ],
@@ -16072,8 +16165,56 @@ fn steps_guarded_by() -> Vec<Step> {
         )
         .absent(&[("pkg/gb_run.py", "MUT201")]),
         Step::new(
+            "the cache's own lock guards the entries: the function calls the helper holding it",
+            vec![
+                Action::Configure(contract.clone()),
+                save("pkg/gb_lib.py", &unheld_lib),
+                save("pkg/gb_run.py", &held_run),
+            ],
+        )
+        .absent(&[("pkg/gb_run.py", "MUT201")]),
+        Step::new(
+            "the helper clears another cache where it is handed none",
+            vec![save("pkg/gb_lib.py", &either_lib)],
+        )
+        .present(&[("pkg/gb_run.py", "MUT201")]),
+        Step::new(
+            "the helper clears the cache it is handed again",
+            vec![save("pkg/gb_lib.py", &unheld_lib)],
+        )
+        .absent(&[("pkg/gb_run.py", "MUT201")]),
+        Step::new(
+            "the function calls the helper without the lock",
+            vec![save("pkg/gb_run.py", GB_RUN)],
+        )
+        .present(&[("pkg/gb_run.py", "MUT201")]),
+        Step::new(
+            "the helper takes the lock of the cache it is handed",
+            vec![save("pkg/gb_lib.py", &own_lib)],
+        )
+        .absent(&[("pkg/gb_run.py", "MUT201")]),
+        Step::new(
+            "the contract names the lock of a class that is no cache",
+            vec![
+                Action::Configure(contract.replace("gb_cache.Cache._lock", "gb_base.Locked._lock")),
+                Action::Create("pkg/gb_base.py", GB_BASE.to_owned()),
+            ],
+        )
+        .present(&[("pkg/gb_run.py", "MUT201")]),
+        Step::new(
+            "that class derives from the cache",
+            vec![save("pkg/gb_base.py", &GB_BASE.replace("Locked", "Locked(Cache)"))],
+        )
+        .absent(&[("pkg/gb_run.py", "MUT201")]),
+        Step::new(
+            "it is a class of its own again",
+            vec![save("pkg/gb_base.py", GB_BASE)],
+        )
+        .present(&[("pkg/gb_run.py", "MUT201")]),
+        Step::new(
             "the files and the contract are removed",
             vec![
+                Action::Delete("pkg/gb_base.py"),
                 Action::Delete("pkg/gb_run.py"),
                 Action::Delete("pkg/gb_lib.py"),
                 Action::Delete("pkg/gb_cache.py"),
@@ -16089,10 +16230,16 @@ fn steps_guarded_by() -> Vec<Step> {
 const GBR_CACHE: &str = "import threading\n\n\nclass Cache:\n    def __init__(self) -> None:\n        self._lock = threading.Lock()\n        self._other = threading.Lock()\n        self.entries: dict[str, int] = {}\n\n    def get(self, key: str) -> int | None:\n        with self._lock:\n            return self.entries.get(key)\n\n    def _size(self) -> int:\n        return len(self.entries)\n";
 const GBR_USE: &str = "from pkg.gbr_cache import Cache\n\n\nclass Store(Cache):\n    def size(self) -> int:\n        with self._lock:\n            return self._size()\n";
 
+// A private helper reading the entries of a cache it is handed, and a function in another module
+// calling it holding the cache's lock.
+const GBR_LIB: &str = "from pkg.gbr_cache import Cache\n\n\ndef _count(cache: Cache) -> int:\n    return len(cache.entries)\n";
+const GBR_RUN: &str = "from pkg.gbr_cache import Cache\nfrom pkg.gbr_lib import _count\n\n\ndef run(cache: Cache, other: Cache) -> int:\n    with cache._lock:\n        return _count(cache)\n";
+
 /// `guarded-by` on `read-owners`: whether the private sizing method's read is reported comes from
 /// the module calling it, whose call holds the contract's lock, a lock of its own, or none; and
 /// whether the class's own read holds the lock comes from the attribute the class file binds it
-/// to, renamed away from the contract's lock and back.
+/// to, renamed away from the contract's lock and back. Whether the read of a helper holds the
+/// lock of the cache it is handed comes from the function handing it on.
 fn steps_guarded_by_reads() -> Vec<Step> {
     let contract = format!(
         "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"gbr\"\ntargets = [\"pkg.gbr_cache.Cache.entries\"]\nguarded-by = \"pkg.gbr_cache.Cache._lock\"\n"
@@ -16103,6 +16250,7 @@ fn steps_guarded_by_reads() -> Vec<Step> {
         "        return self._size()",
     );
     let renamed = GBR_CACHE.replace("self._lock", "self._mutex");
+    let other_run = GBR_RUN.replace("with cache._lock:", "with other._lock:");
     vec![
         Step::new(
             "the subclass calls the sizing method holding the contract's lock",
@@ -16139,8 +16287,23 @@ fn steps_guarded_by_reads() -> Vec<Step> {
         )
         .absent(&[("pkg/gbr_cache.py", "MUT203"), ("pkg/gbr_use.py", "MUT203")]),
         Step::new(
+            "a function calls another module's helper reading the cache it is handed, whose lock it holds",
+            vec![
+                Action::Create("pkg/gbr_lib.py", GBR_LIB.to_owned()),
+                Action::Create("pkg/gbr_run.py", GBR_RUN.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/gbr_run.py", "MUT203")]),
+        Step::new(
+            "the function holds the lock of another cache there",
+            vec![save("pkg/gbr_run.py", &other_run)],
+        )
+        .present(&[("pkg/gbr_run.py", "MUT203")]),
+        Step::new(
             "the files and the contract are removed",
             vec![
+                Action::Delete("pkg/gbr_run.py"),
+                Action::Delete("pkg/gbr_lib.py"),
                 Action::Delete("pkg/gbr_use.py"),
                 Action::Delete("pkg/gbr_cache.py"),
                 Action::Configure(CONFIG.to_owned()),
@@ -21765,6 +21928,7 @@ sessions!(editing, Session::start, {
     guarded_by_reads: steps_guarded_by_reads,
     production_implementers: steps_production_implementers,
     setter_stores: steps_setter_stores,
+    changed_objects: steps_changed_objects,
     mut108: steps_mut108,
     mut110_chains: steps_mut110_chains,
     mut110_reexports: steps_mut110_reexports,

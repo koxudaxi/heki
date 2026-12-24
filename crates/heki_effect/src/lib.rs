@@ -100,9 +100,9 @@ pub use environment::{AccessKind, ExternalAccess};
 pub use index_files::{IndexFiles, analyze_declared_project};
 pub use infer::{KeptTypes, NarrowedVals};
 pub use invalidation::{
-    CoveredAfter, FlowWrite, FuncFlow, INITIALIZERS, Reach, SiteFlow, UnmetWrite, body_runs_at,
-    builds_written_object, delegates_to_callers, initializes_own_self, is_initializer,
-    reach_across,
+    CallFlow, CoveredAfter, FlowWrite, FuncFlow, INITIALIZERS, Reach, Unannounced, UnmetWrite,
+    body_runs_at, builds_written_object, delegates_to_callers, initializes_own_self,
+    is_initializer, known_by, reach_across,
 };
 pub use invokes::items_run_no_project_code;
 pub use iterations::{
@@ -142,7 +142,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 /// Canonical function key across files (stable across line movements).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -1966,9 +1966,10 @@ pub struct EffectSummary {
     /// `MUT202` return flow). Never propagated. Boxed: few functions have one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_tests: Option<Box<ExitTests>>,
-    /// `invalidation` contracts (bits) whose invalidators every normal path of the function
-    /// reaches, directly or through calls (`MUT208`; propagated).
-    pub must_invalidate: u64,
+    /// `invalidation` contracts whose invalidators every normal path of the function reaches,
+    /// directly or through calls, for a caller that reads the result (which may tell of a handled
+    /// exception), and for one that drops it (`MUT208`; propagated).
+    pub must_invalidate: [invalidation::Announces; 2],
     /// Writes to `invalidation` targets that some normal path leaves unannounced: the function's
     /// own, and those the private helpers it calls pass up (`MUT208`; propagated).
     pub unmet_invalidation: BTreeSet<UnmetWrite>,
@@ -3610,6 +3611,11 @@ pub struct RareOrigin {
     /// copies and phis): `p` for `p.attr`, both for `(p if flag else q).attr`.
     #[serde(default, skip_serializing_if = "no_params")]
     pub typed_field_holder: u64,
+    /// The attributes holding a lock held at the call, whose callee's body runs there, of the
+    /// object the argument is (`None`: `_fill(cache)` inside `with cache.lock:`) or whose
+    /// attribute it is (`self._evict(self._files)` inside `with self._lock:`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub own_locks: Vec<(Option<String>, String)>,
     /// The project class holding items ([`ITEMS_ATTR`]) the argument is an instance of: a callee
     /// changing the argument in place changes its items (`fill(imports)`), also when the
     /// argument is the attribute [`Self::typed_field`] (`fill(model.imports)`).
@@ -3642,24 +3648,7 @@ pub struct RareOrigin {
 }
 
 /// The facts of an argument that has none of them.
-static NO_RARE_ORIGIN: RareOrigin = RareOrigin {
-    param_slot: None,
-    param_elements: Vec::new(),
-    param_entries: 0,
-    param_copy: None,
-    self_attr: None,
-    typed_field: None,
-    typed_field_holder: 0,
-    typed_items: None,
-    implementers: None,
-    held: Vec::new(),
-    reach: Reach {
-        params: 0,
-        globals: false,
-    },
-    targets: None,
-    origins: None,
-};
+static NO_RARE_ORIGIN: LazyLock<RareOrigin> = LazyLock::new(RareOrigin::default);
 
 /// [`RareOrigin::targets`]: what the argument's class and field are to the `invalidation`
 /// contracts, which propagation cannot look up (it has no class hierarchy).
@@ -3686,7 +3675,7 @@ impl ArgOrigin {
 
     /// Set [`Self::rare`] to `rare`, boxed only when it holds a fact.
     pub fn set_rare(&mut self, rare: RareOrigin) {
-        self.rare = (rare != NO_RARE_ORIGIN).then(|| Box::new(rare));
+        self.rare = (rare != *NO_RARE_ORIGIN).then(|| Box::new(rare));
     }
 
     /// Change [`Self::rare`] with `change`.
@@ -3906,7 +3895,7 @@ pub struct CallSite {
     pub gives: Option<ReturnStep>,
     /// What follows the call on every normal path of the caller (`MUT208`; only computed when
     /// an `invalidation` contract is configured).
-    pub flow: Option<SiteFlow>,
+    pub flow: Option<Box<CallFlow>>,
     /// Tests of the caller's inputs that hold whenever the call runs (`guards`).
     pub guards: Vec<InputGuard>,
     /// The call runs inside a lazy initialization of the caller (`EffectGuards::once_per`).
@@ -4468,9 +4457,9 @@ pub struct FileSummary {
     /// for the language server's index only (`summarize_project_with_reads`, the incremental
     /// updates); empty otherwise.
     pub decl_reads: DeclKeys,
-    /// The `MUT208` flow facts of the file's functions (local, IR-free; empty unless an
-    /// `invalidation` contract is configured).
-    pub flows: FxHashMap<FuncKey, FuncFlow>,
+    /// The `MUT208` flow facts of the file's functions, one per definition of the name (local,
+    /// IR-free; empty unless an `invalidation` contract is configured).
+    pub flows: FxHashMap<FuncKey, Vec<FuncFlow>>,
     /// The `MUT101` facts of the file's methods that write a `self` attribute themselves, remove
     /// or store an entry of their instance's `__dict__`, or make a `self` call, one per definition
     /// of the name. A definition that does none of these, beside one that does, keeps every entry
@@ -4955,7 +4944,7 @@ pub struct ProjectIndex {
     /// Defining file of every summarized function.
     pub(crate) func_files: Metered<FxHashMap<FuncKey, PathBuf>, tables::FuncFiles>,
     /// The declared contracts the summaries depend on (`None`: no contract facts).
-    pub(crate) contracts: Option<Arc<dyn Contracts>>,
+    pub contracts: Option<Arc<dyn Contracts>>,
     /// Propagation leaves typed writes where they are made: callers get neither the write sites
     /// of their callees, nor their write facts, nor `IndirectHelper` sites. Set when no
     /// enabled rule reads them; every function keeps its own.

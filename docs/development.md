@@ -685,7 +685,10 @@ many queue puts each after a branch that may build a new queue, a long chain of 
 queue on, named in the opposite order of the calls, a scope under a boundary forbidding parameter
 changes handing its parameter down a chain of thousands of helpers it called before in turn, a
 function writing an invalidation target before each of thousands of calls, a loop over thousands
-of `if` statements each writing an invalidation target, a new object handed to hundreds of
+of `if` statements each writing an invalidation target, a function writing one object a thousand
+times and announcing the changes of a thousand others, a `try` of a thousand writes each followed by
+a `try` of its own, thousands of tests of one timed `acquire()`, hundreds of objects whose locks one
+function holds at once, a new object handed to hundreds of
 helpers each under its own `if` before its attribute is written, a class whose
 thousands of queue attributes each store the one before, with a put on each, and the path facts of
 a `try` body of thousands of calls whose handler returns, of loops nested twenty deep with a call

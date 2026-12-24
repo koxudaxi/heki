@@ -4,8 +4,8 @@
 //! (`threading.Lock`, `RLock`, `Condition`, `Semaphore`); a `Condition` made on a lock heki names
 //! is that lock where the facts are read ([`Conditions`]). A function holds one where every path
 //! to the point took it and has not given it back ([`held::at_entry`]): by a `with` over it, by
-//! an `acquire()` (with any arguments: code that goes on after a failed timed acquisition is
-//! not told apart), or by a call of a function that returns holding it
+//! an `acquire()` that waits for the lock, by one that may fail where a test found its result true
+//! ([`crate::locks::acquisition`]), or by a call of a function that returns holding it
 //! ([`GuardFacts::returns_holding`], joined at the call through the binding of `self`). It
 //! also holds one where every path from the point on gives it back by `release()` before taking
 //! it again: code that releases a lock it did not take itself took it through a helper, or was
@@ -20,14 +20,18 @@
 //! ([`Written`]), which tell apart two writes of one state that cannot lose each other's update
 //! ([`may_lose_update`]).
 
+pub mod origin;
+mod points;
+
+pub use points::LockPoints;
+
 use crate::FuncKey;
-use crate::held::{self, Acquisitions, Change};
 use crate::readonly::ContainerKind;
 use crate::resolver::{TypeCtx, Val};
 use heki_ast::Span;
-use heki_ir::walk::{And, Budget, Facts, FnShape, Sparse, Visit, fixpoint, reach};
+use heki_ir::walk::{Budget, FnShape, Visit, reach};
 use heki_ir::{
-    BlockId, CompareOpKind, ConstLiteral, FunctionKind, Inst, InstKind, IrFunction, Terminator,
+    BlockId, CompareOpKind, ConstLiteral, FunctionKind, InstKind, IrFunction, Terminator,
     UnaryOpKind, VarId,
 };
 use heki_kb::LiteralValue;
@@ -556,24 +560,30 @@ pub struct LockedWrite {
     pub span: Span,
 }
 
-/// A write of a project class's attribute through an object that is no shared state heki names
-/// (`cache._entries = {}` of a parameter `cache: Cache`), made holding a named thread lock
-/// ([`GuardFacts::locked_field_writes`]): `guarded-by` of a `write-owners` contract compares the
-/// lock it names with these.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct LockedFieldWrite {
-    /// The named thread locks held at the write, as in [`LockedWrite::locks`].
-    pub locks: Vec<LockKey>,
+/// An access of an attribute of a project class, or of a module's name, that a contract with
+/// `guarded-by` may judge ([`GuardFacts::accesses`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LockedAccess {
     pub span: Span,
+    /// The named thread locks held at the access, as [`LockedWrite::locks`].
+    pub locks: Vec<LockKey>,
+    /// The attributes of the accessed object itself that hold a lock held there (`lock` in `with
+    /// cache.lock: cache.data.append(1)`), at most [`NAMED_LOCKS`] of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub own: Vec<String>,
+    /// The parameter of the function that the object is on every path, as itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub param: Option<u8>,
 }
 
-/// A read a `read-owners` contract with `guarded-by` may judge, made holding a lock heki names
-/// ([`GuardFacts::locked_reads`]).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct LockedRead {
-    pub span: Span,
-    /// The named thread locks held at the read, as [`LockedWrite::locks`].
-    pub locks: Vec<LockKey>,
+impl LockedAccess {
+    /// Keep what the access also has at `other`, another copy of its code (a `finally` body is
+    /// built once per way out of its `try`) or another object it changes.
+    pub(crate) fn meet(&mut self, other: &Self) {
+        self.locks.retain(|lock| other.locks.contains(lock));
+        self.own.retain(|attr| other.own.contains(attr));
+        self.param = self.param.filter(|_| self.param == other.param);
+    }
 }
 
 /// A function's `EFF117` facts (`EffectSummary::guarded`; computed only while the rule runs,
@@ -588,15 +598,12 @@ pub struct GuardFacts {
     /// the named locks held there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub locked_writes: Vec<LockedWrite>,
-    /// The function's own writes of project class attributes ([`crate::TypedFieldWriteSite`])
-    /// that are no write of [`Self::locked_writes`], made holding a named thread lock.
+    /// The function's own writes of project class attributes ([`crate::TypedFieldWriteSite`]),
+    /// while a `write-owners` contract has `guarded-by`, and its reads of the attributes and
+    /// module names a `read-owners` contract with it names (`Contracts::guarded_read`): those
+    /// made holding a named thread lock or one of the object, or of a parameter, by span.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub locked_field_writes: Vec<LockedFieldWrite>,
-    /// The function's reads of an attribute or a module's name a `read-owners` contract with
-    /// `guarded-by` names, made holding a named thread lock, each with the named locks held
-    /// there (`Contracts::guarded_read`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub locked_reads: Vec<LockedRead>,
+    pub accesses: Vec<LockedAccess>,
     /// The locks the function binds to a `threading.Condition` made on a named thread lock
     /// ([`condition_bindings`]), each with that lock, or `None` where it also binds the name to
     /// something else. Taking such a condition takes its lock ([`Conditions::lock_of`]).
@@ -635,11 +642,39 @@ impl GuardFacts {
         self.thread_starts.is_empty()
             && self.returns_holding.is_empty()
             && self.locked_writes.is_empty()
-            && self.locked_field_writes.is_empty()
-            && self.locked_reads.is_empty()
+            && self.accesses.is_empty()
             && self.returns_alive.is_none()
             && self.self_stores.is_empty()
             && self.conditions.is_empty()
+    }
+
+    /// The access at `span` ([`Self::accesses`]).
+    pub fn access(&self, span: Span) -> Option<&LockedAccess> {
+        let at = self.accesses.binary_search_by_key(&span, |a| a.span);
+        at.ok().map(|i| &self.accesses[i])
+    }
+
+    /// Add the facts of another definition of the function (`other`: a property's setter after
+    /// its getter) to `into`: the accesses and the thread starts are those of either, and the
+    /// function returns holding only what both do. What every return tests, and what the
+    /// bindings of an attribute hold, stay those of the first.
+    pub(crate) fn merge(into: &mut Option<Box<Self>>, other: Option<&Self>) {
+        if into.is_none() && other.is_none() {
+            return;
+        }
+        let mut merged = into.take().unwrap_or_default();
+        let none = Self::default();
+        let other = other.unwrap_or(&none);
+        (merged.returns_holding).retain(|lock| other.returns_holding.contains(lock));
+        merged
+            .locked_writes
+            .extend(other.locked_writes.iter().cloned());
+        merged.accesses.extend(other.accesses.iter().cloned());
+        merged.accesses.sort_by_key(|a| a.span);
+        merged
+            .thread_starts
+            .extend(other.thread_starts.iter().cloned());
+        *into = (!merged.is_empty()).then_some(merged);
     }
 
     /// Copy with every source location zeroed (Early Cutoff).
@@ -648,11 +683,8 @@ impl GuardFacts {
         for w in &mut out.locked_writes {
             w.span = Span { start: 0, end: 0 };
         }
-        for w in &mut out.locked_field_writes {
-            w.span = Span { start: 0, end: 0 };
-        }
-        for r in &mut out.locked_reads {
-            r.span = Span { start: 0, end: 0 };
+        for a in &mut out.accesses {
+            a.span = Span { start: 0, end: 0 };
         }
         for t in &mut out.thread_starts {
             t.span = Span { start: 0, end: 0 };
@@ -951,13 +983,17 @@ pub fn untaken_lazy_inits(
         .collect()
 }
 
-/// Whether `var` is a thread lock: typed as an instance of a catalog class flagged
+/// The class of the thread lock `var` is: typed as an instance of a catalog class flagged
 /// `sync_lock_or_tx`. A variable a closure reads is typed so when the enclosing function binds it
 /// to one and no nested scope rebinds it.
-fn is_thread_lock(tcx: &TypeCtx<'_>, types: &FxHashMap<VarId, Val>, var: VarId) -> bool {
+fn thread_lock<'t>(
+    tcx: &TypeCtx<'_>,
+    types: &'t FxHashMap<VarId, Val>,
+    var: VarId,
+) -> Option<&'t str> {
     match types.get(&var) {
-        Some(Val::Inst(class, _)) => tcx.catalog(class).is_some_and(|e| e.sync_lock_or_tx),
-        _ => false,
+        Some(Val::Inst(class, _)) => (tcx.catalog(class)?.sync_lock_or_tx).then_some(class),
+        _ => None,
     }
 }
 
@@ -1036,9 +1072,7 @@ fn condition_lock<'f>(
     let [lock] = *args else {
         return None;
     };
-    if !is_thread_lock(tcx, types, lock) {
-        return None;
-    }
+    thread_lock(tcx, types, lock)?;
     match lock_key(tcx, shape, types, lock) {
         LockKey::Unnamed if shape.f.is_module_body => (globals
             .get_or_init(|| BodyGlobals::of(shape)))
@@ -1179,184 +1213,6 @@ fn join_lock(
     }
 }
 
-/// How an instruction takes or gives back a thread lock.
-enum Step {
-    Take(VarId, bool),
-    Release(LockKey),
-    Exit(VarId),
-}
-
-fn step(
-    tcx: &TypeCtx<'_>,
-    shape: &FnShape<'_>,
-    types: &FxHashMap<VarId, Val>,
-    kind: &InstKind,
-) -> Option<Step> {
-    match kind {
-        InstKind::EnterWith {
-            mgr,
-            is_async: false,
-            ..
-        } if is_thread_lock(tcx, types, *mgr) => Some(Step::Take(*mgr, true)),
-        InstKind::ExitWith { mgr, .. } => Some(Step::Exit(*mgr)),
-        InstKind::MethodCall {
-            recv,
-            method,
-            is_awaited: false,
-            ..
-        } if is_thread_lock(tcx, types, *recv) => match method.as_str() {
-            "acquire" => Some(Step::Take(*recv, false)),
-            "release" => Some(Step::Release(lock_key(tcx, shape, types, *recv))),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-/// Where a function certainly holds thread locks, and which ([`Self::held_at`]).
-pub struct LockPoints {
-    /// The locks held while each instruction runs, the outermost first, where one is.
-    held: FxHashMap<(BlockId, usize), Vec<LockKey>>,
-    /// The named locks the function took itself and holds on every normal return.
-    returns_holding: BTreeSet<LockKey>,
-    /// The instructions that run after a `release()` of a lock the function does not take
-    /// itself on every path (one its callers hold), where one is.
-    released_entry: FxHashSet<(BlockId, usize)>,
-}
-
-impl LockPoints {
-    /// The thread lock steps of `f`, with the locks the calls at each instruction take for it
-    /// (`taken_by_call`: the callees' [`GuardFacts::returns_holding`] in `f`'s names; nothing
-    /// while the callees' facts are not known). One pass over the instructions after the
-    /// dataflows, which keep a bit per acquisition and per lock released.
-    pub fn of(
-        tcx: &TypeCtx<'_>,
-        shape: &FnShape<'_>,
-        types: &FxHashMap<VarId, Val>,
-        live: &crate::ownership::Live,
-        taken_by_call: &dyn Fn(BlockId, usize, &Inst) -> Vec<LockKey>,
-    ) -> Self {
-        let f = shape.f;
-        let mut taken: Acquisitions<LockKey> = Acquisitions::default();
-        let mut changes = FxHashMap::default();
-        let mut releases: Vec<((BlockId, usize), LockKey)> = Vec::new();
-        let mut steps: Vec<((BlockId, usize), Step)> = Vec::new();
-        for bb in f.blocks.iter().filter(|b| live.block(b.id)) {
-            for (i, inst) in bb.insts.iter().enumerate() {
-                if let Some(s) = step(tcx, shape, types, &inst.kind) {
-                    steps.push(((bb.id, i), s));
-                    continue;
-                }
-                // One acquisition per instruction: the first lock its calls take.
-                if let Some(lock) = taken_by_call(bb.id, i, inst).into_iter().next() {
-                    let k = taken.add(inst.span, None, lock);
-                    changes.insert((bb.id, i), Change::Take(k));
-                }
-            }
-        }
-        for (at, s) in &steps {
-            if let Step::Take(lock, with) = s {
-                let key = lock_key(tcx, shape, types, *lock);
-                let span = f.block(at.0).insts[at.1].span;
-                let k = taken.add(span, with.then_some(*lock), key);
-                changes.insert(*at, Change::Take(k));
-            }
-        }
-        for (at, s) in &steps {
-            match s {
-                Step::Exit(mgr) => {
-                    let span = f.block(at.0).insts[at.1].span;
-                    changes.insert(*at, Change::Give(taken.exited(*mgr, span)));
-                }
-                Step::Release(key) => {
-                    changes.insert(*at, Change::Give(taken.released(|k| k == key)));
-                    releases.push((*at, key.clone()));
-                }
-                Step::Take(..) => {}
-            }
-        }
-        let mut held: FxHashMap<(BlockId, usize), Vec<LockKey>> = if releases.is_empty() {
-            FxHashMap::default()
-        } else {
-            let steps = Budget::unmetered("heki_effect::guarded::released_later");
-            released_later(shape, &taken, &changes, &releases, &steps)
-        };
-        let released_entry = released_entry(shape, &taken, &releases);
-        let mut returns_holding: Option<BTreeSet<LockKey>> = None;
-        if !taken.is_empty() {
-            let entry = held::at_entry(shape, taken.len(), |b, i| changes.get(&(b, i)));
-            for (b, state) in entry.into_iter().enumerate() {
-                let Some(mut state) = state else { continue };
-                let bb = &f.blocks[b];
-                for i in 0..bb.insts.len() {
-                    let mut here: Vec<(u32, LockKey)> = (state.ones())
-                        .map(|k| (taken.span(k).start, taken.item(k).clone()))
-                        .collect();
-                    if !here.is_empty() {
-                        here.sort();
-                        let keys = held.entry((bb.id, i)).or_default();
-                        let mut ordered: Vec<LockKey> = here.into_iter().map(|(_, k)| k).collect();
-                        for k in std::mem::take(keys) {
-                            if !ordered.contains(&k) {
-                                ordered.push(k);
-                            }
-                        }
-                        *keys = ordered;
-                    }
-                    state.apply(changes.get(&(bb.id, i)));
-                }
-                if matches!(bb.terminator, Terminator::Return(_)) {
-                    let named: BTreeSet<LockKey> = (state.ones())
-                        .map(|k| taken.item(k).clone())
-                        .filter(|k| *k != LockKey::Unnamed)
-                        .collect();
-                    returns_holding = Some(match returns_holding {
-                        Some(prev) => prev.intersection(&named).cloned().collect(),
-                        None => named,
-                    });
-                }
-            }
-        }
-        Self {
-            held,
-            returns_holding: returns_holding.unwrap_or_default(),
-            released_entry,
-        }
-    }
-
-    /// Whether the function holds no thread lock anywhere, nor when it returns.
-    pub fn is_empty(&self) -> bool {
-        self.held.is_empty() && self.returns_holding.is_empty()
-    }
-
-    /// The thread locks certainly held while instruction `i` of block `b` runs, the outermost
-    /// first; empty when none is.
-    pub fn held_at(&self, b: BlockId, i: usize) -> &[LockKey] {
-        self.held.get(&(b, i)).map_or(&[], Vec::as_slice)
-    }
-
-    /// The named thread locks certainly held while instruction `i` of block `b` runs, the
-    /// outermost first, at most [`NAMED_LOCKS`] of them.
-    pub fn named_at(&self, b: BlockId, i: usize) -> Vec<LockKey> {
-        (self.held_at(b, i).iter())
-            .filter(|k| k.name().is_some())
-            .take(NAMED_LOCKS)
-            .cloned()
-            .collect()
-    }
-
-    /// Whether instruction `i` of block `b` runs after every path gave back a lock the function
-    /// does not take itself: one its callers hold on entry.
-    pub fn released_entry_at(&self, b: BlockId, i: usize) -> bool {
-        self.released_entry.contains(&(b, i))
-    }
-
-    /// The named locks held on every normal return that the function took itself.
-    pub fn returns_holding(&self) -> &BTreeSet<LockKey> {
-        &self.returns_holding
-    }
-}
-
 /// The points of a function that a path from one of its thread starts reaches, over normal and
 /// exception edges ([`Self::of`]): a point no path reaches runs before every thread the function
 /// starts, in the same call of the function.
@@ -1398,137 +1254,6 @@ impl AfterStarts {
     pub fn after(&self, b: BlockId, i: usize) -> bool {
         self.blocks.contains(&b) || self.first.get(&b).is_some_and(|&at| at < i)
     }
-}
-
-/// The instructions every path to which passed a `release()` of a lock the function takes
-/// nowhere itself (a forward must-dataflow with one bit, set by those releases).
-fn released_entry(
-    shape: &FnShape<'_>,
-    taken: &Acquisitions<LockKey>,
-    releases: &[((BlockId, usize), LockKey)],
-) -> FxHashSet<(BlockId, usize)> {
-    let foreign: FxHashMap<(BlockId, usize), Change> = (releases.iter())
-        .filter(|(_, key)| taken.released(|k| k == key).is_empty())
-        .map(|(at, _)| (*at, Change::Take(0)))
-        .collect();
-    let mut out = FxHashSet::default();
-    if foreign.is_empty() {
-        return out;
-    }
-    let entry = held::at_entry(shape, 1, |b, i| foreign.get(&(b, i)));
-    for (b, state) in entry.into_iter().enumerate() {
-        let Some(mut state) = state else { continue };
-        let bb = &shape.f.blocks[b];
-        for i in 0..bb.insts.len() {
-            if !state.is_empty() {
-                out.insert((bb.id, i));
-            }
-            state.apply(foreign.get(&(bb.id, i)));
-        }
-    }
-    out
-}
-
-/// The locks given back by `release()` on every path from each instruction of the function
-/// before they are taken again: a backward must-dataflow over the blocks, exception edges
-/// included, with a bit per lock released (at most 63). A block from which no path leaves the
-/// function gives back nothing.
-fn released_later(
-    shape: &FnShape<'_>,
-    taken: &Acquisitions<LockKey>,
-    changes: &FxHashMap<(BlockId, usize), Change>,
-    releases: &[((BlockId, usize), LockKey)],
-    budget: &Budget,
-) -> FxHashMap<(BlockId, usize), Vec<LockKey>> {
-    let f = shape.f;
-    let mut keys: Vec<&LockKey> = releases.iter().map(|(_, k)| k).collect();
-    keys.sort();
-    keys.dedup();
-    keys.truncate(63);
-    let bit = |k: &LockKey| keys.iter().position(|x| *x == k).map(|b| 1u64 << b);
-    let full: u64 = (1u64 << keys.len()) - 1;
-    let released: FxHashMap<(BlockId, usize), u64> = (releases.iter())
-        .filter_map(|(at, k)| Some((*at, bit(k)?)))
-        .collect();
-    // Taking a lock again ends what a later release gives back of it.
-    let retaken = |at: (BlockId, usize)| match changes.get(&at) {
-        Some(Change::Take(k)) => bit(taken.item(*k)).unwrap_or(0),
-        _ => 0,
-    };
-    // The nodes: the blocks from which a path leaves the function, each listed after a block it
-    // has an edge to, so that a first visit mostly finds its successors' facts.
-    let exits = (f.blocks.iter())
-        .filter(|b| matches!(b.terminator, Terminator::Return(_) | Terminator::Raise(_)))
-        .map(|b| b.id);
-    let mut leaving: Vec<BlockId> = Vec::new();
-    // Unmetered: the walk ends, visiting every such block.
-    let _ = reach(
-        budget,
-        exits,
-        |b, out| out.extend(shape.preds(b)),
-        |b| {
-            leaving.push(b);
-            Visit::<()>::Expand
-        },
-    );
-    let mut node: Vec<Option<usize>> = vec![None; f.blocks.len()];
-    for (i, b) in leaving.iter().enumerate() {
-        node[b.0 as usize] = Some(i);
-    }
-    // What a block gives back from its entry on: every lock while its fact is not known yet,
-    // nothing for a block from which no path leaves.
-    let entry = |facts: &Facts<And>, b: BlockId| {
-        node[b.0 as usize].map_or(0, |i| facts.get(i).map_or(full, |a| a.0))
-    };
-    // The state before each instruction of block `b`, then after its last one.
-    let before = |b: BlockId, facts: &Facts<And>| -> Vec<u64> {
-        let bb = f.block(b);
-        let exc = bb.exc_target.map_or(full, |e| entry(facts, e));
-        let succs = bb.terminator.successors();
-        let after = succs.iter().fold(full, |acc, s| acc & entry(facts, *s));
-        let mut state = if succs.is_empty() { 0 } else { after & exc };
-        let mut out = vec![state; bb.insts.len() + 1];
-        for i in (0..bb.insts.len()).rev() {
-            let at = (bb.id, i);
-            state = ((state & !retaken(at)) | released.get(&at).copied().unwrap_or(0)) & exc;
-            out[i] = state;
-        }
-        out
-    };
-    let readers = |i: usize, out: &mut Vec<usize>| {
-        out.extend((shape.preds(leaving[i]).iter()).filter_map(|p| node[p.0 as usize]));
-    };
-    let transfer = |i: usize, facts: &Facts<And>| {
-        let b = leaving[i];
-        budget.take(f.block(b).insts.len());
-        Some(And(before(b, facts)[0]))
-    };
-    // A block is visited once, then once per fact one of the three blocks it reads (two
-    // successors and the exception target) gets or bit it loses.
-    let spec = Sparse {
-        nodes: leaving.len(),
-        readers: &readers,
-        max_visits: 1 + 3 * (1 + 63),
-    };
-    // Unmetered and within the visit limit, the dataflow is never open.
-    fixpoint(budget, spec, transfer)
-        .map(|facts| {
-            let mut out = FxHashMap::default();
-            for &b in &leaving {
-                let states = before(b, &facts);
-                for (i, state) in states[..states.len() - 1].iter().enumerate() {
-                    let held: Vec<LockKey> = (0..keys.len())
-                        .filter(|k| state & (1u64 << k) != 0)
-                        .map(|k| keys[k].clone())
-                        .collect();
-                    if !held.is_empty() {
-                        out.insert((b, i), held);
-                    }
-                }
-            }
-            out
-        })
-        .open_means(FxHashMap::default())
 }
 
 /// The thread a call making one thread object makes (`heki_kb::UnawaitedCall::one_thread`), as

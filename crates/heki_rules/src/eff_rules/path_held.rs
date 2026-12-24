@@ -114,7 +114,7 @@ fn findings(
     let f = px.shape.f;
     let entry = held::at_entry_by_edges(
         px.shape,
-        steps.taken.len(),
+        held::HeldSet::first(0, steps.taken.len()),
         |b, i| steps.changes.get(&(b, i)),
         |from, to| steps.exhausted.get(&(from, to)),
     );

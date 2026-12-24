@@ -24,8 +24,8 @@ use crate::{
 };
 use heki_diagnostics::Diagnostic;
 use heki_effect::{
-    BLOCKING_EFFECTS, ContractClass, ContractSharing, Contracts, FuncKey, ITEMS_ATTR, OptInFacts,
-    OverrideRoles, ProjectDecls, TypedWrites,
+    Asker, BLOCKING_EFFECTS, ContractClass, ContractSharing, Contracts, FuncKey, ITEMS_ATTR,
+    OptInFacts, OverrideRoles, ProjectDecls, TypedWrites,
 };
 pub use heki_env::segments::MAX_INVALIDATIONS;
 use heki_env::{AttributeEntry, CallOwnerTarget, FunctionEntry, HekiConfig, PassedTo, ScopeEntry};
@@ -146,6 +146,8 @@ pub(crate) struct ConfigContracts {
     /// The attribute and name patterns of the `read-owners` targets with `guarded-by`
     /// ([`Contracts::guarded_read`]).
     guarded_reads: Vec<MemberPattern>,
+    /// The `guarded-by` entries: the holder's pattern and the name ([`Contracts::names_lock`]).
+    locks: Vec<(DottedPattern, String)>,
     /// [`Contracts::computed_reads`].
     computed_reads: bool,
     /// The last names of the `call-owners` targets with `unresolved = "report"`.
@@ -523,6 +525,14 @@ impl ConfigContracts {
             writer_contexts: NameMasks::default(),
             function_tables,
             guarded_reads,
+            locks: (config.write_owners.iter().map(|r| &r.guarded_by))
+                .chain(config.read_owners.iter().map(|r| &r.guarded_by))
+                .filter_map(|lock| lock.as_ref()?.rsplit_once('.'))
+                .filter_map(|(holder, name)| {
+                    let holder = DottedPattern::new(holder, "guarded-by").ok()?;
+                    Some((holder, name.to_owned()))
+                })
+                .collect(),
             computed_reads: !boundary_reads(true).is_empty(),
             unresolved_reads: (read_names.into_iter())
                 .chain(boundary_reads(false))
@@ -646,6 +656,18 @@ impl Contracts for ConfigContracts {
         })
     }
 
+    fn speaks_for_receiver(&self, class: &str, project: &ProjectDecls) -> u64 {
+        let mut family = ContractClass::lineage(project, class);
+        let subclasses = project.subclasses_of(class, Asker::Tests);
+        family.extend(subclasses.into_iter().map(|fqn| ContractClass {
+            fqn,
+            qualname: None,
+        }));
+        mask(&self.invalidations, |c| {
+            (c.targets.iter()).all(|(_, target, _)| family.iter().any(|f| target.matches_class(f)))
+        })
+    }
+
     fn exempt_writer(&self, fqn: &str, qualname: &str) -> u64 {
         mask(&self.invalidations, |c| {
             c.names_exempt_writer(fqn, qualname)
@@ -695,6 +717,11 @@ impl Contracts for ConfigContracts {
 
     fn guarded_read(&self, name: &str) -> bool {
         self.guarded_reads.iter().any(|p| p.matches(name))
+    }
+
+    fn names_lock(&self, classes: &[ContractClass], attr: &str) -> bool {
+        (self.locks.iter())
+            .any(|(holder, name)| name == attr && classes.iter().any(|c| holder.matches_class(c)))
     }
 
     fn computed_reads(&self) -> bool {

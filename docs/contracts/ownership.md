@@ -198,17 +198,32 @@ guarded-by = "pkg.state._LOCK"
 ```
 
 - A `Class.attr` lock is the lock of the object the write goes through: `self._entries` needs
-  `self._lock`. A lock of another object does not count, and neither does another lock of the
-  same object.
+  `self._lock`, and `cache._entries` needs `cache._lock`. A lock of another object does not
+  count, and neither does another lock of the same object. Where the entry names `App.lock`, the
+  `lock` of a `Cache` does not count either, unless one of the two classes derives from the other.
+- heki tells the object by where the function read it: a parameter, a local, a loop variable, a
+  module global, an attribute of one of these (`self.cache`), or a second name for it. After
+  `with cache._lock: cache = other`, the name holds another object, and an attribute the
+  function stores in may do so too. A property holds one object when its getter returns an
+  attribute of `self`, or when it is a `cached_property`. Any other property may give another
+  object at each read, so bind it to a local once (`cache = app.cache`).
+- An attribute the contract names is taken for a lock where heki does not know its type
+  (`self._lock = lock or threading.Lock()`).
 - A write holds the lock when it is made inside `with self._lock:`, after `self._lock.acquire()`
   until the `release()`, under a helper that returns holding it, or under a
   `threading.Condition` made on it (`self._cond = threading.Condition(self._lock)`). Nested locks
   hold each. A `guarded-by` naming such a condition names the lock it is made on: `with
   self._lock:` holds it too.
+- An `acquire()` that may return without the lock (`blocking=False`, or a timeout) holds it only
+  where a test found its result true: inside `if self._lock.acquire(timeout=1):`, or after
+  `if not self._lock.acquire(timeout=1): return`. `is True`, `== True`, `is False` and
+  `== False` test it as well. A write after `self._lock.acquire(timeout=1)` whose result nothing
+  tests is reported.
 - A lock that is a global of a project module (`pkg.state._LOCK`) is held by a write through any object, a typed parameter too
   (`def reset(cache: Cache)` writing `cache._entries` inside `with _LOCK:`).
 - A private helper's write holds the lock when the call reaching it holds it, up the helpers the
-  write comes through, or when every project call of the helper holds it (two calls up). A
+  write comes through (`with cache._lock: _fill(cache)`, and `self._evict(self._entries)`
+  inside `with self._lock:`), or when every project call of the helper holds it (two calls up). A
   public function, and a function handed on as a value, have callers heki does not see: they
   hold the lock themselves.
 - A generator's write runs where the generator is iterated, and holds the locks held there: a
@@ -234,10 +249,11 @@ guarded-by = "pkg.state._LOCK"
   writes of that entry only: `EFF117` still judges the writes of other entries and of the whole
   container.
 - Open, reported as not holding the lock: a lock taken in a project context manager's
-  `__enter__`, a lock taken through a helper whose call heki sees only as a call, a receiver heki
-  cannot tie to the lock's object (two names bound to the same object), a chain of more than two
+  `__enter__`, a lock taken through a helper whose call heki sees only as a call, a lock a method
+  returns (`with cache.write_lock():`), a receiver heki cannot tie to the lock's object (one of
+  two objects, `cache = a if first else b`), a chain of more than two
   private helpers, a generator returned through two plain functions or relayed by another
-  generator (`return relay(self._count())`) before the call holding the lock. A timed `acquire()` that may fail counts as holding the lock.
+  generator (`return relay(self._count())`) before the call holding the lock.
 - A `guarded-by` entry that names no attribute of its class and no name of its module is an
   entry that matches nothing, reported with the others (`lint.unmatched-contract-entries`). heki
   does not check that the attribute holds a lock: a write never holds a name that is no lock, so
@@ -1103,9 +1119,20 @@ to the function's normal return, in one of these ways:
 - behind a boolean flag the path sets after the write.
 - through a helper that calls one on every path of its own.
 
+An invalidator that is a method of the written object's class and changes only its own object
+announces the change of the object it is called on. After `a.price = 1`, `b.refresh()` and
+`Item.refresh(b)` announce nothing for `a`. Any other invalidator announces the change of every
+object: a function, a class method, a method of another class, a method that changes a class
+attribute or a variable of the module, a method that assigns a property with a setter, and a
+method that calls anything but what changes a container (`clear`, `pop`) or a plain builtin such
+as `id`.
+
 These need no announcement:
 
-- a path that ends by raising. Only normal returns count.
+- a path that ends by raising. Only normal returns count. A path through `except Exception`, a
+  bare `except`, or `with contextlib.suppress(Exception)` that returns is one: a call between the
+  write and the invalidator may raise into it, and the report names its line. A handler of other
+  classes (`except ValueError`) is not followed.
 - writes to objects that did not exist before the call, which are an initializer's own `self`
   (not the objects reached through its attributes) and objects the function constructs or
   copies.

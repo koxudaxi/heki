@@ -8942,6 +8942,107 @@ fn writes_under_many_locks_keep_a_few_each() {
     );
 }
 
+/// Thousands of nested tests of one timed `acquire()` with other conditions, and thousands of
+/// timed acquisitions each tested once: the branches that find a result true are found along
+/// the readers of the result, once each.
+#[test]
+fn the_tests_of_timed_acquisitions_are_found_once() {
+    let n = 1_000;
+    let found = check_linear(n, |n| {
+        let mut lines = vec![
+            "import threading".to_owned(),
+            String::new(),
+            String::new(),
+            "class C:".to_owned(),
+            "    def __init__(self):".to_owned(),
+            "        self.lock = threading.Lock()".to_owned(),
+            "        self.n = 0".to_owned(),
+            String::new(),
+            "    def one_result(self, xs):".to_owned(),
+            "        ok = self.lock.acquire(timeout=1)".to_owned(),
+        ];
+        for i in 0..n {
+            lines.push(format!("        if ok and xs[{i}]:"));
+            lines.push("            self.n += 1".to_owned());
+        }
+        lines.push("    def many_results(self):".to_owned());
+        for _ in 0..n {
+            lines.push("        if self.lock.acquire(timeout=1):".to_owned());
+            lines.push("            self.n += 1".to_owned());
+            lines.push("            self.lock.release()".to_owned());
+        }
+        lines.push("    def unlocked(self):".to_owned());
+        lines.push("        self.n = 0".to_owned());
+        let p = Project::new(&format!("bounds_timed_acquire_{n}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"n\"\ntargets = \
+             [\"m.C.n\"]\nguarded-by = \"m.C.lock\"\n",
+        )
+        .write("m.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    let reports: Vec<&str> = (found.iter())
+        .filter(|d| d["rule_code"] == "MUT201")
+        .filter_map(|d| d["qualname"].as_str())
+        .collect();
+    assert_eq!(reports, ["C.unlocked"]);
+}
+
+/// Hundreds of parameters whose own lock a function holds at once, over a write of each object
+/// and a call of a private helper writing it, hundreds of such calls holding one lock, and a lock
+/// read through a path of hundreds of attributes: each write asks for the locks of its one
+/// object, what the function rebinds is read once for all its calls, and a path ends at a fixed
+/// length.
+#[test]
+fn the_locks_of_many_objects_are_told_apart_in_linear_time() {
+    let n = 400;
+    let found = check_linear(n, |n| {
+        let mut lines = vec![
+            "import threading".to_owned(),
+            String::new(),
+            String::new(),
+            "class C:".to_owned(),
+            "    def __init__(self):".to_owned(),
+            "        self.lock = threading.Lock()".to_owned(),
+            "        self.next = self".to_owned(),
+            "        self.n = 0".to_owned(),
+            String::new(),
+            String::new(),
+            "def _fill(c: C):".to_owned(),
+            "    c.n = 1".to_owned(),
+            String::new(),
+            String::new(),
+        ];
+        let params: Vec<String> = (0..n).map(|i| format!("p{i}: C")).collect();
+        lines.push(format!("def all_held({}):", params.join(", ")));
+        lines.extend((0..n).map(|i| format!("    p{i}.lock.acquire()")));
+        lines.extend((0..n).map(|i| format!("    p{i}.n = 0")));
+        lines.extend((0..n).map(|i| format!("    _fill(p{i})")));
+        lines.push("def one_held(c: C):".to_owned());
+        lines.push("    with c.lock:".to_owned());
+        lines.extend((0..n).map(|_| "        _fill(c)".to_owned()));
+        lines.push("def deep(c: C):".to_owned());
+        let path = vec!["next"; n].join(".");
+        lines.push(format!("    with c.{path}.lock:"));
+        lines.push(format!("        c.{path}.n = 0"));
+        let p = Project::new(&format!("bounds_own_locks_{n}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"n\"\ntargets = \
+             [\"m.C.n\"]\nguarded-by = \"m.C.lock\"\n",
+        )
+        .write("m.py", &(lines.join("\n") + "\n"));
+        p
+    });
+    assert!(
+        (found.iter())
+            .filter(|d| d["rule_code"] == "MUT201")
+            .all(|d| d["qualname"] == "deep"),
+        "{found:#?}"
+    );
+}
+
 /// Thousands of locks a method holds at once over thousands of reads of the targets of a
 /// `read-owners` contract naming the first lock, and a method reading them all with no lock:
 /// each read keeps the outermost `heki_effect::guarded::NAMED_LOCKS` of the named locks held
@@ -11865,6 +11966,152 @@ fn writes_under_many_branches_of_a_loop_decide_each_block_a_few_times() {
         .map(|d| d["line"].as_u64().unwrap())
         .collect();
     assert_eq!(found, source(2_000).1);
+}
+
+/// A function that writes one object a thousand times, each time announcing the change of
+/// another one, itself and through a helper, and changes and announces a thousand others
+/// (`MUT208`): the flow is solved for a bounded number of objects, and the function a report
+/// names is found once per call. A method that drops a thousand entries under keys each made from
+/// the one before: what a method changes is read in one pass.
+#[test]
+fn the_changes_of_many_objects_are_told_apart_in_linear_time() {
+    let shape = |objects: usize| {
+        let params: Vec<String> = (0..objects).map(|i| format!("p{i}: Model")).collect();
+        let mut lines = vec![
+            "class Model:".to_owned(),
+            "    kept = {}".to_owned(),
+            "    def __init__(self):".to_owned(),
+            "        self.value = 0".to_owned(),
+            "    def renew(self):".to_owned(),
+            "        self.shown = None".to_owned(),
+            "    def drop(self):".to_owned(),
+            "        key = id(self)".to_owned(),
+        ];
+        for _ in 0..objects {
+            lines.push("        key = str(key)".to_owned());
+            lines.push("        Model.kept.pop(key, None)".to_owned());
+        }
+        lines.extend([
+            "def announce(model: Model):".to_owned(),
+            "    model.renew()".to_owned(),
+            format!("def touch(a: Model, b: Model, {}):", params.join(", ")),
+        ]);
+        for i in 0..objects {
+            lines.push(format!("    a.value = {i}"));
+            lines.push("    announce(b)".to_owned());
+            lines.push(format!("    p{i}.value = {i}"));
+            lines.push(format!("    p{i}.renew()"));
+        }
+        let p = Project::new(&format!("bounds_changed_objects_{objects}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT208\"]\n\n[[tool.heki.invalidation]]\nname = \"m\"\ntargets = [\"Model.value\"]\ninvalidators = [\"Model.renew\"]\n",
+        )
+        .write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(1_000, shape);
+    let on_another = (found.iter())
+        .filter(|d| d["rule_code"] == "MUT208")
+        .filter(|d| {
+            let message = d["message"].as_str().unwrap();
+            message.ends_with("is called on another object")
+        });
+    assert_eq!(on_another.count(), 1_000);
+}
+
+/// Lists of thousands of new objects, each handed to a helper thousands of times, and calls of an
+/// invalidator under a contract with as many targets (`MUT208`): a list holds any object past a
+/// fixed number, and whether the invalidator speaks for its receiver is asked once. No walk
+/// counts the copies of the objects or the targets read.
+#[test]
+fn lists_of_many_objects_and_many_announcements_take_linear_time() {
+    let timed = |n: usize| {
+        let mut lines = vec![
+            "class Model:".to_owned(),
+            "    def __init__(self):".to_owned(),
+            "        self.value = 0".to_owned(),
+            "    def renew(self):".to_owned(),
+            "        self.shown = None".to_owned(),
+            "def announce(models):".to_owned(),
+            "    models[0].renew()".to_owned(),
+        ];
+        for i in 0..5 {
+            lines.push(format!("def gather_{i}():"));
+            lines.push("    models = []".to_owned());
+            lines.extend((0..n).map(|_| "    models.append(Model())".to_owned()));
+            lines.extend((0..n).map(|_| "    announce(models)".to_owned()));
+        }
+        lines.push("def touch(a: Model, b: Model):".to_owned());
+        lines.push("    a.value = 1".to_owned());
+        lines.extend((0..6 * n).map(|_| "    b.renew()".to_owned()));
+        let targets: Vec<String> = (0..6 * n).map(|i| format!("\"Model.t{i}\"")).collect();
+        let p = Project::new(&format!("bounds_objects_in_a_list_{n}"));
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "[project]\nname = \"t\"\n\n[[tool.heki.invalidation]]\nname = \"m\"\ntargets = [\"Model.value\", {}]\ninvalidators = [\"Model.renew\"]\n",
+                targets.join(", ")
+            ),
+        )
+        .write("m.py", &(lines.join("\n") + "\n"));
+        let args = [
+            "--no-cache",
+            "--select",
+            "MUT208",
+            "--output-format",
+            "json",
+            ".",
+        ];
+        let ((_, stdout, _), took) = common::timed(|| p.check(&args));
+        let found: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+        (found.len(), took)
+    };
+    assert_eq!(timed_linear(800, 8_000, timed), (1, 1));
+}
+
+/// A thousand writes in one `try`, each followed by a call of a helper and a `try` of its own
+/// around another, before the one invalidator (`MUT208`): what the exceptions skip is a data flow over
+/// the blocks, for a bounded number of handlers, and the handler a report names is found once
+/// per call.
+#[test]
+fn the_handlers_after_many_writes_are_followed_once() {
+    let shape = |writes: usize| {
+        let mut lines = vec![
+            "class Model:".to_owned(),
+            "    def __init__(self):".to_owned(),
+            "        self.value = 0".to_owned(),
+            "def helper():".to_owned(),
+            "    pass".to_owned(),
+            "def notify():".to_owned(),
+            "    pass".to_owned(),
+            "def touch(model: Model):".to_owned(),
+            "    try:".to_owned(),
+        ];
+        for i in 0..writes {
+            lines.push(format!("        model.value = {i}"));
+            lines.push("        helper()".to_owned());
+            lines.push("        try:".to_owned());
+            lines.push("            helper()".to_owned());
+            lines.push("        except Exception:".to_owned());
+            lines.push("            pass".to_owned());
+        }
+        lines.push("        notify()".to_owned());
+        lines.push("    except Exception:".to_owned());
+        lines.push("        pass".to_owned());
+        let p = Project::new(&format!("bounds_handlers_after_writes_{writes}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT208\"]\n\n[[tool.heki.invalidation]]\nname = \"m\"\ntargets = [\"Model.value\"]\ninvalidators = [\"m.notify\"]\n",
+        )
+        .write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(1_000, shape);
+    let handled = (found.iter())
+        .filter(|d| d["rule_code"] == "MUT208")
+        .filter(|d| (d["message"].as_str().unwrap()).ends_with("is handled at line 6011"));
+    assert_eq!(handled.count(), 1_000);
 }
 
 /// Five thousand shallow copies of one parameter, each changing one of its items, and a loop

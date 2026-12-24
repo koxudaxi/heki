@@ -642,7 +642,7 @@ pub(crate) struct StoredSummary<'a> {
     reference_sites: Cow<'a, [CallSite]>,
     decls: Cow<'a, ModuleDecls>,
     decl_reads: Cow<'a, DeclKeys>,
-    flows: Cow<'a, FxHashMap<FuncKey, FuncFlow>>,
+    flows: Cow<'a, FxHashMap<FuncKey, Vec<FuncFlow>>>,
     cache_flows: Cow<'a, FxHashMap<FuncKey, Vec<CacheFlow>>>,
     external_accesses: Cow<'a, FxHashMap<FuncKey, Vec<ExternalAccess>>>,
     named_capacities: Cow<'a, BTreeMap<CapacityName, CapacityOf>>,

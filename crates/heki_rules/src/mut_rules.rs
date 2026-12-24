@@ -4850,7 +4850,7 @@ pub(crate) fn names_members(text: &str) -> bool {
 struct MergedReport<'u> {
     /// The file the report is in.
     path: &'u Path,
-    message: String,
+    message: Text,
     /// The callers running the reported function from outside the allowed functions.
     entering: Entering,
     /// The target's place in its contract's configuration ([`Named::rank`]).
@@ -4890,7 +4890,7 @@ impl<'u, K: ReportKey> MergedReports<'u, K> {
     /// `message` and `chain` are only built for the first report of the key and target, which
     /// also names the callers running `func` from outside the allowed functions (`entering`).
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn add(
+    pub(crate) fn add<M: Into<Text>>(
         &mut self,
         file: &'u Path,
         func: &FuncKey,
@@ -4898,7 +4898,7 @@ impl<'u, K: ReportKey> MergedReports<'u, K> {
         (key, name, reach): (K, Named<'_>, Accessed<'_>),
         sites: impl Into<Sites>,
         note: Option<&str>,
-        message: impl FnOnce() -> String,
+        message: impl FnOnce() -> M,
         chain: impl FnOnce() -> Vec<CallHop>,
         entering: &Entering,
     ) {
@@ -4907,7 +4907,7 @@ impl<'u, K: ReportKey> MergedReports<'u, K> {
             .entry((func.clone(), span, key, name.target.to_owned()))
             .or_insert_with(|| MergedReport {
                 path: file,
-                message: message(),
+                message: message().into(),
                 entering: entering.clone(),
                 rank: name.rank,
                 named: name.named.to_owned(),
@@ -5115,7 +5115,7 @@ impl<'u, K: ReportKey> MergedReports<'u, K> {
                 .map(|(_, m)| m)
                 .filter(|m| seen.insert(m))
                 .collect();
-            let mut message = Text::from(r.message.as_str());
+            let mut message = r.message.clone();
             if !also.is_empty() {
                 message.push_str(&format!(" (also {})", also.join(", ")));
             }
@@ -8116,9 +8116,7 @@ pub(crate) fn mut203<'c>(
                 // the read is reported through. The object is the reader's `self` alike for every
                 // read of a group (`obj_params`).
                 let lock = rule.allowance.guarded_by();
-                let through_self = read.obj_params & 1 != 0;
-                if lock
-                    .is_some_and(|l| locks().holds_at_read(cx, l, (key, read.span), through_self))
+                if lock.is_some_and(|l| locks().holds_at_read(cx, l, (key, read.span), Some(read)))
                 {
                     continue;
                 }
@@ -8135,7 +8133,7 @@ pub(crate) fn mut203<'c>(
                 };
                 let add = |reports: &mut MergedReports<'c, usize>, r: &DelegatedReport, sites| {
                     if lock.is_some_and(|l| {
-                        locks().holds_along(cx, l, (key, through_self), (&r.func, &r.chain))
+                        locks().holds_along(cx, l, (key, Some(read)), (&r.func, &r.chain))
                     }) {
                         return;
                     }
@@ -8162,7 +8160,7 @@ pub(crate) fn mut203<'c>(
                 let lock = rule.allowance.guarded_by();
                 for k in access_hits(&rule.targets, &rule.external, a, false) {
                     rule.allowance.marks.judge((cx, "MUT203", key), || false);
-                    if lock.is_some_and(|l| locks().holds_at_read(cx, l, (key, a.span), false)) {
+                    if lock.is_some_and(|l| locks().holds_at_read(cx, l, (key, a.span), None)) {
                         continue;
                     }
                     let (t, inside) = (&rule.targets[k], &mut inside[k]);
@@ -8181,7 +8179,7 @@ pub(crate) fn mut203<'c>(
                     let add =
                         |reports: &mut MergedReports<'c, usize>, r: &DelegatedReport, sites| {
                             if lock.is_some_and(|l| {
-                                locks().holds_along(cx, l, (key, false), (&r.func, &r.chain))
+                                locks().holds_along(cx, l, (key, None), (&r.func, &r.chain))
                             }) {
                                 return;
                             }

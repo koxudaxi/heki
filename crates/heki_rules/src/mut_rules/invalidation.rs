@@ -12,10 +12,12 @@ use super::{Accessed, MergedReports, is_private, place_functions};
 use crate::allowance_uses::{AllowanceUses, EntryMarks};
 use crate::contracts::{ConfigContracts, InvalidationNames};
 use crate::{CheckContext, RuleConfigError, SitesByCaller};
+use heki_ast::text;
+use heki_ast::text::{Piece, Text};
 use heki_diagnostics::{ContractEntry, Diagnostic};
 use heki_effect::{
-    ContractClass, CoveredAfter, FuncKey, Reach, UnmetWrite, body_runs_at, builds_written_object,
-    is_initializer, reach_across,
+    ContractClass, CoveredAfter, FuncKey, Reach, Unannounced, UnmetWrite, body_runs_at,
+    builds_written_object, is_initializer, known_by, reach_across,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
@@ -123,12 +125,26 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
                     (writer, u.origin.span),
                     rule.message.as_deref(),
                     || {
-                        format!(
+                        let mut message = Text::from(format!(
                             "`{}` writes `{named}` ({}){via} and returns on some path without calling an invalidator of {}",
                             key.qualname,
                             u.kind.describe(),
-                            label(usize::from(u.contract))
-                        )
+                            label(usize::from(u.contract)),
+                        ));
+                        match &u.why {
+                            Some(Unannounced::OnAnother(on)) => {
+                                message.push_str(&format!(": `{on}` is called on another object"));
+                            }
+                            // One in another file is handled by a helper the report leads to.
+                            Some(Unannounced::Handled(at)) if at.path == unit.input.path => {
+                                message.append(text![
+                                    ": an exception after the write is handled at line ",
+                                    Piece::Line(at.clone())
+                                ]);
+                            }
+                            _ => {}
+                        }
+                        message
                     },
                     || heki_effect::owned_chain(&u.via_chain),
                     &super::Entering::default(),
@@ -176,8 +192,8 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
                     .filter_map(|u| reported(&u.class_qualname, &u.attr))
                     .map(|(report_target, _)| report_target)
                     .collect();
-                let writes = cx.index.files[path].flows.get(key).into_iter();
-                let writes = writes.flat_map(|f| &f.writes);
+                let flows = cx.index.files[path].flows.get(key).into_iter().flatten();
+                let writes = flows.flat_map(|f| &f.writes);
                 let targets = (writes.filter(|w| w.contracts & (1 << c) != 0))
                     .filter_map(|w| reported(&w.class_qualname, &w.attr));
                 for w in targets.filter(|(target, _)| !unannounced.contains(target)) {
@@ -302,9 +318,7 @@ fn announced_by_callers<'i>(
                     let caller_obj = bc.caller_params_of(obj_params);
                     let builds =
                         builds_written_object(is_initializer(caller), caller_reach, caller_obj);
-                    let covered = site
-                        .flow
-                        .is_some_and(|f| covers.after(path, &f, bit) & bit != 0);
+                    let covered = covers.after_call(path, site, known_by(reach), bit) != 0;
                     if builds || covered {
                         announced = true;
                     } else if exempt_caller {

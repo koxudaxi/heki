@@ -26,6 +26,7 @@ use thiserror::Error;
 #[cfg(test)]
 mod ecosystem_mirror;
 pub mod environment_rows;
+mod raising;
 pub mod results;
 pub mod sqlite;
 mod state_classes;
@@ -6188,48 +6189,19 @@ pub(crate) mod tests {
                 ),
             ),
             (
-                [
-                    with_prefix(
-                        "logging.Logger",
-                        &[
-                            "debug",
-                            "info",
-                            "warning",
-                            "warn",
-                            "error",
-                            "critical",
-                            "exception",
-                            "log",
-                        ],
-                    ),
-                    with_prefix(
-                        "logging.LoggerAdapter",
-                        &[
-                            "debug",
-                            "info",
-                            "warning",
-                            "warn",
-                            "error",
-                            "critical",
-                            "exception",
-                            "log",
-                        ],
-                    ),
-                    with_prefix(
-                        "logging",
-                        &[
-                            "debug",
-                            "info",
-                            "warning",
-                            "warn",
-                            "error",
-                            "critical",
-                            "exception",
-                            "log",
-                        ],
-                    ),
-                ]
-                .concat(),
+                with_prefix_all(
+                    &["logging.Logger", "logging.LoggerAdapter", "logging"],
+                    &[
+                        "debug",
+                        "info",
+                        "warning",
+                        "warn",
+                        "error",
+                        "critical",
+                        "exception",
+                        "log",
+                    ],
+                ),
                 EcosystemEntry {
                     effects: vec![Output],
                     ..excluded

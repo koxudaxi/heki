@@ -66,7 +66,9 @@ use std::cell::OnceCell;
 use std::collections::BTreeMap;
 
 mod finished;
+pub(crate) mod tested;
 use finished::{DoneKey, finished_by};
+use tested::Found;
 
 // --------------------------------------------------------------------------- the summary facts
 
@@ -1550,85 +1552,6 @@ pub(crate) fn stored_attr<'f>(
         _ => return None,
     };
     Some((obj, shape.str_const(name)?, value))
-}
-
-/// What a branch of a `None` or truthiness test finds the tested value to be.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Found {
-    /// The `then` block of `is None` / `== None`, the `else` block of `is not None` / `!= None`.
-    None,
-    /// The `then` block of `if not x:`, the `else` block of `if x:`.
-    Falsy,
-    /// The other blocks of these tests.
-    NotNone,
-    Truthy,
-}
-
-impl Found {
-    /// Not set yet: what a lazy initialization runs on.
-    fn unset(self) -> bool {
-        matches!(self, Self::None | Self::Falsy)
-    }
-
-    /// Whether the constant `c` takes this branch of the test.
-    fn takes(self, c: ConstArg) -> bool {
-        match self {
-            Self::None | Self::NotNone => (c.class == ConstClass::None) == (self == Self::None),
-            Self::Falsy | Self::Truthy => c.truthy == Some(self == Self::Truthy),
-        }
-    }
-
-    /// Whether the constant `c` takes the test's other branch.
-    fn excluded_by(self, c: ConstArg) -> bool {
-        match self {
-            Self::None => c.class != ConstClass::None,
-            Self::NotNone => c.class == ConstClass::None,
-            Self::Falsy => c.truthy == Some(true),
-            Self::Truthy => c.truthy == Some(false),
-        }
-    }
-}
-
-/// Whether the value `v` a phi of the block `to` takes from its predecessor `pred` comes from a
-/// test of `v` itself finding it set, truthy or not `None`: on the edge from `pred`, or, when
-/// `pred` has one predecessor and only jumps on, on the edge into `pred` (`v or {}`, `v if v is
-/// not None else {}`, the fall-through past `if v is None: v = {}` or `if not v: v = {}`).
-pub(crate) fn tested_set_on(shape: &FnShape<'_>, pred: BlockId, to: BlockId, v: VarId) -> bool {
-    let f = shape.f;
-    let (from, into) = match (&f.block(pred).terminator, shape.preds(pred)) {
-        (Terminator::Jump(_), [from]) => (*from, pred),
-        _ => (pred, to),
-    };
-    let Terminator::Branch {
-        cond,
-        then_bb,
-        else_bb,
-    } = &f.block(from).terminator
-    else {
-        return false;
-    };
-    let taken_then = *then_bb == into && *else_bb != into;
-    let taken_else = *else_bb == into && *then_bb != into;
-    let root = shape.copy_root(v);
-    let same = |x: &VarId| shape.copy_root(*x) == root;
-    let def = |x: &VarId| shape.inst(shape.copy_root(*x)).map(|i| &i.kind);
-    let none = |x: &VarId| crate::guarded::is_none(shape, *x);
-    match def(cond) {
-        _ if same(cond) => taken_then,
-        Some(InstKind::UnaryOp {
-            op: UnaryOpKind::Not,
-            operand,
-            ..
-        }) if same(operand) => taken_else,
-        Some(InstKind::Compare { op, lhs, rhs, .. })
-            if (same(lhs) && none(rhs)) || (same(rhs) && none(lhs)) =>
-        {
-            let negated = matches!(op, CompareOpKind::IsNot | CompareOpKind::NotEq);
-            let plain = matches!(op, CompareOpKind::Is | CompareOpKind::Eq);
-            (negated && taken_then) || (plain && taken_else)
-        }
-        _ => false,
-    }
 }
 
 /// One branch of a `None` or truthiness test of what `subject` takes from the tested value.

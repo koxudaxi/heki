@@ -80,6 +80,7 @@ mod getattr_exports;
 mod handed;
 mod init_containers;
 mod models;
+mod own_changes;
 mod package_paths;
 pub(crate) mod public;
 pub(crate) mod results_by_argument;
@@ -3444,6 +3445,9 @@ pub struct SparseDecls {
     /// ([`ProjectDecls::default_globals`]).
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub default_globals: Box<[DefaultGlobals]>,
+    /// The methods [`own_changes`] finds.
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub changes_only_self: Box<[Box<str>]>,
     /// The members the module's code reads off an object it names to run them on an object of
     /// its choice ([`sentinels::taken_reads`]), sorted, each once: what
     /// [`ProjectDecls::taken_members`] files.
@@ -17210,18 +17214,14 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         })
         .collect();
     if !default_globals.is_empty() {
-        decls
-            .sparse
-            .get_or_insert_with(Box::default)
-            .default_globals = default_globals;
+        (decls.sparse.get_or_insert_with(Box::default)).default_globals = default_globals;
     }
+    own_changes::record(input.ir, &mut decls);
     let signature_classes: Box<[SignatureClasses]> =
         signature_classes.into_values().flatten().collect();
     if !signature_classes.is_empty() {
-        decls
-            .sparse
-            .get_or_insert_with(Box::default)
-            .method_signature_classes = signature_classes;
+        (decls.sparse.get_or_insert_with(Box::default)).method_signature_classes =
+            signature_classes;
     }
     handed::record(input.ir, &mut decls, &captured_params);
     readonly_metadata(input, &mut decls);

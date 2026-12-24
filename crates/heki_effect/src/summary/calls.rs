@@ -54,12 +54,7 @@ impl Extractor<'_> {
         {
             self.seed_protected(dst, name.to_owned(), produced, call.span);
         }
-        let mask = c.invalidator_of(name, name);
-        if let Some(events) = self.events.as_mut()
-            && mask != 0
-        {
-            events.invalidators.push((self.pos.0, self.pos.1, mask));
-        }
+        self.announce(c.invalidator_of(name, name), None);
     }
 
     /// What the call instruction `kind` calls (`Unresolved` for any other instruction).
