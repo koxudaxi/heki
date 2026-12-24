@@ -7,193 +7,355 @@
 //! change is merged. Settings the commit does not have yet are left out: the run uses heki's
 //! defaults, which deny more than any configuration that loosens them.
 
-use super::base::Blobs;
-use super::{SinceDiff, is_ignore_file, is_python_path, own_place, run_git};
-use crate::check::{baseline_path, shown_text};
-use crate::{AnalysisArgs, OutputFormat};
-use anyhow::{Context as _, Result};
+use super::base::{Blobs, LINK};
+use super::{SinceDiff, is_ignore_file, run_git, settings_places};
+use crate::CheckArgs;
+use crate::check::shown_text;
+use anyhow::{Context as _, Result, ensure};
 use heki_diagnostics::path_text;
-use heki_env::{HekiConfig, settings_files};
-use heki_rules::project::{ProjectEnv, canonical, not_ignored, own_path};
-use std::collections::BTreeSet;
+use heki_effect::ProjectTree;
+use heki_env::settings_files;
+use heki_rules::SNAPSHOT_FILE;
+use heki_rules::project::{ProjectEnv, canonical, own_path};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
 use std::io::{Error, ErrorKind, Result as IoResult};
+use std::ops::Bound;
 use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+
+/// What heki takes for a setting in a `pyproject.toml`; the rest of it says what the project is.
+const SETTINGS_IN_PYPROJECT: [&[&str]; 7] = [
+    &["build-system"],
+    &["project", "requires-python"],
+    &["tool", "heki"],
+    &["tool", "pytest"],
+    &["tool", "ruff"],
+    &["tool", "ty"],
+    &["tool", "uv", "workspace"],
+];
 
 /// The files of a commit, read by the path they have in the working tree.
-struct AtCommit {
+#[derive(Debug)]
+pub(super) struct AtCommit {
     top: PathBuf,
     oid: String,
     blobs: Blobs,
+    files: BTreeMap<PathBuf, Entry>,
 }
 
+#[derive(Debug)]
+struct Entry {
+    blob: String,
+    is_link: bool,
+}
+
+/// As many links as Linux follows in one path.
+const MOST_LINKS: usize = 40;
+
 impl AtCommit {
-    fn of(top: &Path, oid: &str) -> Result<Self> {
+    pub(super) fn of(top: &Path, oid: &str) -> Result<Self> {
+        let listed = run_git(top, &["ls-tree", "-r", "-z", "--full-tree", oid])?;
+        // `<mode> <kind> <blob>`, a tab and the path.
+        let files = listed.split_terminator('\0').map(|entry| {
+            let (entry, path) = entry.split_once('\t').unwrap_or_default();
+            let blob = entry.rsplit(' ').next().unwrap_or_default().to_owned();
+            let is_link = entry.starts_with(LINK);
+            (PathBuf::from(path), Entry { blob, is_link })
+        });
         Ok(Self {
             top: top.to_path_buf(),
             oid: oid.to_owned(),
-            blobs: Blobs::of(top, &["--follow-symlinks"])?,
+            blobs: Blobs::of(top)?,
+            files: files.collect(),
         })
     }
 
-    /// The text the commit has for `path`, `None` for one outside the repository.
-    fn text(&self, path: &Path) -> Option<IoResult<String>> {
-        let place = place_at(&self.top, path)?;
-        Some(self.text_at(&place))
-    }
-
-    fn text_at(&self, place: &str) -> IoResult<String> {
-        let (kind, contents) = self.blobs.entry(&format!("{}:{place}", self.oid))?;
-        let text =
-            String::from_utf8(contents).map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
-        match kind.as_str() {
-            "blob" => Ok(text),
-            // A link that leaves the repository, by an absolute path or one from its top. An
-            // absolute one that comes back names a file the change may have edited.
-            "symlink" if place_at(&self.top, &self.top.join(&text)).is_none() => {
-                std::fs::read_to_string(self.top.join(text))
-            }
-            _ => Err(ErrorKind::NotFound.into()),
-        }
-    }
-}
-
-/// `path` from the top of the repository, the directories on the way as they are written: one may
-/// be a link that the change points elsewhere. `None` for a path outside it.
-fn place_at(top: &Path, path: &Path) -> Option<String> {
-    let path = std::path::absolute(path).ok()?;
-    let is_top = |dir: &&Path| canonical(dir).is_ok_and(|dir| dir == top);
-    let own;
-    let below = if let Some(above) = path.ancestors().find(is_top) {
-        path.strip_prefix(above).ok()?
-    } else {
-        // A link outside the repository leads into it.
-        own = own_path(&path);
-        own.strip_prefix(top).ok()?
-    };
-    let mut place = PathBuf::new();
-    for part in below.components() {
-        if part == Component::ParentDir {
-            place.pop();
-        } else {
-            place.push(part);
-        }
-    }
-    Some(path_text(&place))
-}
-
-/// Read the settings files as the commit `oid` of the repository at `top` has them, for the rest
-/// of the process.
-pub(super) fn lock_settings(top: &Path, oid: &str) -> Result<()> {
-    let commit = AtCommit::of(top, oid)?;
-    settings_files::lock(Box::new(move |path| commit.text(path)));
-    Ok(())
-}
-
-/// The Python files that no ignore file of a commit leaves out: the ones a change adds to an
-/// ignore file are in them.
-#[derive(Debug, Clone)]
-pub(super) struct Kept {
-    pub(super) files: BTreeSet<PathBuf>,
-    /// Those the commit does not have. Git does not list one as untracked once it is ignored.
-    pub(super) new: BTreeSet<PathBuf>,
-}
-
-/// The files the ignore files of the commit `oid` keep, `None` when none of them is among the
-/// files that `changed` since.
-pub(super) fn kept_files(
-    top: &Path,
-    oid: &str,
-    changed: &BTreeSet<PathBuf>,
-) -> Result<Option<Kept>> {
-    if !changed.iter().any(|path| is_ignore_file(path)) {
-        return Ok(None);
-    }
-    let now = run_git(top, &["ls-files", "--cached", "--others", "-z"])?;
-    let before = run_git(
-        top,
-        &["ls-tree", "-r", "--name-only", "-z", "--full-tree", oid],
-    )?;
-    let before: BTreeSet<&Path> = before.split_terminator('\0').map(Path::new).collect();
-    let now = now.split_terminator('\0').map(Path::new);
-    let known: BTreeSet<&Path> = now.chain(before.iter().copied()).collect();
-    let commit = AtCommit::of(top, oid)?;
-    let mirror = Mirror::new()?;
-    for rel in known.iter().filter(|rel| is_ignore_file(rel)) {
-        let path = top.join(rel);
-        let text = if changed.contains(&own_path(&path)) {
-            commit.text_at(&path_text(rel))
-        } else {
-            std::fs::read_to_string(&path)
+    /// The contents of the file the commit has at `place`, from the top: of a link, where it leads.
+    fn blob(&self, place: &Path) -> IoResult<Vec<u8>> {
+        let entry = self.files.get(place).ok_or(ErrorKind::NotFound)?;
+        // As in a partial clone without its remote. Such a file is not one the commit does not
+        // have: the run cannot know what it sets.
+        let unread = |_| {
+            let (place, oid) = (path_text(place), &self.oid);
+            Error::other(format!("Git cannot read `{place}` of the commit `{oid}`"))
         };
-        // One the change adds says nothing yet, and one that cannot be read says nothing in a
-        // walk either.
-        if let Ok(text) = text {
-            mirror.write(rel, &text)?;
-        }
+        self.blobs.read(&entry.blob).map_err(unread)
     }
-    let exclude = run_git(top, &["rev-parse", "--git-path", "info/exclude"])?;
-    if let Ok(text) = std::fs::read_to_string(top.join(exclude.trim_end())) {
-        mirror.write(Path::new(".git/info/exclude"), &text)?;
+
+    /// Whether the commit has a file below the directory `dir`.
+    fn has_directory(&self, dir: &Path) -> bool {
+        let Ok(Ok(place)) = self.resolve(dir) else {
+            return false;
+        };
+        let next = self.files.range(place.clone()..).next();
+        next.is_some_and(|(file, _)| file.starts_with(&place))
     }
-    let python = known.iter().filter(|rel| is_python_path(rel));
-    let (mut files, mut new) = (BTreeSet::new(), BTreeSet::new());
-    for rel in not_ignored(&mirror.0, python.copied()) {
-        let path = top.join(rel);
-        // The analysis knows a link by the file it leads to.
-        if !path.is_symlink() {
-            let path = own_path(&path);
-            if !before.contains(rel) {
-                new.insert(path.clone());
+
+    /// What [`settings_files::AtCommit::text`] decodes.
+    fn contents(&self, path: &Path) -> Option<IoResult<Vec<u8>>> {
+        match self.resolve(path) {
+            Ok(Ok(place)) => Some(self.blob(&place)),
+            // The run reads a path outside by itself, as it may be a pipe, unless only the links
+            // of the commit lead there.
+            Ok(Err(outside)) => {
+                (canonical(path).ok() != canonical(&outside).ok()).then(|| std::fs::read(outside))
             }
-            files.insert(path);
+            Err(e) => Some(Err(e)),
         }
     }
-    Ok(Some(Kept { files, new }))
+
+    /// `path` from the top of the repository as it is written, `None` for one outside it. The
+    /// outermost directory that is the top counts: one below may be a link back to it.
+    fn below_top(&self, path: &Path) -> Option<PathBuf> {
+        let is_top = |dir: &&Path| canonical(dir).is_ok_and(|dir| dir == self.top);
+        if let Some(top) = path.ancestors().filter(is_top).last() {
+            return Some(path.strip_prefix(top).ok()?.to_path_buf());
+        }
+        // A link outside the repository leads into it.
+        Some(own_path(path).strip_prefix(&self.top).ok()?.to_path_buf())
+    }
+
+    /// Where `path` leads through the links of the commit: a place from the top, or `Err` of the
+    /// path it has outside the repository.
+    fn resolve(&self, path: &Path) -> IoResult<Result<PathBuf, PathBuf>> {
+        let mut path = std::path::absolute(path)?;
+        for _ in 0..=MOST_LINKS {
+            let Some(below) = self.below_top(&path) else {
+                // A link outside the repository may lead back into it.
+                let outside = own_path(&path);
+                let Ok(target) = std::fs::read_link(&outside) else {
+                    return Ok(Err(path));
+                };
+                path = outside.parent().unwrap_or(&outside).join(target);
+                continue;
+            };
+            let (mut parts, mut place) = (below.components(), PathBuf::new());
+            let elsewhere = loop {
+                match parts.next() {
+                    None => return Ok(Ok(place)),
+                    Some(Component::ParentDir) if place.pop() => {}
+                    Some(Component::ParentDir) => {
+                        break self.top.parent().unwrap_or(&self.top).to_path_buf();
+                    }
+                    Some(part) => {
+                        place.push(part);
+                        if self.files.get(&place).is_some_and(|entry| entry.is_link) {
+                            let target = self.blob(&place)?;
+                            place.pop();
+                            let target = String::from_utf8_lossy(&target).into_owned();
+                            break self.top.join(place).join(target);
+                        }
+                    }
+                }
+            };
+            path = elsewhere.components().chain(parts).collect();
+        }
+        Err(ErrorKind::NotFound.into())
+    }
 }
 
-/// A directory with the ignore files of a working tree and nothing else, removed when dropped.
-struct Mirror(PathBuf);
+impl settings_files::AtCommit for AtCommit {
+    fn text(&self, path: &Path) -> Option<IoResult<String>> {
+        let not_text = |e| Error::new(ErrorKind::InvalidData, e);
+        let contents = self.contents(path)?;
+        Some(contents.and_then(|contents| String::from_utf8(contents).map_err(not_text)))
+    }
 
-impl Mirror {
-    fn new() -> Result<Self> {
-        let dir = std::env::temp_dir().join(format!("heki-ignore-files-{}", std::process::id()));
-        _ = std::fs::remove_dir_all(&dir);
-        let mirror = Self(dir);
+    fn place(&self, path: &Path) -> IoResult<PathBuf> {
+        let place = self.resolve(path)?;
+        let outside = |path: PathBuf| canonical(&path).unwrap_or(path);
+        Ok(place.map_or_else(outside, |place| self.top.join(place)))
+    }
+}
+
+/// The settings of the process are those of a commit.
+#[derive(Debug)]
+pub(super) struct Lock {
+    /// Those of the commit, unless the disk has the same.
+    ignore_files: Option<IgnoreFiles>,
+}
+
+impl Lock {
+    /// Read the settings files as `commit` has them for the rest of the process, and the project
+    /// with its ignore files and with the manifests that say where packages are and what a build
+    /// makes, where it has them.
+    pub(super) fn on(commit: &Arc<AtCommit>) -> Result<Self> {
+        let ignore_files = IgnoreFiles::of(commit)?;
+        settings_files::lock(Arc::clone(commit) as Arc<dyn settings_files::AtCommit>);
+        let is_manifest =
+            |path: &Path| path.ends_with("pyproject.toml") || path.ends_with("setup.cfg");
+        for rel in commit.files.keys().filter(|rel| is_manifest(rel)) {
+            // One that leads nowhere is none.
+            if let Err(e) = commit.resolve(&commit.top.join(rel))
+                && e.kind() != ErrorKind::NotFound
+            {
+                return Err(e.into());
+            }
+        }
+        let at = Arc::clone(commit);
+        let manifests = move |path: &Path| {
+            let text = is_manifest(path).then(|| settings_files::locked(path))??;
+            let missing = (text.as_ref()).is_err_and(|e| e.kind() == ErrorKind::NotFound);
+            // The change may add a package, with its manifest. One in a directory the commit has
+            // would change how the run reads the code that was there.
+            let is_added = missing
+                && path.ends_with("pyproject.toml")
+                && !path.parent().is_some_and(|dir| at.has_directory(dir));
+            (!is_added).then(|| text.map(String::into_bytes))
+        };
+        let shown = (ignore_files.as_ref()).map(|files| (commit.top.clone(), files.0.clone()));
+        ProjectTree::lock_disk(Arc::new(manifests), shown);
+        Ok(Self { ignore_files })
+    }
+}
+
+/// A directory with the ignore files of a commit in their places and nothing else, for the walks
+/// of a locked run. Removed when dropped.
+#[derive(Debug)]
+struct IgnoreFiles(PathBuf);
+
+impl IgnoreFiles {
+    /// The ignore files of `commit`, `None` when the disk has the same.
+    fn of(commit: &AtCommit) -> Result<Option<Self>> {
+        let top = &commit.top;
+        let named = |path: &&Path| is_ignore_file(path);
+        let on_disk = |rel: &Path| {
+            let contents = std::fs::read(top.join(rel)).ok()?;
+            Some((rel.to_path_buf(), contents))
+        };
+        let tracked = run_git(top, &["ls-files", "--cached", "-z"])?;
+        let tracked: BTreeSet<&Path> = tracked.split_terminator('\0').map(Path::new).collect();
+        let others = run_git(top, &["ls-files", "--others", "-z"])?;
+        let others: BTreeSet<&Path> = (others.split_terminator('\0').map(Path::new))
+            .filter(named)
+            .collect();
+        let files = Self::make()?;
+        let exclude = run_git(top, &["rev-parse", "--git-path", "info/exclude"])?;
+        let exclude = std::fs::read(top.join(exclude.trim_end())).unwrap_or_default();
+        files.write(Path::new(".git/info/exclude"), &exclude)?;
+        let mut before = BTreeMap::new();
+        for rel in commit.files.keys().filter(|path| is_ignore_file(path)) {
+            let path = top.join(rel);
+            let contents = commit.contents(&path);
+            match contents.unwrap_or_else(|| std::fs::read(&path)) {
+                Ok(contents) => {
+                    files.write(rel, &contents)?;
+                    before.insert(rel.clone(), contents);
+                }
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        // One Git ignored already is part of no change.
+        let ignored = files.ignored(top, others.iter().map(|path| path_text(path)))?;
+        for (rel, contents) in others.iter().filter_map(|rel| on_disk(rel)) {
+            let dir = rel.parent().unwrap_or(&rel);
+            let after = (Bound::Excluded(dir), Bound::Unbounded);
+            let now = tracked.range::<Path, _>(after).next().copied();
+            let then = commit.files.range::<Path, _>(after).next();
+            let next = now.into_iter().chain(then.map(|(path, _)| path.as_path()));
+            let tracks = next.into_iter().any(|path| path.starts_with(dir));
+            // As a tool writes it for its cache (`.ruff_cache/.gitignore`): Git sees nothing of
+            // the directory.
+            let hides_itself = !tracks
+                && rel.ends_with(".gitignore")
+                && (contents.split(|&byte| byte == b'\n'))
+                    .any(|line| line.trim_ascii_end() == b"*");
+            if hides_itself || ignored.contains(&*path_text(&rel)) {
+                files.write(&rel, &contents)?;
+                before.insert(rel, contents);
+            }
+        }
+        let now = tracked.into_iter().filter(named).chain(others);
+        let now: BTreeMap<PathBuf, Vec<u8>> = now.filter_map(on_disk).collect();
+        Ok((before != now).then_some(files))
+    }
+
+    fn make() -> Result<Self> {
+        let mut dirs = (0..u32::MAX).map(|n| {
+            let name = format!("heki-ignore-files-{}-{n}", std::process::id());
+            let dir = std::env::temp_dir().join(name);
+            (std::fs::create_dir(&dir), dir)
+        });
+        // Another container may have a process of this number.
+        let taken = |made: &IoResult<()>| {
+            (made.as_ref()).is_err_and(|e| e.kind() == ErrorKind::AlreadyExists)
+        };
+        let (made, dir) = dirs.find(|(made, _)| !taken(made)).expect("a free name");
+        made.with_context(|| path_text(&dir))?;
+        let files = Self(dir);
         // The files of Git count only in a working tree: a `.git` with these three.
         for part in [".git/objects", ".git/refs"] {
-            let part = mirror.0.join(part);
+            let part = files.0.join(part);
             std::fs::create_dir_all(&part).with_context(|| path_text(&part))?;
         }
-        mirror.write(Path::new(".git/HEAD"), "ref: refs/heads/main\n")?;
-        Ok(mirror)
+        files.write(Path::new(".git/HEAD"), b"ref: refs/heads/main\n")?;
+        Ok(files)
     }
 
-    fn write(&self, rel: &Path, text: &str) -> Result<()> {
+    fn write(&self, rel: &Path, contents: &[u8]) -> Result<()> {
         let path = self.0.join(rel);
         std::fs::create_dir_all(path.parent().unwrap_or(&self.0))
-            .and_then(|()| std::fs::write(&path, text))
+            .and_then(|()| std::fs::write(&path, contents))
             .with_context(|| path_text(&path))
+    }
+
+    /// Those of `paths`, from the top of the repository, that Git ignores by these files.
+    fn ignored(&self, top: &Path, paths: impl Iterator<Item = String>) -> Result<BTreeSet<String>> {
+        let paths: String = paths.flat_map(|path| [path, "\0".to_owned()]).collect();
+        self.write(Path::new(".git/asked"), paths.as_bytes())?;
+        let git_dir = run_git(top, &["rev-parse", "--absolute-git-dir"])?;
+        let ignored = Command::new("git")
+            .arg(format!("--git-dir={}", git_dir.trim_end()))
+            .arg(format!("--work-tree={}", self.0.display()))
+            .args(["check-ignore", "--no-index", "-z", "--stdin"])
+            .current_dir(&self.0)
+            .stdin(File::open(self.0.join(".git/asked"))?)
+            .stderr(Stdio::inherit())
+            .output()?;
+        // 1: Git ignores none of them.
+        let answered = matches!(ignored.status.code(), Some(0 | 1));
+        ensure!(answered, "`git check-ignore` failed for `--locked-config`");
+        let ignored = String::from_utf8_lossy(&ignored.stdout);
+        Ok(ignored.split_terminator('\0').map(str::to_owned).collect())
     }
 }
 
-impl Drop for Mirror {
+impl Drop for IgnoreFiles {
     fn drop(&mut self) {
         _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
+/// The files of the working tree at `top` that Git neither tracks nor ignores, by the ignore files
+/// of a locked run when they are not those of the disk: the new files of a change.
+pub(super) fn untracked(top: &Path, lock: Option<&Lock>) -> Result<Vec<String>> {
+    let listed = |args: &[&str]| -> Result<Vec<String>> {
+        let listed = run_git(top, args)?;
+        Ok(listed.split_terminator('\0').map(str::to_owned).collect())
+    };
+    let Some(files) = lock.and_then(|lock| lock.ignore_files.as_ref()) else {
+        return listed(&["ls-files", "--others", "--exclude-standard", "-z"]);
+    };
+    let mut untracked = listed(&["ls-files", "--others", "-z"])?;
+    let ignored = files.ignored(top, untracked.iter().cloned())?;
+    untracked.retain(|path| !ignored.contains(path));
+    Ok(untracked)
+}
+
 impl SinceDiff {
     /// The settings files heki reads for `env` that the change edits, adds or removes, by the path
-    /// a message shows. A `pyproject.toml` counts only with a change of its `[tool.heki]`.
-    fn changed_settings<C>(&self, analysis: &AnalysisArgs, env: &ProjectEnv<C>) -> Vec<String> {
-        let mut files: BTreeSet<PathBuf> = (HekiConfig::FILES.iter())
-            .map(|name| env.root.join(name))
-            .chain(analysis.config.clone())
-            .chain(analysis.snapshot.clone())
-            .chain(env.cfg.sources.included.iter().cloned())
-            .chain(baseline_path(analysis, env))
-            .map(|path| own_place(&path))
-            .collect();
+    /// a message shows. A `pyproject.toml` counts only with a change of the settings in it.
+    fn changed_settings<C>(
+        &self,
+        args: &CheckArgs,
+        env: &ProjectEnv<C>,
+        snapshot: bool,
+    ) -> Vec<String> {
+        let mut files = settings_places(&args.analysis, env);
+        files.retain(|path| snapshot || !path.ends_with(SNAPSHOT_FILE));
         files.extend(self.changed.iter().filter(|p| is_ignore_file(p)).cloned());
         files.retain(|path| self.changed.contains(path) && self.changes_heki(path));
         let cwd = std::env::current_dir()
@@ -206,35 +368,36 @@ impl SinceDiff {
         files.iter().map(shown).collect()
     }
 
-    /// Whether the change of the settings file `path` is one of heki's settings.
+    /// Whether the change of the settings file `path` is one of the settings heki reads.
     fn changes_heki(&self, path: &Path) -> bool {
         if !path.ends_with("pyproject.toml") {
             return true;
         }
-        let of_heki = |text: String| -> Option<toml::Value> {
-            let mut table: toml::Table = toml::from_str(&text).ok()?;
-            table.get_mut("tool")?.as_table_mut()?.remove("heki")
+        let settings = |text: String| -> Option<Vec<Option<toml::Value>>> {
+            let table: toml::Table = toml::from_str(&text).ok()?;
+            let read = SETTINGS_IN_PYPROJECT.iter().map(|keys| {
+                let (first, rest) = keys.split_first()?;
+                rest.iter()
+                    .try_fold(table.get(*first)?, |at, key| at.get(key))
+                    .cloned()
+            });
+            Some(read.collect())
         };
-        let base = &self.base;
-        let before = AtCommit::of(&base.repo_root, &base.oid)
-            .ok()
-            .and_then(|commit| commit.text(path)?.ok());
-        before.and_then(of_heki) != std::fs::read_to_string(path).ok().and_then(of_heki)
+        let commit = self.base.commit().ok();
+        let before =
+            commit.and_then(|commit| settings_files::AtCommit::text(&**commit, path)?.ok());
+        before.and_then(settings) != std::fs::read_to_string(path).ok().and_then(settings)
     }
 
     /// Say whose settings the run uses when the change edits them.
-    pub(super) fn note_settings<C>(
-        &self,
-        analysis: &AnalysisArgs,
-        env: &ProjectEnv<C>,
-        format: OutputFormat,
-    ) {
-        let (changed, git_ref) = (self.changed_settings(analysis, env), &self.git_ref);
+    pub(super) fn note_settings<C>(&self, args: &CheckArgs, env: &ProjectEnv<C>, snapshot: bool) {
+        let changed = self.changed_settings(args, env, snapshot);
+        let (git_ref, format) = (&self.git_ref, args.output_format);
         if changed.is_empty() {
             return;
         }
         let changed = changed.join(", ");
-        if !self.base.locked {
+        if self.base.lock.is_none() {
             log!(
                 format,
                 "note: this change edits {changed}, and the run uses the edited settings; `--locked-config` uses those of `{git_ref}`"
@@ -257,15 +420,6 @@ impl SinceDiff {
 mod tests {
     use super::*;
     use heki_rules::project::IGNORE_FILES;
-
-    #[test]
-    fn a_path_is_placed_by_the_directories_it_is_written_with() {
-        let top = canonical(&std::env::temp_dir()).unwrap();
-        let place = |path: &str| place_at(&top, &top.join(path));
-        assert_eq!(place("a/heki.toml").as_deref(), Some("a/heki.toml"));
-        assert_eq!(place("a/../b/heki.toml").as_deref(), Some("b/heki.toml"));
-        assert_eq!(place_at(&top.join("a"), &top.join("b/heki.toml")), None);
-    }
 
     #[test]
     fn an_ignore_file_is_known_by_its_name() {

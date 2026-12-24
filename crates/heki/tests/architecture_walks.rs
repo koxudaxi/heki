@@ -1085,6 +1085,38 @@ fn tests_read_no_compiled_in_path() {
     );
 }
 
+/// A settings file read from the disk escapes `--locked-config`.
+#[test]
+fn settings_are_read_in_one_place() {
+    let mut found = Vec::new();
+    for (module, path) in sources("heki_env") {
+        let text = std::fs::read_to_string(path).unwrap();
+        let code = text.split("#[cfg(test)]").next().unwrap_or_default();
+        let reads = ["fs::read(", "fs::read_to_string(", "File::open("];
+        let lines = (code.lines()).filter(|line| reads.iter().any(|read| line.contains(read)));
+        found.extend(lines.map(|line| (module.clone(), line.trim().to_owned())));
+    }
+    let found: Vec<(&str, &str)> = (found.iter())
+        .map(|(module, line)| (module.as_str(), line.as_str()))
+        .collect();
+    // The files of a virtual environment are no settings of heki.
+    let expected = [
+        (
+            "heki_env::environment",
+            "let text = std::fs::read_to_string(dir.join(\"pyvenv.cfg\")).ok()?;",
+        ),
+        (
+            "heki_env::environment",
+            "let Ok(bytes) = std::fs::read(pth) else {",
+        ),
+        (
+            "heki_env::settings_files",
+            "locked(path).unwrap_or_else(|| std::fs::read_to_string(path))",
+        ),
+    ];
+    assert_eq!(found, expected);
+}
+
 /// The places a source starts parallel work by itself: a `rayon` path, or a method of rayon's
 /// parallel iterators (`par_iter`, `into_par_iter`, ...). Test modules are left out.
 #[derive(Default)]

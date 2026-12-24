@@ -1535,7 +1535,10 @@ fn the_build_decides_the_premises_a_report_leaves_open() {
         (
             "a setup.cfg that configures setuptools",
             built("setuptools.build_meta", ""),
-            &[("setup.cfg", "[options]\npackages = find:\n")],
+            &[(
+                "setup.cfg",
+                "# coding: cp1252\n[options]\npackages = find:\n",
+            )],
             unread,
         ),
         (

@@ -546,7 +546,7 @@ pub(super) struct Missed<'p> {
 
 impl<'p> Missed<'p> {
     pub(super) fn of(project: Searched<'p>, left_out: Option<&'p [LeftOutFile]>) -> Self {
-        let (env, disk) = (project.env, &ProjectTree::default());
+        let (env, disk) = (project.env, ProjectTree::disk());
         let tree = python_files(project, left_out.unwrap_or_default());
         let current = Names::under(&tree, &env.layout);
         let roots = &env.layout.source_roots;

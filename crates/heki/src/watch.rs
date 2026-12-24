@@ -447,7 +447,7 @@ impl Report {
                 self.record_unreadable(ws, p, &FileError::unreadable(p, &e));
             }
         }
-        rechecked.extend(ws.note_data_directories(&heki_effect::ProjectTree::default()));
+        rechecked.extend(ws.note_data_directories(heki_effect::ProjectTree::disk()));
         for (p, out) in ws.refresh_edited(affected, rechecked, &Source::read, &texts) {
             self.record(&p, out);
         }

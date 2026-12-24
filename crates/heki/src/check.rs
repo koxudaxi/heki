@@ -20,7 +20,7 @@ use heki_diagnostics::{
     Release, RunNotice, StaleEntry, Stylesheet, Tally, TextEdit, UpgradeCause, baseline_contracts,
     baseline_counts, fix_python_source, github_escape, path_bytes, path_text, unified_diff,
 };
-use heki_effect::ProjectIndex;
+use heki_effect::{ProjectIndex, ProjectTree};
 use heki_env::problem::INVALID_SYNTAX;
 use heki_env::{
     Docs, HekiConfig, LintConfig, Problem, Reasons, Setting, Severity, UnmatchedEntries,
@@ -102,7 +102,7 @@ fn snapshot_for(
         return Ok(None);
     }
     let path = root.join(SNAPSHOT_FILE);
-    if settings_files::is_file(&path) {
+    if settings_files::exists(&path) {
         return Ok(Some(loaded_snapshot(&path, selection, format)?));
     }
     if selection.is_enabled("MUT103") {
@@ -175,11 +175,9 @@ fn read_with_policy(
     overrides: Option<&FxHashMap<PathBuf, String>>,
     since: Option<&SinceDiff>,
 ) -> Result<(ProjectSources, RuleSelection, Option<SummarySnapshot>)> {
-    let tree = since.and_then(SinceDiff::tree);
     let mut project = Project::read(&ProjectOptions {
         paths,
         config: settings_files::known(analysis.config.as_deref()),
-        tree: tree.as_ref(),
         working_dir: None,
         target_version: analysis.target_version.as_deref(),
         overrides,
@@ -198,13 +196,10 @@ fn read_with_policy(
         format,
         heki_rules::unselected_unresolved_warnings(&project.env.cfg, &selection),
     );
-    let snapshot = snapshot_for(
-        &selection,
-        &project.env.root,
-        settings_files::known(analysis.snapshot.as_deref()),
-        format,
-    )?;
-    project.note_data_directories(&selection, snapshot.as_ref(), &Default::default());
+    let named = settings_files::known(analysis.snapshot.as_deref());
+    let snapshot = snapshot_for(&selection, &project.env.root, named, format)?;
+    project.note_data_directories(&selection, snapshot.as_ref(), ProjectTree::disk());
+    crate::since::settings_were_read()?;
     Ok((project, selection, snapshot))
 }
 
@@ -1250,7 +1245,7 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
     // It is read once, before the cache key takes its digest.
     let baseline = RunBaseline::load(args, &read.sources.env)?;
     if let Some(diff) = &since_diff
-        && !diff.moves_reports(args, &read.sources.env, read.snapshot.is_some())
+        && !diff.moves_reports(args, &read.sources, &read.selection)
     {
         Touched::of_run(args, &paths, &read.sources)?;
         return crate::since::finish_empty(&diff.git_ref, args, &styles);
@@ -1322,6 +1317,7 @@ fn run_check(args: &CheckArgs) -> Result<ExitCode> {
     drop(output);
     // The process ends here: freeing the index and the parsed files one allocation at a time
     // would only cost time.
+    drop(analyzed.since.take());
     std::mem::forget(analyzed);
     let refused: Vec<Problem> = refused.iter().map(Problem::new).collect();
     finish(args.output_format, &refused, code)
