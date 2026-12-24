@@ -1038,7 +1038,8 @@ async def run(db: AsyncSession, keys: list[int]):
 
 /// An option a library decorator uses before it runs the function is a literal, or a call or a
 /// name of the library itself: anything else may be code that changes what the library does. One
-/// it uses only after the first run holds any value.
+/// it uses only after the first run holds any value, but for `retry` of tenacity, which is handed
+/// the state of the call and may set a result there.
 #[test]
 fn a_library_decorator_is_followed_with_options_that_let_the_function_run() {
     const HEAD: &str = r#"import functools
@@ -1051,7 +1052,7 @@ import stamina
 import tenacity
 from django.db import transaction
 from opentelemetry import trace
-from tenacity import before_log, retry, stop_after_attempt, stop_any, wait_fixed
+from tenacity import before_log, retry, retry_if_exception, stop_after_attempt, stop_any, wait_fixed
 
 tracer = trace.get_tracer(__name__)
 logger = logging.getLogger(__name__)
@@ -1082,6 +1083,23 @@ def seen(state):
             "exact",
         ),
         ("retry(before=None, retry=tenacity.retry_always)", "exact"),
+        ("retry(retry=seen)", "heuristic"),
+        ("retry(retry=lambda state: False)", "heuristic"),
+        ("retry(retry=retry_if_exception(seen))", "exact"),
+        ("retry(retry=retry_if_exception(seen) | seen)", "heuristic"),
+        ("retry(retry=seen & retry_if_exception(seen))", "heuristic"),
+        (
+            "retry(retry=retry_if_exception(seen) | tenacity.retry_unless_exception_type(KeyError))",
+            "exact",
+        ),
+        (
+            "retry(retry=tenacity.retry_any(retry_if_exception(seen), tenacity.retry_if_result(seen)))",
+            "exact",
+        ),
+        (
+            "retry(retry=tenacity.retry_any(retry_if_exception(seen), seen))",
+            "heuristic",
+        ),
         ("transaction.atomic", "exact"),
         ("transaction.atomic(using=\"replica\")", "exact"),
         ("functools.wraps(seen)", "exact"),

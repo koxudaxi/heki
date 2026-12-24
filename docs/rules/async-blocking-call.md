@@ -264,9 +264,11 @@ Each step of the chain is established, not assumed:
     or a call of the same library: `before=` of tenacity, `attempts=` of stamina, `max_tries=`,
     `max_time=`, and the wait generator of backoff with its options (`backoff.expo, base=3`), and each
     option of `atomic`. An option it uses only after the first attempt may be anything, such as the
-    exception classes, `stop=`, `giveup=`, or `on_backoff=`. A decorator called with another option is not
-    followed: `sleep=` or `retry_error_callback=` of tenacity, `raise_on_giveup=` of backoff, or the
-    `value=` of `backoff.runtime`.
+    exception classes, `stop=`, `giveup=`, or `on_backoff=`. `retry=` of tenacity is a name or a call of
+    tenacity (`retry_if_exception_type(NotReady)`, `retry_if_exception(is_transient)`), or some of them
+    joined with `|`, `&`, `retry_any`, or `retry_all`: a function given there itself may set the result of
+    the call. A decorator called with another option is not followed: `sleep=` or `retry_error_callback=`
+    of tenacity, `raise_on_giveup=` of backoff, or the `value=` of `backoff.runtime`.
 
   Beside one of the last two kinds, `staticmethod`, `classmethod`, and `property` are on the list as the
   outermost decorator only. What such a call passes decides nothing: a connection to the path the caller gives stays

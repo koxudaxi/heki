@@ -219,6 +219,10 @@ def by_keyword(items, size):
     return batched(items, n=size)
 
 
+def by_unpacked(items, *sizes):
+    return batched(items, *sizes)
+
+
 def every_nth(items, size):
     for i in range(0, len(items), size):
         yield items[i]
@@ -539,6 +543,8 @@ fn a_while_loop_a_batch_and_a_database_in_the_process_are_kept_out() {
         "itertools.batched(ids, 500)",
         "more_itertools.chunked(ids, 500)",
         "more_itertools.chunked(ids, n=500)",
+        "itertools.batched(ids, *load())",
+        "more_itertools.chunked(ids, **load())",
         "range(n, 0, -9223372036854775807 - 1)",
     ] {
         kept_out(&loop_over(items), "batches");
@@ -586,6 +592,7 @@ fn a_helper_giving_batches_is_kept_out() {
         "batches.either(ids, 500)",
         "batches.by_one(ids, 500)",
         "batches.by_keyword(ids, 500)",
+        "batches.by_unpacked(ids, 500)",
         "batches.cut_later(ids, 500)",
         "batches.capped(ids, 500)",
         "batches.capped_later(ids, 500)",
