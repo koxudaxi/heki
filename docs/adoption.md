@@ -952,7 +952,8 @@ $ heki check --since origin/main --locked-config
 They are the configuration (`heki.toml`, `.heki.toml`, `[tool.heki]` and the other tables heki reads
 in `pyproject.toml`) with the files its `include` lists, pytest's settings files, the baseline, the
 summary snapshot, and the ignore files. `setup.cfg` is that of `<ref>` too, and so are the manifests
-of workspace members, where it has them. Of files `--config`, `--baseline` and `--snapshot` name in
+of workspace members. A `pyproject.toml` that `<ref>` does not have counts only in a directory that is
+new as well. Of files `--config`, `--baseline` and `--snapshot` name in
 the repository, heki also reads the version of `<ref>`. What the change does to them counts once it is
 merged, and a note names the ones it edits. A run that cannot read one of them from Git (a partial
 clone without its remote) ends with exit code 2. So:

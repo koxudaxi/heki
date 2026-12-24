@@ -19,7 +19,7 @@ impl Extractor<'_> {
             self.summary.result_cache = Some(ResultCache::Registry);
         }
         if self.summary.result_cache.is_some()
-            || self.summary.decorator_may_replace
+            || self.summary.decorator_may_replace()
             || self.summary.is_generator
             || f.kind != FunctionKind::Sync
             || f.is_module_body
