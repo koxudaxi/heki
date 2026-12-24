@@ -22861,7 +22861,7 @@ pub struct TypeCtx<'a> {
     /// [`Self::applied`] of every function of the module, read on first use.
     applied: OnceCell<applied::AppliedByFunction>,
     /// [`Self::validators_run`] by class, asked once per module as [`Self::taken`] is.
-    validators_run: RefCell<FxHashMap<String, ValidatorsRun>>,
+    validators_run: RefCell<FxHashMap<(String, bool), ValidatorsRun>>,
     /// The qualnames the module defines more than once, built on first use
     /// ([`Self::defined_more_than_once`]).
     repeated: std::cell::OnceCell<FxHashSet<String>>,

@@ -6803,6 +6803,9 @@ fn steps_validators_of_a_model() -> Vec<Step> {
         "{}\n\nclass User(Full):\n    def check(cls, value):\n        return value\n",
         MODEL.replace("class User(", "class Full(")
     );
+    let hands_on =
+        format!("{MODEL}\n    def __init__(self, email):\n        super().__init__(email=email)\n");
+    let own_init = hands_on.replace("super().__init__(email=email)", "self.email = email");
     const WAITS: Reported = &[(5, "EFF101 [heuristic]")];
     let is = |label, text: &str, reported| {
         Step::new(label, vec![save("pkg/valmod_model.py", text)])
@@ -6822,6 +6825,13 @@ fn steps_validators_of_a_model() -> Vec<Step> {
         is("the base is no model", &no_model, &[]),
         is("the base is a model again", MODEL, WAITS),
         is("a subclass overrides the validator", &overriding, &[]),
+        is(
+            "an initializer of its own calls the model's",
+            &hands_on,
+            WAITS,
+        ),
+        is("an initializer of its own calls none", &own_init, &[]),
+        is("it calls the model's again", &hands_on, WAITS),
     ]
 }
 
