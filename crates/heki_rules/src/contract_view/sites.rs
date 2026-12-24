@@ -292,11 +292,11 @@ impl Indexed {
         }
         let (reported, _) = self.diagnose()?;
         out.write(self.reported_sites(&reported), |p| &mut p.violations);
-        if let Some(notes) = self.allowance_uses.as_ref().and_then(|u| u.site_notes()) {
-            let judged = |number: fn(&JudgedImports) -> usize| notes.imports("IMP201", number);
-            out.write(judged(|j| j.importers.len()), |p| &mut p.importers);
-            out.write(judged(|j| j.checked.len()), |p| &mut p.checked);
-        }
+        let notes = self.allowance_uses.as_ref().and_then(|u| u.site_notes());
+        let notes = notes.expect("a run that counts places notes them");
+        let judged = |number: fn(&JudgedImports) -> usize| notes.imports("IMP201", number);
+        out.write(judged(|j| j.importers.len()), |p| &mut p.importers);
+        out.write(judged(|j| j.checked.len()), |p| &mut p.checked);
         let nobody = allowing_nobody(config);
         let tied = ["MUT201", "MUT203", "MUT204", "EFF201", "MUT202"];
         let tied = self.noted((&nobody, &self.index), &tied, false)?;

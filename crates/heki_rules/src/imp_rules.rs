@@ -1573,11 +1573,11 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 .map(|&(hop, at)| Related::Hop(hop, at))
                 .collect()
         };
-        let chain_to = |module: ModuleRef| chain_of(&hops_to(module));
-        // A chain starts at a site of the importer.
-        let first_site = |chain: &[Related<'_>]| match chain.first() {
-            Some(Related::Hop(hop, _)) => graph.sites(m).map(|s| (s[hop.site].0, &s[hop.site].1)),
-            _ => None,
+        // The hops to a module start at a site of the importer.
+        let first_site = |hops: &[(Hop, ModuleRef)]| {
+            let sites = graph.sites(m).expect("a walk starts from sites");
+            let (site, target) = &sites[hops[0].0.site];
+            (*site, target)
         };
         let importer = self.importer(m);
         for &module in &reached[1..] {
@@ -1592,7 +1592,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
             };
             let hops = hops_to(module);
             let chain = chain_of(&hops);
-            let site = first_site(&chain).expect("a module reached has a chain to it");
+            let site = first_site(&hops);
             let cut = match shared.and_then(|s| s.cut_for(self, c, m, module, &hops)) {
                 Some(found) => found,
                 None => self.cut(c, m, imported.name, &hops, cut_budget),
@@ -1641,10 +1641,10 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                     Verdict::Open(import, _) => import.text(),
                     Verdict::Fine | Verdict::Missing => continue,
                 };
-                let mut chain = chain_to(module);
-                let first = first_site(&chain).expect("a module reached has a chain to it");
+                let hops = hops_to(module);
+                let mut chain = chain_of(&hops);
                 chain.push(Related::Site(r, (site, target), what));
-                self.emit(c, m, first, &chain[1..], verdict, None);
+                self.emit(c, m, first_site(&hops), &chain[1..], verdict, None);
             }
         }
     }
