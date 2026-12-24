@@ -2052,7 +2052,7 @@ fn rule_is_colored_with_the_styles_of_the_reports() {
     );
     assert!(
         all.contains(&format!(
-            "\n\n{DIM}default: runs by default and for a prefix or `ALL`."
+            "\n\n{DIM}default: runs without a selection. opt-in: "
         )),
         "{all}"
     );
@@ -2153,7 +2153,7 @@ fn rule_and_explain_commands() {
     assert_eq!(lines[68], "", "{all}");
     assert_eq!(
         lines[69],
-        "default: runs by default and for a prefix or `ALL`. opt-in: runs only when its code or name is selected, for example with `--extend-select`. contract: runs when a declared contract selects it."
+        "default: runs without a selection. opt-in: runs when a code, a name, a prefix, or `ALL` selects it; an experimental one only by its code or name. contract: runs when a declared contract selects it."
     );
     assert_eq!(
         words(lines[1]),
@@ -2169,7 +2169,7 @@ fn rule_and_explain_commands() {
     }
     // Each rule's certainty, default severity, when it runs with no configuration, and fix.
     for (code, state) in [
-        ("OPT101", "exact warning opt-in yes"),
+        ("OPT101", "exact warning default yes"),
         ("EFF105", "exact warning opt-in no"),
         ("MUT114", "exact error default no"),
         ("MUT110", "exact warning default no"),
@@ -2248,7 +2248,7 @@ fn rule_and_explain_commands() {
             &one["activation"],
             &one["default_enabled"]
         ),
-        (&json!("exact"), &json!("opt-in"), &json!(false))
+        (&json!("exact"), &json!("default"), &json!(true))
     );
     let default: Value =
         serde_json::from_str(&heki(&["rule", "EFF101", "--output-format", "json"]).1).unwrap();
@@ -2490,7 +2490,7 @@ def flag_true():
     m[\"items\"].append(1)
 ",
         );
-    // `OPT101` is opt-in: the run names it, and the soundness lane walks the files for it.
+    // The soundness lane walks the files for `OPT101`.
     for version in ["py311", "py315"] {
         let (code, stdout, stderr) = p.check(&[
             "--output-format",

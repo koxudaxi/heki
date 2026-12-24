@@ -10,9 +10,9 @@
 - `docs/recommend.md`: the report of `heki recommend` on the example project the page shows.
 - `docs/getting-started.md`: the list of the exact rules, between the markers of its generated
   part.
-- `docs/schemas/recommend-3.json`: the JSON Schema of `heki recommend --output-format json`
-  (`recommend-1.json` and `recommend-2.json` stay published, unchanged, for the objects of
-  versions 1 and 2).
+- `docs/schemas/recommend-4.json`: the JSON Schema of `heki recommend --output-format json`
+  (`recommend-1.json` to `recommend-3.json` stay published, unchanged, for the objects of
+  versions 1 to 3).
 - `docs/schemas/<name>.json`: the JSON Schema of every other JSON format heki writes
   (`heki check --output-format-json-schema <name>`), listed in `docs/output-formats.md`
   (`rule-1.json`, `rule-2.json`, `baseline-summary-1.json` and `summary-snapshot-1.json` stay published, unchanged, for the objects of the older versions).
@@ -228,12 +228,13 @@ def rules_index(rules: list[dict], policy: str) -> str:
         "can be wrong about the code: [Rule Precision](../precision.md) says how a rule is "
         "certified and what each one measured. Each rule's page says what a report states.",
         "",
-        "- The default rules are exact. They run by default, and for a prefix such as `EFF` or "
-        "`ALL`. A report of a default rule that did not establish every premise (an `EFF101` "
-        "report of a blocking call that only some paths make) is shown with `lint.heuristic = true` "
-        "(`--heuristic`) or when `select` / `extend-select` names the rule's code or name.",
-        "- The opt-in rules marked 🔌 run only when `select` / `extend-select` names their exact "
-        "code or name, and then show every report. A prefix or `ALL` never selects them.",
+        "- The default rules are exact, and run without a selection.",
+        "- The opt-in rules marked 🔌 run when `select` / `extend-select` selects them: by code, "
+        "by name, by a prefix such as `EFF`, or by `ALL`. A prefix and `ALL` leave out the "
+        "experimental rules.",
+        "- A report that did not establish every premise (an `EFF101` report of a blocking call "
+        "that only some paths make) is shown with `lint.heuristic = true` (`--heuristic`) or when "
+        "`select` / `extend-select` names the rule's code or name.",
         "- The contract rules marked 📜 run when their contract is declared, whatever their "
         "certainty.",
         "",
@@ -368,8 +369,8 @@ def cli_page(heki: Path) -> str:
         "# CLI Reference",
         "",
         "Exit codes: `0` no diagnostic that fails the run (warnings are reported without failing "
-        "it, and a heuristic report, and in test code a report of a default rule or of a file "
-        "that does not parse, is a warning unless the configuration makes it fail), `1` an "
+        "it, and a heuristic report, and in test code a report of a default rule, is a warning "
+        "unless the configuration makes it fail), `1` an "
         "`error` diagnostic, or any diagnostic with "
         "`--fail-on warning` (`lint.fail-on`), among the Ratchet regressions when a baseline is "
         "used (or a refused `--update-baseline`, or pending `--diff` changes), `2` configuration "
@@ -377,7 +378,7 @@ def cli_page(heki: Path) -> str:
         "",
         "A file that cannot be read or does not parse does not stop the run: `heki check` checks "
         "and reports the other files. A file that does not parse or decode is a report of its "
-        "own, `invalid-syntax` (exact, an `error`, and in test code a `warning`). A file that cannot be read is an error of the "
+        "own, `invalid-syntax` (exact, an `error`). A file that cannot be read is an error of the "
         "run, which exits with `2`, also when it reports diagnostics. A run over given files "
         "(file PATHS, or `--touched`) reports and fails on only the errors of those files, as it "
         "does with diagnostics, and names the other files it could not analyze in a note. A file "

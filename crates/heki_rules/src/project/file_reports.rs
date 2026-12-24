@@ -1,9 +1,8 @@
 //! The reports of the files that do not parse or decode (`invalid-syntax`).
 
-use super::{FileError, FileErrorKind, ProjectEnv, rel_posix};
+use super::{FileError, FileErrorKind, ProjectEnv};
 use heki_ast::Span;
 use heki_diagnostics::{Certainty, Diagnostic};
-use heki_effect::code_kind::is_test_module;
 use heki_env::Severity;
 use std::path::PathBuf;
 
@@ -11,9 +10,7 @@ impl<C> ProjectEnv<C> {
     /// `error` with the severity its report has in this project.
     pub(super) fn graded(&self, mut error: FileError) -> FileError {
         if error.kind.is_report() {
-            let rel = rel_posix(&error.path, &self.root);
-            let in_test_code = is_test_module(&rel, &self.cfg.test_files);
-            error.severity = crate::severity::of_invalid_syntax(&self.cfg.lint, in_test_code);
+            error.severity = crate::severity::of_invalid_syntax(&self.cfg.lint);
         }
         error
     }
@@ -45,12 +42,10 @@ impl FileError {
     /// the run failed there.
     pub fn diagnostic(&self) -> Option<Diagnostic> {
         let help = match self.kind {
-            FileErrorKind::Syntax => {
-                "fix the syntax error, or exclude the file with `extend-exclude`"
-            }
+            FileErrorKind::Syntax => "fix the syntax error",
             // Saved as UTF-8, a file still decodes as its encoding declaration says.
             FileErrorKind::Undecodable => {
-                "save the file as UTF-8 text and change or remove an encoding declaration (`# -*- coding: ... -*-`) that names another encoding, or exclude the file with `extend-exclude`"
+                "save the file as UTF-8 text and change or remove an encoding declaration (`# -*- coding: ... -*-`) that names another encoding"
             }
             FileErrorKind::Unreadable | FileErrorKind::ChangedWhileFixing => return None,
         };

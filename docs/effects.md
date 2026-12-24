@@ -84,7 +84,7 @@ The typeshed stubs of `dateutil`, `docutils`, `jsonschema`, `openpyxl`, `pexpect
 
 A method call on a standard-library value takes the overloads its positional arguments select, so `match.group()` and `match.group(1)` give a `str` and `match.group(1, 2)` a tuple; a call with keyword or unpacked arguments still joins every overload, and so does a module function. A library class written with type arguments keeps them (`re.Match[str]`, `os._Environ[str]`), an operator on two operands of one builtin class, or with a `str` on the right, gives the result the stubs declare (`("A" + s).lower()`, `(n + 1).bit_length()`), and an item of a `TypedDict` at a constant key its class declares has the key's annotated type (`payload["name"].upper()`). Operands of different classes (`s * 2`), an undeclared or computed key and a union of library classes (`str | bytes`) stay unknown. An effect boundary with `unresolved = "report"` no longer reports such a call. Tier: exact, default ([`EFF101`](rules/async-blocking-call.md) and the other effect rules).
 
-`DATA101` (exact, opt-in, [`loop-carried-concat`](rules/loop-carried-concat.md)) also reports an array grown through `numpy.r_[...]` or `numpy.c_[...]` on every iteration (`arr = np.r_[arr, chunk]`), also when a helper returns that concatenation (`arr = grow(arr, chunk)`), as it does for `numpy.hstack`. A loop that first removes items of the array with a call the catalog lists as one (`x = np.delete(x, i)`, then `x = np.append(x, v)`) replaces items rather than accumulating them and is not reported.
+`DATA101` (exact, default, [`loop-carried-concat`](rules/loop-carried-concat.md)) also reports an array grown through `numpy.r_[...]` or `numpy.c_[...]` on every iteration (`arr = np.r_[arr, chunk]`), also when a helper returns that concatenation (`arr = grow(arr, chunk)`), as it does for `numpy.hstack`. A loop that first removes items of the array with a call the catalog lists as one (`x = np.delete(x, i)`, then `x = np.append(x, v)`) replaces items rather than accumulating them and is not reported.
 
 `DATA102` (heuristic, opt-in, [`merged-json-kinds`](rules/merged-json-kinds.md)) reports a JSON value hashed or compared where Python merges `true` with `1` and `false` with `0`: a set member, a dict key, a `functools` cache argument without `typed=True`, `==`, `!=`, or `in`. `DATA103` (heuristic, opt-in, [`json-falsy-as-absent`](rules/json-falsy-as-absent.md)) reports a truthiness test of a JSON value that is not declared a container, where a `false`, `0`, or `""` reads as absent. A JSON value is what a call or attribute declared `data-value = "json"` gives (`json.loads`, `tomllib.load`, PyYAML's loaders, and `orjson.loads` are declared in the catalog), and a function declared `data-key = true` keeps the kinds apart ([Configuration](configuration.md)), as does a tuple holding the value beside its type (`(type(v), v)`); `DATA102` also takes a value of a declared union of `bool` and a number. A value whose type at the site holds only one of the kinds, as declared or narrowed by `isinstance` or a `match` pattern, is no site, and `DATA102` does not follow such a value past a return or a project call, nor a value a function annotated `-> str | None` returns. A tuple keeps the position of the value apart from its other items: the index `enumerate()` pairs with an item and the key `.items()` pairs with a value are no JSON values. Both follow the value through the calls of the project and report each site where the value meets it, or the call handing it to a function that does. The value is followed into a comprehension or generator expression iterating it, on every Python version, and the site there is reported in the function it is written in; a generator gives back what it yields, and `next()` an item of what it is handed. An attribute declared `data-value` holds on instances of the class's subclasses too, up to one that declares or stores the attribute itself, and pydantic's `model_validate_json`, `model_validate_strings`, `parse_obj`, `parse_raw` and `parse_file` give an instance of the class they are called on.
 
@@ -169,7 +169,7 @@ The async rules `EFF101`, `EFF105`, and `EFF106` skip test code as pytest finds 
 
 ## 🔧 Rules to switch on
 
-These rules are off by default. Name one in `extend-select` or with `--extend-select EFF105`. A prefix such as `EFF` or `ALL` never enables them.
+These rules are off by default. Name one in `extend-select` or with `--extend-select EFF105`, which shows every report of it. A prefix such as `EFF`, or `ALL`, runs those that are not experimental and shows their exact reports.
 
 ```toml
 # heki.toml
@@ -200,7 +200,7 @@ Experimental rules can change or go away between releases. [Experimental Feature
 
 ## 🔒 Exclusive use and lock safety
 
-Some objects allow one user at a time: a lock, a stream reader, a database connection. These rules report code that breaks that. The opt-in ones (`EFF106` and `EFF110`) are off until you name them in `extend-select`, for example `--extend-select EFF106`. A prefix such as `EFF` or `ALL` never enables them.
+Some objects allow one user at a time: a lock, a stream reader, a database connection. These rules report code that breaks that. The opt-in ones (`EFF106` and `EFF110`) are off until you name them in `extend-select`, for example `--extend-select EFF106`: both are heuristic, so a prefix or `ALL` shows no report of them without `--heuristic`.
 
 ```toml
 # heki.toml
@@ -308,7 +308,7 @@ app/sync.py:10:16: EFF106 (lock-or-tx-held-across-io) [warning, heuristic] `refr
   = related: app/sync.py:10:16: `refresh` calls `requests.get`
   = help: make the request before taking the lock and hold it only for the update
 
-Checked 2 file(s) (3 function(s)) with 9 rule(s) for changes to objects other code holds and blocking calls and other side effects: no errors, 1 warning(s) (1 heuristic).
+Checked 2 file(s) (3 function(s)) with 12 rule(s) for changes to objects other code holds, blocking calls and other side effects, slow pandas and NumPy building, and slow code in loops: no errors, 1 warning(s) (1 heuristic).
 ...
 ```
 

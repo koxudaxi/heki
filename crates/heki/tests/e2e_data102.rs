@@ -405,8 +405,9 @@ fn a_default_run_reports_nothing_of_the_pair() {
             .all(|d| !d["rule_code"].as_str().unwrap().starts_with("DATA10")),
         "{stdout}"
     );
-    // `ALL` never takes the opt-in pair either.
+    // `ALL` runs the pair and withholds its reports, which are heuristic.
     assert!(found(&p, &["--select", "ALL"]).is_empty());
+    assert!(!found(&p, &["--select", "ALL", "--heuristic"]).is_empty());
 }
 
 /// Values whose kind is fixed at the site: narrowed by a test or a pattern, declared, compared

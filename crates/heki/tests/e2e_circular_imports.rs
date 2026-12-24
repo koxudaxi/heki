@@ -148,7 +148,7 @@ fn a_per_file_ignore_silences_one_files_report_only() {
     assert_eq!(reports(&p), ["pkg/b.py:1 [pkg.a.helper_a] pkg.a"]);
 }
 
-/// `--select ALL` and a prefix never run the opt-in rule.
+/// `--select ALL` and a prefix never run an experimental rule.
 #[test]
 fn only_its_code_selects_the_rule() {
     let p = h7();

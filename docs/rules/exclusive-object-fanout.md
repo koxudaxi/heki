@@ -12,7 +12,7 @@ An object allowing one operation at a time (`asyncio.StreamReader`, an asyncpg c
 
 !!! warning "Experimental"
 
-    Its precision is measured on a small sample of reports only. Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable and runs when its code or name is selected. See [Experimental Features](../experimental.md).
+    Its precision is measured on a small sample of reports only. Experimental features can still change in behavior or precision, or be removed, in any release, and each change is listed in the release notes. An opt-in rule that is not experimental is stable, and a prefix and `ALL` select it too. See [Experimental Features](../experimental.md).
 
 ## What it does
 Checks for an object that allows one operation at a time, used by tasks a function starts

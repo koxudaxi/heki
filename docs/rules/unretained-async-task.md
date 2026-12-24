@@ -8,7 +8,7 @@ An `asyncio.create_task` result bound to a local variable but never awaited, ret
 
 !!! note "Heuristic"
 
-    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs only when `select` or `extend-select` names its code or name. Of 13 sampled reports (round 5, 2026-12-04), 77% were right about the code. See [Rule Precision](../precision.md).
+    This rule is heuristic: a premise of its claim can be open ("What a report states" lists them), so a report can be wrong about the code. It runs when `select` or `extend-select` selects it. Its reports show when they name its code or name, and for a prefix or `ALL` with `--heuristic`. Of 13 sampled reports (round 5, 2026-12-04), 77% were right about the code. See [Rule Precision](../precision.md).
 
 ## What it does
 Checks for the result of `asyncio.create_task(...)`, `asyncio.ensure_future(...)`, or
@@ -91,4 +91,4 @@ No automatic fix.
 
 ## Options
 - `lint.extend-select = ["EFF107"]` (or `--extend-select EFF107`) enables the rule. It is
-  opt-in: selecting the `EFF` prefix does not enable it.
+  opt-in: the `EFF` prefix and `ALL` run it too, and show its reports with `--heuristic`.

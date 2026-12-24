@@ -2,7 +2,7 @@
 
 # loop-carried-concat (DATA101)
 
-Family: Data Pipelines (DATA) · Exact · Opt-in · Severity `warning` (slower code) · No automatic fix
+Family: Data Pipelines (DATA) · Exact · Default · Severity `warning` (slower code) · No automatic fix
 
 Loop-carried quadratic `pandas.concat` / `numpy.vstack` / `numpy.append` accumulation.
 
@@ -33,7 +33,7 @@ number of times, whatever the input. A list whose length constructing its instan
 `Field(max_length=3)`, also in `Annotated[...]`, or `conlist(str, max_length=3)`, a `__post_init__` raising above three items) may still grow afterwards, so a loop over it
 is reported as heuristic, not exact; an immutable field nothing rebinds after construction is not reported. A cap heki does not read as a number (a name bound more than once or imported, or a call in the `Annotated[...]` metadata of a type alias such as `Tags = Annotated[list[str], Field(max_length=3)]`) may be 16 or fewer too: a loop under it is reported as heuristic, also over an immutable field. A module constant counts by its value.
 
-Opt-in: it runs when `extend-select` names it. It has no automatic rewrite.
+Runs by default. It has no automatic rewrite.
 
 ## What a report states
 

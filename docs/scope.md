@@ -358,7 +358,7 @@ Two more cases stay quiet by design:
   reported.
 
 A file that does not parse or decode is reported (`invalid-syntax`, an exact report of no rule, as
-in Ruff: an `error`, and a `warning` in test code), a file that cannot be read is an error of the run (exit code 2), and every other file is
+in Ruff, and an `error`), a file that cannot be read is an error of the run (exit code 2), and every other file is
 checked as usual. A file that does not parse cannot run either, so heki assumes nothing it would
 do: it calls nothing, defines no subclass, and patches no `builtins`. Its module still owns its
 name: `import requests` reaches a project's own `requests.py`, and while that file does not
@@ -843,7 +843,9 @@ in order:
    belongs in a linter such as Ruff.
 4. **Does it need at least one of the proofs below?** Only then is it a heki rule.
 
-A heki rule is measured on a corpus and reviewed by hand before it is enabled by default. Where
+A heki rule is measured on a corpus and reviewed by hand before it is enabled by default. It then
+has to be worth failing a pull request for: it is exact, and its reports do real harm often enough
+or have a safe fix that is faster for every input ([Rule Precision](precision.md)). Where
 another tool covers part of it, heki keeps only the rest (`EFF107` and Ruff's `RUF006`). An idea
 from another language's tools goes through the same questions, and joins with counts on a corpus,
 real harm in the reports, and no false exact claim.

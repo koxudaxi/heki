@@ -353,7 +353,6 @@ fn fix_and_diff_use_the_disk_result_and_never_cache_unwritten_edits() {
     let p = Project::new("cache_fix");
     let original = "def build(items):\n    result = []\n    for item in items:\n        result = result + [item]\n    return result\n";
     p.write("build.py", original);
-    // `OPT101` is opt-in: every run names it.
     let run = |args: &[&str]| {
         check(
             &p.dir,

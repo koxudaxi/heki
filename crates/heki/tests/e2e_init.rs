@@ -369,8 +369,9 @@ fn the_proposed_keys_are_commented_out_and_hold_once_uncommented() {
     }
     // `heki check` reports what it reported before. heki is set up in the project now, so the
     // run no longer points to `heki recommend`.
-    let recommend = "Next: `heki recommend` lists the rules worth turning on here and the \
-                     parameter types the code already keeps.\n";
+    let recommend = "Next: `heki check --select ALL` also runs the opt-in rules. `heki recommend` \
+                     lists the ones worth turning on here and the parameter types the code already \
+                     keeps.\n";
     let (code, stdout, stderr) = before;
     assert!(stderr.ends_with(recommend), "{stderr}");
     let stderr = stderr.replace(recommend, "");

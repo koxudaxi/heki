@@ -7,9 +7,9 @@ must prove.
 ## Fix commands
 
 ```console
-$ heki check --extend-select OPT101,OPT102 --diff # preview (exit code 1 when something would change)
-$ heki check --extend-select OPT101,OPT102 --fix  # apply the safe fixes of the rules that run
-$ heki check --fix --extend-select OPT110        # the proven-safe OPT110 rewrites
+$ heki check --diff                              # preview (exit code 1 when something would change)
+$ heki check --fix                               # apply the safe fixes of the rules that run
+$ heki check --fix --extend-select OPT110        # the proven-safe OPT110 rewrites too
 $ heki check --fix --unsafe-fixes                # also the unsafe fixes
 ```
 
@@ -17,18 +17,18 @@ $ heki check --fix --unsafe-fixes                # also the unsafe fixes
   rewrite heki proves safe has a safe fix, and it is [exact](precision.md#certifications) only
   when its other premises hold too: an `OPT120` report in a `while` loop is heuristic even when
   its rewrite is proven safe, because the loop's trip count is open.
-- Every `OPT` rule is opt-in: it runs, and `--fix` applies its fixes, when `select` or
-  `extend-select` names it. A run without a selection applies none of them. The rewrites of
-  `OPT101` and `OPT102` are faster for every input, so a project that wants them names the two
-  rules in `extend-select`.
+- `OPT101` and `OPT102` run by default, and `--fix` applies their rewrites, which are faster for
+  every input. On mature code it often finds none to apply.
 - The size-dependent rules (`OPT103`, `OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130`) are
-  exact too, but the loops they report were rarely large enough to matter
-  ([Rule precision](precision.md#certifications)).
+  exact too, but opt-in: the loops they report were rarely large enough to matter
+  ([Rule precision](precision.md#certifications)). `select` or `extend-select` runs them.
 - `--fix` applies the safe fixes of every rule that runs. Selecting a size-dependent rule with a
   rewrite (`OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130`, but not `OPT103`, which has no
   rewrite) is the call that its rewrites pay off: with `--fix` its proven rewrites apply in every
   function outside test code, which `relax-slowdown-in-tests = false` includes (with `--diff`,
-  they are shown), also over a loop whose trip count the data does not decide. A report whose
+  they are shown). A prefix (`OPT`) or `ALL` shows only the exact reports, and so rewrites only
+  the loops whose trip count the data decides. With the rule's code or name, or `--heuristic`, the
+  proven rewrites of the other loops apply too. A report whose
   rewrite is not proven has no fix and stays as it is. After the fixes, the run lists their
   reports it could not rewrite, each with the obligation that blocks it.
 - [`lint.unfixable`](configuration.md#rule-selection-toolhekilint) names rules whose fixes
@@ -85,7 +85,7 @@ containers can differ in it.
 
 | Profitability | Rules | Certainty | Applied by |
 | ------------- | ----- | --------- | ---------- |
-| Unconditional (faster from the first iteration) | `OPT101`, `OPT102` | exact (the proven reports) | `heki check --fix` with the rule selected |
+| Unconditional (faster from the first iteration) | `OPT101`, `OPT102` | exact (the proven reports) | `heki check --fix` |
 | Size-dependent | `OPT110`, `OPT111`, `OPT120`, `OPT121`, `OPT130` | exact (the proven reports over a loop the data sizes) | `heki check --fix` with the rule selected |
 | Size-dependent, no rewrite | `OPT103`, `OPT112`, `OPT113` | `OPT103` exact (the proven reports over a loop the data sizes), `OPT113` exact (its exact tier; a join on `==` or on `in` against the inner item, where no project subclass of a container the join reads defines the method it calls), `OPT112` heuristic | none: suggestion only |
 

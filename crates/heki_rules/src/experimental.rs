@@ -9,7 +9,7 @@ use serde::Serialize;
 /// What being experimental means, as `heki rule` and the documentation say it.
 pub const EXPERIMENTAL_POLICY: &str = "Experimental features can still change in behavior or \
     precision, or be removed, in any release, and each change is listed in the release notes. An \
-    opt-in rule that is not experimental is stable and runs when its code or name is selected.";
+    opt-in rule that is not experimental is stable, and a prefix and `ALL` select it too.";
 
 /// How an entry names its target.
 #[derive(

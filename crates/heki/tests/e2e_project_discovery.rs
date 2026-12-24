@@ -477,7 +477,6 @@ fn a_typing_stub_importing_builtins_patches_nothing() {
         "def build(items):\n    xs = list()\n    for item in items:\n        xs = xs + [item]\n    return xs\n",
     )
     .write("m.pyi", "import builtins\n\n\ndef f(x: builtins.str) -> None: ...\n");
-    // `OPT101` is opt-in: the runs name it.
     let concise = || {
         p.check(&["--output-format", "concise", "--extend-select", "OPT101"])
             .1
@@ -508,7 +507,6 @@ fn a_file_that_does_not_parse_is_reported_and_the_others_are_checked() {
             "import builtins\nbuiltins.list = tuple\nprint \"done\"\n",
         );
     std::fs::write(p.dir.join("pkg/bytes.py"), b"x = '\xff'\n").unwrap();
-    // `OPT101` is opt-in: every run names it.
     let check = |args: &[&str]| p.check(&[&["--extend-select", "OPT101"][..], args].concat());
     let (code, stdout, stderr) = check(&["--output-format", "concise"]);
     assert_eq!(code, 1, "{stderr}");

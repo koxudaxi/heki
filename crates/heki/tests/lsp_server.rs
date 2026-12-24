@@ -13,7 +13,7 @@ use std::process::Command;
 const UTIL: &str = "def helper():\n    return 1\n";
 const API: &str = "from pkg.util import helper\n\n\nasync def handler():\n    helper()\n\n\ndef build(items):\n    x = []\n    for i in items:\n        x = x + [i]\n    return x\n";
 
-/// A project configuration that selects `OPT101`, an opt-in rule whose reports carry the rewrite
+/// A project configuration that selects `OPT101`, a rule whose reports carry the rewrite
 /// the code actions offer.
 const SELECTS_OPT101: &str =
     "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"OPT101\"]\n";

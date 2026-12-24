@@ -190,15 +190,13 @@ fn project(name: &str) -> Project {
     p
 }
 
-/// The reports of every rule (`MUT108` runs only when named) in `path`, as
+/// The reports of every rule that is not experimental in `path`, as
 /// `(function, code, certainty)`.
 fn reports(p: &Project, path: &str) -> BTreeSet<(String, String, String)> {
     let (_, out, err) = p.heki(&[
         "check",
         "--select",
         "ALL",
-        "--extend-select",
-        "MUT108",
         "--heuristic",
         "--output-format",
         "json",

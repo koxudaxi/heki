@@ -64,11 +64,10 @@ pub fn least_time_below<T: PartialEq + std::fmt::Debug>(
 pub const SIZE_DEPENDENT_RULES: &str = "OPT110,OPT111,OPT120,OPT121,OPT130";
 
 /// The opt-in rules a run meant to take every analysis names: the heuristic rules `MUT118`,
-/// `EFF117`, `EFF118` and `OPT112`, the other `OPT` rules, whose Soundness-lane walks the shapes
-/// bound too, and `DATA101`. An opt-in rule runs only when selected; `--heuristic` runs none of
-/// them.
-pub const WALKING_OPT_IN_RULES: &str = "MUT118,EFF117,EFF118,OPT112,OPT101,OPT102,OPT103,OPT110,\
-                                        OPT111,OPT113,OPT120,OPT121,OPT130,DATA101";
+/// `EFF117`, `EFF118` and `OPT112`, and the other opt-in `OPT` rules, whose Soundness-lane walks
+/// the shapes bound too. An opt-in rule runs only when selected; `--heuristic` runs none of them.
+pub const WALKING_OPT_IN_RULES: &str = "MUT118,EFF117,EFF118,OPT112,OPT103,OPT110,OPT111,OPT113,\
+                                        OPT120,OPT121,OPT130";
 
 /// Makes `dir` the top of a Git working tree, as `git init` leaves it: a `.git` directory with
 /// `HEAD`, `objects`, and `refs`.
