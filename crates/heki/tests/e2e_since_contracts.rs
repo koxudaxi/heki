@@ -871,6 +871,96 @@ fn a_shared_report_counts_for_each_contract_only_what_it_finds() {
     );
 }
 
+/// A run after an edit that only moves lines takes the reports of the file from the judgment an
+/// earlier run kept, for the rules that judge over the whole index.
+#[test]
+fn a_new_violation_stays_new_in_a_kept_judgment() {
+    let owners = |kind: &str, member: &str, allowed: &str| {
+        format!(
+            "[[{kind}]]\nname = \"wall\"\ntargets = [\"shop.order.Order.{member}\"]\n{allowed} = [\"shop.order.*\"]\nunresolved = \"report\"\n"
+        )
+    };
+    let writes = owners("write-owners", "status", "allowed-writers");
+    let reads = owners("read-owners", "status", "allowed-readers");
+    let calls = owners("call-owners", "pay", "allowed-callers");
+    let mirror = "[[walk-mirrors]]\nname = \"wall\"\nhome = \"shop.order.total\"\nmirrors = [\"shop.admin.run\"]\n";
+    let effect = "[[effect-boundaries]]\nname = \"wall\"\nscopes = [\"shop.admin\"]\nforbid-reads = [\"shop.order.Order.status\"]\n";
+    let import = "[[import-boundaries]]\nname = \"wall\"\nimporters = [\"shop.admin\"]\nforbid-imports = [\"shop.web\"]\n";
+    let order = "\
+class Order:
+    def __init__(self) -> None:
+        self.status = 0
+
+    def pay(self) -> None:
+        pass
+
+
+def total(doc):
+    return doc.get(\"a\"), doc.get(\"b\")
+";
+    let args = "check --since HEAD --fail-on warning --output-format concise";
+    let args: Vec<&str> = args.split(' ').collect();
+    for (code, settings, violation) in [
+        (
+            "MUT201",
+            &*writes,
+            "def run(order: Order):\n    order.status = 1\n",
+        ),
+        (
+            "MUT203",
+            &reads,
+            "def run(order: Order):\n    return order.status\n",
+        ),
+        (
+            "MUT204",
+            &calls,
+            "def run(order: Order):\n    order.pay()\n",
+        ),
+        ("MUT205", &writes, "def run(order):\n    order.status = 1\n"),
+        (
+            "MUT206",
+            &reads,
+            "def run(order):\n    return order.status\n",
+        ),
+        ("MUT207", &calls, "def run(order):\n    order.pay()\n"),
+        (
+            "MUT209",
+            mirror,
+            "def run(doc):\n    return doc.get(\"a\")\n",
+        ),
+        (
+            "EFF112",
+            "[lint]\nextend-select = [\"EFF112\"]\n",
+            "def run(names: set[str]):\n    print(\", \".join(names))\n",
+        ),
+        (
+            "EFF201",
+            effect,
+            "def run(order: Order):\n    return order.status\n",
+        ),
+        ("IMP201", import, "import shop.web\n"),
+    ] {
+        let r = Repo::new(
+            &format!("kept_{code}"),
+            &[
+                ("heki.toml", settings),
+                ("shop/__init__.py", ""),
+                ("shop/web.py", ""),
+                ("shop/order.py", order),
+            ],
+        );
+        let cache = r.0.dir.join(".heki_cache");
+        let admin = format!("from shop.order import Order\n\n\n{violation}");
+        for (text, kept) in [(admin.clone(), false), (format!("{admin}# Pay.\n"), true)] {
+            r.edit(&[("shop/admin.py", &text)]);
+            let ((exit, stdout, _), way) = r.0.heki_incrementally(&cache, &args);
+            let took = way.ends_with(" 0 judgments over the whole index)");
+            assert_eq!((exit, took), (1, kept), "{code}: {way}\n{stdout}");
+            assert_eq!(stdout.matches(code).count(), 1, "{code}: {way}\n{stdout}");
+        }
+    }
+}
+
 /// Many walls around the same imports: the comparison counts what each finds and copies no report.
 #[cfg(unix)]
 #[test]

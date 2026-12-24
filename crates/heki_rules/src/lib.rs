@@ -2083,13 +2083,8 @@ impl ProjectShared {
             if cx.selection.is_enabled("EFF201") {
                 mut_rules::shared_holders(cx);
             }
-            let reports = match given {
-                Some(reports) => reports,
-                None => par::each(PROJECT_RULES, judge)
-                    .into_iter()
-                    .flatten()
-                    .collect(),
-            };
+            let judged = || par::each(PROJECT_RULES, judge).into_iter().flatten();
+            let reports = given.unwrap_or_else(|| judged().collect());
             Judged {
                 reports,
                 guarded,
@@ -2122,6 +2117,8 @@ fn recorded<T>(decls: &ProjectDecls, kept: bool, build: impl FnOnce() -> T) -> (
 fn by_file(reports: Vec<Diagnostic>) -> FxHashMap<PathBuf, Vec<Diagnostic>> {
     let mut out: FxHashMap<PathBuf, Vec<Diagnostic>> = FxHashMap::default();
     for d in reports {
+        // The cache keeps neither, and no check of a restored judgment fills them again.
+        debug_assert!(d.open_records.is_empty() && d.contract_entries.is_empty());
         out.entry(d.path.clone()).or_default().push(d);
     }
     out

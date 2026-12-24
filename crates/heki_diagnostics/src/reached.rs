@@ -16,8 +16,8 @@ pub struct Reached {
     /// those every contract finds at its place. A site counts under one report of its rule at
     /// its place: 0 where another report there counts it.
     pub sites: u32,
-    /// Those of them that the contract of the report itself finds, until `found` has them.
-    #[serde(skip)]
+    /// Those of them that the contract of the report itself finds, until `found` has them: the
+    /// cache keeps the reports of a judgment over the whole index as they are before that.
     pub own: u32,
     /// The sites each contract finds by itself, by its place in the configuration.
     pub found: BTreeMap<u32, Tally>,
