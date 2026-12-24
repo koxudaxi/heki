@@ -1,12 +1,15 @@
 //! The call sites of a module as its rules look them up: by the function they are in and by the
-//! instruction they are at.
+//! instruction they are at, and those of the project by their caller.
 
-use crate::{CheckContext, ModuleUnit};
+use crate::{CheckContext, ModuleUnit, RuleSelection, eff_rules};
 use heki_ast::Span;
 use heki_effect::resolver::is_overload;
-use heki_effect::{CallSite, func_qualname};
+use heki_effect::{CallSite, FileSummary, FuncKey, ProjectIndex, func_qualname};
+use heki_env::HekiConfig;
 use heki_ir::IrFunction;
 use rustc_hash::FxHashMap;
+use std::borrow::Cow;
+use std::path::Path;
 
 /// The call sites of one module by caller qualname and span ([`CheckContext::sites_by_span`]):
 /// a function's sites and the sites at one of its instructions are looked up, never scanned.
@@ -82,5 +85,118 @@ impl<'a> CheckContext<'a> {
                 .push(site);
         }
         out
+    }
+}
+
+/// `caller -> [(defining file, call site)]` (see [`CheckContext::sites_by_caller`]).
+pub(crate) type SitesByCaller<'a> = FxHashMap<&'a FuncKey, Vec<(&'a Path, &'a CallSite)>>;
+
+/// The call sites of every function `index` summarizes, with their file, keyed by caller, from
+/// its defining file and in source order (the IR-free call graph the contract rules walk).
+pub(crate) fn sites_by_caller(index: &ProjectIndex) -> SitesByCaller<'_> {
+    by_caller(index, |file| &file.call_sites)
+}
+
+/// The reference sites of every summarized function by caller (`FileSummary::reference_sites`),
+/// as [`sites_by_caller`] keeps the call sites.
+fn reference_sites_by_caller(index: &ProjectIndex) -> SitesByCaller<'_> {
+    by_caller(index, |file| &file.reference_sites)
+}
+
+/// The tables of the call sites and of the reference sites by caller that the checks of one
+/// state of the index read ([`CheckExtras::sites`]): built once for them, not once per check.
+#[derive(Clone)]
+pub struct SharedSites<'a> {
+    pub(crate) calls: SitesByCaller<'a>,
+    /// The call sites of the callers with [`FileSummary::callbacks`], those between the others.
+    with_callbacks: SitesByCaller<'a>,
+    references: SitesByCaller<'a>,
+}
+
+impl<'a> SharedSites<'a> {
+    /// The tables of `index`, when its checks under `config` and `selection` read them (`EFF201`
+    /// searches the effect boundaries over them).
+    pub fn of(
+        index: &'a ProjectIndex,
+        config: &HekiConfig,
+        selection: &RuleSelection,
+    ) -> Option<Self> {
+        eff_rules::judges_effect_boundaries(config, selection).then(|| Self::new(index))
+    }
+
+    fn new(index: &'a ProjectIndex) -> Self {
+        let calls = sites_by_caller(index);
+        let mut with_callbacks = by_caller(index, FileSummary::callbacks);
+        for (func, sites) in &mut with_callbacks {
+            sites.extend(calls.get(func).into_iter().flatten());
+            sites.sort_by_key(|(_, s)| s.span);
+        }
+        Self {
+            calls,
+            with_callbacks,
+            references: reference_sites_by_caller(index),
+        }
+    }
+
+    /// The calls of `func` an effect boundary follows, those a library makes for it included.
+    pub(crate) fn followed(&self, func: &FuncKey) -> &[(&'a Path, &'a CallSite)] {
+        (self
+            .with_callbacks
+            .get(func)
+            .or_else(|| self.calls.get(func)))
+        .map_or(&[], Vec::as_slice)
+    }
+
+    /// The functions `func` refers to without calling them.
+    pub(crate) fn references(&self, func: &FuncKey) -> &[(&'a Path, &'a CallSite)] {
+        self.references.get(func).map_or(&[], Vec::as_slice)
+    }
+}
+
+fn by_caller<'a>(
+    index: &'a ProjectIndex,
+    sites: impl Fn(&'a FileSummary) -> &'a [CallSite],
+) -> SitesByCaller<'a> {
+    let mut out = SitesByCaller::default();
+    for (path, file) in &index.files {
+        for site in sites(file) {
+            if index.file_of(&site.caller) == Some(path.as_path()) {
+                out.entry(&site.caller)
+                    .or_default()
+                    .push((path.as_path(), site));
+            }
+        }
+    }
+    for sites in out.values_mut() {
+        sites.sort_by_key(|(_, s)| s.span);
+    }
+    out
+}
+
+impl<'a> CheckContext<'a> {
+    /// The call sites of the index by caller ([`sites_by_caller`]): the table the checks of this
+    /// state share ([`CheckExtras::sites`]), else one built for this check.
+    pub fn sites_by_caller(&self) -> Cow<'a, SitesByCaller<'a>> {
+        match self.sites {
+            Some(shared) => Cow::Borrowed(&shared.calls),
+            None => Cow::Owned(sites_by_caller(self.index)),
+        }
+    }
+
+    /// The tables the searches of the effect boundaries read, as [`Self::sites_by_caller`].
+    pub(crate) fn searched_sites(&self) -> Cow<'a, SharedSites<'a>> {
+        match self.sites {
+            Some(shared) => Cow::Borrowed(shared),
+            None => Cow::Owned(SharedSites::new(self.index)),
+        }
+    }
+
+    /// The reference sites of every summarized function ([`reference_sites_by_caller`]), as
+    /// [`Self::sites_by_caller`] keeps the call sites.
+    pub fn reference_sites_by_caller(&self) -> Cow<'a, SitesByCaller<'a>> {
+        match self.sites {
+            Some(shared) => Cow::Borrowed(&shared.references),
+            None => Cow::Owned(reference_sites_by_caller(self.index)),
+        }
     }
 }

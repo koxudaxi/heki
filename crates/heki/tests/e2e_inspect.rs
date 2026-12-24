@@ -3223,7 +3223,7 @@ Loader.load  (pkg.users)
     sleep           pkg/users.py:15 users.fetch -> pkg/users.py:34 time.sleep
     net             pkg/users.py:15 users.fetch -> pkg/users.py:35 requests.get
     mutates-params  pkg/users.py:14 Loader._remember
-  assumes: standard-library functions outside the ecosystem catalog have no effects; a change of an object a library call returns is not seen
+  assumes: standard-library functions without an entry in the ecosystem catalog have no effects, but in modules that do I/O; a change of a library's own state, or of an object a library call returns, is not seen
 
 effects
   net (blocking) (called), 2 calls down, whenever it runs
@@ -6099,14 +6099,15 @@ fn starts_of(r: &Value) -> Vec<(String, String, bool)> {
 fn a_started_process_or_thread_makes_the_function_impure() {
     let p = Project::new("inspect_party_starts");
     p.write("m.py", STARTS);
+    // Its thread reads the output of the process.
     let r = report(&p, "m.start");
     assert_eq!(r["purity"]["verdict"], "impure", "{r:#}");
     assert_eq!(
         r["purity"]["because"],
-        json!(["thread_start", "subprocess"]),
+        json!(["thread_start", "fs", "subprocess"]),
         "{r:#}"
     );
-    assert_eq!(r["effects"].as_array().unwrap().len(), 1, "{r:#}");
+    assert_eq!(r["effects"].as_array().unwrap().len(), 2, "{r:#}");
     assert_eq!(effect(&r, "subprocess")["blocking"], false);
     let starts = &r["starts"];
     assert_eq!(
@@ -6147,7 +6148,7 @@ fn a_started_process_or_thread_makes_the_function_impure() {
     let r = report(&p, "m.watch");
     assert_eq!(
         r["purity"]["because"],
-        json!(["thread_start", "subprocess"]),
+        json!(["thread_start", "fs", "subprocess"]),
         "{r:#}"
     );
     assert_eq!(
@@ -6285,15 +6286,16 @@ fn a_started_process_or_thread_makes_the_function_impure() {
             "{symbol}: {r:#}"
         );
     }
-    // A coroutine not awaited here starts nothing yet, and what its library call does counts at
-    // the call: a caller may await it.
-    for (symbol, verdict) in [("m.adds", "pure"), ("m.spawn_later", "impure")] {
+    // A coroutine nothing reads starts nothing, and one handed back counts where it is made.
+    for (symbol, verdict, runs) in [
+        ("m.adds", "pure", None),
+        ("m.spawn_later", "impure", Some("called")),
+    ] {
         let r = report(&p, symbol);
         assert_eq!(r["purity"]["verdict"], verdict, "{symbol}: {r:#}");
-        assert!(
-            r["starts"].as_array().unwrap().is_empty(),
-            "{symbol}: {r:#}"
-        );
+        let starts = r["starts"].as_array().unwrap().iter();
+        let found: Vec<&str> = starts.map(|s| s["runs"].as_str().unwrap()).collect();
+        assert_eq!(found, Vec::from_iter(runs), "{symbol}: {r:#}");
     }
     // The object returned whole, kept in an attribute it is loaded from, or in a global. A
     // thread made by a project factory, or handed in, runs what heki does not see here.

@@ -287,9 +287,7 @@ fn shown_places(file: &heki_effect::FileSummary, source: &str) -> Vec<SitePlace>
         });
     changes.extend(tests);
     changes.sort();
-    let calls = file
-        .call_sites
-        .iter()
+    let calls = (file.followed_sites())
         .chain(&file.reference_sites)
         .map(|s| {
             let callees = s.project_callees().iter().map(|bc| bc.callee.clone());
@@ -787,8 +785,9 @@ type EcosystemView = BTreeMap<FuncKey, EcosystemFacts>;
 /// What one function calls and accesses outside the project code, without positions.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct EcosystemFacts {
-    /// Its ecosystem (Layer 2) call sites.
-    layer2: Vec<CallSite>,
+    /// Its ecosystem (Layer 2) call sites, and the calls an effect boundary follows where no
+    /// summary holds what they run ([`ProjectIndex::run_at`]).
+    calls: Vec<CallSite>,
     /// Its accesses outside the project that a contract names.
     accesses: Vec<heki_effect::ExternalAccess>,
     /// What it changes and calls that a boundary reading it reports ([`ContractReach::outside`]).
@@ -1715,14 +1714,23 @@ impl Workspace {
         let mut out = EcosystemView::new();
         let file = self.index.files.get(path);
         let unplaced = heki_ast::Span { start: 0, end: 0 };
-        for site in file
-            .into_iter()
-            .flat_map(|f| &f.call_sites)
-            .filter(|s| matches!(s.target, heki_effect::CallTarget::Layer2 { .. }))
-        {
+        // What the call only makes, and something runs later, is in no summary either.
+        let runs_later = |site: &CallSite, bc: &heki_effect::BoundCallee| {
+            (self.index.summary(&bc.callee)).is_some_and(|callee| {
+                self.index.delivery(site, callee).is_none()
+                    && self.index.run_at(site, callee).is_some()
+            })
+        };
+        let apart = |s: &&CallSite| match &s.target {
+            heki_effect::CallTarget::Layer2 { .. } => true,
+            heki_effect::CallTarget::Project(callees) => callees.iter().any(|bc| runs_later(s, bc)),
+        };
+        let sites =
+            (file.into_iter()).flat_map(|f| f.call_sites.iter().filter(apart).chain(f.callbacks()));
+        for site in sites {
             out.entry(site.caller.clone())
                 .or_default()
-                .layer2
+                .calls
                 .push(site.unplaced());
         }
         for (func, accesses) in file.into_iter().flat_map(|f| &f.external_accesses) {

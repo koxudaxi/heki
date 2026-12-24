@@ -50,18 +50,18 @@ use crate::walks;
 use crate::witness;
 use crate::{
     Access, ArgBinding, ArgOrigin, ArgTargets, AttrKeyPath, BoundCallee, CallHop, CallSite,
-    CallTarget, CallTests, CallbackBinding, CellChange, ComputedRead, ContainerParams,
-    ContractClass, Contracts, Dispatch, EffectSummary, EntryKey, ExitTests, FileSummary, FuncKey,
-    GuardSubject, GuardTest, HandedBy, HandedCallable, HandedOn, HandedState, HeldClasses,
-    Implementers, InputGuard, Items, KeptFacts, ListedCache, MayGiven, ModuleInput, MustExec,
-    NameEnds, NewArg, NewFrom, NewKind, OnEveryReturn, OptInFacts, OverrideRoles, ParamCall,
-    PerItem, ProjectDecls, RareOrigin, ReadKind, ReturnsNew, Runner, SharedLine, SharedState,
-    SharedStateFacts, SiteRole, Slot, TypedFieldReadSite, TypedFieldWriteSite, UnawaitedHandoff,
-    Unresolved, UnresolvedAccessSite, UnresolvedWriteSite, WriteKind,
+    CallTarget, CallTests, CallbackBinding, ComputedRead, ContainerParams, ContractClass,
+    Contracts, Dispatch, EffectSummary, EntryKey, ExitTests, FileSummary, FuncKey, GuardSubject,
+    GuardTest, HandedBy, HandedCallable, HandedOn, HandedState, HeldClasses, Implementers,
+    InputGuard, Items, KeptFacts, ListedCache, MayGiven, ModuleInput, MustExec, NameEnds, NewArg,
+    NewFrom, NewKind, OnEveryReturn, OptInFacts, OverrideRoles, ParamCall, PerItem, ProjectDecls,
+    RareOrigin, ReadKind, ReturnsNew, Runner, SharedLine, SharedStateFacts, SiteRole, Slot,
+    TypedFieldReadSite, TypedFieldWriteSite, UnawaitedHandoff, Unresolved, UnresolvedAccessSite,
+    UnresolvedWriteSite, WriteKind,
 };
 use crate::{ClassObjectOf, ClassOwner, ConstArg, PassedFunctions, attempts};
 use heki_ast::{Place, Span};
-use heki_ir::walk::{Answer, Budget, Closure, Def, FnShape, Join, KeySet, Or, Use, Visit, reach};
+use heki_ir::walk::{Answer, Budget, Closure, Def, FnShape, Join, KeySet, Or, Use};
 use heki_ir::{
     BasicBlock, BinOpKind, BlockId, BuiltinKind, CompareOpKind, ConstLiteral, DictEntry,
     FunctionId, FunctionKind, Inst, InstKind, IrFunction, ModuleIr, Must, NaturalLoop, PhiNode,
@@ -69,7 +69,7 @@ use heki_ir::{
 };
 use heki_kb::{
     EcosystemEntry, EffectiveEcosystemKb, EffectiveSoundnessKb, EnvironmentAccess, ExecEffectKind,
-    OffloadsTo,
+    OffloadsTo, Party,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
@@ -81,24 +81,29 @@ use std::sync::Arc;
 
 mod calls;
 mod computed_names;
-mod earlier_objects;
 mod entries;
 mod held_locks;
 mod imports;
 mod keywords;
+mod later_runs;
 mod library_calls;
+mod object_steps;
 mod objects;
 mod patch_undos;
 mod reads;
 mod references;
 mod result_caches;
 mod sentinels;
+mod shared_state;
 pub(crate) mod statements;
 mod validators;
 
 use computed_names::{Adds, ComputedName};
 use keywords::KwArg;
-use library_calls::{LibraryRun, MadeBy};
+use later_runs::Kept;
+use library_calls::{LibraryCall, MadeBy};
+use object_steps::{ObjectAt, PutsIn};
+use shared_state::{Reached, Root};
 
 /// The (value, place) pairs the store walk of `return_origins` may take per byte of a function's
 /// source, above a floor: a function past it returns objects of unknown origin.
@@ -191,12 +196,12 @@ fn offloaded_callable(
 }
 
 /// The callees of a worker and the callables they run as helpers share its execution context.
-fn run_on_worker(sites: &mut [CallSite], target: OffloadsTo, unstarted: bool) {
+fn run_on_worker(sites: &mut [CallSite], target: OffloadsTo, never_runs: bool) {
     for (i, site) in sites.iter_mut().enumerate() {
         if i == 0 || site.runner == Runner::Helper {
             site.runner = Runner::Worker;
             site.offloads_to = target;
-            site.worker_unstarted = unstarted;
+            site.never_runs = never_runs;
             bind_pickled_copies(site);
         }
     }
@@ -424,6 +429,7 @@ fn extract_module(
             loads_dynamically: function_loads_dynamically,
             modules_placed: function_places,
             mut unawaited,
+            mut callbacks,
             passed_functions,
             forwards_to,
             fresh_return,
@@ -490,6 +496,7 @@ fn extract_module(
             loads_dynamically |= facts.loads_dynamically;
             modules_placed.extend(facts.modules_placed);
             unawaited.extend(facts.unawaited);
+            callbacks.extend(facts.callbacks);
             // The class body's call indices become indices into the function's.
             let base = u32::try_from(sites.len()).unwrap_or(u32::MAX);
             let in_function = |site: CallSite| CallSite {
@@ -551,7 +558,7 @@ fn extract_module(
         if let Some(first) = file.local_functions.get(&key) {
             rebase_origin_nodes(
                 &mut summary,
-                &mut sites,
+                sites.iter_mut().chain(&mut callbacks),
                 first.return_origin_facts().nodes.len(),
             );
         }
@@ -559,6 +566,9 @@ fn extract_module(
         file.reference_sites.extend(references);
         if references_open {
             file.opt_in_tables_mut().references_open = true;
+        }
+        if !callbacks.is_empty() {
+            file.opt_in_tables_mut().callbacks.extend(callbacks);
         }
         if calls_beyond_sites {
             let functions = &mut file.opt_in_tables_mut().calls_beyond_sites;
@@ -951,16 +961,11 @@ fn append_state_changes(into: &mut EffectSummary, other: Option<&SharedStateFact
             || !o.cells.is_empty()
             || !o.changed.is_empty()
             || !o.handed.is_empty()
-            || !o.earlier.is_empty()
+            || o.outer.is_some()
     }) else {
         return false;
     };
-    let f = into.shared_state_mut();
-    f.globals |= other.globals;
-    f.cells.extend(other.cells.iter().cloned());
-    f.changed.extend(other.changed.iter().cloned());
-    f.handed.extend(other.handed.iter().cloned());
-    f.earlier.extend(other.earlier.iter().cloned());
+    into.shared_state_mut().add_body(other);
     true
 }
 
@@ -1000,7 +1005,11 @@ fn release_spare_capacity(file: &mut FileSummary) {
 
 /// Shift the origin nodes a definition refers to (in its own nodes, its returns, and its call
 /// arguments) by `offset`: the definition's nodes follow another's of the same qualname.
-fn rebase_origin_nodes(summary: &mut EffectSummary, sites: &mut [CallSite], offset: usize) {
+fn rebase_origin_nodes<'s>(
+    summary: &mut EffectSummary,
+    sites: impl Iterator<Item = &'s mut CallSite>,
+    offset: usize,
+) {
     let offset = u32::try_from(offset).unwrap_or(u32::MAX);
     let shift = |nodes: &mut Vec<u32>| {
         for n in nodes {
@@ -1017,7 +1026,6 @@ fn rebase_origin_nodes(summary: &mut EffectSummary, sites: &mut [CallSite], offs
         }
     }
     let args = sites
-        .iter_mut()
         .filter_map(CallSite::project_callees_mut)
         .flatten()
         .flat_map(|bc| &mut bc.params)
@@ -1521,6 +1529,8 @@ struct Extracted {
     modules_placed: BTreeSet<NamedModule>,
     /// [`FileSummary::unawaited_handoffs`].
     unawaited: Vec<UnawaitedHandoff>,
+    /// [`FileSummary::callbacks`].
+    callbacks: Vec<CallSite>,
     /// What calling each of [`Extractor::passed_values`] runs ([`Extractor::passed_function`]).
     passed_functions: Vec<Option<Vec<FuncKey>>>,
     /// [`Extractor::forwarded_callees`].
@@ -1934,17 +1944,21 @@ struct Extractor<'a> {
     reach: FxHashMap<VarId, Reach>,
     /// The module globals and closure cells each value may be reached from
     /// ([`Self::global_roots`]), on the function's tables and budget.
-    roots: Closure<VarId, KeySet<Root<'a>>>,
+    roots: Closure<ObjectAt<'a>, KeySet<Root<'a>>>,
     /// The shared state each value may be reached from, as far as one name
     /// ([`Self::reached_state`]).
-    global_reach: Closure<VarId, Reached>,
-    /// The calls each value is reached from the result of ([`Self::earlier_objects`]).
-    returned_by: Closure<VarId, KeySet<Span>>,
+    global_reach: Closure<ObjectAt<'a>, Reached>,
+    /// What the function puts in the objects it holds ([`Self::puts`]).
+    puts_in: OnceCell<PutsIn<'a>>,
     /// The changes of objects [`Self::change_object`] recorded: the value, the span, and how
     /// many changes of shared state were recorded before it ([`Self::add_object_changes`]).
     /// The last part is the shared state the object was found to be reached from when the
     /// change was recorded, which a change the walk of the changes does not finish keeps.
-    object_changes: Vec<(VarId, Span, usize, Reached)>,
+    object_changes: Vec<shared_state::ObjectChange<'a>>,
+    /// Those a reader of every object older than the call asks for: the object and the span.
+    outer_changes: Vec<(ObjectAt<'a>, Span)>,
+    /// By variable that nested functions read, its position and what it holds ([`Self::cells`]).
+    held_in_cells: OnceCell<Vec<(usize, u8, crate::GivenState)>>,
     /// The ways each mapping a call reads the entries of may be built, by its copy root
     /// ([`Self::mapping`]).
     mappings: RefCell<FxHashMap<VarId, keywords::Ways>>,
@@ -1954,6 +1968,8 @@ struct Extractor<'a> {
     /// [`Self::mapping`], [`Self::element_paths`], [`Self::entry_params`]) and of the mapping
     /// entries calls bind ([`Self::keyword_ways`]).
     walk_budget: Budget,
+    /// The budget of the walks for every object older than the call.
+    outer_budget: Budget,
     /// One allowance for expanding held getter names and keys at all their uses.
     getter_budget: OnceCell<Budget>,
     /// Bytes of parameter paths copied out of the shared walk into receiver origins.
@@ -2087,6 +2103,8 @@ struct Extractor<'a> {
     /// they return (`OptInTables::unawaited_handoffs`), with
     /// [`OptInFacts::unawaited_handoffs`].
     unawaited: Vec<UnawaitedHandoff>,
+    /// The function's sites of [`FileSummary::callbacks`].
+    callbacks: Vec<CallSite>,
     /// The arguments of the function's calls whose functions a scope of an effect boundary
     /// selects ([`Extracted::passed_functions`]).
     passed_values: Vec<VarId>,
@@ -2562,11 +2580,14 @@ impl<'a> Extractor<'a> {
             reach: FxHashMap::default(),
             roots: Closure::new(),
             global_reach: Closure::new(),
-            returned_by: Closure::new(),
+            puts_in: OnceCell::new(),
             object_changes: Vec::new(),
+            outer_changes: Vec::new(),
+            held_in_cells: OnceCell::new(),
             mappings: RefCell::default(),
             unstored: RefCell::default(),
             walk_budget: Budget::of_function("summary::walks", f),
+            outer_budget: Budget::of_function("summary::outer_state", f),
             getter_budget: OnceCell::new(),
             receiver_paths: OnceCell::new(),
             getter_items: FxHashMap::default(),
@@ -2621,6 +2642,7 @@ impl<'a> Extractor<'a> {
             modules_placed: BTreeSet::new(),
             import_handlers: OnceCell::new(),
             unawaited: Vec::new(),
+            callbacks: Vec::new(),
             passed_values: Vec::new(),
             forwarding: false,
             pending_starts: Vec::new(),
@@ -4086,305 +4108,6 @@ impl<'a> Extractor<'a> {
         self.reach.get(&var).copied().unwrap_or_default()
     }
 
-    /// The module globals and closure cells the object `var` holds may be reached from: the
-    /// loads of globals and of the enclosing functions' variables (in the module body, the values
-    /// it binds to the module's names) it is reached from along the steps of [`Self::reach`];
-    /// open past the function's budget.
-    fn global_roots(&self, var: VarId) -> Answer<std::rc::Rc<KeySet<Root<'a>>>> {
-        let own = |v: VarId| self.own_roots(v);
-        let sources = |v: VarId, out: &mut Vec<VarId>| self.root_sources(v, |s| out.push(s));
-        self.roots.ask(&self.walk_budget, var, own, sources)
-    }
-
-    /// The roots of [`Self::global_roots`] the value `v` itself is: the load of a global or of
-    /// an enclosing function's variable, and in the module body a value bound to a module name.
-    fn own_roots(&self, v: VarId) -> KeySet<Root<'a>> {
-        let f = self.f;
-        let shape = self.shape;
-        let mut roots = KeySet::new();
-        if let Some(inst) = shape.inst(v) {
-            if let Some((_, name)) = self.global_load(&inst.kind) {
-                roots.insert(Root::Global(name));
-            } else if let InstKind::LoadDeref { name, .. } = &inst.kind {
-                roots.insert(Root::Cell(name));
-            }
-        }
-        if f.is_module_body {
-            for u in shape.readers(v) {
-                if let Use::Inst(b, i) = *u
-                    && let InstKind::StoreGlobal { name, value } =
-                        &f.block(b).insts[i as usize].kind
-                    && *value == v
-                {
-                    roots.insert(Root::Global(name));
-                }
-            }
-        }
-        roots
-    }
-
-    /// The values the object of `v` is reached from in one step of [`Self::reach`], each
-    /// given to `source`.
-    fn root_sources(&self, v: VarId, mut source: impl FnMut(VarId)) {
-        let f = self.f;
-        match self.shape.def(v) {
-            Def::Inst(b, i) => reached_through(&f.block(b).insts[i as usize].kind)
-                .filter(|(dst, _)| *dst == v)
-                .into_iter()
-                .for_each(|(_, src)| source(src)),
-            Def::Phi(b, i) => {
-                (f.block(b).phis[i as usize].incoming.iter()).for_each(|(_, v)| source(*v))
-            }
-            Def::Param | Def::None => {}
-        }
-    }
-
-    /// The shared state the object `var` holds may be reached from ([`Reached`]): the question
-    /// of [`Self::global_roots`] kept to one name, so that no value keeps a set of names. A
-    /// closure cell whose owner heki cannot find counts as a module global
-    /// ([`Self::cell_state`]). Past the function's budget, more than one state with a module
-    /// global among them.
-    fn reached_state(&self, var: VarId) -> Reached {
-        let own = |v: VarId| {
-            let mut reached = Reached::None;
-            for root in self.own_roots(v).iter() {
-                reached.join(&Reached::One(self.root_state(*root)));
-            }
-            reached
-        };
-        let sources = |v: VarId, out: &mut Vec<VarId>| self.root_sources(v, |s| out.push(s));
-        (self.global_reach.ask(&self.walk_budget, var, own, sources))
-            .map(|reached| (*reached).clone())
-            .open_means(Reached::Many { global: true })
-    }
-
-    /// The shared state of the root `root` ([`Self::shared_states`]).
-    fn root_state(&self, root: Root<'_>) -> SharedState {
-        match root {
-            Root::Global(name) => SharedState::Global(name.to_owned()),
-            Root::Cell(name) => self.cell_state(name, false),
-        }
-    }
-
-    /// A change, at `span`, of state that outlives the call.
-    fn change_state(&mut self, state: SharedState, span: Span) {
-        if !self.opt_in.shared_state {
-            return;
-        }
-        if matches!(state, SharedState::Global(_)) {
-            self.effect_point(raises::Targets {
-                globals: true,
-                ..raises::Targets::default()
-            });
-        }
-        let f = self.summary.shared_state_mut();
-        match &state {
-            SharedState::Global(_) => f.globals = true,
-            SharedState::Cell(cell) => f.cells.push(cell.clone()),
-        }
-        f.changed.push((state, span));
-    }
-
-    /// A change of the module global `name` or of its object.
-    fn change_global(&mut self, name: &str, span: Span) {
-        self.change_state(SharedState::Global(name.to_owned()), span);
-    }
-
-    /// Rebinding or deleting the module global `name`: a change of shared state, except in the
-    /// module body, whose bindings define the module's names.
-    fn bind_global(&mut self, name: &str, span: Span) {
-        if !self.f.is_module_body {
-            self.change_global(name, span);
-            let module = self.key.module.clone();
-            self.namespace_access(&module, name, AccessKind::NamespaceWrite(None), span);
-        }
-    }
-
-    /// A change of the closure cell of the enclosing functions' variable `name`: rebinding it
-    /// (`rebinds`) or changing its object in place. A cell whose owner heki cannot find counts
-    /// as a module global.
-    fn change_cell(&mut self, name: &str, rebinds: bool, span: Span) {
-        let state = self.cell_state(name, rebinds);
-        self.change_state(state, span);
-    }
-
-    /// The shared state of the enclosing functions' variable `name` ([`Self::change_cell`]).
-    fn cell_state(&self, name: &str, rebinds: bool) -> SharedState {
-        self.cell_owner(name)
-            .map_or(SharedState::Global(name.to_owned()), |owner| {
-                SharedState::Cell(CellChange {
-                    owner,
-                    name: name.to_owned(),
-                    rebinds,
-                })
-            })
-    }
-
-    /// The shared state the object `var` holds may be reached from: each module global and
-    /// closure cell, or, when the walk is open past its budget, a module global whose name is not
-    /// known (an empty name).
-    fn shared_states(&self, var: VarId) -> Vec<SharedState> {
-        match self.global_roots(var) {
-            Answer::Known(roots) => roots.iter().map(|root| self.root_state(*root)).collect(),
-            Answer::Open => vec![SharedState::Global(String::new())],
-        }
-    }
-
-    /// The enclosing function whose variable `name` is (the nearest one whose nested functions
-    /// capture it), by qualname.
-    fn cell_owner(&self, name: &str) -> Option<String> {
-        self.cx
-            .ir()
-            .enclosing_functions(self.f)
-            .map(func_qualname)
-            .find(|outer| self.cx.captures(outer, name))
-            .map(str::to_owned)
-    }
-
-    /// The shared state the call at `site` hands to its project callee `callee`: the receiver
-    /// `recv` (parameter 0) and the arguments `bound` (parameter, variable).
-    fn handed(
-        &self,
-        site: Span,
-        callee: usize,
-        recv: Option<VarId>,
-        bound: &[(u8, VarId)],
-    ) -> Vec<HandedState> {
-        let args = recv
-            .map(|r| (0, r))
-            .into_iter()
-            .chain(bound.iter().copied());
-        args.flat_map(|(param, var)| {
-            self.shared_states(var)
-                .into_iter()
-                .map(move |state| HandedState {
-                    site,
-                    callee,
-                    param,
-                    state,
-                })
-        })
-        .collect()
-    }
-
-    /// The module globals the call hands its project callee `callee` (`key`, `decl`, whose
-    /// first positional argument binds parameter `offset`) through the defaults `globals` that
-    /// name them ([`ProjectDecls::default_globals`]): a default is evaluated once, where the
-    /// function is defined, so a call leaving its parameter unbound hands the global itself. A
-    /// global of another module is named with that module (`pkg.m._seen`).
-    fn handed_defaults(
-        &self,
-        call: &Call<'_>,
-        (key, decl, offset): (&FuncKey, &FunctionDecl, usize),
-        callee: usize,
-        passing: &Bindings<'_>,
-        globals: &[(u8, Box<str>)],
-    ) -> Vec<HandedState> {
-        let own = key.module == self.cx.module_name();
-        passing
-            .unbound_defaults(call, decl, offset, globals)
-            .map(|(param, name)| HandedState {
-                site: call.span,
-                callee,
-                param,
-                state: SharedState::Global(if own {
-                    name.to_owned()
-                } else {
-                    format!("{}.{name}", key.module)
-                }),
-            })
-            .collect()
-    }
-
-    /// A change of the object `var` holds, at `span`: a change of the global or closure cell it
-    /// is reached from, if any. Whether it changes a module global is known here, where its
-    /// effect point is ([`Self::reached_state`]). Which states it changes is found once the
-    /// body is read ([`Self::add_object_changes`]).
-    fn change_object(&mut self, var: VarId, span: Span) {
-        if !self.opt_in.shared_state {
-            return;
-        }
-        self.note_earlier_change(var, span);
-        let reached = self.reached_state(var);
-        if reached.global() {
-            self.effect_point(raises::Targets {
-                globals: true,
-                ..raises::Targets::default()
-            });
-            self.summary.shared_state_mut().globals = true;
-        }
-        let before = (self.summary.shared_state.as_ref()).map_or(0, |f| f.changed.len());
-        self.object_changes.push((var, span, before, reached));
-    }
-
-    /// The changes of shared state of the objects [`Self::change_object`] recorded: each module
-    /// global and closure cell an object may be reached from ([`Self::shared_states`]), with
-    /// the span of the first change that reaches it, which is the change of it
-    /// [`SharedStateFacts::normalize`] keeps. One walk over the changes in the order of their
-    /// spans visits each value once: a value an earlier change reached was changed there
-    /// first, and so was each value it is reached from. Each change of state goes where its
-    /// object change was recorded among the other changes of state, which decides the change
-    /// `normalize` keeps of two at one start. Past the budget, each change the walk did not
-    /// finish keeps the state it was found to reach when it was recorded ([`Reached::states`]).
-    fn add_object_changes(&mut self) {
-        let mut changes = std::mem::take(&mut self.object_changes);
-        changes.sort_by_key(|&(_, span, ..)| span.start);
-        let mut found: Vec<(usize, SharedState, Span)> = Vec::new();
-        let mut current = 0;
-        let next = |node: ChangeNode, out: &mut Vec<ChangeNode>| match node {
-            ChangeNode::Change(i) => out.push(ChangeNode::Value(changes[i].0)),
-            ChangeNode::Value(v) => self.root_sources(v, |s| out.push(ChangeNode::Value(s))),
-        };
-        let visit = |node: ChangeNode| {
-            match node {
-                ChangeNode::Change(i) => current = i,
-                ChangeNode::Value(v) => {
-                    let (_, span, before, _) = changes[current];
-                    let roots = self.own_roots(v);
-                    let states = roots.iter().map(|root| self.root_state(*root));
-                    found.extend(states.map(|state| (before, state, span)));
-                }
-            }
-            Visit::<()>::Expand
-        };
-        let starts = (0..changes.len()).map(ChangeNode::Change);
-        let done = match reach(&self.walk_budget, starts, next, visit) {
-            Answer::Known(_) => changes.len(),
-            Answer::Open => current,
-        };
-        found.extend(
-            (changes[done..].iter()).flat_map(|(_, span, before, reached)| {
-                (reached.states()).map(move |state| (*before, state, *span))
-            }),
-        );
-        if found.is_empty() {
-            return;
-        }
-        found.sort_by_key(|&(before, ..)| before);
-        let f = self.summary.shared_state_mut();
-        // A change kept as more than one closure cell reads as a module global.
-        f.globals |= (found.iter()).any(|(_, state, _)| matches!(state, SharedState::Global(_)));
-        f.cells
-            .extend(found.iter().filter_map(|(_, state, _)| match state {
-                SharedState::Cell(cell) => Some(cell.clone()),
-                SharedState::Global(_) => None,
-            }));
-        // A recorded object change goes before the change of state that was recorded at its
-        // count of changes.
-        let mut all: Vec<(usize, (SharedState, Span))> = (std::mem::take(&mut f.changed))
-            .into_iter()
-            .enumerate()
-            .map(|(i, change)| (2 * i + 1, change))
-            .chain(
-                found
-                    .into_iter()
-                    .map(|(before, state, span)| (2 * before, (state, span))),
-            )
-            .collect();
-        all.sort_by_key(|&(order, _)| order);
-        f.changed = all.into_iter().map(|(_, change)| change).collect();
-    }
-
     /// [`EffectSummary::new_cells`]: the captured variables every assignment of which binds a
     /// new container (a display, or a copy of one).
     fn find_new_cells(&mut self) {
@@ -5140,6 +4863,9 @@ impl<'a> Extractor<'a> {
         if self.contracts.is_some_and(|c| c.walks()) {
             self.summary.walks = self.walk_facts();
         }
+        // Both read the callees, which the iterations take.
+        self.add_object_changes();
+        self.give_back();
         self.iterations();
         if self.opt_in.iterations {
             let site_spans: FxHashSet<Span> = self.sites.iter().map(|s| s.span).collect();
@@ -5183,7 +4909,6 @@ impl<'a> Extractor<'a> {
         let drops = (self.guards).own_drops(&self.guard_inputs());
         self.summary.drops = (!drops.is_empty()).then(|| Box::new(drops));
         self.summary.refresh_typed_field_writes(self.key);
-        self.add_object_changes();
         if let Some(state) = &mut self.summary.shared_state {
             Arc::make_mut(state).normalize();
         }
@@ -5210,6 +4935,7 @@ impl<'a> Extractor<'a> {
             loads_dynamically: self.loads_dynamically,
             modules_placed: self.modules_placed,
             unawaited: self.unawaited,
+            callbacks: self.callbacks,
             passed_functions,
             forwards_to,
             fresh_return,
@@ -6495,13 +6221,10 @@ impl<'a> Extractor<'a> {
         let callees: Vec<BoundCallee> = match callee {
             Callee::Project(keys, binds) => keys
                 .into_iter()
-                .map(|callee| BoundCallee {
-                    params: receiver
-                        .iter()
-                        .filter(|_| binds && binds_self(&callee))
-                        .cloned()
-                        .collect(),
-                    callee,
+                .map(|callee| {
+                    let receiver = receiver.iter().filter(|_| binds && binds_self(&callee));
+                    let params = receiver.cloned().collect();
+                    BoundCallee::new(callee, params)
                 })
                 .collect(),
             _ => Vec::new(),
@@ -7020,20 +6743,17 @@ impl<'a> Extractor<'a> {
         for (c, call) in self.project_calls.iter().enumerate() {
             let site = &self.sites[call.site];
             for &(span, depth, at) in &iterated[c] {
-                extra.push((
-                    role_site(site, SiteRole::Iterate, span, depth, None),
-                    Some(at),
-                ));
+                let runs = role_site(site, SiteRole::Iterate, span, depth, None);
+                extra.push((runs, Some(at)));
             }
             if returned[c] {
-                extra.push((
-                    role_site(site, SiteRole::Return, site.span, site.loop_depth, None),
-                    None,
-                ));
+                let runs = role_site(site, SiteRole::Return, site.span, site.loop_depth, None);
+                extra.push((runs, None));
             }
         }
         // Coroutines awaited after they are made (`pending = work(); ...; await pending`): the
         // body runs at the `await`, as for `await work()`.
+        let mut awaited = vec![false; self.project_calls.len()];
         for bb in &f.blocks {
             for (index, inst) in bb.insts.iter().enumerate() {
                 let InstKind::Await { value, .. } = &inst.kind else {
@@ -7042,17 +6762,11 @@ impl<'a> Extractor<'a> {
                 for c in calls_in(&flow.expand_steps(&[*value])) {
                     let site = &self.sites[self.project_calls[c].site];
                     if !site.is_awaited {
+                        awaited[c] = true;
                         let depth = self.shape.loop_depth(bb.id);
-                        extra.push((
-                            role_site(
-                                site,
-                                SiteRole::Call,
-                                inst.span,
-                                depth,
-                                Some((true, false, false)),
-                            ),
-                            Some((bb.id, index)),
-                        ));
+                        let flags = Some((true, false, false));
+                        let runs = role_site(site, SiteRole::Call, inst.span, depth, flags);
+                        extra.push((runs, Some((bb.id, index))));
                     }
                 }
             }
@@ -7085,6 +6799,8 @@ impl<'a> Extractor<'a> {
         for c in calls_in(&flow.roots_of_any(&entering)) {
             self.sites[self.project_calls[c].site].enters_result = true;
         }
+        // The calls whose result is passed to a project call.
+        let mut passed = vec![false; self.project_calls.len()];
         // Results passed to a project call (`consume(rows())`, `chunked(rows(), 100)`).
         for (x, call) in self.project_calls.iter().enumerate() {
             let mut via_by_arg: Vec<(VarId, Vec<(FuncKey, u8)>)> = Vec::new();
@@ -7102,6 +6818,7 @@ impl<'a> Extractor<'a> {
                     .into_iter()
                     .filter(|&y| y != x)
                 {
+                    passed[y] = true;
                     let y_site = &self.sites[self.project_calls[y].site];
                     // Already iterated right there (a 3.11 comprehension frame `__comp_<id>(it)`).
                     if !iterated[y].iter().any(|(s, _, _)| *s == x_site.span) {
@@ -7117,10 +6834,8 @@ impl<'a> Extractor<'a> {
                             x_site.drives_coroutine_manually,
                             x_site.enters_result,
                         ));
-                        extra.push((
-                            role_site(y_site, role, x_site.span, x_site.loop_depth, flags),
-                            Some(call.at),
-                        ));
+                        let runs = role_site(y_site, role, x_site.span, x_site.loop_depth, flags);
+                        extra.push((runs, Some(call.at)));
                     }
                     for &(span, depth, at) in &iterated[x] {
                         let role = SiteRole::Through {
@@ -7128,7 +6843,8 @@ impl<'a> Extractor<'a> {
                             iterated: true,
                             returned: false,
                         };
-                        extra.push((role_site(y_site, role, span, depth, None), Some(at)));
+                        let runs = role_site(y_site, role, span, depth, None);
+                        extra.push((runs, Some(at)));
                     }
                     // A returned adapter iterates its input where the caller's result is
                     // iterated.
@@ -7138,12 +6854,23 @@ impl<'a> Extractor<'a> {
                             iterated: true,
                             returned: true,
                         };
-                        extra.push((
-                            role_site(y_site, role, x_site.span, x_site.loop_depth, None),
-                            None,
-                        ));
+                        let runs = role_site(y_site, role, x_site.span, x_site.loop_depth, None);
+                        extra.push((runs, None));
                     }
                 }
+            }
+        }
+        // A coroutine, a generator or a context manager a call only makes runs where another site
+        // says, or, when nothing reads it, nowhere.
+        for (c, call) in self.project_calls.iter().enumerate() {
+            let site = &self.sites[call.site];
+            let made = (site.runner == Runner::Caller && !site.enters_result)
+                && self.only_makes(site, |d| d.is_async || d.is_generator);
+            let elsewhere = awaited[c]
+                || !iterated[c].is_empty()
+                || passed[c] && self.only_makes(site, |d| d.is_generator);
+            if made && (elsewhere || self.never_runs(Some(call.dst), site.is_awaited)) {
+                self.sites[call.site].never_runs = true;
             }
         }
         let base = self.sites.len();
@@ -7833,17 +7560,10 @@ impl<'a> Extractor<'a> {
             .filter(|b| live.block(b.id))
             .flat_map(|b| b.insts.iter().map(move |inst| (b.id, inst)))
             .flat_map(|(at, inst)| {
-                // `G.setdefault("k", v)` stores `v` in the item `G["k"]`, as `G["k"] = v` does.
-                let key = match &inst.kind {
-                    InstKind::SubscriptStore { key_const, .. } => key_const.as_deref(),
-                    InstKind::MethodCall { method, args, .. } if method == "setdefault" => {
-                        (args.first()).and_then(|k| ownership::str_const(&self.defs, *k))
-                    }
-                    _ => None,
-                };
-                ownership::stores(&inst.kind)
+                ownership::stores(f, &inst.kind, &|k| self.shape.str_const(k))
                     .into_iter()
-                    .map(move |(v, place)| (v, place, at, key))
+                    .filter(|s| !s.loose)
+                    .map(move |s| (s.value, s.place, at, s.item_key()))
             })
             .collect();
         while let Some((v, place, at, key)) = work.pop() {
@@ -8805,14 +8525,8 @@ impl<'a> Extractor<'a> {
                         args: std::slice::from_ref(index),
                         ..Passed::NOTHING
                     };
-                    self.external_call(
-                        (bb, span),
-                        symbol.clone(),
-                        passed,
-                        false,
-                        MadeBy::Instruction,
-                        Runner::Caller,
-                    );
+                    let made = LibraryCall::directly((bb, span), MadeBy::Instruction, false);
+                    self.external_call(symbol.clone(), passed, made);
                     self.note_returned_realloc(&symbol, Some(*dst), std::slice::from_ref(index));
                 }
             }
@@ -9103,6 +8817,7 @@ impl<'a> Extractor<'a> {
                     method: None,
                 };
                 self.call(bb, &target, &call);
+                self.hand_iterable(&target, *outer_iter, span);
             }
             // A comprehension scope's `.0` is the iterator its creator built, where the
             // iteration starts (`child_iteration`).
@@ -9298,6 +9013,11 @@ impl<'a> Extractor<'a> {
             method: None,
         };
         self.deep_copy(&target, call.passed(), span);
+        if callee_var.is_none()
+            && let Some(iterable) = args.first()
+        {
+            self.hand_iterable(&target, *iterable, span);
+        }
         match alternatives {
             Some(alternatives) => {
                 let alternatives = alternatives.into_iter().map(|c| (c, false)).collect();
@@ -9752,28 +9472,26 @@ impl<'a> Extractor<'a> {
             Val::Open(_) if by == MadeBy::Instruction => MadeBy::Operation,
             _ => by,
         };
-        let Val::Inst(class, _) = val.closed() else {
+        // A named object of a library is one instance (`for line in sys.stdin`).
+        let (Val::Inst(class, _) | Val::Ref(class)) = val.closed() else {
             return;
         };
         if class.starts_with("builtins.") || self.cx.project.is_project_class(class) {
             return;
         }
         // Each step of an `async for` awaits an `__anext__`.
-        let step =
-            (protocol == "__aiter__" && self.opt_in.io).then_some(("__anext__", true, MadeBy::Api));
+        let step = (protocol == "__aiter__" && self.opt_in.callbacks).then_some((
+            "__anext__",
+            true,
+            MadeBy::Api,
+        ));
         let calls = [Some((protocol, is_awaited, by)), step].map(|call| {
             call.map(|(protocol, is_awaited, by)| (format!("{class}.{protocol}"), is_awaited, by))
         });
         for (symbol, is_awaited, by) in calls.into_iter().flatten() {
             if self.cx.catalog(&symbol).is_some() {
-                self.external_call(
-                    (bb, span),
-                    symbol,
-                    Passed::NOTHING,
-                    is_awaited,
-                    by,
-                    Runner::Caller,
-                );
+                let made = LibraryCall::directly((bb, span), by, is_awaited);
+                self.external_call(symbol, Passed::NOTHING, made);
             }
         }
     }
@@ -9897,14 +9615,11 @@ impl<'a> Extractor<'a> {
                     .callback
                     .as_deref()
                     .map_or(Runner::Caller, GetterRun::runner);
-                self.external_call(
-                    (c.at.0, c.span),
-                    symbol,
-                    Passed::NOTHING,
-                    c.is_awaited,
-                    MadeBy::Operation,
+                let made = LibraryCall {
                     runner,
-                );
+                    ..LibraryCall::directly((c.at.0, c.span), MadeBy::Operation, c.is_awaited)
+                };
+                self.external_call(symbol, Passed::NOTHING, made);
                 if let Some(callback) = c.callback {
                     Self::getter_run(&mut self.sites[first..], *callback, c.recv_var);
                 }
@@ -11724,23 +11439,29 @@ impl<'a> Extractor<'a> {
                 slot += 1;
                 continue;
             }
-            let Some(InstKind::AllocBuiltin {
-                kind: BuiltinKind::Tuple | BuiltinKind::List,
-                elems,
-                dst,
-            }) = self.defs.get(a).map(|inst| &inst.kind)
-            else {
+            let Some(elems) = self.display_elements(*a) else {
                 break;
             };
-            if (0..elems.len()).any(|k| self.f.is_starred(*dst, k)) {
-                break;
-            }
             for e in elems {
                 out.push((slot, *e));
                 slot += 1;
             }
         }
         out
+    }
+
+    /// The elements of the tuple or list display `v`, when none is unpacked with `*`.
+    fn display_elements(&self, v: VarId) -> Option<&'a [VarId]> {
+        let InstKind::AllocBuiltin {
+            kind: BuiltinKind::Tuple | BuiltinKind::List,
+            elems,
+            dst,
+        } = &self.defs.get(&v)?.kind
+        else {
+            return None;
+        };
+        let known = (0..elems.len()).all(|k| !self.f.is_starred(*dst, k));
+        known.then_some(elems)
     }
 
     /// [`Self::call`] for a `Call` / `MethodCall` instruction at `(bb, index)`, or a property
@@ -11883,10 +11604,12 @@ impl<'a> Extractor<'a> {
             (call.span, call.is_awaited),
             false,
         );
+        let never_read = self.never_runs(call.dst, call.is_awaited);
         if let Some(recv) = member
             && let Some(blind) = self.blind.get_mut(i)
             && blind.receiver_params.is_power_of_two()
         {
+            blind.never_read = never_read;
             blind.member_receiver = Some(Box::default());
             if let Some(query) = self.ask(recv, None) {
                 self.pending_receivers.push((i, query));
@@ -11939,6 +11662,7 @@ impl<'a> Extractor<'a> {
             span,
             loop_depth: self.shape.loop_depth(bb),
             is_awaited,
+            never_read: false,
             on_worker,
             blind,
             params,
@@ -12212,29 +11936,19 @@ impl<'a> Extractor<'a> {
                 if self.opt_in.imported_modules {
                     self.imported_by_call(symbol, call);
                 }
-                let name = self.cx.kb.library_name(symbol);
-                if self.contracts.is_some_and(|c| c.external_call(&name))
-                    || self.keeps_environment(symbol, false)
-                {
-                    let imports = self.cx.catalog(symbol).and_then(|e| e.environment_access())
-                        == Some(EnvironmentAccess::Import);
-                    self.external.push(ExternalAccess {
-                        imports_project_module: imports
-                            && !environment::guarded_against_import_errors(self.shape, bb)
-                            && self.imports_project_module(&call.passed()),
-                        reads_state: self.reads_state(symbol, &call.passed()),
-                        ..ExternalAccess::new(AccessKind::Call, name.to_string(), call.span)
-                    });
+                self.shared_library_values(&self.cx.kb.library_name(symbol), call);
+                let at = (bb, call.span);
+                let mut made = LibraryCall::directly(at, MadeBy::Instruction, call.is_awaited);
+                made.never_runs = (self.cx.kb.starts(symbol)).is_some_and(|row| row.when_awaited)
+                    && self.never_runs(call.dst, call.is_awaited);
+                self.library_call(symbol, call.passed(), made);
+                if let Some(symbol) = self.run_elsewhere(call) {
+                    let made = LibraryCall::directly(at, MadeBy::Api, false);
+                    self.external_call(symbol, Passed::NOTHING, made);
                 }
-                self.shared_library_values(&name, call);
-                self.external_call(
-                    (bb, call.span),
-                    symbol.clone(),
-                    call.passed(),
-                    call.is_awaited,
-                    MadeBy::Instruction,
-                    Runner::Caller,
-                );
+                if let Some(callable) = call.value {
+                    self.change_receiver(callable, call.span);
+                }
                 // `len(*xs)` tests an item of `xs`, not `xs`.
                 let tested = match (symbol.as_str(), call.args, call.star_from) {
                     ("builtins.bool", [value], None) => {
@@ -12274,7 +11988,13 @@ impl<'a> Extractor<'a> {
                 if self.opt_in.unawaited_handoffs {
                     self.unawaited_handoff(bb, symbol, call);
                 }
-                self.handed_callable(bb, Handing::Api(symbol), call);
+                if let Some(kept) = self.kept_callable(symbol, call) {
+                    self.apart(|s| {
+                        s.handed_callable(bb, Handing::Kept(symbol, &kept), call);
+                    });
+                } else {
+                    self.handed_callable(bb, Handing::Api(symbol), call);
+                }
                 None
             }
             Callee::Project(keys, binds_recv) => {
@@ -12297,8 +12017,7 @@ impl<'a> Extractor<'a> {
                 let mut handovers = Vec::new();
                 // What each callee returns at the call, for `Self::project_alloc`.
                 let mut returns = Vec::with_capacity(keys.len());
-                let mut handed_state: Vec<HandedState> = Vec::new();
-                let mut earlier = Vec::new();
+                let mut handed_state: [Vec<HandedState>; 2] = Default::default();
                 // What the callees call of what the call hands them.
                 let mut run_handed: Vec<HandedRun<'_>> = Vec::new();
                 // A constructor call binds the object it creates, unless the class may return
@@ -12557,16 +12276,24 @@ impl<'a> Extractor<'a> {
                     if self.ownership && !offloaded {
                         handovers.push((decl, callees.len(), handed_args));
                     }
-                    if !offloaded && self.opt_in.shared_state {
+                    let mut new_params = 0;
+                    for outer in self.state_depths().filter(|outer| *outer || !offloaded) {
                         let recv = handed_recv.filter(|_| receiver_binds);
-                        handed_state.extend(self.handed(call.span, callees.len(), recv, &bound));
-                        earlier.extend(self.earlier_handed(call, callees.len(), recv, &bound));
+                        let into = &mut handed_state[usize::from(outer)];
+                        let mut given = self.handed(outer, call.span, key, recv, &bound);
+                        if outer {
+                            given.extend(self.handed_new(call, key));
+                            let made = decl.is_classmethod || call.constructs.is_some();
+                            let recv = (made || recv.is_some()).then_some(0);
+                            let looked = recv.into_iter().chain(bound.iter().map(|(p, _)| *p));
+                            new_params = passing.new_params((call, decl, offset), looked, &given);
+                        }
+                        into.extend(given);
                         let globals = cx.project.default_globals(key);
                         if !globals.is_empty() {
-                            handed_state.extend(self.handed_defaults(
+                            into.extend(self.handed_defaults(
                                 call,
                                 (key, decl, offset),
-                                callees.len(),
                                 &passing,
                                 globals,
                             ));
@@ -12586,6 +12313,7 @@ impl<'a> Extractor<'a> {
                     let bc = BoundCallee {
                         callee: key.clone(),
                         params: exact,
+                        new_params,
                     };
                     buffer = params;
                     if offloaded {
@@ -12603,11 +12331,10 @@ impl<'a> Extractor<'a> {
                 }
                 let inits: Vec<usize> = handovers.iter().map(|(_, i, _)| *i).collect();
                 self.project_alloc(call, returns, &inits);
-                if !handed_state.is_empty() {
-                    self.summary.shared_state_mut().handed.extend(handed_state);
-                }
-                if !earlier.is_empty() {
-                    self.summary.shared_state_mut().earlier.extend(earlier);
+                for (outer, handed) in [false, true].into_iter().zip(handed_state) {
+                    if !handed.is_empty() {
+                        (self.summary.shared_state_mut().handed_mut(outer)).extend(handed);
+                    }
                 }
                 for (decl, i, handed_args) in handovers {
                     self.hand_over(call, decl, i, &handed_args);
@@ -12616,14 +12343,9 @@ impl<'a> Extractor<'a> {
                 for symbol in offloaders {
                     let offloaded: Vec<VarId> = call.value.into_iter().collect();
                     let passed = Passed::written(&offloaded, &[], None);
-                    self.external_call(
-                        (bb, call.span),
-                        symbol,
-                        passed,
-                        call.is_awaited,
-                        MadeBy::Instruction,
-                        Runner::Caller,
-                    );
+                    let at = (bb, call.span);
+                    let made = LibraryCall::directly(at, MadeBy::Instruction, call.is_awaited);
+                    self.external_call(symbol, passed, made);
                 }
                 // The site the hand-overs above name comes first; the worker's follows it.
                 if callees.is_empty() {
@@ -13187,50 +12909,9 @@ impl<'a> Extractor<'a> {
         self.sites.push(CallSite {
             recv_is_self: call.recv_is_self,
             runner: Runner::Worker,
-            worker_unstarted: self.never_runs(call),
+            never_runs: self.never_runs(call.dst, call.is_awaited),
             ..site
         });
-    }
-
-    /// Whether the caller never runs the coroutine `call` returns: the call is not awaited, and
-    /// nothing reads its value but copies of it and the caller's `return`. Any other use (an
-    /// `await` later, `asyncio.gather`, a task, a list of coroutines, a callee it is passed to)
-    /// may run it.
-    fn never_runs(&self, call: &Call<'_>) -> bool {
-        if call.is_awaited {
-            return false;
-        }
-        let uses = |v: VarId| self.uses.get(&v).into_iter().flatten();
-        let copy_of = |u: &&InstKind| match u {
-            InstKind::Copy { dst, .. } => Some(*dst),
-            _ => None,
-        };
-        let read = heki_ir::walk::reach(
-            &self.walk_budget,
-            call.dst,
-            |v, next| next.extend(uses(v).filter_map(copy_of)),
-            |v| {
-                let used = uses(v).any(|u| copy_of(u).is_none());
-                if used || self.flow_uses().contains(&v) && !self.only_returned(v) {
-                    heki_ir::walk::Visit::Stop(())
-                } else {
-                    heki_ir::walk::Visit::Expand
-                }
-            },
-        );
-        read == Answer::Known(None)
-    }
-
-    /// Whether no phi and no terminator but a `return` reads `v`.
-    fn only_returned(&self, v: VarId) -> bool {
-        self.f.blocks.iter().all(|b| {
-            let merged = (b.phis.iter()).any(|p| p.incoming.iter().any(|(_, x)| *x == v));
-            let tested = matches!(
-                b.terminator,
-                Terminator::Branch { cond, .. } | Terminator::Raise(Some(cond)) if cond == v
-            );
-            !merged && !tested
-        })
     }
 
     /// A callable the callees of `call` run at the call ([`Handing`]), when it is a project
@@ -13260,6 +12941,11 @@ impl<'a> Extractor<'a> {
             _ => None,
         };
         let (callable, passed, runner, per_item, api, awaited) = match handing {
+            Handing::Kept(symbol, kept) => {
+                let runner = kept.party.map_or(Runner::Caller, |_| Runner::Worker);
+                let args = kept.args.as_slice();
+                (kept.callable, args, runner, None, symbol, kept.awaited)
+            }
             Handing::Param { value, awaited } | Handing::Member { value, awaited, .. } => {
                 (value, &[][..], Runner::Helper, None, "", awaited)
             }
@@ -13275,32 +12961,41 @@ impl<'a> Extractor<'a> {
                     let (args, kwargs) = (call.args, call.kwargs);
                     crate::consumption::per_item_callable(symbol, args, kwargs, call.star_from)
                 };
-                let (callable, passed, runner, per_item) =
-                    match offloaded_callable(self.cx.kb, symbol, call.args, call.star_from) {
-                        Some(Offloaded::Call(callable, first)) => {
-                            (callable, &call.args[first..], Runner::Worker, None)
+                match offloaded_callable(self.cx.kb, symbol, call.args, call.star_from) {
+                    Some(Offloaded::Call(callable, first)) => {
+                        let passed = &call.args[first..];
+                        (callable, passed, Runner::Worker, None, symbol, false)
+                    }
+                    Some(Offloaded::PerItem(p)) => {
+                        let (callable, per_item) = (p.callable, Some(p));
+                        (callable, &[][..], Runner::Worker, per_item, symbol, false)
+                    }
+                    None => {
+                        if let Some(callable) = facade() {
+                            (callable, &[][..], Runner::SyncFacade, None, symbol, false)
+                        } else {
+                            let p = per_item_call()?;
+                            let (callable, per_item) = (p.callable, Some(p));
+                            (callable, &[][..], Runner::PerItem, per_item, symbol, false)
                         }
-                        Some(Offloaded::PerItem(p)) => {
-                            (p.callable, &[][..], Runner::Worker, Some(p))
-                        }
-                        None => match facade() {
-                            Some(callable) => (callable, &[][..], Runner::SyncFacade, None),
-                            None => {
-                                let p = per_item_call()?;
-                                (p.callable, &[][..], Runner::PerItem, Some(p))
-                            }
-                        },
-                    };
-                (callable, passed, runner, per_item, symbol, false)
+                    }
+                }
             }
         };
+        let kept = match handing {
+            Handing::Kept(_, kept) => Some(kept),
+            _ => None,
+        };
+        let party = kept.and_then(|k| k.party);
         // An API returning a coroutine starts the worker once the coroutine runs
         // (`asyncio.to_thread(f)`); a pool's `submit` and `map` start it at the call.
-        let worker_entry = (runner == Runner::Worker)
+        let worker_entry = (runner == Runner::Worker && kept.is_none())
             .then(|| self.cx.kb.lookup(api))
             .flatten();
-        let worker_unstarted =
-            worker_entry.is_some_and(EcosystemEntry::returns_coroutine) && self.never_runs(call);
+        let lazy = party.is_some()
+            || worker_entry.is_some_and(EcosystemEntry::returns_coroutine)
+            || crate::consumption::runs_lazily(api);
+        let never_runs = lazy && self.never_runs(call.dst, call.is_awaited);
         // An API's callable is one of the call's arguments.
         let position = (runner != Runner::Helper)
             .then(|| call.args.iter().position(|a| *a == callable))
@@ -13309,7 +13004,7 @@ impl<'a> Extractor<'a> {
         // The site of a worker that takes the call's own arguments after the callable is matched
         // again to them (`MUT202`, `heki_rules::mut_rules::site_call`), which the arguments a
         // partial object holds would shift: a partial is followed for the other APIs only.
-        let takes_call_args = runner == Runner::Worker && per_item.is_none();
+        let takes_call_args = worker_entry.is_some() && per_item.is_none();
         let partial = (!takes_call_args && member.is_none())
             .then(|| self.partial(callable))
             .flatten();
@@ -13326,12 +13021,12 @@ impl<'a> Extractor<'a> {
             Some(name) => (self.module_function(callable, name)?, Some(callable)),
             None => self.callable_callee(target),
         };
-        let worker = worker_entry.map(|entry| self.offload_target(entry, call));
+        let worker = party.or_else(|| Some(self.offload_target(worker_entry?, &call.passed())));
         // A getter takes one argument. A multi-input map passes all its items together,
         // and an accumulator or an unpacked item is not the item itself.
         if let (Some(per_item), Callee::External(symbol)) = (&per_item, &callee)
             && let Some(class) = Getter::class_called(symbol)
-            && !worker_unstarted
+            && !(never_runs && worker.is_some())
             && per_item.passed == ItemArgs::OnePerIterable
         {
             let callback = GetterRun {
@@ -13370,7 +13065,7 @@ impl<'a> Extractor<'a> {
                 );
             }
         } else if takes_call_args
-            && !worker_unstarted
+            && !never_runs
             && let Callee::External(symbol) = &callee
             && let Some(class) = Getter::class_called(symbol)
             && let ([arg], None) = (passed, call.star_from)
@@ -13402,29 +13097,49 @@ impl<'a> Extractor<'a> {
                 .is_some_and(|d| !d.is_generator && (!d.is_async || awaited))
         };
         let Callee::Project(targets, _) = &callee else {
-            if let (Callee::External(symbol), Handing::Api(_), false) =
-                (&callee, handing, worker_unstarted)
-            {
-                let run = LibraryRun {
-                    at: bb,
-                    recv: recv_var,
-                    // The arguments the API passes on, and whether the call's keywords are.
-                    passes: takes_call_args.then(|| call.args.len() - passed.len()),
-                    keywords: (worker_entry.and_then(|e| e.result_of)).is_some_and(|r| r.keywords),
-                    runner,
-                    worker,
-                };
-                self.handed_library_call(symbol, call, run);
+            if runner != Runner::Helper && !never_runs {
+                if let Callee::External(symbol) = &callee {
+                    // What an API passes on: the call's arguments past the callable and maybe
+                    // its keywords, or values heki does not see (items, a facade).
+                    let forwards =
+                        (worker_entry.and_then(|e| e.result_of)).is_some_and(|r| r.keywords);
+                    let star_from = match kept {
+                        Some(kept) => (!kept.known).then_some(0),
+                        None if takes_call_args => {
+                            let first = call.args.len() - passed.len();
+                            call.star_from.map(|s| s.saturating_sub(first as u8))
+                        }
+                        None => Some(0),
+                    };
+                    let kwargs = if forwards { call.kwargs } else { &[] };
+                    let passed = Passed {
+                        recv: recv_var,
+                        ..Passed::written(passed, kwargs, star_from)
+                    };
+                    let made = LibraryCall {
+                        at: (bb, call.span),
+                        by: MadeBy::Api,
+                        runner,
+                        worker,
+                        is_awaited: false,
+                        never_runs,
+                    };
+                    self.library_call(symbol, passed, made);
+                }
+                if worker != Some(OffloadsTo::Process) {
+                    self.change_receiver(target, call.span);
+                }
             }
             if member.is_none()
                 && runner != Runner::Helper
-                && !worker_unstarted
+                && !never_runs
                 && self.opt_in.blind_spots
             {
                 self.note_blind_callable(bb, target, &callee, (call, runner));
             }
             // The API calls the bound method: no reference hands it on.
             if self.contracts.is_some_and(|c| c.declared_calls())
+                && kept.is_none()
                 && let Some((recv, name)) = self.bound_method(target)
                 && member.is_none()
                 && (runner != Runner::Helper
@@ -13456,17 +13171,17 @@ impl<'a> Extractor<'a> {
             }
             None => (None, false),
         };
-        if self.references && member.is_none() {
+        if self.references && member.is_none() && kept.is_none() {
             // The API calls the callable, and a partial object the one it holds: their sites
-            // are calls, not references (`Self::reference_sites`).
+            // are calls, not references (`Self::reference_sites`), but where the library keeps
+            // the callable: other rules read no call there.
             self.handed.extend(call.dst.map(|dst| (dst, callable)));
             self.handed
                 .extend(partial.iter().flat_map(|p| p.calls.iter().copied()));
         }
-        let (held, kwargs, open) = partial.map_or((Vec::new(), Vec::new(), false), |p| {
-            (p.args, p.kwargs, p.open)
-        });
-        let after = call.args.len() - passed.len();
+        let (held, kwargs, open) =
+            partial.map_or_else(Default::default, |p| (p.args, p.kwargs, p.open));
+        let after = takes_call_args.then(|| call.args.len() - passed.len());
         let items = per_item
             .as_ref()
             .map(|p| self.passed_items(bb, call, p, open));
@@ -13475,11 +13190,12 @@ impl<'a> Extractor<'a> {
         // the API passes the facade or items of a size not known.
         let star_from = match runner {
             _ if open => Some(held.len()),
-            _ if takes_call_args => call
+            _ if let Some(after) = after => call
                 .star_from
                 .filter(|_| !passed.is_empty())
                 .map(|s| usize::from(s) - after + held.len()),
             Runner::SyncFacade if held.is_empty() => None,
+            _ if kept.is_some_and(|k| k.known) => None,
             _ if items.as_ref().is_some_and(|i| i.positions.is_some()) => None,
             _ => Some(held.len()),
         }
@@ -13493,6 +13209,13 @@ impl<'a> Extractor<'a> {
             Some(name) => (self.cx).method_keywords(self.val(callable), name),
             None => self.held_keywords(target),
         };
+        let kwargs: Vec<(Option<String>, VarId)> = match kept {
+            Some(kept) => kwargs
+                .into_iter()
+                .chain(kept.kwargs.iter().cloned())
+                .collect(),
+            None => kwargs,
+        };
         let handed = Call {
             dst: call.dst,
             value: member.is_none().then_some(target),
@@ -13503,7 +13226,7 @@ impl<'a> Extractor<'a> {
             star_from,
             // A worker's arguments are the call's own after the callable; the others are the
             // arguments a partial holds.
-            args_at: takes_call_args.then_some(after),
+            args_at: after,
             is_awaited: awaited,
             recv_is_self,
             constructs: None,
@@ -13521,6 +13244,13 @@ impl<'a> Extractor<'a> {
         });
         let (site, _) = self.call(bb, &callee, &handed)?;
         self.keep_unshown_arguments(takes_call_args && !passed.is_empty());
+        // Nobody runs what a library drops: the generator or the coroutine of a callable it calls
+        // and does not await.
+        let drops: fn(&FunctionDecl) -> bool = match awaited {
+            true => |d| d.is_generator,
+            false => |d| d.is_generator || d.is_async,
+        };
+        let never_runs = never_runs || kept.is_some() && self.only_makes(&self.sites[site], drops);
         let handed_site = &mut self.sites[site];
         handed_site.runner = runner;
         handed_site.handed_callable = position.map(|position| HandedCallable {
@@ -13528,8 +13258,9 @@ impl<'a> Extractor<'a> {
             binding: CallbackBinding::Direct,
         });
         handed_site.per_item = per_item;
+        handed_site.never_runs = never_runs;
         if let Some(target) = worker {
-            run_on_worker(&mut self.sites[site..], target, worker_unstarted);
+            run_on_worker(&mut self.sites[site..], target, never_runs);
         }
         Some((site, complete))
     }
@@ -13706,7 +13437,7 @@ impl<'a> Extractor<'a> {
             callees,
             tests_result: slot.tests_result,
             hands_back: slot.hands_back,
-            runs_on: match catalog.map(|entry| self.offload_target(entry, call)) {
+            runs_on: match catalog.map(|entry| self.offload_target(entry, &call.passed())) {
                 Some(OffloadsTo::Process) => Some(heki_kb::RunsOn::Process),
                 _ => slot.runs_on,
             },
@@ -13718,11 +13449,11 @@ impl<'a> Extractor<'a> {
     /// Where the worker of the offloading API `entry` runs the callable it is handed at `call`:
     /// where the entry says, or, for an API naming its executor, where that executor runs it
     /// ([`Self::executor_target`]).
-    fn offload_target(&self, entry: &EcosystemEntry, call: &Call<'_>) -> OffloadsTo {
+    fn offload_target(&self, entry: &EcosystemEntry, passed: &Passed<'_>) -> OffloadsTo {
         let Some(arg) = entry.offloads_executor_arg else {
             return entry.offloads_to;
         };
-        let executor = call.passed().var((Some(arg), None));
+        let executor = passed.var((Some(arg), None));
         executor.map_or(OffloadsTo::ThreadOrProcess, |e| self.executor_target(e))
     }
 
@@ -14371,7 +14102,7 @@ impl<'a> Extractor<'a> {
             caught_in_loops: self.guards.caught_in_loops(&cx, bb, self.loops_around(bb)),
             runner: Runner::Caller,
             offloads_to: OffloadsTo::Thread,
-            worker_unstarted: false,
+            never_runs: false,
             binds_recv: false,
             handed_callable: None,
             handed_by: None,
@@ -15351,7 +15082,7 @@ impl<'a> Extractor<'a> {
         row: &'a heki_kb::Starts,
         symbol: &str,
         passed: Passed<'_>,
-        span: Span,
+        (party, span): (Party, Span),
         own: bool,
     ) {
         let value = |slot: &Option<heki_kb::ArgSlot>| {
@@ -15375,7 +15106,7 @@ impl<'a> Extractor<'a> {
         let start = starts::PartyStart {
             span,
             symbol: symbol.to_owned(),
-            party: row.party,
+            party,
             argv: value(&row.argv),
             env: value(&row.env),
             cwd: value(&row.cwd),
@@ -15388,6 +15119,13 @@ impl<'a> Extractor<'a> {
             handle,
             ends: &row.ends,
         });
+    }
+
+    /// Whether the call of `row` is handed a future where it takes a coroutine.
+    fn takes_future(&self, row: &heki_kb::Starts, passed: &Passed<'_>) -> bool {
+        let slot = row.target.as_ref();
+        let target = slot.and_then(|s| passed.var((s.arg, s.param.as_deref())));
+        starts::is_future(target.and_then(|v| self.val(v)))
     }
 
     /// The callable the construction of the object `recv` holds is handed, when a library call
@@ -15558,17 +15296,13 @@ impl<'a> Extractor<'a> {
     /// The call of the library's `symbol` at `span`; `own` when the instruction at [`Self::pos`]
     /// makes it, whose targets are then complete when the instruction's are
     /// ([`Self::targets_complete`]).
-    fn external_call(
-        &mut self,
-        (bb, span): (BlockId, Span),
-        symbol: String,
-        passed: Passed<'_>,
-        is_awaited: bool,
-        by: MadeBy,
-        runner: Runner,
-    ) {
+    fn external_call(&mut self, symbol: String, passed: Passed<'_>, made: LibraryCall) {
+        let (by, is_awaited, (bb, span)) = (made.by, made.is_awaited, made.at);
         let (own, args) = (by == MadeBy::Instruction, passed.args);
-        if let Some(patch) = self.cx.kb.patch(&symbol) {
+        // What the default rules read of a call (a write by name, a patch, a wait) is the API's
+        // when one makes it.
+        let written = by != MadeBy::Api;
+        if let Some(patch) = self.cx.kb.patch(&symbol).filter(|_| written) {
             // A patcher used as a decorator replaces its target in the function it decorates.
             if !(patch.patcher && self.decorates(span)) {
                 let kwargs: Vec<(Option<&str>, VarId)> = (passed.kwargs.iter())
@@ -15607,7 +15341,7 @@ impl<'a> Extractor<'a> {
                 }
             }
         }
-        if symbol == "builtins.setattr" || symbol == "builtins.object.__setattr__" {
+        if written && (symbol == "builtins.setattr" || symbol == "builtins.object.__setattr__") {
             let Some(obj) = args.first() else { return };
             let name = args.get(1).map_or(AttrName::Unknown, |a| self.key_name(*a));
             if self.refused(&symbol, *obj, &name) {
@@ -15618,7 +15352,7 @@ impl<'a> Extractor<'a> {
             self.write_named(owner, name, false, WriteKind::SetAttr, span);
             return;
         }
-        if symbol == "builtins.delattr" || symbol == "builtins.object.__delattr__" {
+        if written && (symbol == "builtins.delattr" || symbol == "builtins.object.__delattr__") {
             let Some(obj) = args.first() else { return };
             let name = args.get(1).map_or(AttrName::Unknown, |a| self.key_name(*a));
             if self.refused(&symbol, *obj, &name) {
@@ -15634,7 +15368,7 @@ impl<'a> Extractor<'a> {
             "builtins.hasattr" => Some(ReadKind::HasAttr),
             _ => None,
         };
-        if let (Some(kind), Some(obj)) = (read_kind, args.first()) {
+        if let (Some(kind), Some(obj)) = (read_kind.filter(|_| written), args.first()) {
             let owner = self.owner_of(*obj);
             match args.get(1).and_then(|a| self.resolved_str(*a)) {
                 Some(attr) => self.typed_read(owner, &attr, kind, span),
@@ -15642,16 +15376,17 @@ impl<'a> Extractor<'a> {
             }
             return;
         }
-        if self.opt_in.raises && symbol == "sys.exit" && self.is_one(passed.args.first()) {
+        if self.opt_in.raises && written && symbol == "sys.exit" && self.is_one(passed.args.first())
+        {
             self.exits_with_one = true;
         }
-        let written = by != MadeBy::Api;
         // A call starting a party needs no entry: its row is read only while a reader of starts
-        // runs, and an entry it lacks is one with no other fact.
-        let starts = (self.opt_in.starts)
+        // or of what a call uses runs, and an entry it lacks is one with no other fact.
+        let starts = (self.opt_in.starts || self.opt_in.io)
             .then(|| self.cx.kb.starts(&symbol))
             .flatten()
-            .filter(|row| is_awaited || !row.when_awaited);
+            .filter(|row| !row.when_awaited || !made.never_runs)
+            .filter(|row| row.party != Party::Task || !self.takes_future(row, &passed));
         let unlisted = heki_kb::EcosystemEntry::default();
         if self.opt_in.starts && own {
             self.party_target(&symbol, passed);
@@ -15659,8 +15394,17 @@ impl<'a> Extractor<'a> {
         let Some(entry) = self.cx.catalog(&symbol).or(starts.map(|_| &unlisted)) else {
             return;
         };
-        if let Some(row) = starts {
-            self.party_start(row, &symbol, passed, span, own);
+        // An API naming its executor starts what that executor runs its workers as.
+        let party = starts.map(|row| match (row.party, entry.offloads_executor_arg) {
+            (Party::ThreadOrProcess, Some(_)) => match self.offload_target(entry, &passed) {
+                OffloadsTo::Thread => Party::Thread,
+                OffloadsTo::Process => Party::Process,
+                OffloadsTo::ThreadOrProcess => Party::ThreadOrProcess,
+            },
+            (party, _) => party,
+        });
+        if let (Some(row), Some(party)) = (starts.filter(|_| self.opt_in.starts), party) {
+            self.party_start(row, &symbol, passed, (party, span), own);
         }
         if self.opt_in.waits && written {
             self.wait_call(entry, &symbol, passed, span, own);
@@ -15686,7 +15430,7 @@ impl<'a> Extractor<'a> {
             self.guards
                 .finished_at(&self.guard_inputs(), (bb, self.pos.1), on, r)
         });
-        let started = starts.map_or(&[][..], heki_kb::Starts::effects);
+        let started = party.map_or(&[][..], Party::effects);
         let mut effects: std::collections::BTreeSet<ExecEffectKind> = entry
             .effects_in(case)
             .iter()
@@ -15694,11 +15438,11 @@ impl<'a> Extractor<'a> {
             .chain(started.iter().copied())
             .filter(|e| !((is_awaited || finished) && BLOCKING_EFFECTS.contains(e)))
             .filter(|e| !(finished && *e == ExecEffectKind::Wait))
-            .filter(|e| !runner.hides(*e))
             .filter(|e| {
                 *e != ExecEffectKind::Checkpoint || self.checkpoint_counts(&symbol, is_awaited)
             })
-            .filter(|e| self.opt_in.keeps(*e) && by.counts(*e))
+            .filter(|e| self.opt_in.keeps(*e) && !made.runner.hides(*e))
+            .filter(|e| !(made.never_runs && e.is_category()))
             .filter(|e| !entry.excluded || *e == ExecEffectKind::Output)
             .filter(|e| !(ddl && *e == ExecEffectKind::DbQuery))
             .filter(|e| !(setting && matches!(e, ExecEffectKind::BlockingDb | ExecEffectKind::Db)))
@@ -15793,10 +15537,12 @@ impl<'a> Extractor<'a> {
                 &mut given,
             );
         }
-        // A target the call leaves out has no effect of the function's: its site alone stays.
+        // A target the call leaves out has no effect of the function's: its site alone stays. So
+        // does that of a call an API makes, which no default rule judges.
         let left_out = self.left_out;
+        let only_site = left_out || !written;
         let may = effects.iter().chain(guarded.into_iter().flatten());
-        for e in may.filter(|_| !left_out) {
+        for e in may.filter(|_| !only_site) {
             let mut guards = crate::EffectGuards {
                 bounded_queue: own_param.filter(|_| !effects.contains(e)),
                 ..occurrence_of(e)
@@ -15813,16 +15559,16 @@ impl<'a> Extractor<'a> {
                     ..raises::Targets::default()
                 });
             }
-            let had = !self.summary.direct_exec_effects.insert(*e);
-            guards::add_occurrence(&mut self.summary.exec_guards, *e, had, &guards);
             let chain = vec![Arc::new(self.hop(api.clone(), span))];
             let needs = witness::needs_of(&guards.inputs);
             let cleanup = self.in_cleanup(bb, span);
+            let had = !self.summary.direct_exec_effects.insert(*e);
+            guards::add_occurrence(&mut self.summary.exec_guards, *e, had, &guards);
             self.summary.add_way(*e, needs, cleanup, chain, true);
         }
         for w in while_full
             .iter()
-            .filter(|_| own_param.is_none() && !left_out)
+            .filter(|_| own_param.is_none() && !only_site)
         {
             for e in &w.effects {
                 self.summary.capacity_waits.push(CapacityWait {
@@ -15877,7 +15623,12 @@ impl<'a> Extractor<'a> {
                 handed: Vec::new(),
             })
         });
-        self.sites.push(CallSite { queues, ..site });
+        let site = CallSite { queues, ..site };
+        if written {
+            self.sites.push(site);
+        } else {
+            self.callbacks.push(site);
+        }
     }
 
     /// The `effects` of a call of `entry` it has whatever the state and the arguments it does
@@ -16500,6 +16251,28 @@ impl Bindings<'_> {
         }
     }
 
+    /// [`BoundCallee::new_params`] of `call` of `decl` (whose first positional argument binds
+    /// parameter `offset`): those `looked` at that are handed no state in `given`, and of the
+    /// others those left to a literal and an empty `*args` or `**kwargs`.
+    fn new_params(
+        &self,
+        (call, decl, offset): (&Call<'_>, &FunctionDecl, usize),
+        looked: impl Iterator<Item = u8>,
+        given: &[HandedState],
+    ) -> u64 {
+        let literal = self.defaults(call, decl, offset).map(|(p, _)| p);
+        let holds_recv = offset == 1 && decl.positional_param(0).is_none();
+        let packs = self.collected(decl).into_iter();
+        let empty = packs.filter(|(_, held)| held.is_empty() && !holds_recv);
+        let known = (literal
+            .chain(empty.map(|(p, _)| p))
+            .chain(decl.param_names.len()..64))
+        .filter_map(|p| u8::try_from(p).ok())
+        .chain(looked)
+        .fold(0, |mask, p| mask | crate::shared_state::bit(p));
+        (given.iter()).fold(known, |mask, h| mask & !crate::shared_state::bit(h.param))
+    }
+
     /// Whether the call raises `TypeError` instead of running `decl` (whose first positional
     /// argument binds parameter `offset`, the receiver taking the slots before it): two keywords
     /// share a name, a keyword binds a parameter a position binds too, a keyword binds no
@@ -16771,7 +16544,7 @@ fn role_site(
         caught_in_loops: site.caught_in_loops,
         runner: site.runner,
         offloads_to: site.offloads_to,
-        worker_unstarted: site.worker_unstarted,
+        never_runs: site.never_runs,
         binds_recv: site.binds_recv,
         handed_callable: site.handed_callable,
         handed_by: site.handed_by.clone(),
@@ -17101,75 +16874,6 @@ fn joined_item<'m>(inputs: impl IntoIterator<Item = Option<&'m ItemOf>>) -> Opti
     found
 }
 
-/// The shared state a value may be reached from ([`Extractor::reached_state`]), kept to one
-/// name so that the fact of each value is one step to join.
-#[derive(Debug, Clone, PartialEq, Default)]
-enum Reached {
-    /// No module global and no closure cell.
-    #[default]
-    None,
-    /// This one state.
-    One(SharedState),
-    /// More than one state, a module global among them or not.
-    Many { global: bool },
-}
-
-impl Reached {
-    /// Whether a module global is among the states.
-    fn global(&self) -> bool {
-        match self {
-            Reached::None => false,
-            Reached::One(state) => matches!(state, SharedState::Global(_)),
-            Reached::Many { global } => *global,
-        }
-    }
-
-    /// The states a change of an object reached this way changes: the one state, or for more
-    /// than one a module global whose name is not known (an empty name), as in
-    /// [`Extractor::shared_states`].
-    fn states(&self) -> impl Iterator<Item = SharedState> + '_ {
-        let state = match self {
-            Reached::None => None,
-            Reached::One(state) => Some(state.clone()),
-            Reached::Many { .. } => Some(SharedState::Global(String::new())),
-        };
-        state.into_iter()
-    }
-}
-
-impl Join for Reached {
-    fn join(&mut self, other: &Self) -> bool {
-        let joined = match (&*self, other) {
-            (_, Reached::None) => return false,
-            (Reached::None, _) => other.clone(),
-            (Reached::One(a), Reached::One(b)) if a == b => return false,
-            _ => Reached::Many {
-                global: self.global() || other.global(),
-            },
-        };
-        let grew = joined != *self;
-        *self = joined;
-        grew
-    }
-}
-
-/// A node of the walk of [`Extractor::add_object_changes`]: a recorded change of an object, by
-/// its index, or a value it is reached from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum ChangeNode {
-    Change(usize),
-    Value(VarId),
-}
-
-/// Where an object that outlives the call is held ([`Extractor::global_roots`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Root<'a> {
-    /// A module global, by name.
-    Global(&'a str),
-    /// The closure cell of an enclosing function's variable, by name.
-    Cell(&'a str),
-}
-
 /// What a function establishes of the class of a value ([`Extractor::built`]), from the most
 /// to the least.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -17450,10 +17154,15 @@ impl BlindCall {
                     ..ArgOrigin::default()
                 });
             }
-            callees.push(BoundCallee { callee, params });
+            callees.push(BoundCallee::new(callee, params));
         }
+        let makes = |bc: &BoundCallee| {
+            let decl = project.function_decl(&bc.callee);
+            decl.is_some_and(|d| d.is_generator || d.is_async)
+        };
         Some(CallSite {
             is_awaited: self.is_awaited,
+            never_runs: self.never_read && callees.iter().all(makes),
             binds_recv: binds,
             complete,
             ..CallSite::project(caller.clone(), self.span, self.loop_depth, callees, None)
@@ -17496,7 +17205,7 @@ impl CallSite {
             caught_in_loops: 0,
             runner: Runner::Caller,
             offloads_to: OffloadsTo::Thread,
-            worker_unstarted: false,
+            never_runs: false,
             binds_recv: false,
             handed_callable: None,
             handed_by: None,
@@ -17532,6 +17241,8 @@ impl CallSite {
 enum Handing<'s> {
     /// A library API (its symbol) that runs one of the call's arguments.
     Api(&'s str),
+    /// A library API (its symbol) that keeps one of the call's arguments to call it later.
+    Kept(&'s str, &'s Kept),
     /// A project callee calling the parameter the call binds to `value` (and awaiting it).
     Param { value: VarId, awaited: bool },
     /// A project callee calling the member `name` of the parameter the call binds to `value`, a

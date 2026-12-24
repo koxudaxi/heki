@@ -180,16 +180,29 @@ does so gives its caller a result it does not return:
   `sys.path.append(d)`), also by a function it is handed to (`add_to(REGISTRY)`).
 - an attribute of a class (`Config.level = 2`, or a write through `cls` in a classmethod).
 - an object another function keeps and returns (`find(key).done = True` where `find` returns an
-  item of a table).
-- the state of the process (`os.chdir`, `os.umask`, `locale.setlocale`).
+  item of a table), also one that a coroutine gives, a generator yields, or a new list holds
+  (`for user in active_users(): user.seen = True`). The report says `an object it neither makes
+  nor is passed`.
+- an object heki cannot place, where a function changes the parameter that gets it. The report
+  says the same. An argument that lands in `*args` or `**kwargs`, or is unpacked with a star, is
+  not followed. Neither is an item (`map(add, rows)`), a default that is no literal
+  (`def add(row, into=[])`), what a helper calling its argument passes on, or what a generator or
+  a coroutine that runs past the call making it gets from a variable (`list(steps(ROWS))`).
+- the state of the process (`os.chdir`, `os.umask`, `locale.setlocale`), also by an API the
+  function is handed to (`pool.submit(os.chdir, d)` on a thread).
 
-No change of global state is a change of an object the call made, of a variable of the enclosing
-function (`nonlocal`), or of a parameter, which `mutates-params` forbids. A module body fills
-the names of its own module, which counts for no change. A change of `os.environ` is reported
-under `writes-environment-variables` when the boundary forbids that too.
+No change of global state is a change of an object the call made, or of a parameter, which
+`mutates-params` forbids. A nested function that binds a variable of the enclosing one again
+(`nonlocal`) changes none either. One that changes the object such a variable holds changes what
+the enclosing function gave it: where `add` is nested in `fill(rows)` and runs `rows.append(r)`,
+`fill` changes its parameter `rows` once it calls `add`. Called by another function, `add` changes
+an object that function neither makes nor is passed. A module body fills the names of its own
+module, which counts for no change. A change of `os.environ` is reported under
+`writes-environment-variables` when the boundary forbids that too.
 
 heki does not see a change a library makes behind a call of its own (`random.seed`,
-`logging.getLogger().setLevel`), nor one of an object a library returns.
+`logging.getLogger().setLevel`), one of an object a library returns, or one made through a new
+object that keeps it (`Cart(items).add(1)`, where `add` appends to `items`).
 
 ### Libraries the catalog does not know
 
@@ -206,9 +219,24 @@ There are two ways to answer it. Say what one function does in
 second also allows the I/O of a library that does some, so the help offers it only for a
 library the catalog lists no I/O of.
 
-Of the standard library, only modules that do I/O (`asyncio`, `socket`, `subprocess`, `gzip`) can
-be unknown, for a function without an entry. heki takes the functions of the others it has no
-entry for to do nothing.
+Of the standard library, only modules that do I/O (`asyncio`, `socket`, `urllib.request`,
+`sqlite3`, `gzip`) can be unknown, for a function without an entry. heki takes the functions of
+the others it has no entry for to do nothing.
+
+### What runs later
+
+A coroutine, a generator, a lazy iterator and an unstarted worker do nothing where they are
+made. An effect boundary counts what they do in the function that makes them, unless nothing in
+it reads the object again:
+
+- `def load(): return fetch()` of a coroutine function `fetch` does what `fetch` does, as
+  `await fetch()` and `asyncio.gather(fetch())` do. So does a function that returns a generator,
+  `map(f, xs)`, `Path.glob`, `asyncio.to_thread(work)` or `threading.Thread(target=work)`.
+- `rows()` as a statement of its own, or `t = threading.Thread(target=work)` with no use of `t`,
+  does nothing.
+- in another process, what a function reads and its I/O count. Its changes are those of a copy.
+- a function the standard library keeps to call later counts where it is handed over
+  (`loop.call_soon(work)`, `atexit.register(work)`, `ExitStack.callback(work)`).
 
 ### Calls through a protocol or a base class
 

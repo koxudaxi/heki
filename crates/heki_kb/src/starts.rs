@@ -63,20 +63,6 @@ pub enum StdoutAt {
     ResultAttribute,
 }
 
-impl Starts {
-    /// The effects a call of the row has: the start ([`ExecEffectKind::is_start`]) and, where
-    /// that may be of a process, the category of what uses one.
-    pub fn effects(&self) -> &'static [ExecEffectKind] {
-        use ExecEffectKind::{ProcessStart, Subprocess, TaskStart, ThreadStart};
-        match self.party {
-            Party::Process => &[ProcessStart, Subprocess],
-            Party::Thread => &[ThreadStart],
-            Party::ThreadOrProcess => &[ThreadStart, ProcessStart, Subprocess],
-            Party::Task => &[TaskStart],
-        }
-    }
-}
-
 /// What a call of a [`Starts`] row starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -93,6 +79,18 @@ pub enum Party {
 }
 
 impl Party {
+    /// The effects of a call starting it: the start ([`ExecEffectKind::is_start`]) and, where
+    /// that may be of a process, the category of what uses one.
+    pub const fn effects(self) -> &'static [ExecEffectKind] {
+        use ExecEffectKind::{ProcessStart, Subprocess, TaskStart, ThreadStart};
+        match self {
+            Self::Process => &[ProcessStart, Subprocess],
+            Self::Thread => &[ThreadStart],
+            Self::ThreadOrProcess => &[ThreadStart, ProcessStart, Subprocess],
+            Self::Task => &[TaskStart],
+        }
+    }
+
     /// The party a start effect starts ([`ExecEffectKind::STARTS`]).
     pub const fn started_by(effect: ExecEffectKind) -> Option<Self> {
         match effect {

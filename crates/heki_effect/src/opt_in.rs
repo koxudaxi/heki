@@ -4,17 +4,19 @@ use crate::OptInFacts;
 use heki_kb::ExecEffectKind;
 
 impl OptInFacts {
-    /// Every opt-in fact a rule or `heki inspect` reads. The blind spots, the changes of older
-    /// objects, and the environment reads no contract names are left out, and so are the
-    /// registration facts, which summary snapshots do not record,
-    /// and the class owners, which an index holds only for contracts naming owners.
+    /// Every opt-in fact a rule or `heki inspect` reads. The blind spots, the changes of state
+    /// no name of the body holds, the calls a library makes, and the environment reads no
+    /// contract names are left out, and so are the registration facts, which summary snapshots
+    /// do not record, and the class owners, which an index holds only for contracts naming
+    /// owners.
     pub const ALL: Self = Self {
         return_origins: true,
         iterations: true,
         locks: true,
         exclusive: true,
         shared_state: true,
-        earlier_objects: false,
+        outer_state: false,
+        callbacks: false,
         must_effects: true,
         kept_values: true,
         blind_spots: false,

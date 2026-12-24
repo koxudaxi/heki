@@ -65,30 +65,16 @@ heki_ir::tally! {
 /// The call sites of each function a propagation loads, as `(file, index)` pairs.
 type OutSites = Metered<FxHashMap<FuncKey, Vec<(PathBuf, usize)>>, OutSitesRead>;
 
-/// Add the outgoing call sites of every function of `path` (`caller -> [(file, index)]`; a
-/// function's call sites all live in its own file). `path` is a defining file of
-/// `func_files`, so it is indexed.
-fn load_out_sites(index: &ProjectIndex, path: &Path, out: &mut OutSites) {
-    for (i, site) in index.files[path].call_sites.iter().enumerate() {
-        out.entry(site.caller.clone())
-            .or_default()
-            .push((path.to_path_buf(), i));
-    }
-}
-
-/// Outgoing call sites of the functions of the files defining `funcs` (all files for a full
-/// build, the edited region for an update: the cost follows the region, not the project).
-fn out_sites_of<'f>(
-    index: &ProjectIndex,
-    funcs: impl IntoIterator<Item = &'f FuncKey>,
-) -> OutSites {
-    let files: FxHashSet<&Path> = funcs
-        .into_iter()
-        .filter_map(|f| index.func_files.get(f).map(PathBuf::as_path))
-        .collect();
+/// The outgoing call sites (`caller -> [(file, index)]`; a function's call sites all live in its
+/// own file) of the functions of `files`.
+fn out_sites_of(index: &ProjectIndex, files: &FxHashSet<&Path>) -> OutSites {
     let mut out = OutSites::default();
     for path in files {
-        load_out_sites(index, path, &mut out);
+        for (i, site) in index.files[*path].call_sites.iter().enumerate() {
+            out.entry(site.caller.clone())
+                .or_default()
+                .push((path.to_path_buf(), i));
+        }
     }
     for sites in out.values_mut() {
         sites.sort();
@@ -142,21 +128,21 @@ pub(crate) fn scc_closure(index: &ProjectIndex, own: &FxHashSet<FuncKey>) -> FxH
             }
         }
     }
-    let mut out = OutSites::default();
-    let mut loaded: FxHashSet<PathBuf> = FxHashSet::default();
+    let mut out: FxHashMap<&FuncKey, Vec<&FuncKey>> = FxHashMap::default();
+    let mut loaded: FxHashSet<&Path> = FxHashSet::default();
     let mut forward: FxHashSet<FuncKey> = own.clone();
     let mut stack: Vec<FuncKey> = own.iter().cloned().collect();
     while let Some(f) = stack.pop() {
         if let Some(path) = index.func_files.get(&f)
-            && loaded.insert(path.clone())
+            && loaded.insert(path)
         {
-            load_out_sites(index, path, &mut out);
+            for (caller, callee, _) in index.files[path].call_edges() {
+                out.entry(caller).or_default().push(callee);
+            }
         }
-        for (path, i) in out.get(&f).cloned().into_iter().flatten() {
-            for c in index.files[&path].call_sites[i].project_callees() {
-                if backward.contains(&c.callee) && forward.insert(c.callee.clone()) {
-                    stack.push(c.callee.clone());
-                }
+        for &callee in out.get(&f).into_iter().flatten() {
+            if backward.contains(callee) && forward.insert(callee.clone()) {
+                stack.push(callee.clone());
             }
         }
     }
@@ -184,23 +170,21 @@ pub(crate) fn propagate_with_budget(
         return;
     }
     nodes.sort();
-    let out = out_sites_of(index, &nodes);
+    // The files defining the nodes: all for a full build, those of the edited region for an
+    // update, so that the cost follows the region.
+    let files = (nodes.iter()).map(|f| index.func_files[f].as_path());
+    let files: FxHashSet<&Path> = files.collect();
+    let out = out_sites_of(index, &files);
     let pos: FxHashMap<&FuncKey, usize> = nodes.iter().enumerate().map(|(i, k)| (k, i)).collect();
     let mut succ: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
     let mut preds: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
-    for (i, f) in nodes.iter().enumerate() {
-        for (path, si) in out.get(f).into_iter().flatten() {
-            for c in index.files[path].call_sites[*si].project_callees() {
-                if let Some(&j) = pos.get(&c.callee) {
-                    succ[i].push(j);
-                    preds[j].push(i);
-                }
-            }
+    for (caller, callee, _) in files.iter().flat_map(|f| index.files[*f].call_edges()) {
+        if let (Some(&i), Some(&j)) = (pos.get(caller), pos.get(callee)) {
+            succ[i].push(j);
+            preds[j].push(i);
         }
-        succ[i].sort_unstable();
-        succ[i].dedup();
     }
-    for p in &mut preds {
+    for p in succ.iter_mut().chain(&mut preds) {
         p.sort_unstable();
         p.dedup();
     }
@@ -863,6 +847,9 @@ fn recompute(
             &mut s,
         );
     }
+    if index.opt_in.outer_state {
+        crate::shared_state::propagate_given(&|k| index.summary(k), &mut s);
+    }
     if index.opt_in.set_order {
         crate::order_flow::propagate(&|k| index.summary(k), func, path, &mut s);
     }
@@ -1147,8 +1134,8 @@ fn targets_at_call(
         1u64.checked_shl(u32::from(j))
             .is_some_and(|bit| t.params & bit != 0)
     };
-    out.globals |= (handed_changes(local, site, bc, changes))
-        .any(|state| matches!(state, SharedState::Global(_)));
+    out.globals |= (local.handed_at(site.span, &bc.callee))
+        .any(|h| matches!(h.state, SharedState::Global(_)) && changes(h.param));
     out
 }
 
@@ -3056,6 +3043,9 @@ fn apply_edge(
     keep_bound(s, site, bc, callee);
     // Also what only starts there: a coroutine not awaited gives a lock back at any time.
     crate::locks::add_given_back(s, callee, bc);
+    if index.opt_in.outer_state {
+        add_outer_changes(index, s, (site, bc), callee);
+    }
     let Some(d) = delivery(|k| index.summary(k), site, callee) else {
         return 0;
     };
@@ -3150,39 +3140,19 @@ fn add_cell_changes(
     }
 }
 
-/// The shared state the caller (whose local summary is `local`) hands to the callee `bc` at
-/// `site` as an argument the callee changes (`changes`: by the callee's parameter).
-fn handed_changes<'l>(
-    local: &'l EffectSummary,
-    site: &CallSite,
-    bc: &BoundCallee,
-    changes: impl Fn(u8) -> bool,
-) -> impl Iterator<Item = &'l SharedState> {
-    let ci = site
-        .project_callees()
-        .iter()
-        .position(|b| std::ptr::eq(b, bc))
-        .expect("an edge's callee is one of its call site's callees");
-    (local.handed_at(site.span, ci))
-        .filter(move |h| changes(h.param))
-        .map(|h| &h.state)
-}
-
 /// Add to `t` the shared state the caller (whose local summary is `local`) hands to the callee
 /// `bc` at `site` when the callee's `facts` change that argument (`helper(CACHE)`, a method of a
 /// module-level object changing `self`).
 fn add_handed_changes(
     t: &mut EffectSummary,
     local: &EffectSummary,
-    site: &CallSite,
-    bc: &BoundCallee,
+    (site, bc): (&CallSite, &BoundCallee),
     facts: &EffectSummary,
 ) {
-    if local.shared_state.is_none() {
-        return;
-    }
-    let changed: Vec<&SharedState> =
-        handed_changes(local, site, bc, |j| facts.changes_argument(j)).collect();
+    let changed: Vec<&SharedState> = (local.handed_at(site.span, &bc.callee))
+        .filter(|h| facts.changes_argument(h.param))
+        .map(|h| &h.state)
+        .collect();
     if changed.is_empty() {
         return;
     }
@@ -3191,9 +3161,33 @@ fn add_handed_changes(
             match state {
                 SharedState::Global(_) => f.globals = true,
                 SharedState::Cell(cell) => f.cells.push(cell.clone()),
+                _ => {}
             }
         }
     });
+}
+
+/// Add to `s` what `callee`, the summary of the callee `bc`, changes of the objects older than the
+/// call that `site` hands it, at the call or later ([`ProjectIndex::run_at`]):
+/// [`crate::OuterState::changes`].
+fn add_outer_changes(
+    index: &ProjectIndex,
+    s: &mut EffectSummary,
+    (site, bc): (&CallSite, &BoundCallee),
+    callee: &EffectSummary,
+) {
+    let run = index.run_at(site, callee);
+    let run = run.filter(|d| d.into == Facts::Body && !site.passes_copies());
+    let Some(facts) = run.and_then(|d| callee.facts(d.from)) else {
+        return;
+    };
+    let mut changes = Origins::default();
+    for handed in index.handed_to(&site.caller, (site.span, bc)) {
+        changes.join((index.changed_of(&site.caller, &handed, facts)).unwrap_or_default());
+    }
+    if changes != Origins::default() {
+        s.change_shared_state(|f| f.outer_mut().changes.join(changes));
+    }
 }
 
 /// Add the facts of `edge` to `t`, a summary of the caller whose local summary is `local`;
@@ -3249,8 +3243,9 @@ fn transfer(
         .iter()
         .chain(&facts.transitive_exec_effects)
     {
-        // Work run on a worker thread does not block the caller's thread.
-        if site.hides(*e) {
+        // Work run on a worker thread does not block the caller's thread. What a worker that never
+        // starts does on any thread does not happen.
+        if site.hides(*e) || site.never_runs && e.on_any_thread() {
             continue;
         }
         let arrival = arrival(facts, callee, *e, site, bc);
@@ -3306,7 +3301,7 @@ fn transfer(
         t.change_shared_state(|f| f.globals = true);
     }
     add_cell_changes(t, local, site, bc, facts);
-    add_handed_changes(t, local, site, bc, facts);
+    add_handed_changes(t, local, (site, bc), facts);
 
     // c. Mutation & state effects.
     if site.recv_is_self && callee.owner_class_qualname.is_some() {
@@ -4277,21 +4272,15 @@ pub(crate) fn delivery<'s, 'i>(
     site: &'s CallSite,
     callee: &EffectSummary,
 ) -> Option<Delivery<'s>> {
-    let result = |into| {
-        Some(Delivery {
-            from: Facts::Result,
-            into,
-            via: None,
-        })
+    let run = |from, into| Delivery {
+        from,
+        into,
+        via: None,
     };
     match &site.role {
-        SiteRole::Call => runs_at_call(callee, site).then_some(Delivery {
-            from: Facts::Body,
-            into: Facts::Body,
-            via: None,
-        }),
-        SiteRole::Iterate => result(Facts::Body),
-        SiteRole::Return => result(Facts::Result),
+        SiteRole::Call => runs_at_call(callee, site).then(|| run(Facts::Body, Facts::Body)),
+        SiteRole::Iterate => Some(run(Facts::Result, Facts::Body)),
+        SiteRole::Return => Some(run(Facts::Result, Facts::Result)),
         SiteRole::Through {
             via,
             iterated,

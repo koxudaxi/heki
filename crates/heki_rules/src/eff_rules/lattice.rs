@@ -219,13 +219,11 @@ impl Forbidden {
     /// Turns on the opt-in facts the boundary judges.
     pub(crate) fn turn_on(&self, facts: &mut OptInFacts) {
         facts.blind_spots |= self.unresolved || self.fact(Fact::Unknown).is_some();
-        let state = self.fact(Fact::GlobalState).is_some();
-        facts.shared_state |= state;
-        facts.earlier_objects |= state;
-        facts.return_origins |= state;
+        facts.outer_state |= self.changes_handed();
         facts.io |= self.any_effect(ExecEffectKind::is_category);
         facts.output |= self.effect(ExecEffectKind::Output).is_some();
         facts.starts |= self.any_effect(ExecEffectKind::is_start);
+        facts.callbacks = true;
     }
 
     /// The place in `forbid` of the token forbidding `effect`.
@@ -236,6 +234,14 @@ impl Forbidden {
     /// The place in `forbid` of the token forbidding `fact`.
     pub(crate) fn fact(&self, fact: Fact) -> Option<usize> {
         self.facts.get(&fact).copied()
+    }
+
+    /// Whether it forbids changes that a function may make of what its callers hand it.
+    pub(crate) fn changes_handed(&self) -> bool {
+        (self
+            .fact(Fact::MutatesParams)
+            .or(self.fact(Fact::GlobalState)))
+        .is_some()
     }
 
     /// Whether it forbids an effect `of` holds of.

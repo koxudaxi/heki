@@ -2,16 +2,18 @@
 //! state that was there before the call (`global-state`), the calls of library functions the
 //! catalog says nothing of (`unknown`), and the methods no project class implements.
 
-use super::lattice::{CatalogToken, Fact};
-use super::{Boundary, Found, Listed, ListedWhat, Place, Reach, chain_to, count_fact, note_listed};
+use super::lattice::Fact;
+use super::param_changes::{ParamChange, param_changes};
+use super::{Boundary, Found, Listed, ListedWhat, Reach, chain_to, count_fact, note_listed};
 use crate::CheckContext;
 use crate::mut_rules::SiteId;
 use heki_ast::Span;
 use heki_effect::{
-    AccessKind, Asker, Blind, CallHop, CallSite, ChangedObject, EffectSummary, FuncKey, SharedState,
+    AccessKind, Asker, Blind, BoundCallee, CallHop, CallSite, EffectSummary, ExternalAccess, Facts,
+    FuncKey, SharedState,
 };
+use heki_kb::{EcosystemEntry, EnvironmentWrite, ProcessStateWrite};
 use std::collections::BTreeMap;
-use std::path::Path;
 
 /// What a method no project class implements is called in a report.
 pub(super) const UNIMPLEMENTED: &str = "a method no project class implements";
@@ -97,8 +99,8 @@ fn unknown_help(cx: &CheckContext<'_>, library: &str) -> String {
 }
 
 /// Whether `func` is an abstract method that no project class implements: a call of it runs code
-/// heki does not see.
-pub(super) fn unimplemented(cx: &CheckContext<'_>, func: &FuncKey) -> bool {
+/// heki does not see. For the code of `caller`, a class of a test module is none.
+pub(super) fn unimplemented(cx: &CheckContext<'_>, caller: &FuncKey, func: &FuncKey) -> bool {
     let Some(summary) = cx.index.summary(func).filter(|s| s.is_abstract()) else {
         return false;
     };
@@ -107,9 +109,44 @@ pub(super) fn unimplemented(cx: &CheckContext<'_>, func: &FuncKey) -> bool {
     };
     let class = format!("{}.{owner}", func.module);
     let method = func.qualname.rsplit('.').next().unwrap_or(&func.qualname);
-    !(cx.decls.subclasses_of(&class, Asker::Tests).iter())
+    let asker = Asker::of((cx.decls.module(&caller.module)).is_some_and(|m| m.test_module));
+    !(cx.decls.subclasses_of(&class, asker).iter())
         .filter_map(|sub| cx.decls.mro_method(sub, method))
         .any(|k| !cx.index.summary(&k).is_some_and(EffectSummary::is_abstract))
+}
+
+/// Whether a call of the library function `entry` changes the state of the process.
+pub(crate) fn changes_process(entry: &EcosystemEntry) -> bool {
+    entry
+        .process_state()
+        .is_some_and(ProcessStateWrite::by_call)
+        || entry.environment_write() == Some(EnvironmentWrite::Call)
+}
+
+/// How a report names `state`, which the body of `func` changes or hands on, when it is state
+/// outside its call. The variables of enclosing functions are not, nor what a module body binds
+/// and fills under the names of its module.
+pub(super) fn global_state(
+    cx: &CheckContext<'_>,
+    func: &FuncKey,
+    state: &SharedState,
+) -> Option<String> {
+    let elsewhere = "an object it neither makes nor is passed";
+    match state {
+        SharedState::Global(name) if name.is_empty() => Some("a module global".to_owned()),
+        SharedState::Global(name) => {
+            let imported = cx.decls.module(&func.module)?.fixed_import(name).is_some();
+            let defines = func.qualname == "<module>" && !imported && !name.contains('.');
+            (!defines).then(|| format!("`{name}`"))
+        }
+        SharedState::Class(class) => {
+            Some(format!("`{}`", class.rsplit('.').next().unwrap_or(class)))
+        }
+        SharedState::Elsewhere(_) => {
+            (cx.index.whose(func, state, false).held).then(|| elsewhere.to_owned())
+        }
+        SharedState::Cell(_) | SharedState::Param { .. } => None,
+    }
 }
 
 impl<'a> Reach<'a> {
@@ -120,13 +157,10 @@ impl<'a> Reach<'a> {
         cx: &CheckContext<'_>,
         b: &Boundary,
         (i, func): (usize, &FuncKey),
-        own: &[(&'a Path, &'a CallSite)],
     ) {
         // A process has its own copy of the state.
-        if b.forbidden.fact(Fact::GlobalState).is_some() && self.place[i] != Place::Process {
-            let calls: Vec<&CallSite> = own.iter().map(|(_, site)| *site).collect();
-            self.collect_state(cx, b, (i, func), &calls);
-            self.collect_objects(cx, b, (i, func), &calls);
+        if b.forbidden.fact(Fact::GlobalState).is_some() && !self.place[i].changes_copies() {
+            self.collect_state(cx, b, (i, func));
             self.collect_process_state(cx, b, i, func);
         }
         if b.forbidden.fact(Fact::Unknown).is_some() {
@@ -135,105 +169,129 @@ impl<'a> Reach<'a> {
     }
 
     /// Record the change of `what` at `span` of node `i`'s body, made by the call of `callee`
-    /// when it is one.
+    /// when it is one, and reached by the calls `way` gives.
     fn note_state(
         &mut self,
         cx: &CheckContext<'_>,
         (i, func): (usize, &FuncKey),
         (what, span): (String, Span),
         callee: Option<String>,
+        way: impl FnOnce(&Self) -> Vec<CallHop>,
     ) {
         if self.outside_root(i, span) {
             return;
         }
         count_fact();
-        let nodes = &self.nodes;
-        let caller = self.owner_name(i).unwrap_or(func);
-        let (found, _) = self.outside.state.entry(()).or_insert_with(|| {
-            let mut chain = chain_to(nodes, i);
-            chain.extend(callee.map(|callee| CallHop {
-                caller: caller.clone(),
-                callee,
-                span,
-                path: cx.index.file_of(func).expect("summarized").to_path_buf(),
-            }));
-            (Found::at(chain, span, ""), what)
-        });
-        found.sites.insert((func.fqn(), span));
+        let site = (func.fqn(), span);
+        if let Some((found, _)) = self.outside.state.get_mut(&()) {
+            found.sites.insert(site);
+            return;
+        }
+        let mut chain = way(self);
+        chain.extend(callee.map(|callee| CallHop {
+            caller: self.owner_name(i).unwrap_or(func).clone(),
+            callee,
+            span,
+            path: cx.index.file_of(func).expect("summarized").to_path_buf(),
+        }));
+        let mut found = Found::at(chain, span, "");
+        found.sites.insert(site);
+        self.outside.state.insert((), (found, what));
     }
 
-    /// The module globals the body changes, and those its calls hand to a callee that changes
-    /// them.
-    fn collect_state(
+    /// The state outside its call that the body changes itself, but for what another token
+    /// reports at the same place.
+    fn collect_state(&mut self, cx: &CheckContext<'_>, b: &Boundary, (i, func): (usize, &FuncKey)) {
+        let changed = cx
+            .index
+            .summary(func)
+            .and_then(|s| s.outer_state())
+            .map_or(&[][..], |o| &o.changed);
+        for (state, span) in changed {
+            let reported = |(_, a): (_, &ExternalAccess)| {
+                a.span == *span && b.forbids_environment_write(cx, a).is_some()
+            };
+            if let Some(what) = global_state(cx, func, state)
+                && !cx.external_accesses(func).any(reported)
+            {
+                self.note_state(cx, (i, func), (what, *span), None, |r| {
+                    chain_to(&r.nodes, i)
+                });
+            }
+        }
+    }
+
+    /// The state outside a call that the followed calls hand to a function whose body changes
+    /// that parameter.
+    pub(super) fn collect_handed_state(&mut self, cx: &CheckContext<'_>, b: &Boundary) {
+        if b.forbidden.fact(Fact::GlobalState).is_none() {
+            return;
+        }
+        // One bit per state: those past the last share it, and its name.
+        let mut names: Vec<String> = Vec::new();
+        let held = self.param_holds(cx, 0, false, &mut |func, state| {
+            global_state(cx, func, state).map_or(0, |name| {
+                let known = names.iter().position(|n| *n == name).unwrap_or(names.len());
+                if known == names.len() && known < 64 {
+                    names.push(name);
+                }
+                1 << known.min(63)
+            })
+        });
+        for i in 0..self.nodes.len() {
+            let (func, facts) = (self.nodes[i].0.clone(), self.nodes[i].1);
+            for change in param_changes(cx, &func, facts) {
+                let (whole, copied) = held.of(i, change.param);
+                let handed = whole | if change.below { copied } else { 0 };
+                for name in (0..names.len()).filter(|n| handed & 1 << n != 0) {
+                    let bit = 1 << name;
+                    let by = (i, Some((change.param, whole & bit == 0)));
+                    for &span in &change.places {
+                        let what = (names[name].clone(), span);
+                        self.note_state(cx, (i, &func), what, None, |r| r.carrying(&held, by, bit));
+                    }
+                }
+            }
+        }
+    }
+
+    /// What the call at `site` hands to `bc`, another function of the scopes, which changes
+    /// it: that function reports nothing its callers hand it, and the search does not enter it.
+    /// It reports a change of its own parameters, not of the variables around it, or of what a
+    /// comprehension, which names no parameter, iterates.
+    pub(super) fn collect_state_of_scope(
         &mut self,
         cx: &CheckContext<'_>,
         b: &Boundary,
-        (i, func): (usize, &FuncKey),
-        calls: &[&CallSite],
+        (i, site, bc): (usize, &CallSite, &BoundCallee),
+        into: Facts,
     ) {
-        let Some(summary) = cx.index.summary(func) else {
+        let callee = &bc.callee;
+        let runs = (b.forbidden.changes_handed())
+            .then_some(())
+            .filter(|()| !self.place[i].below(cx, site, callee).changes_copies())
+            .and_then(|()| b.counts(cx, site, callee, into));
+        let summary = cx.index.summary(callee);
+        let Some(facts) = runs.and_then(|d| summary?.facts(d.from)) else {
             return;
         };
-        let environ = b
-            .token_place(CatalogToken::WritesEnvironmentVariables)
-            .is_some();
-        let module = cx.decls.module(&func.module);
-        // The name a report gives the global, unless it is no change of one that counts here.
-        let global = |state: &SharedState| {
-            let SharedState::Global(name) = state else {
-                return None;
-            };
-            let fqn = module.map_or_else(|| name.clone(), |m| m.global_read(name));
-            // Another token reports a change of the variables, and a module body binds and
-            // fills the names of its module.
-            let elsewhere = environ && (fqn == "os.environ" || fqn == "os");
-            let defines = func.qualname == "<module>" && fqn == format!("{}.{name}", func.module);
-            (!elsewhere && !defines).then(|| match name.as_str() {
-                "" => "a module global".to_owned(),
-                name => format!("`{name}`"),
-            })
-        };
-        for (state, span) in summary.changed_state() {
-            if let Some(what) = global(state) {
-                self.note_state(cx, (i, func), (what, *span), None);
-            }
-        }
-        for handed in cx.index.handed_changes(func, calls) {
-            let callee = &handed.callee.callee;
-            let Some(what) = global(handed.state) else {
+        let func = self.nodes[i].0.clone();
+        let named = (cx.decls.function_decl(callee)).map_or(0, |decl| decl.param_names.len());
+        for h in cx.index.handed_to(&func, (site.span, bc)) {
+            let Some(changed) = cx.index.changed_of(&func, &h, facts) else {
                 continue;
             };
-            if b.allows_callee(callee) {
-                b.mark_callee(callee);
-                continue;
+            if usize::from(h.0) >= named {
+                let changes = ParamChange::made_at(site.span, changed);
+                self.nested.extend(changes.map(|change| (i, change)));
             }
-            let change = (what, handed.site.span);
-            self.note_state(cx, (i, func), change, Some(callee.fqn()));
-        }
-    }
-
-    /// The changes of the class objects and of the objects other functions keep.
-    fn collect_objects(
-        &mut self,
-        cx: &CheckContext<'_>,
-        b: &Boundary,
-        (i, func): (usize, &FuncKey),
-        calls: &[&CallSite],
-    ) {
-        for change in cx.index.earlier_changes(func, calls) {
-            let callee = change.callee.map(|bc| &bc.callee);
-            if let Some(callee) = callee.filter(|k| b.allows_callee(k)) {
-                b.mark_callee(callee);
-                continue;
+            if b.forbidden.fact(Fact::GlobalState).is_some()
+                && let Some(name) = global_state(cx, &func, &h.1)
+            {
+                let callee = Some(callee.fqn());
+                let way = |r: &Self| chain_to(&r.nodes, i);
+                self.note_state(cx, (i, &func), (name, site.span), callee, way);
             }
-            let what = match change.object {
-                ChangedObject::Class(class) => {
-                    format!("`{}`", class.rsplit('.').next().unwrap_or(class))
-                }
-                ChangedObject::ReturnedBy(func) => format!("an object `{}` returns", func.fqn()),
-            };
-            let change = (what, change.span);
-            self.note_state(cx, (i, func), change, callee.map(FuncKey::fqn));
         }
     }
 
@@ -247,9 +305,9 @@ impl<'a> Reach<'a> {
     ) {
         for (_, access) in cx.external_accesses(func) {
             let changes = access.kind == AccessKind::Call
-                && !access.reads_state
-                && (cx.kb.lookup(&access.name)).is_some_and(|e| e.process_state().is_some());
-            if !changes {
+                && !access.leaves_state
+                && (cx.kb.lookup(&access.name)).is_some_and(changes_process);
+            if !changes || b.forbids_environment_write(cx, access).is_some() {
                 continue;
             }
             if b.allows_symbol(cx, &access.name) {
@@ -257,7 +315,8 @@ impl<'a> Reach<'a> {
                 continue;
             }
             let change = (format!("`{}`", access.name), access.span);
-            self.note_state(cx, (i, func), change, Some(access.name.clone()));
+            let callee = Some(access.name.clone());
+            self.note_state(cx, (i, func), change, callee, |r| chain_to(&r.nodes, i));
         }
     }
 

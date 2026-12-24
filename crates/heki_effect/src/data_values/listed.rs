@@ -593,10 +593,18 @@ impl ListedFacts {
     }
 
     fn is_empty(&self) -> bool {
-        self.flows.is_empty()
-            && self.returns.is_empty()
-            && self.returns_params.is_empty()
-            && self.path_params.is_empty()
+        // A default is read with the words of the commands it is part of.
+        let Self {
+            flows,
+            returns,
+            returns_params,
+            path_params,
+            defaults: _,
+        } = self;
+        flows.is_empty()
+            && returns.is_empty()
+            && returns_params.is_empty()
+            && path_params.is_empty()
     }
 }
 

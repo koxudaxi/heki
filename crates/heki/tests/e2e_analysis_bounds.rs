@@ -27815,6 +27815,35 @@ fn the_call_an_object_comes_from_is_found_once_per_value() {
     assert_eq!(boundary_reports(&found), [("entry", "pure:global-state")]);
 }
 
+/// A function changing what each of two thousand others hands it, and one awaiting the coroutine
+/// each of two thousand others hands back: which function an object or a coroutine comes from is
+/// asked once at each call.
+#[test]
+fn what_many_functions_hand_back_is_read_at_each_call() {
+    let shape = |n: usize| {
+        let mut lines = ["KEPT = [0]", "async def work():", "    KEPT.append(1)"]
+            .map(str::to_owned)
+            .to_vec();
+        for i in 0..n {
+            lines.push(format!("def find{i}():"));
+            lines.push("    return KEPT".to_owned());
+            lines.push(format!("def later{i}():"));
+            lines.push("    return work()".to_owned());
+        }
+        lines.push("def entry():".to_owned());
+        lines.extend((0..n).map(|i| format!("    find{i}()[0] = 1")));
+        lines.push("async def run():".to_owned());
+        lines.extend((0..n).map(|i| format!("    await later{i}()")));
+        let scopes = "m.entry\", \"m.run";
+        pure_project(&format!("bounds_pure_handed_back_{n}"), scopes, &lines)
+    };
+    let found = check_linear(2_000, shape);
+    assert_eq!(
+        boundary_reports(&found),
+        [("entry", "pure:global-state"), ("run", "pure:global-state")]
+    );
+}
+
 /// `heki inspect -` of two thousand functions that each call the head of one chain of two
 /// thousand: what no function of the chain does is found once, and the verdict of each caller
 /// reads it.
@@ -27856,4 +27885,23 @@ fn the_purity_of_functions_sharing_a_quiet_chain_enters_it_once() {
     for f in &functions {
         assert_eq!(f["purity"]["verdict"], "pure");
     }
+}
+
+/// A function handing the result of one call to the next `n` times and changing each: whose
+/// object a result is takes a step per call, however many calls it came through.
+#[test]
+fn an_object_handed_through_many_calls_is_resolved_once() {
+    check_linear(800, |n| {
+        let p = Project::new(&format!("bounds_handed_on_{n}"));
+        let uses = "    x = get(x)\n    x[0] = 2\n".repeat(n);
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"b\"\nscopes = [\"m.*\"]\nforbid = [\"pure\"]\n",
+        )
+        .write(
+            "m.py",
+            &format!("def get(x):\n    return x if x else [1]\n\n\ndef uses(x):\n{uses}    return x\n"),
+        );
+        p
+    });
 }

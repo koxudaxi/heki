@@ -21,6 +21,9 @@ pub struct BlindCall {
     /// The loops around the call in its function (0: none).
     pub loop_depth: u16,
     pub is_awaited: bool,
+    /// Nothing reads what the call returns: a coroutine or a generator never runs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub never_read: bool,
     /// A callable an API runs on a worker (`Runner::Worker`): it holds up no event loop.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub on_worker: bool,

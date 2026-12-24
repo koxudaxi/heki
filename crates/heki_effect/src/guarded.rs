@@ -647,13 +647,22 @@ pub enum SelfBinding {
 
 impl GuardFacts {
     pub fn is_empty(&self) -> bool {
-        self.thread_starts.is_empty()
-            && self.returns_holding.is_empty()
-            && self.locked_writes.is_empty()
-            && self.accesses.is_empty()
-            && self.returns_alive.is_none()
-            && self.self_stores.is_empty()
-            && self.conditions.is_empty()
+        let Self {
+            returns_holding,
+            locked_writes,
+            accesses,
+            conditions,
+            returns_alive,
+            self_stores,
+            thread_starts,
+        } = self;
+        thread_starts.is_empty()
+            && returns_holding.is_empty()
+            && locked_writes.is_empty()
+            && accesses.is_empty()
+            && returns_alive.is_none()
+            && self_stores.is_empty()
+            && conditions.is_empty()
     }
 
     /// The access at `span` ([`Self::accesses`]).

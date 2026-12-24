@@ -67,6 +67,8 @@ impl EffectSummary {
 /// functions of one module nor many walks into one module rescan its sites.
 pub struct CallsByCaller<'i> {
     index: &'i ProjectIndex,
+    /// Whether the calls a library makes are among them ([`crate::FileSummary::callbacks`]).
+    callbacks: bool,
     by_file: FxHashMap<&'i Path, FxHashMap<&'i FuncKey, Vec<&'i CallSite>>>,
 }
 
@@ -80,7 +82,12 @@ impl<'i> CallsByCaller<'i> {
         let file = &self.index.files[path];
         let calls = self.by_file.entry(path).or_insert_with(|| {
             let mut by_caller: FxHashMap<&FuncKey, Vec<&CallSite>> = FxHashMap::default();
-            for site in &file.call_sites {
+            let callbacks = if self.callbacks {
+                file.callbacks()
+            } else {
+                &[]
+            };
+            for site in file.call_sites.iter().chain(callbacks) {
                 by_caller.entry(&site.caller).or_default().push(site);
             }
             by_caller
@@ -171,7 +178,16 @@ impl ProjectIndex {
     pub fn calls_by_caller(&self) -> CallsByCaller<'_> {
         CallsByCaller {
             index: self,
+            callbacks: false,
             by_file: FxHashMap::default(),
+        }
+    }
+
+    /// [`Self::calls_by_caller`] with the calls a library makes, for [`Self::unknown_within`].
+    pub fn followed_calls_by_caller(&self) -> CallsByCaller<'_> {
+        CallsByCaller {
+            callbacks: true,
+            ..self.calls_by_caller()
         }
     }
 
@@ -647,8 +663,8 @@ impl ProjectIndex {
     }
 
     /// The functions whose own body heki does not see all of ([`Self::own_body_unseen`]) among
-    /// `start` and the callees whose facts run in it (in its body, or in what iterating its
-    /// result runs), nearest first, each with the shortest chain to it: at most `limit`. A call
+    /// `start` and the callees that run in it or once something runs what it makes
+    /// ([`Self::run_at`]), nearest first, each with the shortest chain to it: at most `limit`. A call
     /// cycle stopped at its recomputation budget is unknown as a whole: each of its functions is
     /// found itself.
     pub fn unknown_within(
@@ -660,7 +676,7 @@ impl ProjectIndex {
         self.found_within(
             calls,
             start,
-            |site, callee| self.delivery(site, callee).is_some(),
+            |site, callee| self.run_at(site, callee).is_some(),
             |key, _| self.own_body_unseen(key),
             limit,
         )
@@ -725,11 +741,11 @@ impl ProjectIndex {
         };
         let mut out = Vec::new();
         for &site in sites {
-            for (ci, bc) in site.project_callees().iter().enumerate() {
+            for bc in site.project_callees() {
                 let facts = self
                     .summary(&bc.callee)
                     .and_then(|callee| callee.facts(self.delivery(site, callee)?.from));
-                for h in local.handed_at(site.span, ci) {
+                for h in local.handed_at(site.span, &bc.callee) {
                     if facts.is_some_and(|f| f.changes_argument(h.param)) {
                         out.push(HandedChange {
                             site,

@@ -5,10 +5,17 @@
 //! ending it, is kept for each call here ([`crate::EffectSummary::party_starts`]), only while a
 //! reader of starts runs (`heki inspect`).
 
+use crate::Val;
 use heki_ast::Span;
 use heki_ir::walk::FnShape;
 use heki_ir::{BuiltinKind, InstKind, Terminator, VarId};
 use serde::{Deserialize, Serialize};
+
+/// Whether `val` is a future or a task, which a call that makes a task of a coroutine
+/// (`asyncio.ensure_future`) returns as it is or refuses: it starts nothing.
+pub fn is_future(val: Option<&Val>) -> bool {
+    matches!(val, Some(Val::Inst(class, _)) if heki_kb::FUTURE_CLASSES.contains(&class.as_str()))
+}
 
 /// One call of the function that starts a party.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +44,22 @@ pub struct PartyStart {
 }
 
 impl PartyStart {
+    /// The start of `party` that the project's configuration says the function `symbol`, defined
+    /// at `span`, makes.
+    pub(crate) fn declared(party: heki_kb::Party, symbol: String, span: Span) -> Self {
+        Self {
+            span,
+            symbol,
+            party,
+            argv: None,
+            env: None,
+            cwd: None,
+            target: None,
+            waits: false,
+            handle: None,
+        }
+    }
+
     /// Clear the places of the call and of what it hands the party: the function's own, which
     /// its callers never copy (`heki inspect` reads them from the function's summary).
     pub(crate) fn without_locations(&mut self) {

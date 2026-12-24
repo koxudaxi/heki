@@ -1,11 +1,17 @@
-//! What the calls of the library a function makes do besides where they are written: a library
-//! function an API runs, and what the configuration declares of the function itself.
+//! What the calls of the library a function makes do, written in it or made by an API it hands
+//! the library's function to, and what the configuration declares of the function itself.
 
-use super::{BLOCKING_EFFECTS, Call, Extractor, Passed, run_on_worker};
-use crate::environment::{AccessKind, ExternalAccess};
+use super::object_steps::ObjectAt;
+use super::{BLOCKING_EFFECTS, Extractor, Passed, container_mutator};
+use crate::environment::{self, AccessKind, ExternalAccess};
+use crate::resolver::BoundArg;
+use crate::starts::PartyStart;
 use crate::{Runner, guards};
+use heki_ast::Span;
 use heki_ir::{BlockId, VarId};
-use heki_kb::{ExecEffectKind, OffloadsTo, ProcessStateWrite};
+use heki_kb::{
+    EcosystemEntry, EnvironmentAccess, ExecEffectKind, OffloadsTo, Party, ProcessStateWrite,
+};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -22,27 +28,30 @@ pub(super) enum MadeBy {
     Api,
 }
 
-impl MadeBy {
-    /// Whether the call's effect `e` counts for the function. Of what an API runs only what is
-    /// done on any thread does: the rules on blocking calls and on loops judge the calls the
-    /// code writes.
-    pub(super) fn counts(self, e: ExecEffectKind) -> bool {
-        self != Self::Api || e.is_category() || e.is_start()
-    }
+/// How a call of a library function is made.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct LibraryCall {
+    pub at: (BlockId, Span),
+    pub by: MadeBy,
+    pub runner: Runner,
+    /// Where the worker an API runs the function on is.
+    pub worker: Option<OffloadsTo>,
+    pub is_awaited: bool,
+    /// Nothing runs the coroutine the call returns ([`Extractor::never_runs`]).
+    pub never_runs: bool,
 }
 
-/// How an API runs the library function a call hands it.
-pub(super) struct LibraryRun {
-    pub at: BlockId,
-    /// The object of a bound method.
-    pub recv: Option<VarId>,
-    /// Where the call's own arguments the function gets start; `None` when the API passes it
-    /// others (the items of an iterable, a facade).
-    pub passes: Option<usize>,
-    /// It gets the call's keyword arguments too.
-    pub keywords: bool,
-    pub runner: Runner,
-    pub worker: Option<OffloadsTo>,
+impl LibraryCall {
+    pub fn directly(at: (BlockId, Span), by: MadeBy, is_awaited: bool) -> Self {
+        Self {
+            at,
+            by,
+            runner: Runner::Caller,
+            worker: None,
+            is_awaited,
+            never_runs: false,
+        }
+    }
 }
 
 impl Extractor<'_> {
@@ -53,62 +62,59 @@ impl Extractor<'_> {
         if self.opt_in.checkpoints {
             Some(MadeBy::Instruction)
         } else {
-            self.opt_in.io.then_some(MadeBy::Api)
+            self.opt_in.callbacks.then_some(MadeBy::Api)
         }
     }
 
-    /// [`ExternalAccess::reads_state`] of a call of `symbol` passing `passed`.
-    pub(super) fn reads_state(&self, symbol: &str, passed: &Passed<'_>) -> bool {
-        let write = self.cx.catalog(symbol).and_then(|e| e.process_state());
-        let Some(ProcessStateWrite::Locale(slot)) = write else {
-            return false;
-        };
-        let at = (slot.arg, slot.param.as_deref());
-        crate::resolver::passed_var(passed.args, passed.kwargs, passed.star_from, at)
-            .is_none_or(|v| crate::guarded::is_none(self.shape, v))
-    }
-
-    /// The call of the library's `symbol` by the API `call` hands it to.
-    pub(super) fn handed_library_call(&mut self, symbol: &str, call: &Call<'_>, run: LibraryRun) {
-        if self.contracts.is_some_and(|c| c.external_call(symbol))
+    /// What a call of the library's `symbol` passing `passed` does for the function, whether the
+    /// code writes the call or hands `symbol` to an API that makes it.
+    pub(super) fn library_call(&mut self, symbol: &str, passed: Passed<'_>, made: LibraryCall) {
+        let (bb, span) = made.at;
+        let name = self.cx.kb.library_name(symbol);
+        if self.contracts.is_some_and(|c| c.external_call(&name))
             || self.keeps_environment(symbol, false)
         {
-            let access = ExternalAccess::new(AccessKind::Call, symbol.to_owned(), call.span);
-            self.external.push(access);
+            let entry = self.cx.catalog(symbol);
+            let imports = entry.and_then(|e| e.environment_access())
+                == Some(EnvironmentAccess::Import)
+                && !environment::guarded_against_import_errors(self.shape, bb)
+                && self.imports_project_module(&passed);
+            // A process has its own copy of the state.
+            let leaves_state =
+                made.worker == Some(OffloadsTo::Process) || self.passes_no_locale(entry, &passed);
+            self.external.push(ExternalAccess {
+                imports_project_module: imports,
+                leaves_state,
+                ..ExternalAccess::new(AccessKind::Call, name.into_owned(), span)
+            });
         }
-        // What the default rules read of a call (a write by name, a patch, a wait) is the
-        // API's: only a call with an effect that counts is one of the function's.
-        let entry = self.cx.catalog(symbol);
-        let effects = (entry.into_iter()).flat_map(|e| {
-            (e.effects.iter()).chain(e.cases.iter().flat_map(|c| c.effects.iter().flatten()))
-        });
-        if self.cx.kb.starts(symbol).is_none() && !effects.copied().any(|e| MadeBy::Api.counts(e)) {
-            return;
+        if made.by != MadeBy::Api || self.opt_in.callbacks {
+            self.external_call(symbol.to_owned(), passed, made);
         }
-        let star_from = match run.passes {
-            Some(first) => (call.star_from).map(|s| s.saturating_sub(first as u8)),
-            None => Some(0),
+    }
+
+    /// Whether the call of `entry` passing `passed` sets no locale: `locale.setlocale(category)`
+    /// reads it.
+    fn passes_no_locale(&self, entry: Option<&EcosystemEntry>, passed: &Passed<'_>) -> bool {
+        let Some(ProcessStateWrite::Locale(slot)) = entry.and_then(|e| e.process_state()) else {
+            return false;
         };
-        let passed = Passed {
-            recv: run.recv,
-            ..Passed::written(
-                run.passes.map_or(&[][..], |first| &call.args[first..]),
-                if run.keywords { call.kwargs } else { &[] },
-                star_from,
-            )
-        };
-        let first = self.sites.len();
-        self.external_call(
-            (run.at, call.span),
-            symbol.to_owned(),
-            passed,
-            false,
-            MadeBy::Api,
-            run.runner,
-        );
-        match run.worker {
-            Some(target) => run_on_worker(&mut self.sites[first..], target, false),
-            None => (self.sites[first..].iter_mut()).for_each(|s| s.runner = run.runner),
+        match passed.bound((slot.arg, slot.param.as_deref())) {
+            BoundArg::Var(v) => crate::guarded::is_none(self.shape, v),
+            bound => bound == BoundArg::Unbound,
+        }
+    }
+
+    /// The change at `span` of the object whose bound method, a container's that changes it in
+    /// place (`LOG.append`), `callable` holds, for a reader of every change
+    /// ([`crate::OptInFacts::outer_state`]).
+    pub(super) fn change_receiver(&mut self, callable: VarId, span: Span) {
+        if self.opt_in.outer_state
+            && let Some((recv, method)) = self.bound_method(callable)
+            && container_mutator(&method)
+        {
+            // No fact of the parameters holds this change.
+            (self.outer_changes).push((ObjectAt::by(recv).outer(true), span));
         }
     }
 
@@ -132,6 +138,7 @@ impl Extractor<'_> {
                 .iter()
                 .chain(&loop_sensitive)
                 .chain(ExecEffectKind::CATEGORIES)
+                .chain(ExecEffectKind::STARTS)
                 .copied()
                 .filter(|e| self.opt_in.keeps(*e))
                 .collect()
@@ -150,6 +157,8 @@ impl Extractor<'_> {
             );
             let chain = vec![Arc::new(self.hop(fqn.clone(), self.f.span))];
             self.summary.add_way(e, Vec::new(), false, chain, true);
+            let declared = |party| PartyStart::declared(party, fqn.clone(), self.f.span);
+            (self.summary.party_starts).extend(Party::started_by(e).map(declared));
         }
         if let Some(k) = entry.offloads_blocking_arg {
             let static_method = self

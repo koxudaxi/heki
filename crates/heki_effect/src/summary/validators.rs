@@ -23,14 +23,19 @@ impl Extractor<'_> {
             && !runs.iter().any(|(_, v)| v.wraps)
             && !project.may_reuse_instances(&class, asker);
         // Of what pydantic hands a validator, heki follows the new instance alone.
-        let params = |v: &Validator| match v.first {
-            FirstParam::Instance => vec![self.made_instance(call, new)],
-            FirstParam::Class | FirstParam::Argument => Vec::new(),
+        let handed = |v: &Validator| match v.first {
+            FirstParam::Instance => (vec![self.made_instance(call, new)], u64::from(new)),
+            FirstParam::Class => (Vec::new(), 1),
+            FirstParam::Argument => (Vec::new(), 0),
         };
         (runs.iter())
-            .map(|(callee, v)| BoundCallee {
-                callee: callee.clone(),
-                params: params(v),
+            .map(|(callee, v)| {
+                let (params, new_params) = handed(v);
+                BoundCallee {
+                    callee: callee.clone(),
+                    params,
+                    new_params,
+                }
             })
             .collect()
     }

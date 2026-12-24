@@ -2113,6 +2113,12 @@ async def check_other_tuple(node: Model):
             ("check_item", "g:sleep"),
             ("check_dynamic", "g:sleep"),
             ("check_aliased", "g:sleep"),
+            ("check_factory", "g:sleep"),
+            ("check_unknown_arity", "g:sleep"),
+            ("check_unawaited", "g:sleep"),
+            ("check_omitted", "g:sleep"),
+            ("check_tuple", "g:sleep"),
+            ("check_other_tuple", "g:sleep"),
         ],
         "{stdout}"
     );

@@ -13,7 +13,6 @@ use heki_diagnostics::Diagnostic;
 use heki_effect::consumption::resolve_inst;
 use heki_effect::{Callee, TypeCtx, Val};
 use heki_ir::{Inst, InstKind, IrFunction, Terminator, VarId};
-use heki_kb::FUTURE_CLASSES;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 /// Calls returning a task the event loop references weakly, with the parameter that takes the
@@ -163,8 +162,8 @@ fn task_argument(kind: &InstKind, keyword: &str) -> Option<VarId> {
 }
 
 /// Whether `arg` is known not to be a coroutine, so the factory makes no new task from it: a
-/// value typed as a future or a task ([`FUTURE_CLASSES`], from an annotation or the catalog's
-/// `return_type`), or the result of calling project functions that all create no coroutine
+/// value typed as a future or a task (from an annotation or the catalog's `return_type`), or the
+/// result of calling project functions that all create no coroutine
 /// (`FunctionDecl::makes_no_coroutine`; `create_task` raises `TypeError` on what they return,
 /// and `ensure_future` returns a future it is handed). An argument of unknown kind may be a
 /// coroutine and is reported.
@@ -174,8 +173,7 @@ fn makes_no_task(
     types: &FxHashMap<VarId, Val>,
     arg: VarId,
 ) -> bool {
-    if matches!(types.get(&arg), Some(Val::Inst(class, _)) if FUTURE_CLASSES.contains(&class.as_str()))
-    {
+    if heki_effect::starts::is_future(types.get(&arg)) {
         return true;
     }
     let Some(call) = flow.calls.get(&arg) else {

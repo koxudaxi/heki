@@ -30,7 +30,7 @@ use heki_effect::{
 };
 pub use heki_env::segments::MAX_INVALIDATIONS;
 use heki_env::{AttributeEntry, CallOwnerTarget, FunctionEntry, HekiConfig, PassedTo, ScopeEntry};
-use heki_kb::{EffectiveEcosystemKb, EnvironmentAccess, EnvironmentWrite, ProcessStateWrite};
+use heki_kb::{EffectiveEcosystemKb, EnvironmentAccess, EnvironmentWrite};
 use heki_semantic::mangling;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -330,7 +330,7 @@ impl ExternalNames {
             .any(|f| f.fact(Fact::GlobalState).is_some())
         {
             (kb.entries.values())
-                .filter(|e| e.process_state().is_some_and(ProcessStateWrite::by_call))
+                .filter(|e| crate::eff_rules::changes_process(e))
                 .map(|e| e.symbol.clone())
                 .collect()
         } else {
@@ -1014,7 +1014,8 @@ pub fn opt_in_facts(selection: &RuleSelection) -> OptInFacts {
         fresh_returns: selection.is_enabled("MUT119"),
         // `EFF124` reads the module globals among the effects around raises.
         shared_state: selection.is_enabled("EFF124"),
-        earlier_objects: false,
+        outer_state: false,
+        callbacks: false,
         blind_spots: false,
         parameter_methods: false,
         // `IMP107` reads them too, with a snapshot ([`crate::IndexFacts::of`]).

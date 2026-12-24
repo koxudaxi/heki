@@ -280,7 +280,6 @@ unresolved = "report"
         [
             (7, "threads", "mutates its parameters"),
             (10, "threads", "writes `Model.n`"),
-            // The items a pool's map hands its function are no values of the caller's.
             (15, "mapped", "writes `Model.n`"),
             (29, "unknown", "reaches a call heki cannot resolve"),
         ],
@@ -354,12 +353,12 @@ def sleeps_here() -> None:
 }
 
 /// `asyncio.to_thread` and a function an offloading decorator wraps return a coroutine that
-/// starts the worker once it runs: a scope that only builds or returns it (or a copy of it)
-/// starts no worker, and neither what the function writes nor a callable heki cannot resolve
-/// counts there. Awaited, at once or later (also where branches join), gathered, or made a task,
-/// it runs; a call of `run_in_executor` submits the function at once, awaited or not.
+/// starts the worker once it runs: a scope that only builds it starts no worker, and neither
+/// what the function writes nor a callable heki cannot resolve counts there. Returned (or a copy
+/// of it), awaited, at once or later (also where branches join), gathered, or made a task, it
+/// runs; a call of `run_in_executor` submits the function at once, awaited or not.
 #[test]
-fn a_worker_whose_coroutine_never_runs_never_starts() {
+fn a_worker_whose_coroutine_nothing_reads_never_starts() {
     let boundaries = r#"[[tool.heki.effect-boundaries]]
 name = "workers"
 scopes = ["app.run.*"]
@@ -454,14 +453,18 @@ def returns_a_copy(m: Model):
     assert_eq!(
         summaries(&found),
         [
+            (7, "builds", "writes `Model.n`"),
             (15, "awaits", "writes `Model.n`"),
             (19, "awaits_later", "writes `Model.n`"),
             (24, "gathers", "writes `Model.n`"),
             (28, "schedules", "writes `Model.n`"),
+            (33, "builds_decorated", "writes `Model.n`"),
             (37, "awaits_decorated", "writes `Model.n`"),
             (41, "submits_to_the_loop", "writes `Model.n`"),
+            (45, "builds_unknown", "reaches a call heki cannot resolve"),
             (49, "awaits_unknown", "reaches a call heki cannot resolve"),
             (54, "awaits_either", "writes `Model.n`"),
+            (61, "returns_a_copy", "writes `Model.n`"),
         ],
         "{found:#?}"
     );

@@ -29,7 +29,7 @@ use heki_ast::text::{KeyText, Text};
 use heki_diagnostics::Diagnostic;
 use heki_effect::Asker;
 use heki_effect::cache_flow::is_memo_name;
-use heki_effect::ownership::{self, Holder, Place, Source};
+use heki_effect::ownership::{self, Holder, Place, Source, Store};
 use heki_effect::readonly;
 use heki_effect::{
     BoundCallee, CallHop, CallSite, Callee, EffectSummary, FuncKey, GuardTest, InputGuard,
@@ -999,8 +999,8 @@ impl<'a, 'u> FnCheck<'a, 'u> {
         // new objects at a phi names only the first of them.
         let mut kept: FxHashMap<Span, Vec<Place<'a>>> = FxHashMap::default();
         for inst in self.live_insts() {
-            for (v, place) in ownership::stores(&inst.kind) {
-                let root = self.shape.copy_root(v);
+            for Store { value, place, .. } in self.stores(inst) {
+                let root = self.shape.copy_root(value);
                 if let (Some(def), Some(o)) = (self.defs.get(&root), self.own.get(&root))
                     && o.new.is_some_and(|n| n.at == def.span)
                     && o.borrowed.is_none()
@@ -1402,13 +1402,20 @@ impl<'a, 'u> FnCheck<'a, 'u> {
         out
     }
 
+    /// The values `inst` stores themselves, and where.
+    fn stores(&self, inst: &'a Inst) -> impl Iterator<Item = Store<'a>> {
+        let stores = ownership::stores(self.f, &inst.kind, &|k| self.shape.str_const(k));
+        stores.into_iter().filter(|s| !s.loose)
+    }
+
     /// Per value the function stores somewhere ([`ownership::stores`]), where it stores it.
     fn value_stores(&self) -> FxHashMap<VarId, Vec<(BlockId, usize)>> {
         let mut out: FxHashMap<VarId, Vec<(BlockId, usize)>> = FxHashMap::default();
         for block in self.f.blocks.iter().filter(|b| self.live.block(b.id)) {
             for (j, inst) in block.insts.iter().enumerate() {
-                for (v, _) in ownership::stores(&inst.kind) {
-                    out.entry(v).or_default().push((block.id, j));
+                for store in self.stores(inst) {
+                    let at = out.entry(store.value).or_default();
+                    at.push((block.id, j));
                 }
             }
         }
@@ -1504,19 +1511,12 @@ impl<'a, 'u> FnCheck<'a, 'u> {
                     .is_none_or(|lp| made_in.is_some_and(|b| self.shape.in_body(lp, b)))
         };
         for ((block, _), inst) in live_insts() {
-            for (v, place) in ownership::stores(&inst.kind) {
-                if let Place::Object(o) = place
+            for store in self.stores(inst) {
+                if let Place::Object(o) = store.place
                     && let Some(g) = dict_of(o)
-                    && !alone(v, block)
+                    && !alone(store.value, block)
                 {
-                    let key = match &inst.kind {
-                        InstKind::SubscriptStore { key_const, .. } => key_const.as_deref(),
-                        InstKind::MethodCall { args, .. } => {
-                            (args.first()).and_then(|k| self.shape.str_const(*k))
-                        }
-                        _ => None,
-                    };
-                    out.share(g, key);
+                    out.share(g, store.item_key());
                 }
             }
             if let InstKind::StoreGlobal { name, value } = &inst.kind {

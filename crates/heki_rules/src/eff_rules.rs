@@ -15,7 +15,7 @@ use crate::mut_rules::{
 use crate::opt_rules::{Creators, Sizes};
 use crate::premises::{self, ConditionCause, OpenCause};
 use crate::{
-    CheckContext, ModuleUnit, NamePart, RuleConfigError, RuleSelection, SitesByCaller,
+    CheckContext, ModuleUnit, NamePart, RuleConfigError, RuleSelection, SharedSites,
     has_glob_syntax, split_last_dot,
 };
 use heki_ast::Span;
@@ -30,23 +30,23 @@ use heki_effect::with_paths;
 use heki_effect::{
     Access, AccessKind, Asker, BlindCall, BoundCallee, BoundaryReport, CallHop, CallSite,
     CallTarget, ClassOwner, ComputedRead, Delivery, EffectSummary, EntryKey, ExternalAccess, Facts,
-    FuncKey, HopGap, MustGap, NewArg, NewCond, NewKind, ReadKind, Runner, SiteEffect, SiteMust,
-    TypeCtx, TypedFieldReadSite, TypedFieldWriteSite, Unresolved, UnresolvedAccessSite,
-    UnresolvedWriteSite, WriteKind, anchors_call_site, boundary_reports_in, initializes_own_self,
+    FuncKey, HopGap, MustGap, NewArg, NewCond, NewKind, ReadKind, Runner, SharedState, SiteEffect,
+    SiteMust, TypeCtx, TypedFieldReadSite, TypedFieldWriteSite, Unresolved, UnresolvedAccessSite,
+    UnresolvedWriteSite, WriteKind, anchors_call_site, boundary_reports_in, effect_bit,
+    initializes_own_self,
 };
 use heki_env::{
     AttributeEntry, EffectBoundaryRule, FunctionEntry, HekiConfig, PassedTo, ScopeEntry,
 };
 pub(crate) use heki_ir::ItemOrigins;
 use heki_ir::walk::ReadLog as _;
-use heki_ir::walk::{self, Answer, Budget, FnShape, JoinMap, Or, Sparse, fixpoint};
+use heki_ir::walk::{self, Answer, Budget, FnShape};
 use heki_ir::{BlockId, Carries, InstKind, IrFunction, ItemOrigin, ItemSource, Must, Progress};
 use heki_kb::{
     EcosystemEntry, EffectiveEcosystemKb, EnvironmentAccess, EnvironmentWrite, ExecEffectKind,
     Nondeterminism, WaitKind,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::borrow::Cow;
 use std::cell::{Cell, LazyCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
@@ -1054,6 +1054,7 @@ mod loop_help;
 mod loop_resets;
 mod never_iterated;
 mod outside;
+mod param_changes;
 mod path_held;
 mod purity;
 pub(crate) mod recursion_handlers;
@@ -1074,6 +1075,8 @@ pub(crate) use lattice::{
 };
 pub use lattice::{boundary_reads_outside, boundary_reports_unresolved};
 use listed_sites::{Listed, ListedWhat, listed_sites};
+pub(crate) use outside::changes_process;
+use param_changes::{ParamHolds, hand_params, handed_state, param_changes};
 pub use purity::{Purities, PurityFound};
 pub(crate) use purity::{pure_check, purities, with_pure_boundary};
 pub use unlocked_writes::GuardedView;
@@ -1815,12 +1818,7 @@ impl Boundary {
     /// Judge the callees the search refused ([`Reach::refused`]): when the bare contract finds
     /// anything searching on from one, a change of a parameter only through what the call
     /// passes it of the scope function's ([`Refused::passed`]), the entries refusing it are used.
-    fn judge_refused(
-        &self,
-        cx: &CheckContext<'_>,
-        sites: (&SitesByCaller<'_>, &SitesByCaller<'_>),
-        refused: &[Refused],
-    ) {
+    fn judge_refused(&self, cx: &CheckContext<'_>, sites: &SharedSites<'_>, refused: &[Refused]) {
         let Some(bare) = self.bare.as_deref() else {
             return;
         };
@@ -1832,10 +1830,10 @@ impl Boundary {
     }
 
     /// What the bare contract finds searching from `node`, once per node and within its budget.
-    fn finds<'s>(
+    fn finds(
         &self,
         cx: &CheckContext<'_>,
-        (sites, bare): ((&SitesByCaller<'s>, &SitesByCaller<'s>), &Self),
+        (sites, bare): (&SharedSites<'_>, &Self),
         node: ReachNode,
         span: Span,
     ) -> BareFound {
@@ -1870,12 +1868,11 @@ impl Boundary {
     }
 
     /// Which facts of a project callee count at `site`, run where the site's caller runs
-    /// `into` ([`heki_effect::ProjectIndex::delivery`]): `allow-calls` names neither the
+    /// `into` ([`heki_effect::ProjectIndex::run_at`]): `allow-calls` names neither the
     /// callee whose body runs nor the function iterating its result (`SiteRole::Through`). A
     /// function returning a generator is not checked itself: its own body does not run there.
     /// A callee run on a worker (`Runner::Worker`) counts: what it does happens, on another
-    /// thread or process; only its blocking calls do not ([`Place::hides`]). A worker whose
-    /// coroutine the caller never runs never starts (`CallSite::worker_unstarted`).
+    /// thread or process; only its blocking calls do not ([`Place::hides`]).
     fn counts<'s>(
         &self,
         cx: &CheckContext<'_>,
@@ -1883,11 +1880,8 @@ impl Boundary {
         callee: &FuncKey,
         into: Facts,
     ) -> Option<heki_effect::Delivery<'s>> {
-        if site.worker_unstarted {
-            return None;
-        }
         let s = cx.index.summary(callee)?;
-        let d = cx.index.delivery(site, s).filter(|d| d.into == into)?;
+        let d = cx.index.run_at(site, s).filter(|d| d.into == into)?;
         let runs_body = d.from == s.body_facts();
         let allowed = runs_body && (self.allows_callee(callee) || self.allows_through(site))
             || d.via.is_some_and(|p| self.allows_callee(p));
@@ -2168,7 +2162,8 @@ impl Boundary {
                 == Some(write)
         };
         let how = match access.kind {
-            AccessKind::Call => tagged(EnvironmentWrite::Call).then_some(EnvironmentUse::Call),
+            AccessKind::Call => (!access.leaves_state && tagged(EnvironmentWrite::Call))
+                .then_some(EnvironmentUse::Call),
             AccessKind::Write(kind) => (!kind.rebinds() && tagged(EnvironmentWrite::Items))
                 .then_some(EnvironmentUse::Write),
             AccessKind::Read
@@ -2514,24 +2509,18 @@ pub(crate) fn eff201(
     }
     let call_edges = OnceLock::new();
     let boundaries = boundaries(cx, &call_edges)?;
-    let sites = cx.sites_by_caller();
-    let references = if boundaries.iter().any(|b| b.calls) {
-        cx.reference_sites_by_caller()
-    } else {
-        Cow::default()
-    };
+    let sites = cx.searched_sites();
     let selects_lambdas = boundaries.iter().any(|b| !b.passed_to.is_empty());
     // Each unit is searched on its own, with its own copy of the boundaries' tables, and the
     // searches of the bare contracts (`unused-allowances`), which share a budget per boundary,
     // run after, in the order of the units and their functions.
-    let sites_pair = (&*sites, &*references);
     let searched: Vec<Result<UnitSearches, RuleConfigError>> = if cx.decls.recording() {
-        let search = |unit| search_unit(cx, &boundaries, sites_pair, selects_lambdas, unit);
+        let search = |unit| search_unit(cx, &boundaries, &sites, selects_lambdas, unit);
         cx.units.iter().map(search).collect()
     } else {
         let own = || self::boundaries(cx, &call_edges).expect("parsed for the check");
         par::each_with(cx.units, own, |own, unit| {
-            search_unit(cx, own, sites_pair, selects_lambdas, unit)
+            search_unit(cx, own, &sites, selects_lambdas, unit)
         })
     };
     for (searched, unit) in searched.into_iter().zip(cx.units) {
@@ -2539,7 +2528,7 @@ pub(crate) fn eff201(
         let unit = searched?;
         out.extend(unit.reports);
         for Later { place, refused } in unit.later {
-            boundaries[place].judge_refused(cx, sites_pair, &refused);
+            boundaries[place].judge_refused(cx, &sites, &refused);
         }
     }
     Ok(())
@@ -2550,9 +2539,17 @@ pub(crate) fn eff201(
 #[derive(Default)]
 struct UnitSearches {
     reports: Vec<Diagnostic>,
-    /// The calls to what each report names, for the searches of [`purities`].
-    chains: Vec<Vec<CallHop>>,
+    /// What each report names, for the searches of [`purities`].
+    shown: Vec<Vec<Shown>>,
     later: Vec<Later>,
+}
+
+/// Where a scope function does what a report names: the calls to it, and its place.
+struct Shown {
+    chain: Vec<CallHop>,
+    at: (std::path::PathBuf, Span),
+    /// The parameter of the function changed there, for a change of one.
+    param: Option<u8>,
 }
 
 /// A judgment of a bare contract ([`Boundary::judge_refused`]) of the boundary at `place`.
@@ -2565,7 +2562,7 @@ struct Later {
 fn search_unit<'c>(
     cx: &CheckContext<'c>,
     boundaries: &[Boundary],
-    (sites, references): (&SitesByCaller<'_>, &SitesByCaller<'_>),
+    sites: &SharedSites<'_>,
     selects_lambdas: bool,
     unit: &ModuleUnit<'_>,
 ) -> Result<UnitSearches, RuleConfigError> {
@@ -2578,7 +2575,7 @@ fn search_unit<'c>(
     // By key, whether a class body, and boundary: a class and a function may share a name, each
     // defined in one branch of an `if`.
     let mut done: FxHashSet<(FuncKey, bool, usize)> = FxHashSet::default();
-    let module = LazyCell::new(|| ModuleCode::of_unit(cx, unit, (sites, references)));
+    let module = LazyCell::new(|| ModuleCode::of_unit(cx, unit, sites));
     for f in &unit.input.ir.functions {
         let key = CheckContext::key(unit, f);
         // The code of a class statement the module body runs is the class's, a scope searched
@@ -2616,11 +2613,11 @@ fn search_unit<'c>(
             if done.insert((key.clone(), f.is_class_body, bi)) {
                 let module = matches!(root, RootCode::Owner(_)).then(|| (*module).as_ref());
                 let root = (root.clone(), module.flatten());
-                let reach = Reach::search(cx, (sites, references), b, (&start, f.span), root);
+                let reach = Reach::search(cx, sites, b, (&start, f.span), root);
                 reach.report(cx, b, unit, f, &key, &mut judged);
                 judged.later.push(Later {
                     place: bi,
-                    refused: reach.into_refused(b, f.params.len()),
+                    refused: reach.into_refused(cx, b, f.params.len()),
                 });
             }
         }
@@ -2650,11 +2647,11 @@ fn search_unit<'c>(
         for (key, (f, spans)) in selected {
             let start = (&key, f.span);
             let root = (RootCode::Lambdas(spans), None);
-            let reach = Reach::search(cx, (sites, references), b, start, root);
+            let reach = Reach::search(cx, sites, b, start, root);
             reach.report(cx, b, unit, f, &key, &mut judged);
             judged.later.push(Later {
                 place: bi,
-                refused: reach.into_refused(b, f.params.len()),
+                refused: reach.into_refused(cx, b, f.params.len()),
             });
         }
     }
@@ -2670,7 +2667,7 @@ type EntryWrites = FxHashMap<(FuncKey, usize, String, String), bool>;
 /// the contract there refuses while `b` counts them go to its list.
 fn changes_through_helper(
     cx: &CheckContext<'_>,
-    (sites, own): (&SitesByCaller<'_>, &[(&Path, &CallSite)]),
+    (sites, own): (&SharedSites<'_>, &[(&Path, &CallSite)]),
     w: &TypedFieldWriteSite,
     b: &Boundary,
     entries: &EntryWrites,
@@ -2698,53 +2695,11 @@ fn changes_through_helper(
                             Some(via) => chain.len() == 2 && *via == hop.caller,
                             None => chain.len() == 1,
                         })
-                    && helper_changes_field(cx, sites, bc, w, count_attr, |site, callee| {
+                    && helper_changes_field(cx, &sites.calls, bc, w, count_attr, |site, callee| {
                         b.counts_past(cx, site, callee, past)
                     })
             })
     })
-}
-
-/// What the parameters of a node's function hold of the parameters of the search's start, by
-/// parameter: the start parameters it holds or holds an object of (any change counts), and those
-/// it holds a shallow copy of (only a change below the copy's top level counts), as bits.
-type ParamHolds = JoinMap<usize, (Or, Or)>;
-
-/// What the parameters of node `i`'s function hold of start parameter `p` ([`ParamHolds`]).
-fn holds_of(found: &[Option<ParamHolds>], i: usize, p: u8) -> (u64, u64) {
-    let bits = (found.get(i).and_then(Option::as_ref)).and_then(|h| h.get(&usize::from(p)));
-    bits.map_or((0, 0), |(full, below)| (full.0, below.0))
-}
-
-/// Join into `held` what the call binding `bc` hands each parameter of the callee, when what
-/// the caller's parameter `p` holds is `of(p)` ([`ParamHolds`]).
-fn hand_params(bc: &BoundCallee, of: impl Fn(u8) -> (u64, u64), held: &mut ParamHolds) {
-    for (k, o) in bc.params.iter().enumerate() {
-        // The parameter itself keeps what counts. A part of it, or of a copy of it, is below the
-        // top level.
-        let mut bits = (0, 0);
-        if let Some((p, part)) = &o.param {
-            let (full, below) = of(*p);
-            bits.0 |= full;
-            if part.is_some() {
-                bits.0 |= below;
-            } else {
-                bits.1 |= below;
-            }
-        }
-        for (p, _) in &o.rare().param_elements {
-            let (full, below) = of(*p);
-            bits.0 |= full | below;
-        }
-        // A copy of it, or of a part of it, shares only what is below its own top level.
-        if let Some((p, _)) = &o.rare().param_copy {
-            let (full, below) = of(*p);
-            bits.1 |= full | below;
-        }
-        if bits != (0, 0) {
-            held.insert(k, (Or(bits.0), Or(bits.1)));
-        }
-    }
 }
 
 /// A project callee the search does not follow because the allowances refuse it, while the
@@ -2908,9 +2863,18 @@ struct NodeIndex {
     initializing: FxHashMap<ReachNode, usize>,
 }
 
+/// Where a node of the search runs, and what the callees on the way to it keep from its callers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Place {
+    on: On,
+    /// The execution effects ([`heki_effect::effect_bit`]) the project's configuration says a
+    /// function on the way hides from its callers ([`EffectSummary::declared_hidden`]).
+    hidden: u32,
+}
+
 /// Where a node of the search runs relative to the thread of the scope the search starts from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Place {
+enum On {
     /// The scope's own thread (the search's start, and what it calls there).
     Caller,
     /// Below a worker thread: what it writes and reads counts, but its blocking calls make the
@@ -2923,21 +2887,46 @@ enum Place {
 }
 
 impl Place {
-    /// Where the callees of `site` run when the caller runs here.
-    fn below(self, site: &CallSite) -> Self {
-        if self == Self::Process || site.passes_copies() {
-            Self::Process
-        } else if self == Self::Thread || site.runner == Runner::Worker {
-            Self::Thread
-        } else {
-            Self::Caller
+    /// Where the start `func` of a search runs.
+    fn of_start(cx: &CheckContext<'_>, func: &FuncKey) -> Self {
+        Self {
+            on: On::Caller,
+            hidden: hidden_by(cx, func),
         }
     }
 
-    /// Whether the blocking effect `e` of a call made here does not block the scope's thread.
-    fn hides(self, e: ExecEffectKind) -> bool {
-        self != Self::Caller && e.blocks()
+    /// Where the callee `callee` of `site` runs when the caller runs here.
+    fn below(self, cx: &CheckContext<'_>, site: &CallSite, callee: &FuncKey) -> Self {
+        let on = if self.on == On::Process || site.passes_copies() {
+            On::Process
+        } else if self.on == On::Thread || site.runner == Runner::Worker {
+            On::Thread
+        } else {
+            On::Caller
+        };
+        Self {
+            on,
+            hidden: self.hidden | hidden_by(cx, callee),
+        }
     }
+
+    /// Whether what is changed here is a copy of the scope's own, in another process.
+    fn changes_copies(self) -> bool {
+        self.on == On::Process
+    }
+
+    /// Whether the effect `e` of a call made here is none of the scope's: it blocks another
+    /// thread, or a function on the way hides it.
+    fn hides(self, e: ExecEffectKind) -> bool {
+        self.on != On::Caller && e.blocks() || self.hidden & effect_bit(e) != 0
+    }
+}
+
+/// The execution effects `func` hides from its callers ([`Place::hidden`]).
+fn hidden_by(cx: &CheckContext<'_>, func: &FuncKey) -> u32 {
+    (cx.index.summary(func).into_iter())
+        .flat_map(|s| &s.declared_hidden)
+        .fold(0, |mask, e| mask | effect_bit(*e))
 }
 
 /// The parameters of `bc`'s callee bound to an object the caller's parameters `held` may be,
@@ -3254,6 +3243,12 @@ impl Followed<'_> {
         &self.call.site().project_callees()[self.target]
     }
 
+    fn hops(&self, nodes: &Nodes) -> Vec<CallHop> {
+        let caller = self.owner.unwrap_or(&nodes[self.from].0);
+        let at = (self.path, self.call.site().span);
+        call_hops(caller, at, self.delivery.via, &nodes[self.to].0)
+    }
+
     /// Whether the call hands parameter `p` of its callee a new object nothing kept, for writes
     /// after the stores `prior` ([`heki_effect::ProjectIndex::construction_at_call`]).
     fn construction(&self, cx: &CheckContext<'_>, p: u8, prior: &NewCond) -> NewArg {
@@ -3434,11 +3429,7 @@ fn route_of<P: Copy + Eq + std::hash::Hash>(
     };
     let mut chain = chain_to(nodes, top);
     for e in calls.into_iter().rev() {
-        let edge = &edges[e];
-        let caller = edge.owner.unwrap_or(&nodes[edge.from].0);
-        let callee = &nodes[edge.to].0;
-        let at = (edge.path, edge.call.site().span);
-        chain.extend(call_hops(caller, at, edge.delivery.via, callee));
+        chain.extend(edges[e].hops(nodes));
     }
     chain
 }
@@ -3687,10 +3678,13 @@ struct Reach<'a> {
     unjudged: BTreeMap<Unjudged, Found>,
     /// The changes of global state and the calls the catalog says nothing of.
     outside: outside::Outside,
+    /// What functions of the scopes change of the parameters of the one they are nested in, by
+    /// its node ([`Self::collect_state_of_scope`]).
+    nested: Vec<(usize, param_changes::ParamChange)>,
     /// The callees the allowances refuse, with marks on ([`Boundary::judge_refused`]).
     refused: Vec<Refused>,
-    /// By entry of `refused`: the node calling the callee, and the callee as the call binds it
-    /// ([`Self::into_refused`]).
+    /// By entry of `refused`: the node calling the callee, and the callee as the call binds it,
+    /// with its position among the call's ([`Self::into_refused`]).
     refused_at: Vec<(usize, BoundCallee)>,
     /// Whether the search stopped where the budget of its contract's searches was spent
     /// ([`Boundary::search_budget`]).
@@ -3886,10 +3880,10 @@ struct ModuleCode<'a> {
 
 impl<'a> ModuleCode<'a> {
     /// The code of `unit`'s module, when its module body runs class statements.
-    fn of_unit<'c: 'a, 's: 'a, 'r: 'a>(
+    fn of_unit<'c: 'a, 's: 'a>(
         cx: &CheckContext<'c>,
         unit: &ModuleUnit<'_>,
-        (sites, references): (&SitesByCaller<'s>, &SitesByCaller<'r>),
+        sites: &SharedSites<'s>,
     ) -> Option<Self> {
         let index: &'c heki_effect::ProjectIndex = cx.index;
         let file = index.files.get(&unit.input.path)?;
@@ -3900,8 +3894,8 @@ impl<'a> ModuleCode<'a> {
         let ir = &unit.input.ir.functions;
         let module = CheckContext::key(unit, ir.iter().find(|f| f.is_module_body)?);
         let owners = Owners::new(module.clone(), classes, ir);
-        let sites = sites.get(&module).into_iter().flatten().copied();
-        let references = references.get(&module).into_iter().flatten().copied();
+        let references = sites.references(&module).iter().copied();
+        let sites = sites.followed(&module).iter().copied();
         let external = cx.external_accesses(&module);
         let lists = index.summary(&module).into_iter();
         let field_writes = lists.clone().flat_map(|s| &s.typed_field_write_sites.own);
@@ -3968,7 +3962,7 @@ impl<'a> Reach<'a> {
     /// sites, which count as calls of `forbid-calls` entries with `references = "calls"`.
     fn search<'c: 'a>(
         cx: &CheckContext<'c>,
-        sites: (&SitesByCaller<'a>, &SitesByCaller<'a>),
+        sites: &SharedSites<'a>,
         b: &Boundary,
         (start, start_span): (&FuncKey, Span),
         root: (RootCode, Option<&'a ModuleCode<'a>>),
@@ -3977,12 +3971,8 @@ impl<'a> Reach<'a> {
             .index
             .summary(start)
             .map_or(Facts::Body, EffectSummary::body_facts);
-        let start = (
-            start.clone(),
-            start_facts,
-            Place::Caller,
-            Receivers::default(),
-        );
+        let place = Place::of_start(cx, start);
+        let start = (start.clone(), start_facts, place, Receivers::default());
         Self::search_from(cx, sites, b, (start, start_span), root)
     }
 
@@ -3996,7 +3986,7 @@ impl<'a> Reach<'a> {
     /// only thing a search changes outside it.
     fn search_from<'c: 'a>(
         cx: &CheckContext<'c>,
-        sites: (&SitesByCaller<'a>, &SitesByCaller<'a>),
+        sites: &SharedSites<'a>,
         b: &Boundary,
         start: (ReachNode, Span),
         root: (RootCode, Option<&'a ModuleCode<'a>>),
@@ -4017,7 +4007,7 @@ impl<'a> Reach<'a> {
     /// run out otherwise than with every state expanded.
     fn walk_from<'c: 'a>(
         cx: &CheckContext<'c>,
-        sites: (&SitesByCaller<'a>, &SitesByCaller<'a>),
+        sites: &SharedSites<'a>,
         b: &Boundary,
         (((start, start_facts, start_place, receivers), start_span), (root, module)): (
             (ReachNode, Span),
@@ -4025,7 +4015,6 @@ impl<'a> Reach<'a> {
         ),
         skip: bool,
     ) -> Option<Self> {
-        let (sites, references) = sites;
         let mut reach = Self {
             nodes: vec![(start.clone(), start_facts, None)],
             initializing: vec![None],
@@ -4043,6 +4032,7 @@ impl<'a> Reach<'a> {
             environment: BTreeMap::new(),
             unjudged: BTreeMap::new(),
             outside: outside::Outside::default(),
+            nested: Vec::new(),
             refused: Vec::new(),
             refused_at: Vec::new(),
             cut: false,
@@ -4054,7 +4044,8 @@ impl<'a> Reach<'a> {
         let mut index_of = NodeIndex::default();
         // The classes this search binds to helpers' parameters, and the methods it resolves
         // on them, in proportion to the project's callers.
-        let receiver_steps = Budget::of_graph("eff_rules::Reach::parameter_methods", sites.len());
+        let receiver_steps =
+            Budget::of_graph("eff_rules::Reach::parameter_methods", sites.calls.len());
         // The states the search visits, a node per function, facts, place, and receiver classes.
         // Unmetered: the search reports what it reaches. Counted for `--walk-steps`, since a state
         // whose classes resolve no method takes no step of `receiver_steps`.
@@ -4094,7 +4085,7 @@ impl<'a> Reach<'a> {
             };
             bodies.push(runs_body);
             let before = (facts_made(), receiver_steps.taken(), reach.edges.len());
-            let all = sites.get(&func).map_or(&[][..], Vec::as_slice);
+            let all = sites.followed(&func);
             let own = reach.own_sites(i, all, |m| &m.sites);
             // The node's steps: itself, its call sites, and each project callee they may call,
             // checked whether the search follows it or not.
@@ -4127,8 +4118,9 @@ impl<'a> Reach<'a> {
                 reach.collect_reads(cx, b, i, &func);
             }
             if runs_body {
+                reach.collect_declared(cx, b, (i, &func));
                 reach.collect_external(cx, b, i, &func);
-                reach.collect_outside(cx, b, (i, &func), own);
+                reach.collect_outside(cx, b, (i, &func));
             }
             let owner = reach.owner_name(i);
             let named = owner.unwrap_or(&func);
@@ -4155,8 +4147,9 @@ impl<'a> Reach<'a> {
                             .filter(|e| !reach.place[i].hides(*e))
                             .collect();
                         let forbidden = b.forbidden.reported(&here);
-                        if !runs_body || b.allows_symbol(cx, symbol) {
-                            if runs_body && !forbidden.is_empty() {
+                        let runs = runs_body && !site.never_runs;
+                        if !runs || b.allows_symbol(cx, symbol) {
+                            if runs && !forbidden.is_empty() {
                                 b.mark_named(cx, symbol, symbol);
                             }
                             continue;
@@ -4176,10 +4169,11 @@ impl<'a> Reach<'a> {
                     }
                     CallTarget::Project(callees) => {
                         for (target, bc) in callees.iter().enumerate() {
-                            let place = reach.place[i].below(site);
+                            let place = reach.place[i].below(cx, site, &bc.callee);
                             let receivers = reach.receivers[i].passed(cx, bc, &receiver_steps);
                             let Some(d) = call.delivery_to(cx, b, &bc.callee, into) else {
-                                reach.note_refused(cx, b, (i, site), bc, (into, place, receivers));
+                                reach.collect_state_of_scope(cx, b, (i, site, bc), into);
+                                reach.note_refused(cx, b, (i, site, bc), (into, place, receivers));
                                 continue;
                             };
                             let initializing = held.and_then(|h| initializing_at(h, bc));
@@ -4200,7 +4194,7 @@ impl<'a> Reach<'a> {
                 }
             }
             if b.calls && runs_body {
-                let all = references.get(&func).map_or(&[][..], Vec::as_slice);
+                let all = sites.references(&func);
                 for &entry in reach.own_sites(i, all, |m| &m.references) {
                     // A reference in a lambda the search does not start from stops nothing, so
                     // its place comes first, as for a call: it marks no entry.
@@ -4249,7 +4243,7 @@ impl<'a> Reach<'a> {
         let mut entries = EntryWrites::default();
         if b.checks_writes() {
             for (i, _) in bodies.iter().enumerate().filter(|(_, body)| **body) {
-                if reach.place[i] != Place::Process {
+                if !reach.place[i].changes_copies() {
                     let (func, before) = (reach.nodes[i].0.clone(), facts_made());
                     reach.collect_untyped_writes(cx, b, (i, &func), &objects, &mut entries);
                     log.judged(i, before);
@@ -4258,10 +4252,10 @@ impl<'a> Reach<'a> {
         }
         for (i, _) in bodies.iter().enumerate().filter(|(_, body)| **body) {
             let (func, before) = (reach.nodes[i].0.clone(), facts_made());
-            let changes_here = reach.place[i] != Place::Process;
+            let changes_here = !reach.place[i].changes_copies();
             if b.checks_writes() && changes_here {
                 reach.collect_keyed_names(cx, i, &func);
-                let all = sites.get(&func).map_or(&[][..], Vec::as_slice);
+                let all = sites.followed(&func);
                 let own = reach.own_sites(i, all, |m| &m.sites);
                 if reach.collect_writes(cx, sites, b, i, own, &entries) {
                     log.reads_inflow(i);
@@ -4273,6 +4267,7 @@ impl<'a> Reach<'a> {
             }
             log.judged(i, before);
         }
+        reach.collect_handed_state(cx, b);
         // The keyed writes and names are facts of the nodes that left them.
         let keys = reach.passed_keys(cx, b);
         reach.judge_keyed_writes(cx, b, &objects, &keys);
@@ -4382,8 +4377,7 @@ impl<'a> Reach<'a> {
         b.checks_writes() && summary.is_some_and(|s| !s.unresolved_write_sites.is_empty())
             || b.checks_reads() && summary.is_some_and(|s| !s.unresolved_access_sites.is_empty())
             || b.forbidden.unresolved && self.makes_open_calls(cx, k, func)
-            || b.forbidden.fact(Fact::MutatesParams).is_some()
-                && body_locals(cx, func, *facts).is_some_and(|l| l.mutates_params != 0)
+            || b.forbidden.changes_handed() && !param_changes(cx, func, *facts).is_empty()
     }
 
     /// Whether node `k` makes a call heki cannot resolve that it did not resolve on a
@@ -4592,6 +4586,35 @@ impl<'a> Reach<'a> {
             })
     }
 
+    /// The forbidden effects that the project's configuration says calling node `i`'s function
+    /// has (`[[tool.heki.ecosystem]]`), besides what its body does.
+    fn collect_declared(
+        &mut self,
+        cx: &CheckContext<'_>,
+        b: &Boundary,
+        (i, func): (usize, &FuncKey),
+    ) {
+        let Some(entry) = cx.kb.declared(&func.fqn()) else {
+            return;
+        };
+        let effects = entry.effects.iter().copied();
+        let here: Vec<ExecEffectKind> = effects.filter(|e| !self.place[i].hides(*e)).collect();
+        for e in b.forbidden.reported(&here) {
+            let mut chain = chain_to(&self.nodes, i);
+            if chain.is_empty() {
+                chain.push(CallHop {
+                    caller: func.clone(),
+                    callee: func.fqn(),
+                    span: self.start_span,
+                    path: cx.index.file_of(func).expect("summarized").to_path_buf(),
+                });
+            }
+            let span = chain.last().expect("a chain with a hop").span;
+            let site = (func.fqn(), span);
+            note(&mut self.exec, e, site, || (chain, span, ""));
+        }
+    }
+
     /// Note the `forbid-calls` groups `site` of node `i` (function `func`, in `path`) calls, or
     /// hands on (`reference`).
     fn note_calls(
@@ -4630,7 +4653,7 @@ impl<'a> Reach<'a> {
     fn collect_writes(
         &mut self,
         cx: &CheckContext<'_>,
-        sites: &SitesByCaller<'_>,
+        sites: &SharedSites<'_>,
         b: &Boundary,
         i: usize,
         own: &[(&Path, &CallSite)],
@@ -5864,7 +5887,11 @@ impl<'a> Reach<'a> {
                 summary.is_some_and(|s| s.unknown_calls) && !blind.iter().any(|c| unresolved(&c))
             }
         };
-        let unimplemented = i != 0 && outside::unimplemented(cx, func);
+        let caller = self.nodes[i]
+            .2
+            .as_ref()
+            .map(|(from, _)| &self.nodes[*from].0);
+        let unimplemented = caller.is_some_and(|c| outside::unimplemented(cx, c, func));
         if stub || unmodeled || unimplemented {
             let nodes = &self.nodes;
             // At the call reaching the function, or at the scope function itself.
@@ -6167,7 +6194,9 @@ impl<'a> Reach<'a> {
                     (chain(), a.span, a.kind, a.name.clone())
                 });
             }
-            if let Some(forbidden) = b.forbids_environment_write(cx, a) {
+            if let Some(forbidden) = b.forbids_environment_write(cx, a)
+                && !self.place[i].changes_copies()
+            {
                 note_environment(&mut self.environment, forbidden, site, || {
                     let name = match &a.key {
                         Some(key) => format!("{}[{key:?}]", a.name),
@@ -6179,120 +6208,6 @@ impl<'a> Reach<'a> {
         }
     }
 
-    /// Parameters of the scope function that a reached function mutates
-    /// ([`Self::param_holds`]), and the distinct sites of those changes (each in the body making
-    /// it).
-    fn mutated_params(
-        &self,
-        cx: &CheckContext<'_>,
-        b: &Boundary,
-        params: usize,
-    ) -> (u64, BTreeSet<SiteId>) {
-        self.changed_params(cx, b, &self.param_holds(params, false))
-    }
-
-    /// By node, what the parameters of its function hold of the first `params` parameters of
-    /// the start, through followed edges only (a forward flow of "callee parameter k is start
-    /// parameter p, or an object it holds" bits, and of "callee parameter k is a shallow copy of
-    /// start parameter p" bits, whose changes count only below the copy's top level). Each of
-    /// those parameters of the start holds itself, or, with `copies`, a shallow copy of itself.
-    fn param_holds(&self, params: usize, copies: bool) -> Vec<Option<ParamHolds>> {
-        let mut into: Vec<Vec<(usize, &BoundCallee)>> = vec![Vec::new(); self.nodes.len()];
-        let mut out_of: Vec<Vec<usize>> = vec![Vec::new(); self.nodes.len()];
-        for e in &self.edges {
-            into[e.to].push((e.from, e.bc()));
-            out_of[e.from].push(e.to);
-        }
-        let readers = |i: usize, out: &mut Vec<usize>| out.extend(&out_of[i]);
-        let transfer = |node: usize, known: &walk::Facts<ParamHolds>| -> Option<ParamHolds> {
-            let mut held = ParamHolds::new();
-            if node == 0 {
-                for p in 0..params.min(64) {
-                    let bit = 1u64 << p;
-                    let bits = if copies { (0, bit) } else { (bit, 0) };
-                    held.insert(p, (Or(bits.0), Or(bits.1)));
-                }
-            }
-            for &(from, bc) in &into[node] {
-                let of = |p: u8| {
-                    let bits = known.get(from).and_then(|h| h.get(&usize::from(p)));
-                    bits.map_or((0, 0), |(full, below)| (full.0, below.0))
-                };
-                hand_params(bc, of, &mut held);
-            }
-            // No bits are no fact: a node holding none gains nothing and requeues no callee.
-            (!held.is_empty()).then_some(held)
-        };
-        // A node is visited once, then again only after a node calling it gains a bit of one of
-        // its parameters' two masks: at most the bits of every node's parameters.
-        let parameters: usize = (0..self.nodes.len())
-            .map(|j| {
-                let called = into[j].iter().map(|(_, bc)| bc.params.len()).max();
-                called.unwrap_or(0).max(if j == 0 { params } else { 0 })
-            })
-            .sum();
-        let spec = Sparse {
-            nodes: self.nodes.len(),
-            readers: &readers,
-            max_visits: u32::try_from(1 + 2 * 64 * parameters).unwrap_or(u32::MAX),
-        };
-        let budget = Budget::unmetered("eff_rules::Reach::mutated_params");
-        // Never open: the budget is unmetered and the visits stay within the limit above. Open,
-        // no change of a parameter would be known, and none reported.
-        let found = fixpoint(&budget, spec, transfer).map(walk::Facts::into_vec);
-        found.open_means(Vec::new())
-    }
-
-    /// The parameters of the start that a reached function mutates, by what each node's
-    /// parameters hold of them (`found`, [`Self::param_holds`]), and the distinct sites of those
-    /// changes (each in the body making it). With `fresh-objects = "allow"`, the changes an
-    /// initializer makes of its own `self` construct it, as a forbidden write of them would.
-    fn changed_params(
-        &self,
-        cx: &CheckContext<'_>,
-        b: &Boundary,
-        found: &[Option<ParamHolds>],
-    ) -> (u64, BTreeSet<SiteId>) {
-        let start = &self.nodes[0].0;
-        let constructs = b.allow_fresh
-            && (cx.index.summary(start)).is_some_and(|s| initializes_own_self(start, s, 1));
-        let counted = if constructs { !1 } else { u64::MAX };
-        let mut out = 0;
-        let mut sites = BTreeSet::new();
-        for (i, (func, facts, _)) in self.nodes.iter().enumerate() {
-            let Some(local) = body_locals(cx, func, *facts) else {
-                continue;
-            };
-            for k in (0..64u8).filter(|k| local.mutates_params & (1u64 << k) != 0) {
-                let changes = local.param_change_sites.get(&k).into_iter().flatten();
-                let changes: Vec<Span> = (changes.copied())
-                    .filter(|&span| !self.outside_root(i, span))
-                    .collect();
-                // The lambdas sharing the start's key, and so its summary, change their own.
-                if changes.is_empty() && i == 0 && !matches!(self.root, RootCode::Whole) {
-                    continue;
-                }
-                let (full, below) = holds_of(found, i, k);
-                let below = below
-                    & if local
-                        .changed_param_attrs
-                        .get(&k)
-                        .is_some_and(|a| !a.is_empty())
-                    {
-                        u64::MAX
-                    } else {
-                        0
-                    };
-                let scope_params = (full | below) & counted;
-                if scope_params != 0 {
-                    out |= scope_params;
-                    sites.extend(changes.iter().map(|span| (func.fqn(), *span)));
-                }
-            }
-        }
-        (out, sites)
-    }
-
     /// Note a project callee of `site` the search does not follow (run where `into` and `place`
     /// say) when the bare contract follows it: the contracts differ only by their allowances,
     /// so they refuse it.
@@ -6300,8 +6215,7 @@ impl<'a> Reach<'a> {
         &mut self,
         cx: &CheckContext<'_>,
         b: &Boundary,
-        (i, site): (usize, &CallSite),
-        bc: &BoundCallee,
+        (i, site, bc): (usize, &CallSite, &BoundCallee),
         (into, place, receivers): (Facts, Place, Receivers),
     ) {
         let bare = b.bare.as_deref();
@@ -6317,16 +6231,28 @@ impl<'a> Reach<'a> {
         }
     }
 
-    /// The callees the allowances refused ([`Self::refused`]), each, with `mutates-params`, with
-    /// what its parameters hold of the first `params` parameters of the scope function at the
-    /// call ([`Refused::passed`]): the bare search past it counts a change of a parameter only
+    /// The callees the allowances refused ([`Self::refused`]), each, with a token forbidding
+    /// changes of what it is handed, with what its parameters hold at the call of the first
+    /// `params` parameters of the scope function and of the state outside it
+    /// ([`Refused::passed`]): the bare search past it counts a change of a parameter only
     /// through them.
-    fn into_refused(mut self, b: &Boundary, params: usize) -> Vec<Refused> {
-        if b.forbidden.fact(Fact::MutatesParams).is_some() && !self.refused.is_empty() {
-            let found = self.param_holds(params, false);
+    fn into_refused(mut self, cx: &CheckContext<'_>, b: &Boundary, params: usize) -> Vec<Refused> {
+        if b.forbidden.changes_handed() && !self.refused.is_empty() {
+            let forbids = |fact| b.forbidden.fact(fact).is_some();
+            let params = if forbids(Fact::MutatesParams) {
+                params
+            } else {
+                0
+            };
+            let state = forbids(Fact::GlobalState);
+            let mut shared = |func: &FuncKey, s: &SharedState| {
+                u64::from(state && outside::global_state(cx, func, s).is_some())
+            };
+            let found = self.param_holds(cx, params, false, &mut shared);
             for (r, (i, bc)) in self.refused.iter_mut().zip(&self.refused_at) {
+                let handed = handed_state(cx, &self.nodes[*i].0, (r.span, bc), &mut shared);
                 let mut passed = ParamHolds::new();
-                hand_params(bc, |p| holds_of(&found, *i, p), &mut passed);
+                hand_params(&handed, |p| found.of(*i, p), &mut passed);
                 r.passed = (passed.iter())
                     .map(|(k, (held, copied))| (*k, (held.0, copied.0)))
                     .collect();
@@ -6345,10 +6271,11 @@ impl<'a> Reach<'a> {
                 && self.unjudged.is_empty()
                 && self.outside.is_empty()
                 && self.environment.is_empty());
-        let changes = if other || b.forbidden.fact(Fact::MutatesParams).is_none() {
+        let changes = if other || !b.forbidden.changes_handed() {
             (0, 0)
         } else {
-            let changed = |copies| (self.changed_params(cx, b, &self.param_holds(64, copies))).0;
+            let holds = |copies| self.param_holds(cx, 64, copies, &mut |_, _| 0);
+            let changed = |copies| self.changed_params(cx, b, &holds(copies)).bits;
             (changed(false), changed(true))
         };
         BareFound { other, changes }
@@ -6365,7 +6292,7 @@ impl<'a> Reach<'a> {
     ) {
         let UnitSearches {
             reports: out,
-            chains,
+            shown,
             ..
         } = judged;
         let forbids = |what: String| format!("{what}, which {} forbids", b.label);
@@ -6407,7 +6334,7 @@ impl<'a> Reach<'a> {
                     noting.note_report(d, Arc::new(found.sites.clone()));
                 }
                 if b.starts.is_some() {
-                    chains.push(found.chain.clone());
+                    shown.push(vec![self.shown(cx, unit, found)]);
                 }
             }
         };
@@ -6609,14 +6536,14 @@ impl<'a> Reach<'a> {
             noting.note_places(("EFF201", b.index), true, open.cloned());
         }
         if let Some(position) = b.forbidden.fact(Fact::MutatesParams) {
-            let (bits, sites) = self.mutated_params(cx, b, f.params.len());
-            if bits != 0 {
+            let (holds, changed) = self.mutated_params(cx, b, f.params.len());
+            if changed.bits != 0 {
                 let names: Vec<String> = f
                     .params
                     .iter()
                     .take(64)
                     .enumerate()
-                    .filter(|(k, _)| bits & (1u64 << k) != 0)
+                    .filter(|(k, _)| changed.bits & (1u64 << k) != 0)
                     .map(|(_, p)| format!("`{}`", p.name))
                     .collect();
                 if let Some(d) = cx.emit(
@@ -6634,22 +6561,44 @@ impl<'a> Reach<'a> {
                     help(),
                     &[],
                 ) {
-                    d.sites = u32::try_from(sites.len().max(1)).unwrap_or(u32::MAX);
+                    d.sites = u32::try_from(changed.sites.len()).unwrap_or(u32::MAX);
                     of_boundary(d, forbid(Some(position)));
                     reaching(d, "mutates-params".to_owned());
                     if b.starts.is_some() {
-                        let changes = |(func, ..): &(FuncKey, _, _)| {
-                            let func = func.fqn();
-                            sites.iter().any(|(changing, _)| *changing == func)
-                        };
-                        let at = self.nodes.iter().position(changes).unwrap_or(0);
-                        chains.push(chain_to(&self.nodes, at));
+                        let params = changed.first.into_iter().map(|(p, (held, span))| {
+                            let path = cx.index.file_of(&self.nodes[held.0].0);
+                            Shown {
+                                chain: self.carrying(&holds, held, 1 << p),
+                                at: (path.expect("summarized").to_path_buf(), span),
+                                param: Some(p),
+                            }
+                        });
+                        shown.push(params.collect());
                     }
                     if let Some(noting) = &noting {
-                        noting.note_report(d, Arc::new(sites));
+                        noting.note_report(d, Arc::new(changed.sites));
                     }
                 }
             }
+        }
+    }
+
+    /// `found` as a report from a function of `unit` shows it.
+    fn shown(&self, cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, found: &Found) -> Shown {
+        let path = match found.chain.last() {
+            None => &unit.input.path,
+            Some(hop) if hop.span == found.span => &hop.path,
+            Some(hop) => (self
+                .nodes
+                .iter()
+                .find(|(func, ..)| func.fqn() == hop.callee))
+            .and_then(|(func, ..)| cx.index.file_of(func))
+            .unwrap_or(&hop.path),
+        };
+        Shown {
+            chain: found.chain.clone(),
+            at: (path.to_path_buf(), found.span),
+            param: None,
         }
     }
 }

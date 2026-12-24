@@ -2,12 +2,14 @@
 //! forbidding `pure` finds from each of them. The verdict and the boundary are one search with
 //! one vocabulary, so they cannot disagree.
 
-use super::{SitesByCaller, boundaries, search_unit};
+use super::{boundaries, search_unit};
 use crate::{CheckContext, RuleConfigError, RuleSelection, Selectors, par};
+use heki_ast::Span;
 use heki_effect::{CallHop, FuncKey};
 use heki_env::{EffectBoundaryRule, HekiConfig, LintConfig};
 use rustc_hash::FxHashSet;
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 /// Something a function does that `pure` forbids, or that heki cannot follow.
@@ -17,6 +19,10 @@ pub struct PurityFound {
     pub target: String,
     /// The calls from the function to it, the last the library call where one does it.
     pub chain: Vec<CallHop>,
+    /// The file and the place in it.
+    pub at: (PathBuf, Span),
+    /// The parameter of the function changed there, for a change of one.
+    pub param: Option<u8>,
 }
 
 impl PurityFound {
@@ -66,8 +72,7 @@ pub(crate) fn purities(
 ) -> Result<Purities, RuleConfigError> {
     let call_edges = OnceLock::new();
     boundaries(cx, &call_edges)?;
-    let sites = cx.sites_by_caller();
-    let references = SitesByCaller::default();
+    let sites = cx.searched_sites();
     let own = || {
         let mut own = boundaries(cx, &call_edges).expect("parsed above");
         for b in &mut own {
@@ -76,7 +81,7 @@ pub(crate) fn purities(
         own
     };
     let searched = par::each_with(cx.units, own, |own, unit| {
-        search_unit(cx, own, (&*sites, &references), false, unit)
+        search_unit(cx, own, &sites, false, unit)
     });
     let checked: FxHashSet<_> = cx.units.iter().map(|u| u.input.path.as_path()).collect();
     let mut out: Purities = (keys.iter())
@@ -85,16 +90,20 @@ pub(crate) fn purities(
         .collect();
     for (searched, unit) in searched.into_iter().zip(cx.units) {
         let searched = searched?;
-        for (report, chain) in searched.reports.into_iter().zip(searched.chains) {
+        for (report, shown) in searched.reports.into_iter().zip(searched.shown) {
             let key = FuncKey {
                 module: unit.input.module_name.clone(),
                 qualname: report.qualname,
             };
             let found = out.entry(key).or_default();
-            found.extend((report.reached.into_iter()).map(|r| PurityFound {
-                target: r.name,
-                chain: chain.clone(),
-            }));
+            for r in report.reached {
+                found.extend(shown.iter().map(|s| PurityFound {
+                    target: r.name.clone(),
+                    chain: s.chain.clone(),
+                    at: s.at.clone(),
+                    param: s.param,
+                }));
+            }
         }
     }
     // What the function does before what heki does not know of it.

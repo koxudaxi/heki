@@ -206,6 +206,101 @@ pub(crate) fn iterated_args(symbol: &str, args: &[VarId]) -> Vec<VarId> {
     }
 }
 
+/// What the result of a library function is of an argument it hands out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HandsOut {
+    /// The argument, or what awaiting it gives.
+    Same,
+    /// An item of it.
+    Item,
+    /// A new object holding the argument, or what awaiting it gives.
+    Argument,
+    /// A new object holding its items.
+    Items,
+    /// A new object holding the items of its items.
+    ItemsOfItems,
+}
+
+/// The functions that hand out what they are given without iterating it as the tables above say:
+/// how, and how many of their first arguments.
+const HANDS_OUT: &[(&str, HandsOut, usize)] = &[
+    ("asyncio.AbstractEventLoop.create_task", HandsOut::Same, 1),
+    (
+        "asyncio.AbstractEventLoop.run_until_complete",
+        HandsOut::Same,
+        1,
+    ),
+    ("asyncio.TaskGroup.create_task", HandsOut::Same, 1),
+    ("asyncio.create_task", HandsOut::Same, 1),
+    ("asyncio.ensure_future", HandsOut::Same, 1),
+    ("asyncio.gather", HandsOut::Argument, usize::MAX),
+    ("asyncio.run", HandsOut::Same, 1),
+    ("asyncio.shield", HandsOut::Same, 1),
+    ("asyncio.wait_for", HandsOut::Same, 1),
+    ("builtins.next", HandsOut::Item, 1),
+    ("builtins.object.__getattribute__", HandsOut::Item, 1),
+    ("builtins.reversed", HandsOut::Items, 1),
+    ("collections.ChainMap", HandsOut::Items, usize::MAX),
+    ("heapq.heappop", HandsOut::Item, 1),
+    ("heapq.heappushpop", HandsOut::Item, 1),
+    ("heapq.heapreplace", HandsOut::Item, 1),
+    ("itertools.cycle", HandsOut::Items, 1),
+    ("itertools.repeat", HandsOut::Argument, 1),
+    ("itertools.tee", HandsOut::Items, 1),
+    ("random.Random.choice", HandsOut::Item, 1),
+    ("random.choice", HandsOut::Item, 1),
+    ("random.choices", HandsOut::Items, 1),
+    ("random.sample", HandsOut::Items, 1),
+];
+
+/// The objects a call of the external `symbol` with the positional `args` hands out, on `recv` for
+/// a method, each with how. What a function keeps of a callable it calls per item (`map`) is not of
+/// them.
+pub(crate) fn handed_out(
+    symbol: &str,
+    recv: Option<VarId>,
+    args: &[VarId],
+) -> Vec<(HandsOut, VarId)> {
+    let all = |how, args: &[VarId]| args.iter().map(|v| (how, *v)).collect::<Vec<_>>();
+    let of_set = ["builtins.set.", "builtins.frozenset."];
+    match of_set.iter().find_map(|class| symbol.strip_prefix(class)) {
+        Some("difference") => return all(HandsOut::Items, recv.as_slice()),
+        Some("union" | "intersection" | "symmetric_difference") => {
+            return all(HandsOut::Items, &[recv.as_slice(), args].concat());
+        }
+        _ => {}
+    }
+    if let Some((_, how, first)) = HANDS_OUT.iter().find(|h| h.0 == symbol) {
+        let mut out = all(*how, &args[..args.len().min(*first)]);
+        // What is given where there is no item, or for the one taken out.
+        if matches!(symbol, "builtins.next" | "heapq.heappushpop") {
+            out.extend(args.get(1).map(|v| (HandsOut::Same, *v)));
+        }
+        return out;
+    }
+    let iterated = || match constructor_args(symbol, args) {
+        Some(w) => w.stepped,
+        None => consumer_args(symbol, args),
+    };
+    match symbol {
+        "builtins.map" | "itertools.accumulate" | "itertools.starmap" => Vec::new(),
+        // Without a start, only numbers are added.
+        "builtins.sum" if args.len() < 2 => Vec::new(),
+        "math.prod" => Vec::new(),
+        "builtins.max" | "builtins.min" if args.len() > 1 => all(HandsOut::Same, args),
+        "builtins.max" | "builtins.min" => all(HandsOut::Item, args),
+        "functools.reduce" => {
+            let mut out = all(HandsOut::Item, &iterated());
+            out.extend(args.get(2).map(|v| (HandsOut::Same, *v)));
+            out
+        }
+        "builtins.sum" | "itertools.chain.from_iterable" => {
+            all(HandsOut::ItemsOfItems, &iterated())
+        }
+        _ => all(HandsOut::Items, &iterated()),
+    }
+}
+
 /// Where a builtin of [`PER_ITEM_CALLERS`] is handed the callable it calls once per item.
 #[derive(Clone, Copy)]
 enum CallableArg {
@@ -275,6 +370,12 @@ const PER_ITEM_CALLERS: &[(&str, CallableArg, ItemArgs)] = &[
         ItemArgs::OnePerIterable,
     ),
 ];
+
+/// Whether what `symbol` returns does its work, a call of [`PER_ITEM_CALLERS`] among it, as it is
+/// iterated (`map(f, xs)`).
+pub(crate) fn runs_lazily(symbol: &str) -> bool {
+    constructor_args::<VarId>(symbol, &[]).is_some_and(|w| !w.eager)
+}
 
 /// A callable a builtin calls once per item ([`per_item_callable`]).
 pub(crate) struct PerItemCall {

@@ -660,15 +660,15 @@ fn global_state_is_every_state_older_than_the_call() {
         ("chdir", "`os.chdir`"),
         ("class_attr", "`Conf`"),
         ("class_list", "`Conf`"),
-        ("environ", "`os`"),
+        ("environ", "`os.environ`"),
         ("foreign_attr", "`socket`"),
         ("hands_global", "`REG` via `app.core.add_to`"),
         ("imported_list", "`REG`"),
         ("instance_global", "`settings`"),
         ("module_attr", "`state`"),
         ("sets_locale", "`locale.setlocale`"),
-        ("sys_path", "`sys`"),
-        ("writes_found", "an object `app.core.find` returns"),
+        ("sys_path", "`sys.path`"),
+        ("writes_found", "an object it neither makes nor is passed"),
     ]
     .map(|(f, what)| (f.to_owned(), format!("changes global state ({what})")));
     assert_eq!(reports(&p), says);
@@ -803,12 +803,12 @@ def passes_class(cls: type[Order]) -> None:
         [
             (
                 "of_a_kept_one",
-                "changes global state (an object `app.core.kept` returns)"
+                "changes global state (an object it neither makes nor is passed)"
             ),
             ("passes_class", "changes global state (`Order`)"),
             (
                 "through_a_method",
-                "changes global state (an object `app.core.kept` returns via `app.core.Child.finish`)"
+                "changes global state (an object it neither makes nor is passed via `app.core.Child.finish`)"
             ),
         ]
     );
@@ -1245,4 +1245,69 @@ def unresolved(cb) -> object:
     let found = targets(&p);
     let functions: Vec<&str> = found.iter().map(|(f, _)| f.as_str()).collect();
     assert_eq!(functions, ["Order.__init__", "Order._link", "Order.grow"]);
+}
+
+/// Every change of one state is a site of its own: a scope reports the one made in it, and a
+/// Ratchet baseline the second beside a recorded one.
+#[test]
+fn each_change_of_a_state_counts() {
+    let core = r#"import sys
+
+KEPT = []
+
+
+def add(xs):
+    xs.append(1)
+
+
+class A:
+    sys.path.append("a")
+
+
+class B:
+    sys.path.append("b")
+
+
+def once():
+    KEPT.append(1)
+
+
+def handed():
+    add(KEPT)
+"#;
+    let p = project("lattice_sites", "forbid = [\"global-state\"]", "", core);
+    let configure = |scopes: &str| {
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n\
+                 [[tool.heki.effect-boundaries]]\nname = \"core\"\nscopes = [{scopes}]\n\
+                 forbid = [\"global-state\"]\n"
+            ),
+        );
+    };
+    for class in ["A", "B"] {
+        configure(&format!("\"app.core.{class}\""));
+        let found = reports(&p);
+        assert_eq!(
+            pairs(&found),
+            [(class, "changes global state (`sys.path`)")],
+            "{class}"
+        );
+    }
+    configure("\"app.core.once\", \"app.core.handed\"");
+    let check = |args: &[&str]| p.check(&[&["--baseline", "base.toml"], args].concat());
+    let (code, stdout, stderr) = check(&["--update-baseline"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let (code, stdout, stderr) = check(&[]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let twice = |line: &str| core.replacen(line, &format!("{line}{line}"), 1);
+    for (function, line) in [
+        ("once", "    KEPT.append(1)\n"),
+        ("add", "    xs.append(1)\n"),
+    ] {
+        p.write("app/core.py", &twice(line));
+        let (code, stdout, stderr) = check(&[]);
+        assert_eq!(code, 1, "{function}: {stdout}{stderr}");
+    }
 }

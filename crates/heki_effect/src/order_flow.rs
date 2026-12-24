@@ -243,13 +243,7 @@ impl SetOrderFacts {
     }
 
     fn is_empty(&self) -> bool {
-        self.flows.is_empty()
-            && self.returns.is_none()
-            && self.returns_params == 0
-            && self.writes_params.is_empty()
-            && self.returns_attrs.is_empty()
-            && self.stores_params.is_empty()
-            && self.returns_places.is_empty()
+        *self == Self::default()
     }
 
     /// Whether the function returns the order of `whose` (its own: `None`, or a parameter's)

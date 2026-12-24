@@ -1155,7 +1155,7 @@ pub(super) fn pydantic_models() -> Vec<(Vec<String>, EcosystemEntry)> {
 fn a_process_start_uses_a_process() {
     let kb = EffectiveEcosystemKb::load_builtin(&[]).unwrap();
     for row in kb.starts.values() {
-        let effects = row.effects();
+        let effects = row.party.effects();
         let starts = effects.contains(&ProcessStart);
         assert_eq!(starts, effects.contains(&Subprocess), "{}", row.symbol);
     }

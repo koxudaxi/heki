@@ -703,6 +703,8 @@ pub struct PurityEvidence {
     pub call: Option<String>,
     /// The calls from the function to it.
     pub chain: Vec<Hop>,
+    /// Where the code does it.
+    pub at: Location,
 }
 
 /// The functions heki cannot follow (calls it cannot resolve, calls of a library function the
@@ -937,7 +939,8 @@ pub struct ParamChangeInfo {
     pub param: String,
     /// The position of the parameter.
     pub index: u8,
-    /// `""`: the object itself; `a`: its attribute `a`.
+    /// `""`: the object itself; `a`: its attribute `a`. Empty for a change of an object heki only
+    /// knows to be the parameter or below it.
     pub what: Vec<String>,
     /// The keys or attributes changed, as `a` or `["k"]`.
     pub slots: Vec<String>,
@@ -1223,8 +1226,8 @@ pub struct InspectQuery<'q> {
 }
 
 const ASSUMES: &[&str] = &[
-    "standard-library functions outside the ecosystem catalog have no effects",
-    "a change of an object a library call returns is not seen",
+    "standard-library functions without an entry in the ecosystem catalog have no effects, but in modules that do I/O",
+    "a change of a library's own state, or of an object a library call returns, is not seen",
 ];
 const TYPED_WRITES_NEED: &str =
     "an ownership contract, MUT108, MUT112, or MUT120 propagates writes to other objects";
@@ -1234,6 +1237,8 @@ const OWNERSHIP_NEEDS: &str =
 struct Builder<'a, 'i> {
     inputs: &'a InspectInputs<'i>,
     calls: RefCell<CallsByCaller<'i>>,
+    /// As `calls`, with those a library makes.
+    followed: RefCell<CallsByCaller<'i>>,
     /// How many project functions each call site may run, by file, caller, and position,
     /// indexed one file at a time on the first hop into it.
     candidates: RefCell<FxHashMap<&'i Path, CandidatesByCall<'i>>>,
@@ -1277,7 +1282,7 @@ impl<'i> Builder<'_, 'i> {
         let mut by_file = self.candidates.borrow_mut();
         let sites = by_file.entry(file_path.as_path()).or_insert_with(|| {
             let mut sites = FxHashMap::default();
-            for s in &file.call_sites {
+            for s in file.followed_sites() {
                 sites
                     .entry((&s.caller, s.span))
                     .or_insert_with(|| s.project_callees().len().max(1));
@@ -1495,6 +1500,7 @@ impl<'a, 'i> Inspector<'a, 'i> {
         Self(Builder {
             inputs,
             calls: RefCell::new(index.calls_by_caller()),
+            followed: RefCell::new(index.followed_calls_by_caller()),
             candidates: RefCell::default(),
             units: inputs
                 .units
@@ -1524,10 +1530,11 @@ impl<'a, 'i> Inspector<'a, 'i> {
         let own_params: Vec<String> = decl.map(|d| d.param_names.clone()).unwrap_or_default();
         let function = function_info(b, key, path, summary, &own_params);
         let params = with_captured_params(inputs.decls, key, own_params);
-        let effects = effects(b, summary, &params);
-        let starts = starts(b, key, path, summary);
+        let found = (inputs.purities.get(key)).map_or(&[][..], Vec::as_slice);
+        let effects = effects(b, (summary, found), &params);
+        let starts = starts(b, key, path, (summary, found));
         let waits = waits(b, key, path, summary, &params);
-        let changes = changes(b, key, summary, local, &params);
+        let changes = changes(b, key, (summary, local, found), &params);
         let retains = Retains {
             stored: param_names(summary.escapes_params, &params),
             kept: inputs
@@ -1729,7 +1736,7 @@ impl<'a, 'i> Inspector<'a, 'i> {
         let under = Inspector::new(&scratch_inputs);
         let summary = scratch.summary(key).expect("a summarized function");
         let local = scratch.local_summary(key).expect("a summarized function");
-        let changes = changes(&under.0, key, summary, local, params);
+        let changes = changes(&under.0, key, (summary, local, &[]), params);
         (changes.params.into_iter())
             .filter(|p| p.index == c.param)
             .collect()
@@ -1799,7 +1806,7 @@ fn function_info(
 }
 
 /// How the body whose facts these are runs: at the call, when awaited, when the generator it
-/// returns is iterated, or when the object a plain function returns is iterated.
+/// returns is iterated, or when the object a plain function returns is iterated or awaited.
 fn runs_of(s: &EffectSummary, result: bool) -> &'static str {
     if result {
         "result_iterated"
@@ -1812,7 +1819,13 @@ fn runs_of(s: &EffectSummary, result: bool) -> &'static str {
     }
 }
 
-fn effects(b: &Builder<'_, '_>, s: &EffectSummary, params: &[String]) -> Vec<EffectInfo> {
+/// [`InspectReport::effects`]: what the summary `s` holds, then what only the search of the
+/// purity verdict finds (`found`): what a thread, or a coroutine somebody else runs, does.
+fn effects(
+    b: &Builder<'_, '_>,
+    (s, found): (&EffectSummary, &[PurityFound]),
+    params: &[String],
+) -> Vec<EffectInfo> {
     let mut out = Vec::new();
     for (facts, result) in [(Some(s), false), (s.iterated.as_deref(), true)] {
         let Some(facts) = facts else { continue };
@@ -1900,6 +1913,24 @@ fn effects(b: &Builder<'_, '_>, s: &EffectSummary, params: &[String]) -> Vec<Eff
             });
         }
     }
+    for f in found {
+        let named = ExecEffectKind::ALL
+            .iter()
+            .find(|e| effect_name(**e) == f.target);
+        let Some(e) = named.filter(|e| !out.iter().any(|i| i.effect == effect_name(**e))) else {
+            continue;
+        };
+        out.push(EffectInfo {
+            effect: effect_name(*e),
+            blocking: e.blocks(),
+            direct: f.chain.len() == 1,
+            runs: runs_of(s, false),
+            guards: Vec::new(),
+            once_per: None,
+            chain: b.hops(&f.chain),
+            via_subclasses: Vec::new(),
+        });
+    }
     out
 }
 
@@ -1908,8 +1939,14 @@ const MAX_VALUE_TEXT: usize = 80;
 
 /// [`InspectReport::starts`] of `key` (in `path`): every start of its own body, then the start
 /// each chain of a start effect ends in, through callees or through the subclasses a parameter
-/// may be an instance of, once per call.
-fn starts(b: &Builder<'_, '_>, key: &FuncKey, path: &Path, s: &EffectSummary) -> Vec<StartInfo> {
+/// may be an instance of, and the ones only the search of the purity verdict finds (`found`), once
+/// per call.
+fn starts(
+    b: &Builder<'_, '_>,
+    key: &FuncKey,
+    path: &Path,
+    (s, found): (&EffectSummary, &[PurityFound]),
+) -> Vec<StartInfo> {
     let index = b.inputs.index;
     let mut out = Vec::new();
     let mut listed: FxHashSet<(FuncKey, Span)> = FxHashSet::default();
@@ -1932,29 +1969,30 @@ fn starts(b: &Builder<'_, '_>, key: &FuncKey, path: &Path, s: &EffectSummary) ->
             ));
         }
     }
+    // The call ending a chain, once: a start of the function's own body is listed above.
+    let mut end = |chain: &[&CallHop], result| {
+        let last = chain.last()?;
+        let starts = &index.summary(&last.caller)?.party_starts;
+        let start = starts.iter().find(|p| p.span == last.span)?;
+        let at = (&last.caller, last.path.as_path());
+        listed.insert((last.caller.clone(), last.span)).then(|| {
+            let hops = b.hops(chain.iter().copied());
+            let direct = hops.len() == 1;
+            out.push(start_info(b, start, hops, runs_of(s, result), direct, at));
+        })
+    };
     for (facts, result) in [(Some(s), false), (s.iterated.as_deref(), true)] {
         let Some(facts) = facts else { continue };
-        for e in [ExecEffectKind::ProcessStart, ExecEffectKind::ThreadStart] {
+        for &e in ExecEffectKind::STARTS {
             let chains = (facts.exec_chains.get(&e).into_iter())
                 .chain(facts.provided_effect(e).map(|(_, chain)| chain));
             for chain in chains {
-                // The call ending the chain, once: a start of the function's own body is
-                // listed above.
-                let found = chain
-                    .last()
-                    .filter(|last| listed.insert((last.caller.clone(), last.span)));
-                let start = found.and_then(|last| {
-                    let summary = index.summary(&last.caller)?;
-                    let start = summary.party_starts.iter().find(|p| p.span == last.span)?;
-                    Some((last, start))
-                });
-                let Some((last, start)) = start else { continue };
-                let hops = b.hops(chain.iter().map(|h| &**h));
-                let direct = facts.direct_exec_effects.contains(&e) && hops.len() == 1;
-                let at = (&last.caller, last.path.as_path());
-                out.push(start_info(b, start, hops, runs_of(s, result), direct, at));
+                end(&chain.iter().map(|h| &**h).collect::<Vec<_>>(), result);
             }
         }
+    }
+    for f in found {
+        end(&f.chain.iter().collect::<Vec<_>>(), false);
     }
     out
 }
@@ -2169,8 +2207,7 @@ fn timeout_info(
 fn changes(
     b: &Builder<'_, '_>,
     key: &FuncKey,
-    s: &EffectSummary,
-    local: &EffectSummary,
+    (s, local, found): (&EffectSummary, &EffectSummary, &[PurityFound]),
     params: &[String],
 ) -> Changes {
     let index = b.inputs.index;
@@ -2187,6 +2224,7 @@ fn changes(
                 .map(|(k, _)| k),
         )
         .copied()
+        .chain(found.iter().filter_map(|f| f.param))
         .collect();
     let no_paths = BTreeSet::new();
     for i in changed {
@@ -2199,7 +2237,7 @@ fn changes(
             .flatten()
             .map(slot_text)
             .collect();
-        let direct = local.mutated_param_paths.contains_key(&i)
+        let mut direct = local.mutated_param_paths.contains_key(&i)
             || local
                 .inplace_param_slots
                 .get(&i)
@@ -2216,7 +2254,7 @@ fn changes(
             Some(what) => index.param_change_chain(&mut b.calls.borrow_mut(), key, i, &what),
             None => heki_effect::ChangeChain::default(),
         };
-        let at = if direct {
+        let mut at = if direct {
             first_change_site(b, key, i)
         } else {
             chain
@@ -2225,13 +2263,21 @@ fn changes(
                 .zip(chain.param)
                 .and_then(|(f, j)| first_change_site(b, f, j))
         };
+        let mut chain = b.hops(&chain.hops);
+        // What only the search of the verdict follows: a parameter another call hands back, or an
+        // object below one.
+        if let Some(found) = (found.iter()).find(|f| at.is_none() && f.param == Some(i)) {
+            direct = found.chain.is_empty();
+            chain = b.hops(&found.chain);
+            at = Some(b.location(&found.at.0, found.at.1));
+        }
         param_changes.push(ParamChangeInfo {
             param: name,
             index: i,
             what: paths.iter().cloned().collect(),
             slots,
             direct,
-            chain: b.hops(&chain.hops),
+            chain,
             at,
         });
     }
@@ -2371,20 +2417,19 @@ fn changes_made_in(
     let index = b.inputs.index;
     let every = cell.is_none() && chain.is_empty();
     // A value whose roots the walk left open changes a global it does not name.
-    let named =
-        |state: &SharedState| !matches!(state, SharedState::Global(name) if name.is_empty());
-    let wanted = |state: &SharedState| named(state) && (every || state.is_change_of(cell));
+    let wanted = |state: &SharedState| every || state.is_change_of(cell);
     let direct = chain.is_empty();
     let made = |state: &SharedState, chain: Vec<Hop>, at: Location, direct: bool| {
         let (name, cell_of, cell) = match state {
-            SharedState::Global(name) => (name.clone(), None, None),
+            SharedState::Global(name) if !name.is_empty() => (name.clone(), None, None),
             SharedState::Cell(c) => (
                 c.name.clone(),
                 Some(format!("{}.{}", func.module, c.owner)),
                 Some(c.clone()),
             ),
+            _ => return None,
         };
-        MadeChange {
+        Some(MadeChange {
             change: GlobalChange {
                 name,
                 cell_of,
@@ -2393,7 +2438,7 @@ fn changes_made_in(
                 at,
             },
             cell,
-        }
+        })
     };
     let path = index.file_of(func).expect("summarized");
     let local = index.local_summary(func).expect("summarized");
@@ -2401,7 +2446,7 @@ fn changes_made_in(
         .changed_state()
         .iter()
         .filter(|(state, _)| wanted(state))
-        .map(|(state, span)| made(state, chain.clone(), b.location(path, *span), direct))
+        .filter_map(|(state, span)| made(state, chain.clone(), b.location(path, *span), direct))
         .collect();
     let handed = index.handed_changes_of(&mut b.calls.borrow_mut(), func);
     for h in handed.into_iter().filter(|h| wanted(h.state)) {
@@ -2415,7 +2460,7 @@ fn changes_made_in(
         hops.push(b.hop(&hop));
         let at = first_change_site(b, &h.callee.callee, h.param)
             .unwrap_or_else(|| b.location(path, h.site.span));
-        out.push(made(h.state, hops, at, false));
+        out.extend(made(h.state, hops, at, false));
     }
     out
 }
@@ -2727,7 +2772,7 @@ fn purity(b: &Builder<'_, '_>, key: &FuncKey, no_body: bool) -> Purity {
     // The search enters every function below, so without a call it does not know there is no
     // function to list.
     let mut unknown = if no_body || found.iter().any(PurityFound::is_unknown) {
-        let mut calls = b.calls.borrow_mut();
+        let mut calls = b.followed.borrow_mut();
         (b.inputs.index).unknown_within(&mut calls, key, MAX_UNKNOWN + 1)
     } else {
         Vec::new()
@@ -2750,6 +2795,9 @@ fn purity(b: &Builder<'_, '_>, key: &FuncKey, no_body: bool) -> Purity {
     let impure = !found.iter().all(PurityFound::is_unknown);
     // The search reports a body only a stub declares as a call it cannot resolve.
     let found = if no_body && !impure { &[] } else { found };
+    // Each parameter changed is one of them.
+    let mut found: Vec<&PurityFound> = found.iter().collect();
+    found.dedup_by(|a, b| a.target == b.target);
     let mut because: Vec<String> = found.iter().map(|f| f.target.clone()).collect();
     if no_body && !impure {
         because.push("no-body".to_owned());
@@ -2766,6 +2814,7 @@ fn purity(b: &Builder<'_, '_>, key: &FuncKey, no_body: bool) -> Purity {
                 target: f.target.clone(),
                 call: f.chain.last().map(|hop| hop.callee.clone()),
                 chain: b.hops(&f.chain),
+                at: b.location(&f.at.0, f.at.1),
             })
             .collect(),
         unknown_at,
