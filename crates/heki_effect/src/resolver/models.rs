@@ -3,16 +3,17 @@
 
 use super::stores::CLASS_FIRST_METHODS;
 use super::{
-    Chase, DefinedOn, InitStep, KeyKind, ModuleDecls, PLAIN_BASES, ProjectDecls, decorator_parts,
-    head_of, keyword_bool, sentinels, split_top_level, subscript,
+    Chase, DefinedOn, InitStep, KeyKind, ModuleDecls, PLAIN_BASES, ProjectDecls, TypeCtx,
+    decorator_parts, head_of, keyword_bool, sentinels, split_top_level, subscript,
 };
 use crate::{FuncKey, ModuleInput};
 use heki_ast::Branches;
 use heki_ir::walk::FnShape;
-use heki_ir::{CheckedLen, FnIndex, InstKind, IrFunction, LastBindings, ModuleConstants, ModuleIr};
-use rustc_hash::FxHashMap;
+use heki_ir::{CheckedLen, FnIndex, InstKind, IrFunction, LastBindings, ModuleConstants};
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
 /// The pydantic callables whose length cap constructing an instance validates: a field
 /// specifier (`Field(max_length=3)`) and a constrained list type (`conlist(str, max_length=3)`).
@@ -359,16 +360,19 @@ pub struct Validator {
     pub name: Box<str>,
     /// What pydantic hands its first parameter.
     pub first: FirstParam,
-    /// Declared with a decorator of pydantic 1 (`validator`, `root_validator`), which also runs
-    /// the function a subclass defines again.
+    /// Declared with a decorator of `pydantic.v1`, which runs the declared function until a
+    /// subclass declares one of the same name for the same fields.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub v1: bool,
+    /// The fields such a declaration names.
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub fields: Box<[Box<str>]>,
     /// It may take the place of the validation of the model, and give an older instance.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wraps: bool,
 }
 
-/// What the first parameter of a method gets ([`first_param`]).
+/// What the first parameter of a method gets ([`TypeCtx::first_param`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FirstParam {
     Class,
@@ -380,91 +384,115 @@ pub enum FirstParam {
 /// The most validators of one class heki follows.
 const MAX_VALIDATORS: usize = 64;
 
-/// [`super::SparseDecls::validators`] of the module's classes, sorted by class.
-pub(super) fn record_validators(ir: &ModuleIr, decls: &mut ModuleDecls) {
-    let mut found: Vec<Validator> = (ir.functions.iter())
-        .filter_map(|f| validator(f, decls))
-        .collect();
-    if !found.is_empty() {
+/// The validators pydantic may run when it builds an instance of a class
+/// ([`TypeCtx::validators_run`]).
+pub(crate) type ValidatorsRun = Rc<[(FuncKey, Validator)]>;
+
+impl TypeCtx<'_> {
+    /// [`super::SparseDecls::validators`] of the module's classes, sorted by class.
+    pub(super) fn validators(&self) -> Box<[Validator]> {
+        let functions = self.ir().functions.iter();
+        let mut found: Vec<Validator> = functions.filter_map(|f| self.validator(f)).collect();
         found.sort_by(|a, b| a.class.cmp(&b.class));
-        decls.sparse.get_or_insert_with(Box::default).validators = found.into();
+        found.into()
     }
-}
 
-/// The validator one of its decorators makes of the method `f`.
-fn validator(f: &IrFunction, decls: &ModuleDecls) -> Option<Validator> {
-    let class = f.owner_class_qualname.as_deref()?;
-    let (text, symbol) = f.decorators.iter().find_map(|d| {
-        let symbol = decls.decorator_symbol(d)?;
-        let (module, name) = symbol.rsplit_once('.')?;
-        let validates = matches!(
-            name,
-            "field_validator" | "model_validator" | "validator" | "root_validator"
-        );
-        (validates && PYDANTIC_VALIDATORS.contains(&module)).then_some((d, symbol))
-    })?;
-    let name = symbol.rsplit('.').next()?;
-    let modes = heki_ast::keyword_strings(text, "mode");
-    let of_model = |mode| name == "model_validator" && modes.iter().any(|m| m.value == mode);
-    // Pydantic makes a class method of a function whose first parameter is `cls`.
-    let takes_class = f.params.first().is_some_and(|p| p.name == "cls")
-        || f.has_decorator(&["classmethod"], Branches::Any);
-    Some(Validator {
-        class: class.into(),
-        name: f.name.as_str().into(),
-        first: if takes_class {
-            FirstParam::Class
-        } else if of_model("after") {
-            FirstParam::Instance
-        } else {
+    /// The validator one of its decorators makes of the method `f`.
+    fn validator(&self, f: &IrFunction) -> Option<Validator> {
+        let class = f.owner_class_qualname.as_deref()?;
+        let applied = self.applied(f);
+        let (decorator, module, name) = applied.iter().flatten().find_map(|d| {
+            let (module, name) = d.object.rsplit_once('.')?;
+            let validates = matches!(
+                name,
+                "field_validator" | "model_validator" | "validator" | "root_validator"
+            );
+            (validates && PYDANTIC_VALIDATORS.contains(&module)).then_some((d, module, name))
+        })?;
+        let texts = || (decorator.texts.iter()).map(|(name, text)| (name.as_deref(), &**text));
+        let of_model =
+            |mode| name == "model_validator" && texts().any(|t| t == (Some("mode"), mode));
+        let v1 = module.starts_with("pydantic.v1");
+        let fields = texts().filter(|(name, _)| v1 && name.is_none());
+        // Pydantic makes a class method of a function whose first parameter is `cls`.
+        let takes_class = f.params.first().is_some_and(|p| p.name == "cls")
+            || f.has_decorator(&["classmethod"], Branches::Any);
+        Some(Validator {
+            class: class.into(),
+            name: f.name.as_str().into(),
+            first: if takes_class {
+                FirstParam::Class
+            } else if of_model("after") {
+                FirstParam::Instance
+            } else {
+                FirstParam::Argument
+            },
+            v1,
+            fields: fields.map(|(_, field)| field.into()).collect(),
+            wraps: name == "model_validator" && !of_model("after") && !of_model("before"),
+        })
+    }
+
+    /// What the first parameter of the method `f` gets: what pydantic hands a validator, the
+    /// class where a decorator says so or Python does ([`CLASS_FIRST_METHODS`]), and else the
+    /// instance.
+    pub(crate) fn first_param(&self, f: &IrFunction) -> FirstParam {
+        if f.has_decorator(&["staticmethod"], Branches::Any) {
             FirstParam::Argument
-        },
-        v1: !matches!(name, "field_validator" | "model_validator"),
-        wraps: name == "model_validator" && !of_model("after") && !of_model("before"),
-    })
-}
+        } else if let Some(validator) = self.validator(f) {
+            validator.first
+        } else if f.has_decorator(&["classmethod"], Branches::Any)
+            || CLASS_FIRST_METHODS.contains(&f.name.as_str())
+        {
+            FirstParam::Class
+        } else {
+            FirstParam::Instance
+        }
+    }
 
-/// What the first parameter of the method `f` gets: what pydantic hands a validator, the class
-/// where a decorator says so or Python does ([`CLASS_FIRST_METHODS`]), and else the instance.
-pub(crate) fn first_param(f: &IrFunction, decls: &ModuleDecls) -> FirstParam {
-    if f.has_decorator(&["staticmethod"], Branches::Any) {
-        FirstParam::Argument
-    } else if let Some(validator) = validator(f, decls) {
-        validator.first
-    } else if f.has_decorator(&["classmethod"], Branches::Any)
-        || CLASS_FIRST_METHODS.contains(&f.name.as_str())
-    {
-        FirstParam::Class
-    } else {
-        FirstParam::Instance
+    /// The validators pydantic may run when it builds an instance of the project class `class`,
+    /// the first [`MAX_VALIDATORS`] of them: walked once per class of the module's calls.
+    pub(crate) fn validators_run(&self, class: &str) -> ValidatorsRun {
+        if let Some(known) = self.validators_run.borrow().get(class) {
+            return known.clone();
+        }
+        let run = ValidatorsRun::from(self.project.find_validators(class));
+        (self.validators_run.borrow_mut()).insert(class.to_owned(), run.clone());
+        run
     }
 }
 
 impl ProjectDecls {
-    /// The validators pydantic may run when it builds an instance of the project class `class`,
-    /// the first [`MAX_VALIDATORS`] of them. None for a class that is no pydantic model.
-    pub(crate) fn validators_run(&self, class: &str) -> Vec<(FuncKey, &Validator)> {
+    /// [`TypeCtx::validators_run`] of `class`, none for a class that is no pydantic model.
+    fn find_validators(&self, class: &str) -> Vec<(FuncKey, Validator)> {
         let order = self.kept_mro(class, Chase::Reexports).order;
-        let mut found: Vec<(FuncKey, &Validator)> = Vec::new();
+        let mut found = Vec::new();
         if !order.iter().any(|c| MODEL_BASES.contains(&c.as_str())) {
             return found;
         }
+        let mut declared: FxHashSet<(&str, &[Box<str>])> = FxHashSet::default();
         for class in order.iter() {
             self.read(|k| k.note(KeyKind::ClassFact, class));
             for v in self.class_validators(class) {
-                // Pydantic 2 runs what the class holds under the name.
+                // The nearest declaration of a name replaces the others.
+                if !declared.insert((&v.name, &v.fields)) {
+                    continue;
+                }
+                if declared.len() > MAX_VALIDATORS {
+                    return found;
+                }
+                // Pydantic 2 runs what the class holds under the name, pydantic 1 the function
+                // the declaration registered.
                 let binds = |c: &&String| {
                     (self.class(c)).is_some_and(|decl| decl.members.contains(&*v.name))
                 };
-                let held_by = order.iter().find(binds);
-                for holder in held_by.into_iter().chain(v.v1.then_some(class)) {
-                    if found.len() == MAX_VALIDATORS {
-                        return found;
-                    }
-                    let new = |key: &FuncKey| found.iter().all(|(k, _)| k != key);
-                    let key = self.own_method(holder, &v.name).filter(new);
-                    found.extend(key.map(|key| (key, v)));
-                }
+                let holder = if v.v1 {
+                    Some(class)
+                } else {
+                    order.iter().find(binds)
+                };
+                let key = holder.and_then(|c| self.own_method(c, &v.name));
+                found.extend(key.map(|key| (key, v.clone())));
             }
         }
         found

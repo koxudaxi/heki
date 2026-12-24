@@ -26645,6 +26645,46 @@ fn a_deep_chain_of_models_with_validators_stays_linear() {
     assert!(found.iter().any(|d| d["rule_code"] == "EFF101"));
 }
 
+/// Many constructions of the last model of a long chain: its validators are found once, so they add
+/// a few steps per class and per call to what the constructions take without them.
+#[test]
+fn many_constructions_of_a_model_inheriting_its_validator_stay_linear() {
+    const N: usize = 200;
+    let steps = |validator: &str| {
+        let mut lines = vec![
+            "import time".to_owned(),
+            "from pydantic import BaseModel, field_validator".to_owned(),
+            "class M0(BaseModel):".to_owned(),
+            "    name: str".to_owned(),
+            format!("    {validator}"),
+            "    def check(cls, value):".to_owned(),
+            "        time.sleep(1)".to_owned(),
+            "        return value".to_owned(),
+        ];
+        for i in 1..N {
+            lines.push(format!("class M{i}(M{}):", i - 1));
+            lines.push(format!("    f{i}: str = \"\""));
+        }
+        for i in 0..N {
+            lines.push(format!("async def build_{i}(name):"));
+            lines.push(format!("    M{}(name=name)", N - 1));
+        }
+        let p = Project::new("bounds_model_chain_calls");
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        let (found, steps) = check_counted(&p);
+        let followed = found.iter().any(|d| d["rule_code"] == "EFF101");
+        let modules = ("index ProjectDecls::modules".to_owned(), None);
+        (followed, steps[&modules].taken)
+    };
+    let (followed, with) = steps("@field_validator(\"name\")");
+    let (_, without) = steps("@classmethod");
+    assert!(followed);
+    assert!(
+        with <= without + 100 * N as u64,
+        "{with} steps with the validator, {without} without"
+    );
+}
+
 /// A generator of many `yield`s in nested loops over batches, near the size of a function heki
 /// reads: each is judged by its innermost loop.
 #[test]

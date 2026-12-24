@@ -57,6 +57,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
+mod applied;
 mod batches;
 pub use batches::{Batches, batch_size};
 mod binding;
@@ -154,19 +155,20 @@ pub(crate) mod tables {
     }
 }
 
-pub use decorated::{AsDecorator, CallArguments, DecoratorObjects, DecoratorUse, HandsCallOn};
+pub use applied::Wrapper;
+pub use decorated::{DecoratorObjects, DecoratorUse, HandsCallOn};
 pub use fields::{
     BoundObjects, Changeable, FieldDefault, FieldValues, Generated, InitField, InitFields,
 };
 pub use forwarded::{ForwardedReturn, ForwardingCall};
 pub use handed::{CalledItem, CalledMember, HandingCall};
 pub(crate) use handed::{own_params, sole_param};
+pub(crate) use models::MODEL_BASES;
 use models::{
-    ClassBinds, MODEL_CONFIG, PYDANTIC_MODELS, field_is_frozen, len_caps, record_validators,
+    ClassBinds, MODEL_CONFIG, PYDANTIC_MODELS, ValidatorsRun, field_is_frozen, len_caps,
     runs_no_subclass_check,
 };
 pub use models::{FirstParam, Validator};
-pub(crate) use models::{MODEL_BASES, first_param};
 pub use returns::{CallItems, NoItems, PassedArgument, PassedItems, ReturnFact, ReturnedItems};
 pub use sentinels::object_sentinel_calls;
 pub(crate) use type_names::{dotted_text, type_expression_text};
@@ -2456,13 +2458,13 @@ pub struct FunctionDecl {
     /// [`Self::offloading`] reads, so pass 1 tells another module's completion too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decorator_objects: Option<Box<[DecoratorObjects]>>,
-    /// Which arguments a call hands the definitions through their decorators, but those of
-    /// `typing.overload` signatures: what [`ProjectDecls::binds_call_arguments`] reads.
-    #[serde(default, skip_serializing_if = "CallArguments::is_as_written")]
-    pub call_arguments: CallArguments,
-    /// What every definition does as a decorator.
-    #[serde(default, skip_serializing_if = "AsDecorator::is_none")]
-    pub as_decorator: AsDecorator,
+    /// The decorators of the definitions, but `typing.overload` signatures, that may hand them
+    /// other arguments than the call's ([`ProjectDecls::binds_call_arguments`]). Completion finds them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub call_arguments: Vec<DecoratorUse>,
+    /// How every definition hands on the arguments of a call as a decorator, when all do alike.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hands_call_on: Option<HandsCallOn>,
     /// An `@abstractmethod`: a call never runs it.
     pub is_abstract: bool,
     /// The return annotation of the getter of a property (`@property` / `cached_property`,
@@ -3478,10 +3480,11 @@ pub struct SparseDecls {
     /// (such as replacing an earlier runtime import), sorted.
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub multi_store_aliases: Box<[Box<str>]>,
-    /// The functions with a decorator that may be another object than its name says, by
-    /// qualname, sorted ([`decorated::record_rebound_decorators`]).
+    /// The module functions a call through which runs the function they decorate, sorted by
+    /// qualname. Completion finds them ([`TypeCtx::wrappers`]), so pass 1 has none
+    /// ([`ModuleDecls::structural`]).
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
-    pub rebound_decorators: Box<[Box<str>]>,
+    pub wrappers: Box<[Wrapper]>,
     /// Top-level classes, runtime imports, module aliases, or `"*"` (star imports) not guaranteed
     /// to be bound on every normal path of the module body (conditional or deleted), sorted.
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
@@ -3492,7 +3495,7 @@ pub struct SparseDecls {
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub after_hook: Box<[Box<str>]>,
     /// The validators the module's pydantic models declare, sorted by class
-    /// ([`ProjectDecls::validators_run`]).
+    /// ([`TypeCtx::validators_run`]). Completion finds them, as [`Self::wrappers`].
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub validators: Box<[Validator]>,
 }
@@ -4011,6 +4014,7 @@ impl ModuleDecls {
         }
         for function in out.functions.values_mut() {
             function.offloaded_by = None;
+            function.call_arguments = Vec::new();
             function.state_keys = StateKeys::Open;
             if function.forwards.is_some() {
                 function.returns_param = None;
@@ -4029,6 +4033,8 @@ impl ModuleDecls {
         out.global_capacities.clear();
         if let Some(sparse) = out.sparse.as_deref_mut() {
             sparse.library_members = Box::default();
+            sparse.wrappers = Box::default();
+            sparse.validators = Box::default();
             sparse.taken_by_type = Box::default();
             sparse.late_globals.clear();
             if *sparse == SparseDecls::default() {
@@ -16701,7 +16707,6 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     type_names::type_names(input, &mut decls);
     let rebound = rebound_imports(input, &stores, &decls, &bindings);
     decls.rebound_imports = (!rebound.is_empty()).then(|| Box::new(rebound));
-    decorated::record_rebound_decorators(input.ir, &stores, &mut decls);
     decls.deleted_names = deleted_names(input, &bindings);
     let (definitions, again) = rebound_definitions(input, &stores, &decls, &bindings);
     decls.rebound_definitions = definitions;
@@ -17100,19 +17105,7 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
         }
     }
     let decorator_objects = decorated::decorator_objects(input.ir, &decls);
-    // `FunctionDecl::call_arguments` and `as_decorator`, joined over the definitions.
-    let mut call_arguments: FxHashMap<&str, CallArguments> = FxHashMap::default();
-    let mut as_decorator: FxHashMap<&str, AsDecorator> = FxHashMap::default();
-    let mut cells = forwarded::Cells::new(input.ir);
-    for f in (input.ir.functions.iter()).filter(|f| is_summarized_function(f) && !is_overload(f)) {
-        let arguments = CallArguments::of(f, &decls);
-        let slot = call_arguments.entry(&f.qualname).or_default();
-        *slot = std::mem::take(slot).joined(arguments);
-        let does = AsDecorator::of(f, input.ir, &decls, &mut cells);
-        (as_decorator.entry(&f.qualname))
-            .and_modify(|seen| *seen = seen.joined(does))
-            .or_insert(does);
-    }
+    let hands_call_on = decorated::hands_call_on(input.ir, &decls);
     let captured_params = crate::infer::captured_params(input.ir);
     let differing = differing_definitions(input.ir, &decls);
     let flags_differing = differing_flag_defaults(input.ir);
@@ -17201,8 +17194,8 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
             offloaded_by: None,
             decorator_objects: (decorator_objects.get(f.qualname.as_str()))
                 .map(|definitions| definitions.as_slice().into()),
-            call_arguments: (call_arguments.get(f.qualname.as_str()).cloned()).unwrap_or_default(),
-            as_decorator: (as_decorator.get(f.qualname.as_str()).copied()).unwrap_or_default(),
+            call_arguments: Vec::new(),
+            hands_call_on: hands_call_on.get(f.qualname.as_str()).copied().flatten(),
             is_abstract: crate::is_abstract_method(&f.decorators),
             property_type: getter_types.get(f.qualname.as_str()).cloned(),
             returns_param: match &returned_params[f.qualname.as_str()] {
@@ -17342,7 +17335,6 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     // `init_step` reads which `def`s of a class body run (`ClassDecl::defined_on`).
     class_body_facts(input, &mut decls);
     len_caps(input, &mut decls);
-    record_validators(input.ir, &mut decls);
     init_containers::init_containers(input, &mut decls);
     chained_methods::chained_methods(input, &mut decls, kb);
     let rebinding = class_attrs_rebound(input, &decls, &import_targets, kb);
@@ -21182,6 +21174,7 @@ fn complete_decls(
     for d in decls.functions.values_mut() {
         d.offloaded_by = d.offloading(project, kb);
     }
+    cx.record_decorators(&mut decls);
     // Classes come from the semantic model, IR classes and methods from the IR of the same
     // AST, so every IR class is declared; one that is not gets no attribute types.
     let mut optional_attrs: Vec<(&str, &str)> = Vec::new();
@@ -22865,6 +22858,10 @@ pub struct TypeCtx<'a> {
     pub(crate) sort_keys: crate::order_flow::SortKeys,
     /// The module's bindings for the path facts, built on first use.
     bindings: std::cell::OnceCell<heki_ir::ModuleBindings>,
+    /// [`Self::applied`] of every function of the module, read on first use.
+    applied: OnceCell<applied::AppliedByFunction>,
+    /// [`Self::validators_run`] by class, asked once per module as [`Self::taken`] is.
+    validators_run: RefCell<FxHashMap<String, ValidatorsRun>>,
     /// The qualnames the module defines more than once, built on first use
     /// ([`Self::defined_more_than_once`]).
     repeated: std::cell::OnceCell<FxHashSet<String>>,
@@ -23070,6 +23067,8 @@ impl<'a> TypeCtx<'a> {
             captured: std::sync::OnceLock::new(),
             sort_keys: crate::order_flow::SortKeys::default(),
             bindings: std::cell::OnceCell::new(),
+            applied: OnceCell::new(),
+            validators_run: RefCell::default(),
             repeated: std::cell::OnceCell::new(),
             taken: RefCell::default(),
             globals: RefCell::default(),

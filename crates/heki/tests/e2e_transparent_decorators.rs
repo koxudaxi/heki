@@ -420,13 +420,32 @@ const OPEN: &[(&str, &str)] = &[
         "a_class",
         "class d:\n    def __init__(self, fn):\n        self.fn = fn\n    def __call__(self, *a):\n        return self.fn(*a)\n",
     ),
+    (
+        "a_class_for_a_wrapper",
+        "def d(fn):\n    class Wrapper:\n        value = fn(\"https://example.com\")\n        def __init__(self, *a):\n            pass\n    return Wrapper\n",
+    ),
+    (
+        "a_wrapper_under_a_name_of_the_decorator",
+        "from typing import final\n\n\ndef d(fn):\n    def final(wrapper):\n        return print\n    @final\n    def w(*a):\n        return fn(*a)\n    return w\n",
+    ),
+    (
+        "a_wrapper_under_wraps_of_the_decorator",
+        "def d(fn, functools=FAKE):\n    @functools.wraps(fn)\n    def w(*a):\n        return fn(*a)\n    return w\n",
+    ),
+    (
+        "a_wrapper_under_two_decorators",
+        "from typing import final\n\n\ndef d(fn):\n    @final\n    @functools.wraps(fn)\n    def w(*a):\n        return fn(*a)\n    return w\n",
+    ),
+    (
+        "a_decorator_under_a_name_of_the_module",
+        "from typing import final\n\n\ndef final(decorator):\n    return ready\n\n\n@final\ndef d(fn):\n    def w(*a):\n        return fn(*a)\n    return w\n",
+    ),
 ];
 
 #[test]
 fn a_decorator_that_may_not_run_the_function_leaves_the_report_heuristic() {
-    const HEAD: &str =
-        "import functools\n\nfrom app.state import LOCK, POOL, READY, SEEN, SWAPS, ready\n\n\n";
-    const STATE: &str = "import threading\nfrom concurrent.futures import ThreadPoolExecutor\n\nLOCK = threading.Lock()\nPOOL = ThreadPoolExecutor()\nSEEN = {}\nSWAPS = []\n\n\ndef ready(*a):\n    return a\n\n\nREADY = ready()\n";
+    const HEAD: &str = "import functools\n\nfrom app.state import FAKE, LOCK, POOL, READY, SEEN, SWAPS, ready\n\n\n";
+    const STATE: &str = "import threading\nfrom concurrent.futures import ThreadPoolExecutor\n\nLOCK = threading.Lock()\nPOOL = ThreadPoolExecutor()\nSEEN = {}\nSWAPS = []\n\n\ndef ready(*a):\n    return a\n\n\nclass Fake:\n    def wraps(self, fn):\n        return lambda wrapper: print\n\n\nREADY = ready()\nFAKE = Fake()\n";
     const VIEWS: &str = "import requests\n\nfrom app.decorators import d\n\n\n@d\ndef fetch(url):\n    return requests.get(url, timeout=5)\n\n\nasync def handler(url):\n    fetch(url)  # heuristic EFF101\n";
     for (name, decorator) in OPEN {
         let decorators = format!("{HEAD}{decorator}");
@@ -498,7 +517,7 @@ async def handler(url):
     not_called(url)  # heuristic EFF101
     rebound(url)  # heuristic EFF101
     own_retry(url)  # heuristic EFF101
-    assigned(url)  # heuristic EFF101
+    assigned(url)  # exact EFF101
     cached(url)  # heuristic EFF101
 "#;
     const PATCHED: &str = "def traced(fn):\n    def wrapper(*args):\n        return fn(*args)\n\n    return wrapper\n";
@@ -652,13 +671,151 @@ fn a_decorator_name_bound_again_leaves_the_report_heuristic() {
         }
     }
     // An attribute, a keyword and a string read no name of the module.
-    let not_read = "import requests\nimport tenacity\nfrom django.db import transaction\nfrom tenacity import retry\n\nstop = using = replica = 1\n\n\nclass C:\n    @tenacity.retry(stop=tenacity.stop_never)\n    def fetch(self, url):\n        return requests.get(url, timeout=5)\n\n    @transaction.atomic(using=\"replica\")\n    def ask(self, url):\n        return requests.get(url, timeout=5)\n\n\nstop = using = replica = 2\n\n\nasync def handler(c: C, url):\n    c.fetch(url)  # exact EFF101\n    c.ask(url)  # exact EFF101\n";
+    let not_read = "import requests\nimport tenacity\nfrom django.db import transaction\nfrom tenacity import retry\n\nstop = using = replica = 1\n\n\nclass C:\n    @tenacity.retry(stop = tenacity.stop_never)\n    def fetch(self, url):\n        return requests.get(url, timeout=5)\n\n    @transaction.atomic(using=\"replica-db\")\n    def ask(self, url):\n        return requests.get(url, timeout=5)\n\n\nstop = using = replica = 2\n\n\nasync def handler(c: C, url):\n    c.fetch(url)  # exact EFF101\n    c.ask(url)  # exact EFF101\n";
     check("deco_not_read", "EFF101", &[("app/views.py", not_read)]);
     let imported_after = "from functools import cache as retry\n\nimport requests\n\n\n@retry\ndef fetch(url):\n    return requests.get(url, timeout=5)\n\n\nfrom tenacity import retry\n\n\nasync def handler(url):\n    fetch(url)  # heuristic EFF101\n    fetch(url)  # heuristic EFF101\n";
     check(
         "deco_imported_after",
         "EFF101",
         &[("app/views.py", imported_after)],
+    );
+}
+
+/// `@d` calls `d`: what the name is follows the imports as it does for any other call.
+#[test]
+fn a_decorator_is_resolved_as_the_callee_of_a_call() {
+    const RUNS: &str =
+        "def NAME(fn):\n    def wrapper(*a):\n        return fn(*a)\n    return wrapper\n";
+    const SKIPS: &str = "def NAME(fn):\n    return print\n";
+    let other = "def other(fn):\n    return print\n";
+    let views = |imports: &str, name: &str, tier: &str| {
+        format!(
+            "{imports}\n\nimport requests\n\n\n@{name}\ndef fetch(url):\n    return requests.get(url, timeout=5)\n\n\nasync def handler(url):\n    fetch(url)  # {tier} EFF101\n"
+        )
+    };
+    let logged = |text: &str| text.replace("NAME", "logged");
+    let retry = |text: &str| text.replace("NAME", "retry");
+    let import = "from app.logged import logged\n";
+    let star = "from app.helpers import *\n";
+    let (runs, skips) = (logged(RUNS), logged(SKIPS));
+    let shapes = [
+        (
+            "a_star_after",
+            format!("{import}{star}"),
+            "logged",
+            &skips,
+            "heuristic",
+        ),
+        (
+            "a_star_before",
+            format!("{star}{import}"),
+            "logged",
+            &skips,
+            "heuristic",
+        ),
+        (
+            "a_star_of_others",
+            format!("{import}{star}"),
+            "logged",
+            &other.to_owned(),
+            "heuristic",
+        ),
+        ("a_star_alone", star.to_owned(), "logged", &runs, "exact"),
+        (
+            "a_star_alone_skipping",
+            star.to_owned(),
+            "logged",
+            &skips,
+            "heuristic",
+        ),
+        (
+            "a_star_of_a_library",
+            format!("{import}from tkinter import *\n"),
+            "logged",
+            &runs,
+            "heuristic",
+        ),
+        (
+            "two_statements",
+            format!("{import}from app.helpers import logged\n"),
+            "logged",
+            &skips,
+            "heuristic",
+        ),
+        (
+            "a_name_bound_to_itself_below_a_star",
+            format!("{import}{star}logged = logged\n"),
+            "logged",
+            &skips,
+            "heuristic",
+        ),
+        (
+            "an_alias_below_a_star",
+            format!("{import}{star}traced = logged\n"),
+            "traced",
+            &skips,
+            "heuristic",
+        ),
+        (
+            "an_alias_above_a_star",
+            format!("{import}traced = logged\n{star}"),
+            "traced",
+            &skips,
+            "heuristic",
+        ),
+        (
+            "an_alias_of_a_name_bound_again",
+            format!("{import}traced = logged\nlogged = print\n"),
+            "traced",
+            &skips,
+            "exact",
+        ),
+        (
+            "an_alias_of_the_first_of_two_imports",
+            format!("from app.helpers import logged\ntraced = logged\n{import}"),
+            "traced",
+            &skips,
+            "heuristic",
+        ),
+        (
+            "an_alias",
+            format!("{import}traced = logged\n"),
+            "traced",
+            &skips,
+            "exact",
+        ),
+        (
+            "through_the_module",
+            "from app import logged, helpers\n".to_owned(),
+            "helpers.logged",
+            &runs,
+            "exact",
+        ),
+    ];
+    for (shape, imports, name, helpers, tier) in &shapes {
+        check(
+            &format!("deco_callee_{shape}"),
+            "EFF101",
+            &[
+                ("app/logged.py", &runs),
+                ("app/helpers.py", helpers),
+                ("app/views.py", &views(imports, name, tier)),
+            ],
+        );
+    }
+    // A module of the project under the name of a library is the project's.
+    for (own, tier) in [(retry(RUNS), "exact"), (retry(SKIPS), "heuristic")] {
+        let text = views("from tenacity import retry\n", "retry", tier);
+        let files = [("tenacity.py", own.as_str()), ("app/views.py", &text)];
+        check(&format!("deco_own_library_{tier}"), "EFF101", &files);
+    }
+    let local = format!(
+        "{import}\nimport requests\n\n\ndef make():\n    from tenacity import retry as logged\n\n    @logged\n    def fetch(url):\n        return requests.get(url, timeout=5)\n\n    async def handler(url):\n        fetch(url)  # exact EFF101\n\n    return handler\n"
+    );
+    check(
+        "deco_local_import",
+        "EFF101",
+        &[("app/logged.py", &skips), ("app/views.py", &local)],
     );
 }
 
@@ -743,7 +900,7 @@ def seen(state):
         ("retry(before=seen)", "heuristic"),
         ("retry(stop=SwitchToMemory())", "heuristic"),
         ("retry(stop=stop_any(SwitchToMemory()))", "heuristic"),
-        ("retry(stop=stop_later(3))", "heuristic"),
+        ("retry(stop=stop_later(3))", "exact"),
         ("retry(stop=OPTIONS.stop)", "heuristic"),
         ("retry(wait=lambda state: seen(state))", "heuristic"),
         ("retry(wait=wait_fixed(1) + wait_fixed(2))", "heuristic"),
