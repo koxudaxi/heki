@@ -95,7 +95,11 @@ fn own_changes(f: &IrFunction) -> Option<BTreeSet<&str>> {
             | InstKind::SubscriptDelete { obj, index, .. } => Some(items(obj, Some(index))),
             InstKind::MethodCall {
                 recv, method, args, ..
-            } => Some(CHANGING_METHODS.contains(&method.as_str()) && items(recv, args.first())),
+            } => {
+                // The argument of `update` holds the keys, and may hold others.
+                let key = args.first().filter(|_| method != "update");
+                Some(CHANGING_METHODS.contains(&method.as_str()) && items(recv, key))
+            }
             InstKind::Call { callee_var, .. } => {
                 (!callee_var.is_some_and(|v| reading.contains(&v))).then_some(false)
             }

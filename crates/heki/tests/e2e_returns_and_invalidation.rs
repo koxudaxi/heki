@@ -4357,6 +4357,9 @@ class Item(Titled):
     def empty_the_first(self) -> None:
         self.parts[0]._shown = ""
 
+    def share(self) -> None:
+        Item.totals.update({0: self.price})
+
 
 class Sale(Item):
     @property
@@ -4489,6 +4492,11 @@ def emptied(a: Item, b: Item) -> None:
     b.empty_the_first()
 
 
+def shared(a: Item, b: Item) -> None:
+    a.price = 1
+    b.share()
+
+
 def witness(a: Item, b: Item) -> None:
     a.refresh()
     a.price = 1  # Item.flush
@@ -4604,7 +4612,7 @@ name = "pkg"
 [[tool.heki.invalidation]]
 name = "price"
 targets = ["pkg.items.Item.price"]
-invalidators = ["Item.refresh", "Item.flush", "Item.renumber", "Item.unlink", "Item.forget", "Item.hand_on", "Item.blank", "Item.blank_by_name", "Item.untitle", "Item.relabel", "Item.recount", "Item.drop_the_last", "Item.empty_the_first"]
+invalidators = ["Item.refresh", "Item.flush", "Item.renumber", "Item.unlink", "Item.forget", "Item.hand_on", "Item.blank", "Item.blank_by_name", "Item.untitle", "Item.relabel", "Item.recount", "Item.drop_the_last", "Item.empty_the_first", "Item.share"]
 "#,
     )
     .write("pkg/__init__.py", "")
