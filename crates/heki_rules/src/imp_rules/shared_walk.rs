@@ -34,7 +34,7 @@ use heki_ir::walk::dominators::{UNREACHED, immediate_dominators};
 use heki_ir::walk::{Answer, Budget, Visit, reach_breadth_first};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// A modifiable cut site (`(module_id, site_index)`) together with how it can change.
 type ChosenCut = ((u32, usize), CutChanges);
@@ -677,7 +677,6 @@ pub(crate) fn unjudged_importers(
     if !walks_imports(cx.config, cx.selection) {
         return Ok(Vec::new());
     }
-    let rules = &cx.config.import_boundaries;
     let contracts = ImportContracts::new(cx.config, None, Some(cx.decls))?;
     let graph = ImportGraph::build(cx.index.files.values(), cx.decls);
     let end = graph.module_count();
@@ -687,46 +686,33 @@ pub(crate) fn unjudged_importers(
         graph: &graph,
         out: &mut Vec::new(),
     };
-    let mut found: Vec<UnjudgedImporters> = Vec::new();
-    let mut table = None;
+    // The contracts of a table, of its layers or of the values of a name, are one to its reader: a
+    // module that one of them leaves is left.
+    let mut tables: BTreeMap<usize, [BTreeSet<u32>; 2]> = BTreeMap::new();
     for (c, contract) in contracts.contracts.iter().enumerate() {
         if contract.reach == Reach::Statement {
             continue;
         }
         let (judged, left) = run.judge_walks(c, end, &|_| false, false);
-        let names = |ms: Vec<u32>| -> Vec<String> {
-            ms.into_iter()
-                .map(|m| graph.name(ModuleRef::Project(m)).to_owned())
-                .collect()
-        };
-        // The layers of a table are one contract to its reader.
-        if table.replace(contract.rule) == Some(contract.rule)
-            && let Some(before) = found.last_mut()
-        {
-            before.judged.extend(names(judged));
-            before.left.extend(names(left));
-            continue;
-        }
-        found.push(UnjudgedImporters {
-            contract: format!(
-                "the `import-boundaries` contract {}",
-                (cx.config.sources).label(
-                    "import-boundaries",
-                    contract.rule,
-                    &rules[contract.rule].name
-                )
-            ),
-            contract_at: (cx
-                .config
-                .sources
-                .contract("import-boundaries", contract.rule))
-            .map(|at| at.place.clone()),
-            judged: names(judged),
-            left: names(left),
-        });
+        let table = (cx.config.sources).written("import-boundaries", contract.rule);
+        let [all_judged, all_left] = tables.entry(table).or_default();
+        all_judged.extend(judged);
+        all_left.extend(left);
     }
-    found.retain(|contract| !contract.left.is_empty());
-    Ok(found)
+    let name = |&m: &u32| graph.name(ModuleRef::Project(m)).to_owned();
+    let written = cx.config.as_written();
+    let of_table = |(table, [judged, left]): (usize, [BTreeSet<u32>; 2])| UnjudgedImporters {
+        contract: format!(
+            "the `import-boundaries` contract {}",
+            heki_env::contract_label(&written.import_boundaries[table].name)
+        ),
+        contract_at: (written.sources.contract("import-boundaries", table))
+            .map(|at| at.place.clone()),
+        judged: judged.difference(&left).map(name).collect(),
+        left: left.iter().map(name).collect(),
+    };
+    let found = tables.into_iter().map(of_table);
+    Ok(found.filter(|contract| !contract.left.is_empty()).collect())
 }
 
 #[cfg(test)]

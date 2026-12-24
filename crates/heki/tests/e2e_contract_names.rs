@@ -708,6 +708,36 @@ fn independent_entries_with_a_name_share_no_module() {
     assert!(said.contains(words), "{said}");
 }
 
+/// Walks that reach their budget are of one table, whichever of its values they start in: one
+/// warning counts the importers of all of them.
+#[test]
+fn values_whose_walks_stop_early_warn_once() {
+    let p = Project::new("names_budget");
+    p.write("top.py", "");
+    let (importers, chain) = (400, 500);
+    for m in 0..chain {
+        let next = match m + 1 < chain {
+            true => format!("import free.m{}\n", m + 1),
+            false => "import top\n".to_owned(),
+        };
+        p.write(&format!("free/m{m}.py"), &next);
+    }
+    for m in 0..importers {
+        p.write(&format!("org/a/m{m}.py"), "import free.m0\n")
+            .write(&format!("org/b/m{m}.py"), "import free.m0\n");
+    }
+    p.write(
+        "heki.toml",
+        "[[import-boundaries]]\nname = \"no-top\"\nimporters = [\"org.{domain}.*\"]\nforbid-imports = [\"top\"]\nreach = \"all\"\n",
+    );
+    let (code, _, err) = p.check(&["--output-format", "concise"]);
+    assert_eq!(code, 1, "{err}");
+    assert_eq!(err.matches("before its walks").count(), 1, "{err}");
+    let warning = "the `import-boundaries` contract `no-top` judged 662 of its 800 importers \
+                   before its walks reached their budget: the 138 left (`org.a.m397`, ";
+    assert!(err.contains(warning), "{err}");
+}
+
 /// A new domain is guarded by itself: its reports are new, also where the table is recorded, and
 /// the recorded ones stay.
 #[test]
