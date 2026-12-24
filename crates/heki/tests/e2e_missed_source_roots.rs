@@ -562,6 +562,6 @@ fn followed_star_imports_are_kept() {
         "{err}"
     );
     // The advice on one directory reads the files outside it too.
-    let (_, advice, err) = p.heki(&["recommend", "backend"]);
+    let (_, advice, err) = p.heki(&["recommend", "backend", "--all"]);
     assert!(advice.contains(reason), "{advice}{err}");
 }
