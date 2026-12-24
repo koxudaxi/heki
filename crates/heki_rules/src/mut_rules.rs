@@ -8116,11 +8116,7 @@ pub(crate) fn mut203<'c>(
                 "read-owners.allowed-protocols",
             )?)
             .with_escaping(escaping_for(cx, unresolved.is_strict(), &escaping))
-            .with_marks(AllowanceUses::owner(
-                cx.allowance_uses,
-                "read-owners",
-                *index,
-            )),
+            .with_marks(AllowanceUses::owner(cx, "read-owners", *index)),
             note: rule.message.as_deref(),
             unresolved,
         });
@@ -8153,6 +8149,9 @@ pub(crate) fn mut203<'c>(
             for (contract, k) in read_targets.read_by(&rules, cx.decls, read) {
                 let rule = &rules[contract];
                 let (t, inside) = (&rule.targets[k], &mut inside[contract][k]);
+                let owner = cx.index.owner_at(key, read.span);
+                let builds = || initializes_itself(cx, owner, &t.classes, read.obj_params);
+                rule.allowance.marks.judge(builds);
                 // Asked for a read target only: it marks the protocol's entries.
                 if (rule.allowance).allows_protocol(cx.decls, &read.class_qualname, &read.attr) {
                     continue;
@@ -8169,7 +8168,6 @@ pub(crate) fn mut203<'c>(
                 }
                 let named = read_member(t, read);
                 let member = format!("{}.{}", read.class_qualname, read.attr);
-                let owner = cx.index.owner_at(key, read.span);
                 let walk = || {
                     delegated_reports(
                         cx,
@@ -8206,10 +8204,11 @@ pub(crate) fn mut203<'c>(
         for (_, a) in cx.external_accesses(key).filter(|(_, a)| a.kind.reads()) {
             for (contract, (rule, inside)) in rules.iter().zip(&mut inside).enumerate() {
                 let lock = rule.allowance.guarded_by();
-                if lock.is_some_and(|l| locks().holds_at_read(cx, l, (key, a.span), false)) {
-                    continue;
-                }
                 for k in access_hits(&rule.targets, &rule.external, a, false) {
+                    rule.allowance.marks.judge(|| false);
+                    if lock.is_some_and(|l| locks().holds_at_read(cx, l, (key, a.span), false)) {
+                        continue;
+                    }
                     let (t, inside) = (&rule.targets[k], &mut inside[k]);
                     let named = matched_name(&t.text, || a.shown());
                     let member = a.shown();

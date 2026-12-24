@@ -498,22 +498,22 @@ fn find(
             heki_rules::unmatched_entries(env, &indexed.index, &indexed.decls, &indexed.selection)
         })
         .transpose()?;
-    let unused_allowances = (indexed.allowance_uses.as_ref()).map(|uses| uses.unused(&env.cfg));
+    let judged = (indexed.allowance_uses.as_ref()).map(|uses| uses.found(&env.cfg));
+    let (unused_allowances, checking_nothing) = judged.unwrap_or_default();
     let unjudged_importers =
         heki_rules::unjudged_importers(env, &indexed.index, &indexed.decls, &indexed.selection)?;
-    let hook_notes = attr_hook_notes(indexed);
+    let files = indexed.project.files.iter();
     let found = Findings {
-        hook_notes,
+        hook_notes: attr_hook_notes(indexed),
         imports: import_candidates(env, &indexed.index, &indexed.decls, whole_project),
         diags,
         withheld,
         unused_allowances,
+        checking_nothing,
         unmatched_entries,
         unjudged_importers,
         missed_roots: None,
-        functions: (indexed.project.files.iter())
-            .map(|f| f.analysis.ir.functions.len())
-            .sum(),
+        functions: files.map(|f| f.analysis.ir.functions.len()).sum(),
     };
     Ok((found, hidden))
 }

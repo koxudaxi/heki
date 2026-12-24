@@ -204,15 +204,23 @@ it says so:
   warning. The last line adds `(except where lint.per-file-ignores says)`.
 - An `import-boundaries` contract whose walks reached their budget before every importer was
   judged gets a warning that counts them ([`reach`](imports.md#import-boundaries)).
+- An owner contract that judged no access gets a warning when the code has accesses of the same
+  names on objects of unknown type:
+  ``warning: write-owners `order-status` (pyproject.toml:2) checked no write: heki ties none to its `targets`, and passes over writes of the same names on objects of unknown type; `heki inspect --contracts` counts them, `unresolved = "report"` reports each``.
+  By default a contract passes over a name that another class of the project has too, so without
+  annotations it may check nothing. What a class's own `__init__` does to its object does not count.
+  There is no warning for a contract nobody touches, for one with `unresolved = "report"` or
+  `"ignore"`, for targets that are no members of project classes, or in a run over a part of the
+  project.
 - No contract is checked in a file `exclude` or an ignore file leaves out. A note names those the
   analyzed files import ([Which files are checked](../configuration.md#which-files-are-checked)).
 
 `unchecked-contracts = "error"` in `[tool.heki.lint]` makes each of them fail the run (exit code
 `1`), and `"ignore"` hides the warnings and the note. `--watch` says the same of each result as
-`heki check` does, and writes a warning once until the configuration changes. It sees that a file
-left out was added or removed when an analyzed file changes. `--diff` and a baseline update print
-them as warnings and fail on none. `heki inspect` and `heki recommend` do so for the contracts
-`ignore` turns off.
+`heki check` does, but for the contracts that judged no access, and writes a warning once until the
+configuration changes. It sees that a file left out was added or removed when an analyzed file
+changes. `--diff` and a baseline update print them as warnings and fail on none. `heki inspect` and
+`heki recommend` do so for the contracts `ignore` turns off.
 
 ## Several configuration files
 

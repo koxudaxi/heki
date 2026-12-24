@@ -475,7 +475,7 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
         missed_line(searched, decls, run.baseline, &shown_text)
     };
 
-    let unused_allowances = match ws.allowance_uses() {
+    let (unused_allowances, checking_nothing) = match ws.allowance_uses() {
         Some(uses) => {
             let by = uses
                 .marked_by()
@@ -494,9 +494,9 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
                 };
                 marked.extend(file.into_iter().flatten().copied());
             }
-            Some(uses.unused_of(&env.cfg, &marked))
+            uses.found_of(&env.cfg, &marked)
         }
-        None => None,
+        None => Default::default(),
     };
     // The kept entries stand while the judgments over the whole index do.
     let unmatched_entries = match unmatched {
@@ -543,6 +543,7 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Fi
         diags,
         withheld,
         unused_allowances,
+        checking_nothing,
         unmatched_entries,
         unjudged_importers,
         missed_roots,

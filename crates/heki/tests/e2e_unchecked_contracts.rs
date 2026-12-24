@@ -761,3 +761,191 @@ fn a_notice_of_a_configuration_from_a_pipe_is_a_record() {
     let place = ["line", "column", "end_line", "end_column"].map(|key| records[0][key].as_u64());
     assert_eq!(place, [5, 1, 5, 1].map(Some));
 }
+
+/// Two classes with the same members, and a contract of each owner kind on those of `Order`.
+const OWNERS: &str = "\
+[[write-owners]]
+name = \"order-status\"
+targets = [\"shop.models.Order.status\"]
+allowed-writers = [\"shop.store.*\"]
+
+[[read-owners]]
+name = \"order-total\"
+targets = [\"shop.models.Order.total\"]
+allowed-readers = [\"shop.store.*\"]
+
+[[call-owners]]
+name = \"order-close\"
+targets = [\"shop.models.Order.close\"]
+allowed-callers = [\"shop.store.*\"]
+";
+
+/// One access of each contract, on a value of the parameter `order`.
+const ACCESSES: &str = "    order.status = 'paid'\n    print(order.total)\n    order.close()\n";
+
+fn owners(name: &str, view: &str) -> Project {
+    let class = |name: &str| {
+        format!(
+            "class {name}:\n    def __init__(self) -> None:\n        self.status = 'new'\n        self.total = 0\n        print(self.total)\n        self.close()\n\n    def close(self) -> None: ...\n"
+        )
+    };
+    let models = format!("{}\n\n{}", class("Order"), class("Job"));
+    let p = Project::new(name);
+    p.write("shop/__init__.py", "")
+        .write("shop/models.py", &models)
+        .write("shop/store.py", "def pay() -> None: ...\n")
+        .write("shop/view.py", view)
+        .write("heki.toml", OWNERS);
+    p
+}
+
+/// The names of the contracts a check of `p` says checked nothing.
+fn checked_nothing(p: &Project, args: &[&str]) -> Vec<String> {
+    let (_, _, err) = p.heki(&[&["check"][..], args].concat());
+    let lines = warnings(&err)
+        .into_iter()
+        .filter(|l| l.contains(") checked no "));
+    lines
+        .map(|l| l.split('`').nth(1).unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_contract_that_checks_nothing_and_passes_accesses_over_is_named() {
+    let untyped = format!("def show(order) -> None:\n{ACCESSES}");
+    let p = owners("contracts_nothing", &untyped);
+    let expected = [
+        ("write-owners `order-status`", 1, "write"),
+        ("read-owners `order-total`", 6, "read"),
+        ("call-owners `order-close`", 11, "call"),
+    ]
+    .map(|(contract, line, access)| {
+        format!(
+            "{contract} (heki.toml:{line}) checked no {access}: heki ties none to its `targets`, \
+                 and passes over {access}s of the same names on objects of unknown type; `heki \
+                 inspect --contracts` counts them, `unresolved = \"report\"` reports each"
+        )
+    });
+    let (code, out, err) = p.heki(&["check"]);
+    assert_eq!((code, out.as_str()), (0, ""), "{err}");
+    assert_eq!(
+        warnings(&err),
+        expected.each_ref().map(|m| format!("warning: {m}"))
+    );
+
+    // The setting of every contract a run does not check says what it does.
+    let lint = |level: &str| format!("{OWNERS}\n[lint]\nunchecked-contracts = \"{level}\"\n");
+    p.write("heki.toml", &lint("error"));
+    let (code, records, err) = records(&p, &[]);
+    let said: Vec<_> = (records.iter())
+        .map(|r| {
+            (
+                r["rule_code"].as_str().unwrap(),
+                r["message"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    let of_setting = expected
+        .each_ref()
+        .map(|m| ("unchecked-contracts", m.as_str()));
+    assert_eq!((code, &said[..]), (1, &of_setting[..]), "{err}");
+    p.write("heki.toml", &lint("ignore"));
+    let (code, _, err) = p.heki(&["check"]);
+    assert_eq!((code, warnings(&err).len()), (0, 0), "{err}");
+
+    // A run over a part of the project cannot tell.
+    p.write("heki.toml", OWNERS).write("notes/todo.py", "");
+    assert_eq!(checked_nothing(&p, &[]).len(), 3);
+    assert_eq!(checked_nothing(&p, &["shop"]), [""; 0]);
+}
+
+/// The contracts named are those whose wall has a hole: not one that nobody touches, that judges
+/// an access, that reports each it cannot tie, or whose code is all allowed.
+#[test]
+fn a_contract_is_not_named_for_passing_over_what_it_need_not_judge() {
+    let typed = "from shop.models import Order\n\n\n";
+    let names = ["order-status", "order-total", "order-close"];
+    for (at, (view, more, named)) in [
+        // One access heki ties to a contract, allowed or not, says that it checks something.
+        (format!("{typed}def show(order: Order) -> None:\n{ACCESSES}\n\ndef late(order) -> None:\n{ACCESSES}"), "", &names[..0]),
+        // Nobody touches the members, or only functions named like them.
+        ("def show(order) -> None:\n    print(order.name)\n".to_owned(), "", &[]),
+        // The object is of the class where it is built.
+        (format!("{typed}def make() -> Order:\n    order = Order.__new__(Order)\n    order.status = 'new'\n    return order\n\n\ndef show(order) -> None:\n    order.status = 'paid'\n"), "", &names[..1]),
+        (format!("def show(order) -> None:\n{ACCESSES}"), "unresolved = \"report\"", &[]),
+        (format!("def show(order) -> None:\n{ACCESSES}"), "unresolved = \"ignore\"", &[]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let p = owners(&format!("contracts_nothing_{at}"), &view);
+        let config = OWNERS.replace("name = ", &format!("{more}\nname = "));
+        p.write("heki.toml", &config);
+        assert_eq!(checked_nothing(&p, &[]), named, "{at}");
+    }
+
+    // Every access is in allowed code. A write passed over uses no entry.
+    let p = owners("contracts_nothing_allowed", "");
+    p.write(
+        "shop/store.py",
+        &format!("def show(order) -> None:\n{ACCESSES}"),
+    )
+    .write(
+        "heki.toml",
+        &OWNERS.replace("name = ", "unused-allowances = \"warning\"\nname = "),
+    );
+    assert_eq!(checked_nothing(&p, &[]), [""; 0]);
+    let (_, _, err) = p.heki(&["check"]);
+    let unused =
+        "write-owners `order-status` (from heki.toml:5; contract at heki.toml:1) allowed no access";
+    assert!(err.contains(unused), "{err}");
+
+    // A call of a function outside the classes of the project is no call of a method.
+    let ban = "[[call-owners]]\nname = \"no-shell\"\ntargets = [\"subprocess.run\"]\nallowed-callers = []\n";
+    p.write("shop/store.py", "def show(job) -> None:\n    job.run()\n")
+        .write("heki.toml", ban);
+    assert_eq!(checked_nothing(&p, &[]), [""; 0]);
+}
+
+/// A read holding the lock of its contract is one the contract judges.
+#[test]
+fn a_contract_that_names_a_lock_checks_the_accesses_that_hold_it() {
+    let p = Project::new("contracts_nothing_lock");
+    p.write(
+        "store.py",
+        "import threading\n\nLOCK = threading.Lock()\nTOTAL = 0\n\n\ndef total() -> int:\n    with LOCK:\n        return TOTAL\n",
+    )
+    .write("heki.toml", "[[read-owners]]\nname = \"total\"\ntargets = [\"store:TOTAL\"]\nguarded-by = \"store.LOCK\"\n");
+    assert_eq!(checked_nothing(&p, &[]), [""; 0]);
+}
+
+/// The line is one for a table, whatever its names stand for, and a run from the cache says it as
+/// the change of a file makes it true.
+#[test]
+fn a_table_with_a_name_is_named_once_and_from_the_cache() {
+    let untyped = format!("def show(order) -> None:\n{ACCESSES}");
+    let p = owners("contracts_nothing_table", &untyped);
+    p.write("till/__init__.py", "")
+        .write("till/models.py", &p.read("shop/models.py"))
+        .write("notes.py", "")
+        .write("heki.toml", "[[write-owners]]\nname = \"status\"\ntargets = [\"{area}.models.Order.status\"]\nallowed-writers = [\"{area}.store.*\"]\n");
+    let cache = common::fresh_dir("contracts_nothing_cache");
+    let typed =
+        format!("from shop.models import Order\n\n\ndef show(order: Order) -> None:\n{ACCESSES}");
+    for (file, text, way, said) in [
+        ("shop/view.py", &untyped, "cold", 1),
+        ("notes.py", &"TODO = 1\n".to_owned(), "warm", 1),
+        ("shop/view.py", &typed, "warm", 0),
+        ("shop/view.py", &untyped, "warm", 1),
+    ] {
+        p.write(file, text);
+        let ((_, _, err), took) = p.heki_incrementally(&cache, &["check"]);
+        assert!(took.starts_with(way), "{file}: {took}");
+        assert_eq!(
+            err.matches("write-owners `status` (heki.toml:1) checked no write")
+                .count(),
+            said,
+            "{err}"
+        );
+    }
+}

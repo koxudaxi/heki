@@ -10,8 +10,8 @@ use super::{
     AccessGroups, Accessed, Allowance, AllowanceKeys, ContractClasses, DelegatedReport,
     Delegations, FunctionMatcher, InsideAllowed, MemberPattern, MergedReports, Named, Overrides,
     References, Sites, UnresolvedMode, allows_own_receiver, attribution, binds_receiver,
-    counts_references, delegated_reports, escaping_for, implemented_within, matched_name,
-    named_protocols, placed_functions, project_classes, targets_call_each_other,
+    counts_references, delegated_reports, escaping_for, implemented_within, initializes_itself,
+    matched_name, named_protocols, placed_functions, project_classes, targets_call_each_other,
 };
 use crate::allowance_uses::AllowanceUses;
 use crate::allowance_uses::par;
@@ -1149,11 +1149,7 @@ pub(crate) fn mut204<'c>(
                 "call-owners.allowed-protocols",
             )?)
             .with_escaping(escaping_for(cx, unresolved.is_strict(), &escaping))
-            .with_marks(AllowanceUses::owner(
-                cx.allowance_uses,
-                "call-owners",
-                *index,
-            )),
+            .with_marks(AllowanceUses::owner(cx, "call-owners", *index)),
             note: rule.message.as_deref(),
             unresolved,
             references: counts_references(rule.references.as_deref()),
@@ -1198,19 +1194,20 @@ pub(crate) fn mut204<'c>(
                 called.filter(|(c, _)| !reference || rules[*c].references.counts(site))
             {
                 let rule = &rules[c];
-                if through_allowed_protocol(cx, &rule.allowance, site)
-                    || (rule.allowance).allows_decorator_call(cx, key, site.span)
-                {
-                    continue;
-                }
+                let owner = cx.index.owner_at(key, site.span);
+                let is_allowed = through_allowed_protocol(cx, &rule.allowance, site)
+                    || (rule.allowance).allows_decorator_call(cx, key, site.span);
                 for group in groups {
-                    let (target, called) = group_texts(cx.decls, &rule.targets, &group, Some(site));
                     let (family_id, family, inside) =
                         families[c].at(cx, &rule.targets, &group, site);
                     let obj = receiver_params(site);
+                    (rule.allowance.marks).judge(|| initializes_itself(cx, owner, &family, obj));
+                    if is_allowed {
+                        continue;
+                    }
+                    let (target, called) = group_texts(cx.decls, &rule.targets, &group, Some(site));
                     let looked_up = looked_up_params(cx, site);
                     let allowance = rule.allowance_for(&group);
-                    let owner = cx.index.owner_at(key, site.span);
                     let walk = || {
                         delegated_reports(
                             cx,
@@ -1272,6 +1269,7 @@ pub(crate) fn mut204<'c>(
             }
             for (c, t) in contracts.naming_external(a) {
                 let rule = &rules[c];
+                rule.allowance.marks.judge(|| false);
                 if (rule.allowance).allows_decorator_call(cx, key, a.span) {
                     continue;
                 }

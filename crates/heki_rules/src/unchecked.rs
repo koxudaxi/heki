@@ -1,6 +1,7 @@
 //! What a run does not check of the contracts the configuration declares, and which of their
 //! entries it judges.
 
+use crate::allowance_uses::Unchecked;
 use crate::contracts::contract_table_of_rule;
 use crate::gates::name_of;
 use crate::{CORE_RULES, RuleSelection};
@@ -138,6 +139,28 @@ pub fn contracts_off<'c>(
         }
     }
     off
+}
+
+/// Whether the contract `i` of `kind` passes accesses over that heki cannot tie to it and may be of
+/// others (`unresolved = "unique"`), without a report of them.
+pub(crate) fn passes_over(config: &HekiConfig, kind: &str, i: usize) -> bool {
+    let of_kind = UNRESOLVED_RULES.iter().find(|(of, ..)| *of == kind);
+    of_kind.is_some_and(|(_, _, modes, key)| modes::value(key(config, i), modes) == "unique")
+}
+
+/// The owner contract `i` of `kind`, which passed accesses over and judged none.
+pub(crate) fn checks_nothing(config: &HekiConfig, kind: &str, i: usize) -> Unchecked {
+    let name = name_of(config.as_written(), kind, config.sources.written(kind, i));
+    let contract = contract_label(name.unwrap_or_default());
+    let at = config.sources.contract(kind, i).map(|at| at.place.clone());
+    let place = at.as_ref().map(|at| format!(" ({}:{})", at.file, at.line));
+    let (place, access) = (place.unwrap_or_default(), kind.trim_end_matches("-owners"));
+    let message = format!(
+        "{kind} {contract}{place} checked no {access}: heki ties none to its `targets`, and passes \
+         over {access}s of the same names on objects of unknown type; `heki inspect --contracts` \
+         counts them, `unresolved = \"report\"` reports each"
+    );
+    (at, message)
 }
 
 /// How many of the declared contracts a run checks.

@@ -5,12 +5,15 @@
 //! the whole project. An entry that names code no access goes through allows nothing, whatever
 //! else it names.
 
+use crate::CheckContext;
 use crate::contract_view::sites::SiteNotes;
 use crate::selection::RuleSelection;
+use crate::unchecked::{checks_nothing, passes_over};
 use heki_env::{
-    AttributeEntry, EntryPlace, FunctionEntry, HekiConfig, ImportExclusion, UnusedAllowances,
+    AttributeEntry, EntryPlace, FunctionEntry, HekiConfig, ImportExclusion, UnmatchedEntries,
+    UnusedAllowances,
 };
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -402,18 +405,53 @@ impl EntryMarks {
     pub(crate) fn is_on(&self) -> bool {
         self.0.is_some()
     }
+
+    /// Whether the marks are on and the one at `position` is not set yet.
+    fn lacks(&self, position: usize) -> bool {
+        (self.0.as_ref()).is_some_and(|key| !key.marks[position].load(Ordering::Relaxed))
+    }
 }
 
-/// The marks of the allowing keys of an owner contract's allowance.
+/// The key of the two marks of an owner contract that passes accesses over: whether it judged an
+/// access, and whether it passed one over.
+const ACCESSES: &str = "targets";
+const JUDGED: usize = 0;
+const PASSED_OVER: usize = 1;
+
+/// The marks of the allowing keys of an owner contract's allowance, and of its [`ACCESSES`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct OwnerMarks {
     pub allowed: EntryMarks,
     pub protocols: EntryMarks,
+    accesses: EntryMarks,
 }
 
 impl OwnerMarks {
     pub(crate) fn is_on(&self) -> bool {
         self.allowed.is_on() || self.protocols.is_on()
+    }
+
+    /// Mark that the contract judges an access, unless it is one by which an object `builds`
+    /// itself: asked until one is found.
+    pub(crate) fn judge(&self, builds: impl FnOnce() -> bool) {
+        if self.accesses.lacks(JUDGED) && !builds() {
+            self.accesses.set(JUDGED);
+        }
+    }
+
+    /// Mark that the contract passes an access over when it `would_report` it with
+    /// `unresolved = "report"`, asked until one is found. An entry that allows one is not used.
+    pub(crate) fn pass_over(&self, would_report: impl FnOnce() -> bool) {
+        if self.accesses.lacks(PASSED_OVER) {
+            let mut passed = false;
+            holding_marks(|| {
+                passed = would_report();
+                None::<()>
+            });
+            if passed {
+                self.accesses.set(PASSED_OVER);
+            }
+        }
     }
 }
 
@@ -478,25 +516,27 @@ impl AllowanceUses {
         judges: impl Fn(Option<UnusedAllowances>) -> bool,
     ) -> Option<Self> {
         let mut keys: Vec<KeyMarks> = Vec::new();
-        let judged = (contracts(config).into_iter())
-            .filter(|c| judges(c.judged) && selection.is_enabled(c.kind.rule));
-        for c in judged {
+        let says_unchecked = config.lint.unchecked_contracts != Some(UnmatchedEntries::Ignore);
+        let run = (contracts(config).into_iter()).filter(|c| selection.is_enabled(c.kind.rule));
+        for c in run {
             let contracts = config.sources.of_one_table(c.kind.kind, c.index);
             if contracts.start != c.index {
                 continue;
             }
-            for (&key, entries) in c.kind.keys.iter().zip(c.lists) {
-                let entries = entries.texts();
-                if !entries.is_empty() {
-                    let first = keys.last().map_or(0, |k| k.first + k.marks.len() as u32);
-                    keys.push(KeyMarks {
-                        kind: c.kind.kind,
-                        contracts: contracts.clone(),
-                        key,
-                        marks: entries.iter().map(|_| AtomicBool::new(false)).collect(),
-                        first,
-                    });
-                }
+            let lists = c.kind.keys.iter().zip(&c.lists);
+            let lists = lists.map(|(&key, entries)| (key, entries.texts().len()));
+            let accesses = says_unchecked && passes_over(config, c.kind.kind, c.index);
+            let marks = (lists.filter(|(_, entries)| *entries > 0 && judges(c.judged)))
+                .chain(accesses.then_some((ACCESSES, 2)));
+            for (key, entries) in marks {
+                let first = keys.last().map_or(0, |k| k.first + k.marks.len() as u32);
+                keys.push(KeyMarks {
+                    kind: c.kind.kind,
+                    contracts: contracts.clone(),
+                    key,
+                    marks: (0..entries).map(|_| AtomicBool::new(false)).collect(),
+                    first,
+                });
             }
         }
         (!keys.is_empty()).then(|| Self {
@@ -554,6 +594,11 @@ impl AllowanceUses {
             let mut by = (attribution.0.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
             by.remove(&Some(judged.clone()));
         }
+        // Each is made once, by the judgments over the whole index.
+        if *judged == Judgment::Shared {
+            let accesses = self.keys.iter().filter(|k| k.key == ACCESSES);
+            (accesses.flat_map(|k| k.marks.iter())).for_each(|m| m.store(false, Ordering::Relaxed));
+        }
     }
 
     /// Whether each entry of `key` of the contract at `contract` of `kind` allowed an access so
@@ -583,36 +628,38 @@ impl AllowanceUses {
     }
 
     /// The marks of the allowing keys of the owner contract at `contract` of `kind`
-    /// (`write-owners`); none without `uses`.
-    pub(crate) fn owner(uses: Option<&Self>, kind: &str, contract: usize) -> OwnerMarks {
-        let keys = KINDS
-            .iter()
-            .find(|k| k.kind == kind)
-            .map_or(&[][..], |k| k.keys);
-        let marks = |i: usize| {
-            keys.get(i).map_or_else(EntryMarks::default, |key| {
-                Self::marks(uses, kind, contract, key)
-            })
-        };
+    /// (`write-owners`), and of its accesses; none in a run without them.
+    pub(crate) fn owner(cx: &CheckContext<'_>, kind: &str, contract: usize) -> OwnerMarks {
+        let keys = (KINDS.iter().find(|k| k.kind == kind)).expect("a contract kind");
+        let marks = |key| Self::marks(cx.allowance_uses, kind, contract, key);
         OwnerMarks {
-            allowed: marks(0),
-            protocols: marks(1),
+            allowed: marks(keys.keys[0]),
+            protocols: marks(keys.keys[1]),
+            accesses: marks(ACCESSES),
         }
     }
 
-    /// The entries no access used, by contract kind, contract, key, and position.
-    pub fn unused(&self, config: &HekiConfig) -> Vec<UnusedAllowance> {
-        let marked = self.marked().into_iter().collect();
-        self.unused_of(config, &marked)
+    /// What the marks of the run say ([`Self::found_of`]).
+    pub fn found(&self, config: &HekiConfig) -> Judged {
+        self.found_of(config, &self.marked().into_iter().collect())
     }
 
-    /// [`Self::unused`] when the slots `marked` are the marks of the run ([`Self::marked_by`] of
-    /// its judgments).
-    pub fn unused_of(
-        &self,
-        config: &HekiConfig,
-        marked: &rustc_hash::FxHashSet<u32>,
-    ) -> Vec<UnusedAllowance> {
+    /// What the marks of a run in the slots `marked` ([`Self::marked_by`] of its judgments) say:
+    /// the entries no access used, when a contract judges its allowances, and the contracts that
+    /// passed accesses over and judged none.
+    pub fn found_of(&self, config: &HekiConfig, marked: &FxHashSet<u32>) -> Judged {
+        let judges = self.keys.iter().any(|k| k.key != ACCESSES);
+        let nothing = (self.keys.iter().filter(|k| k.key == ACCESSES)).filter(|k| {
+            let marked = |mark: usize| marked.contains(&(k.first + mark as u32));
+            marked(PASSED_OVER) && !marked(JUDGED)
+        });
+        let nothing = nothing.map(|k| checks_nothing(config, k.kind, k.contracts.start));
+        let unused = judges.then(|| self.unused(config, marked));
+        (unused, nothing.collect())
+    }
+
+    /// The entries no access used, by contract kind, contract, key, and position.
+    fn unused(&self, config: &HekiConfig, marked: &FxHashSet<u32>) -> Vec<UnusedAllowance> {
         let sources = &config.sources;
         let mut out = Vec::new();
         for c in contracts(config) {
@@ -647,6 +694,12 @@ impl AllowanceUses {
         out
     }
 }
+
+/// The entries that allowed no access, and the contracts that checked none.
+pub type Judged = (Option<Vec<UnusedAllowance>>, Vec<Unchecked>);
+
+/// Where a contract is written, and what a run says it does not check.
+pub type Unchecked = (Option<EntryPlace>, String);
 
 /// An entry of a contract's allowing key that allowed no access in the run.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -795,10 +848,10 @@ unused-allowances = "warning"
             .collect();
         assert_eq!(union, marked.into_iter().collect(), "{by:?}");
         assert_eq!(
-            uses.unused(&kept.project.env.cfg),
-            plain_uses.unused(&plain.project.env.cfg)
+            uses.found(&kept.project.env.cfg),
+            plain_uses.found(&plain.project.env.cfg)
         );
-        assert_eq!(uses.unused(&kept.project.env.cfg).len(), 3);
+        assert_eq!(uses.found(&kept.project.env.cfg).0.unwrap().len(), 3);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

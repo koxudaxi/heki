@@ -8,9 +8,9 @@ use super::{
     InsideAllowed, MergedReports, Named, Overrides, SiteGroup, Sites, SitesByCaller,
     UnresolvedMode, WriteSiteView, access_hits, allows_fresh, allows_own_receiver, attribution,
     delegated_reports, escaping_for, expanded_names, external_name, hit_member_view,
-    indirect_write_outside_view, is_private, judged_outside_allowed, matched_name, member_text,
-    named_protocols, parse_targets, project_classes, shared_text_view, target_hits_view,
-    unresolved, write_attribute, write_hits,
+    indirect_write_outside_view, initializes_itself, is_private, judged_outside_allowed,
+    matched_name, member_text, named_protocols, parse_targets, project_classes, shared_text_view,
+    target_hits_view, unresolved, write_attribute, write_hits,
 };
 use crate::{CheckContext, RuleConfigError};
 use heki_ast::Span;
@@ -133,6 +133,7 @@ fn named_writes<'c>(
         for (contract, (rule, inside)) in rules.iter().zip(inside.iter_mut()).enumerate() {
             for k in access_hits(&rule.targets, &rule.external, a, true) {
                 let (t, inside) = (&rule.targets[k], &mut inside[k]);
+                rule.allowance.marks.judge(|| false);
                 let named = matched_name(&t.text, || a.shown());
                 let member = a.shown();
                 let owner = cx.index.owner_at(key, a.span);
@@ -304,11 +305,7 @@ fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfig
                 "write-owners.allowed-protocols",
             )?)
             .with_escaping(escaping_for(cx, unresolved.is_strict(), &escaping))
-            .with_marks(AllowanceUses::owner(
-                cx.allowance_uses,
-                "write-owners",
-                index,
-            ));
+            .with_marks(AllowanceUses::owner(cx, "write-owners", index));
         rules.push(OwnerRule {
             label,
             targets,
@@ -576,6 +573,9 @@ impl<'c> JudgeState<'c> {
                 if !shared && rule.allow_fresh && *construction == Construction::Yes {
                     continue;
                 }
+                let family = &t.classes;
+                let builds = || !shared && initializes_itself(cx, &judged, family, obj);
+                rule.allowance.marks.judge(builds);
                 if self.has_guarded
                     && rule.allowance.guarded_by().is_none()
                     && let SiteSource::Delegated { site, .. } = source
@@ -635,7 +635,6 @@ impl<'c> JudgeState<'c> {
                         }
                     }
                 }
-                let family = &t.classes;
                 let mut chain: Vec<FuncKey> = vec![judged.clone().into_owned()];
                 chain.extend(below_on_chain_hops(self.keys_by_fqn, view.via_chain).cloned());
                 if chain.iter().any(|k| rule.allowance.allows(k))

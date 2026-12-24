@@ -6,6 +6,7 @@ use crate::{OutputFormat, failure};
 use anyhow::Result;
 use heki_diagnostics::{NoticeKind, RunNotice};
 use heki_env::{EntryPlace, HekiConfig, Problem, Severity, UnmatchedEntries};
+use heki_rules::allowance_uses::Unchecked;
 use heki_rules::project::{
     IgnoredBy, IgnoredImport, LeftOutImport, Project, ProjectEnv, ProjectSources, canonical,
     ignored_imports, loaded_left_out, paths_leave_out, rel_posix,
@@ -171,12 +172,14 @@ impl Analyzed {
             only.map(|touched| &touched.files),
         );
         let files = (project.files.iter()).map(|f| (f.path.as_path(), f.module_name.as_str()));
+        // Code the paths leave out may hold what a contract checks.
+        let nothing = (found.checking_nothing.iter()).filter(|_| self.whole_project);
         not_checked(
             &project.env,
             &self.selection,
             files,
             &found.imports,
-            unjudged,
+            (nothing, unjudged),
         )
     }
 }
@@ -193,16 +196,19 @@ pub(crate) struct NotChecked {
 
 /// What a run of the rules `selection` over `files`, each with its module, does not check of the
 /// contracts `env` declares, as `lint.unchecked-contracts` says: the contracts `ignore` turns off
-/// ([`contracts_off`]), the importers that the walks of a contract left (`unjudged`, each where
-/// its contract is written), and the files of the modules `imports` that `exclude` or an ignore
-/// file leaves out ([`ignored_imports`]). Every command that checks contracts shows this list
-/// ([`Notices::not_checked`]).
+/// ([`contracts_off`]), those that judged `nothing` of what they passed over, the importers that
+/// the walks of a contract left (`unjudged`, each where its contract is written), and the files of
+/// the modules `imports` that `exclude` or an ignore file leaves out ([`ignored_imports`]). Every
+/// command that checks contracts shows this list ([`Notices::not_checked`]).
 pub(crate) fn not_checked<'f, C>(
     env: &ProjectEnv<C>,
     selection: &RuleSelection,
     files: impl IntoIterator<Item = (&'f Path, &'f str)>,
     imports: &[Vec<String>],
-    unjudged: Vec<(Option<&EntryPlace>, String)>,
+    (nothing, unjudged): (
+        impl IntoIterator<Item = &'f Unchecked>,
+        Vec<(Option<&EntryPlace>, String)>,
+    ),
 ) -> Result<Vec<NotChecked>> {
     let configured = match env.cfg.lint.unchecked_contracts {
         None => None,
@@ -223,6 +229,8 @@ pub(crate) fn not_checked<'f, C>(
     let mut found: Vec<NotChecked> = off
         .map(|off| written(UNCHECKED, off.at.map(|at| &at.place), off.message))
         .collect();
+    let nothing = nothing.into_iter();
+    found.extend(nothing.map(|(at, message)| written(UNCHECKED, at.as_ref(), message.clone())));
     let unjudged = unjudged.into_iter();
     found.extend(unjudged.map(|(at, message)| written(NoticeKind::Execution, at, message)));
     let (ignored, complete) = ignored_imports(env, files, imports)?;
