@@ -19798,8 +19798,36 @@ fn steps_layers() -> Vec<Step> {
         )
         .present(&[("pkg/layer_low.py", "IMP202")]),
         Step::new(
+            "it imports a name of the package, which is a module of the higher layer",
+            vec![save(low, "from pkg import layer_high\n")],
+        )
+        .reported("pkg/layer_low.py", &[(1, "IMP201")]),
+        Step::new(
+            "the module is gone",
+            vec![Action::Delete("pkg/layer_high.py")],
+        )
+        .absent(&[
+            ("pkg/layer_low.py", "IMP201"),
+            ("pkg/layer_low.py", "IMP202"),
+        ]),
+        Step::new(
+            "the package binds the name, and the module comes back",
+            vec![
+                save("pkg/__init__.py", "layer_high = None\n"),
+                Action::Create("pkg/layer_high.py", String::new()),
+            ],
+        )
+        .present(&[("pkg/layer_low.py", "IMP202")]),
+        Step::new(
+            "the package binds the name without the module",
+            vec![Action::Delete("pkg/layer_high.py")],
+        )
+        .absent(&[("pkg/layer_low.py", "IMP202")]),
+        Step::new(
             "the files and the contracts are restored",
             vec![
+                save("pkg/__init__.py", ""),
+                Action::Create("pkg/layer_high.py", String::new()),
                 Action::Delete("pkg/layer_plugins/a.py"),
                 Action::Delete("pkg/layer_plugins/__init__.py"),
                 Action::Delete("pkg/layer_low.py"),

@@ -5,22 +5,29 @@
 //! the break, and what lies past one of the same or a lower layer is found by the walk from that
 //! module. Only modules in no layer are walked through.
 
-use super::patterns::{Imported, module_part};
+use super::patterns::{Imported, module_part, own_module};
+use crate::allowance_uses::EntryMarks;
+use crate::contracts::ConfiguredName;
 use crate::patterns::{PartIndex, ProjectModules};
+use crate::selector::FunctionSelector;
 use crate::{CheckContext, NamePart, RuleConfigError};
 use heki_effect::ProjectIndex;
-use heki_env::ImportBoundaryRule;
+use heki_env::{FunctionTable, HekiConfig, ImportBoundaryRule};
 use std::sync::{Arc, OnceLock};
 
 pub(super) const LAYERS: &str = "layers";
 pub(crate) const LAYERS_CONTEXT: &str = "import-boundaries.layers";
+
+/// Of each module of the project in a layer, its top one, and the places of the `allow-imports`
+/// entries that allow it.
+type Tops = Vec<Option<(usize, Vec<usize>)>>;
 
 /// The patterns of the layers of one table, the top layer first.
 pub(crate) struct Layers {
     index: PartIndex,
     patterns: Vec<LayerPattern>,
     /// [`Self::tops`].
-    tops: OnceLock<(ProjectModules, Vec<Option<usize>>)>,
+    tops: OnceLock<(ProjectModules, Tops)>,
 }
 
 struct LayerPattern {
@@ -54,12 +61,16 @@ impl Layers {
         }))
     }
 
-    /// The modules of the project, and the top layer each is in: made at the first import of which
-    /// heki knows only how the name starts.
-    fn tops(&self, index: &ProjectIndex) -> &(ProjectModules, Vec<Option<usize>>) {
+    /// The modules of the project with their [`Tops`]: made at the first import of which heki
+    /// knows only how the name starts. The contracts of the table have the same `allowing` entries.
+    fn tops(
+        &self,
+        index: &ProjectIndex,
+        allowing: impl Fn(&str) -> Vec<usize>,
+    ) -> &(ProjectModules, Tops) {
         self.tops.get_or_init(|| {
             let modules = ProjectModules::of(index);
-            let top = |module: &String| Some(self.holding(module).first()?.0);
+            let top = |module: &String| Some((self.holding(module).first()?.0, allowing(module)));
             let tops = modules.names().iter().map(top).collect();
             (modules, tops)
         })
@@ -84,6 +95,28 @@ impl Layers {
         holding.dedup_by_key(|(layer, _)| *layer);
         holding
     }
+}
+
+/// The layers of `config`, each as the selector table of its modules.
+pub(crate) fn configured_names(config: &HekiConfig) -> Vec<ConfiguredName<'_>> {
+    let layers = (config.import_boundaries.iter())
+        .flat_map(|rule| (rule.layers.iter().flatten()).map(move |layer| (rule, layer)));
+    let named = layers.filter_map(|(rule, layer)| {
+        let modules = layer.patterns().iter();
+        let mut table = FunctionTable::default();
+        table.modules = modules
+            .map(|m| own_module(m).unwrap_or(m).to_owned())
+            .collect();
+        Some(ConfiguredName {
+            kind: "import-boundaries",
+            contract: &rule.name,
+            key: LAYERS,
+            text: layer.text(),
+            patterns: Vec::new(),
+            selector: Some(FunctionSelector::new(&table, LAYERS_CONTEXT).ok()?),
+        })
+    });
+    named.collect()
 }
 
 /// The contract of one layer of a table: its modules import none of the layers above it.
@@ -125,11 +158,27 @@ impl LayerStep {
         self.is_above(top).then_some(top)
     }
 
-    /// Whether a module of a layer above has a name that starts with `head`.
-    pub(super) fn may_be_above(&self, cx: &CheckContext<'_>, head: &str) -> bool {
+    /// Whether a module of a layer above that no entry allows has a name that starts with `head`.
+    /// `allowing` gives the entries that allow a module, which are marked in `used`.
+    pub(super) fn may_be_above(
+        &self,
+        cx: &CheckContext<'_>,
+        head: &str,
+        allowing: impl Fn(&str) -> Vec<usize>,
+        used: Option<&EntryMarks>,
+    ) -> bool {
         cx.decls.note_files();
-        let (modules, tops) = self.layers.tops(cx.index);
-        (tops[modules.under(head)].iter().flatten()).any(|&top| top < self.layer)
+        let (modules, tops) = self.layers.tops(cx.index, allowing);
+        let mut forbidden = false;
+        for (top, allowing) in tops[modules.under(head)].iter().flatten() {
+            if *top < self.layer {
+                forbidden |= allowing.is_empty();
+                if let Some(used) = used {
+                    allowing.iter().for_each(|&entry| used.set(entry));
+                }
+            }
+        }
+        forbidden
     }
 
     fn is_above(&self, place: usize) -> bool {

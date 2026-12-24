@@ -495,3 +495,43 @@ fn a_directory_src_cannot_name_stays_out() {
         "{advice}"
     );
 }
+
+/// A directory that as a source root would take a module out of a layer, or into one, stays out.
+#[test]
+fn a_directory_that_moves_a_module_between_layers_stays_out() {
+    let p = Project::new("missed_roots_layers");
+    p.write("backend/worker.py", "import helper\nimport frontend\n")
+        .write("backend/helper.py", "")
+        .write("frontend.py", "")
+        .write("other/worker.py", "");
+    for (layer, change) in [
+        (
+            "\"*.worker\"",
+            Some("names module `backend.worker`, and would not name it as module `worker`"),
+        ),
+        (
+            "{ modules = [\"backend.w*\", \"other.*\"] }",
+            Some("names module `backend.worker`, and would not name it as module `worker`"),
+        ),
+        (
+            "{ modules = [\"other.*\", \"worker\"] }",
+            Some(
+                "would name module `backend.worker` as module `worker`, which it does not name now",
+            ),
+        ),
+        ("{ modules = [\"backend.worker\", \"worker\"] }", None),
+    ] {
+        p.write(
+            "heki.toml",
+            &format!("[[import-boundaries]]\nname = \"app\"\nlayers = [\"frontend\", {layer}]\n"),
+        );
+        let (_, _, err) = p.heki(&["check"]);
+        let says = change.map_or("so heki did not follow them: set `src = [\"backend\"]`".to_owned(), |change| {
+            format!(
+                "`heki recommend` keeps `backend` out of `src`: `{}` (layers) of the import-boundaries contract `app` {change}\n",
+                layer.trim_matches('"')
+            )
+        });
+        assert!(err.contains(&says), "{layer}: {err}");
+    }
+}

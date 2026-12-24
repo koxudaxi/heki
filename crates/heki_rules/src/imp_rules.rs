@@ -245,15 +245,9 @@ impl ImportContract<'_> {
         Some(Breach { why, entry })
     }
 
-    /// Whether an import by `by` of a module whose name starts with `head` may be forbidden.
-    fn may_forbid_under(
-        &self,
-        cx: &CheckContext<'_>,
-        head: &str,
-        by: Option<Importer<'_>>,
-    ) -> bool {
-        (self.layer.as_ref()).is_some_and(|layer| layer.may_be_above(cx, head))
-            || (self.forbidden.patterns.iter()).any(|p| !p.exempts(by) && p.may_match_under(head))
+    /// Whether a list may forbid an import by `by` of a module whose name starts with `head`.
+    fn may_forbid_under(&self, head: &str, by: Option<Importer<'_>>) -> bool {
+        (self.forbidden.patterns.iter()).any(|p| !p.exempts(by) && p.may_match_under(head))
     }
 
     /// Whether an import site of `timing` counts: every class that runs (and `type-checking`
@@ -324,15 +318,10 @@ impl ImportContract<'_> {
     fn entered<'n>(&self, name: &'n str, breach: &Breach, importer: &'n str) -> Option<&'n str> {
         let (_, position) = breach.entry?;
         let part = &self.entries[position];
-        let module = Imported {
-            name,
-            project: true,
-            taken: None,
-            importer: Some(Importer {
-                name: importer,
-                test: false,
-            }),
-        };
+        let module = Imported::named(name, true).by(Some(Importer {
+            name: importer,
+            test: false,
+        }));
         entered_package(part, module)
     }
 
@@ -649,26 +638,37 @@ impl<'c> ImportContracts<'c> {
     /// would break the contract otherwise, so the `allow-imports` entries allowing a module
     /// that no `relative-imports` entry names are marked.
     fn allows(&self, c: usize, module: Imported<'_>, matched: &[Matched]) -> bool {
-        let contract = &self.contracts[c];
-        let listed = (contract.allowed.patterns.iter().enumerate()).filter(|(_, p)| match p {
-            ImportPattern::Group(g) => g.matches(module),
-            _ => p.names(module),
-        });
-        let indexed = (matched.iter()).filter(|m| m.contract == c && m.side == Side::Allowed);
-        let mut allowing =
-            (listed.map(|(position, _)| position)).chain(indexed.map(|m| m.position));
+        let marks = &self.contracts[c].marks.allowed;
+        let mut allowing = self.allowing(c, module, matched);
         if first_matched(matched, c, Side::Relative).is_some() {
             return true;
         }
-        if !contract.marks.allowed.is_on() {
+        if !marks.is_on() {
             return allowing.next().is_some();
         }
         let mut allowed = false;
         for position in allowing {
-            contract.marks.allowed.set(position);
+            marks.set(position);
             allowed = true;
         }
         allowed
+    }
+
+    /// The places of the `allow-imports` entries of contract `c` that allow `module`, by the
+    /// module patterns it `matched`.
+    fn allowing(
+        &self,
+        c: usize,
+        module: Imported<'_>,
+        matched: &[Matched],
+    ) -> impl Iterator<Item = usize> {
+        let patterns = self.contracts[c].allowed.patterns.iter().enumerate();
+        let listed = patterns.filter(move |(_, p)| match p {
+            ImportPattern::Group(g) => g.matches(module),
+            _ => p.names(module),
+        });
+        let indexed = (matched.iter()).filter(move |m| m.contract == c && m.side == Side::Allowed);
+        (listed.map(|(position, _)| position)).chain(indexed.map(|m| m.position))
     }
 
     /// Why importing `module` breaks contract `c`, by the module patterns it `matched`; `None`
@@ -768,19 +768,22 @@ impl<'c> ImportContracts<'c> {
     }
 
     /// Whether an import of `module` would break contract `c` if it allowed and accepted none
-    /// ([`Self::judge`] with its allowing keys empty, where the contract judges whether it allows
-    /// the module).
+    /// ([`Self::judge`] with its allowing keys empty).
     fn breaks_without_allowances(
         &self,
         c: usize,
         module: Imported<'_>,
         matched: &[Matched],
         absolute: bool,
+        loading: bool,
     ) -> bool {
         if first_matched(matched, c, Side::Relative).is_some() {
             return absolute;
         }
         let contract = &self.contracts[c];
+        if !loading {
+            return (contract.forbidden.patterns.iter()).any(|p| p.names(module));
+        }
         let indexed = first_matched(matched, c, Side::Forbidden);
         !contract.forbids() || contract.forbidden_by(module, indexed).is_some()
     }
@@ -806,19 +809,12 @@ impl<'c> ImportContracts<'c> {
             let marks = &self.contracts[c].marks;
             // Each entry clearing an import the contract breaks with its allowing keys empty is
             // used: the pairs accepting it and the `allow-imports` entries allowing it, a name
-            // entry too. A walk marks the pair of each step it cuts ([`Self::cuts`]), so a site
-            // judged for the names it takes (`!loading`) has its pair marked already, and its
-            // entries allowing a forbidden name it takes are marked here, as at a statement.
-            if loading {
-                if (marks.excluded.is_on() || marks.allowed.is_on())
-                    && self.breaks_without_allowances(c, module, &matched, absolute)
-                {
-                    pairs.iter().for_each(|&p| marks.excluded.set(p));
-                    self.allows(c, module, &matched);
-                }
-            } else if marks.allowed.is_on()
-                && (self.contracts[c].forbidden.patterns.iter()).any(|p| p.names(module))
+            // entry too. A walk marks the pair of each step it cuts ([`Self::cuts`]), which is
+            // none for an import of the importer's own packages.
+            if (marks.excluded.is_on() || marks.allowed.is_on())
+                && self.breaks_without_allowances(c, module, &matched, absolute, loading)
             {
+                pairs.iter().for_each(|&p| marks.excluded.set(p));
                 self.allows(c, module, &matched);
             }
             return None;
@@ -857,11 +853,18 @@ impl<'c> ImportContracts<'c> {
             .collect();
         let loaded = if !contract.lists_allowed() && !contract.forbids() {
             Some(Why::AllowsNone)
+        } else if let Some(layer) = &contract.layer {
+            let allowing = |name: &str| {
+                let matched = self.matched(name);
+                (self.allowing(c, Imported::named(name, true), &matched)).collect()
+            };
+            // An open import is reported only with `unresolved = "report"`.
+            let used = (contract.report_unresolved).then_some(&contract.marks.allowed);
+            (layer.may_be_above(cx, head, allowing, used)).then_some(Why::Forbidden)
         } else if relative.patterns.iter().any(|p| p.matches_all_under(head)) {
             None
         } else if !covering.is_empty() {
-            // An open import is reported only with `unresolved = "report"`.
-            let may_break = !contract.forbids() || contract.may_forbid_under(cx, head, by);
+            let may_break = !contract.forbids() || contract.may_forbid_under(head, by);
             if contract.report_unresolved && may_break {
                 covering.iter().for_each(|&p| contract.marks.allowed.set(p));
             }
@@ -869,7 +872,7 @@ impl<'c> ImportContracts<'c> {
         } else if !contract.forbids() {
             Some(Why::NotAllowed)
         } else {
-            (contract.may_forbid_under(cx, head, by)).then_some(Why::Forbidden)
+            (contract.may_forbid_under(head, by)).then_some(Why::Forbidden)
         };
         spelled
             .then_some(Why::Absolute)
@@ -1342,12 +1345,8 @@ impl<'r, 'g> Run<'r, '_, 'g> {
             if !contract.counts(Answer::Known(timing)) {
                 continue;
             }
-            let module = Imported {
-                name: &read.name,
-                project: graph.module(&read.name).is_some(),
-                taken: None,
-                importer: Some(self.importer(m)),
-            };
+            let module = Imported::named(&read.name, graph.module(&read.name).is_some());
+            let module = module.by(Some(self.importer(m)));
             let Some(breach) = contracts.judge(c, importer, module, false, true) else {
                 continue;
             };
@@ -1424,12 +1423,10 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                     }
                     whys.push(breach.why);
                 }
-                let imported = Imported {
-                    name: submodule,
-                    project: matches!(package, ModuleRef::Project(_)),
-                    taken: None,
-                    importer: by,
-                };
+                // No layer holds a name that is no module of the project.
+                let project = matches!(package, ModuleRef::Project(_))
+                    && (contract.layer.is_none() || graph.module(submodule).is_some());
+                let imported = Imported::named(submodule, project).by(by);
                 let submodule_breach = judge(imported, 0, true);
                 // Judging a package the contract accepts or allows marks every entry clearing it,
                 // a name entry too. The submodule is asked again with the allowing keys empty, as
@@ -1440,6 +1437,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                         imported,
                         &contracts.matched(submodule),
                         absolute(0),
+                        true,
                     );
                 if !unallowed {
                     return Verdict::Fine;
@@ -1815,7 +1813,8 @@ impl<'r, 'g> Run<'r, '_, 'g> {
             };
             let mut loaded = graph.parents(t);
             loaded.push(t);
-            loaded.retain(|&w| self.enters(c, w));
+            // A pair stops only a step the walk would take.
+            loaded.retain(|&w| self.enters(c, w) && enters(w));
             if loaded.is_empty() {
                 continue;
             }
@@ -1829,14 +1828,12 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 continue;
             }
             for w in loaded {
-                if enters(w) {
-                    let hop = Hop {
-                        from,
-                        site: j,
-                        parent: w != t,
-                    };
-                    out.push((hop, w));
-                }
+                let hop = Hop {
+                    from,
+                    site: j,
+                    parent: w != t,
+                };
+                out.push((hop, w));
             }
         }
     }

@@ -396,7 +396,11 @@ fn exceptions_of_layers() {
         assert!(!err.contains("allowed no"), "{reach}: {err}");
     }
     // An exception for an import no layer forbids is unused, with a walk too.
-    for reach in ["statement", "all"] {
+    // Nor does a walk enter the package that holds its importer.
+    for (reach, package) in [("statement", false), ("all", false), ("all", true)] {
+        if package {
+            p.write("app/__init__.py", "");
+        }
         contract(
             &p,
             &format!(
@@ -418,10 +422,14 @@ fn exceptions_of_layers() {
         ] {
             assert!(
                 err.contains(&format!("entry `{unused}`")),
-                "{reach} {unused}: {err}"
+                "{reach} {package} {unused}: {err}"
             );
         }
-        assert_eq!(err.matches("allowed no").count(), 3, "{reach}: {err}");
+        assert_eq!(
+            err.matches("allowed no").count(),
+            3,
+            "{reach} {package}: {err}"
+        );
     }
 }
 
@@ -765,6 +773,87 @@ fn an_import_known_by_its_start_enters_a_layer_through_a_module() {
         p.write(file, &import(head));
         let found = diagnostics(&p, &[]);
         assert_eq!(found.len(), usize::from(open), "{file} {head}: {found:#?}");
+    }
+}
+
+/// An import of which heki knows only how the name starts enters no layer above when the contract
+/// allows each module of one with such a name, and the entries that do are used.
+#[test]
+fn an_import_known_by_its_start_may_be_allowed() {
+    let layers = "layers = [\"*.api\", \"mid.*\", \"low\"]";
+    let load =
+        "import importlib\n\n\ndef load(name):\n    importlib.import_module(\"app.\" + name)\n";
+    let p = layered(
+        "layers_open_allowed",
+        "",
+        &[("app/api.py", ""), ("mid/a.py", ""), ("low.py", load)],
+    );
+    let run = |allowed: &str| {
+        let keys = format!(
+            "{layers}\nallow-imports = [{allowed}]\nunresolved = \"report\"\nunused-allowances = \"error\"\n\n\
+             [lint]\nextend-select = [\"IMP202\"]"
+        );
+        contract(&p, &keys);
+        let (_, out, err) = p.check(&[]);
+        let unused: Vec<String> = (err.lines())
+            .filter(|line| line.contains("allowed no"))
+            .map(|line| line.split('`').nth(3).unwrap().to_owned())
+            .collect();
+        (out.matches("IMP202").count(), unused)
+    };
+    for allowed in [
+        "\"app.api.*\"",
+        "\"app.api\"",
+        "\"*.api\"",
+        "\"app.*\"",
+        "\"<project>\"",
+    ] {
+        assert_eq!(run(allowed), (0, vec![]), "{allowed}");
+    }
+    assert_eq!(run("\"mid.*\""), (1, vec!["mid.*".to_owned()]));
+    // One module is left that no entry allows, and the entry still allows the other.
+    p.write("app/web/api.py", "");
+    assert_eq!(run("\"app.api\""), (1, vec![]));
+    assert_eq!(run("\"app.api\", \"app.web.*\""), (0, vec![]));
+}
+
+/// `from pkg import api` may take a name of the package or the submodule: it may enter the layer
+/// of `pkg.api` when the project has that module, and a package without a file is none.
+#[test]
+fn a_name_that_is_no_module_is_in_no_layer() {
+    let p = layered(
+        "layers_no_submodule",
+        "",
+        &[
+            ("pkg/__init__.py", ""),
+            ("pkg/api/views.py", ""),
+            ("other/api.py", ""),
+            ("low.py", "from pkg import api\n"),
+        ],
+    );
+    let found = |p: &Project, reach: &str| {
+        contract(
+            p,
+            &format!(
+                "layers = [\"*.api\", \"low\"]\nunresolved = \"report\"\nreach = \"{reach}\"\n\n\
+                 [lint]\nextend-select = [\"IMP202\"]"
+            ),
+        );
+        (diagnostics(p, &[]).iter())
+            .map(|d| d["rule_code"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    for reach in ["statement", "all"] {
+        assert_eq!(found(&p, reach), Vec::<String>::new(), "{reach}");
+    }
+    // The package binds the name too, so the import may take either.
+    p.write("pkg/__init__.py", "api = None\n");
+    for reach in ["statement", "all"] {
+        assert_eq!(found(&p, reach), Vec::<String>::new(), "{reach}");
+    }
+    p.write("pkg/api/__init__.py", "");
+    for reach in ["statement", "all"] {
+        assert_eq!(found(&p, reach), ["IMP202"], "{reach}");
     }
 }
 

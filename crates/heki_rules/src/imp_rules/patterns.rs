@@ -146,9 +146,13 @@ pub(super) struct Imported<'n> {
 
 impl<'n> Imported<'n> {
     pub(super) fn of(graph: &'n ImportGraph<'_>, m: ModuleRef) -> Self {
+        Self::named(graph.name(m), matches!(m, ModuleRef::Project(_)))
+    }
+
+    pub(super) fn named(name: &'n str, project: bool) -> Self {
         Self {
-            name: graph.name(m),
-            project: matches!(m, ModuleRef::Project(_)),
+            name,
+            project,
             taken: None,
             importer: None,
         }

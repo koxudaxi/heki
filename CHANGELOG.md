@@ -34,6 +34,7 @@ version, run `heki baseline upgrade` once
 
 - `heki check --since REF` no longer stops at "No changed Python files" when the change only deletes or moves Python files, or edits only the configuration, an included file, the baseline or an ignore file.
 - `heki check`, `heki recommend` and `heki init` proposed a `src` key that heki does not accept for a directory whose path has a character of a glob (`app[0]/`). They now say why they propose none.
+- With `unused-allowances`, a contract with `reach` counted an import pair of `exclude` as used when the imported module is a package of the importer, which no walk from the importer enters. Such a pair is now reported unless it hides a name the import may not take.
 
 ## [0.37.0] - 2026-12-23
 
