@@ -248,14 +248,16 @@ Each step of the chain is established, not assumed:
   `super()` read is in (a class finding a class attribute, a method, a value stored on the class
   outside its body, or nothing instead, a base heki does not know before the getter,
   `__getattribute__`, or a metaclass heki does not know leaves the read not followed). A
-  decorated function is followed where each of its decorators is one of these, and its name has one
-  binding in the module (one import, one `def`, or the builtin), which neither the class body nor a
-  function around the definition binds again:
+  decorated function is followed where each of its decorators is one of these. The name of a decorator,
+  and each name in its options, is resolved like the callee of any other call, in the scope that holds
+  the `def`. It has one binding there: a second statement that binds it, or a star import in the module
+  beside the statement that does, leaves the decorator not followed:
   - `staticmethod`, `classmethod`, `property`, `abstractmethod`, `override`, `final`, and
     `functools.wraps(...)`.
   - A function of the project, `def logged(fn)`, that returns one function it defines, which calls `fn` on
     every path to a return. For an `async def`, that function awaits the call on every path, or is a plain
-    one that returns the coroutine.
+    one that returns the coroutine. `logged` has no decorator, and the function it returns none but
+    `functools.wraps(...)`.
   - `tenacity.retry` and Django's `transaction.atomic`. Each option they are called with is a literal, or
     a name or a call of the same library (`stop=stop_after_attempt(3)`). `sleep=` and
     `retry_error_callback=` are not on the list.

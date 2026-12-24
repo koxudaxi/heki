@@ -6721,7 +6721,7 @@ fn steps_library_state_unfollowed() -> Vec<Step> {
     ]
 }
 
-/// Whether a decorator of another module runs the function on every return (`AsDecorator`).
+/// Whether a decorator of another module runs the function on every return (`Wrapper`).
 fn steps_decorator_runs_the_function() -> Vec<Step> {
     const ALWAYS: &str = "def traced(fn):\n    def wrapper(*args):\n        value = fn(*args)\n        return [value]\n\n    return wrapper\n";
     const USE: &str = "import time\n\nfrom pkg.decrun_deco import traced\n\n\n@traced\ndef load(key):\n    time.sleep(1)\n\n\nasync def handler(key):\n    load(key)\n";
@@ -6751,11 +6751,12 @@ fn steps_decorator_runs_the_function() -> Vec<Step> {
     ]
 }
 
-/// Where the decorators of another module read their names (`SparseDecls::rebound_decorators`).
+/// What the decorators of another module name (`TypeCtx::applied`).
 fn steps_decorator_name_bound_in_a_class() -> Vec<Step> {
     const MODULE: &str = "import time\n\nfrom tenacity import retry\n\n\nclass Client:\n    timeout = 5\n\n    @retry\n    def load(key):\n        time.sleep(1)\n";
     const USE: &str = "from pkg.decname_client import Client\n\n\nasync def handler(key):\n    Client.load(key)\n";
     let bound = MODULE.replace("    timeout = 5\n", "    retry = print\n");
+    let starred = MODULE.replace("retry\n\n", "retry\nfrom pkg.decname_star import *\n\n");
     let is = |label, text: &str, tier| {
         Step::new(label, vec![save("pkg/decname_client.py", text)])
             .reported("pkg/decname_use.py", tier)
@@ -6779,6 +6780,15 @@ fn steps_decorator_name_bound_in_a_class() -> Vec<Step> {
             MODULE,
             &[(5, "EFF101")],
         ),
+        Step::new(
+            "a star import below the import may bind it",
+            vec![
+                Action::Create("pkg/decname_star.py", "size = 1\n".to_owned()),
+                save("pkg/decname_client.py", &starred),
+            ],
+        )
+        .reported("pkg/decname_use.py", &[(5, "EFF101 [heuristic]")]),
+        is("the star import is gone", MODULE, &[(5, "EFF101")]),
     ]
 }
 

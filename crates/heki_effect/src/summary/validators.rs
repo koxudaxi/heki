@@ -8,7 +8,7 @@ use heki_ir::{BlockId, InstKind};
 
 impl Extractor<'_> {
     /// The validators the call of the library function `symbol` may run
-    /// ([`crate::resolver::ProjectDecls::validators_run`]). Whether pydantic runs one depends on
+    /// ([`crate::resolver::TypeCtx::validators_run`]). Whether pydantic runs one depends on
     /// the input and on the others, so heki never takes one for a call that is made.
     pub(super) fn validators_of(
         &self,
@@ -19,16 +19,19 @@ impl Extractor<'_> {
         let Some((class, new)) = self.validated(bb, symbol, call) else {
             return Vec::new();
         };
-        let runs = self.cx.project.validators_run(&class);
-        let new = new && !runs.iter().any(|(_, v)| v.wraps);
+        let runs = self.cx.validators_run(&class);
+        let (project, asker) = (self.cx.project, self.cx.asker());
+        let new = new
+            && !runs.iter().any(|(_, v)| v.wraps)
+            && !project.may_reuse_instances(&class, asker);
         // Of what pydantic hands a validator, heki follows the new instance alone.
         let params = |v: &Validator| match v.first {
             FirstParam::Instance => vec![self.made_instance(call, new)],
             FirstParam::Class | FirstParam::Argument => Vec::new(),
         };
-        (runs.into_iter())
+        (runs.iter())
             .map(|(callee, v)| BoundCallee {
-                callee,
+                callee: callee.clone(),
                 params: params(v),
             })
             .collect()

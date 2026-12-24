@@ -44,7 +44,7 @@ version, run `heki baseline upgrade` once
 
 ### Fixed
 
-- A decorator whose name is bound twice, by a second statement of the module, the class body or a function around the `def`, is no longer taken for the library's: no exact report goes through it. `@functools.wraps` without a call is not followed either.
+- A decorator is resolved like the callee of any other call, in the scope that holds the `def`. One whose name a second statement or the class body binds, or that stands beside a star import, or that comes from a project module named like the library, is no longer taken for the library's: no exact report goes through it. `@functools.wraps` without a call is not followed either.
 - `heki check --since REF` no longer stops at "No changed Python files" when the change only deletes or moves Python files, or edits only the configuration, an included file, the baseline or an ignore file.
 - `heki check --update-baseline` keeps an entry that a heuristic report matches when the run does not show the report. Before, the update removed the entry, and the next run with `--heuristic` reported the code as a regression. A run without `--update-baseline` no longer notes that such an entry can shrink.
 - With a summary snapshot that holds no effect summaries, `heki check --fix` no longer removes a `# heki: ignore[MUT103]` comment as unused, and the baseline entries of `MUT103` stay as they are.

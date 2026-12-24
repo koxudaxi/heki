@@ -28,7 +28,7 @@ pub(crate) struct Decorator {
     pub keeps_return: bool,
     /// A call that returns has run the body on the caller's thread (awaited it, in the caller's
     /// task, for a coroutine function) at least once, unless the decorator is called with one of
-    /// these options, `""` for one by position ([`Self::runs_body`]). `None`: it may not have.
+    /// these options, `""` for one by position. `None`: it may not have.
     pub runs: Option<&'static [&'static str]>,
     /// Reading the attribute on an instance runs the function (a getter).
     pub getter: bool,
@@ -46,27 +46,6 @@ pub(crate) struct Decorator {
 }
 
 impl Decorator {
-    /// Whether a call through the decorator that returns has run the body, for one written `text`
-    /// in the module `decls` describes: each option it passes is a literal, or a name of the
-    /// decorator's own library or a call of one. Any other object may be code that changes what
-    /// the library does.
-    pub(crate) fn runs_body(&self, text: &str, decls: &ModuleDecls) -> bool {
-        let (Some(without), Some([module, ..])) = (self.runs, self.modules) else {
-            return false;
-        };
-        let known = |keyword: Option<&str>| !without.contains(&keyword.unwrap_or_default());
-        let of_library = |name: &str| {
-            let first = name.split('.').next().unwrap_or(name);
-            (decls
-                .imports
-                .contains_key(first)
-                .then(|| decls.resolve_dotted(name, false))
-                .flatten())
-            .is_some_and(|object| object.split('.').next() == module.split('.').next())
-        };
-        heki_ast::passes_only(text, &known, &of_library)
-    }
-
     /// Whether what it gives is no function, but an object a read of the attribute binds:
     /// anything written above it is handed that object.
     pub(crate) fn gives_descriptor(&self) -> bool {
@@ -333,15 +312,16 @@ pub(crate) fn entry(decorator: &str, decls: &ModuleDecls) -> Option<&'static Dec
 
 /// Match a decorator after the caller has resolved its head in the enclosing scope.
 pub(crate) fn resolved_entry(decorator: &str, symbol: &str) -> Option<&'static Decorator> {
-    let found = of_symbol(symbol)?;
+    applied_symbol(symbol, decorator.contains('('))
+}
+
+/// The decorator of the table the object `symbol` is, `called` with its options or applied itself.
+pub(crate) fn applied_symbol(symbol: &str, called: bool) -> Option<&'static Decorator> {
     // `@functools.wraps` without a call makes the function the one that is wrapped.
-    let called = decorator.contains('(');
-    let applies = if called {
-        found.takes_arguments
-    } else {
-        found.name != "wraps"
-    };
-    applies.then_some(found)
+    of_symbol(symbol).filter(|d| match called {
+        true => d.takes_arguments,
+        false => d.name != "wraps",
+    })
 }
 
 /// Whether `decorator` (its source text, on a function of the module `decls` describes) keeps
@@ -350,20 +330,20 @@ pub(crate) fn entry_keeps_call(decorator: &str, decls: &ModuleDecls) -> Option<b
     entry(decorator, decls).map(|d| d.keeps_call)
 }
 
-/// Whether `decorator` (its source text, on a function of the module `decls` describes) hands the
-/// function the arguments of each call as written: a decorator of the table that keeps them, or a
-/// `functools` cache, which calls the function with them when it holds no result for them.
-pub(crate) fn keeps_arguments(decorator: &str, decls: &ModuleDecls) -> bool {
-    is(decorator, decls, |d| d.keeps_arguments) || is_functools_cache(decorator, decls)
+/// Whether the decorator `symbol` is ([`applied_symbol`]) hands the function the arguments of each
+/// call as written: one of the table that keeps them, or a `functools` cache, which calls the
+/// function with them when it holds no result for them.
+pub(crate) fn keeps_arguments(symbol: &str, called: bool) -> bool {
+    applied_symbol(symbol, called).is_some_and(|d| d.keeps_arguments)
+        || FUNCTOOLS_CACHES.contains(&symbol)
 }
+
+const FUNCTOOLS_CACHES: &[&str] = &["functools.cache", "functools.lru_cache"];
 
 /// Whether `decorator` is `functools.cache` or `functools.lru_cache`, applied directly or called
 /// with its options (`@lru_cache(maxsize=None)`).
 pub(crate) fn is_functools_cache(decorator: &str, decls: &ModuleDecls) -> bool {
-    matches!(
-        decls.decorator_symbol(decorator).as_deref(),
-        Some("functools.cache" | "functools.lru_cache")
-    )
+    (decls.decorator_symbol(decorator)).is_some_and(|s| FUNCTOOLS_CACHES.contains(&&*s))
 }
 
 /// The decorator of the table the object `symbol` names (`dataclasses.dataclass`).
