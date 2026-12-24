@@ -189,12 +189,13 @@ impl Extractor<'_> {
     /// Keep the sites `add` makes beside the others ([`crate::OptInTables::callbacks`]), and
     /// record nothing of them for the rules that read the others: no event of the body, no object
     /// an argument hands over, no shared state, no wait.
-    pub(super) fn apart(&mut self, add: impl FnOnce(&mut Self)) {
+    pub(super) fn apart<T>(&mut self, add: impl FnOnce(&mut Self) -> T) {
         let first = self.sites.len();
         let events = self.events.take();
         let caught = self.summary.caught_self_calls.take();
         let ownership = std::mem::take(&mut self.ownership);
         let opt_in = self.opt_in;
+        let beside = std::mem::replace(&mut self.beside, true);
         self.opt_in.waits = false;
         self.opt_in.shared_state = false;
         add(self);
@@ -202,6 +203,7 @@ impl Extractor<'_> {
         self.summary.caught_self_calls = caught;
         self.ownership = ownership;
         self.opt_in = opt_in;
+        self.beside = beside;
         self.callbacks.extend(self.sites.drain(first..));
     }
 }

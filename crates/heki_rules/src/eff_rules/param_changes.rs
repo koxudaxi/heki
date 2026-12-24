@@ -312,7 +312,11 @@ impl Reach<'_> {
         let mut out = ParamsChanged::default();
         for (i, (func, facts, _)) in self.nodes.iter().enumerate() {
             let own = param_changes(cx, func, *facts);
-            let nested = self.nested.iter().filter(|(node, _)| *node == i);
+            // The search adds them node by node.
+            let from = self.nested.partition_point(|(node, _)| *node < i);
+            let nested = self.nested[from..]
+                .iter()
+                .take_while(|(node, _)| *node == i);
             for change in own.iter().chain(nested.map(|(_, change)| change)) {
                 let places = change.places.iter().copied();
                 let places: Vec<Span> = places.filter(|&at| !self.outside_root(i, at)).collect();

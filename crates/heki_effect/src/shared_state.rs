@@ -63,7 +63,7 @@ pub struct OuterState {
     pub changes: Origins,
 }
 
-fn sort_once<T: Ord>(entries: &mut Vec<T>) {
+pub(crate) fn sort_once<T: Ord>(entries: &mut Vec<T>) {
     entries.sort();
     entries.dedup();
     entries.shrink_to_fit();

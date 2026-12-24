@@ -125,6 +125,7 @@ impl<'i> BlindSpots<'i> {
                     };
                     let counts = counts_of(call, function, &reach);
                     match &call.blind {
+                        Blind::Access { .. } => {}
                         // An entry for a name of the standard library belongs to heki's catalog,
                         // not to a project's configuration.
                         Blind::Uncatalogued { symbol, .. }

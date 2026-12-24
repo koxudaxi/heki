@@ -3,12 +3,9 @@
 //! parallel parse → semantic model → IR, inline-suppression filtering, and the index the
 //! commands that report from `heki check`'s analysis build.
 
-use crate::allowance_uses::{AllowanceUses, par};
-use crate::eff_rules::Purities;
-use crate::{
-    CheckExtras, ModuleUnit, ProjectLayout, RuleConfigError, RuleSelection, SummarySnapshot,
-    check_project, find_rule,
-};
+use crate::allowance_uses::AllowanceUses;
+use crate::allowance_uses::par;
+use crate::{ModuleUnit, RuleConfigError, RuleSelection, SummarySnapshot, find_rule};
 use globset::{GlobSet, GlobSetBuilder};
 use heki_ast::{LineIndex, Span};
 use heki_diagnostics::{
@@ -18,8 +15,8 @@ use heki_effect::imports::ImportGraph;
 use heki_effect::library_types::store::EnvironmentStore;
 use heki_effect::resolver::RootPackage;
 use heki_effect::{
-    FuncKey, ModuleFound, ModuleInput, ModuleLayout, ProjectDeclarations, ProjectDecls,
-    ProjectIndex, ProjectTree, UnreadModule, analyze_declared_project, project_declarations,
+    ModuleFound, ModuleInput, ModuleLayout, ProjectDeclarations, ProjectDecls, ProjectIndex,
+    ProjectTree, UnreadModule, analyze_declared_project, project_declarations,
 };
 use heki_env::environment::{self, Choices, Process, Selection};
 use heki_env::problem::suppression_settings;
@@ -36,6 +33,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use thiserror::Error;
 
+mod checks;
 mod facts;
 mod file_reports;
 mod left_out;
@@ -1868,7 +1866,7 @@ impl Indexed {
 
     /// [`Self::diagnose`] in `units` (some or all of the project's files): the rules read the
     /// other files through the index only. `open_premises`: the heuristic reports of exact
-    /// claims record the premises they left open ([`CheckExtras::open_premises`]).
+    /// claims record the premises they left open ([`crate::CheckExtras::open_premises`]).
     pub fn diagnose_units(
         &self,
         units: &[ModuleUnit<'_>],
@@ -1927,83 +1925,6 @@ impl Indexed {
         let shared = self.kept.as_ref().map(|kept| &kept.shared);
         let run = (&env.cfg, &self.selection);
         self.reports_with(run, &self.index, (uses, shared), units, open_premises)
-    }
-
-    /// What `pure` forbids of what each of the functions `keys` of the files `units` does: the
-    /// search of an effect boundary over an index with the facts of [`Facts::Inspect`].
-    pub fn purities(
-        &self,
-        units: &[ModuleUnit<'_>],
-        keys: impl IntoIterator<Item = FuncKey>,
-    ) -> Result<Purities, RuleConfigError> {
-        let env = &self.project.env;
-        let (cfg, selection) = crate::eff_rules::pure_check(&env.cfg);
-        let keys = Arc::new(keys.into_iter().collect());
-        self.with_extras((None, None), false, |extras| {
-            let shared = crate::ProjectShared::default();
-            let state = (&*self.decls, &shared);
-            let (kb, index) = (&env.kb, &self.index);
-            let cx = crate::check_context(units, &cfg, kb, index, &selection, extras, state);
-            crate::eff_rules::purities(&cx, &keys)
-        })
-    }
-
-    /// [`Self::reports`] of the rules `selection` with the contracts of `cfg` over `index` and
-    /// shared judgments.
-    pub(crate) fn reports_with(
-        &self,
-        (cfg, selection): (&HekiConfig, &RuleSelection),
-        index: &ProjectIndex,
-        shared: (Option<&AllowanceUses>, Option<&crate::ProjectShared>),
-        units: &[ModuleUnit<'_>],
-        open_premises: bool,
-    ) -> Result<Vec<Diagnostic>, RuleConfigError> {
-        self.with_extras(shared, open_premises, |extras| {
-            let kb = &self.project.env.kb;
-            check_project(units, cfg, kb, index, selection, extras)
-        })
-    }
-
-    /// `run` with what a check of the project takes besides its files and its configuration.
-    fn with_extras<T>(
-        &self,
-        (allowance_uses, project_shared): (Option<&AllowanceUses>, Option<&crate::ProjectShared>),
-        open_premises: bool,
-        run: impl FnOnce(&CheckExtras<'_>) -> T,
-    ) -> T {
-        let env = &self.project.env;
-        let sources: FxHashMap<&Path, &str> = self
-            .project
-            .files
-            .iter()
-            .map(|f| (f.path.as_path(), f.source.as_str()))
-            .collect();
-        let text_of = |p: &Path| sources.get(p).map(|t| (*t).to_owned());
-        let texts = crate::RunTexts::new(&text_of);
-        let scope = self.project.scope();
-        let run_covers = scope.covered();
-        let part = !run_covers("");
-        let extras = CheckExtras {
-            soundness_kb: &env.soundness_kb,
-            snapshot: self.snapshot.as_ref(),
-            covered: part.then_some(&run_covers as &(dyn Fn(&str) -> bool + Sync)),
-            decls: Some(&self.decls),
-            project_patches_builtins: Some(
-                self.project.files.iter().any(ParsedFile::patches_builtins),
-            ),
-            texts: Some(&texts),
-            open_premises,
-            layout: ProjectLayout {
-                root: &env.root,
-                modules: &env.layout,
-            },
-            runtime: env.runtime,
-            allowance_uses,
-            project_shared,
-            sites: None,
-            must_explainer: None,
-        };
-        run(&extras)
     }
 }
 

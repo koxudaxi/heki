@@ -73,6 +73,9 @@ pub enum Blind {
     /// ([`heki_kb::EffectiveEcosystemKb::io_module_of`]). `registered`: the catalog lists the
     /// package, so only this name lacks an entry.
     Uncatalogued { symbol: String, registered: bool },
+    /// An access of the attribute `attr` that runs functions of the project no call follows
+    /// ([`crate::resolver::TypeCtx::run_by`]), kept where an effect boundary asks.
+    Access { attr: String, runs: Arc<[FuncKey]> },
 }
 
 /// Why heki resolves a call to no function, from what it knows of the receiver (`obj` of

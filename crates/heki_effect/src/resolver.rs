@@ -7046,8 +7046,7 @@ impl ProjectDecls {
         self.first_definitions.clear();
         self.path_lookups.clear();
         self.attr_reads.clear();
-        self.kept_instances.special_methods.clear();
-        self.kept_instances.outside.clear();
+        self.kept_instances = Default::default();
         self.own_class_reads.clear();
         self.binders.clear();
         self.never_has.clear();

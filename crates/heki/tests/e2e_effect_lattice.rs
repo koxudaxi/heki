@@ -427,7 +427,9 @@ async def loads(urls: list[str]) -> list[object]:
 "#;
     let p = project("lattice_defaults", "forbid = [\"io\"]", "", core);
     let (_, stdout, stderr) = p.check(&["--select", "EFF1", "--output-format", "json"]);
-    assert_eq!(stdout.trim(), "[]", "{stderr}");
+    let found: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+    let rules: Vec<_> = found.iter().map(|d| d["rule_code"].as_str()).collect();
+    assert_eq!(rules, [Some("EFF201")], "{stderr}");
 }
 
 /// A row of the configuration names the category, and a call its `async-safe` row says nothing

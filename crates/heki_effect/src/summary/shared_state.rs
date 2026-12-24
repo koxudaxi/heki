@@ -4,6 +4,7 @@
 use super::object_steps::ObjectAt;
 use super::{Bindings, Call, Extractor, reached_through};
 use crate::environment::AccessKind;
+use crate::resolver::accessors::defined_as;
 use crate::resolver::{Callee, FunctionDecl, Val, func_qualname};
 use crate::{
     CallTarget, CellChange, FuncKey, GivenState, HandedState, Lender, SharedState, ownership,
@@ -57,7 +58,13 @@ impl<'a> Extractor<'a> {
                 roots.insert(param.map_or(Root::Cell(name), |p| Root::Param(p, at.is_below())));
             }
         }
-        if f.is_module_body {
+        // What a module body binds to a name of its own is no older object, but what it imports.
+        if f.is_module_body
+            && (!at.outer
+                || shape
+                    .inst(v)
+                    .is_some_and(|i| matches!(i.kind, InstKind::Import { .. })))
+        {
             for u in shape.readers(v) {
                 if let Use::Inst(b, i) = *u
                     && let InstKind::StoreGlobal { name, value } =
@@ -459,9 +466,11 @@ impl<'a> Extractor<'a> {
 
     /// The states the object the function gives back may be of, and those the objects below it
     /// may be of ([`crate::OuterState::gives`]). What a decorator puts in its place is not
-    /// known, and a result kept for later calls is held by them too.
+    /// known, and a result kept for later calls is held by them too. Nobody gets what the setter
+    /// or the deleter of a property gives back.
     pub(super) fn give_back(&mut self) {
-        if !self.opt_in.outer_state || self.f.is_module_body {
+        let unread = self.f.is_module_body || defined_as(self.f).is_some();
+        if !self.opt_in.outer_state || unread {
             return;
         }
         let s = &self.summary;

@@ -110,9 +110,25 @@ These are not seen by default:
   counts it.
 - a call heki resolves to no function (`fn()` of a parameter, `client.fetch()` on an object of
   unknown class) and a function it does not model (`eval`). `unresolved = "report"` reports them.
+- an access of an attribute that runs code no call shows: a property with a setter or a deleter
+  (`order.status = "paid"`), a class with `__getattr__` or `__setattr__`, a descriptor.
+  `unresolved = "report"` reports it, and so does `pure`, but for a property whose functions only
+  read and store an attribute of the object.
 - a call of a function outside the project that the ecosystem catalog says nothing of, as in a
   library heki does not know. The token `unknown` reports it, alone or as a part of `pure`.
   `io` and `net` do not: under them, such a call passes without a word.
+
+These are not seen under any key:
+
+- what an access of an attribute runs on an object of unknown class, or under a name computed at
+  run time (`setattr(order, name, value)`). Annotate the parameter with its class.
+- a special method of the project that an operator (`a + b`), the right operand of a comparison, a
+  conversion to text or a number (`f"{order}"`, `int(order)`), a hash (`{order: 1}`) or an
+  unpacking (`first, last = rows`) runs, and one that a builtin runs on its arguments or their
+  items (`list(rows)`, `sorted(rows)`, `print(order)`). `heki inspect` does not see it either. What
+  `for`, a comprehension, `yield from`, `await`, `with` and `async with` run of the class of their
+  value is seen, and so is what [the other operations heki
+  follows](ownership.md#how-contracts-report) run.
 
 ### A pure core
 

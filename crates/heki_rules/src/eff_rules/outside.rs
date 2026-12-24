@@ -4,19 +4,25 @@
 
 use super::lattice::Fact;
 use super::param_changes::{ParamChange, param_changes};
-use super::{Boundary, Found, Listed, ListedWhat, Reach, chain_to, count_fact, note_listed};
-use crate::CheckContext;
+use super::{
+    Boundary, Found, Listed, ListedWhat, Reach, Unjudged, chain_to, count_fact, note_listed,
+};
 use crate::mut_rules::SiteId;
+use crate::{CheckContext, SharedSites};
+
 use heki_ast::Span;
 use heki_effect::{
-    AccessKind, Asker, Blind, BoundCallee, CallHop, CallSite, EffectSummary, ExternalAccess, Facts,
-    FuncKey, SharedState,
+    AccessKind, Asker, Blind, BoundCallee, CallHop, CallSite, CallTarget, EffectSummary,
+    ExternalAccess, Facts, FuncKey, SharedState,
 };
 use heki_kb::{EcosystemEntry, EnvironmentWrite, ProcessStateWrite};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What a method no project class implements is called in a report.
 pub(super) const UNIMPLEMENTED: &str = "a method no project class implements";
+
+/// What an access of an attribute that runs code no call follows is called in a report.
+pub(super) const ACCESS: &str = "an attribute that runs code heki does not follow";
 
 /// What a search found of [`Fact::GlobalState`] and [`Fact::Unknown`].
 #[derive(Default)]
@@ -39,6 +45,11 @@ pub(super) struct OutsideReport<'r> {
 impl Outside {
     pub(super) fn is_empty(&self) -> bool {
         self.state.is_empty() && self.unknown.is_empty()
+    }
+
+    /// The calls of which heki does not know what they do.
+    pub(super) fn unknown(&self) -> impl Iterator<Item = &Found> {
+        self.unknown.values()
     }
 
     /// One report for the changes of global state, and one for each library.
@@ -111,6 +122,77 @@ pub(super) fn unimplemented(cx: &CheckContext<'_>, caller: &FuncKey, func: &Func
     !(cx.decls.subclasses_of(&class, asker).iter())
         .filter_map(|sub| cx.decls.mro_method(sub, method))
         .any(|k| !cx.index.summary(&k).is_some_and(EffectSummary::is_abstract))
+}
+
+impl Boundary {
+    /// Whether the accessors of the property `property`, whose facts share one summary, only
+    /// read and store attributes of their object, the stores in the setter or the deleter: the
+    /// assignment is the change of the object, and a read makes none.
+    pub(super) fn keeps_to_its_object(
+        &self,
+        cx: &CheckContext<'_>,
+        sites: &SharedSites<'_>,
+        property: &FuncKey,
+    ) -> bool {
+        if let Some(known) = self.keep_to_object.borrow().get(property) {
+            return *known;
+        }
+        let quiet = |(_, site): &(_, &CallSite)| match &site.target {
+            CallTarget::Layer2 { effects, .. } => {
+                (effects.iter()).all(|e| self.forbidden.effect(*e).is_none())
+            }
+            CallTarget::Project(_) => false,
+        };
+        let keeps = sites.followed(property).iter().all(quiet) && self.only_stores(cx, property);
+        (self.keep_to_object.borrow_mut()).insert(property.clone(), keeps);
+        keeps
+    }
+
+    /// [`Self::keeps_to_its_object`] of a property whose accessors make no call the boundary
+    /// follows, by the facts its own tokens and lists read: a summary also holds those another
+    /// boundary asks for.
+    fn only_stores(&self, cx: &CheckContext<'_>, property: &FuncKey) -> bool {
+        let summarized = cx.index.summary(property).zip(cx.index.file_of(property));
+        let of_object = |state: &SharedState| matches!(state, SharedState::Param { param: 0, .. });
+        let keeps_state = |s: &EffectSummary| {
+            let stores: BTreeSet<Span> = (s.typed_field_write_sites.own.iter())
+                .filter(|w| w.accessor.is_some() && w.kind.rebinds() && w.obj_params & 1 != 0)
+                .map(|w| w.place.span)
+                .collect();
+            let own =
+                |c: &ParamChange| c.param == 0 && c.places.iter().all(|at| stores.contains(at));
+            param_changes(cx, property, s.body_facts()).iter().all(own)
+                && s.outer_state().is_none_or(|o| {
+                    o.changed.iter().all(|(state, _)| of_object(state))
+                        && o.gives.iter().all(|g| of_object(&g.state))
+                })
+        };
+        summarized.is_some_and(|(s, path)| {
+            !s.unknown_calls
+                && (cx.index.files[path].blind_calls_of(property)).is_empty()
+                && !(cx.external_accesses(property)).any(|(_, a)| self.forbids_access(cx, a))
+                && (!self.forbidden.changes_handed() || keeps_state(s))
+        })
+    }
+
+    /// Whether a token or a list of the boundary forbids `access`.
+    pub(super) fn forbids_access(&self, cx: &CheckContext<'_>, access: &ExternalAccess) -> bool {
+        (access.kind == AccessKind::Call && self.calls)
+            .then(|| self.forbid_calls.calling_external(access))
+            .is_some_and(|calls| !calls.is_empty())
+            || self.forbids_environment(cx, access).is_some()
+            || self.forbids_environment_write(cx, access).is_some()
+            || self.forbids_nondeterminism(cx, access).is_some()
+            || (self.forbidden.fact(Fact::GlobalState).is_some() && changes_state(cx, access))
+            || self.forbids_name(access).is_some()
+    }
+}
+
+/// Whether `access` is a call that changes the state of this process.
+fn changes_state(cx: &CheckContext<'_>, access: &ExternalAccess) -> bool {
+    access.kind == AccessKind::Call
+        && !access.leaves_state
+        && (cx.kb.lookup(&access.name)).is_some_and(changes_process)
 }
 
 /// Whether a call of the library function `entry` changes the state of the process.
@@ -302,10 +384,7 @@ impl<'a> Reach<'a> {
         func: &FuncKey,
     ) {
         for (_, access) in cx.external_accesses(func) {
-            let changes = access.kind == AccessKind::Call
-                && !access.leaves_state
-                && (cx.kb.lookup(&access.name)).is_some_and(changes_process);
-            if !changes || b.forbids_environment_write(cx, access).is_some() {
+            if !changes_state(cx, access) || b.forbids_environment_write(cx, access).is_some() {
                 continue;
             }
             if b.allows_symbol(cx, &access.name) {
@@ -316,6 +395,51 @@ impl<'a> Reach<'a> {
             let callee = Some(access.name.clone());
             self.note_state(cx, (i, func), change, callee, |r| chain_to(&r.nodes, i));
         }
+    }
+
+    /// The access of `attr` at `span` in node `i`'s own body, which runs one of the functions
+    /// `runs` ([`Blind::Access`]), unless each is `judged` or allowed.
+    pub(super) fn collect_access(
+        &mut self,
+        cx: &CheckContext<'_>,
+        b: &Boundary,
+        (i, func): (usize, &FuncKey),
+        (span, attr, runs): (Span, &str, &[FuncKey]),
+        judged: impl Fn(&FuncKey) -> bool,
+    ) {
+        let open: Vec<_> = runs.iter().filter(|f| !judged(f)).collect();
+        if !runs.is_empty() && open.iter().all(|f| b.allows_callee(f)) {
+            open.iter().for_each(|f| b.mark_callee(f));
+            return;
+        }
+        let path = cx.index.file_of(func).expect("summarized");
+        let named = self.name_of(i, func).clone();
+        let nodes = &self.nodes;
+        note_listed(
+            &mut self.unjudged,
+            Unjudged::Calls,
+            (func.fqn(), span),
+            || {
+                let mut chain = chain_to(nodes, i);
+                chain.push(CallHop {
+                    caller: named.clone(),
+                    callee: attr.to_owned(),
+                    span,
+                    path: path.to_path_buf(),
+                });
+                (chain, span, ACCESS)
+            },
+            || Listed {
+                path: path.to_path_buf(),
+                span,
+                function: named.fqn(),
+                what: ListedWhat::Call {
+                    callee: Some(attr.to_owned()),
+                    reason: "attribute-access",
+                    parameter: None,
+                },
+            },
+        );
     }
 
     /// The calls of library functions the catalog says nothing of.

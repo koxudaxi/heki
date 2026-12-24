@@ -2736,13 +2736,14 @@ impl EffectSummary {
                 .is_some_and(|s| !s.is_empty())
     }
 
-    /// Change the shared-state facts with `change` and normalize them, keeping `None` when they
-    /// stay empty (so that a summary without them equals one that never had them).
+    /// Change the shared-state facts with `change`, which of the lists adds to the cells alone or
+    /// normalizes them, keeping `None` when they stay empty (so that a summary without them equals
+    /// one that never had them).
     pub(crate) fn change_shared_state(&mut self, change: impl FnOnce(&mut SharedStateFacts)) {
         let mut facts = self.shared_state.take().unwrap_or_default();
         let f = Arc::make_mut(&mut facts);
         change(f);
-        f.normalize();
+        shared_state::sort_once(&mut f.cells);
         if !f.is_empty() {
             self.shared_state = Some(facts);
         }

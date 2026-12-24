@@ -13,6 +13,24 @@ use std::process::Stdio;
 /// it gives (none: `pure`), in the verdict of `heki inspect` and in the reports of a `pure`
 /// boundary over that function alone. `rest` is more configuration.
 fn assert_reasons(name: &str, rest: &str, core: &str, expected: &[(&str, &str)]) -> Project {
+    let p = Project::new(name);
+    assert_reasons_in(&p, rest, core, expected);
+    p
+}
+
+/// [`assert_reasons`] with the file `beside` in the project.
+fn assert_reasons_beside(
+    name: &str,
+    (path, text): (&str, &str),
+    core: &str,
+    expected: &[(&str, &str)],
+) {
+    let p = Project::new(name);
+    p.write(path, text);
+    assert_reasons_in(&p, "", core, expected);
+}
+
+fn assert_reasons_in(p: &Project, rest: &str, core: &str, expected: &[(&str, &str)]) {
     let mut config = String::from("[lint]\nselect = [\"EFF201\"]\n");
     for (function, _) in expected {
         config.push_str(&format!(
@@ -20,11 +38,10 @@ fn assert_reasons(name: &str, rest: &str, core: &str, expected: &[(&str, &str)])
              forbid = [\"pure\"]\n"
         ));
     }
-    let p = Project::new(name);
     p.write("app/__init__.py", "")
         .write("app/core.py", core)
         .write("heki.toml", &format!("{config}\n{rest}"));
-    let functions = inspected(&p);
+    let functions = inspected(p);
     let said: BTreeMap<&str, Vec<&str>> = (functions.iter())
         .map(|f| {
             let because = f["purity"]["because"].as_array().unwrap();
@@ -63,7 +80,6 @@ fn assert_reasons(name: &str, rest: &str, core: &str, expected: &[(&str, &str)])
         })
         .collect();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    p
 }
 
 /// What `heki inspect` says of the functions of `app.core`.
@@ -434,6 +450,9 @@ import json
 import sys
 import threading
 import time
+from contextlib import closing
+
+from playwright.sync_api import Browser
 
 
 class Store:
@@ -483,6 +502,14 @@ async def filters(names):
     return list(filter(slow, names))
 
 
+def closes_later(browser: Browser):
+    return closing(browser)
+
+
+async def makes_a_manager(browser: Browser):
+    return closes_later(browser)
+
+
 if __name__ == "__main__":
     asyncio.run(main())
     called()
@@ -515,10 +542,10 @@ if __name__ == "__main__":
         })
         .collect();
     let expected = [
-        ("EFF101", 52),
-        ("EFF121", 18),
-        ("EFF124", 42),
-        ("MUT204", 59),
+        ("EFF101", 55),
+        ("EFF121", 21),
+        ("EFF124", 45),
+        ("MUT204", 70),
     ];
     assert_eq!(BTreeSet::from_iter(lines), BTreeSet::from(expected));
     assert_eq!(beside, without);
@@ -2058,6 +2085,20 @@ def sets_it_in_a_process():
     multiprocessing.Process(target=sets_a_variable).start()
 
 
+class Named:
+    def __init__(self, name: str):
+        time.sleep(1)
+        os.putenv("KEY", name)
+
+
+def makes_on_threads(pool: ThreadPoolExecutor, names: list[str]):
+    pool.map(Named, names)
+
+
+def makes_in_processes(pool: ProcessPoolExecutor, names: list[str]):
+    pool.map(Named, names)
+
+
 def reads_a_variable():
     return os.getenv("KEY")
 
@@ -2087,6 +2128,11 @@ const HANDED_TO_A_LIBRARY_DOES: &[(&str, &str)] = &[
     ("on_some_executor", "thread_start subprocess"),
     ("sets_a_variable", "writes-environment-variables"),
     ("sets_it_in_a_process", "subprocess"),
+    (
+        "makes_on_threads",
+        "thread_start writes-environment-variables",
+    ),
+    ("makes_in_processes", "subprocess"),
     ("reads_a_variable", "reads-environment"),
     ("reads_it_in_a_process", "subprocess reads-environment"),
 ];
@@ -3066,6 +3112,873 @@ def child():
     );
 }
 
+/// A construction does what the `__new__` of its class does, one it inherits too, whether or not
+/// the class has an `__init__`.
+#[test]
+fn a_construction_does_what_new_does() {
+    let core = r#"from app import kinds
+from app.kinds import Alone, Child, Hands, Loud, Makes, Named, Single
+
+
+def loud(name: str):
+    return Loud(name)
+
+
+def loud_by_module(name: str):
+    return kinds.Loud(name)
+
+
+def alone(names: list[int]):
+    Alone(names)
+
+
+def alone_new():
+    Alone([])
+
+
+def alone_by_name(names: list[int]):
+    Alone(names=names)
+
+
+def child(names: list[int]):
+    Child(names)
+
+
+def hands(plain: list[int]):
+    Hands(plain)
+
+
+def hands_new():
+    Hands([])
+
+
+def makes(name: str):
+    return Makes(name)
+
+
+def named(name: str):
+    return Named(name)
+
+
+def single():
+    return Single()
+
+
+def each(names: list[str]):
+    return list(map(Loud, names))
+
+
+def asks(kind):
+    return kind.noop()
+
+
+def asked():
+    return asks(Loud)
+"#;
+    let kinds = r#"class Loud:
+    def __new__(cls, name: str):
+        print(name)
+        return super().__new__(cls)
+
+    def __init__(self, name: str):
+        self.name = name
+
+
+class Alone:
+    def __new__(cls, names: list[int]):
+        names.append(1)
+        return super().__new__(cls)
+
+
+class Child(Alone):
+    def __init__(self, names: list[int]):
+        self.size = 1
+
+
+class Hands:
+    def __new__(cls, plain: list[int]):
+        return plain
+
+    def __init__(self, plain: list[int]):
+        self.size = 1
+
+
+class Makes:
+    def __new__(cls, name: str):
+        made = super().__new__(cls)
+        made.name = name
+        return made
+
+
+class Named(str):
+    def __new__(cls, name: str):
+        return super().__new__(cls, name.strip())
+
+
+class Single:
+    made = None
+
+    def __new__(cls):
+        if cls.made is None:
+            cls.made = super().__new__(cls)
+        return cls.made
+"#;
+    let expected = &[
+        ("loud", "output"),
+        ("loud_by_module", "output"),
+        ("alone", "mutates-params"),
+        ("alone_new", ""),
+        ("alone_by_name", "mutates-params"),
+        ("child", "mutates-params"),
+        ("hands", "mutates-params"),
+        ("hands_new", ""),
+        ("makes", ""),
+        ("named", ""),
+        ("single", "global-state"),
+        ("each", "output"),
+        ("asks", "unresolved-calls"),
+        ("asked", "unresolved-calls"),
+    ];
+    assert_reasons_beside(
+        "construction_by_new",
+        ("app/kinds.py", kinds),
+        core,
+        expected,
+    );
+}
+
+/// A construction does what the `__call__` of its metaclass does, one a base class names too.
+/// heki does not follow the `type.__call__` that runs from there.
+#[test]
+fn a_construction_does_what_its_metaclass_does() {
+    let core = r#"from app.kinds import Child, Kept, Logged, Plain
+
+
+def logged() -> Logged:
+    return Logged()
+
+
+def child() -> Child:
+    return Child()
+
+
+def kept() -> Kept:
+    return Kept()
+
+
+def plain() -> Plain:
+    return Plain()
+
+
+def each(names: list[str]) -> list[Logged]:
+    return list(map(Logged, names))
+"#;
+    let kinds = r#"class Printing(type):
+    def __call__(cls, *args: object) -> object:
+        print("made")
+        return super().__call__(*args)
+
+
+class Single(type):
+    made: dict[type, object] = {}
+
+    def __call__(cls) -> object:
+        if cls not in cls.made:
+            cls.made[cls] = super().__call__()
+        return cls.made[cls]
+
+
+class Quiet(type):
+    pass
+
+
+class Logged(metaclass=Printing):
+    pass
+
+
+class Child(Logged):
+    pass
+
+
+class Kept(metaclass=Single):
+    pass
+
+
+class Plain(metaclass=Quiet):
+    pass
+"#;
+    let expected = &[
+        ("logged", "output unresolved-calls"),
+        ("child", "output unresolved-calls"),
+        ("kept", "global-state unresolved-calls"),
+        ("plain", ""),
+        ("each", "output unresolved-calls"),
+    ];
+    assert_reasons_beside(
+        "construction_by_metaclass",
+        ("app/kinds.py", kinds),
+        core,
+        expected,
+    );
+}
+
+/// `with closing(thing)` closes the object it hands out, which `nullcontext` only hands out.
+#[test]
+fn a_manager_of_contextlib_hands_out_and_closes_what_it_is_given() {
+    let core = r#"import socket
+from contextlib import aclosing, closing, nullcontext
+
+from app.kinds import Loud, Quiet, Stream
+
+
+def closes(row: Loud) -> None:
+    with closing(row):
+        pass
+
+
+def closes_by_name(row: Loud) -> None:
+    with closing(thing=row):
+        pass
+
+
+async def closes_later(stream: Stream) -> None:
+    async with aclosing(stream):
+        pass
+
+
+def closes_quiet() -> None:
+    with closing(Quiet()):
+        pass
+
+
+def closes_unknown(row) -> None:
+    with closing(row):
+        pass
+
+
+def closes_library(host: str) -> None:
+    with closing(socket.create_connection((host, 80))):
+        pass
+
+
+def changes(row: Quiet) -> None:
+    with closing(row) as same:
+        same.count = 1
+
+
+def changes_new() -> None:
+    with closing(Quiet()) as same:
+        same.count = 1
+
+
+def changes_only(rows: list[int]) -> None:
+    with nullcontext(rows) as same:
+        same.append(1)
+
+
+def closes_nothing() -> None:
+    with nullcontext():
+        pass
+"#;
+    let kinds = r#"class Loud:
+    def close(self) -> None:
+        print("closed")
+
+
+class Quiet:
+    count = 0
+
+    def close(self) -> None:
+        pass
+
+
+class Stream:
+    async def aclose(self) -> None:
+        print("closed")
+"#;
+    let expected = &[
+        ("closes", "output"),
+        ("closes_by_name", "output"),
+        ("closes_later", "output"),
+        ("closes_quiet", ""),
+        ("closes_unknown", "unresolved-calls"),
+        ("closes_library", "net unknown:socket"),
+        ("changes", "mutates-params"),
+        ("changes_new", ""),
+        ("changes_only", "mutates-params unresolved-calls"),
+        ("closes_nothing", ""),
+    ];
+    assert_reasons_beside(
+        "managers_of_contextlib",
+        ("app/kinds.py", kinds),
+        core,
+        expected,
+    );
+}
+
+/// An assignment of a property that stores on its object changes that object, as any other
+/// change of it does.
+#[test]
+fn an_assignment_of_a_property_changes_its_object() {
+    let core = r#"from app.orders import KEPT, Order
+
+
+def typed(order: Order) -> None:
+    order.status = "paid"
+
+
+def untyped(order) -> None:
+    order.status = "paid"
+
+
+def deletes(order: Order) -> None:
+    del order.status
+
+
+def by_method(order: Order) -> None:
+    order.pay()
+
+
+def made() -> Order:
+    order = Order()
+    order.status = "paid"
+    order.pay()
+    return order
+
+
+def kept() -> None:
+    KEPT.status = "paid"
+
+
+def through(orders: list[Order]) -> None:
+    for order in orders:
+        order.status = "paid"
+"#;
+    let orders = r#"class Base:
+    _status = ""
+
+    @property
+    def status(self) -> str:
+        return self._status
+
+    @status.setter
+    def status(self, value: str) -> None:
+        self._status = value
+
+    @status.deleter
+    def status(self) -> None:
+        self._status = ""
+
+
+class Order(Base):
+    def pay(self) -> None:
+        self.status = "paid"
+
+
+KEPT = Order()
+"#;
+    let expected = &[
+        ("typed", "mutates-params"),
+        ("untyped", "mutates-params"),
+        ("deletes", "mutates-params"),
+        ("by_method", "mutates-params"),
+        ("made", ""),
+        ("kept", "global-state"),
+        ("through", "mutates-params"),
+    ];
+    assert_reasons_beside(
+        "assigned_property",
+        ("app/orders.py", orders),
+        core,
+        expected,
+    );
+}
+
+/// Building a model runs its validators, which change what they are handed and what the module
+/// keeps.
+#[test]
+fn a_construction_of_a_model_does_what_its_validators_do() {
+    let core = r#"from app.models import Fixed, Logged, Quiet
+
+
+def logged(name: str):
+    return Logged(name=name)
+
+
+def quiet(name: str):
+    return Quiet(name=name)
+
+
+def fixed(data: dict):
+    return Fixed.model_validate(data)
+"#;
+    let models = r#"from pydantic import BaseModel, field_validator, model_validator
+
+SEEN: list[str] = []
+
+
+class Logged(BaseModel):
+    name: str
+
+    @field_validator("name")
+    @classmethod
+    def check(cls, value: str) -> str:
+        SEEN.append(value)
+        return value
+
+
+class Quiet(BaseModel):
+    name: str
+    size: int = 0
+
+    @field_validator("name")
+    @classmethod
+    def check(cls, value: str) -> str:
+        return value.strip()
+
+    @model_validator(mode="after")
+    def fill(self) -> "Quiet":
+        self.size = len(self.name)
+        return self
+
+
+class Fixed(BaseModel):
+    name: str
+
+    @model_validator(mode="before")
+    @classmethod
+    def fix(cls, data: dict) -> dict:
+        data["name"] = "x"
+        return data
+"#;
+    let expected = &[
+        ("logged", "global-state"),
+        ("quiet", ""),
+        // The dict the validator changes is the caller's, by a way heki does not follow.
+        ("fixed", "global-state"),
+    ];
+    assert_reasons_beside("validated_model", ("app/models.py", models), core, expected);
+}
+
+/// The definitions of a property share its name, so its verdict is that of all of them.
+#[test]
+fn a_property_does_what_its_setter_does() {
+    let core = r#"class Order:
+    @property
+    def tags(self) -> list[str]:
+        return []
+
+    @tags.setter
+    def tags(self, value: list[str]) -> None:
+        value.append("x")
+"#;
+    assert_reasons(
+        "property_setter",
+        "",
+        core,
+        &[("Order.tags", "mutates-params")],
+    );
+}
+
+/// An access of an attribute may run code no call follows: the accessors of a property, which
+/// share one summary, a method of the class for any name, and one of a descriptor. Such a
+/// function is not pure, but for accessors that only read and store an attribute.
+#[test]
+fn an_access_that_runs_code_is_not_judged() {
+    let core = r#"from app.kinds import Base, Built, Changing, Frozen, Hooked, Shadowing, Sub
+
+
+def descriptor_read(b: Built) -> str:
+    return b.loud
+
+
+def descriptor_set() -> None:
+    Built().loud = "a"
+
+
+def built_read(b: Built) -> str:
+    return b.made
+
+
+def built_set() -> None:
+    Built().made = "a"
+
+
+def hook_set() -> None:
+    Hooked().a = 1
+
+
+def hook_get(h: Hooked) -> str:
+    return h.b
+
+
+def hook_bound(h: Hooked) -> str:
+    return h.kept
+
+
+def hook_del() -> None:
+    del Hooked().b
+
+
+def x_read(b: Built) -> str:
+    return b.x
+
+
+def x_set() -> None:
+    Built().x = "a"
+
+
+def x_del() -> None:
+    del Built().x
+
+
+def bare_read(b: Built) -> str:
+    return b.bare
+
+
+def bare_set() -> None:
+    Built().bare = "a"
+
+
+def x_added() -> None:
+    b = Built()
+    b.x += "a"
+
+
+def x_getattr(b: Built) -> str:
+    return getattr(b, "x")
+
+
+def x_setattr() -> None:
+    setattr(Built(), "x", "a")
+
+
+def x_delattr() -> None:
+    delattr(Built(), "x")
+
+
+def quiet_read(b: Built) -> str:
+    return b.quiet
+
+
+def quiet_set() -> None:
+    Built().quiet = "a"
+
+
+def quiet_set_on(b: Built) -> None:
+    b.quiet = "a"
+
+
+def sub_read(b: Base) -> str:
+    return b.y
+
+
+def sub_set() -> None:
+    Sub().y = "a"
+
+
+def either(b: Built | Sub) -> None:
+    b.x
+
+
+def either_runs(b: Built | Sub) -> str:
+    return b.tag
+
+
+def either_unlisted(b: Built | Sub) -> str:
+    return b.other
+
+
+def plain(b: Base) -> str:
+    return b.name
+
+
+def bound_below(b: Base) -> str:
+    return b.tag
+
+
+def bound_below_another() -> str:
+    return Base().tag
+
+
+def filled(c: Changing) -> list[str]:
+    return c.lazy
+
+
+def value_changed(names: list[str]) -> None:
+    Changing().names = names
+
+
+def shared_read(c: Changing) -> list[str]:
+    return c.shared
+
+
+def shadowed_read(s: Shadowing) -> str:
+    return s.loud + s.made
+
+
+def shadowed_set() -> None:
+    Shadowing().loud = "a"
+
+
+def bound_again_below(s: Shadowing) -> str:
+    return s.tag
+
+
+def frozen() -> Frozen:
+    return Frozen("a")
+
+
+def frozen_del() -> None:
+    object.__delattr__(Frozen("a"), "name")
+
+
+def descriptor_set_plainly() -> None:
+    object.__setattr__(Built(), "loud", "a")
+
+
+def x_del_plainly() -> None:
+    object.__delattr__(Built(), "x")
+"#;
+    let kinds = r#"SEEN: list[str] = []
+
+
+class Loud:
+    def __get__(self, obj: object, owner: type) -> str:
+        print("get")
+        return ""
+
+    def __set__(self, obj: object, value: str) -> None:
+        print("set")
+
+
+class Hooked:
+    def __init__(self) -> None:
+        self.kept = ""
+
+    def __setattr__(self, name: str, value: object) -> None:
+        print("set")
+
+    def __getattr__(self, name: str) -> str:
+        print("get")
+        return ""
+
+    def __delattr__(self, name: str) -> None:
+        print("del")
+
+
+class Built:
+    loud = Loud()
+    tag = Loud()
+
+    def _get(self) -> str:
+        print("get")
+        return ""
+
+    def _set(self, value: str) -> None:
+        print("set")
+
+    made = property(_get, _set)
+    other = property(_get, _set)
+
+    @property
+    def x(self) -> str:
+        return ""
+
+    @x.setter
+    def x(self, value: str) -> None:
+        print("set")
+
+    @x.deleter
+    def x(self) -> None:
+        print("del")
+
+    @property
+    def bare(self):
+        return ""
+
+    @bare.setter
+    def bare(self, value):
+        print("set")
+
+    @property
+    def quiet(self) -> str:
+        return self._quiet
+
+    @quiet.setter
+    def quiet(self, value: str) -> None:
+        self._quiet = value
+
+
+class Shadowing(Built):
+    loud = ""
+    made = ""
+    tag = ""
+
+
+class Again(Shadowing):
+    tag = Loud()
+
+
+class Frozen:
+    def __init__(self, name: str) -> None:
+        object.__setattr__(self, "name", name)
+
+    def __setattr__(self, name: str, value: object) -> None:
+        print("set")
+        raise AttributeError(name)
+
+    def __delattr__(self, name: str) -> None:
+        print("del")
+        raise AttributeError(name)
+
+
+class Base:
+    name: str = ""
+    tag: str = ""
+
+    @property
+    def y(self) -> str:
+        return ""
+
+
+class Sub(Base):
+    tag = Loud()
+    other = Loud()
+
+    @property
+    def y(self) -> str:
+        return ""
+
+    @y.setter
+    def y(self, value: str) -> None:
+        print("set")
+
+
+class Changing:
+    @property
+    def lazy(self) -> list[str]:
+        self._lazy = ["a"]
+        return self._lazy
+
+    @lazy.setter
+    def lazy(self, value: list[str]) -> None:
+        self._lazy = value
+
+    @property
+    def names(self) -> list[str]:
+        return self._names
+
+    @names.setter
+    def names(self, value: list[str]) -> None:
+        value.clear()
+        self._names = value
+
+    @property
+    def shared(self) -> list[str]:
+        return SEEN
+
+    @shared.setter
+    def shared(self, value: list[str]) -> None:
+        self._shared = value
+"#;
+    let open = "unresolved-calls";
+    let expected = &[
+        ("descriptor_read", open),
+        ("descriptor_set", open),
+        ("built_read", open),
+        ("built_set", open),
+        ("hook_set", open),
+        ("hook_get", open),
+        ("hook_bound", ""),
+        ("hook_del", open),
+        ("x_read", open),
+        ("x_set", open),
+        ("x_del", open),
+        ("bare_read", open),
+        ("bare_set", open),
+        ("x_added", open),
+        ("x_getattr", open),
+        ("x_setattr", open),
+        ("x_delattr", open),
+        ("quiet_read", ""),
+        ("quiet_set", ""),
+        ("quiet_set_on", "mutates-params"),
+        ("sub_read", open),
+        ("sub_set", open),
+        ("either", open),
+        ("either_runs", open),
+        ("either_unlisted", open),
+        ("plain", ""),
+        ("bound_below", open),
+        ("bound_below_another", ""),
+        ("filled", open),
+        ("value_changed", open),
+        ("shared_read", open),
+        ("shadowed_read", ""),
+        ("shadowed_set", ""),
+        ("bound_again_below", open),
+        ("frozen", ""),
+        ("frozen_del", ""),
+        ("descriptor_set_plainly", open),
+        ("x_del_plainly", open),
+    ];
+    assert_reasons_beside("access_runs_code", ("app/kinds.py", kinds), core, expected);
+}
+
+/// The accessors of a property are judged by what the boundary forbids: what they do besides, what
+/// another boundary asks for, and an entry that allows them, change nothing.
+#[test]
+fn an_accessor_is_judged_by_the_tokens_of_its_boundary() {
+    let p = Project::new("access_tokens");
+    p.write("app/__init__.py", "").write(
+        "app/core.py",
+        r#"import time
+
+LAST = {}
+
+
+class Order:
+    @property
+    def note(self) -> str:
+        return self._note
+
+    @note.setter
+    def note(self, value: str) -> None:
+        LAST["note"] = value
+        LAST["at"] = time.monotonic()
+        self._note = value
+
+
+def notes(order: Order) -> None:
+    order.note = "a"
+"#,
+    );
+    let check = |rest: &str| {
+        p.write(
+            "heki.toml",
+            &format!(
+                "[lint]\nselect = [\"EFF201\"]\n\n[[effect-boundaries]]\nname = \"b\"\nscopes = [\"app.core.notes\"]\n\
+                 unresolved = \"report\"\nunused-allowances = \"warning\"\n{rest}"
+            ),
+        );
+        let (_, stdout, stderr) = p.check(&["--output-format", "concise"]);
+        let reports = stdout.lines().filter(|l| l.contains("EFF201")).count();
+        (reports, stderr.contains("allowed no access"))
+    };
+    let other =
+        "\n[[effect-boundaries]]\nname = \"o\"\nscopes = [\"app.other.*\"]\nforbid = [\"pure\"]\n";
+    let allows = "allow-calls = [\"app.core.Order.note\"]\n";
+    for (tokens, reports) in [("io", 0), ("global-state", 1), ("nondeterminism", 1)] {
+        let forbid = format!("forbid = [\"{tokens}\"]\n");
+        assert_eq!(check(&forbid), (reports, false), "{tokens}");
+        let beside = check(&format!("{forbid}{other}"));
+        assert_eq!(beside, (reports, false), "{tokens}");
+        let allowed = check(&format!("{forbid}{allows}"));
+        assert_eq!(allowed, (0, reports == 0), "{tokens}");
+    }
+}
+
 /// A library function hands out the objects of the arguments that hold data: no start of a
 /// count, no limit of a wait.
 #[test]
@@ -3898,4 +4811,282 @@ def on_a_thread_with(options):
             ("on_a_thread_with", "global-state thread_start"),
         ],
     );
+}
+
+/// A loop, a comprehension, a `yield from`, an `await` and an `async with` do what the methods of
+/// their value do that Python runs for them, with the steps of the iterator `__iter__` returns, on
+/// each class of the project the value may be of.
+#[test]
+fn a_loop_does_what_the_methods_of_its_value_do() {
+    let kinds = r#"from collections.abc import Iterator
+
+
+class Rows:
+    def __iter__(self) -> Iterator[int]:
+        print("x")
+        yield 1
+
+
+class Items:
+    def __getitem__(self, at: int) -> int:
+        print("x")
+        return at
+
+
+class Steps:
+    def __next__(self) -> int:
+        print("x")
+        return 0
+
+    async def __anext__(self) -> int:
+        print("x")
+        return 0
+
+
+class Stepped:
+    def __iter__(self) -> Steps:
+        return Steps()
+
+    def __aiter__(self) -> Steps:
+        return Steps()
+
+
+class Own:
+    def __iter__(self) -> "Own":
+        return self
+
+    def __next__(self) -> int:
+        self.at = 1
+        return 0
+
+
+class Quiet:
+    def __iter__(self) -> Iterator[int]:
+        return iter([1])
+
+
+class Later:
+    def __await__(self) -> Iterator[None]:
+        print("x")
+        yield
+
+
+class Session:
+    async def __aenter__(self) -> "Session":
+        print("x")
+        return self
+
+    async def __aexit__(self, *error: object) -> None:
+        pass
+
+
+class Left:
+    async def __aenter__(self) -> "Left":
+        return self
+
+    async def __aexit__(self, *error: object) -> None:
+        print("x")
+
+
+class Many:
+    def __iter__(self) -> Iterator[int]:
+        print("x")
+        return iter([1])
+
+
+class Many0(Many):
+    def __iter__(self) -> Iterator[int]:
+        return iter([0])
+
+
+class Many1(Many):
+    def __iter__(self) -> Iterator[int]:
+        return iter([1])
+
+
+class Many2(Many):
+    def __iter__(self) -> Iterator[int]:
+        return iter([2])
+
+
+class Many3(Many):
+    def __iter__(self) -> Iterator[int]:
+        return iter([3])
+
+
+class Many4(Many):
+    def __iter__(self) -> Iterator[int]:
+        return iter([4])
+
+
+class Many5(Many):
+    def __iter__(self) -> Iterator[int]:
+        return iter([5])
+
+
+class Many6(Many):
+    def __iter__(self) -> Iterator[int]:
+        return iter([6])
+
+
+class Many7(Many):
+    def __iter__(self) -> Iterator[int]:
+        return iter([7])
+
+
+class Many8(Many):
+    def __iter__(self) -> Iterator[int]:
+        return iter([8])
+"#;
+    let core = r#"from collections.abc import Iterator
+
+from app.kinds import Items, Later, Left, Many, Own, Quiet, Rows, Session, Stepped
+
+
+def loops(a: Rows) -> None:
+    for _ in a:
+        pass
+
+
+def comprehended(a: Rows) -> list[int]:
+    return [n for n in a]
+
+
+def generated(a: Rows) -> int:
+    return sum(n for n in a)
+
+
+def yielded(a: Rows) -> Iterator[int]:
+    yield from a
+
+
+def nested(a: list[Rows]) -> list[int]:
+    return [n for rows in a for n in rows]
+
+
+def by_items(a: Items) -> None:
+    for _ in a:
+        pass
+
+
+def items_yielded(a: Items) -> Iterator[int]:
+    yield from a
+
+
+def one_of_a_union(a: Rows | list[int]) -> None:
+    for _ in a:
+        pass
+
+
+def maybe(a: Rows | None) -> list[int]:
+    return [] if a is None else [n for n in a]
+
+
+def stepped(a: Stepped) -> None:
+    for _ in a:
+        pass
+
+
+def steps_itself(a: Own) -> None:
+    for _ in a:
+        pass
+
+
+def steps_new() -> None:
+    for _ in Own():
+        pass
+
+
+def quiet(a: Quiet) -> list[int]:
+    return [n for n in a]
+
+
+def many(a: Many) -> list[int]:
+    return [n for n in a]
+
+
+def plain(a: list[int]) -> int:
+    return sum(n for n in a)
+
+
+async def waits(a: Later) -> None:
+    await a
+
+
+async def enters(a: Session) -> None:
+    async with a:
+        pass
+
+
+async def leaves(a: Left) -> None:
+    async with a:
+        pass
+
+
+async def async_loop(a: Stepped) -> None:
+    async for _ in a:
+        pass
+
+
+async def async_comprehended(a: Stepped) -> list[int]:
+    return [n async for n in a]
+"#;
+    let expected = &[
+        ("loops", "output"),
+        ("comprehended", "output"),
+        ("generated", "output"),
+        ("yielded", "output"),
+        ("nested", "output"),
+        ("by_items", "output"),
+        ("items_yielded", "output"),
+        ("one_of_a_union", "output"),
+        ("maybe", "output"),
+        ("stepped", "output"),
+        ("steps_itself", "mutates-params"),
+        ("steps_new", ""),
+        ("quiet", ""),
+        ("many", "unresolved-calls"),
+        ("plain", ""),
+        ("waits", "output"),
+        ("enters", "output"),
+        ("leaves", "output"),
+        ("async_loop", "output"),
+        ("async_comprehended", "output"),
+    ];
+    assert_reasons_beside("loops_run", ("app/kinds.py", kinds), core, expected);
+}
+
+/// An access a boundary cannot judge is no call for `heki recommend`, whose counts of blind
+/// calls stay what they are without the boundary.
+#[test]
+fn an_access_that_runs_code_is_no_blind_call_of_the_recommendations() {
+    let p = Project::new("access_no_blind_call");
+    p.write(
+        "app.py",
+        r#"class Order:
+    @property
+    def note(self) -> str:
+        return ""
+
+    @note.setter
+    def note(self, value: str) -> None:
+        print("set")
+
+
+def assigns(order: Order, run) -> None:
+    order.note = "paid"
+    run()
+"#,
+    );
+    let blind = |config: &str| {
+        p.write("heki.toml", config);
+        let (code, out, err) = p.heki(&["dump-recommend-facts", "."]);
+        assert_eq!(code, 0, "{out}\n{err}");
+        serde_json::from_str::<Value>(&out).unwrap()["blind_spots"].take()
+    };
+    let without = blind("");
+    assert_eq!(without["totals"]["unresolved"]["calls"], 1, "{without:#}");
+    let boundary =
+        "[[effect-boundaries]]\nname = \"b\"\nscopes = [\"app.*\"]\nforbid = [\"pure\"]\n";
+    assert_eq!(blind(boundary), without);
 }

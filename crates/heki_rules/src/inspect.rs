@@ -1227,7 +1227,9 @@ pub struct InspectQuery<'q> {
 
 const ASSUMES: &[&str] = &[
     "standard-library functions without an entry in the ecosystem catalog have no effects, but in modules that do I/O",
-    "a change of a library's own state, or of an object a library call returns, is not seen",
+    "a change of a library's own state, of an object a library call returns, or made through a new object that keeps an older one, is not seen",
+    "an attribute of an object of unknown class, or one named at run time, runs no code",
+    "a special method that an operator, a conversion, a hash or an ordering runs, or a builtin on its arguments, is not seen",
 ];
 const TYPED_WRITES_NEED: &str =
     "an ownership contract, MUT108, MUT112, or MUT120 propagates writes to other objects";

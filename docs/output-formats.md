@@ -159,7 +159,9 @@ without `sites` stands for one site. A call has:
   of a function whose body heki does not model (`eval`, a body too large), `unmodeled-body`. For
   one only a stub declares, `stub-body`. A scope function whose own body is one of these is
   listed at its definition, as its own `function` and `callee`. For a method no project class
-  implements, `unimplemented-method`. A report of the token `unknown` (`<boundary>:unknown:<library>`)
+  implements, `unimplemented-method`. For an access of an attribute that runs code heki does not
+  follow (a property with a setter), `attribute-access`, with the attribute as `callee`. A report
+  of the token `unknown` (`<boundary>:unknown:<library>`)
   lists its calls the same way, with the reason `uncatalogued`.
 - `parameter`: the parameter a reason is about (`unannotated-parameter`, `lambda-parameter`, `unpassed-lambda-parameter`, `unresolved-annotation`),
   else `null`.

@@ -690,7 +690,8 @@ A generator's body runs where it is iterated:
 - A coroutine runs where it is awaited; one only scheduled (`asyncio.create_task`) is checked on
   its own.
 - Iterating an object runs its class's `__iter__` only for classes the catalog lists (a
-  SQLAlchemy `Query`). The `__iter__` methods of project classes are not followed.
+  SQLAlchemy `Query`). Only effect boundaries follow the `__iter__` of a project class, and only
+  in a loop, a comprehension or a `yield from`.
 
 ### Guards
 

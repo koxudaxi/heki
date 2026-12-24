@@ -1,11 +1,14 @@
 //! Which function an assignment or a deletion of a property runs, as the class body installs it.
 //! What the function writes is in its summary ([`crate::TypedFieldWriteSite::accessor`]).
 
-use super::{Asker, DeclKeys, KeyKind, ProjectDecls, decorator_parts};
+use super::{
+    Asker, CHA_CANDIDATE_LIMIT, DeclKeys, KeyKind, ProjectDecls, TypeCtx, Val, decorator_parts,
+};
 use crate::{FileSummary, FuncKey};
 use heki_ir::{FunctionKind, IrFunction};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// What an assignment (`obj.x = v`) or a deletion (`del obj.x`) of a property runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -27,6 +30,45 @@ pub(super) fn added_by(decorator: &str) -> Option<(&str, Option<Accessor>)> {
         "setter" => Some((property, Some(Accessor::Setter))),
         "deleter" => Some((property, Some(Accessor::Deleter))),
         _ => None,
+    }
+}
+
+/// The functions an access may run ([`TypeCtx::run_by`]).
+pub(crate) type Runs = Arc<[FuncKey]>;
+
+/// An access the code `asker` names makes of an instance of a class or, but where it is one of
+/// that class `exact`, of a subclass; `past` the class itself, as `super()` does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct AccessOn {
+    access: AttrAccess,
+    past: bool,
+    exact: bool,
+    asker: Asker,
+}
+
+/// What code does with an attribute of an object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum AttrAccess {
+    Read,
+    Store,
+    Delete,
+    /// `object.__setattr__(obj, name, value)`, which runs no `__setattr__` of the object's class.
+    PlainStore,
+    /// `object.__delattr__(obj, name)`.
+    PlainDelete,
+}
+
+impl AttrAccess {
+    /// The methods of the object's class that run for any name, and the one of an object its
+    /// class binds to the name.
+    fn methods(self) -> (&'static [&'static str], &'static str) {
+        match self {
+            Self::Read => (&["__getattribute__", "__getattr__"], "__get__"),
+            Self::Store => (&["__setattr__"], "__set__"),
+            Self::Delete => (&["__delattr__"], "__delete__"),
+            Self::PlainStore => (&[], "__set__"),
+            Self::PlainDelete => (&[], "__delete__"),
+        }
     }
 }
 
@@ -106,5 +148,114 @@ impl ProjectDecls {
             }
         }
         None
+    }
+
+    /// The code besides the getters of [`Self::property_targets`] that an access of `attr` on an
+    /// instance of `class` may run ([`TypeCtx::run_by`]), kept: every access asks, and the
+    /// answer walks the subclasses of the class.
+    fn access_runs(&self, (class, attr): (&str, &str), how: AccessOn) -> Option<Runs> {
+        let class = self.canonical(class);
+        if !self.is_project_class(&class) {
+            return None;
+        }
+        let key = (class.clone(), attr.to_owned(), how);
+        self.kept(&self.kept_instances.runs, key, || {
+            let AccessOn {
+                access,
+                past,
+                exact,
+                asker,
+            } = how;
+            let overrides = (!past && !exact).then_some(asker);
+            let named = |name: &str, keep: &dyn Fn(&FuncKey) -> bool| {
+                self.definitions(&class, name, past, overrides, keep)
+            };
+            let (hooks, method) = access.methods();
+            let mut run = named(attr, &|k| self.shares_summary(k, access));
+            for hook in hooks {
+                // It runs for a name nothing binds.
+                if *hook != "__getattr__" || self.attr_read(&class, attr).binders.is_empty() {
+                    run.extend(named(hook, &|_| true));
+                }
+            }
+            // What the first class along the MRO that binds the name makes of it, on each class
+            // the object may be of.
+            let of = overrides.map_or_else(Vec::new, |asker| self.subclasses_of(&class, asker));
+            let binder = |c: &String| {
+                let line = self.mro(c);
+                (line.iter().skip(usize::from(past)))
+                    .find(|c| self.class(c).is_some_and(|d| d.body_binds(attr)))
+                    .cloned()
+            };
+            let binders: BTreeSet<String> =
+                (of.iter().chain([&class])).filter_map(binder).collect();
+            let called = |c: &String| self.class(c)?.named_attrs.get(attr)?.body_call.as_deref();
+            let bound = binders.iter().filter_map(called).map(|c| self.canonical(c));
+            run.extend(bound.filter_map(|c| self.mro_definition(&c, method, false)));
+            // `x = property(get, set)`: heki does not know the functions.
+            let made = binders.iter().any(|c| {
+                (self.class(c)).is_some_and(|d| d.properties.contains(attr))
+                    && self.own_method(c, attr).is_none()
+            });
+            if made || run.len() > CHA_CANDIDATE_LIMIT {
+                return Some(Runs::default());
+            }
+            (!run.is_empty()).then(|| run.into())
+        })
+    }
+
+    /// Whether the property `key` has a setter or a deleter, whose facts are in one summary with
+    /// its getter's, and `access` of it runs one of them.
+    fn shares_summary(&self, key: &FuncKey, access: AttrAccess) -> bool {
+        self.read(|k| k.note(KeyKind::PropertyName, &key.fqn()));
+        let sparse = (self.module(&key.module)).and_then(|m| m.sparse.as_deref());
+        let installed = sparse.and_then(|s| s.accessors.get(&key.qualname));
+        installed.is_some_and(|installed| match access {
+            AttrAccess::Read => true,
+            AttrAccess::Store | AttrAccess::PlainStore => {
+                installed[Accessor::Setter as usize] != Installed::Nowhere
+            }
+            AttrAccess::Delete | AttrAccess::PlainDelete => {
+                installed[Accessor::Deleter as usize] != Installed::Nowhere
+            }
+        })
+    }
+}
+
+impl TypeCtx<'_> {
+    /// The functions of the project that an access of `attr` on what `value` holds may run and
+    /// no call follows: the accessors of a property that share one summary, the methods of a
+    /// class that run for any name, and those of a descriptor. Empty where heki does not list
+    /// them (`property(...)`, more than [`CHA_CANDIDATE_LIMIT`]), and `None` when it runs none.
+    pub(crate) fn run_by(
+        &self,
+        value: Option<&Val>,
+        attr: &str,
+        access: AttrAccess,
+    ) -> Option<Runs> {
+        let value = value.map(Val::closed);
+        let of = |class: &str, past: bool, exact: bool| {
+            let asker = self.asker();
+            let how = AccessOn {
+                access,
+                past,
+                exact,
+                asker,
+            };
+            (self.project).access_runs((class, attr), how)
+        };
+        if let Some(classes) = self.dispatch_classes(value) {
+            let mut all: Vec<Runs> = classes.iter().filter_map(|c| of(c, false, false)).collect();
+            return match all.len() {
+                0 | 1 => all.pop(),
+                _ if all.iter().any(|runs| runs.is_empty()) => Some(Runs::default()),
+                _ => Some(all.concat().into()),
+            };
+        }
+        match value? {
+            Val::Inst(class, reach) => of(class, false, reach.is_exact()),
+            Val::Super(class) => of(class, true, false),
+            _ => None,
+        }
     }
 }

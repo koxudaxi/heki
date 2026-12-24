@@ -2176,7 +2176,13 @@ impl Workspace {
                 .chain(ecosystem.1.keys())
                 .filter(|k| ecosystem.0.get(*k) != ecosystem.1.get(*k))
                 .collect();
-            affected.extend(self.above_files(&calling_differently));
+            // So do those above an access of an attribute that runs a function changed.
+            let run = (update.changed.iter().chain(changed.iter().copied()))
+                .chain(calling_differently.iter().copied());
+            let accessing = self.index.accessing(&run.collect());
+            let files = accessing.iter().filter_map(|k| self.index.file_of(k));
+            affected.extend(files.map(Path::to_path_buf));
+            affected.extend(self.above_files(&[calling_differently, accessing].concat()));
         }
         // A `MUT108` / `MUT110` call chain ends at the first function whose own body makes the
         // change and walks the calls of the functions before it: when a function moves the

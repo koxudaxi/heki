@@ -35,6 +35,7 @@ use crate::readonly::{
     self, ContainerKind, ContractSharing, Derivation, ItemFlow, ProtectedReturn, ResultCache,
     ReturnStep, ReturnedItems, container_mutator,
 };
+use crate::resolver::accessors::AttrAccess;
 use crate::resolver::stores::{self, AttrName};
 use crate::resolver::{
     self, Alternative, AttrStore, Callee, Constructor, DeclKeys, FunctionDecl, HandedPart,
@@ -79,6 +80,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod accesses;
 mod calls;
 mod computed_names;
 mod entries;
@@ -90,6 +92,7 @@ mod library_calls;
 mod object_steps;
 mod objects;
 mod patch_undos;
+mod protocols;
 mod reads;
 mod references;
 mod result_caches;
@@ -630,7 +633,7 @@ fn extract_module(
         if let Some(s) = file.local_functions.get_mut(key)
             && s.shared_state.is_some()
         {
-            Arc::make_mut(s).change_shared_state(|_| {});
+            Arc::make_mut(s).change_shared_state(SharedStateFacts::normalize);
         }
     }
     for argument in &lambda_arguments {
@@ -949,7 +952,7 @@ fn join_imported(into: &mut EffectSummary, other: Option<&crate::imports::Import
 /// each.
 fn add_state_changes(into: &mut EffectSummary, other: Option<&SharedStateFacts>) {
     if append_state_changes(into, other) {
-        into.change_shared_state(|_| {});
+        into.change_shared_state(SharedStateFacts::normalize);
     }
 }
 
@@ -2106,6 +2109,8 @@ struct Extractor<'a> {
     unawaited: Vec<UnawaitedHandoff>,
     /// The function's sites of [`FileSummary::callbacks`].
     callbacks: Vec<CallSite>,
+    /// The calls made now are kept beside the others ([`Self::apart`]).
+    beside: bool,
     /// The arguments of the function's calls whose functions a scope of an effect boundary
     /// selects ([`Extracted::passed_functions`]).
     passed_values: Vec<VarId>,
@@ -2644,6 +2649,7 @@ impl<'a> Extractor<'a> {
             import_handlers: OnceCell::new(),
             unawaited: Vec::new(),
             callbacks: Vec::new(),
+            beside: false,
             passed_values: Vec::new(),
             forwarding: false,
             pending_starts: Vec::new(),
@@ -4711,6 +4717,9 @@ impl<'a> Extractor<'a> {
                     .chain(std::mem::take(&mut self.pending_methods));
                 let calls = self.implicit_calls_at(bb.id, Some(&inst.kind), methods, inst.span);
                 self.make_implicit_calls(calls);
+                for (callee, call) in self.protocol_calls(bb.id, &inst.kind, inst.span) {
+                    self.apart(|s| s.call(bb.id, &callee, &call));
+                }
             }
             if let (Some(end), Some(span)) = (bb.end_special_methods(), bb.term_span) {
                 self.pos = (bb.id, bb.insts.len());
@@ -8590,6 +8599,7 @@ impl<'a> Extractor<'a> {
                 ..
             } => self.change_cell(name, true, span),
             InstKind::AttrStore { obj, attr, value } => {
+                self.note_access(*obj, attr, AttrAccess::Store, span);
                 if self.may_change_before_store(*value) {
                     let owner = self.owner_of(*obj);
                     self.write_owner_attr(owner, attr, WriteKind::DirectAttr, span);
@@ -8599,6 +8609,7 @@ impl<'a> Extractor<'a> {
                 self.note_escape(*value);
             }
             InstKind::AttrDelete { obj, attr } => {
+                self.note_access(*obj, attr, AttrAccess::Delete, span);
                 if self.is_own_instance(self.self_vars.contains(obj), self.param_alias.get(obj)) {
                     self.summary.invalidates_cached.insert(attr.clone());
                 }
@@ -9454,7 +9465,7 @@ impl<'a> Extractor<'a> {
     /// it is a call at `span` (`for row in session.query(User):` runs the query,
     /// `with fsspec.open(path):` opens the file; `__aenter__`, awaited, when an `async with`
     /// enters it). [`Self::implicit_calls_at`] follows a project class's `__enter__` and
-    /// `__exit__`. Its iteration and asynchronous protocols are not followed. `by` as for
+    /// `__exit__`, [`protocols`] its iteration and asynchronous protocols. `by` as for
     /// [`Self::external_call`]. An open value ([`Val::Open`]) is read as the value it holds, which
     /// it may not be, so the call through it is not complete.
     fn protocol_call(
@@ -9763,6 +9774,7 @@ impl<'a> Extractor<'a> {
         attr: &str,
         span: Span,
     ) {
+        self.note_access(obj, attr, AttrAccess::Read, span);
         let callee = self.cx.resolve_attr_load(self.val(obj), attr);
         if matches!(callee, None | Some(Callee::TooMany(_))) {
             self.declared_call(obj, &[attr], span, Declared::Getter);
@@ -11497,6 +11509,11 @@ impl<'a> Extractor<'a> {
         if self.one_of.is_none() && !matches!(callee, Callee::Project(..)) {
             self.called_by_declaration(name, call);
         }
+        let built = (call.constructs.as_deref()).map(|class| self.calls_of_new(class, call));
+        let closed = self.call_of_close(bb, &callee, call);
+        for (callee, call) in self.noted(bb, built.into_iter().flatten().chain(closed)) {
+            self.apart(|s| s.call(bb, &callee, &call));
+        }
         let sites_before = self.sites.len();
         let made = self.call(bb, &callee, call);
         if self.sites.len() > sites_before {
@@ -11987,9 +12004,7 @@ impl<'a> Extractor<'a> {
                     self.unawaited_handoff(bb, symbol, call);
                 }
                 if let Some(kept) = self.kept_callable(symbol, call) {
-                    self.apart(|s| {
-                        s.handed_callable(bb, Handing::Kept(symbol, &kept), call);
-                    });
+                    self.apart(|s| s.handed_callable(bb, Handing::Kept(symbol, &kept), call));
                 } else {
                     self.handed_callable(bb, Handing::Api(symbol), call);
                 }
@@ -12926,7 +12941,8 @@ impl<'a> Extractor<'a> {
     /// when calling it runs its bodies (no generator function, no `async def` the callee does not
     /// await; a function an offloading decorator runs on a worker gets the worker's site). A
     /// callable run per item takes the items as its arguments (`Self::passed_items`). A class run
-    /// per item or handed to a project function constructs objects there, which is not modeled.
+    /// per item or handed to a project function constructs objects there, which only a contract
+    /// follows ([`Self::unseen_construction`]).
     /// Returns the site and whether it names every function the value can be.
     fn handed_callable(
         &mut self,
@@ -13007,19 +13023,33 @@ impl<'a> Extractor<'a> {
             .then(|| self.partial(callable))
             .flatten();
         let target = partial.as_ref().map_or(callable, |p| p.callable);
-        // A class run per item, or handed to a project function, constructs objects there: what
-        // the call returns is not the new object, and that construction is not modeled. The
-        // facts of a lambda that shares its name are those of every lambda of the name.
-        if (per_item.is_some() || runner == Runner::Helper)
-            && (self.class_called(target).is_some() || self.shares_its_name(target))
-        {
-            return None;
+        let worker = party.or_else(|| Some(self.offload_target(worker_entry?, &call.passed())));
+        // A class run per item, or handed to a project function that calls it, constructs objects
+        // there: what the call returns is not the new object, and only a contract follows that
+        // construction, of arguments heki does not see. The facts of a lambda that shares its
+        // name are those of every lambda of the name.
+        if per_item.is_some() || runner == Runner::Helper {
+            let class = self.class_called(target);
+            let lambda = self.shares_its_name(target);
+            if let Some(class) = class.as_ref().filter(|_| !never_runs && member.is_none()) {
+                let first = self.callbacks.len();
+                let calls = self.unseen_construction((target, class), call);
+                for (callee, call) in self.noted(bb, calls) {
+                    self.apart(|s| s.call(bb, &callee, &call));
+                }
+                if let Some(target) = worker {
+                    let sites = self.callbacks[first..].chunks_mut(1);
+                    sites.for_each(|site| run_on_worker(site, target, false));
+                }
+            }
+            if class.is_some() || lambda {
+                return None;
+            }
         }
         let (callee, recv_var) = match member {
             Some(name) => (self.module_function(callable, name)?, Some(callable)),
             None => self.callable_callee(target),
         };
-        let worker = party.or_else(|| Some(self.offload_target(worker_entry?, &call.passed())));
         // A getter takes one argument. A multi-input map passes all its items together,
         // and an accumulator or an unpacked item is not the item itself.
         if let (Some(per_item), Callee::External(symbol)) = (&per_item, &callee)
@@ -15302,7 +15332,9 @@ impl<'a> Extractor<'a> {
     /// makes it, whose targets are then complete when the instruction's are
     /// ([`Self::targets_complete`]).
     fn external_call(&mut self, symbol: String, passed: Passed<'_>, made: LibraryCall) {
-        let (by, is_awaited, (bb, span)) = (made.by, made.is_awaited, made.at);
+        // The default rules read no call kept beside the others.
+        let by = if self.beside { MadeBy::Api } else { made.by };
+        let (is_awaited, (bb, span)) = (made.is_awaited, made.at);
         let (own, args) = (by == MadeBy::Instruction, passed.args);
         // What the default rules read of a call (a write by name, a patch, a wait) is the API's
         // when one makes it.
@@ -15352,6 +15384,13 @@ impl<'a> Extractor<'a> {
             if self.refused(&symbol, *obj, &name) {
                 return;
             }
+            if let AttrName::Named(attr) = &name {
+                let access = match symbol.as_str() {
+                    "builtins.setattr" => AttrAccess::Store,
+                    _ => AttrAccess::PlainStore,
+                };
+                self.note_access(*obj, attr, access, span);
+            }
             let owner = self.owner_of(*obj);
             let name = (&name, args.get(1).copied());
             self.write_named(owner, name, false, WriteKind::SetAttr, span);
@@ -15362,6 +15401,13 @@ impl<'a> Extractor<'a> {
             let name = args.get(1).map_or(AttrName::Unknown, |a| self.key_name(*a));
             if self.refused(&symbol, *obj, &name) {
                 return;
+            }
+            if let AttrName::Named(attr) = &name {
+                let access = match symbol.as_str() {
+                    "builtins.delattr" => AttrAccess::Delete,
+                    _ => AttrAccess::PlainDelete,
+                };
+                self.note_access(*obj, attr, access, span);
             }
             let owner = self.owner_of(*obj);
             let name = (&name, args.get(1).copied());

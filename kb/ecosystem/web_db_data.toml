@@ -273,20 +273,24 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "pydantic.v1.BaseModel"
 aliases = ["pydantic.v1.main.BaseModel"]
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pydantic.v1.BaseModel.parse_obj"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pydantic.v1.BaseModel.parse_raw"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pydantic.v1.BaseModel.parse_file"
+effects = ["fs"]
 return_type = "Self"
 opaque_to_layer3 = true
 
@@ -4868,6 +4872,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlmodel.Session.query"
+effects = []
 return_type = "sqlalchemy.orm.Query[$0()]"
 cases = [{ arg = 1, passed = true, return_type = "sqlalchemy.orm.Query" }]
 opaque_to_layer3 = true

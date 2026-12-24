@@ -4966,11 +4966,19 @@ fn steps_whose_objects() -> Vec<Step> {
     const ROWS: &str = "from pkg.obj_table import Table\n\n\nclass Rows(Table):\n    def __init__(self):\n        self.rows = []\n";
     const PUT: &str =
         "from pkg.obj_table import Table\n\n\ndef put(table: Table):\n    table.rows.append(1)\n";
+    const MADE: &str = "SEEN = []\n\n\nclass Base:\n    def __new__(cls, name):\n        SEEN.append(name)\n        return super().__new__(cls)\n\n\nclass Order(Base):\n    pass\n";
+    const BY_META: &str = "from pkg.obj_meta import Meta\n\n\nclass Base(metaclass=Meta):\n    pass\n\n\nclass Order(Base):\n    pass\n";
+    const ITEMS: &str = "class Base:\n    pass\n\n\nclass Order(Base):\n    pass\n";
+    const ITERATED: &str = "SEEN = []\n\n\nclass Base:\n    def __iter__(self):\n        SEEN.append(1)\n        yield 1\n\n\nclass Order(Base):\n    pass\n";
+    const LOOP: &str =
+        "from pkg.obj_made import Order\n\n\ndef make():\n    for _ in Order():\n        pass\n";
+    const META: &str = "SEEN = []\n\n\nclass Meta(type):\n    def __call__(cls, *args):\n        SEEN.append(args)\n        return super().__call__(*args)\n";
+    const MAKE: &str = "from pkg.obj_made import Order\n\n\ndef make():\n    return Order(\"a\")\n";
     const RUNS: Reported = &[(5, "EFF201")];
     const MARKS: Reported = &[(6, "EFF201")];
     const HANDS: Reported = &[(7, "EFF201")];
     let config = format!(
-        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"state\"\nscopes = [\"pkg.obj_use.*\", \"pkg.obj_run.*\", \"pkg.obj_mark.*\", \"pkg.obj_hand.*\", \"pkg.obj_put.*\"]\nforbid = [\"global-state\"]\n"
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"state\"\nscopes = [\"pkg.obj_use.*\", \"pkg.obj_run.*\", \"pkg.obj_mark.*\", \"pkg.obj_hand.*\", \"pkg.obj_put.*\", \"pkg.obj_make.*\"]\nforbid = [\"global-state\"]\n"
     );
     let create = |rel: &'static str, text: &str| Action::Create(rel, text.to_owned());
     let changes = LEAF.replace("b[0]", "a[0]");
@@ -5095,8 +5103,55 @@ fn steps_whose_objects() -> Vec<Step> {
         )
         .reported("pkg/obj_put.py", &[]),
         Step::new(
+            "a construction runs the `__new__` of a base in another file",
+            vec![
+                create("pkg/obj_made.py", MADE),
+                create("pkg/obj_make.py", MAKE),
+            ],
+        )
+        .reported("pkg/obj_make.py", RUNS),
+        Step::new(
+            "`__new__` changes nothing the module keeps",
+            vec![save(
+                "pkg/obj_made.py",
+                &MADE.replace("SEEN.append(name)", "len(name)"),
+            )],
+        )
+        .reported("pkg/obj_make.py", &[]),
+        Step::new("it does again", vec![save("pkg/obj_made.py", MADE)])
+            .reported("pkg/obj_make.py", RUNS),
+        Step::new(
+            "the base names a metaclass of a third file, which defines no `__call__`",
+            vec![
+                create("pkg/obj_meta.py", "class Meta(type):\n    pass\n"),
+                save("pkg/obj_made.py", BY_META),
+            ],
+        )
+        .reported("pkg/obj_make.py", &[]),
+        Step::new(
+            "the metaclass gets a `__call__` that changes a list its module keeps",
+            vec![save("pkg/obj_meta.py", META)],
+        )
+        .reported("pkg/obj_make.py", RUNS),
+        Step::new(
+            "the function iterates an object whose base in another file has no `__iter__`",
+            vec![
+                save("pkg/obj_made.py", ITEMS),
+                save("pkg/obj_make.py", LOOP),
+            ],
+        )
+        .reported("pkg/obj_make.py", &[]),
+        Step::new(
+            "the base gets an `__iter__` that changes a list its module keeps",
+            vec![save("pkg/obj_made.py", ITERATED)],
+        )
+        .reported("pkg/obj_make.py", RUNS),
+        Step::new(
             "the files and the contracts are restored",
             vec![
+                Action::Delete("pkg/obj_make.py"),
+                Action::Delete("pkg/obj_made.py"),
+                Action::Delete("pkg/obj_meta.py"),
                 Action::Delete("pkg/obj_rows.py"),
                 Action::Delete("pkg/obj_put.py"),
                 Action::Delete("pkg/obj_table.py"),
@@ -5110,6 +5165,119 @@ fn steps_whose_objects() -> Vec<Step> {
                 Action::Delete("pkg/obj_use.py"),
                 Action::Delete("pkg/obj_leaf.py"),
                 Action::Delete("pkg/obj_found.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
+
+/// What an access of an attribute runs, which a `pure` boundary cannot judge (`Blind::Access`):
+/// the class in another file decides it, a subclass in a third too.
+fn steps_attribute_accesses() -> Vec<Step> {
+    const ORDER: &str =
+        "class Order:\n    @property\n    def note(self):\n        return self._note\n";
+    const SETTER: &str =
+        "\n    @note.setter\n    def note(self, value):\n        self._note = value\n";
+    const READ: &str =
+        "from pkg.acc_order import Order\n\n\ndef read(order: Order):\n    return order.note\n";
+    const STORE: &str =
+        "from pkg.acc_order import Order\n\n\ndef store():\n    Order().note = \"\"\n";
+    const SUB: &str = "from pkg.acc_order import Order\n\n\nclass Sub(Order):\n    @property\n    def note(self):\n        return self._note\n\n    @note.setter\n    def note(self, value):\n        self._note = value\n";
+    const BASE: &str = "class Loud:\n    def __get__(self, order, owner):\n        return print(order)\n\n\nclass Base:\n    note = Loud()\n";
+    const DERIVED: &str = "from pkg.acc_base import Base\n\n\nclass Order(Base):\n";
+    const OPEN: Reported = &[(5, "EFF201")];
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"core\"\nscopes = [\"pkg.acc_read.*\", \"pkg.acc_store.*\"]\nforbid = [\"pure\"]\n"
+    );
+    let quiet = format!("{ORDER}{SETTER}");
+    let loud = |text: &str| text.replace("self._note = value", "print(value)");
+    let both = quiet.replace("= value\n", "= value\n        print(value)\n");
+    vec![
+        Step::new(
+            "a function reads a property that has a getter alone",
+            vec![
+                Action::Create("pkg/acc_order.py", ORDER.to_owned()),
+                Action::Create("pkg/acc_read.py", READ.to_owned()),
+                Action::Configure(config),
+            ],
+        )
+        .reported("pkg/acc_read.py", &[]),
+        Step::new(
+            "the property gets a setter that prints",
+            vec![save("pkg/acc_order.py", &loud(&quiet))],
+        )
+        .reported("pkg/acc_read.py", OPEN),
+        Step::new(
+            "the setter only stores the value",
+            vec![
+                save("pkg/acc_order.py", &quiet),
+                Action::Create("pkg/acc_store.py", STORE.to_owned()),
+            ],
+        )
+        .reported("pkg/acc_store.py", &[]),
+        Step::new(
+            "the setter stores the value and prints it",
+            vec![save("pkg/acc_order.py", &both)],
+        )
+        .reported("pkg/acc_store.py", OPEN),
+        Step::new(
+            "the setter only stores the value again",
+            vec![save("pkg/acc_order.py", &quiet)],
+        )
+        .reported("pkg/acc_read.py", &[]),
+        Step::new(
+            "a subclass in another file has a setter that prints",
+            vec![Action::Create("pkg/acc_sub.py", loud(SUB))],
+        )
+        .reported("pkg/acc_read.py", OPEN),
+        Step::new(
+            "the setter of the subclass only stores the value",
+            vec![save("pkg/acc_sub.py", SUB)],
+        )
+        .reported("pkg/acc_read.py", &[]),
+        Step::new(
+            "the subclass runs a method for every name",
+            vec![save(
+                "pkg/acc_sub.py",
+                &format!(
+                    "{SUB}\n    def __getattribute__(self, name):\n        return print(name)\n"
+                ),
+            )],
+        )
+        .reported("pkg/acc_read.py", OPEN),
+        Step::new(
+            "the subclass is deleted",
+            vec![Action::Delete("pkg/acc_sub.py")],
+        )
+        .reported("pkg/acc_read.py", &[]),
+        Step::new(
+            "the class binds the name to a value over a descriptor of its base",
+            vec![
+                Action::Create("pkg/acc_base.py", BASE.to_owned()),
+                save("pkg/acc_order.py", &format!("{DERIVED}    note = \"\"\n")),
+            ],
+        )
+        .reported("pkg/acc_read.py", &[]),
+        Step::new(
+            "the class no longer binds the name",
+            vec![save("pkg/acc_order.py", &format!("{DERIVED}    pass\n"))],
+        )
+        .reported("pkg/acc_read.py", OPEN),
+        Step::new(
+            "the base binds the name to a value",
+            vec![save(
+                "pkg/acc_base.py",
+                &BASE.replace("note = Loud()", "note = \"\""),
+            )],
+        )
+        .reported("pkg/acc_read.py", &[]),
+        Step::new(
+            "the files and the contracts are restored",
+            vec![
+                Action::Delete("pkg/acc_read.py"),
+                Action::Delete("pkg/acc_store.py"),
+                Action::Delete("pkg/acc_order.py"),
+                Action::Delete("pkg/acc_base.py"),
                 Action::Configure(CONFIG.to_owned()),
             ],
         ),
@@ -17859,6 +18027,8 @@ fn steps_relocations() -> Vec<Step> {
         )
         .reported("pkg/picked.py", &[(9, "MUT121"), (16, "MUT121")])
         .cutoff(),
+        // A boundary judges an assignment of the property by what its functions do, so the module
+        // that assigns it is checked again.
         Step::new(
             "a call of print in the property",
             vec![save(
@@ -17870,13 +18040,13 @@ fn steps_relocations() -> Vec<Step> {
             )],
         )
         .reported("pkg/picked.py", &[(10, "MUT121"), (17, "MUT121")])
-        .contained(),
+        .propagates(),
         Step::new(
             "the class is as it was",
             vec![save("pkg/picked.py", PICKED)],
         )
         .reported("pkg/picked.py", &[(8, "MUT121"), (15, "MUT121")])
-        .contained(),
+        .propagates(),
     ]
 }
 
@@ -22363,6 +22533,7 @@ sessions!(editing, Session::start, {
     party_starts: steps_party_starts,
     outside_facts: steps_outside_facts,
     whose_objects: steps_whose_objects,
+    attribute_accesses: steps_attribute_accesses,
     store_types: steps_store_types,
     unused_suppressions: steps_unused_suppressions,
     inline_suppressions: steps_inline_suppressions,

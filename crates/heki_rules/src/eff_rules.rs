@@ -33,7 +33,7 @@ use heki_effect::{
     FuncKey, HopGap, MustGap, NewArg, NewCond, NewKind, ReadKind, Runner, SharedState, SiteEffect,
     SiteMust, TypeCtx, TypedFieldReadSite, TypedFieldWriteSite, Unresolved, UnresolvedAccessSite,
     UnresolvedWriteSite, WriteKind, anchors_call_site, boundary_reports_in, effect_bit,
-    initializes_own_self,
+    func_qualname, initializes_own_self,
 };
 use heki_env::{
     AttributeEntry, EffectBoundaryRule, FunctionEntry, HekiConfig, PassedTo, ScopeEntry,
@@ -41,7 +41,9 @@ use heki_env::{
 pub(crate) use heki_ir::ItemOrigins;
 use heki_ir::walk::ReadLog as _;
 use heki_ir::walk::{self, Answer, Budget, FnShape};
-use heki_ir::{BlockId, Carries, InstKind, IrFunction, ItemOrigin, ItemSource, Must, Progress};
+use heki_ir::{
+    BlockId, Carries, InstKind, IrFunction, ItemOrigin, ItemSource, Must, ParamInfo, Progress,
+};
 use heki_kb::{
     EcosystemEntry, EffectiveEcosystemKb, EnvironmentAccess, EnvironmentWrite, ExecEffectKind,
     Nondeterminism, WaitKind,
@@ -1299,6 +1301,8 @@ struct Boundary {
     /// Whether each write entry may hold a function ([`ContractTarget::may_hold_function`]).
     functions: RefCell<FxHashMap<EntryPlace, bool>>,
     accessor_writes: AccessorWrites,
+    /// The answers of [`Self::keeps_to_its_object`] so far.
+    keep_to_object: RefCell<FxHashMap<FuncKey, bool>>,
     /// Where the entries that stop a forbidden effect are marked (`unused-allowances`).
     marks: EffectMarks,
     /// With marks on, the contract with its allowing keys empty: what a search past an allowed
@@ -1765,6 +1769,7 @@ impl Boundary {
             allowing_steps: Budget::unmetered("eff_rules::Boundary::allowing"),
             functions: RefCell::default(),
             accessor_writes: AccessorWrites::default(),
+            keep_to_object: RefCell::default(),
             marks: EffectMarks::default(),
             bare: None,
             bare_finds: RefCell::default(),
@@ -2110,6 +2115,28 @@ impl Boundary {
     /// The place in `forbid` of `token`, if the boundary forbids it.
     fn token_place(&self, token: CatalogToken) -> Option<usize> {
         self.forbidden.fact(Fact::Access(token))
+    }
+
+    /// What `forbid-reads` or `forbid-writes` forbids `access` as: that of a name of a project
+    /// module's namespace, or the read of an attribute of a module outside the project.
+    fn forbids_name(&self, access: &ExternalAccess) -> Option<(String, EntryPlace)> {
+        let entries = match access.kind {
+            AccessKind::NamespaceRead(_) | AccessKind::OwnGlobalRead => NameEntries {
+                allowances: &self.allowances.allow_reads,
+                marks: &self.marks.reads,
+                forbidden: ("forbid-reads", &self.forbid_reads),
+            },
+            AccessKind::NamespaceWrite(_) => NameEntries {
+                allowances: &self.allowances.allow_writes,
+                marks: &self.marks.writes,
+                forbidden: ("forbid-writes", &self.forbid_writes),
+            },
+            AccessKind::Read if self.checks_reads() => {
+                return self.forbidden_external_read(&access.name);
+            }
+            _ => return None,
+        };
+        forbidden_name(&access.name, &entries)
     }
 
     /// The token forbidding `access` as a read of the environment, if one does, and how it reads
@@ -2576,6 +2603,15 @@ fn search_unit<'c>(
     // defined in one branch of an `if`.
     let mut done: FxHashSet<(FuncKey, bool, usize)> = FxHashSet::default();
     let module = LazyCell::new(|| ModuleCode::of_unit(cx, unit, sites));
+    // The definitions of one name, as a getter and its setter, are searched as one function: with
+    // the parameters of the one that has most.
+    let mut params: FxHashMap<&str, &[ParamInfo]> = FxHashMap::default();
+    for f in &unit.input.ir.functions {
+        let most = params.entry(func_qualname(f)).or_default();
+        if f.params.len() > most.len() {
+            *most = &f.params;
+        }
+    }
     for f in &unit.input.ir.functions {
         let key = CheckContext::key(unit, f);
         // The code of a class statement the module body runs is the class's, a scope searched
@@ -2614,10 +2650,11 @@ fn search_unit<'c>(
                 let module = matches!(root, RootCode::Owner(_)).then(|| (*module).as_ref());
                 let root = (root.clone(), module.flatten());
                 let reach = Reach::search(cx, sites, b, (&start, f.span), root);
-                reach.report(cx, b, unit, f, &key, &mut judged);
+                let params = params[func_qualname(f)];
+                reach.report(cx, b, unit, (f.span, params), &key, &mut judged);
                 judged.later.push(Later {
                     place: bi,
-                    refused: reach.into_refused(cx, b, f.params.len()),
+                    refused: reach.into_refused(cx, b, params.len()),
                 });
             }
         }
@@ -2648,7 +2685,7 @@ fn search_unit<'c>(
             let start = (&key, f.span);
             let root = (RootCode::Lambdas(spans), None);
             let reach = Reach::search(cx, sites, b, start, root);
-            reach.report(cx, b, unit, f, &key, &mut judged);
+            reach.report(cx, b, unit, (f.span, &f.params), &key, &mut judged);
             judged.later.push(Later {
                 place: bi,
                 refused: reach.into_refused(cx, b, f.params.len()),
@@ -4226,7 +4263,7 @@ impl<'a> Reach<'a> {
             let modules = reach.bound_callables(cx, |arg| arg.members_handed || arg.is_none());
             for (i, _) in bodies.iter().enumerate().filter(|(_, body)| **body) {
                 let (func, before) = (reach.nodes[i].0.clone(), facts_made());
-                reach.collect_unjudged(cx, b, i, &func, (bound[i], modules[i]));
+                reach.collect_unjudged(cx, b, (i, &func), sites, (bound[i], modules[i]));
                 log.judged(i, before);
             }
         }
@@ -5535,34 +5572,9 @@ impl<'a> Reach<'a> {
         found.entry = found.entry.or(Some(("forbid-reads", position)));
     }
 
-    /// A read of a name of a project module's namespace in node `i`'s own body (`a`, through the
-    /// module object, an import, or a load in the module's own code) that a read entry names,
-    /// as [`Self::collect_reads`] judges an attribute read: by `forbid-reads`, unless
-    /// `allow-reads` names it.
-    fn collect_name_read(&mut self, b: &Boundary, i: usize, site: SiteId, a: &ExternalAccess) {
-        if !matches!(
-            a.kind,
-            AccessKind::NamespaceRead(_) | AccessKind::OwnGlobalRead
-        ) {
-            return;
-        }
-        let entries = NameEntries {
-            allowances: &b.allowances.allow_reads,
-            marks: &b.marks.reads,
-            forbidden: ("forbid-reads", &b.forbid_reads),
-        };
-        if let Some((text, entry)) = forbidden_name(&a.name, &entries) {
-            let nodes = &self.nodes;
-            let found = note(&mut self.reads, text, site.clone(), || {
-                (chain_to(nodes, i), a.span, a.kind.describe())
-            });
-            found.entry = found.entry.or(Some(entry));
-        }
-    }
-
     /// The writes of names of a project module's namespace in node `i`'s own body, through the
     /// module object or an import, under `global` in a function of the module, or changing in
-    /// place the container a name holds, judged as [`Self::collect_name_read`] judges a read: by
+    /// place the container a name holds, judged as [`Self::collect_external`] judges a read: by
     /// `forbid-writes`, unless `allow-writes` names them.
     fn collect_name_writes(
         &mut self,
@@ -5571,17 +5583,12 @@ impl<'a> Reach<'a> {
         i: usize,
         func: &FuncKey,
     ) {
-        let entries = NameEntries {
-            allowances: &b.allowances.allow_writes,
-            marks: &b.marks.writes,
-            forbidden: ("forbid-writes", &b.forbid_writes),
-        };
         let all = cx.external_accesses(func);
         for (_, a) in self.facts(i, |m| &m.external, all, |(_, a)| a.span) {
             if !matches!(a.kind, AccessKind::NamespaceWrite(_)) {
                 continue;
             }
-            if let Some((text, entry)) = forbidden_name(&a.name, &entries) {
+            if let Some((text, entry)) = b.forbids_name(a) {
                 let nodes = &self.nodes;
                 let found = note(
                     &mut self.writes,
@@ -5814,8 +5821,8 @@ impl<'a> Reach<'a> {
         &mut self,
         cx: &CheckContext<'_>,
         b: &Boundary,
-        i: usize,
-        func: &FuncKey,
+        (i, func): (usize, &FuncKey),
+        sites: &SharedSites<'_>,
         (bound, modules): (u64, u64),
     ) {
         // The node runs its body: the function has a summary, kept with its file.
@@ -5825,13 +5832,18 @@ impl<'a> Reach<'a> {
         let named = self.name_of(i, func).clone();
         let mut unresolved_here = false;
         for call in self.facts(i, |m| &m.blind, blind, |c| c.span) {
-            let heki_effect::Blind::Unresolved {
-                name,
-                reason,
-                values,
-            } = &call.blind
-            else {
-                continue;
+            let (name, reason, values) = match &call.blind {
+                heki_effect::Blind::Uncatalogued { .. } => continue,
+                heki_effect::Blind::Access { attr, runs } => {
+                    let judged = |f: &FuncKey| b.keeps_to_its_object(cx, sites, f);
+                    self.collect_access(cx, b, (i, func), (call.span, attr, runs), judged);
+                    continue;
+                }
+                heki_effect::Blind::Unresolved {
+                    name,
+                    reason,
+                    values,
+                } => (name, reason, values),
             };
             unresolved_here = true;
             let judged = |params: u64, bound: u64| params != 0 && params & !bound == 0;
@@ -6132,7 +6144,7 @@ impl<'a> Reach<'a> {
 
     /// What node `i` accesses outside the project in its own body that the boundary forbids
     /// (local facts of the index, kept for what some boundary forbids): calls of external
-    /// `forbid-calls` entries, reads of module attributes `forbid-reads` names, and the
+    /// `forbid-calls` entries, reads of module attributes and names `forbid-reads` names, and the
     /// accesses of the [`CatalogToken`]s. A call `allow-calls` names is allowed.
     fn collect_external(&mut self, cx: &CheckContext<'_>, b: &Boundary, i: usize, func: &FuncKey) {
         let named = self.name_of(i, func).clone();
@@ -6140,19 +6152,12 @@ impl<'a> Reach<'a> {
         for (path, a) in self.facts(i, |m| &m.external, all, |(_, a)| a.span) {
             let call = a.kind == AccessKind::Call;
             if call && b.allows_symbol(cx, &a.name) {
-                let noted = b.calls && !b.forbid_calls.calling_external(a).is_empty()
-                    || b.forbids_environment(cx, a).is_some()
-                    || b.forbids_environment_write(cx, a).is_some()
-                    || b.forbids_nondeterminism(cx, a).is_some();
-                if b.marks.callees.is_on() && noted {
+                if b.marks.callees.is_on() && b.forbids_access(cx, a) {
                     b.mark_named(cx, &a.name, &a.name);
                 }
                 continue;
             }
             let site: SiteId = (func.fqn(), a.span);
-            if b.checks_reads() {
-                self.collect_name_read(b, i, site.clone(), a);
-            }
             let nodes = &self.nodes;
             // A call's chain ends with the hop to the function called; node `i` reads or
             // imports itself.
@@ -6166,20 +6171,15 @@ impl<'a> Reach<'a> {
                 }));
                 chain
             };
-            let (calls, read) = match a.kind {
-                AccessKind::Call if b.calls => (b.forbid_calls.calling_external(a), None),
-                AccessKind::Read if b.checks_reads() => {
-                    (Vec::new(), b.forbidden_external_read(&a.name))
-                }
-                _ => (Vec::new(), None),
-            };
-            for t in calls {
+            let calls = (call && b.calls).then(|| b.forbid_calls.calling_external(a));
+            for t in calls.into_iter().flatten() {
                 let found = note(&mut self.calls, vec![t], site.clone(), || {
                     (chain(), a.span, a.kind.describe())
                 });
                 found.called.insert(site.clone(), a.name.clone());
             }
-            if let Some((text, entry)) = read {
+            let read = !matches!(a.kind, AccessKind::NamespaceWrite(_));
+            if let Some((text, entry)) = read.then(|| b.forbids_name(a)).flatten() {
                 let found = note(&mut self.reads, text, site.clone(), || {
                     (chain(), a.span, a.kind.describe())
                 });
@@ -6286,7 +6286,7 @@ impl<'a> Reach<'a> {
         cx: &CheckContext<'_>,
         b: &Boundary,
         unit: &ModuleUnit<'_>,
-        f: &IrFunction,
+        (span, params): (Span, &[ParamInfo]),
         key: &FuncKey,
         judged: &mut UnitSearches,
     ) {
@@ -6456,11 +6456,11 @@ impl<'a> Reach<'a> {
                 Unjudged::Calls => {
                     let what = match found.kind {
                         // The chain ends at the call heki cannot resolve.
-                        "" | outside::UNIMPLEMENTED => {
+                        "" | outside::UNIMPLEMENTED | outside::ACCESS => {
                             let callee = found.chain.last().map_or("", |h| h.callee.as_str());
                             let call = match found.kind {
                                 "" => "a call heki cannot resolve",
-                                unimplemented => unimplemented,
+                                known => known,
                             };
                             format!("{call} (`{callee}`{})", via_callee(1))
                         }
@@ -6532,15 +6532,14 @@ impl<'a> Reach<'a> {
             emit(found, target, message, None);
         }
         if let Some(noting) = &noting {
-            let open = self.unjudged.values().flat_map(|found| &found.sites);
+            let open = self.unjudged.values().chain(self.outside.unknown());
+            let open = open.flat_map(|found| &found.sites);
             noting.note_places(("EFF201", b.index), true, open.cloned());
         }
         if let Some(position) = b.forbidden.fact(Fact::MutatesParams) {
-            let (holds, changed) = self.mutated_params(cx, b, f.params.len());
+            let (holds, changed) = self.mutated_params(cx, b, params.len());
             if changed.bits != 0 {
-                let names: Vec<String> = f
-                    .params
-                    .iter()
+                let names: Vec<String> = (params.iter())
                     .take(64)
                     .enumerate()
                     .filter(|(k, _)| changed.bits & (1u64 << k) != 0)
@@ -6550,7 +6549,7 @@ impl<'a> Reach<'a> {
                     out,
                     "EFF201",
                     unit,
-                    f.span,
+                    span,
                     &key.qualname,
                     format!("{}:mutates-params", b.name),
                     forbids(format!(
@@ -6565,7 +6564,7 @@ impl<'a> Reach<'a> {
                     of_boundary(d, forbid(Some(position)));
                     reaching(d, "mutates-params".to_owned());
                     if b.starts.is_some() {
-                        let params = changed.first.into_iter().map(|(p, (held, span))| {
+                        let first = changed.first.into_iter().map(|(p, (held, span))| {
                             let path = cx.index.file_of(&self.nodes[held.0].0);
                             Shown {
                                 chain: self.carrying(&holds, held, 1 << p),
@@ -6573,7 +6572,7 @@ impl<'a> Reach<'a> {
                                 param: Some(p),
                             }
                         });
-                        shown.push(params.collect());
+                        shown.push(first.collect());
                     }
                     if let Some(noting) = &noting {
                         noting.note_report(d, Arc::new(changed.sites));
