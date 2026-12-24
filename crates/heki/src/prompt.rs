@@ -374,11 +374,11 @@ fn code_list(items: &[impl AsRef<str>]) -> String {
 }
 
 /// The guidance of a run: [`GUIDANCE`] when the configuration selects the rules, and with the
-/// bullet on proven fixes naming the command with the selection when the command line chooses the
-/// rules (`--select`, `--extend-select`), because `--fix` rewrites only the rules the run
-/// selects.
+/// bullet on proven fixes naming the command with that selection when the command line chooses
+/// rules (`--select`, `--extend-select`) or excludes them (`--ignore`), because `--fix` rewrites
+/// only the rules the run selects.
 fn guidance(selectors: &Selectors) -> Vec<String> {
-    if !selectors.chosen() {
+    if !selectors.chosen() && selectors.ignore.is_empty() {
         return GUIDANCE.iter().map(|&line| (*line).to_owned()).collect();
     }
     GUIDANCE

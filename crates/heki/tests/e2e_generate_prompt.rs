@@ -320,6 +320,13 @@ fn the_guidance_of_a_cli_selection_names_the_fix_command_with_it() {
         "{spaced_guidance}"
     );
 
+    let ignored = prompt(&p, &["--generate-prompt", "--ignore", "OPT101"]);
+    let ignored_guidance = section(&ignored, "How to answer");
+    assert!(
+        ignored_guidance.contains("`heki check --fix --ignore OPT101`"),
+        "{ignored_guidance}"
+    );
+
     let plain = prompt(&p, &["--generate-prompt"]);
     let plain_guidance = section(&plain, "How to answer");
     assert!(
