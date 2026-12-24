@@ -93,7 +93,7 @@ fn member_definitions<'a>(
 }
 
 /// The attributes, items, and module names `targets` name. A class has the attributes of its
-/// bases: one guarded on several classes is one definition, that of the base declaring it.
+/// bases: one guarded on several classes is one definition, that of the nearest class declaring it.
 fn members_named<'a>(
     cx: &CheckContext<'a>,
     names: &mut ProjectNames<'a>,
@@ -133,12 +133,13 @@ fn members_named<'a>(
     let mut declared: FxHashSet<(&str, &str, Option<&str>)> = FxHashSet::default();
     for &(class, name, key) in &named {
         let bases = (above.entry(class)).or_insert_with(|| cx.decls.ancestors_of(class));
-        if (bases.iter()).any(|base| named.contains(&(base.as_str(), name, key))) {
-            continue;
-        }
-        let mut owners = (bases.iter().rev()).filter_map(|c| names.own_names.get_key_value(c));
+        let nearest = std::iter::once(class).chain(bases.iter().map(String::as_str));
+        let mut owners = nearest.filter_map(|c| names.own_names.get_key_value(c));
         let declaring = owners.find(|(_, own)| own.names.contains(name));
-        declared.insert((declaring.map_or(class, |(base, _)| base), name, key));
+        let is_of_base = |base: &String| named.contains(&(base, name, key));
+        if declaring.is_some() || !bases.iter().any(is_of_base) {
+            declared.insert((declaring.map_or(class, |(owner, _)| owner), name, key));
+        }
     }
     declared.len() + of_modules.len()
 }

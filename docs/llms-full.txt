@@ -8251,10 +8251,10 @@ Modules named one function at a time:
   too, and leaves out those a comment suppresses.
 - Definitions counts what the targets name in the analyzed files: attributes, module names,
   functions, and classes, with the names outside the project that the files use. An attribute or a
-  function counts once, also when the targets name it through subclasses that inherit it or a
-  module that imports it. For an import boundary it counts the modules whose imports the contract
-  judges: not those `exclude` names, nor the highest layer. `effect-boundaries`, `invalidation`,
-  and `readonly-returns` contracts show `-`.
+  function counts once, also when the targets name it through subclasses that inherit it or a module
+  that imports it. One that a subclass declares again counts for that class too. For an import
+  boundary it counts the modules whose imports the contract judges: not those `exclude` names, nor
+  the highest layer. `effect-boundaries`, `invalidation`, and `readonly-returns` contracts show `-`.
 - When the walks of an import boundary with `reach` reach their budget, a warning says how many
   modules they left. The other columns may then leave out imports of those modules. Counting
   Unresolved takes more steps than `heki check` does, so the warning may come without one there.

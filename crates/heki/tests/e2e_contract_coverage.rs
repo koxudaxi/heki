@@ -863,8 +863,8 @@ fn the_places_of_a_readonly_contract_are_the_calls_of_its_producers() {
 #[test]
 fn definitions_are_what_the_targets_name() {
     let p = Project::new("coverage_definitions");
-    let model = "LIMIT = 1\nLIMITS = {}\n\n\nclass Base:\n    def __init__(self) -> None:\n        self._a = 1\n        self._b = 2\n\n    def run(self) -> None:\n        pass\n\n\nclass Child(Base):\n    def __init__(self) -> None:\n        super().__init__()\n        self._c = 3\n\n    def run(self) -> None:\n        pass\n\n\nclass Items(dict):\n    pass\n\n\nclass Other(Base):\n    pass\n\n\nclass Left:\n    def __init__(self) -> None:\n        self._d = 4\n\n\nclass Right:\n    def __init__(self) -> None:\n        self._d = 5\n\n\nclass Both(Left, Right):\n    pass\n";
-    let api = "import os\nimport sys\n\nimport app.model\n\n\ndef f() -> None:\n    os.environ = {}\n    app.model.LIMIT = 2\n    print(sys.argv)\n    sys.exit(1)\n";
+    let model = "LIMIT = 1\nLIMITS = {}\n\n\nclass Base:\n    def __init__(self) -> None:\n        self._a = 1\n        self._b = 2\n\n    def run(self) -> None:\n        pass\n\n\nclass Child(Base):\n    def __init__(self) -> None:\n        super().__init__()\n        self._c = 3\n\n    def run(self) -> None:\n        pass\n\n\nclass Items(dict):\n    pass\n\n\nclass Other(Base):\n    pass\n\n\nclass Left:\n    def __init__(self) -> None:\n        self._d = 4\n\n\nclass Right:\n    def __init__(self) -> None:\n        self._d = 5\n\n\nclass Both(Left, Right):\n    pass\n\n\nclass Top:\n    val = 0\n\n\nclass First(Top):\n    val = 1\n\n\nclass Second(Top):\n    val = 2\n\n\nclass Third(First):\n    pass\n";
+    let api = "import os\nimport sys\n\nimport app.model\nfrom app.model import First, Top\n\n\ndef f(top: Top, first: First) -> None:\n    os.environ = {}\n    app.model.LIMIT = 2\n    print(sys.argv)\n    top.extra = 1\n    first.extra = 2\n    sys.exit(1)\n";
     p.write("app/__init__.py", "")
         .write("app/model.py", model)
         .write("app/api.py", api);
@@ -887,6 +887,20 @@ fn definitions_are_what_the_targets_name() {
             2,
         ),
         ("write-owners", r#""app.model.Left._d""#, 1),
+        // Each class that declares it has its own, and a class below shares the nearest one.
+        (
+            "write-owners",
+            r#""app.model.First.val", "app.model.Second.val""#,
+            2,
+        ),
+        (
+            "write-owners",
+            r#""app.model.First.val", "app.model.Third.val""#,
+            1,
+        ),
+        ("write-owners", r#""app.model.Top.val""#, 3),
+        // No class declares it.
+        ("write-owners", r#""app.model.Top.extra""#, 1),
         ("write-owners", r#""app.model.Base._a[\"k\"]""#, 1),
         ("write-owners", r#""app.model.Items[*]""#, 1),
         ("write-owners", r#""app.model.LIMIT""#, 1),
