@@ -757,6 +757,12 @@ fn an_upgrade_with_a_snapshot_without_effects_is_refused_for_the_entries_of_mut1
         );
         assert_eq!(p.read("base.toml"), file, "{args:?}");
     }
+    // The saved snapshot is not read when the named one judges every entry.
+    let own = p.read(saved);
+    p.write(saved, "{\"version\": 999}");
+    let (code, stdout, stderr) = upgrade(&p, &["--snapshot", "effects.json"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    p.write(saved, &own);
     // A run that compares the effects judges the entry, with either file of them. So does none
     // where the project has saved no snapshot: the configuration alone does not judge it.
     for (args, gone) in [
