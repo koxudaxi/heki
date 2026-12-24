@@ -50,14 +50,14 @@ use crate::walks;
 use crate::witness;
 use crate::{
     Access, ArgBinding, ArgOrigin, ArgTargets, AttrKeyPath, BoundCallee, CallHop, CallSite,
-    CallTarget, CallTests, CallbackBinding, CellChange, ComputedRead, Construction,
-    ContainerParams, ContractClass, Contracts, Dispatch, EffectSummary, EntryKey, ExitTests,
-    FileSummary, FuncKey, GuardSubject, GuardTest, HandedBy, HandedCallable, HandedOn, HandedState,
-    HeldClasses, Implementers, InputGuard, Items, KeptFacts, ListedCache, MayGiven, ModuleInput,
-    MustExec, NameEnds, NewArg, NewFrom, NewKind, OnEveryReturn, OptInFacts, OverrideRoles,
-    ParamCall, PerItem, ProjectDecls, RareOrigin, ReadKind, ReturnsNew, Runner, SharedLine,
-    SharedState, SharedStateFacts, SiteRole, Slot, TypedFieldReadSite, TypedFieldWriteSite,
-    UnawaitedHandoff, Unresolved, UnresolvedAccessSite, UnresolvedWriteSite, WriteKind,
+    CallTarget, CallTests, CallbackBinding, CellChange, ComputedRead, ContainerParams,
+    ContractClass, Contracts, Dispatch, EffectSummary, EntryKey, ExitTests, FileSummary, FuncKey,
+    GuardSubject, GuardTest, HandedBy, HandedCallable, HandedOn, HandedState, HeldClasses,
+    Implementers, InputGuard, Items, KeptFacts, ListedCache, MayGiven, ModuleInput, MustExec,
+    NameEnds, NewArg, NewFrom, NewKind, OnEveryReturn, OptInFacts, OverrideRoles, ParamCall,
+    PerItem, ProjectDecls, RareOrigin, ReadKind, ReturnsNew, Runner, SharedLine, SharedState,
+    SharedStateFacts, SiteRole, Slot, TypedFieldReadSite, TypedFieldWriteSite, UnawaitedHandoff,
+    Unresolved, UnresolvedAccessSite, UnresolvedWriteSite, WriteKind,
 };
 use crate::{ClassObjectOf, ClassOwner, ConstArg, PassedFunctions, attempts};
 use heki_ast::{Place, Span};
@@ -1541,13 +1541,6 @@ struct SelfReadPoints<'a> {
     keyed: BTreeMap<&'a str, Vec<Position>>,
 }
 
-/// A typed write site waiting for the answer of its construction query.
-struct PendingSite {
-    site: TypedFieldWriteSite,
-    query: usize,
-    rebinds: bool,
-}
-
 /// A class, one of its attributes, and the class of a value there ([`BindingTests::tests`]).
 type BoundKey = (String, String, String);
 
@@ -1985,7 +1978,7 @@ struct Extractor<'a> {
     indexed: ElementWalks<Or>,
     /// Allocations, escapes, and construction queries (`construction`).
     rec: Recorder,
-    pending_sites: Vec<PendingSite>,
+    pending_sites: Vec<(TypedFieldWriteSite, usize)>,
     /// The instruction of each of the function's own typed write sites, by the site's span, while
     /// `EFF117`'s facts are computed ([`guarded::GuardFacts::locked_field_writes`]).
     typed_write_at: Vec<(Span, (BlockId, usize))>,
@@ -8207,13 +8200,12 @@ impl<'a> Extractor<'a> {
             &made,
             returns,
         );
-        for p in std::mem::take(&mut self.pending_sites) {
-            let mut site = p.site;
-            site.construction = construction_of(&answers[p.query], p.rebinds);
+        for (mut site, q) in std::mem::take(&mut self.pending_sites) {
+            site.construction = answers[q].clone().of_write(site.kind);
             self.summary.typed_field_write_sites.own.insert(site);
         }
         for (mut site, q) in std::mem::take(&mut self.pending_unresolved) {
-            site.construction = construction_of(&answers[q], site.kind.rebinds());
+            site.construction = answers[q].clone().of_write(site.kind);
             self.summary.unresolved_write_sites.insert(site);
         }
         for (i, q) in std::mem::take(&mut self.pending_receivers) {
@@ -10386,7 +10378,7 @@ impl<'a> Extractor<'a> {
         if self.opt_in.guarded {
             self.typed_write_at.push((span, self.pos));
         }
-        let site = TypedFieldWriteSite::direct(
+        let mut site = TypedFieldWriteSite::direct(
             class,
             attr.to_owned(),
             kind,
@@ -10394,18 +10386,15 @@ impl<'a> Extractor<'a> {
             obj.params,
             obj.fresh,
             key,
-            Construction::No,
+            NewArg::Old,
             through_protocol,
             key_from,
         );
+        site.accessor = resolver::accessors::defined_as(self.f);
         // A site waiting for its answer joins the summary once the function is visited.
         let changing = (!kind.rebinds()).then_some(attr);
         if let Some(query) = obj.holder.and_then(|h| self.ask(h, changing)) {
-            self.pending_sites.push(PendingSite {
-                site,
-                query,
-                rebinds: kind.rebinds(),
-            });
+            self.pending_sites.push((site, query));
             return;
         }
         self.summary.typed_field_write_sites.own.insert(site);
@@ -10781,7 +10770,7 @@ impl<'a> Extractor<'a> {
             kind,
             span,
             obj_params,
-            construction: Construction::No,
+            construction: NewArg::Old,
             protocol,
             name_param: name.param,
             entry: entry.map(Box::new),
@@ -12219,7 +12208,8 @@ impl<'a> Extractor<'a> {
                 if self.opt_in.imported_modules {
                     self.imported_by_call(symbol, call);
                 }
-                if self.contracts.is_some_and(|c| c.external_call(symbol))
+                let name = self.cx.kb.library_name(symbol);
+                if self.contracts.is_some_and(|c| c.external_call(&name))
                     || self.keeps_environment(symbol, false)
                 {
                     let imports = self.cx.catalog(symbol).and_then(|e| e.environment_access())
@@ -12228,22 +12218,10 @@ impl<'a> Extractor<'a> {
                         imports_project_module: imports
                             && !environment::guarded_against_import_errors(self.shape, bb)
                             && self.imports_project_module(&call.passed()),
-                        ..ExternalAccess::new(AccessKind::Call, symbol.clone(), call.span)
+                        ..ExternalAccess::new(AccessKind::Call, name.to_string(), call.span)
                     });
                 }
-                if let Some(c) = self.contracts {
-                    if let Some(dst) = call.dst.filter(|d| self.may_return(*d))
-                        && let Some(produced) = c.readonly_producer(symbol, symbol)
-                    {
-                        self.seed_protected(dst, symbol.clone(), produced, call.span);
-                    }
-                    let mask = c.invalidator_of(symbol, symbol);
-                    if let Some(events) = self.events.as_mut()
-                        && mask != 0
-                    {
-                        events.invalidators.push((self.pos.0, self.pos.1, mask));
-                    }
-                }
+                self.shared_library_values(&name, call);
                 self.external_call(
                     (bb, call.span),
                     symbol.clone(),
@@ -17036,25 +17014,6 @@ fn names_only(callee: &Callee) -> bool {
 /// [`names_only`] of the library function `symbol`.
 pub(crate) fn names_only_symbol(symbol: &str) -> bool {
     NAMING_CALLS.contains(&symbol) || inspecting_builtin(symbol, false)
-}
-
-/// The construction of a write (`rebinds`: it rebinds an attribute) of an object the answer
-/// describes: a shallow copy's containers are the original's.
-fn construction_of(answer: &NewArg, rebinds: bool) -> Construction {
-    match answer {
-        NewArg::New { kind, .. } if !rebinds && *kind == NewKind::Copy => Construction::No,
-        NewArg::New { cond, .. } if cond.is_empty() => Construction::Yes,
-        NewArg::New { cond, .. } => Construction::Pending {
-            cond: cond.clone(),
-            own: !rebinds,
-        },
-        NewArg::Param { param, cond } => Construction::Param {
-            param: *param,
-            own: !rebinds,
-            cond: cond.clone(),
-        },
-        NewArg::Old => Construction::No,
-    }
 }
 
 /// Give `dst` the alias shared by every aliased phi input (if they all agree).

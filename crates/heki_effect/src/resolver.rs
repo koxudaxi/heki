@@ -60,6 +60,10 @@ use std::sync::{Arc, PoisonError, RwLock};
 mod applied;
 mod batches;
 pub use batches::{Batches, batch_size};
+pub(crate) mod accessors;
+pub use accessors::{Accessor, Installed, changed_accessors};
+mod asker;
+pub use asker::Asker;
 mod binding;
 mod chained_methods;
 mod class_access;
@@ -3497,6 +3501,10 @@ pub struct SparseDecls {
     /// ([`TypeCtx::validators_run`]). Completion finds them, as [`Self::wrappers`].
     #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
     pub validators: Box<[Validator]>,
+    /// Where the properties of the module's classes have their setter and their deleter from, by
+    /// qualname ([`ProjectDecls::accessor`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub accessors: BTreeMap<String, [Installed; 2]>,
 }
 
 /// A member the code of a module reads off an object it names (`Store.export`), to bind it in a
@@ -5589,7 +5597,8 @@ pub enum KeyKind {
     Module,
     /// A class whose direct project subclasses were listed (class hierarchy analysis).
     Subclasses,
-    /// An attribute name looked up among the project's property getter names.
+    /// An attribute name looked up among the project's property getter names, or the full name of
+    /// a property whose setter or deleter a write runs ([`ProjectDecls::accessor`]).
     PropertyName,
     /// A name looked up among the names of the project functions returning a parameter or an
     /// attribute of one (`FunctionDecl::returns_param`), or what calls return
@@ -6363,28 +6372,6 @@ pub(crate) enum StarBinding {
 /// The asker of the readers of what a class binds after its body that take none: the code of
 /// test modules, which sees every store ([`ProjectDecls::bound_after_body`]).
 const EVERY_STORE: Asker = Asker::Tests;
-
-/// The code that asks what a project name holds (R1). A test module's stores and patches
-/// ([`ModuleDecls::test_module`]) run only while the test runner runs the tests, never in
-/// production, so they bind the name again for the code of test modules alone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Asker {
-    /// The code of a module that is no test module, and every fact of the declarations.
-    Production,
-    /// The code of a test module.
-    Tests,
-}
-
-impl Asker {
-    /// The code of a module that is a test module as `test_module` says.
-    pub fn of(test_module: bool) -> Self {
-        if test_module {
-            Self::Tests
-        } else {
-            Self::Production
-        }
-    }
-}
 
 /// The project classes implementing a project protocol structurally
 /// ([`ProjectDecls::protocol_implementations`]), each list `None` past [`CHA_CANDIDATE_LIMIT`]
@@ -12773,18 +12760,12 @@ impl ProjectDecls {
     /// without following such names again, gives the methods of the classes defining it on some
     /// paths only, then the method of the first class defining it on every path, or the last of
     /// the others where none does. `None` where a class on the way binds it to anything else, or
-    /// its module stores it on the class object, or a base outside the project but `object`,
-    /// `Generic` and `ABC` comes first.
+    /// its module stores it on the class object, or a base heki cannot see comes first.
     fn member_methods(&self, of: &str, attr: &str) -> Option<(Vec<FuncKey>, FuncKey)> {
         let binding = |c: &String| {
-            // A base outside the project may define the attribute.
-            let replaced = match self.class(c) {
-                Some(d) => {
-                    d.rebinds(attr)
-                        || (d.named_attrs.get(attr)).is_some_and(NamedAttr::names_objects)
-                }
-                None => !HOOKLESS_BASES.contains(&c.as_str()),
-            };
+            let replaced = self.may_bind(c, |d| {
+                d.rebinds(attr) || (d.named_attrs.get(attr)).is_some_and(NamedAttr::names_objects)
+            });
             match replaced {
                 true => Own::Other,
                 false => self.body_binding(c, attr),
@@ -12807,6 +12788,11 @@ impl ProjectDecls {
             None => partly.pop(),
         };
         last.map(|k| (partly, k))
+    }
+
+    /// Whether `c` on an MRO may bind a name: a project class by `binds`, a base heki cannot see.
+    fn may_bind(&self, c: &str, binds: impl FnOnce(&ClassDecl) -> bool) -> bool {
+        (self.class(c)).map_or_else(|| !HOOKLESS_BASES.contains(&c), binds)
     }
 
     /// Whether the project function `key`, read from a class, is a method binding the instances
@@ -20932,6 +20918,7 @@ fn class_properties(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
     let resolve = |name: &str| decls.resolve_dotted(name, true);
     let mut found: Vec<(String, String)> = Vec::new();
     let mut containers: Vec<(String, String, ParamAccess)> = Vec::new();
+    let mut accessors = BTreeMap::new();
     for f in &input.ir.functions {
         if f.is_class_body {
             let calls: FxHashSet<VarId> = f
@@ -20973,12 +20960,7 @@ fn class_properties(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
                 heki_ast::Branches::Every,
             )
         });
-        let accessor = f.decorators.iter().any(|d| {
-            decorator_parts(d)
-                .0
-                .rsplit_once('.')
-                .is_some_and(|(_, a)| matches!(a, "setter" | "deleter" | "getter"))
-        });
+        let accessor = accessors::define(&mut accessors, f);
         let container = f
             .return_annotation
             .as_deref()
@@ -21000,6 +20982,9 @@ fn class_properties(input: &ModuleInput<'_>, decls: &mut ModuleDecls) {
         if let Some(c) = decls.classes.get_mut(&class) {
             c.container_properties.insert(name, access);
         }
+    }
+    if !accessors.is_empty() {
+        decls.sparse.get_or_insert_with(Box::default).accessors = accessors;
     }
 }
 

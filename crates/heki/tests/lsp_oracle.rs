@@ -16149,6 +16149,120 @@ fn steps_guarded_by_reads() -> Vec<Step> {
     ]
 }
 
+// A protocol in one module, the class implementing it in a second, and a function reading and
+// calling through the protocol in a third.
+const IMPL_HOST: &str = "from typing import Protocol\n\n\nclass Shelf(Protocol):\n    label: str\n\n    def drop(self) -> None: ...\n\n\nclass DiskShelf:\n    def __init__(self) -> None:\n        self.label = \"\"\n\n    def drop(self) -> None:\n        pass\n";
+const IMPL_USE: &str = "from pkg.impl_host import Shelf\n\n\ndef clear(shelf: Shelf) -> None:\n    shelf.drop()\n    print(shelf.label)\n";
+const IMPL_FAKE: &str = "class FakeShelf:\n    def __init__(self) -> None:\n        self.label = \"\"\n\n    def drop(self) -> None:\n        pass\n";
+
+/// Which accesses through a protocol are a target's comes from the classes implementing it in
+/// other modules: one in production code hides them, one in a test module does not.
+fn steps_production_implementers() -> Vec<Step> {
+    let contract = format!(
+        "{CONFIG}\n[[tool.heki.read-owners]]\nname = \"label\"\ntargets = [\"DiskShelf.label\"]\nallowed-readers = [\"pkg.impl_host\"]\n\n[[tool.heki.call-owners]]\nname = \"drop\"\ntargets = [\"DiskShelf.drop\"]\nallowed-callers = [\"pkg.impl_host\"]\n"
+    );
+    const JUDGED: &[(&str, &str)] = &[("pkg/impl_use.py", "MUT203"), ("pkg/impl_use.py", "MUT204")];
+    vec![
+        Step::new(
+            "one class implements the protocol a function uses it through",
+            vec![
+                Action::Configure(contract),
+                Action::Create("pkg/impl_host.py", IMPL_HOST.to_owned()),
+                Action::Create("pkg/impl_use.py", IMPL_USE.to_owned()),
+            ],
+        )
+        .present(JUDGED),
+        Step::new(
+            "a class of a test module implements it too",
+            vec![Action::Create("tests/test_impl.py", IMPL_FAKE.to_owned())],
+        )
+        .present(JUDGED),
+        Step::new(
+            "a class of a production module implements it too",
+            vec![Action::Create("pkg/impl_other.py", IMPL_FAKE.to_owned())],
+        )
+        .absent(JUDGED),
+        Step::new(
+            "the production class no longer implements it",
+            vec![save(
+                "pkg/impl_other.py",
+                &IMPL_FAKE.replace("drop", "keep"),
+            )],
+        )
+        .present(JUDGED),
+        Step::new(
+            "the files and the contracts are removed",
+            vec![
+                Action::Delete("tests/test_impl.py"),
+                Action::Delete("pkg/impl_other.py"),
+                Action::Delete("pkg/impl_use.py"),
+                Action::Delete("pkg/impl_host.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
+
+// A property whose setter stores the guarded attribute and whose deleter stores another, and a
+// function assigning the property of a subclass in another module.
+const SETTER_HOST: &str = "class Purse:\n    def __init__(self) -> None:\n        self._coins = 0\n        self._notes = 0\n\n    @property\n    def coins(self) -> int:\n        return self._coins\n\n    @coins.setter\n    def coins(self, value: int) -> None:\n        self._coins = value\n\n    @coins.deleter\n    def coins(self) -> None:\n        self._notes = 0\n\n\nclass Wallet(Purse):\n    pass\n";
+const SETTER_USE: &str = "from pkg.setter_host import Wallet\n\n\ndef fill(wallet: Wallet) -> None:\n    wallet.coins = 5\n";
+
+/// What an assignment of a property writes comes from the setter's body in another module: under
+/// a `write-owners` contract that allows the setter, and under a boundary.
+fn steps_setter_stores() -> Vec<Step> {
+    let contract = format!(
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"coins\"\ntargets = [\"Purse._coins\"]\nallowed-writers = [\"Purse.*\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"use\"\nscopes = [\"pkg.setter_use\"]\nforbid-writes = [\"Purse._coins\"]\n"
+    );
+    const JUDGED: &[(&str, &str)] = &[
+        ("pkg/setter_use.py", "MUT201"),
+        ("pkg/setter_use.py", "EFF201"),
+    ];
+    let other = SETTER_HOST.replace("self._coins = value", "self._notes = value");
+    let plain = SETTER_HOST.replace("    @coins.setter\n    def coins", "    def set_coins");
+    let swapped = (SETTER_HOST.replace("self._coins = value", "self._notes = value"))
+        .replace("self._notes = 0\n\n\n", "self._coins = 0\n\n\n");
+    vec![
+        Step::new(
+            "the setter stores the guarded attribute",
+            vec![
+                Action::Configure(contract),
+                Action::Create("pkg/setter_host.py", SETTER_HOST.to_owned()),
+                Action::Create("pkg/setter_use.py", SETTER_USE.to_owned()),
+            ],
+        )
+        .present(JUDGED),
+        Step::new(
+            "the setter stores another attribute",
+            vec![save("pkg/setter_host.py", &other)],
+        )
+        .absent(JUDGED),
+        Step::new(
+            "the setter stores the guarded attribute again",
+            vec![save("pkg/setter_host.py", SETTER_HOST)],
+        )
+        .present(JUDGED),
+        Step::new(
+            "the setter and the deleter change their bodies for each other's",
+            vec![save("pkg/setter_host.py", &swapped)],
+        )
+        .absent(JUDGED),
+        Step::new(
+            "the property has no setter",
+            vec![save("pkg/setter_host.py", &plain)],
+        )
+        .absent(JUDGED),
+        Step::new(
+            "the files and the contracts are removed",
+            vec![
+                Action::Delete("pkg/setter_use.py"),
+                Action::Delete("pkg/setter_host.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
+
 /// `EFF116`: whether a call's callees are generator functions comes from their declarations in
 /// other modules, a function's and a method's and its override's, which change between a
 /// generator function and a plain one; a call that may run a plain override is no report.
@@ -21649,6 +21763,8 @@ sessions!(editing, Session::start, {
     handed_guards: steps_handed_guards,
     guarded_by: steps_guarded_by,
     guarded_by_reads: steps_guarded_by_reads,
+    production_implementers: steps_production_implementers,
+    setter_stores: steps_setter_stores,
     mut108: steps_mut108,
     mut110_chains: steps_mut110_chains,
     mut110_reexports: steps_mut110_reexports,

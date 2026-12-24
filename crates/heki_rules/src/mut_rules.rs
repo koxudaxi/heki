@@ -204,7 +204,7 @@ impl<'a> ClassMethods<'a> {
 /// does not depend on that test class. Test code may hold any, so reports at its writers and
 /// the reads of test code after a production writer keep them.
 fn writer_holds(decls: &ProjectDecls, class: &str, module: &str, writer: &Method<'_>) -> bool {
-    let asker = kept_values::asker_of(decls, &writer.key);
+    let asker = decls.asker_of(&writer.key);
     asker == Asker::Tests
         || decls.module(module).is_some_and(|m| !m.test_module)
         || !decls.subclasses_of(class, asker).is_empty()
@@ -400,7 +400,7 @@ fn stale_writes<'m, 'a>(
                 // a hook a store binds on a class along the receiver's MRO drops the write, one
                 // bound on another class or through a receiver that may be any class only keeps
                 // the exact claim from being made (`kept_values::plain_write`).
-                let writer_asker = kept_values::asker_of(decls, &m.key);
+                let writer_asker = decls.asker_of(&m.key);
                 if writes.is_empty()
                     || decls.attr_write_hook(&receiver, attr, writer_asker)
                         == Some(WriteHook::OnClass)
@@ -1431,9 +1431,14 @@ impl ContractTarget {
     /// a project protocol declaring the attribute (an instance of it, or a class object typed
     /// `type[P]`; not the protocol class itself), the attribute of the classes implementing the
     /// protocol when all of them are of the target's class family ([`implemented_within`]) and
-    /// the exclusions leave the attribute of one of them.
-    pub(crate) fn matches_read(&self, decls: &ProjectDecls, read: &TypedFieldReadSite) -> bool {
-        self.matches_read_through(decls, read, &std::cell::OnceCell::new())
+    /// the exclusions leave the attribute of one of them. `asker` is the code that reads.
+    pub(crate) fn matches_read(
+        &self,
+        decls: &ProjectDecls,
+        asker: Asker,
+        read: &TypedFieldReadSite,
+    ) -> bool {
+        self.matches_read_through(decls, asker, read, &std::cell::OnceCell::new())
     }
 
     /// [`Self::matches_read`], keeping in `through` the answer of the protocol test, which is
@@ -1441,6 +1446,7 @@ impl ContractTarget {
     pub(crate) fn matches_read_through(
         &self,
         decls: &ProjectDecls,
+        asker: Asker,
         read: &TypedFieldReadSite,
         through: &std::cell::OnceCell<bool>,
     ) -> bool {
@@ -1451,8 +1457,8 @@ impl ContractTarget {
                 (!read.class_object || read.implementer_class)
                     && decls.protocol_declares(class, attr)
             }) && self.matches_attr(attr)
-                && implemented_within(decls, class, &self.classes)
-                && (decls.protocol_implementers(class, Asker::Tests))
+                && implemented_within(decls, asker, class, &self.classes)
+                && (decls.protocol_implementers(class, asker))
                     .is_some_and(|found| found.iter().any(|c| !self.excludes(c, attr, None)))
     }
 
@@ -1687,16 +1693,17 @@ fn key_matches(pattern: &str, key: &str) -> bool {
 /// a type the family shares with them, as a base class is, and one without an implementation
 /// in the project is no type of the family's. The lookup is one of the declarations' recorded
 /// reads, so the language server checks the access again when a class starts or stops
-/// implementing the protocol. Every implementing class counts, those of test modules too
-/// ([`Asker::Tests`]): a contract target is matched once for the accesses of production and
-/// test code alike.
+/// implementing the protocol. The implementing classes are those the accessing code `asker` may
+/// hold: production code runs without the classes of the test modules, so a fake there hides none
+/// of its accesses.
 pub(crate) fn implemented_within(
     decls: &ProjectDecls,
+    asker: Asker,
     protocol: &str,
     family: &FxHashSet<String>,
 ) -> bool {
     decls
-        .protocol_implementers(protocol, Asker::Tests)
+        .protocol_implementers(protocol, asker)
         .is_some_and(|found| !found.is_empty() && found.iter().all(|c| family.contains(c)))
 }
 
@@ -2113,21 +2120,6 @@ impl<'a> WriteSiteView<'a> {
     }
 }
 
-pub(crate) fn write_hits<'s, 't, 'h>(
-    cx: &CheckContext<'h>,
-    function: &FuncKey,
-    targets: &'t [ContractTarget],
-    site: &'s TypedFieldWriteSite,
-) -> (Cow<'s, TypedFieldWriteSite>, Vec<Hit<'t, 'h>>) {
-    match attributed(cx.decls, function, site) {
-        Some(site) => {
-            let hits = target_hits_view(cx, function, targets, &WriteSiteView::of_own(&site));
-            (site, hits)
-        }
-        None => (Cow::Borrowed(site), Vec::new()),
-    }
-}
-
 /// A target a write hits, by index, with the other attribute it hits the target through
 /// ([`target_hits_view`]): `None` when the write hits it in the attribute it names alone.
 pub(crate) type Hit<'t, 'h> = (usize, &'t ContractTarget, Option<(&'h str, &'h str)>);
@@ -2189,6 +2181,8 @@ fn entry_targets_first<'t, 'h>(hits: Vec<Hit<'t, 'h>>) -> Vec<Hit<'t, 'h>> {
 
 mod shared_holders;
 pub(crate) use shared_holders::SharedHolders;
+mod written_attributes;
+pub(crate) use written_attributes::{AccessorWrites, accessor_run, write_attribute, write_hits};
 
 /// Whether a write of `class` with target `obj` in `function` is part of the initialization of
 /// the object holding the attribute.
@@ -2252,59 +2246,6 @@ pub(crate) fn shared_text_view(
     }
     let through = member_text(site.class_qualname, site.attr, None);
     format!(" through `{through}`, which holds the same object,")
-}
-
-/// The write the ownership attribution charges `site` to. A property is no attribute. Where a
-/// function changes in place what a property returns, its summary already charges the attribute
-/// of `self` the getter hands out, wherever every read runs that getter; a site that still names
-/// the property is a write heki cannot tie to an attribute (an abstract getter, a computed
-/// value, a generator, a read some class answers otherwise), which no target and no inventory
-/// takes (`None`). A helper that never sees the class records the attribute path alone, and its
-/// caller ties it to the class it hands over: there the attribute the getter hands out, or
-/// whose entry it hands out ([`ProjectDecls::property_hands_out`]), is the one written, or
-/// none. The site itself stays for every other rule (`MUT120` judges the property). Rebinding a
-/// property runs its setter, whose own writes are recorded where it runs, and a helper's write
-/// on a property with a setter may be such a rebinding: both stay the property's. The getters
-/// are those the code of `function` may run ([`kept_values::asker_of`]): a test subclass
-/// overriding the property changes no production write.
-pub(crate) fn attributed<'s>(
-    decls: &ProjectDecls,
-    function: &FuncKey,
-    site: &'s TypedFieldWriteSite,
-) -> Option<Cow<'s, TypedFieldWriteSite>> {
-    let attr = write_attribute(decls, function, &site.class_qualname, &site.attr, site.kind)?;
-    if attr == site.attr {
-        return Some(Cow::Borrowed(site));
-    }
-    Some(Cow::Owned(TypedFieldWriteSite {
-        attr: attr.to_owned(),
-        ..site.clone()
-    }))
-}
-
-/// The attribute to charge before matching a write, including an entry a helper writes
-/// through a getter on a receiver whose class only its caller knows.
-pub(crate) fn write_attribute<'s>(
-    decls: &'s ProjectDecls,
-    function: &FuncKey,
-    class: &str,
-    attr: &'s str,
-    kind: WriteKind,
-) -> Option<&'s str> {
-    let read = (!kind.rebinds())
-        .then(|| {
-            let asker = kept_values::asker_of(decls, function);
-            decls.property_hands_out(class, attr, asker)
-        })
-        .flatten();
-    let Some((getter, handed)) = read else {
-        return Some(attr);
-    };
-    let helper = kind.through_helper();
-    if helper && !getter.is_property {
-        return Some(attr);
-    }
-    handed.filter(|_| helper)
 }
 
 /// The class pattern and the key of a target naming the items of the instances of a class:
@@ -3661,6 +3602,18 @@ impl Allowance {
             || self.own_receiver
                 && looked_up.may_be_own_self()
                 && cx.decls.function_decl(func).is_some_and(binds_receiver)
+    }
+
+    /// Whether the contract judges no store that `accessor`, a property's setter or deleter, makes
+    /// on its own object, of a class of `family`: it is allowed there, or no forbidden writer.
+    /// The code that runs the accessor then answers for the store.
+    pub(crate) fn passes_over(
+        &self,
+        cx: &CheckContext<'_>,
+        accessor: &FuncKey,
+        family: &FxHashSet<String>,
+    ) -> bool {
+        self.admits(accessor) || !self.in_scope(accessor) || self.owns(cx, accessor, family, (1, 1))
     }
 
     /// Whether the functions `key` runs access inside it ([`runs_inside_allowed`]): `key` is
@@ -6540,8 +6493,10 @@ impl<'a> Mut202Fn<'a> {
             Callee::Project(keys, _) => keys
                 .iter()
                 .find_map(|k| self.project_producer(k, span, None)),
-            Callee::External(sym) => {
-                (self.declared((sym, sym), span)).and_then(|c| Ro::produced(sym.clone(), c, vec![]))
+            Callee::External(symbol) => {
+                let name = self.cx.kb.library_name(symbol);
+                (self.declared((&name, &name), span))
+                    .and_then(|c| Ro::produced(name.into_owned(), c, vec![]))
             }
             Callee::TooMany(_) | Callee::Unresolved => None,
         }
@@ -8140,13 +8095,14 @@ pub(crate) fn mut203<'c>(
         .collect();
     for (key, s) in cx.defined_functions() {
         let reader = key.fqn();
+        let asker = cx.decls.asker_of(key);
         let mut groups = AccessGroups::new();
         for read in s
             .typed_field_read_sites
             .iter()
             .filter(|r| r.counts_for_contracts())
         {
-            for (contract, k) in read_targets.read_by(&rules, cx.decls, read) {
+            for (contract, k) in read_targets.read_by(&rules, cx.decls, asker, read) {
                 let rule = &rules[contract];
                 let (t, inside) = (&rule.targets[k], &mut inside[contract][k]);
                 let owner = cx.index.owner_at(key, read.span);
@@ -8270,11 +8226,13 @@ pub(crate) fn mut203<'c>(
                 // Whether a protocol the read goes through declares the attribute: asked once
                 // per read, when a target first asks it ([`ContractTarget::matches_read`]).
                 let through = std::cell::OnceCell::new();
+                let asker = cx.decls.asker_of(key);
                 for &contract in &placed {
                     let rule = &rules[contract];
-                    let hits = rule.targets.iter().enumerate();
                     let hits =
-                        hits.filter(|(_, t)| t.matches_read_through(cx.decls, read, &through));
+                        rule.targets.iter().enumerate().filter(|(_, t)| {
+                            t.matches_read_through(cx.decls, asker, read, &through)
+                        });
                     for (k, t) in hits {
                         let named = format!("`{}`", read_member(t, read));
                         let name = Named {

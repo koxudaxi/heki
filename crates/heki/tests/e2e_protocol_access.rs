@@ -2697,3 +2697,100 @@ fn the_help_names_allowed_callers_of_a_declaration() {
     let help = diags[0]["help"].as_str().unwrap();
     assert!(help.contains("optional"), "{help}");
 }
+
+const STORE: &str = r#"from typing import Protocol
+
+
+class Store(Protocol):
+    secret: str
+
+    def purge(self) -> None: ...
+
+
+class SqlStore:
+    def __init__(self) -> None:
+        self.secret = "x"
+
+    def purge(self) -> None:
+        pass
+"#;
+
+const FAKE_STORE: &str = r#"from pkg.host import Store
+
+
+class FakeStore:
+    def __init__(self) -> None:
+        self.secret = "y"
+
+    def purge(self) -> None:
+        pass
+
+
+def fake_through_protocol(store: Store) -> None:
+    store.purge()
+    print(store.secret)
+"#;
+
+/// Production code runs without the test modules, so a fake there is no implementation it may
+/// hold: the accesses through the protocol are still those of the one production class. Test code
+/// may hold either, so its own accesses through the protocol are of no one target.
+#[test]
+fn a_test_implementer_hides_no_production_access() {
+    let owners = IMPL_OWNERS
+        .replace("Impl.build", "SqlStore.purge")
+        .replace("Impl.table", "SqlStore.secret")
+        .replace("\"build\"", "\"purge\"")
+        .replace("\"table\"", "\"secret\"");
+    let views = "from pkg.host import Store\n\n\ndef view(store: Store) -> None:\n    store.purge()\n    print(store.secret)\n";
+    let p = Project::new("protocol_test_implementer");
+    let config = |rules: &str, contracts: &str| {
+        format!("[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [{rules}]\n\n{contracts}")
+    };
+    p.write("pyproject.toml", &config("\"MUT203\", \"MUT204\"", &owners))
+        .write("pkg/__init__.py", "")
+        .write("pkg/host.py", STORE)
+        .write("pkg/use.py", views)
+        .write("tests/__init__.py", "")
+        .write("tests/test_views.py", FAKE_STORE);
+    let every_line = |p: &Project| -> Vec<String> {
+        let (_, stdout, _) = p.check(&["--output-format", "concise"]);
+        (stdout.lines())
+            .filter(|l| l.contains(": MUT") || l.contains(": EFF"))
+            .map(|l| l.split(" [").next().unwrap().to_owned())
+            .collect()
+    };
+    let production = ["pkg/use.py:5:5: MUT204", "pkg/use.py:6:11: MUT203"];
+    assert_eq!(every_line(&p), production);
+
+    // A boundary judges the calls and the reads the same way.
+    let boundary = "[[tool.heki.effect-boundaries]]\nname = \"store\"\nscopes = [\"pkg.use.*\", \"tests.*\"]\nforbid-calls = [\"SqlStore.purge\"]\nforbid-reads = [\"SqlStore.secret\"]\n";
+    p.write("pyproject.toml", &config("\"EFF201\"", boundary));
+    assert_eq!(
+        every_line(&p),
+        ["pkg/use.py:5:5: EFF201", "pkg/use.py:6:11: EFF201"]
+    );
+
+    // Without the fake, the test's accesses are the one implementation's too.
+    p.write("pyproject.toml", &config("\"MUT203\", \"MUT204\"", &owners))
+        .write(
+            "tests/test_views.py",
+            &FAKE_STORE.replace("self.secret = \"y\"", "pass"),
+        );
+    assert_eq!(
+        every_line(&p),
+        [
+            "pkg/use.py:5:5: MUT204",
+            "pkg/use.py:6:11: MUT203",
+            "tests/test_views.py:13:5: MUT204",
+            "tests/test_views.py:14:11: MUT203",
+        ]
+    );
+
+    // A second implementation in production code shares the protocol.
+    p.write(
+        "pkg/other.py",
+        &FAKE_STORE.replace("FakeStore", "FileStore"),
+    )
+    .write("tests/test_views.py", FAKE_STORE);
+    assert_eq!(every_line(&p), Vec::<String>::new());
+}

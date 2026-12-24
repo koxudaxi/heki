@@ -231,7 +231,7 @@ pub trait Contracts: Debug + Send + Sync {
     /// and a `write-owners` contract judges at each call the writes of a callee that the call
     /// names the entry of (`reset(order, "options")` storing `order.data[key]`), public callees
     /// included. So every function with parameters tells the writes and call arguments that are
-    /// its parameters' objects nothing kept yet (`Construction::Param`, `NewArg::Param`), and
+    /// its parameters' objects nothing kept yet (`NewArg::Param`), and
     /// every function that allocates tells the call arguments that are new objects nothing kept
     /// yet (`NewArg::New`), not only the private helpers.
     fn judges_handed_objects(&self) -> bool;

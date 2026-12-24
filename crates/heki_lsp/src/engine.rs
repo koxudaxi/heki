@@ -6,7 +6,7 @@
 
 use heki_diagnostics::{Diagnostic, RatchetBaseline};
 use heki_effect::positions::Relocation;
-use heki_effect::resolver::DerivedPasses;
+use heki_effect::resolver::{DerivedPasses, changed_accessors};
 use heki_effect::{
     CallSite, DeclKeys, DeclPasses, FileSummary, FuncKey, ProjectIndex, ProjectTree, SiteRole,
     UnreadModule, summarize_project_with_reads,
@@ -2002,6 +2002,7 @@ impl Workspace {
         // The new summary records what it read of the declarations.
         self.unknown_reads.remove(&parsed.path);
         let summary = self.index.files.get(&parsed.path);
+        (out.1).extend(changed_accessors([summary_before.as_ref(), summary]));
         let places = summary.map_or_else(no_places, |f| shown_places_digest(f, &parsed.source));
         let example_digest = (self.example_owners.as_ref()).map_or(0, |owners| {
             example_digest(owners, &self.index, &parsed.path)
@@ -2113,9 +2114,7 @@ impl Workspace {
     ) -> FxHashSet<PathBuf> {
         // The functions whose facts changed include the other members of a call cycle through
         // the file: their own reports (`MUT103` against the snapshot, ...) read them.
-        let mut affected: FxHashSet<PathBuf> = update
-            .affected_callers
-            .iter()
+        let mut affected: FxHashSet<PathBuf> = (update.affected_callers.iter())
             .chain(&update.changed)
             .filter_map(|k: &FuncKey| self.index.file_of(k).map(Path::to_path_buf))
             .collect();

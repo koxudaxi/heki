@@ -81,6 +81,8 @@ count as writes:
   hands it, reported at the call (`set_status(order)` with `def set_status(x): x.status = "paid"`).
 - a test's patch of the attribute (`monkeypatch.setattr(order, "status", v)`,
   `mock.patch.object(Order, "status")`, [Patch calls](#patch-calls)).
+- an assignment or a `del` of a property, which writes what its setter or deleter stores
+  (`account.balance = 5`, [Properties with a setter](#properties-with-a-setter)).
 - a write through a value typed with a project protocol, which writes the attribute of the
   classes implementing it, and a write of a module's name (`pkg.api.run = f`,
   [below](#names-of-a-modules-namespace)).
@@ -129,6 +131,9 @@ These are not seen by default:
 - a container shared through the constructor a `@dataclass` generates, through an attribute bound
   to an entry of a parameter (`self.data = data[key]`), or handed on by a second construction
   (a processor handing its attribute on to a third class), which no setting reports.
+- what a [setter or deleter](#properties-with-a-setter) writes when the property is assigned or
+  deleted on an object of unknown class (`account.balance = 5` with `account` untyped, for the
+  target `Account._balance`), which no setting reports. `account._balance = 5` there is `MUT205`.
 - a store or deletion the class refuses, which raises and writes nothing: a field of a
   `NamedTuple`, of a class deriving from `namedtuple("Point", "x y")` with the names written
   out, or of a frozen dataclass (also through `setattr` and `delattr`), a field of a pydantic
@@ -321,9 +326,7 @@ writes `data` inside an item, as `order.data["options"].append(1)` does, and mat
 test module that overrides the property changes nothing for production code. When heki cannot
 tell what the getter returns (an abstract getter, a generator property whose objects a helper
 changes in a loop), the change is a write it cannot tie to an
-attribute, which no table reports as a write of the property. Assigning a property with a
-setter runs the setter, whose own writes are judged where it runs, so a target naming such a
-property keeps judging its assignments. Other rules that judge properties, such as `MUT120`,
+attribute, which no table reports as a write of the property. Other rules that judge properties, such as `MUT120`,
 still see the change as one of the property. A write on `self` in a method of a class is a
 write of that class's attribute, also where a caller reaches the method through a parameter
 typed with a union of project classes or a constrained type variable and hands it an instance
@@ -350,6 +353,51 @@ With `unresolved = "report"`, `MUT205` reports:
   `api.__dict__.update(other)`, `setattr(api, name, v)`), where it may be any target naming a
   name of that module.
 
+### Properties with a setter
+
+An assignment of a property runs its setter. A contract that allows the setter therefore judges
+the code that assigns: with `targets = ["Account._balance"]`, it writes what the setter's body
+stores, deletes, or changes in place on `self`.
+
+```python
+class Account:
+    @property
+    def balance(self) -> int:
+        return self._balance
+
+    @balance.setter
+    def balance(self, value: int) -> None:
+        self._balance = value
+
+
+def refund(account: Account) -> None:
+    account.balance = 0  # MUT201 when `refund` is no allowed writer of `Account._balance`
+```
+
+`account.balance += 1`, `setattr(account, "balance", 0)`, and an assignment on an instance of a
+subclass count the same way, and `del account.balance` writes what the deleter stores. The report
+names the attribute and the setter: ``(by attribute, through the setter of `Account.balance`)``.
+Where the setter is the project's public way to write the attribute, name the modules that assign
+it in `allowed-writers`, or offer a method (`account.refund()`), whose write stays its own.
+
+- A setter that is no allowed writer is reported in its own body, once, and the assignments are
+  not. The body writes the attribute of the class that defines the setter, so for a target on a
+  subclass that inherits it (`Savings._balance`) the assignments are reported.
+- A target that names the property (`Account.balance`) judges its assignments by that name, with
+  one report each.
+- A contract with `guarded-by` asks the setter's body whether the lock is held, not the code that
+  assigns.
+- An entry the setter writes keeps its key (`self._data["limit"] = value`). For a key the setter
+  computes, a boundary with an entry target reports that it cannot tell the key.
+- A setter that changes a container in place changes the one the object holds: an assignment on
+  `copy.copy(account)` changes the list the original shares, and counts.
+- Only what the setter's body does itself counts. A store in a method or a helper function the
+  setter calls, in another property it assigns, or in a property made with `property(get, set)`
+  is judged where it is made. A setter that is an `async def` or has a `yield` writes nothing: an
+  assignment does not run its body. An assignment in a helper that does not see the class
+  (`def reset(x): x.balance = 0`) is a write of the property alone, and the setter is the one of
+  the class heki knows the object by, not of a subclass overriding it.
+
 ## `read-owners`
 
 ```toml
@@ -370,7 +418,9 @@ judged by the protocol, the type the code uses it through: `def f(h: Host): h._m
 `Host._m`, and a private method of an implementation called through the protocol keeps what it
 reads and calls. It is also an access of a target `C.m` when heki lists the project classes
 implementing the protocol, there is at least one, and every one of them is `C` or a subclass of
-`C`: with `Impl` the one class implementing `Host`, `h._m` reads `Impl._m`. A call through the
+`C`: with `Impl` the one class implementing `Host`, `h._m` reads `Impl._m`. For code outside
+test modules, the classes of test modules do not count: a `FakeHost` in `tests/` changes nothing
+for production code. Code in a test module may hold any of them, so there both count. A call through the
 protocol also needs every method it may run to be a target, as a call through a base class
 does. A protocol that a class outside the target's family implements too gives no report, as a
 value typed with a base class of the family gives none, and neither does a protocol no project
@@ -494,7 +544,8 @@ count as calls:
 - a call through a bound-method alias (`replace = dt.replace_reference`) or `getattr` with a
   constant name.
 - a call of a function outside the project, named by its full name
-  (`sqlite3.Connection.commit`, [below](#symbols-outside-the-project)).
+  (`sqlite3.Connection.commit`, [below](#symbols-outside-the-project)), whatever the object was
+  opened on (`sqlite3.connect(":memory:").commit()`).
 
 A call is reported only when every function it may run (each candidate in the class hierarchy)
 is a target, so `text.replace(...)` on a `str` is never a call of `DataType.replace_reference`. A

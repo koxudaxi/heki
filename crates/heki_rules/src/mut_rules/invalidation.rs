@@ -14,8 +14,8 @@ use crate::contracts::{ConfigContracts, InvalidationNames};
 use crate::{CheckContext, RuleConfigError, SitesByCaller};
 use heki_diagnostics::{ContractEntry, Diagnostic};
 use heki_effect::{
-    Construction, ContractClass, CoveredAfter, FuncKey, Reach, UnmetWrite, body_runs_at,
-    builds_written_object, is_initializer, reach_across,
+    ContractClass, CoveredAfter, FuncKey, Reach, UnmetWrite, body_runs_at, builds_written_object,
+    is_initializer, reach_across,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
@@ -160,10 +160,11 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
             for (key, path, s) in place_functions(cx, |_| true) {
                 // An exempt writer's writes need no announcement of their own.
                 if exempt[c].exempts_writer(cx, key) {
-                    let own =
-                        s.typed_field_write_sites.own.iter().filter(|w| {
-                            w.via_chain.is_empty() && w.construction != Construction::Yes
-                        });
+                    let own = s
+                        .typed_field_write_sites
+                        .own
+                        .iter()
+                        .filter(|w| w.via_chain.is_empty() && !w.construction.is_new());
                     for w in own.filter_map(|w| reported(&w.class_qualname, &w.attr)) {
                         add(key, path, w);
                     }

@@ -19,7 +19,7 @@ use super::{
 use crate::{CheckContext, SitesByCaller};
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
-use heki_effect::{Access, Asker, ClassObjectOf, Construction, FuncKey, NameEnds, Unresolved};
+use heki_effect::{Access, ClassObjectOf, FuncKey, NameEnds, Unresolved};
 use heki_env::modes::{self, UNRESOLVED_OWNERS};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
@@ -119,7 +119,7 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
                 let text: NameText<'_> = (w.name_ends.as_deref(), w.names_function);
                 // Asked for a write the rule judges only: it marks the protocol's entries.
                 let allowed = || {
-                    rule.allow_fresh && w.construction == Construction::Yes
+                    rule.allow_fresh && w.construction.is_new()
                         || name.is_some_and(|attr| {
                             let protocol = w.protocol.as_deref();
                             through_allowed_protocol(cx, &rule.allowance, protocol, attr)
@@ -269,7 +269,7 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
             {
                 for &contract in &placed {
                     let rule = &rules[contract];
-                    if rule.allow_fresh && w.construction == Construction::Yes {
+                    if rule.allow_fresh && w.construction.is_new() {
                         continue;
                     }
                     // Named as the attribution charges the write.
@@ -432,9 +432,11 @@ pub(super) fn mut206(
             for read in own.filter(|r| r.counts_for_contracts()) {
                 // The protocol test of the read, asked once ([`ContractTarget::matches_read`]).
                 let through = std::cell::OnceCell::new();
+                let asker = cx.decls.asker_of(key);
                 for &contract in &placed {
-                    let hits =
-                        |t: &ContractTarget| t.matches_read_through(cx.decls, read, &through);
+                    let hits = |t: &ContractTarget| {
+                        t.matches_read_through(cx.decls, asker, read, &through)
+                    };
                     if rules[contract].targets.iter().any(hits) {
                         add_example(examples, contract, &read.attr, (key, path));
                     }
@@ -464,7 +466,7 @@ pub(super) fn mut207(
         here.filter(|s| s.is_declared_call() && s.span == span)
             .any(|s| {
                 let listed = (s.receiver_protocol())
-                    .and_then(|p| cx.decls.protocol_implementers(p, Asker::Tests));
+                    .and_then(|p| cx.decls.protocol_implementers(p, cx.decls.asker_of(key)));
                 listed.is_some() && !rule.targets.called(cx.decls, s).is_empty()
             })
     };

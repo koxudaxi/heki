@@ -3,11 +3,11 @@
 use super::allowed_examples::{AllowedExamples, ExampleTable, placed_functions};
 use super::guarded_by::{HeldLocks, LockSpec, guards_writes};
 use super::{
-    AccessGroups, Accessed, Allowance, AllowanceKeys, AllowanceUses, ContractTarget,
-    DelegatedReport, Delegations, Entering, FunctionMatcher, FunctionMatchers, Handover, Hit,
-    InsideAllowed, MergedReports, Named, Overrides, SiteGroup, Sites, SitesByCaller,
-    UnresolvedMode, WriteSiteView, access_hits, allows_fresh, allows_own_receiver, attribution,
-    delegated_reports, escaping_for, expanded_names, external_name, hit_member_view,
+    AccessGroups, Accessed, AccessorWrites, Allowance, AllowanceKeys, AllowanceUses,
+    ContractTarget, DelegatedReport, Delegations, Entering, FunctionMatcher, FunctionMatchers,
+    Handover, Hit, InsideAllowed, MergedReports, Named, Overrides, SiteGroup, Sites, SitesByCaller,
+    UnresolvedMode, WriteSiteView, access_hits, accessor_run, allows_fresh, allows_own_receiver,
+    attribution, delegated_reports, escaping_for, expanded_names, external_name, hit_member_view,
     indirect_write_outside_view, initializes_itself, is_private, judged_outside_allowed,
     matched_name, member_text, named_protocols, parse_targets, project_classes, shared_text_view,
     target_hits_view, unresolved, write_attribute, write_hits,
@@ -17,7 +17,7 @@ use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
 use heki_effect::guarded::StateKey;
 use heki_effect::{
-    CallHop, Construction, DeclKeys, EntryKey, FuncKey, ObjectTarget, OriginSite, ProjectIndex,
+    CallHop, DeclKeys, EntryKey, FuncKey, NewArg, ObjectTarget, OriginSite, ProjectIndex,
     PropagatedFieldWrite, TypedFieldWriteSite, WriteKind, chain_cmp,
 };
 use heki_ir::walk::ReadLog;
@@ -84,27 +84,27 @@ pub(crate) struct OwnerRule {
     pub(crate) unresolved: UnresolvedMode,
 }
 
+/// A write as the ownership attribution charges it, with a target it hits.
+type Written<'s, 'w, 'h> = (WriteSiteView<'w>, Hit<'s, 'h>);
+
 impl OwnerRule {
-    /// The targets `site` writes as the ownership attribution charges the write in `function`.
-    fn written_view<'s, 'w, 'h>(
+    /// The targets the write `site` of `function` hits.
+    fn written<'s, 'w, 'h>(
         &'s self,
         cx: &CheckContext<'h>,
         function: &FuncKey,
         site: WriteSiteView<'w>,
-    ) -> Option<(WriteSiteView<'w>, Vec<Hit<'s, 'h>>)>
+    ) -> Vec<Written<'s, 'w, 'h>>
     where
         'h: 'w,
     {
-        let attr = write_attribute(
-            cx.decls,
-            function,
-            site.class_qualname,
-            site.attr,
-            site.kind,
-        )?;
+        let (class, attr) = (site.class_qualname, site.attr);
+        let Some(attr) = write_attribute(cx.decls, function, class, attr, site.kind) else {
+            return Vec::new();
+        };
         let charged = WriteSiteView { attr, ..site };
         let hits = target_hits_view(cx, function, &self.targets, &charged);
-        Some((charged, hits))
+        hits.into_iter().map(|hit| (charged, hit)).collect()
     }
 }
 
@@ -367,7 +367,7 @@ fn write_examples<'a>(
         {
             for &r in &placed {
                 let rule = &rules[r];
-                if rule.allow_fresh && site.construction == Construction::Yes {
+                if rule.allow_fresh && site.construction.is_new() {
                     continue;
                 }
                 let (charged, hits) = write_hits(cx, key, &rule.targets, site);
@@ -473,6 +473,8 @@ struct UnguardedKey<'c> {
     rule: usize,
     target: usize,
     class_qualname: &'c str,
+    /// The place among the hits of the site.
+    hit: usize,
     attr: &'c str,
     kind: WriteKind,
     key: Option<&'c str>,
@@ -503,6 +505,8 @@ struct JudgeState<'c> {
     /// Deduplicates delegated lock variants per function for contracts without `guarded-by`.
     seen_unguarded: FxHashSet<UnguardedKey<'c>>,
     has_guarded: bool,
+    /// By contract.
+    accessor_writes: Vec<AccessorWrites>,
 }
 
 impl<'c> JudgeState<'c> {
@@ -551,7 +555,7 @@ impl<'c> JudgeState<'c> {
         path: &'c Path,
         key: &'c FuncKey,
         view: WriteSiteView<'c>,
-        construction: &Construction,
+        construction: &NewArg,
         through_protocol: bool,
         place_span: Span,
         source: SiteSource<'c, 'p>,
@@ -559,21 +563,39 @@ impl<'c> JudgeState<'c> {
         let (owner, span) = write_holder_chain(cx.index, key, view.via_chain, place_span);
         let is_own_lexical =
             view.via_chain.is_empty() || view.kind.through_helper() && view.via_chain.len() == 1;
+        let run = accessor_run(cx.decls, key, &view);
         for (r, rule) in rules.iter().enumerate() {
             let lexical = rule.allowance.is_lexical();
             if lexical && !is_own_lexical {
                 continue;
             }
             let (judged, obj) = rule.allowance.judged_access(cx.decls, owner, view.obj);
-            let Some((charged, written)) = rule.written_view(cx, key, view) else {
-                continue;
+            let mut written = rule.written(cx, key, view);
+            // Assigning an attribute of a copy constructs it, changing a list it shares does not.
+            let constructs = |(charged, (.., through)): &Written<'_, '_, '_>| {
+                let is_new = || construction.clone().of_write(charged.kind).is_new();
+                through.is_none() && rule.allow_fresh && is_new()
             };
-            for (ti, t, through) in written {
-                let shared = through.is_some();
-                if !shared && rule.allow_fresh && *construction == Construction::Yes {
+            // The accessor holds the lock guarding a target or not: its body answers for that.
+            let unlocked = rule.allowance.guarded_by().is_none();
+            let run = (run.as_ref()).filter(|_| unlocked && written.iter().all(constructs));
+            let by_accessor = run.map(|run| {
+                let judged =
+                    |t: &ContractTarget| !(rule.allowance).passes_over(cx, &run.0, &t.classes);
+                self.accessor_writes[r].of(cx, (view.class_qualname, run), &rule.targets, judged)
+            });
+            for (w, answered) in by_accessor.iter().flat_map(|kept| &**kept) {
+                let hits = run.map(|run| rule.written(cx, &run.0, WriteSiteView::of_own(w)));
+                written.extend(
+                    (hits.into_iter().flatten()).filter(|(_, (at, ..))| !answered.contains(at)),
+                );
+            }
+            for (hit, write) in written.into_iter().enumerate() {
+                if constructs(&write) {
                     continue;
                 }
-                let family = &t.classes;
+                let (charged, (ti, t, through)) = write;
+                let (shared, family) = (through.is_some(), &t.classes);
                 let builds = || !shared && initializes_itself(cx, &judged, family, obj);
                 rule.allowance.marks.judge((cx, "MUT201", owner), builds);
                 if self.has_guarded
@@ -583,7 +605,8 @@ impl<'c> JudgeState<'c> {
                         rule: r,
                         target: ti,
                         class_qualname: site.class_qualname.as_str(),
-                        attr: site.attr.as_str(),
+                        hit,
+                        attr: &site.attr,
                         kind: site.kind,
                         key: site.key.as_deref(),
                         key_from: site.key_from,
@@ -756,10 +779,17 @@ impl<'c> JudgeState<'c> {
                         };
                         let shares = (through.map(|h| shared_text_view(cx.decls, t, h, &charged)))
                             .unwrap_or_default();
+                        let how = view.kind.describe();
+                        let accessor = run.map_or_else(String::new, |(f, _)| {
+                            let role = match view.kind {
+                                WriteKind::AttrDelete => "deleter",
+                                _ => "setter",
+                            };
+                            format!(", through the {role} of `{}`", f.qualname)
+                        });
                         format!(
-                            "`{}` writes `{named}` ({}){via}{shares} {place}",
+                            "`{}` writes `{named}` ({how}{accessor}){via}{shares} {place}",
                             judged.qualname,
-                            view.kind.describe(),
                         )
                     },
                     || heki_effect::owned_chain(view.via_chain),
@@ -805,6 +835,7 @@ pub(crate) fn mut201(
         origin_groups: FxHashMap::default(),
         seen_unguarded: FxHashSet::default(),
         has_guarded,
+        accessor_writes: rules.iter().map(|_| AccessorWrites::default()).collect(),
     };
     for path in paths {
         let file = &cx.index.files[path];

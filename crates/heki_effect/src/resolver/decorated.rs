@@ -8,8 +8,8 @@
 //! runs the definition at all is a fact of its own ([`super::applied`]).
 
 use super::{
-    FunctionDecl, ModuleDecls, ProjectDecls, Symbol, decorator_parts, is_called_as_defined,
-    is_overload, is_summarized_function,
+    FunctionDecl, ModuleDecls, ProjectDecls, Symbol, accessors, decorator_parts,
+    is_called_as_defined, is_overload, is_summarized_function,
 };
 use crate::decorators;
 use crate::types::Ty;
@@ -70,9 +70,7 @@ pub(super) fn decorator_objects<'i>(
 /// Whether `decorator`, on `f`, names an accessor of the property of its own name (`@x.setter`
 /// on `def x`).
 pub(super) fn is_own_accessor(f: &IrFunction, decorator: &str) -> bool {
-    (decorator_parts(decorator).0.strip_prefix(f.name.as_str()))
-        .and_then(|rest| rest.strip_prefix('.'))
-        .is_some_and(|a| matches!(a, "setter" | "deleter" | "getter"))
+    accessors::added_by(decorator).is_some_and(|(property, _)| property == f.name)
 }
 
 /// A decorator that may hand the function other arguments than the call's

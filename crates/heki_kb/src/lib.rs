@@ -27,6 +27,7 @@ use thiserror::Error;
 mod ecosystem_mirror;
 pub mod environment_rows;
 pub mod sqlite;
+mod state_classes;
 pub mod stubs;
 mod waits;
 pub use environment_rows::{EnvironmentReads, EnvironmentRows, Seen};
@@ -3066,22 +3067,6 @@ impl EffectiveEcosystemKb {
     /// [`EcosystemEntry::loads_module`] (`importlib.import_module`, `__import__`).
     pub fn may_load_module(&self, name: &str) -> bool {
         self.loads_module_names.contains(name)
-    }
-
-    /// The library class whose methods the catalog class `class` has
-    /// (`sqlite3.connect(file).cursor()` -> `sqlite3.Cursor`): an instance of `class` is an
-    /// instance of that class in a state the catalog knows (on a file, in memory).
-    pub fn api_class(&self, class: &str) -> Option<&str> {
-        self.api_classes.get(class).map(String::as_str)
-    }
-
-    /// The catalog classes of the library class `library`: its instances in the states the
-    /// catalog knows ([`Self::api_class`]).
-    pub fn states_of<'k>(&'k self, library: &'k str) -> impl Iterator<Item = &'k str> + 'k {
-        self.api_classes
-            .iter()
-            .filter(move |(_, l)| *l == library)
-            .map(|(class, _)| class.as_str())
     }
 
     /// The catalog classes the library class `class` may be: itself when it has rows, else those

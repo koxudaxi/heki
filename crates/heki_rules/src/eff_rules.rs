@@ -5,12 +5,12 @@ use crate::allowance_uses::par;
 use crate::allowance_uses::{AllowanceUses, EntryMarks};
 use crate::contract_view::sites::Noting;
 use crate::mut_rules::{
-    CallTargetText, CallTargets, ClassMembers, ContractTarget, FunctionMatcher, FunctionMatchers,
-    GlobNames, MemberHolder, Membership, Overrides, References, SiteId, Subclasses, allows_fresh,
-    call_verb, called_members, contract_places, counts_references, group_texts,
-    helper_changes_field, hit_member, initializes_itself, member_text, parse_call_targets,
-    parse_read_targets, parse_targets, project_classes, read_name, reports_unresolved, site_callee,
-    split_item, write_attribute, write_hits,
+    AccessorWrites, CallTargetText, CallTargets, ClassMembers, ContractTarget, FunctionMatcher,
+    FunctionMatchers, GlobNames, MemberHolder, Membership, Overrides, References, SiteId,
+    Subclasses, allows_fresh, call_verb, called_members, contract_places, counts_references,
+    group_texts, helper_changes_field, hit_member, initializes_itself, member_text,
+    parse_call_targets, parse_read_targets, parse_targets, project_classes, read_name,
+    reports_unresolved, site_callee, split_item, write_attribute, write_hits,
 };
 use crate::opt_rules::{Creators, Sizes};
 use crate::premises::{self, ConditionCause, OpenCause};
@@ -29,8 +29,8 @@ use heki_effect::resolver::{NoItems, PassedArgument};
 use heki_effect::with_paths;
 use heki_effect::{
     Access, AccessKind, Asker, BLOCKING_EFFECTS, BlindCall, BoundCallee, BoundaryReport, CallHop,
-    CallSite, CallTarget, ClassOwner, ComputedRead, Construction, Delivery, EffectSummary,
-    EntryKey, ExternalAccess, Facts, FuncKey, HopGap, MustGap, NewCond, ReadKind, Runner,
+    CallSite, CallTarget, ClassOwner, ComputedRead, Delivery, EffectSummary, EntryKey,
+    ExternalAccess, Facts, FuncKey, HopGap, MustGap, NewArg, NewCond, NewKind, ReadKind, Runner,
     SiteEffect, SiteMust, TypeCtx, TypedFieldReadSite, TypedFieldWriteSite, Unresolved,
     UnresolvedAccessSite, UnresolvedWriteSite, WriteKind, anchors_call_site, boundary_reports_in,
     initializes_own_self,
@@ -1040,8 +1040,10 @@ fn passed_origins(
     Ok(())
 }
 
+use accessor_writes::JudgedWrite;
 use loop_help::{QueryHelpState, Repeats, client_help};
 
+mod accessor_writes;
 mod escaping_input;
 mod fanout_exclusive;
 mod folding;
@@ -1428,6 +1430,7 @@ struct Boundary {
     allowing_steps: Budget,
     /// Whether each write entry may hold a function ([`ContractTarget::may_hold_function`]).
     functions: RefCell<FxHashMap<EntryPlace, bool>>,
+    accessor_writes: AccessorWrites,
     /// Where the entries that stop a forbidden effect are marked (`unused-allowances`).
     marks: EffectMarks,
     /// With marks on, the contract with its allowing keys empty: what a search past an allowed
@@ -1884,6 +1887,7 @@ impl Boundary {
             allowing: RefCell::default(),
             allowing_steps: Budget::unmetered("eff_rules::Boundary::allowing"),
             functions: RefCell::default(),
+            accessor_writes: AccessorWrites::default(),
             marks: EffectMarks::default(),
             bare: None,
             bare_finds: RefCell::default(),
@@ -2076,17 +2080,17 @@ impl Boundary {
     /// The container `Class.attr` of the entry targets (`Class.attr["key"]`) of `forbid-writes`
     /// the boundary judges the item write `w` by, when it names some for the written attribute
     /// and `allow_writes` allows no write of the whole container, with the list and place of the
-    /// first such entry. `own_init` leaves out a class's own initialization.
+    /// first such entry. `left_out` leaves out a class's own initialization.
     fn names_entries_of(
         &self,
         w: &TypedFieldWriteSite,
-        own_init: &dyn Fn(&ContractTarget) -> bool,
+        left_out: &dyn Fn(usize, &ContractTarget) -> bool,
         allow_writes: &[ContractTarget],
     ) -> Option<(String, (&'static str, usize))> {
         let allowed =
             (allow_writes.iter()).any(|a| a.key.is_none() && a.matches(&w.class_qualname, &w.attr));
-        let ((key, position), entry) = self.write_entries().find(|(_, t)| {
-            t.key.is_some() && t.matches(&w.class_qualname, &w.attr) && !own_init(t)
+        let ((key, position), entry) = self.write_entries().find(|((_, at), t)| {
+            t.key.is_some() && t.matches(&w.class_qualname, &w.attr) && !left_out(*at, t)
         })?;
         // `Class.attr` of `Class.attr["key"]`, the class of `Class["key"]`, the member written
         // of a table.
@@ -3127,11 +3131,9 @@ impl<V, P> Default for PassedValues<V, P> {
 
 impl<V, P: Copy + Eq + std::hash::Hash> PassedValues<V, P> {
     /// What the followed calls pass to slot `p` of node `i`: none when no access asked.
-    fn get(&self, i: usize, p: P, write: Option<&Construction>) -> &[Passed<V, P>] {
+    fn get(&self, i: usize, p: P, write: Option<&NewArg>) -> &[Passed<V, P>] {
         let id = match write {
-            Some(Construction::Param { cond, .. }) => {
-                self.prior_ids.get(cond).copied().unwrap_or(0)
-            }
+            Some(NewArg::Param { cond, .. }) => self.prior_ids.get(cond).copied().unwrap_or(0),
             _ => 0,
         };
         self.by_param.get(&(i, p, id)).map_or(&[], Vec::as_slice)
@@ -3181,23 +3183,23 @@ fn passed_objects<'v, V>(
     objects: &'v PassedValues<V>,
     i: usize,
     obj_params: u64,
-    write: Option<&Construction>,
+    write: Option<&NewArg>,
 ) -> Option<&'v [Passed<V>]> {
     let param = object_param(obj_params)?;
     Some(objects.get(i, param, write)).filter(|passed| !passed.is_empty())
 }
 
-/// Whether a write constructing its object when new (`construction`) constructs `object`: a new
+/// Whether a write of `kind` that constructs its object when new constructs `object`: a new
 /// object, whose containers it owns when the write changes one in place, or an object of any
 /// class whose containers the call hands over new.
-fn constructs(object: &PassedObject, construction: &Construction) -> bool {
+fn constructs(object: &PassedObject, construction: &NewArg, kind: WriteKind) -> bool {
     let (PassedObject::New { owns_containers }
     | PassedObject::Other { owns_containers }
     | PassedObject::Class {
         owns_containers, ..
     }) = object;
     let new = matches!(object, PassedObject::New { .. });
-    matches!(construction, Construction::Param { own, .. } if *owns_containers || new && !own)
+    matches!(construction, NewArg::Param { .. }) && (*owns_containers || new && kind.rebinds())
 }
 
 /// The parameters of a node a walk of pairs follows together ([`Reach::passed_keys`]): the one
@@ -3314,7 +3316,7 @@ impl EarlierStores {
 type ParameterRoutes = FxHashMap<(usize, u8, bool, NewCond), Handed>;
 
 /// What the followed calls into a node hand one of its parameters, for the writes its function
-/// makes to the object bound there (`Construction::Param`, [`Reach::param_routes`]).
+/// makes to the object bound there (`NewArg::Param`, [`Reach::param_routes`]).
 #[derive(Debug, Clone)]
 enum Handed {
     /// No checked route witnesses a write outside construction. A route left open at the
@@ -3383,17 +3385,10 @@ impl Followed<'_> {
     }
 
     /// Whether the call hands parameter `p` of its callee a new object nothing kept, for writes
-    /// after the stores `prior` ([`heki_effect::ProjectIndex::construction_at_call`]; `own`: the
-    /// writes change a container in place).
-    fn construction(
-        &self,
-        cx: &CheckContext<'_>,
-        p: u8,
-        own: bool,
-        prior: &NewCond,
-    ) -> Construction {
+    /// after the stores `prior` ([`heki_effect::ProjectIndex::construction_at_call`]).
+    fn construction(&self, cx: &CheckContext<'_>, p: u8, prior: &NewCond) -> NewArg {
         let call = (self.call.site(), self.bc(), &self.delivery);
-        cx.index.construction_at_call(call, p, own, prior)
+        cx.index.construction_at_call(call, p, prior)
     }
 }
 
@@ -3483,16 +3478,17 @@ fn passed_object(
     // object. Follow that parameter first, then bind the class on each route.
     let owns = b.allow_fresh
         && b.checks_writes()
-        && match edge.construction(cx, p, true, prior) {
-            Construction::Param { param, cond, .. } => return Passes::Param(param, cond),
-            other => other == Construction::Yes,
+        && match edge.construction(cx, p, prior) {
+            NewArg::Param { param, cond } => return Passes::Param(param, cond),
+            NewArg::New { kind, .. } => kind == NewKind::Own,
+            NewArg::Old => false,
         };
     let classes = object_classes(cx, b, edge, p, owns, false);
     let origin = edge.bc().params.get(usize::from(p));
     match origin.and_then(|o| o.param.as_ref()) {
         _ if !classes.is_empty() => Passes::Values(classes),
         Some(&(q, None)) => Passes::Param(q, NewCond::default()),
-        _ if b.allow_fresh && edge.construction(cx, p, false, prior) == Construction::Yes => {
+        _ if b.allow_fresh && edge.construction(cx, p, prior).is_new() => {
             Passes::Values(vec![Some(PassedObject::New {
                 owns_containers: owns,
             })])
@@ -3525,25 +3521,14 @@ fn forwarded_objects(
     if rebound.is_empty() {
         // A helper retaining the object ends its freshness, but preserves its class.
         let inherited = value.cloned().and_then(|mut object| {
+            let handed_on = matches!(edge.construction(cx, p, prior), NewArg::Param { .. });
             match &mut object {
-                PassedObject::New { .. } => {
-                    if !matches!(
-                        edge.construction(cx, p, false, prior),
-                        Construction::Param { .. }
-                    ) {
-                        return None;
-                    }
-                }
+                PassedObject::New { .. } if !handed_on => return None,
+                PassedObject::New { .. } => {}
                 PassedObject::Class {
                     owns_containers, ..
                 }
-                | PassedObject::Other { owns_containers } => {
-                    *owns_containers = owns
-                        && matches!(
-                            edge.construction(cx, p, true, prior),
-                            Construction::Param { .. }
-                        );
-                }
+                | PassedObject::Other { owns_containers } => *owns_containers = owns && handed_on,
             }
             Some(object)
         });
@@ -4406,7 +4391,7 @@ impl<'a> Reach<'a> {
                 reach.collect_keyed_names(cx, i, &func);
                 let all = sites.get(&func).map_or(&[][..], Vec::as_slice);
                 let own = reach.own_sites(i, all, |m| &m.sites);
-                if reach.collect_writes(cx, sites, b, (i, &func), own, &entries) {
+                if reach.collect_writes(cx, sites, b, i, own, &entries) {
                     log.reads_inflow(i);
                 }
                 reach.collect_name_writes(cx, b, i, &func);
@@ -4775,7 +4760,7 @@ impl<'a> Reach<'a> {
         cx: &CheckContext<'_>,
         sites: &SitesByCaller<'_>,
         b: &Boundary,
-        (i, func): (usize, &FuncKey),
+        i: usize,
         own: &[(&Path, &CallSite)],
         entries: &EntryWrites,
     ) -> bool {
@@ -4784,15 +4769,14 @@ impl<'a> Reach<'a> {
             "`typed_writes` decides for EFF201"
         );
         let mut helpers = false;
-        let all = (cx.index.summary(func).into_iter()).flat_map(|s| &s.typed_field_write_sites.own);
-        for w in self.facts(i, |m| &m.field_writes, all, |w| w.place.span) {
-            let route = match self.handed(i, &w.construction) {
+        for (w, answered) in &self.typed_writes(cx, b, i) {
+            let route = match self.handed(i, &w.construction, w.kind) {
                 Some(Handed::NoWitness) => continue,
                 Some(Handed::OtherBy(from, state)) => Some((Rc::clone(from), *state)),
                 Some(Handed::Other) | None => None,
             };
             let extra = if w.kind.through_helper() {
-                if !self.judges_typed_write(cx, b, i, w) {
+                if !self.judges_typed_write(cx, b, i, (w, answered)) {
                     continue;
                 }
                 // Whether the helper changes the field reads the writes the search judges
@@ -4821,14 +4805,14 @@ impl<'a> Reach<'a> {
                     count_fact();
                     self.keyed_writes.push(KeyedWrite {
                         node: i,
-                        site: w.clone(),
+                        site: w.clone().into_owned(),
                         receiver: None,
                     });
                     continue;
                 }
                 Vec::new()
             };
-            self.judge_write(cx, b, i, w, None, &|nodes, edges| {
+            self.judge_write(cx, b, i, (w, answered), None, &|nodes, edges| {
                 let mut chain = route.as_ref().map_or_else(
                     || chain_to(nodes, i),
                     |(from, state)| route_of(nodes, edges, from, *state),
@@ -4849,29 +4833,27 @@ impl<'a> Reach<'a> {
         cx: &CheckContext<'_>,
         b: &Boundary,
         i: usize,
-        w: &TypedFieldWriteSite,
+        (w, answered): JudgedWrite<'_>,
     ) -> bool {
         let own = !w.kind.through_helper();
         // A helper's write of the attribute alone cannot hit a target naming only an entry: the
         // helper's own site judges that one.
         own && matches!(w.key_from, EntryKey::Param(_))
-            || !self.write_buckets(cx, b, i, w, &[]).is_empty()
+            || !self.write_buckets(cx, b, i, (w, answered), &[]).is_empty()
     }
 
     /// What the followed calls into node `i` hand the parameter whose object a write of its
-    /// function constructs when it is new (`Construction::Param`; `None` for any other write, or
+    /// function constructs when it is new (`NewArg::Param`; `None` for any other write, or
     /// with `fresh-objects = "report"`).
-    fn handed(&self, i: usize, construction: &Construction) -> Option<&Handed> {
-        match construction {
-            Construction::Param { param, own, cond } => {
-                self.param_routes.get(&(i, *param, *own, cond.clone()))
-            }
-            _ => None,
-        }
+    fn handed(&self, i: usize, construction: &NewArg, kind: WriteKind) -> Option<&Handed> {
+        let NewArg::Param { param, cond } = construction else {
+            return None;
+        };
+        (self.param_routes).get(&(i, *param, !kind.rebinds(), cond.clone()))
     }
 
     /// [`Handed`] for every parameter whose object the function of a node running its body
-    /// (`bodies`) writes, a write constructing it when it is new (`Construction::Param`): the
+    /// (`bodies`) writes, a write constructing it when it is new (`NewArg::Param`): the
     /// writes heki ties to no class, and the typed writes `collect_writes` judges. Also the nodes
     /// it asks for a typed write of.
     fn param_routes(
@@ -4887,12 +4869,7 @@ impl<'a> Reach<'a> {
             let Some(s) = cx.index.summary(func).filter(|_| bodies[i]) else {
                 continue;
             };
-            let typed = self.facts(
-                i,
-                |m| &m.field_writes,
-                &s.typed_field_write_sites.own,
-                |w| w.place.span,
-            );
+            let typed = self.typed_writes(cx, b, i);
             let unresolved = self.facts(
                 i,
                 |m| &m.unresolved_writes,
@@ -4905,18 +4882,18 @@ impl<'a> Reach<'a> {
                 !matches!(w.what, Unresolved::Receiver(_))
                     || passed_objects(objects, i, w.obj_params, Some(&w.construction)).is_none()
             });
-            let routed = |c: &&Construction| matches!(c, Construction::Param { .. });
-            let judged = |w: &&TypedFieldWriteSite| {
-                routed(&&w.construction) && self.judges_typed_write(cx, b, i, w)
-            };
-            let typed: Vec<_> = typed.filter(judged).map(|w| &w.construction).collect();
+            let typed: Vec<_> = (typed.iter())
+                .filter(|(w, _)| matches!(w.construction, NewArg::Param { .. }))
+                .filter(|(w, answered)| self.judges_typed_write(cx, b, i, (w, answered)))
+                .map(|(w, _)| (&w.construction, w.kind))
+                .collect();
             if !typed.is_empty() {
                 asked.push(i);
             }
-            let unresolved = unresolved.map(|w| &w.construction).filter(routed);
-            for construction in typed.into_iter().chain(unresolved) {
-                if let Construction::Param { param, own, cond } = construction {
-                    wanted[usize::from(*own)].push((i, *param, cond.clone()));
+            let unresolved = unresolved.map(|w| (&w.construction, w.kind));
+            for (construction, kind) in typed.into_iter().chain(unresolved) {
+                if let NewArg::Param { param, cond } = construction {
+                    wanted[usize::from(!kind.rebinds())].push((i, *param, cond.clone()));
                 }
             }
         }
@@ -4987,9 +4964,9 @@ impl<'a> Reach<'a> {
             }
             for (position, &e) in into[j].iter().enumerate() {
                 let edge = &self.edges[e];
-                let above = match edge.construction(cx, p, own, &stores.conditions[id]) {
-                    Construction::Yes => continue,
-                    Construction::Param { param, cond, .. } => {
+                let above = match edge.construction(cx, p, &stores.conditions[id]) {
+                    NewArg::New { kind, .. } if !own || kind == NewKind::Own => continue,
+                    NewArg::Param { param, cond } => {
                         let caller = (edge.from, param, stores.intern(&cond));
                         below.entry(caller).or_default().push((state, e));
                         out.push(caller);
@@ -5057,14 +5034,14 @@ impl<'a> Reach<'a> {
         cx: &CheckContext<'_>,
         b: &Boundary,
         i: usize,
-        w: &TypedFieldWriteSite,
+        (w, answered): JudgedWrite<'_>,
         length: Option<usize>,
         chain: Chain<'_, 'a>,
     ) {
         if b.allowances.allow_writes.iter().any(|a| a.matches_write(w)) {
             if b.marks.writes.is_on()
-                && !(b.allow_fresh && w.construction == Construction::Yes)
-                && !self.write_buckets(cx, b, i, w, &[]).is_empty()
+                && !(b.allow_fresh && w.construction.is_new())
+                && !self.write_buckets(cx, b, i, (w, answered), &[]).is_empty()
             {
                 let allowing = (b.allowances.allow_writes.iter().enumerate())
                     .filter(|(_, a)| a.matches_write(w));
@@ -5072,10 +5049,10 @@ impl<'a> Reach<'a> {
             }
             return;
         }
-        if b.allow_fresh && w.construction == Construction::Yes {
+        if b.allow_fresh && w.construction.is_new() {
             return;
         }
-        let buckets = self.write_buckets(cx, b, i, w, &b.allowances.allow_writes);
+        let buckets = self.write_buckets(cx, b, i, (w, answered), &b.allowances.allow_writes);
         let (nodes, edges) = (&self.nodes, &self.edges);
         for (bucket, entry) in buckets {
             if let Some(len) = length
@@ -5105,17 +5082,18 @@ impl<'a> Reach<'a> {
         cx: &CheckContext<'_>,
         b: &Boundary,
         i: usize,
-        w: &TypedFieldWriteSite,
+        (w, answered): JudgedWrite<'_>,
         allow_writes: &[ContractTarget],
     ) -> Vec<(WriteBucket, Option<(&'static str, usize)>)> {
         // A class's own initialization (constructing a fresh object) is not a write.
         let own_init = |t: &ContractTarget| self.initializes(cx, i, &t.classes, w.obj_params);
+        let left_out = |at, t: &ContractTarget| answered.contains(&at) || own_init(t);
         let mut buckets: Vec<(WriteBucket, Option<(&'static str, usize)>)> = Vec::new();
         let function = &self.nodes[i].0;
         // Named as the attribution charges the write.
         let (charged, forbidden) = write_hits(cx, function, &b.forbid_writes, w);
         // A change of a container another object holds too is no initialization of that object.
-        let mut forbidden = forbidden.into_iter();
+        let mut forbidden = (forbidden.into_iter()).filter(|(at, ..)| !answered.contains(at));
         if let Some((position, t, through)) =
             forbidden.find(|(_, t, s)| s.is_some() || !own_init(t))
         {
@@ -5128,7 +5106,7 @@ impl<'a> Reach<'a> {
         }
         if buckets.is_empty()
             && w.key_from == EntryKey::Unknown
-            && let Some((container, entry)) = b.names_entries_of(w, &own_init, allow_writes)
+            && let Some((container, entry)) = b.names_entries_of(w, &left_out, allow_writes)
         {
             buckets.push((WriteBucket::UnresolvedKey(container), Some(entry)));
         }
@@ -5149,8 +5127,8 @@ impl<'a> Reach<'a> {
         if self.keyed_writes.is_empty() && self.keyed_names.is_empty() {
             return PassedValues::default();
         }
-        let prior = |construction: &Construction| match construction {
-            Construction::Param { cond, .. } => cond.clone(),
+        let prior = |construction: &NewArg| match construction {
+            NewArg::Param { cond, .. } => cond.clone(),
             _ => NewCond::default(),
         };
         let writes = (self.keyed_writes.iter())
@@ -5243,9 +5221,9 @@ impl<'a> Reach<'a> {
         keys: &PassedValues<KeyedObject, PairSlots>,
     ) {
         let key_of = |pair: &Option<KeyedObject>| pair.as_ref().and_then(|p| p.key.clone());
-        let built = |pair: &Option<KeyedObject>, construction: &Construction| {
+        let built = |pair: &Option<KeyedObject>, construction: &NewArg, kind| {
             let object = pair.as_ref().and_then(|p| p.object.as_ref());
-            object.is_some_and(|object| constructs(object, construction))
+            object.is_some_and(|object| constructs(object, construction, kind))
         };
         // The site of one member of a union annotation writes only an object of that member.
         let held_as = |pair: &Option<KeyedObject>, class: &str| {
@@ -5264,7 +5242,8 @@ impl<'a> Reach<'a> {
                 _ => None,
             };
             for &(ref pair, state, length) in routes {
-                if built(pair, &w.construction) || class.is_some_and(|c| !held_as(pair, c)) {
+                if built(pair, &w.construction, w.kind) || class.is_some_and(|c| !held_as(pair, c))
+                {
                     continue;
                 }
                 let chain = |nodes: &Nodes, edges: &[Followed<'a>]| keys.route(nodes, edges, state);
@@ -5278,7 +5257,8 @@ impl<'a> Reach<'a> {
                 (write.slots()).map(|slots| keys.get(i, slots, Some(&write.site.construction)));
             let mut site = write.site;
             let literal = site.key.take();
-            let (construction, class) = (site.construction.clone(), site.class_qualname.clone());
+            let (construction, kind) = (site.construction.clone(), site.kind);
+            let class = site.class_qualname.clone();
             let mut judge = |key: Option<String>, len, chain: Chain<'_, 'a>| {
                 site.key_from = if key.is_some() {
                     EntryKey::Written
@@ -5286,7 +5266,7 @@ impl<'a> Reach<'a> {
                     EntryKey::Unknown
                 };
                 site.key = key;
-                self.judge_write(cx, b, i, &site, len, chain);
+                self.judge_write(cx, b, i, (&site, &[]), len, chain);
             };
             let (receiver, pairs) = match (write.receiver, pairs) {
                 (Some((_, state, length)), None) => {
@@ -5317,8 +5297,8 @@ impl<'a> Reach<'a> {
                     )
                 });
             }
-            for &(ref pair, state, length) in
-                paired.filter(|(pair, ..)| !built(pair, &construction) && held_as(pair, &class))
+            for &(ref pair, state, length) in paired
+                .filter(|(pair, ..)| !built(pair, &construction, kind) && held_as(pair, &class))
             {
                 judge(key_of(pair), Some(length), &|nodes, edges| {
                     keys.route(nodes, edges, state)
@@ -5364,7 +5344,7 @@ impl<'a> Reach<'a> {
                     false,
                     EntryKey::Written,
                 );
-                self.judge_write(cx, b, i, &site, Some(length), chain);
+                self.judge_write(cx, b, i, (&site, &[]), Some(length), chain);
             }
             Unresolved::Anything if b.report_unresolved => {
                 let named = UnresolvedWriteSite {
@@ -5402,7 +5382,7 @@ impl<'a> Reach<'a> {
                     || b.checks_writes() && w.entry.is_some()
                     && matches!(&w.what, Unresolved::Receiver(attr) if cx.decls.names_property(attr)))
                 .map(|w| (w.obj_params, match &w.construction {
-                    Construction::Param { cond, .. } => cond.clone(),
+                    NewArg::Param { cond, .. } => cond.clone(),
                     _ => NewCond::default(),
                 }));
             let all = &s.unresolved_access_sites;
@@ -5621,18 +5601,16 @@ impl<'a> Reach<'a> {
         r: &TypedFieldReadSite,
         route: Option<(usize, Chain<'_, 'a>)>,
     ) {
-        let allowed = b
-            .allowances
-            .allow_reads
-            .iter()
-            .any(|a| a.matches_read(cx.decls, r));
+        let asker = cx.decls.asker_of(func);
+        let reads = |t: &ContractTarget| t.matches_read(cx.decls, asker, r);
+        let allowed = b.allowances.allow_reads.iter().any(reads);
         if allowed && !b.marks.reads.is_on() {
             return;
         }
         let own_init = |t: &ContractTarget| self.initializes(cx, i, &t.classes, r.obj_params);
         let hits = |entries: &[ContractTarget]| -> Vec<usize> {
             (entries.iter().enumerate())
-                .filter(|(_, t)| t.matches_read(cx.decls, r) && !own_init(t))
+                .filter(|(_, t)| reads(t) && !own_init(t))
                 .map(|(k, _)| k)
                 .collect()
         };
@@ -5640,8 +5618,7 @@ impl<'a> Reach<'a> {
             return;
         };
         if allowed {
-            let allowing = (b.allowances.allow_reads.iter().enumerate())
-                .filter(|(_, a)| a.matches_read(cx.decls, r));
+            let allowing = (b.allowances.allow_reads.iter().enumerate()).filter(|(_, a)| reads(a));
             allowing.for_each(|(position, _)| b.marks.reads.set(position));
             return;
         }
@@ -6102,7 +6079,7 @@ impl<'a> Reach<'a> {
                             *entries.entry(binding).or_insert(true) &= w.entry.is_some();
                         }
                         if let Some(entry) = &w.entry
-                            && !constructs(object, construction)
+                            && !constructs(object, construction, w.kind)
                         {
                             let path = cx.index.file_of(func).expect("summarized");
                             let site = TypedFieldWriteSite::direct(
@@ -6127,7 +6104,7 @@ impl<'a> Reach<'a> {
                         continue;
                     }
                     (Some(object @ PassedObject::New { .. }), construction)
-                        if constructs(object, construction) =>
+                        if constructs(object, construction, w.kind) =>
                     {
                         continue;
                     }
@@ -6148,7 +6125,10 @@ impl<'a> Reach<'a> {
         let all = (cx.index.summary(func).into_iter()).flat_map(|s| &s.unresolved_write_sites);
         for w in self.facts(i, |m| &m.unresolved_writes, all, |w| w.span) {
             if let Some(p) = w.name_param
-                && !matches!(self.handed(i, &w.construction), Some(Handed::NoWitness))
+                && !matches!(
+                    self.handed(i, &w.construction, w.kind),
+                    Some(Handed::NoWitness)
+                )
             {
                 count_fact();
                 self.keyed_names.push((i, p, w.clone()));
@@ -6167,7 +6147,7 @@ impl<'a> Reach<'a> {
         b: &Boundary,
         chain: Option<Chain<'_, 'a>>,
     ) {
-        let route = match self.handed(i, &w.construction) {
+        let route = match self.handed(i, &w.construction, w.kind) {
             Some(Handed::NoWitness) => return,
             Some(Handed::OtherBy(from, state)) => Some((Rc::clone(from), *state)),
             Some(Handed::Other) | None => None,
@@ -6191,7 +6171,7 @@ impl<'a> Reach<'a> {
         b: &Boundary,
         chain: impl FnOnce(&Nodes, &[Followed<'a>]) -> Vec<CallHop>,
     ) {
-        if b.allow_fresh && w.construction == Construction::Yes {
+        if b.allow_fresh && w.construction.is_new() {
             return;
         }
         let named = b.writes_unresolved(cx, w);

@@ -18,12 +18,12 @@ use crate::witness;
 pub(crate) mod write_sites;
 use crate::{
     ArgOrigin, AttrKeyPath, BoundCallee, CallCycle, CallDrop, CallHop, CallSite, CallTarget,
-    CallTests, CellChange, ClassLine, Construction, Delivery, EffectSummary, Facts, FuncKey,
-    GuardTest, InputGuard, Keep, KeptBy, LocalOrigins, MayGiven, Need, NewArg, NewCond, NewFrom,
-    NewKind, Origins, PROVIDED_CHAIN_LIMIT, PROVIDED_LIMIT, ParamCall, ParamChange, Prior,
-    ProjectIndex, ProtectedReturn, ReturnsHolding, ReturnsNew, Runner, SharedChain, SharedState,
-    SiteRole, Slot, ThroughDecorators, TypedFieldWriteSite, UnresolvedWriteSite, WayFact,
-    WriteKind, cache_flow, readonly,
+    CallTests, CellChange, ClassLine, Delivery, EffectSummary, Facts, FuncKey, GuardTest,
+    InputGuard, Keep, KeptBy, LocalOrigins, MayGiven, Need, NewArg, NewCond, NewFrom, NewKind,
+    Origins, PROVIDED_CHAIN_LIMIT, PROVIDED_LIMIT, ParamCall, ParamChange, Prior, ProjectIndex,
+    ProtectedReturn, ReturnsHolding, ReturnsNew, Runner, SharedChain, SharedState, SiteRole, Slot,
+    ThroughDecorators, TypedFieldWriteSite, UnresolvedWriteSite, WayFact, WriteKind, cache_flow,
+    readonly,
 };
 use heki_ast::Span;
 use heki_ir::walk::{Answer, Budget, Join, Metered, Sparse, fixpoint};
@@ -2492,13 +2492,13 @@ struct Resolver<'i> {
 }
 
 impl Resolver<'_> {
-    /// Whether `cond` holds (for `own`, the new object must own its containers): the least kind
-    /// of the objects its project functions return, and the tests of the function's inputs
-    /// under which a store, its own or one of those functions', may have kept the object
-    /// (`None` when one may keep it whatever the function is passed). A test of the state of an
-    /// input of `filled` ([`Self::filled`]) the stores carry decides nothing; one holding at a
-    /// store's call still rules out what it contradicts, since the fill may have come later.
-    fn holds(&self, cond: &NewCond, own: bool, filled: u64) -> Option<(NewKind, MayGiven)> {
+    /// Whether `cond` holds: the least kind of the objects its project functions return, and the
+    /// tests of the function's inputs under which a store, its own or one of those functions',
+    /// may have kept the object (`None` when one may keep it whatever the function is passed). A
+    /// test of the state of an input of `filled` ([`Self::filled`]) the stores carry decides
+    /// nothing; one holding at a store's call still rules out what it contradicts, since the
+    /// fill may have come later.
+    fn holds(&self, cond: &NewCond, filled: u64) -> Option<(NewKind, MayGiven)> {
         let mut kind = NewKind::Own;
         let mut kept = MayGiven::default();
         for from in cond.returns() {
@@ -2507,9 +2507,6 @@ impl Resolver<'_> {
                 return None;
             }
             let (r, stored) = (self.index.summary(k)?.returns_new).at_call(from.empty_params)?;
-            if own && r == NewKind::Copy {
-                return None;
-            }
             kind = kind.min(r);
             kept.join(&given_at_call(stored, &from.at));
         }
@@ -2589,31 +2586,33 @@ impl Resolver<'_> {
             })
     }
 
-    /// Whether `cond` holds whatever the function is passed, for the parameter `param` it asks
-    /// about, if any.
-    fn holds_always(&self, cond: &NewCond, own: bool, param: Option<u8>) -> bool {
-        let filled = self.filled(cond, param);
-        self.holds(cond, own, filled)
-            .is_some_and(|(_, kept)| kept.never())
+    /// A new object of `kind`, where `cond` holds whatever the function is passed.
+    fn made(&self, kind: NewKind, cond: &NewCond) -> NewArg {
+        match self.holds(cond, self.filled(cond, None)) {
+            Some((returned, kept)) if kept.never() => NewArg::New {
+                kind: kind.min(returned),
+                cond: NewCond::default(),
+            },
+            _ => NewArg::Old,
+        }
     }
 
-    /// The construction, in the caller, of a write a callee makes to the object bound to its
-    /// parameter, given that argument (`own`: an in-place change).
-    fn through_arg(&self, arg: Option<&ArgOrigin>, own: bool) -> Construction {
+    /// What the object bound to a callee's parameter is in the caller, for the writes the callee
+    /// makes to it, given that argument.
+    fn through_arg(&self, arg: Option<&ArgOrigin>) -> NewArg {
         match arg.map(|o| &o.new_object) {
-            Some(NewArg::New { kind, cond })
-                if !(own && *kind == NewKind::Copy) && self.holds_always(cond, own, None) =>
+            Some(NewArg::New { kind, cond }) => self.made(*kind, cond),
+            Some(NewArg::Param { param, cond })
+                if self
+                    .holds(cond, self.filled(cond, Some(*param)))
+                    .is_some_and(|(_, kept)| kept.never()) =>
             {
-                Construction::Yes
-            }
-            Some(NewArg::Param { param, cond }) if self.holds_always(cond, own, Some(*param)) => {
-                Construction::Param {
+                NewArg::Param {
                     param: *param,
-                    own,
                     cond: NewCond::default(),
                 }
             }
-            _ => Construction::No,
+            _ => NewArg::Old,
         }
     }
 
@@ -2636,7 +2635,7 @@ impl Resolver<'_> {
         });
         for (params, keep) in &prior.tested {
             let single = NewCond::new(Vec::new(), vec![keep.clone()]);
-            let Some((_, given)) = self.holds(&single, false, 0) else {
+            let Some((_, given)) = self.holds(&single, 0) else {
                 out.stored |= params;
                 continue;
             };
@@ -2670,12 +2669,11 @@ impl Resolver<'_> {
         &self,
         (site, bc): (&CallSite, &BoundCallee),
         param: u8,
-        own: bool,
         before: &NewCond,
         forward: bool,
-    ) -> Construction {
+    ) -> NewArg {
         let arg = bc.params.get(usize::from(param));
-        let mut answer = self.through_arg(arg, own);
+        let mut answer = self.through_arg(arg);
         let (cond, asked) = match arg.map(|o| &o.new_object) {
             Some(NewArg::New { cond, .. }) => (cond, None),
             Some(NewArg::Param { param, cond }) => (cond, Some(*param)),
@@ -2690,9 +2688,9 @@ impl Resolver<'_> {
         let aliases =
             cond.prior().map_or(0, |p| p.aliases) | 1u64.checked_shl(u32::from(param)).unwrap_or(0);
         if prior.stored & aliases != 0 {
-            return Construction::No;
+            return NewArg::Old;
         }
-        if forward && let Construction::Param { cond: next, .. } = &mut answer {
+        if forward && let NewArg::Param { cond: next, .. } = &mut answer {
             let mut stores = self.prior(cond, None, filled);
             stores.stored |= bound_params(prior.stored, bc);
             for (params, keep) in prior.tested {
@@ -2700,7 +2698,7 @@ impl Resolver<'_> {
             }
             *next = NewCond::default().with_prior(stores);
         } else if prior.tested.iter().any(|(mask, _)| mask & aliases != 0) {
-            return Construction::No;
+            return NewArg::Old;
         }
         answer
     }
@@ -2731,15 +2729,13 @@ impl Resolver<'_> {
     /// that parameter under those tests, which each call decides
     /// ([`Self::through_param`]): a call passing `register=False` hands over an object nothing
     /// kept.
-    fn resolved(&self, construction: &Construction) -> Option<Construction> {
+    fn resolved(&self, construction: &NewArg) -> Option<NewArg> {
         Some(match construction {
-            Construction::Pending { cond, own } if self.holds_always(cond, *own, None) => {
-                Construction::Yes
-            }
-            Construction::Param { param, own, cond } if !cond.is_empty() => {
+            NewArg::New { kind, cond } if !cond.is_empty() => self.made(*kind, cond),
+            NewArg::Param { param, cond } if !cond.is_empty() => {
                 let filled = self.filled(cond, Some(*param));
-                let Some((_, kept)) = self.holds(cond, *own, filled) else {
-                    return Some(Construction::No);
+                let Some((_, kept)) = self.holds(cond, filled) else {
+                    return Some(NewArg::Old);
                 };
                 let mut prior = self.prior(cond, None, filled);
                 let bit = 1u64.checked_shl(u32::from(*param)).unwrap_or(0);
@@ -2753,35 +2749,32 @@ impl Resolver<'_> {
                     };
                     prior.store(bit, &keep);
                 }
-                Construction::Param {
+                NewArg::Param {
                     param: *param,
-                    own: *own,
                     cond: NewCond::default().with_prior(prior),
                 }
             }
-            Construction::Pending { .. } => Construction::No,
             _ => return None,
         })
     }
 
     /// Resolve the conditions of the function's own writes and of its returned object.
     fn resolve_own(&self, s: &mut EffectSummary) {
-        let pending: Vec<(TypedFieldWriteSite, Construction)> =
-            (s.typed_field_write_sites.own.iter())
-                .filter_map(|t| Some((t.clone(), self.resolved(&t.construction)?)))
-                .collect();
-        let unresolved: Vec<(UnresolvedWriteSite, Construction)> = (s.unresolved_write_sites)
+        let pending: Vec<(TypedFieldWriteSite, NewArg)> = (s.typed_field_write_sites.own.iter())
+            .filter_map(|t| Some((t.clone(), self.resolved(&t.construction)?)))
+            .collect();
+        let unresolved: Vec<(UnresolvedWriteSite, NewArg)> = (s.unresolved_write_sites)
             .iter()
             .filter_map(|t| Some((t.clone(), self.resolved(&t.construction)?)))
             .collect();
         for (mut t, construction) in unresolved {
             s.unresolved_write_sites.remove(&t);
-            t.construction = construction;
+            t.construction = construction.of_write(t.kind);
             s.unresolved_write_sites.insert(t);
         }
         for (mut t, construction) in pending {
             s.typed_field_write_sites.own.remove(&t);
-            t.construction = construction;
+            t.construction = construction.of_write(t.kind);
             s.typed_field_write_sites.own.insert(t);
         }
         if let ReturnsNew::New {
@@ -2793,7 +2786,7 @@ impl Resolver<'_> {
         } = &s.returns_new
             && !cond.is_empty()
         {
-            s.returns_new = match self.holds(cond, false, 0) {
+            s.returns_new = match self.holds(cond, 0) {
                 Some((k, stored)) => {
                     let mut kept = kept.clone();
                     kept.join(&stored);
@@ -4239,18 +4232,17 @@ pub(crate) fn construction_at_call(
     index: &ProjectIndex,
     (site, bc, d): (&CallSite, &BoundCallee, &Delivery<'_>),
     param: u8,
-    own: bool,
     prior: &NewCond,
-) -> Construction {
+) -> NewArg {
     let runs_here = (index.summary(&bc.callee)).is_some_and(|c| constructs_at_call(d, c, site));
     if !runs_here {
-        return Construction::No;
+        return NewArg::Old;
     }
     let resolver = Resolver {
         index,
         in_scc: &|_| false,
     };
-    resolver.through_param((site, bc), param, own, prior, true)
+    resolver.through_param((site, bc), param, prior, true)
 }
 
 /// Whether a call runs the callee's body: calling a generator function only creates the

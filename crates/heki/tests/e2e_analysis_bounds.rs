@@ -27300,3 +27300,50 @@ fn a_source_root_trial_with_many_entries_takes_time_linear_in_the_files() {
     };
     assert_eq!(timed_linear(500, 5_000, proposed), (true, true));
 }
+
+/// A setter with `n` stores, one of the guarded attribute or each of another entry of it, and as
+/// many assignments of the property: each contract matches the stores once, not again at each
+/// assignment, and an assignment makes one write of those that hit the same target.
+#[test]
+fn the_stores_of_a_setter_are_matched_once_per_contract() {
+    const CONFIG: &str = "[project]\nname = \"t\"\n\n[tool.heki.lint]\n\
+                          select = [\"MUT201\", \"EFF201\"]\n\n[[tool.heki.write-owners]]\n\
+                          name = \"kept\"\ntargets = [\"Model.kept\"]\n\
+                          allowed-writers = [\"Model.*\"]\n\n[[tool.heki.effect-boundaries]]\n\
+                          name = \"fill\"\nscopes = [\"m.fill\"]\n\
+                          forbid-writes = [\"Model.kept\"]\n";
+    let fills = |name: &str, first: &str, store: &dyn Fn(usize) -> String, n: usize| {
+        let mut lines = vec![
+            "class Model:".to_owned(),
+            "    @property".to_owned(),
+            "    def size(self):".to_owned(),
+            "        return 0".to_owned(),
+            String::new(),
+            "    @size.setter".to_owned(),
+            "    def size(self, value):".to_owned(),
+            format!("        {first} = value"),
+        ];
+        lines.extend((1..n).map(|i| format!("        {} = value", store(i))));
+        lines.extend(["", "", "def fill(model: Model) -> None:"].map(str::to_owned));
+        lines.extend((0..n).map(|i| format!("    model.size = {i}")));
+        let p = Project::new(&format!("bounds_setter_{name}_{n}"));
+        p.write("pyproject.toml", CONFIG)
+            .write("m.py", &(lines.join("\n") + "\n"));
+        let ((_, stdout, _), took) = common::timed(|| p.check(&["--output-format", "json"]));
+        let diags: Vec<Value> = serde_json::from_str(&stdout).unwrap();
+        let count = |rule: &str| diags.iter().filter(|d| d["rule_code"] == rule).count();
+        ((count("MUT201"), count("EFF201")), took)
+    };
+    let one_hit = timed_linear(1_000, 10_000, |n| {
+        fills("one_hit", "self.kept", &|i| format!("self.a{i}"), n)
+    });
+    let all_hit = timed_linear(1_000, 10_000, |n| {
+        fills(
+            "all_hit",
+            "self.kept[\"k0\"]",
+            &|i| format!("self.kept[\"k{i}\"]"),
+            n,
+        )
+    });
+    assert_eq!([one_hit, all_hit], [((1_000, 1), (10_000, 1)); 2]);
+}

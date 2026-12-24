@@ -9,8 +9,8 @@
 use super::{Through, bound_params, extend_chain, indirect_writes, is_fqn_of, may_keep_at_call};
 use crate::guarded::{self, LockKey, StateKey};
 use crate::{
-    BoundCallee, CallHop, CallSite, Construction, EffectSummary, EntryKey, Facts, FuncKey,
-    ProjectIndex, SharedChain, TypedFieldWrite, TypedFieldWriteSite, WriteKind, zero_hop_spans,
+    BoundCallee, CallHop, CallSite, EffectSummary, EntryKey, Facts, FuncKey, NewArg, ProjectIndex,
+    SharedChain, TypedFieldWrite, TypedFieldWriteSite, WriteKind, zero_hop_spans,
 };
 use heki_ast::{Place, Span};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -58,7 +58,7 @@ impl TypedFieldWriteSite {
         obj_params: u64,
         fresh: bool,
         key: Option<String>,
-        construction: Construction,
+        construction: NewArg,
         through_protocol: bool,
         key_from: EntryKey,
     ) -> Self {
@@ -77,6 +77,7 @@ impl TypedFieldWriteSite {
             key_from,
             passed: false,
             indirect: None,
+            accessor: None,
         }
     }
 }
@@ -311,7 +312,7 @@ pub struct PropagatedFieldWrite {
     pub fresh: bool,
     pub contexts: u64,
     pub obj: ObjectTarget,
-    pub construction: Construction,
+    pub construction: NewArg,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub via_escaping: bool,
     #[serde(default, skip_serializing_if = "is_zero_binding")]
@@ -415,7 +416,7 @@ pub(crate) struct OwnTemplate {
     fresh: bool,
     contexts: u64,
     obj_params: u64,
-    construction: Construction,
+    construction: NewArg,
     writer: String,
     writer_host: Option<String>,
     indirect_binding: (u64, u64),
@@ -539,7 +540,7 @@ struct OwnTemplateKey {
     fresh: bool,
     contexts: u64,
     obj_params: u64,
-    construction: Construction,
+    construction: NewArg,
     writer: String,
     writer_host: Option<String>,
     indirect_binding: (u64, u64),
@@ -861,7 +862,7 @@ impl OriginAcc {
 
 struct BucketEntry {
     held_locks: Arc<[PropagatedLock]>,
-    construction: Construction,
+    construction: NewArg,
     via_chain: SharedChain,
     origins: OriginAcc,
 }
@@ -875,7 +876,7 @@ struct ObjGroup {
 
 impl ObjGroup {
     fn insert(&mut self, incoming: BucketEntry, merge_same_state: bool) {
-        let is_fresh = incoming.construction == Construction::Yes;
+        let is_fresh = incoming.construction.is_new();
         let already_widened = if is_fresh {
             self.widened_fresh
         } else {
@@ -885,7 +886,7 @@ impl ObjGroup {
             && let Some(existing) = self
                 .entries
                 .iter_mut()
-                .find(|e| (e.construction == Construction::Yes) == is_fresh)
+                .find(|e| e.construction.is_new() == is_fresh)
         {
             existing.held_locks = intersect_locks(&existing.held_locks, &incoming.held_locks);
             merge_into(existing, incoming);
@@ -1173,8 +1174,13 @@ fn propagated_order(a: &PropagatedFieldWrite, b: &PropagatedFieldWrite) -> Order
         .then_with(|| chain_cmp(&a.via_chain, &b.via_chain))
 }
 
-fn join_construction(a: &Construction, b: &Construction) -> Construction {
-    if a == b { a.clone() } else { Construction::No }
+fn join_construction(a: &NewArg, b: &NewArg) -> NewArg {
+    match (a, b) {
+        _ if a == b => a.clone(),
+        // The least kind.
+        _ if a.is_new() && b.is_new() => a.min(b).clone(),
+        _ => NewArg::Old,
+    }
 }
 
 /// Earliest source-order chain comparison: `(path, span, callee, caller)` per hop.
@@ -1238,9 +1244,9 @@ struct PartitionedLocks {
 }
 
 /// Reduce entries sharing one `(BucketKey, obj)`: merge identical `(held_locks, origins)` first
-/// (joining `Construction::Yes` + `No` on the exact same origins), then reduce `Construction::Yes`
-/// and non-`Yes` partitions independently so widening locks on fresh calls never strips a lock
-/// from non-fresh calls.
+/// (joining the constructions on the exact same origins), then reduce the writes of new objects
+/// and the others independently so widening locks on fresh calls never strips a lock from
+/// non-fresh calls.
 fn reduce_locks_partitioned(
     entries: Vec<BucketEntry>,
     (prior_fresh, prior_non_fresh): (Option<&LockSet>, Option<&LockSet>),
@@ -1259,9 +1265,8 @@ fn reduce_locks_partitioned(
             merged.push(incoming);
         }
     }
-    let (fresh_part, non_fresh_part): (Vec<BucketEntry>, Vec<BucketEntry>) = merged
-        .into_iter()
-        .partition(|e| e.construction == Construction::Yes);
+    let (fresh_part, non_fresh_part): (Vec<BucketEntry>, Vec<BucketEntry>) =
+        merged.into_iter().partition(|e| e.construction.is_new());
     let (mut out, fresh) = reduce_locks_part(fresh_part, prior_fresh, force_fresh);
     let (non_fresh_out, non_fresh) =
         reduce_locks_part(non_fresh_part, prior_non_fresh, force_non_fresh);
@@ -1315,18 +1320,19 @@ fn reduce_locks_part(
     (vec![combined], Some(locks))
 }
 
+/// What the object of a callee's write of `kind` is in the caller.
 fn map_construction(
-    construction: &Construction,
+    (construction, kind): (&NewArg, WriteKind),
     here: Option<&super::Resolver<'_>>,
     site: &CallSite,
     bc: &BoundCallee,
-) -> Construction {
+) -> NewArg {
     match (construction, here) {
-        (Construction::Yes, Some(_)) => Construction::Yes,
-        (Construction::Param { param, own, cond }, Some(r)) => {
-            r.through_param((site, bc), *param, *own, cond, false)
+        (NewArg::Param { param, cond }, Some(r)) => {
+            (r.through_param((site, bc), *param, cond, false)).of_write(kind)
         }
-        _ => Construction::No,
+        (made, Some(_)) if made.is_new() => made.clone(),
+        _ => NewArg::Old,
     }
 }
 
@@ -1360,9 +1366,9 @@ pub(super) fn transfer_typed_writes(
             (Through::Instance | Through::Items, Some(r))
                 if !may_keep_at_call(facts, w.param, site, bc) =>
             {
-                r.through_arg(Some(w.origin), true)
+                r.through_arg(Some(w.origin)).of_write(w.kind)
             }
-            _ => Construction::No,
+            _ => NewArg::Old,
         };
         let via_chain = w.via_chain(lead);
         let binding = if w.kind.through_helper() {
@@ -1402,6 +1408,7 @@ pub(super) fn transfer_typed_writes(
             key_from: EntryKey::Written,
             passed: false,
             indirect,
+            accessor: None,
         };
         match w.keys {
             Some(keys) => {
@@ -1428,7 +1435,7 @@ pub(super) fn transfer_typed_writes(
             continue;
         }
         let caller_obj = ObjectTarget::May(bound_params(tmpl.obj_params, bc));
-        let construction = map_construction(&tmpl.construction, here, site, bc);
+        let construction = map_construction((&tmpl.construction, tmpl.kind), here, site, bc);
         let held_locks = locks_in_caller(
             guards_writes,
             &tmpl.seed_locks,
@@ -1515,7 +1522,7 @@ pub(super) fn transfer_typed_writes(
             continue;
         }
         let caller_obj = w.obj.in_caller(bc);
-        let construction = map_construction(&w.construction, here, site, bc);
+        let construction = map_construction((&w.construction, w.kind), here, site, bc);
         let held_locks = locks_in_caller(
             guards_writes,
             &w.held_locks,
@@ -1614,22 +1621,18 @@ pub(crate) fn insert_own_site(s: &mut EffectSummary, owner: &FuncKey, site: Type
     if origin.is_some_and(|o| is_fqn_of(o, owner)) {
         return;
     }
-    let first = TypedFieldWriteSite {
-        class_qualname: site.class_qualname.clone(),
-        attr: site.attr.clone(),
-        kind: site.kind,
-        place: site.place.clone(),
-        via_chain: Vec::new(),
-        obj_params: 0,
-        fresh: false,
-        key: None,
-        construction: Construction::No,
-        contexts: 0,
-        through_protocol: false,
-        key_from: EntryKey::Written,
-        passed: false,
-        indirect: None,
-    };
+    let first = TypedFieldWriteSite::direct(
+        site.class_qualname.clone(),
+        site.attr.clone(),
+        site.kind,
+        site.place.clone(),
+        0,
+        false,
+        None,
+        NewArg::Old,
+        false,
+        EntryKey::Written,
+    );
     let existing = s
         .typed_field_write_sites
         .own

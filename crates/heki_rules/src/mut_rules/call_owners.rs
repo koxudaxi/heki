@@ -598,15 +598,16 @@ impl FunctionMatchers {
     fn through_protocol(&self, decls: &ProjectDecls, site: &CallSite) -> Vec<usize> {
         let callees = site.project_callees();
         let protocol = site.receiver_protocol();
+        let asker = decls.asker_of(&site.caller);
         // A matcher naming every function the call runs names the first.
         let mut found = (callees.first())
             .map(|bc| self.matching(&bc.callee))
             .unwrap_or_default();
         found.retain(|&i| {
             let matcher = &self.matchers[i];
-            (matcher.method_family().zip(protocol))
-                .is_some_and(|(family, protocol)| implemented_within(decls, protocol, family))
-                && callees.iter().all(|bc| matcher.matches(&bc.callee))
+            (matcher.method_family().zip(protocol)).is_some_and(|(family, protocol)| {
+                implemented_within(decls, asker, protocol, family)
+            }) && callees.iter().all(|bc| matcher.matches(&bc.callee))
         });
         found
     }
