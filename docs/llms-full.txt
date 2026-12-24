@@ -240,7 +240,6 @@ repos:
 ```
 
 - In [CI](https://heki.koxudaxi.dev/adoption/#continuous-integration), `uses: koxudaxi/heki@v0.37.0` runs `heki check --since` on a pull request, which needs no baseline. A project with a baseline runs `uvx heki==0.37.0 check` to check the whole repository.
-- Where coding agents open pull requests, set `args: --locked-config` under the action's `with:`. heki then reads `heki.toml` and the baseline as the base branch has them, so loosening them in the same pull request hides nothing.
 - The [pre-commit hook](https://heki.koxudaxi.dev/adoption/#pre-commit) fails a commit on the reports in the staged files and on those whose call chain reaches them.
 - A coding agent runs `heki check` once before it ends its turn, through a [Stop hook](https://heki.koxudaxi.dev/coding-agents/#a-stop-hook-for-claude-code) or the lines `heki init --agents-md` writes, and reads the help of a report as the fix to make. [Coding agents](https://heki.koxudaxi.dev/coding-agents/#the-whole-setup-end-to-end) shows the whole setup.
 - Editors show the reports through heki's [language server](https://heki.koxudaxi.dev/lsp/), and programs read them as JSON (`--output-format json`).
@@ -591,7 +590,7 @@ $ heki recommend
 heki recommend (experimental) on .: 4 file(s), 11 function(s); heki check shows 0 report(s) now
 
 Rules to turn on
-  None: no rule that is off finds a report here that heki is sure of
+  None: no rule to recommend with these settings
 
 Walls between packages
   None: the imports of sample-service show no package that only the top of the project uses, none that the rest builds on, no private modules that stay inside their packages, and no test package the program leaves alone
@@ -2451,7 +2450,7 @@ A diagnostic sits where the problem shows, which is often not the file that was 
 `requests.get` to a helper in `app/users.py` makes `EFF101` report at `app/api.py`, in the
 `async def` that reaches it through two helpers. A change can also add a report in a file it left
 alone without a call chain through it (a re-export, an annotation another module relied on, or
-`@lru_cache` added to `base_headers` in the [example](https://heki.koxudaxi.dev/#example), whose `MUT114` report
+`@lru_cache` added to `base_headers` in the [example](https://heki.koxudaxi.dev/#a-cached-result-changed-in-another-file), whose `MUT114` report
 sits in `app/api.py` with no related location in `app/config.py`). So the check before finishing
 runs on the whole project.
 
@@ -9279,16 +9278,24 @@ The default text holds five parts, each a repetition of fields of the JSON objec
   code. A rule is listed when the block enables it ([below](https://heki.koxudaxi.dev/recommend/#which-rules-the-block-enables)) or when one of its reports is
   exact, and never when it is experimental. Each row gives the reports it would add and how many of
   them are exact, and with a baseline the regressions among them. A line under the rows gives the `heki check --extend-select`
-  command that shows them, and another counts the other rules with reports here.
+  command that shows them, and another counts the other rules with reports here. When the keys add
+  `src`, the rules among the keys are counted with it, and `heki check` shows their reports once
+  the keys are added.
 - **Walls between packages**: at most 3 [import walls](https://heki.koxudaxi.dev/recommend/#import-walls). For a wall that imports
   cross, the number of these imports and the first of them.
 - **Read-only parameters**: the number of [suggestion](https://heki.koxudaxi.dev/recommend/#suggestions) groups heki is sure of, the
-  command that applies them, and the first 3. The part is left out when there are none.
+  command that applies them, and the first 3. With `--only-path` or `--only-private`, also how
+  many groups they leave out. The part is left out when there are none.
 - **The keys to add or change**: `src`, the rules, and the walls nothing crosses. The part is left
   out when there are none.
 
 The last line says what `--all` adds, with the number of contracts on who may write, read or call
-what that the code keeps.
+what that the code keeps. It gives no number when `--all` has more of them, since those are not
+checked in this run.
+
+Each command on the screen carries the paths and options of the run. With paths that leave out
+Python files of the project, a note under the header names them: the walls and the parameters hold
+for the analyzed files only.
 
 ## With `--all`
 
@@ -9788,6 +9795,7 @@ def test_load_user() -> None:
 ```console
 $ heki recommend app
 heki recommend (experimental) on .: 4 file(s), 13 function(s); heki check shows 1 report(s) now
+  Note: 1 Python file(s) below the project root were not analyzed (tests/test_users.py), so the walls and the parameters hold for the analyzed files only
 
 Rules to turn on
   MUT106     1 report(s),   0 exact  bug        iterator-double-consumption
@@ -9800,7 +9808,7 @@ Walls between packages
 Read-only parameters
   2 group(s) of parameters the code never changes: heki recommend app --focus types --diff | git apply
     app/report.py:2  total_and_count(rows)  list[int] -> Sequence[int]
-    app/report.py:9  average(rows)  list[int] -> Sequence[int]
+    app/report.py:9  average(rows)          list[int] -> Sequence[int]
 
 pyproject.toml: keys to add or change
   [tool.heki.lint]

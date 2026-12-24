@@ -4,6 +4,7 @@
 //! it ([`RULE_POLICY`]). A rule measured right in fewer than [`MIN_RIGHT_PERCENT`] of its
 //! reports is not suggested: the section names it without its reports.
 
+use super::commands::{check_command, option_arg};
 use super::{Analyzed, BaselineSplit, printed};
 use crate::experimental::experimental_rule;
 use crate::precision::{self, PublishedMeasurement};
@@ -429,51 +430,6 @@ fn shown_by_check(rules: &[RuleAdvice], analyzed: &Analyzed) -> Option<ShownByCh
             .map(|b| b.regressions)
             .sum(),
     })
-}
-
-/// The `heki check` command that analyzes and selects as the run did, with `codes` named in
-/// `extend-select` when there are any.
-pub(super) fn check_command(analyzed: &Analyzed, codes: &[&str]) -> String {
-    let mut command = analysis_command(analyzed, "check");
-    if !codes.is_empty() {
-        command.push_str(" --extend-select ");
-        command.push_str(&codes.join(","));
-    }
-    command
-}
-
-/// `heki <subcommand>` with the paths and options that analyze and select as the run did.
-pub(super) fn analysis_command(analyzed: &Analyzed, subcommand: &str) -> String {
-    let mut command = format!("heki {subcommand}");
-    if analyzed.check_paths != ["."] {
-        for word in &analyzed.check_paths {
-            command.push(' ');
-            command.push_str(&super::command_word(word));
-        }
-    }
-    let mut options = analyzed.check_options.iter();
-    while let Some(word) = options.next() {
-        command.push(' ');
-        if matches!(word.as_str(), "--config" | "--baseline" | "--snapshot")
-            && let Some(value) = options.next()
-        {
-            command.push_str(&option_arg(word, value));
-        } else {
-            command.push_str(&super::command_word(word));
-        }
-    }
-    command
-}
-
-/// A `--flag` and shell-quoted `value`, using `=` when `value` begins with `-` so Clap does not
-/// parse it as another option.
-fn option_arg(flag: &str, value: &str) -> String {
-    let quoted = super::command_word(value);
-    if value.starts_with('-') {
-        format!("{flag}={quoted}")
-    } else {
-        format!("{flag} {quoted}")
-    }
 }
 
 /// The consequence as the text prints it.

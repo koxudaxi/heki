@@ -6,7 +6,7 @@ mod common;
 
 use common::{Project, schema};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 const USERS: &str = "\
@@ -1368,7 +1368,7 @@ fn a_screen_with_nothing_to_do_says_so() {
     let out = screen(&p, &[]);
     assert_eq!(
         part(&out, "Rules to turn on"),
-        ["  None: no rule that is off finds a report here that heki is sure of"]
+        ["  None: no rule to recommend with these settings"]
     );
     assert!(
         out.ends_with(
@@ -1377,6 +1377,87 @@ fn a_screen_with_nothing_to_do_says_so() {
         ),
         "{out}"
     );
+    // An ignored rule is not recommended, though heki is sure of what it reports.
+    p.write(
+        "app.py",
+        "import time\n\n\nasync def f():\n    time.sleep(1)\n",
+    );
+    let out = screen(&p, &["--ignore", "EFF101"]);
+    assert_eq!(
+        part(&out, "Rules to turn on"),
+        ["  None: no rule to recommend with these settings"]
+    );
+}
+
+/// The follow-up commands carry each option of the run that changes the analysis.
+#[test]
+fn the_commands_of_the_screen_carry_the_options_of_the_run() {
+    let p = Project::new("recommend_screen_options");
+    p.write("app.py", "def f():\n    return 1\n");
+    for options in [
+        &["--discover-python"][..],
+        &["--no-discover-python"],
+        &["--python", ".venv"],
+        &["--heuristic", "--target-version", "py313"],
+        &["--only-path=-app", "--only-private"],
+    ] {
+        let given = options.join(" ");
+        let words: BTreeSet<&str> = given.split(' ').collect();
+        let out = screen(&p, options);
+        let last = out.lines().last().unwrap();
+        let (command, _) = last.split_once(" --all shows the evidence").unwrap();
+        let carried: BTreeSet<&str> = (command.strip_prefix("heki recommend ").unwrap())
+            .split(' ')
+            .collect();
+        assert_eq!(carried, words, "{last}");
+    }
+}
+
+/// With `src` among the keys, the rules of the keys are counted through the imports it resolves:
+/// the screen names the run that shows them, after the keys, and the others apart.
+#[test]
+fn the_screen_says_which_counts_take_its_keys() {
+    let p = Project::new("recommend_screen_src");
+    p.write("pyproject.toml", "[project]\nname = \"t\"\n")
+        .write("backend/shop/__init__.py", "")
+        .write(
+            "backend/shop/conf.py",
+            "def rows(n):\n    for i in range(n):\n        yield i\n",
+        )
+        .write(
+            "backend/shop/use.py",
+            "from shop.conf import rows\n\n\ndef local(n):\n    it = (i for i in range(n))\n    \
+             a = list(it)\n    return a, list(it)\n\n\ndef imported(n):\n    it = rows(n)\n    \
+             a = list(it)\n    return a, list(it)\n",
+        )
+        .write(
+            "backend/shop/read.py",
+            "async def text(path):\n    with open(path) as f:\n        return f.read()\n",
+        );
+    let out = screen(&p, &[]);
+    let rules = part(&out, "Rules to turn on");
+    assert!(
+        rules[0].starts_with("  MUT106     2 report(s)") && rules[1].starts_with("  EFF105 "),
+        "{out}"
+    );
+    assert_eq!(
+        rules[2..4],
+        [
+            "  MUT106 counted with the keys below added: heki check then shows them",
+            "  heki check --extend-select EFF105 shows them",
+        ],
+        "{out}"
+    );
+    let (_, report, _) = recommend_json(&p, &[]);
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\n\n{}",
+            report["config_toml"].as_str().unwrap()
+        ),
+    );
+    let (_, stdout, _) = p.heki(&["check", "--output-format", "concise"]);
+    assert_eq!(stdout.matches(" MUT106 ").count(), 2, "{stdout}");
 }
 
 /// Two exact reports on file reads in an `async def` (`EFF105`, slower code) and one on a cached
@@ -1548,7 +1629,7 @@ fn a_rules_reports_do_not_depend_on_the_other_rules_selected() {
             d["certainty"].clone(),
         )
     };
-    let codes: std::collections::BTreeSet<&str> = everything
+    let codes: BTreeSet<&str> = everything
         .iter()
         .map(|d| d["rule_code"].as_str().unwrap())
         .collect();
@@ -1841,7 +1922,7 @@ fn a_rule_right_in_under_70_percent_of_its_measured_reports_is_not_suggested() {
     assert_eq!(
         part(&screen(&p, &[]), "Rules to turn on"),
         [
-            "  None: no rule that is off finds a report here that heki is sure of",
+            "  None: no rule to recommend with these settings",
             "  1 more rule(s) have reports here: heki recommend --all",
         ]
     );
@@ -1895,7 +1976,7 @@ fn a_report_of_a_rule_not_suggested_alone_gives_no_command() {
     );
     assert_eq!(
         part(&screen(&p, &[]), "Rules to turn on"),
-        ["  None: no rule that is off finds a report here that heki is sure of"]
+        ["  None: no rule to recommend with these settings"]
     );
     let (_, report, _) = recommend_json(&p, &[]);
     assert_eq!(rule(&report, "MUT112")["reports"], 1);

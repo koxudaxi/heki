@@ -1229,6 +1229,36 @@ fn at_most_three_walls_the_uncrossed_first() {
     );
 }
 
+/// A wall drawn from part of the project may be crossed in the rest, which the screen says.
+#[test]
+fn the_screen_says_when_the_walls_hold_for_part_of_the_project() {
+    let mut tree = Tree::default();
+    tree.module("app.core._impl", &[]);
+    for name in names("app.core.m", 5) {
+        tree.module(&name, &["app.core._impl".to_owned()]);
+    }
+    tree.module("app.web.admin", &["app.core._impl".to_owned()]);
+    tree.module("app.cli.main", &[]);
+    let p = tree.write("walls_part");
+    let (code, screen, stderr) = p.heki(&["recommend", "app/core", "app/cli"]);
+    assert_eq!(code, 0, "{stderr}");
+    let (note, rest) = screen.split_once("\n\nRules to turn on\n").unwrap();
+    assert!(
+        note.lines().nth(1).unwrap().starts_with("  Note: ")
+            && note.contains(" below the project root were not analyzed (")
+            && note.contains("app/web/admin.py")
+            && note
+                .ends_with("), so the walls and the parameters hold for the analyzed files only"),
+        "{screen}"
+    );
+    assert!(rest.contains("[[tool.heki.import-boundaries]]"), "{screen}");
+    let (_, whole, _) = p.heki(&["recommend"]);
+    assert!(
+        !whole.contains("Note: ") && !whole.contains("import-boundaries"),
+        "{whole}"
+    );
+}
+
 /// The rows `text` takes on a terminal of 100 columns.
 fn rows(text: &str) -> usize {
     (text.lines())

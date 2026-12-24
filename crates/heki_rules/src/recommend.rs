@@ -14,14 +14,19 @@
 mod any_slots;
 pub mod blind_spots;
 pub mod block;
+mod commands;
 pub mod contracts;
 pub mod import_walls;
+mod narrowing;
 pub mod premises;
 pub mod rules;
 mod scopes;
 mod screen;
 pub mod source_roots;
 pub mod types;
+
+pub use commands::recommend_command;
+pub use narrowing::{NarrowedOut, Narrowing};
 
 use crate::project::{
     Facts, Indexed, ParsedFile, Project, ProjectError, RulesRun, baseline_key, paths_leave_out,
@@ -119,7 +124,7 @@ pub struct Request<'a> {
     pub diff: bool,
     /// The suggestion groups the output lists and `diff` applies: the analysis is the whole
     /// project's.
-    pub narrowing: types::Narrowing,
+    pub narrowing: Narrowing,
     /// What the advice reads of the disk besides the project.
     pub surroundings: Surroundings,
     /// Told the phase the advice is in, for a person waiting on it (`Searching contract
@@ -327,6 +332,9 @@ pub struct Analyzed {
     /// reports carries.
     #[serde(skip)]
     pub check_options: Vec<String>,
+    /// The options of [`Narrowing`] the run was given, which only `heki recommend` takes.
+    #[serde(skip)]
+    pub narrowing: Vec<String>,
     pub left_out: LeftOut,
 }
 
@@ -775,6 +783,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
             paths: paths.iter().map(|p| shown(p)).collect(),
             check_paths: analyzed_paths.iter().map(|p| shown(p)).collect(),
             check_options,
+            narrowing: narrowing.options(),
             left_out,
         },
         runs,
@@ -1026,7 +1035,7 @@ fn snapshot_option(check_options: &[String]) -> Option<&str> {
         match word.as_str() {
             "--snapshot" => return iter.next().map(String::as_str),
             "--select" | "--extend-select" | "--ignore" | "--config" | "--baseline"
-            | "--target-version" => {
+            | "--target-version" | "--python" => {
                 let _ = iter.next();
             }
             _ => {}
@@ -1079,17 +1088,6 @@ fn candidates_note() -> String {
         .to_owned()
 }
 
-/// `word` as one word of a POSIX shell command: quoted unless it holds only characters no shell
-/// reads specially.
-fn command_word(word: &str) -> std::borrow::Cow<'_, str> {
-    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+:@%=,".contains(c);
-    if !word.is_empty() && word.chars().all(plain) {
-        word.into()
-    } else {
-        format!("'{}'", word.replace('\'', "'\\''")).into()
-    }
-}
-
 /// `diags` as `heki check` prints them: reports sharing a root cause folded into one.
 fn printed(diags: impl IntoIterator<Item = Diagnostic>) -> Vec<Diagnostic> {
     let mut diags: Vec<Diagnostic> = diags.into_iter().collect();
@@ -1120,17 +1118,15 @@ fn left_out<T, C>(
     Ok((left_out, files))
 }
 
-/// The note on the Python files below the root the paths leave out, when there are any.
-fn left_out_note(left_out: &LeftOut) -> Option<String> {
+/// What the paths leave out of the Python files below the root, when they leave out any.
+fn left_out_files(left_out: &LeftOut) -> Option<String> {
     if left_out.python_files == 0 && !left_out.truncated {
         return None;
     }
     if left_out.python_files == 0 {
         return Some(format!(
             "the count of the Python files below the project root stopped before the end (after \
-             the first {MAX_CENSUS_ENTRIES} entries, or at an entry it could not read): heki \
-             takes the analyzed files as the whole project, so what it says about callers, \
-             readers, and writers holds for those files only."
+             the first {MAX_CENSUS_ENTRIES} entries, or at an entry it could not read)"
         ));
     }
     let mut examples = left_out.files[..left_out.files.len().min(MAX_EXAMPLES)].join(", ");
@@ -1139,10 +1135,17 @@ fn left_out_note(left_out: &LeftOut) -> Option<String> {
     }
     let at_least = if left_out.truncated { "at least " } else { "" };
     Some(format!(
-        "{at_least}{} Python file(s) below the project root were not analyzed ({examples}): heki \
-         takes the analyzed files as the whole project, so what it says about callers, readers, \
-         and writers holds for those files only.",
+        "{at_least}{} Python file(s) below the project root were not analyzed ({examples})",
         left_out.python_files
+    ))
+}
+
+/// The note on [`left_out_files`].
+fn left_out_note(left_out: &LeftOut) -> Option<String> {
+    let files = left_out_files(left_out)?;
+    Some(format!(
+        "{files}: heki takes the analyzed files as the whole project, so what it says about \
+         callers, readers, and writers holds for those files only."
     ))
 }
 
@@ -1155,11 +1158,6 @@ pub struct TextOptions {
     pub listing: types::Listing,
     /// The section printed alone, without the others.
     pub focus: Option<Focus>,
-}
-
-/// `heki <subcommand>` with the paths and options that analyze and select as the run did.
-pub fn analysis_command(analyzed: &Analyzed, subcommand: &str) -> String {
-    rules::analysis_command(analyzed, subcommand)
 }
 
 /// The report as the text output prints it.

@@ -18,7 +18,7 @@
 use crate::allowance_uses::par;
 use crate::premises::{Premise, READONLY_PARAMETER};
 use crate::project::{Indexed, ParsedFile, parse_source};
-use crate::recommend::{MAX_LISTED, RecommendError};
+use crate::recommend::{MAX_LISTED, NarrowedOut, Narrowing, RecommendError};
 use crate::selection::RuleSelection;
 use heki_ast::{LineIndex, Span};
 use heki_diagnostics::{Diagnostic, Stylesheet};
@@ -106,41 +106,6 @@ pub struct Section {
     /// The groups `--only-path` and `--only-private` leave out of `groups` and `counts` (and of
     /// `--diff`): the analysis is the whole project's.
     pub narrowed_out: NarrowedOut,
-}
-
-/// How many groups a [`Narrowing`] left out.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, JsonSchema)]
-#[schemars(deny_unknown_fields)]
-pub struct NarrowedOut {
-    pub exact: usize,
-    pub heuristic: usize,
-}
-
-/// What `heki recommend --only-path` and `--only-private` keep of the groups: the output and
-/// `--diff` narrow, the analysis does not.
-#[derive(Debug, Clone, Default)]
-pub struct Narrowing {
-    /// Each file a group edits matches one of these globs, or lies in a directory one matches,
-    /// as the output writes the path (none: every file).
-    pub paths: Vec<heki_env::glob::AnyGlob>,
-    /// No function of the group is public ([`is_public`]).
-    pub private_only: bool,
-}
-
-impl Narrowing {
-    fn keeps(&self, group: &Group) -> bool {
-        let matches = |path: &str| {
-            (Path::new(path).ancestors())
-                .filter_map(Path::to_str)
-                .filter(|p| !p.is_empty())
-                .any(|p| self.paths.iter().any(|glob| glob.is_match(p)))
-        };
-        let in_paths = self.paths.is_empty()
-            || (group.items.iter().map(|i| &i.path))
-                .chain(group.edits.iter().map(|e| &e.path))
-                .all(|path| matches(path));
-        in_paths && !(self.private_only && group.labels.iter().any(|l| l == "public"))
-    }
 }
 
 /// Whether a function is part of its module's public API: no name along its dotted name is
@@ -2721,22 +2686,15 @@ pub(super) fn render(
     analyzed: &super::Analyzed,
     styles: &Stylesheet,
 ) {
-    let recommend = super::analysis_command(analyzed, "recommend");
+    let recommend = super::recommend_command(analyzed);
     let _ = writeln!(out, "\n{}", styles.heading("Read-only parameters"));
     let (exact, heuristic) = section.totals();
-    let NarrowedOut {
-        exact: exact_out,
-        heuristic: heuristic_out,
-    } = section.narrowed_out;
-    if exact_out + heuristic_out > 0 {
-        let _ = writeln!(
-            out,
-            "  --only-path and --only-private leave out {exact_out} exact and {heuristic_out} \
-             heuristic group(s)"
-        );
+    let narrowed = section.narrowed_out.line();
+    if let Some(line) = &narrowed {
+        let _ = writeln!(out, "{line}");
     }
     if exact + heuristic == 0 {
-        if exact_out + heuristic_out == 0 {
+        if narrowed.is_none() {
             out.push_str("  No read-only parameter to suggest a type for here.\n");
         }
         return;

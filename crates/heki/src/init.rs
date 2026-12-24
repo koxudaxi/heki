@@ -31,8 +31,7 @@ use heki_rules::project::{
 };
 use heki_rules::recommend::contracts::{ContractKind, MAX_BLOCKS_SHOWN};
 use heki_rules::recommend::import_walls::{self, ImportWall, ImportWalls};
-use heki_rules::recommend::types::Narrowing;
-use heki_rules::recommend::{Advice, Discovery, Request, Surroundings, recommend};
+use heki_rules::recommend::{Advice, Discovery, Narrowing, Request, Surroundings, recommend};
 use heki_rules::{RuleSelection, Selectors};
 use std::cell::Cell;
 use std::collections::BTreeMap;

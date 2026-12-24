@@ -1185,13 +1185,17 @@ fn blocks_past_the_first_three_of_a_kind_are_counted() {
             .unwrap()
             .contains("Meter._ticks")
     );
-    // `--all` shows and declares every one, and the default text counts them.
-    let all = recommend_json(&p, &["--ignore", "EFF201", "--all"]);
-    let count = all["contracts"].as_array().unwrap().len();
-    let counted =
-        format!("heki recommend --ignore EFF201 --all shows the evidence, {count} contract(s) on");
+    // The number of blocks the default text leaves out is not known before they are verified.
     let content = report["content"].as_str().unwrap();
-    assert!(content.contains(&counted), "{content}");
+    assert!(
+        content.contains(
+            "\nheki recommend --ignore EFF201 --all shows the evidence, every contract on who may \
+             write, read or call what, and"
+        ),
+        "{content}"
+    );
+    // `--all` shows and declares every one.
+    let all = recommend_json(&p, &["--ignore", "EFF201", "--all"]);
     assert_eq!(all["contracts_not_shown"], json!([]));
     assert_eq!(all["config"]["read-owners"].as_array().unwrap().len(), 4);
 }

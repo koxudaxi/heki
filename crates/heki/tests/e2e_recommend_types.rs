@@ -472,9 +472,14 @@ fn the_text_lists_the_exact_groups_and_the_heuristic_ones_with_all() {
         types_text(&p, &[]),
         "  7 group(s) of parameters the code never changes: heki recommend --focus types --diff | \
          git apply\n\
-         \x20   app/core.py:39  outer(rows) and 1 more in the group  list[int] -> Sequence[int]\n\
-         \x20   app/core.py:6  total(rows)  list[int] -> Sequence[int]\n\
-         \x20   app/core.py:107  lookup(table)  dict[str, int] -> Mapping[str, int]\n"
+         \x20   app/core.py:39   outer(rows) and 1 more in the group  list[int] -> Sequence[int]\n\
+         \x20   app/core.py:6    total(rows)                          list[int] -> Sequence[int]\n\
+         \x20   app/core.py:107  lookup(table)                        dict[str, int] -> Mapping[str, int]\n"
+    );
+    let (_, colored, _) = p.heki(&["recommend", "--color", "always"]);
+    assert!(
+        colored.contains("\n    \x1b[1mapp/core.py\x1b[0m\x1b[36m:\x1b[0m6    total(rows) "),
+        "{colored:?}"
     );
     // `--focus types` prints the section alone, with every exact group.
     let (code, focused, err) = p.heki(&["recommend", "--focus", "types"]);
@@ -2812,6 +2817,24 @@ fn only_path_and_only_private_narrow_the_output_and_the_diff_alike() {
             "  --only-path and --only-private leave out 2 exact and 1 heuristic group(s)\n"
         ),
         "{text}"
+    );
+    // So does the screen, and its commands narrow as it does.
+    let (_, screen, _) = p.heki(&["recommend", "--only-private"]);
+    let section = "\nRead-only parameters\n  3 group(s) of parameters the code never changes: heki \
+                   recommend --only-private --focus types --diff | git apply\n";
+    let left_out = "\n  --only-path and --only-private leave out 2 exact and 1 heuristic group(s)\n\
+                    \nheki recommend --only-private --all shows";
+    assert!(
+        screen.contains(section) && screen.contains(left_out),
+        "{screen}"
+    );
+    let (_, screen, _) = p.heki(&["recommend", "--only-path", "docs"]);
+    assert!(
+        screen.contains(
+            "\nRead-only parameters\n  --only-path and --only-private leave out 5 exact and 1 \
+             heuristic group(s)\n\nheki recommend --only-path docs --all shows"
+        ),
+        "{screen}"
     );
     let (code, diff, err) = types_diff(&p, &["--only-path", "pkg/_impl"]);
     assert_eq!(code, 0, "{err}");

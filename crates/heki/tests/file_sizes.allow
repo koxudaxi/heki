@@ -40,7 +40,7 @@ crates/heki_rules/src/mut_rules/conditional_ownership.rs 2116
 crates/heki_rules/src/opt_rules.rs 2612
 crates/heki_rules/src/project.rs 2841
 crates/heki_rules/src/recommend/contracts.rs 3240
-crates/heki_rules/src/recommend/types.rs 2861
+crates/heki_rules/src/recommend/types.rs 2819
 crates/heki_rules/src/unmatched.rs 3190
 crates/heki_semantic/src/lib.rs 2690
 crates/heki_soundness/src/opt_rules.rs 3795

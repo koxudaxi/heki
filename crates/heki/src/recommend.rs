@@ -12,13 +12,16 @@ use crate::check::{
 };
 use crate::color::stdout_styles;
 use crate::progress::{Spinner, counted};
-use crate::{AnalysisArgs, OutputFormat, RecommendArgs, RecommendFocus, ReportFormat};
+use crate::{
+    AnalysisArgs, EnvironmentArgs, OutputFormat, RecommendArgs, RecommendFocus, ReportFormat,
+};
 use anyhow::Result;
 use heki_diagnostics::{RatchetBaseline, Stylesheet, unified_diff};
 use heki_rules::SummarySnapshot;
 use heki_rules::project::{CommandPaths, Project};
-use heki_rules::recommend::types::Narrowing;
-use heki_rules::recommend::{Advice, Discovery, Focus, Request, Surroundings, recommend};
+use heki_rules::recommend::{
+    Advice, Discovery, Focus, Narrowing, Request, Surroundings, recommend,
+};
 use heki_rules::selection::RuleSelection;
 use std::io::Write;
 use std::process::ExitCode;
@@ -162,7 +165,7 @@ fn advise(
             0 => String::new(),
             n => format!(
                 "; the {n} heuristic one(s) are not in it ({} --focus types --all lists them)",
-                heki_rules::recommend::analysis_command(&report.analyzed, "recommend")
+                heki_rules::recommend::recommend_command(&report.analyzed)
             ),
         };
         let narrowed = match report.suggestions.narrowed_out.exact {
@@ -227,32 +230,56 @@ pub(crate) fn only_path(pattern: &str) -> Result<heki_env::glob::AnyGlob, String
 /// The options of `heki check` that make it analyze and select as this run did, as the words of
 /// a command line: what the command naming the counted reports has to carry.
 fn check_options(args: &AnalysisArgs) -> Vec<String> {
+    // Every option by name: one added to the analysis is one the command has to carry.
+    let AnalysisArgs {
+        select,
+        extend_select,
+        ignore,
+        modes,
+        config,
+        target_version,
+        baseline,
+        snapshot,
+        environment:
+            EnvironmentArgs {
+                python,
+                discover_python,
+                no_discover_python,
+            },
+    } = args;
     let mut words = Vec::new();
     let mut option = |name: &str, value: String| {
         words.push(name.to_owned());
         words.push(value);
     };
     for (name, codes) in [
-        ("--select", &args.select),
-        ("--extend-select", &args.extend_select),
-        ("--ignore", &args.ignore),
+        ("--select", select),
+        ("--extend-select", extend_select),
+        ("--ignore", ignore),
     ] {
         if !codes.is_empty() {
             option(name, codes.join(","));
         }
     }
     for (name, path) in [
-        ("--config", &args.config),
-        ("--baseline", &args.baseline),
-        ("--snapshot", &args.snapshot),
+        ("--config", config),
+        ("--baseline", baseline),
+        ("--snapshot", snapshot),
+        ("--python", python),
     ] {
         if let Some(path) = path {
             option(name, path.to_string_lossy().into_owned());
         }
     }
-    if let Some(version) = &args.target_version {
+    if let Some(version) = target_version {
         option("--target-version", version.clone());
     }
-    words.extend(args.modes.words());
+    words.extend(modes.words());
+    for (given, name) in [
+        (*discover_python, "--discover-python"),
+        (*no_discover_python, "--no-discover-python"),
+    ] {
+        words.extend(given.then(|| name.to_owned()));
+    }
     words
 }

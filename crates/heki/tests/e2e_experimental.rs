@@ -440,7 +440,7 @@ fn docs_check_fails_on_a_stale_recommend_example_or_schema() {
     let page = docs.0.read("docs/recommend.md");
     assert!(
         page.contains("```console\n$ heki recommend app\nheki recommend (experimental) on .: ")
-            && page.contains("\n\nRules to turn on\n  MUT106 "),
+            && page.contains("were not analyzed (tests/test_users.py)"),
         "{page}"
     );
     let schema: Value =

@@ -208,7 +208,7 @@ $ heki recommend
 heki recommend (experimental) on .: 4 file(s), 11 function(s); heki check shows 0 report(s) now
 
 Rules to turn on
-  None: no rule that is off finds a report here that heki is sure of
+  None: no rule to recommend with these settings
 
 Walls between packages
   None: the imports of sample-service show no package that only the top of the project uses, none that the rest builds on, no private modules that stay inside their packages, and no test package the program leaves alone

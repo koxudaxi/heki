@@ -38,16 +38,24 @@ The default text holds five parts, each a repetition of fields of the JSON objec
   code. A rule is listed when the block enables it ([below](#which-rules-the-block-enables)) or when one of its reports is
   exact, and never when it is experimental. Each row gives the reports it would add and how many of
   them are exact, and with a baseline the regressions among them. A line under the rows gives the `heki check --extend-select`
-  command that shows them, and another counts the other rules with reports here.
+  command that shows them, and another counts the other rules with reports here. When the keys add
+  `src`, the rules among the keys are counted with it, and `heki check` shows their reports once
+  the keys are added.
 - **Walls between packages**: at most 3 [import walls](#import-walls). For a wall that imports
   cross, the number of these imports and the first of them.
 - **Read-only parameters**: the number of [suggestion](#suggestions) groups heki is sure of, the
-  command that applies them, and the first 3. The part is left out when there are none.
+  command that applies them, and the first 3. With `--only-path` or `--only-private`, also how
+  many groups they leave out. The part is left out when there are none.
 - **The keys to add or change**: `src`, the rules, and the walls nothing crosses. The part is left
   out when there are none.
 
 The last line says what `--all` adds, with the number of contracts on who may write, read or call
-what that the code keeps.
+what that the code keeps. It gives no number when `--all` has more of them, since those are not
+checked in this run.
+
+Each command on the screen carries the paths and options of the run. With paths that leave out
+Python files of the project, a note under the header names them: the walls and the parameters hold
+for the analyzed files only.
 
 ## With `--all`
 
@@ -549,6 +557,7 @@ def test_load_user() -> None:
 ```console
 $ heki recommend app
 heki recommend (experimental) on .: 4 file(s), 13 function(s); heki check shows 1 report(s) now
+  Note: 1 Python file(s) below the project root were not analyzed (tests/test_users.py), so the walls and the parameters hold for the analyzed files only
 
 Rules to turn on
   MUT106     1 report(s),   0 exact  bug        iterator-double-consumption
@@ -561,7 +570,7 @@ Walls between packages
 Read-only parameters
   2 group(s) of parameters the code never changes: heki recommend app --focus types --diff | git apply
     app/report.py:2  total_and_count(rows)  list[int] -> Sequence[int]
-    app/report.py:9  average(rows)  list[int] -> Sequence[int]
+    app/report.py:9  average(rows)          list[int] -> Sequence[int]
 
 pyproject.toml: keys to add or change
   [tool.heki.lint]
