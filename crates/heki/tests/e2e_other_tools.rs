@@ -87,8 +87,8 @@ fn converted(report: &Value) -> Vec<&Value> {
         .collect()
 }
 
-/// What heki makes of the one contract of the project, and the table it writes for it. The
-/// table alone, as the configuration, gives `heki check` the same verdict.
+/// What heki makes of the one contract of the project, and the first table it writes for it. The
+/// tables alone, as the configuration, give `heki check` the same verdict.
 fn judged(p: &Project) -> (Heki, Value) {
     let report = recommended(p);
     let tool = &report["other_tool"];
@@ -101,14 +101,16 @@ fn judged(p: &Project) -> (Heki, Value) {
         return (Left(why.leak()), Value::Null);
     }
     let walls = converted(&report);
-    let [wall] = walls.as_slice() else {
-        panic!("{report:#}")
-    };
-    let holds = wall["crossings"].as_array().unwrap().is_empty();
-    p.write("pyproject.toml", wall["toml"].as_str().unwrap());
+    assert!(!walls.is_empty(), "{report:#}");
+    let holds = walls.iter().all(|wall| wall["crossings"] == json!([]));
+    let tables: String = walls.iter().map(|w| w["toml"].as_str().unwrap()).collect();
+    p.write("pyproject.toml", &tables);
     let (code, out, err) = p.check(&["--select", "IMP201"]);
-    assert_eq!(code, i32::from(!holds), "{}\n{out}{err}", wall["toml"]);
-    (if holds { Holds } else { Crossed }, wall["entry"].clone())
+    assert_eq!(code, i32::from(!holds), "{tables}\n{out}{err}");
+    (
+        if holds { Holds } else { Crossed },
+        walls[0]["entry"].clone(),
+    )
 }
 
 /// A small project: its name, its files beside [`PLAIN`], the options of the tool, its contract,

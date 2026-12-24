@@ -219,6 +219,16 @@ fn layer(patterns: Vec<String>) -> Layer {
     layer.expect("a table of modules is a layer")
 }
 
+/// The table that keeps the modules of each of `layers` from those of the layers above it.
+fn ordered(name: String, layers: Vec<Layer>) -> ImportBoundaryRule {
+    ImportBoundaryRule {
+        name,
+        layers: Some(layers),
+        reach: Some("all".to_owned()),
+        ..ImportBoundaryRule::default()
+    }
+}
+
 /// The table that keeps the modules of each of `patterns` from those of the others.
 fn independent(name: String, patterns: &[String]) -> ImportBoundaryRule {
     let entries = patterns.iter().cloned().map(Layer::Module);
@@ -424,17 +434,19 @@ impl Contract {
                 }
                 if written.contains('|') && packages.len() > 1 {
                     let name = format!("{place}, layer {}", i + 1);
-                    siblings.push(independent(name, &packages));
+                    if above.contains('*') {
+                        // `independent` keeps the packages of two containers apart too.
+                        let layers = packages.iter().cloned().map(Layer::Module);
+                        siblings.push(ordered(name.clone(), layers.clone().collect()));
+                        siblings.push(ordered(name, layers.rev().collect()));
+                    } else {
+                        siblings.push(independent(name, &packages));
+                    }
                 }
                 held.extend((!packages.is_empty()).then(|| layer(packages)));
             }
             if held.len() > 1 {
-                rules.push(ImportBoundaryRule {
-                    name: place,
-                    layers: Some(held),
-                    reach: Some("all".to_owned()),
-                    ..ImportBoundaryRule::default()
-                });
+                rules.push(ordered(place, held));
             }
             rules.append(&mut siblings);
         }

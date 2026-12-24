@@ -41,7 +41,13 @@ fn a_lower_layer_reaches_no_higher_one() {
     let plugins = [&PLUGINS[..], &[UP_IN_A]].concat();
     let each = inside("app.plugins.*");
     let each_ignored = format!("{each}ignored_imports = app.plugins.a.y -> app.plugins.a.x\n");
-    let projects: [Small; 16] = [
+    let beside = each.replace("(x)\n    (y)", "(x) | (y)");
+    let beside_up = [
+        &PLUGINS[..],
+        &[("app/plugins/a/x.py", "import app.plugins.a.y\n")],
+    ]
+    .concat();
+    let projects: [Small; 19] = [
         (
             "down",
             &[("app/web/forms.py", "import app.domain\n")],
@@ -127,6 +133,16 @@ fn a_lower_layer_reaches_no_higher_one() {
         ("up_in_one_container", &plugins, "", &each, BROKEN, Crossed),
         // The key asks for the import in one of the containers.
         ("ignored_in_one", &plugins, "", &each_ignored, KEPT, Holds),
+        ("beside_in_each", &PLUGINS, "", &beside, KEPT, Holds),
+        ("beside_in_one", &plugins, "", &beside, BROKEN, Crossed),
+        (
+            "beside_the_other_way",
+            &beside_up,
+            "",
+            &beside,
+            BROKEN,
+            Crossed,
+        ),
         (
             "two_wildcards",
             &PLUGINS,
