@@ -451,28 +451,35 @@ impl TypeCtx<'_> {
     }
 
     /// The validators pydantic may run when it builds an instance of the project class `class`,
-    /// the first [`MAX_VALIDATORS`] of them: walked once per class of the module's calls.
-    pub(crate) fn validators_run(&self, class: &str) -> ValidatorsRun {
-        if let Some(known) = self.validators_run.borrow().get(class) {
+    /// `called` or from an input, the first [`MAX_VALIDATORS`] of them: walked once per class of
+    /// the module's calls.
+    pub(crate) fn validators_run(&self, class: &str, called: bool) -> ValidatorsRun {
+        let key = (class.to_owned(), called);
+        if let Some(known) = self.validators_run.borrow().get(&key) {
             return known.clone();
         }
-        let run = ValidatorsRun::from(self.project.find_validators(class));
-        (self.validators_run.borrow_mut()).insert(class.to_owned(), run.clone());
+        let run = ValidatorsRun::from(self.project.find_validators(class, called));
+        (self.validators_run.borrow_mut()).insert(key, run.clone());
         run
     }
 }
 
 impl ProjectDecls {
     /// [`TypeCtx::validators_run`] of `class`, none for a class that is no pydantic model.
-    fn find_validators(&self, class: &str) -> Vec<(FuncKey, Validator)> {
+    fn find_validators(&self, class: &str, called: bool) -> Vec<(FuncKey, Validator)> {
         let order = self.kept_mro(class, Chase::Reexports).order;
         let mut found = Vec::new();
-        if !order.iter().any(|c| MODEL_BASES.contains(&c.as_str())) {
+        let Some(base) = (order.iter()).position(|c| MODEL_BASES.contains(&c.as_str())) else {
             return found;
-        }
+        };
         let mut declared: FxHashSet<(&str, &[Box<str>])> = FxHashSet::default();
-        for class in order.iter() {
+        for (at, class) in order.iter().enumerate() {
             self.read(|k| k.note(KeyKind::ClassFact, class));
+            // An `__init__` that names no next one keeps a call of the class from pydantic's.
+            let init = (self.class(class)).and_then(|d| d.init_step.as_deref());
+            if called && at < base && init == Some(&InitStep::Own) {
+                return Vec::new();
+            }
             for v in self.class_validators(class) {
                 // The nearest declaration of a name replaces the others.
                 if !declared.insert((&v.name, &v.fields)) {

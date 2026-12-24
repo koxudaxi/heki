@@ -163,6 +163,25 @@ class OwnInit(OfField):
         self.email = email
 
 
+class HandsOn(OfField):
+    def __init__(self, **data):
+        super().__init__(**data)
+
+
+class HandsOnOther(HandsOn):
+    def __init__(self, address):
+        BaseModel.__init__(self, email=address)
+
+
+class Inheriting(HandsOn):
+    pass
+
+
+class OnOwnInit(OwnInit):
+    def __init__(self, email):
+        super().__init__(email)
+
+
 class Twice(BaseModel):
     email: str
 
@@ -212,6 +231,9 @@ async def built(value):
     OmittedOnError(count=value)  # heuristic EFF101
     OmittedByAHelper(email=value)  # heuristic EFF101
     Skipped(email=value)  # heuristic EFF101
+    HandsOn(email=value)  # heuristic EFF101
+    HandsOnOther(value)  # heuristic EFF101
+    Inheriting(email=value)  # heuristic EFF101
 
 
 async def one_report_for_two(value):
@@ -246,7 +268,7 @@ class Account(OfField):
 fn a_call_that_runs_no_validator_adds_no_report() {
     const USES: &str = r#"import asyncio
 
-from app.models import OfField, OwnInit, Removed
+from app.models import OfField, OnOwnInit, OwnInit, Removed
 
 
 class Account(OfField):
@@ -263,6 +285,7 @@ async def handler(value, user: OfField):
     OfField.__new__(OfField)
     Removed(email=value)
     OwnInit(value)
+    OnOwnInit(value)
     await asyncio.to_thread(OfField, email=value)
     await asyncio.to_thread(OfField.model_validate, value)
 "#;
@@ -342,6 +365,11 @@ class Model(BaseModel):
         return self
 
 
+class HandsOn(Model):
+    def __init__(self, **data):
+        super().__init__(**data)
+
+
 class Counted(BaseModel):
     email: str
 
@@ -372,15 +400,19 @@ class ByName(Model):
     def cached(cls, data, handler):
         return KEPT.get(data["email"]) or handler(data)
 "#;
-    const CORE: &str = r#"from app.models import ByName, Cached, Counted, Model, Reused
+    const CORE: &str = r#"from app.models import ByName, Cached, Counted, HandsOn, Model, Reused
 
 
 def build(value):
-    return Model(email=value)
+    return Model(email=value), HandsOn(email=value)
 
 
 def load(value):
     return Model.model_validate({"email": value})
+
+
+def load_made(value):
+    return Model.model_validate(dict(email=value))
 
 
 def read(text):

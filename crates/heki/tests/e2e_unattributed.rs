@@ -2369,6 +2369,17 @@ def read_audited(item):
     return item.results
 
 
+renewed = retry(times=1)
+
+
+@renewed
+def read_renewed(item):
+    return item.results
+
+
+renewed = with_session
+
+
 if DEBUG:
 
     @traced
@@ -2411,6 +2422,7 @@ const DECORATED_SCOPES: &str = r#"from pkg.helpers import (
     logged,
     read_counted,
     read_audited,
+    read_renewed,
     read_cached,
     read_deadline,
     read_logged,
@@ -2505,6 +2517,10 @@ def gate_audited(p: Parser):
     return read_audited(p)
 
 
+def gate_renewed(p: Parser):
+    return read_renewed(p)
+
+
 def gate_twice(p: Parser):
     return read_twice(p)
 
@@ -2589,6 +2605,7 @@ fn a_decorated_helper_takes_the_arguments_of_the_call_only_where_the_decorator_h
         forbids("gate_logged", "reads", "helpers.read_logged"),
         forbids("gate_write_logged", "writes", "helpers.write_logged"),
         forbids("gate_retried", "reads", "helpers.read_retried"),
+        forbids("gate_audited", "reads", "helpers.read_audited"),
         forbids("gate_registered", "reads", "helpers.read_registered"),
         forbids("gate_traced", "reads", "helpers.read_traced"),
         forbids("gate_twice", "reads", "helpers.read_twice"),
@@ -2611,7 +2628,8 @@ fn a_decorated_helper_takes_the_arguments_of_the_call_only_where_the_decorator_h
             "reads",
             "helpers.read_retry_uncalled",
         ),
-        unknown("gate_audited", "reads", "helpers.read_audited"),
+        // The module binds the name of the decorator twice.
+        unknown("gate_renewed", "reads", "helpers.read_renewed"),
         unknown("gate_counted", "reads", "helpers.read_counted"),
         unknown("gate_store", "reads", "helpers.Store.look"),
     ];
@@ -2626,7 +2644,7 @@ fn a_decorated_helper_takes_the_arguments_of_the_call_only_where_the_decorator_h
         &PASSED_BOUNDARY.replace("unresolved = \"report\"\n", ""),
     );
     expected.retain(|r| !r.2.contains("cannot tell"));
-    assert_eq!(expected.len(), 11);
+    assert_eq!(expected.len(), 12);
     assert_eq!(reported(&p, "pkg/gates.py", &["EFF201"]), expected);
 }
 
