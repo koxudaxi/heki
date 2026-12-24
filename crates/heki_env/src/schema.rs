@@ -198,6 +198,15 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("name", r#""generation-store""#),
     ("targets", r#"["pkg.model.DataModel.fields"]"#),
     ("message", r#""use GenerationStore.set_fields() instead""#),
+    (
+        "rationale",
+        r#""The store keeps the index in step. A new change is a new method of it.""#,
+    ),
+    ("owner", r##""codegen team, #codegen""##),
+    (
+        "test-message",
+        r#""build the model with factories.model()""#,
+    ),
     ("fail", "true"),
     ("write-owners.baseline", r#""never""#),
     ("read-owners.baseline", r#""never""#),

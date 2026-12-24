@@ -56,6 +56,13 @@ pub struct ImportBoundaryRule {
     pub module_reads: Option<String>,
     /// The help of every `IMP201` report of this contract.
     pub message: Option<String>,
+    /// Why the contract exists and what may change it: shown with its reports, never judged.
+    pub rationale: Option<String>,
+    /// Whom to ask about the contract, a team or a channel: shown with its reports, never judged.
+    pub owner: Option<String>,
+    /// The help of its reports in test code, in place of the whole help: the fixture or factory to
+    /// use there. Test code is free to import `<private>` modules, so nothing shows it for them.
+    pub test_message: Option<String>,
     /// `true` (default): the reports of this contract make `heki check` fail (exit code 1)
     /// whatever their tier and severity, apart from the ones a baseline or a suppression hides;
     /// `false`: they fail the run only as `lint.fail-on` says.

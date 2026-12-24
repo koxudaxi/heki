@@ -32,8 +32,8 @@ mod stdlib;
 pub use config_schema::config_schema;
 pub use contract_names::{NamedTwice, contract_label};
 pub use contracts::{
-    CallOwnerRule, EffectBoundaryRule, InvalidationRule, ReadOnlyReturnRule, ReadOwnerRule,
-    WalkArgument, WalkEntry, WalkMirrorRule, WalkTable, WriteOwnerRule,
+    CallOwnerRule, Contract, EffectBoundaryRule, InvalidationRule, ReadOnlyReturnRule,
+    ReadOwnerRule, WalkArgument, WalkEntry, WalkMirrorRule, WalkTable, WriteOwnerRule,
 };
 pub use declared::{
     Build, Declared, EntryPoint, PackagesFind, builds_extension_modules, normalize_distribution,
@@ -1679,9 +1679,7 @@ references = "calls"
                 attribution: Some("call-graph".into()),
                 own_receiver: Some("allow".into()),
                 allowed_protocols: vec!["*Host".into()],
-                fail: None,
-                baseline: None,
-                unused_allowances: None,
+                ..Default::default()
             }
         );
         assert_eq!(
@@ -1699,9 +1697,7 @@ references = "calls"
                 own_receiver: Some("report".into()),
                 targets_call_each_other: Some("report".into()),
                 allowed_protocols: Vec::new(),
-                fail: None,
-                baseline: None,
-                unused_allowances: None,
+                ..Default::default()
             }
         );
         assert_eq!(
@@ -1721,9 +1717,7 @@ references = "calls"
                 fresh_objects: Some("allow".into()),
                 references: Some("calls".into()),
                 unresolved: None,
-                fail: None,
-                baseline: None,
-                unused_allowances: None,
+                ..Default::default()
             }
         );
         assert!(cfg.readonly_returns[0].deep);
@@ -1735,9 +1729,7 @@ references = "calls"
                 invalidators: vec!["GenerationStore.note_changed_models".into()],
                 allowed_writers: vec!["pkg.parser.generation.*".into()],
                 message: Some("announce the change to the store".into()),
-                fail: None,
-                baseline: None,
-                unused_allowances: None,
+                ..Default::default()
             }
         );
         assert!(cfg.ecosystem.is_empty());

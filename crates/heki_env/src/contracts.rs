@@ -2,8 +2,8 @@
 //! configuration writes them.
 
 use crate::{
-    AttributeEntry, BaselineMode, CallOwnerTarget, ClassEntry, FunctionEntry, ImportBoundaryRule,
-    ScopeEntry, UnusedAllowances, flags, modes,
+    AttributeEntry, BaselineMode, CallOwnerTarget, ClassEntry, FunctionEntry, HekiConfig,
+    ImportBoundaryRule, ScopeEntry, UnusedAllowances, flags, modes,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -27,6 +27,13 @@ pub struct WriteOwnerRule {
     pub forbidden_writers: Vec<FunctionEntry>,
     /// The help of every `MUT201` report of this contract (`use Store.set_fields() instead`).
     pub message: Option<String>,
+    /// Why the contract exists and what may change it: shown with its reports, never judged.
+    pub rationale: Option<String>,
+    /// Whom to ask about the contract, a team or a channel: shown with its reports, never judged.
+    pub owner: Option<String>,
+    /// The help of its reports in test code, in place of the whole help: the fixture or factory to
+    /// use there.
+    pub test_message: Option<String>,
     /// `"allow"` (default) or `"report"`: whether writes that construct the object they write
     /// (allocated in the same call chain, held by nobody else yet) are reported.
     #[schemars(extend("enum" = modes::FRESH_OBJECTS))]
@@ -85,6 +92,13 @@ pub struct ReadOwnerRule {
     pub forbidden_readers: Vec<FunctionEntry>,
     /// The help of every `MUT203` report of this contract.
     pub message: Option<String>,
+    /// Why the contract exists and what may change it: shown with its reports, never judged.
+    pub rationale: Option<String>,
+    /// Whom to ask about the contract, a team or a channel: shown with its reports, never judged.
+    pub owner: Option<String>,
+    /// The help of its reports in test code, in place of the whole help: the fixture or factory to
+    /// use there.
+    pub test_message: Option<String>,
     /// `"report"`: also report (`MUT206`) reads of an attribute named like a target on an
     /// object of unknown class; `"unique"` (default): only of a name of the targets' project
     /// classes that no project class outside them has, or of an object a caller passes an
@@ -131,6 +145,13 @@ pub struct CallOwnerRule {
     pub forbidden_callers: Vec<FunctionEntry>,
     /// The help of every `MUT204` report of this contract.
     pub message: Option<String>,
+    /// Why the contract exists and what may change it: shown with its reports, never judged.
+    pub rationale: Option<String>,
+    /// Whom to ask about the contract, a team or a channel: shown with its reports, never judged.
+    pub owner: Option<String>,
+    /// The help of its reports in test code, in place of the whole help: the fixture or factory to
+    /// use there.
+    pub test_message: Option<String>,
     /// `"report"`: also report (`MUT207`) calls of a method named like a target on an object
     /// of unknown class; `"unique"` (default): only of a name of the targets' project classes
     /// that no project class outside them has, or on an object a caller passes an instance of a
@@ -239,6 +260,13 @@ pub struct EffectBoundaryRule {
     pub unresolved: Option<String>,
     /// The help of every `EFF201` report of this contract.
     pub message: Option<String>,
+    /// Why the contract exists and what may change it: shown with its reports, never judged.
+    pub rationale: Option<String>,
+    /// Whom to ask about the contract, a team or a channel: shown with its reports, never judged.
+    pub owner: Option<String>,
+    /// The help of its reports in test code, in place of the whole help: the fixture or factory to
+    /// use there.
+    pub test_message: Option<String>,
     /// `true` (default): the reports of this contract make `heki check` fail (exit code 1)
     /// whatever their tier and severity, apart from the ones a baseline or a suppression hides;
     /// `false`: they fail the run only as `lint.fail-on` says.
@@ -264,6 +292,13 @@ pub struct ReadOnlyReturnRule {
     pub deep: bool,
     /// The help of every `MUT202` report of this contract, before heki's own.
     pub message: Option<String>,
+    /// Why the contract exists and what may change it: shown with its reports, never judged.
+    pub rationale: Option<String>,
+    /// Whom to ask about the contract, a team or a channel: shown with its reports, never judged.
+    pub owner: Option<String>,
+    /// The help of its reports in test code, in place of the whole help: the fixture or factory to
+    /// use there.
+    pub test_message: Option<String>,
     /// `true` (default): the reports of this contract make `heki check` fail (exit code 1)
     /// whatever their tier and severity, apart from the ones a baseline or a suppression hides;
     /// `false`: they fail the run only as `lint.fail-on` says.
@@ -291,6 +326,13 @@ pub struct InvalidationRule {
     pub allowed_writers: Vec<FunctionEntry>,
     /// The help of every `MUT208` report of this contract.
     pub message: Option<String>,
+    /// Why the contract exists and what may change it: shown with its reports, never judged.
+    pub rationale: Option<String>,
+    /// Whom to ask about the contract, a team or a channel: shown with its reports, never judged.
+    pub owner: Option<String>,
+    /// The help of its reports in test code, in place of the whole help: the fixture or factory to
+    /// use there.
+    pub test_message: Option<String>,
     /// `true` (default): the reports of this contract make `heki check` fail (exit code 1)
     /// whatever their tier and severity, apart from the ones a baseline or a suppression hides;
     /// `false`: they fail the run only as `lint.fail-on` says.
@@ -327,6 +369,13 @@ pub struct WalkMirrorRule {
     pub ignore: Vec<Vec<String>>,
     /// The help of every `MUT209` report of this contract.
     pub message: Option<String>,
+    /// Why the contract exists and what may change it: shown with its reports, never judged.
+    pub rationale: Option<String>,
+    /// Whom to ask about the contract, a team or a channel: shown with its reports, never judged.
+    pub owner: Option<String>,
+    /// The help of its reports in test code, in place of the whole help: the fixture or factory to
+    /// use there.
+    pub test_message: Option<String>,
     /// `true` (default): the reports of this contract make `heki check` fail (exit code 1)
     /// whatever their tier and severity, apart from the ones a baseline or a suppression hides;
     /// `false`: they fail the run only as `lint.fail-on` says.
@@ -428,19 +477,94 @@ pub enum WalkArgument {
     Set(Vec<WalkArgument>),
 }
 
-/// A contract table, as the reader checks its values.
-pub(crate) trait ContractTable {
+/// What the tables of every kind say of their contract.
+pub trait Contract {
     fn name(&self) -> &str;
+    fn message(&self) -> Option<&str>;
+    fn rationale(&self) -> Option<&str>;
+    fn owner(&self) -> Option<&str>;
+    fn test_message(&self) -> Option<&str>;
+    /// Whether its reports fail the run whatever their tier and severity.
+    fn fails(&self) -> bool;
+    fn baseline(&self) -> BaselineMode;
+}
 
+macro_rules! contract {
+    ($($table:ty),+ $(,)?) => {$(
+        impl Contract for $table {
+            fn name(&self) -> &str {
+                &self.name
+            }
+
+            fn message(&self) -> Option<&str> {
+                self.message.as_deref()
+            }
+
+            fn rationale(&self) -> Option<&str> {
+                stated(&self.rationale)
+            }
+
+            fn owner(&self) -> Option<&str> {
+                stated(&self.owner)
+            }
+
+            fn test_message(&self) -> Option<&str> {
+                stated(&self.test_message)
+            }
+
+            fn fails(&self) -> bool {
+                self.fail.unwrap_or(true)
+            }
+
+            fn baseline(&self) -> BaselineMode {
+                self.baseline.unwrap_or_default()
+            }
+        }
+    )+};
+}
+
+contract!(
+    WriteOwnerRule,
+    ReadOwnerRule,
+    CallOwnerRule,
+    EffectBoundaryRule,
+    ReadOnlyReturnRule,
+    InvalidationRule,
+    ImportBoundaryRule,
+    WalkMirrorRule,
+);
+
+/// The text of a key: a table that writes an empty one takes back the text of its defaults table.
+fn stated(text: &Option<String>) -> Option<&str> {
+    text.as_deref().filter(|text| !text.is_empty())
+}
+
+impl HekiConfig {
+    /// The contract at `index` among the tables of `kind`, one of [`Self::CONTRACT_KEYS`].
+    pub fn contract(&self, kind: &str, index: usize) -> Option<&dyn Contract> {
+        fn at<T: Contract>(tables: &[T], index: usize) -> Option<&dyn Contract> {
+            tables.get(index).map(|table| table as &dyn Contract)
+        }
+        match kind {
+            "write-owners" => at(&self.write_owners, index),
+            "read-owners" => at(&self.read_owners, index),
+            "call-owners" => at(&self.call_owners, index),
+            "effect-boundaries" => at(&self.effect_boundaries, index),
+            "invalidation" => at(&self.invalidation, index),
+            "import-boundaries" => at(&self.import_boundaries, index),
+            "walk-mirrors" => at(&self.walk_mirrors, index),
+            _ => at(&self.readonly_returns, index),
+        }
+    }
+}
+
+/// A contract table with keys that take one of a few words, as the reader checks them.
+pub(crate) trait ContractTable: Contract {
     /// The keys that take one of a few words, with the words and the values.
     fn modes(&self) -> Vec<modes::Mode<'_>>;
 }
 
 impl ContractTable for WriteOwnerRule {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
     fn modes(&self) -> Vec<modes::Mode<'_>> {
         use modes::Mode;
         vec![
@@ -453,10 +577,6 @@ impl ContractTable for WriteOwnerRule {
 }
 
 impl ContractTable for ReadOwnerRule {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
     fn modes(&self) -> Vec<modes::Mode<'_>> {
         use modes::Mode;
         vec![
@@ -468,10 +588,6 @@ impl ContractTable for ReadOwnerRule {
 }
 
 impl ContractTable for CallOwnerRule {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
     fn modes(&self) -> Vec<modes::Mode<'_>> {
         use modes::Mode;
         vec![
@@ -489,10 +605,6 @@ impl ContractTable for CallOwnerRule {
 }
 
 impl ContractTable for EffectBoundaryRule {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
     fn modes(&self) -> Vec<modes::Mode<'_>> {
         use modes::Mode;
         vec![
@@ -504,10 +616,6 @@ impl ContractTable for EffectBoundaryRule {
 }
 
 impl ContractTable for ImportBoundaryRule {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
     fn modes(&self) -> Vec<modes::Mode<'_>> {
         use modes::Mode;
         vec![

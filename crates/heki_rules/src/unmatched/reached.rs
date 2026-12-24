@@ -99,7 +99,7 @@ mod tests {
     use heki_env::ImportBoundaryRule;
 
     /// The keys of a contract whose values name no code of the project.
-    const NAME_NO_CODE: [&str; 19] = [
+    const NAME_NO_CODE: [&str; 22] = [
         "attribution",
         "baseline",
         "deep",
@@ -111,11 +111,14 @@ mod tests {
         "module-reads",
         "name",
         "own-receiver",
+        "owner",
         "parameter",
+        "rationale",
         "reach",
         "references",
         "subclasses",
         "targets-call-each-other",
+        "test-message",
         "type-checking",
         "unresolved",
         "unused-allowances",

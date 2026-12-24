@@ -26,7 +26,14 @@ const WHOLE: usize = 1 << 31;
 pub const MAX_INVALIDATIONS: usize = 64;
 
 /// The keys whose text is no pattern of names: braces in it mean nothing.
-const NOT_PATTERNS: [&str; 3] = ["name", "message", "key"];
+const NOT_PATTERNS: [&str; 6] = [
+    "name",
+    "message",
+    "key",
+    "rationale",
+    "owner",
+    "test-message",
+];
 
 /// The keys of a selector table that name modules, or what they define by its full name. Each
 /// narrows what the table selects, so one of them that holds the names gives their values.
