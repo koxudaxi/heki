@@ -201,7 +201,7 @@ pub struct ContractSites {
 }
 
 impl ContractSites {
-    pub(crate) fn of(&self, (kind, table): (&'static str, usize)) -> Places {
+    pub fn of(&self, (kind, table): (&'static str, usize)) -> Places {
         let counted = self.counted.get(&(kind, table));
         (counted.or_else(|| self.none_noted.get(kind)).copied()).unwrap_or_default()
     }
@@ -223,7 +223,7 @@ impl ContractSites {
 /// `config` with contracts that allow nobody, and judge whom they judge: such an owner contract
 /// reports every place it checks, and an `invalidation` contract without an invalidator does. An
 /// effect boundary keeps its `allow-calls`, which its search does not enter.
-fn allowing_nobody(config: &HekiConfig) -> HekiConfig {
+pub fn allowing_nobody(config: &HekiConfig) -> HekiConfig {
     let mut config = config.clone();
     for r in &mut config.write_owners {
         r.allowed_writers.clear();
@@ -270,10 +270,11 @@ pub(crate) fn reporting_unresolved(config: &HekiConfig) -> HekiConfig {
 
 impl Indexed {
     /// The places the contracts checked in a run over the whole project, whose index holds what
-    /// the rules read of them ([`crate::project::Facts::Contracts`]). The run marks in
-    /// `allowance_uses`, those of [`AllowanceUses::of_every_contract`].
-    pub fn contract_sites(&self) -> Result<ContractSites, RuleConfigError> {
+    /// the rules read of them ([`crate::project::Facts::Contracts`]). The run marks the entries of
+    /// every contract.
+    pub fn contract_sites(&mut self) -> Result<ContractSites, RuleConfigError> {
         let config = &self.project.env.cfg;
+        self.allowance_uses = Some(AllowanceUses::of_every_contract(config, &self.selection));
         let mut out = ContractSites::default();
         for (tied, untied) in RULES {
             let kind = contract_table_of_rule(tied).expect("a contract rule");

@@ -6,7 +6,7 @@
 
 mod coverage;
 pub(crate) mod sites;
-pub use sites::ContractSites;
+pub use sites::{ContractSites, allowing_nobody};
 
 use crate::allowance_uses::{AllowanceUses, Allowing, Contract, contracts};
 use crate::imp_rules::layers::Layers;

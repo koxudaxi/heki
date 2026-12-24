@@ -1030,12 +1030,29 @@ error: this change adds the baseline entry shop/web/admin.py::reopen MUT201 `sho
 | A contract | One of `<ref>` is removed or has another value in a key, once defaults and groups are written out | One it adds. A new package below a table with a `{name}`. One that moves to another file, or whose list has the same entries in another order, where the order means nothing (it does in `layers`) |
 | Another setting | Any key of the configuration with another value, or with its entries in another order where the order means something, as in `[[ecosystem]]` and `src`. The excludes of Ruff that heki takes over, the test files of pytest's settings, and `project.requires-python` where it selects another Python version. The metadata that decides how modules are named and which files a build ships: `project.name`, the members of a workspace, and the packages and modules in the build settings | Other metadata in `pyproject.toml`, such as the version or the dependencies |
 | The baseline | An entry it adds, also one of another rule for the same code, or one that allows more sites. A file written in an older version | An entry it removes, one that allows fewer sites, one that goes with a file Git shows as renamed, and those of the contracts it adds, for the violations the run finds of these contracts alone |
+| The code a contract checks | The contract checks fewer places than at `<ref>`, and more places cannot be tied to it | Code that goes, moves, or comes without a type |
 | An ignore file | A pattern it adds, edits or moves, or a `!` pattern it removes, whatever files it matches | Any other pattern it removes, comments and blank lines |
 | The summary snapshot | It differs, in a run that compares it (`MUT103`) | One it adds |
 
 Where several contracts of `<ref>` find violations at one place, heki adds up the sites each finds, also
 those that two of them find. An entry there may fail the run although only an added contract finds its
 site.
+
+Code also leaves a contract where a type annotation goes: heki no longer knows whose `status` a
+function writes, and no setting changes. In a run over the whole project, heki counts what each
+contract checks at `<ref>` and now, as
+[`heki inspect --contracts`](contracts/governance.md#a-summary-of-the-contracts) does. Allowed code
+counts in both numbers here:
+
+```console
+$ heki check --since origin/main --deny-wall-changes
+error: this change takes code out of the write-owners contract `order-status`: it checked 214 place(s) at `origin/main` and checks 3 now, and heki cannot tie 213 to it, 2 at `origin/main`; annotate the objects, or merge without `--deny-wall-changes` after a look
+```
+
+The run fails too when it cannot read the code of `<ref>`. The kinds without a count of unresolved
+places (`readonly-returns` and `invalidation`) are not compared. The count is made when a Python
+file changed and the project has contracts. It analyzes both sides again: a run over 2,900 files with
+68 contracts took 21 s in place of 10 s, and 1.2 GB of memory either way.
 
 A file read through a symbolic link counts with the text the link leads to. A settings file that Git
 ignores, or one outside the repository, is no part of a change. Which files Git ignores is what the

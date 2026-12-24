@@ -16,7 +16,6 @@ use anyhow::{Context, Result};
 use heki_diagnostics::{Diagnostic, path_text};
 use heki_effect::{FixtureCallers, FuncKey, ProjectDecls, ProjectIndex};
 use heki_env::{Docs, Problem};
-use heki_rules::allowance_uses::AllowanceUses;
 use heki_rules::contract_view::{Judged, contracts_report, render_contracts_text};
 use heki_rules::import_view::{ImportsFailure, imports_report, render_imports_text};
 use heki_rules::inspect::facts::file_facts;
@@ -196,14 +195,11 @@ fn run_contracts(args: &InspectArgs) -> Result<ExitCode> {
     )?;
     warn_files_not_analyzed(&paths, &indexed.project, format);
     let problems = crate::failure::of_unanalyzed(&indexed.project.errors);
-    let project = &indexed.project;
-    let env = &project.env;
-    let whole_project = judges_allowances(project, format)?;
+    let whole_project = judges_allowances(&indexed.project, format)?;
     // Only a run over the whole project judges which entries allowed an access, as `heki check`
     // judges `unused-allowances`, and it judges them all; only such a run counts the places each
     // contract checked.
-    indexed.allowance_uses =
-        whole_project.then(|| AllowanceUses::of_every_contract(&env.cfg, &indexed.selection));
+    indexed.allowance_uses = None;
     let sites = whole_project
         .then(|| indexed.contract_sites())
         .transpose()?;

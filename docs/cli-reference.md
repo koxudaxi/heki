@@ -110,7 +110,7 @@ Options:
           [alias: --config-from-base]
 
       --deny-wall-changes
-          With `--since`, fail when the change edits the walls REF has: a contract it edits or removes, any other setting, a baseline entry it adds or lets grow, a pattern of an ignore file, the summary snapshot. A contract it adds, with the baseline entries of that contract, passes. Whether an edit loosens a wall is for a person to say: run the check without the option once the edit is reviewed
+          With `--since`, fail when the change edits the walls REF has: a contract it edits or removes, any other setting, a baseline entry it adds or lets grow, a pattern of an ignore file, the summary snapshot. It also fails when a contract checks fewer places than at REF and more cannot be tied to it. A contract it adds, with its baseline entries, passes. Whether an edit loosens a wall is for a person to say: check without it after a review
 
       --show-parse-errors
           Show every individual `invalid-syntax` diagnostic in text output even when more than five files fail to parse or decode (by default, larger bursts are collapsed into a 1-line summary)

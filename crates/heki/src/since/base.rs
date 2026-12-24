@@ -101,25 +101,12 @@ impl Base {
     /// gives the reports on their suppression comments and no other for certain.
     pub(super) fn analyze(
         &self,
-        (project, selection, snapshot): SinceRun<'_>,
+        run: SinceRun<'_>,
         changed: Option<&ResolvedSince>,
     ) -> Result<BaseReports> {
         let _phase = heki_ir::walk::phase("base");
-        let tree = self.tree()?;
-        let mut cfg = project.env.cfg.as_written().clone();
-        if let Some(of_base) = self.configuration.get() {
-            cfg = contracts::with_contracts(cfg, of_base.as_ref().ok());
-        }
-        let mut sources = ProjectSources::read_in(&tree, project, cfg)?;
-        if let Some(unread) = sources.errors.iter().find(|e| !e.kind.is_report()) {
-            bail!("git cannot read its `{}`", path_text(&unread.path));
-        }
-        sources.note_data_directories(selection, snapshot, &tree);
-        // One that is no source of the analysis, such as a build script.
-        if let Some(unread) = tree.unread() {
-            let unread = unread.strip_prefix(&self.repo_root).unwrap_or(unread);
-            bail!("git cannot read its `{}`", path_text(unread));
-        }
+        let (project, selection, snapshot) = run;
+        let mut sources = self.sources(run)?;
         let renamed = self.renamed_files(&project.env.root)?;
         let renamed = self.renamed.get_or_init(|| renamed);
         if let Some(changed) = changed {
@@ -161,6 +148,29 @@ impl Base {
             tables: pairs.into_values().collect(),
             contracts,
         })
+    }
+
+    /// The project of the run as the base has it, with its contracts.
+    pub(super) fn sources(
+        &self,
+        (project, selection, snapshot): SinceRun<'_>,
+    ) -> Result<ProjectSources> {
+        let tree = self.tree()?;
+        let mut cfg = project.env.cfg.as_written().clone();
+        if let Some(of_base) = self.configuration.get() {
+            cfg = contracts::with_contracts(cfg, of_base.as_ref().ok());
+        }
+        let mut sources = ProjectSources::read_in(&tree, project, cfg)?;
+        if let Some(unread) = sources.errors.iter().find(|e| !e.kind.is_report()) {
+            bail!("git cannot read its `{}`", path_text(&unread.path));
+        }
+        sources.note_data_directories(selection, snapshot, &tree);
+        // One that is no source of the analysis, such as a build script.
+        if let Some(unread) = tree.unread() {
+            let unread = unread.strip_prefix(&self.repo_root).unwrap_or(unread);
+            bail!("git cannot read its `{}`", path_text(unread));
+        }
+        Ok(sources)
     }
 
     /// The files of the base.
