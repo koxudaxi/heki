@@ -133,7 +133,7 @@ fn named_writes<'c>(
         for (contract, (rule, inside)) in rules.iter().zip(inside.iter_mut()).enumerate() {
             for k in access_hits(&rule.targets, &rule.external, a, true) {
                 let (t, inside) = (&rule.targets[k], &mut inside[k]);
-                rule.allowance.marks.judge(|| false);
+                rule.allowance.marks.judge((cx, "MUT201", key), || false);
                 let named = matched_name(&t.text, || a.shown());
                 let member = a.shown();
                 let owner = cx.index.owner_at(key, a.span);
@@ -575,7 +575,7 @@ impl<'c> JudgeState<'c> {
                 }
                 let family = &t.classes;
                 let builds = || !shared && initializes_itself(cx, &judged, family, obj);
-                rule.allowance.marks.judge(builds);
+                rule.allowance.marks.judge((cx, "MUT201", owner), builds);
                 if self.has_guarded
                     && rule.allowance.guarded_by().is_none()
                     && let SiteSource::Delegated { site, .. } = source

@@ -9,6 +9,7 @@ use crate::CheckContext;
 use crate::contract_view::sites::SiteNotes;
 use crate::selection::RuleSelection;
 use crate::unchecked::{checks_nothing, passes_over};
+use heki_effect::FuncKey;
 use heki_env::{
     AttributeEntry, EntryPlace, FunctionEntry, HekiConfig, ImportExclusion, UnmatchedEntries,
     UnusedAllowances,
@@ -418,6 +419,15 @@ const ACCESSES: &str = "targets";
 const JUDGED: usize = 0;
 const PASSED_OVER: usize = 1;
 
+/// An access of a function, and the rule that reports it.
+type Access<'a, 'c> = (&'a CheckContext<'c>, &'static str, &'a FuncKey);
+
+/// Whether the rule runs on the file of the access (`per-file-ignores`).
+fn runs_on((cx, rule, function): Access<'_, '_>) -> bool {
+    let file = cx.index.file_of(function);
+    file.is_some_and(|file| cx.selection.is_enabled_for(rule, &cx.rel_path(file)))
+}
+
 /// The marks of the allowing keys of an owner contract's allowance, and of its [`ACCESSES`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct OwnerMarks {
@@ -431,18 +441,19 @@ impl OwnerMarks {
         self.allowed.is_on() || self.protocols.is_on()
     }
 
-    /// Mark that the contract judges an access, unless it is one by which an object `builds`
-    /// itself: asked until one is found.
-    pub(crate) fn judge(&self, builds: impl FnOnce() -> bool) {
-        if self.accesses.lacks(JUDGED) && !builds() {
+    /// Mark that the contract judges an access `of` a function by a rule, unless the file ignores
+    /// the rule or it is one by which an object `builds` itself: asked until one is found.
+    pub(crate) fn judge(&self, of: Access<'_, '_>, builds: impl FnOnce() -> bool) {
+        if self.accesses.lacks(JUDGED) && runs_on(of) && !builds() {
             self.accesses.set(JUDGED);
         }
     }
 
-    /// Mark that the contract passes an access over when it `would_report` it with
-    /// `unresolved = "report"`, asked until one is found. An entry that allows one is not used.
-    pub(crate) fn pass_over(&self, would_report: impl FnOnce() -> bool) {
-        if self.accesses.lacks(PASSED_OVER) {
+    /// Mark that the contract passes an access `of` a function over when it `would_report` it
+    /// with `unresolved = "report"`, by a rule that the file does not ignore: asked until one is
+    /// found. An entry that allows one is not used.
+    pub(crate) fn pass_over(&self, of: Access<'_, '_>, would_report: impl FnOnce() -> bool) {
+        if self.accesses.lacks(PASSED_OVER) && runs_on(of) {
             let mut passed = false;
             holding_marks(|| {
                 passed = would_report();

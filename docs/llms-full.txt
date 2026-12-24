@@ -7883,7 +7883,8 @@ it says so:
   names on objects of unknown type:
   ``warning: write-owners `order-status` (pyproject.toml:2) checked no write: heki ties none to its `targets`, and passes over writes of the same names on objects of unknown type; `heki inspect --contracts` counts them, `unresolved = "report"` reports each``.
   By default a contract passes over a name that another class of the project has too, so without
-  annotations it may check nothing. What a class's own `__init__` does to its object does not count.
+  annotations it may check nothing. What a class's own `__init__` does to its object does not
+  count, nor does an access in a file whose `per-file-ignores` name its rule.
   There is no warning for a contract nobody touches, for one with `unresolved = "report"` or
   `"ignore"`, for targets that are no members of project classes, or in a run over a part of the
   project.

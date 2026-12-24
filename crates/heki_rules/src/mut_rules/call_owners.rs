@@ -1201,7 +1201,8 @@ pub(crate) fn mut204<'c>(
                     let (family_id, family, inside) =
                         families[c].at(cx, &rule.targets, &group, site);
                     let obj = receiver_params(site);
-                    (rule.allowance.marks).judge(|| initializes_itself(cx, owner, &family, obj));
+                    let builds = || initializes_itself(cx, owner, &family, obj);
+                    rule.allowance.marks.judge((cx, "MUT204", key), builds);
                     if is_allowed {
                         continue;
                     }
@@ -1269,7 +1270,7 @@ pub(crate) fn mut204<'c>(
             }
             for (c, t) in contracts.naming_external(a) {
                 let rule = &rules[c];
-                rule.allowance.marks.judge(|| false);
+                rule.allowance.marks.judge((cx, "MUT204", key), || false);
                 if (rule.allowance).allows_decorator_call(cx, key, a.span) {
                     continue;
                 }

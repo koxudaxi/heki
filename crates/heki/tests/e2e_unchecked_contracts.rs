@@ -907,6 +907,42 @@ fn a_contract_is_not_named_for_passing_over_what_it_need_not_judge() {
     assert_eq!(checked_nothing(&p, &[]), [""; 0]);
 }
 
+/// A file for which `per-file-ignores` names the rule of an access is none the contract checks: the
+/// warning follows the counts of `heki inspect --contracts`.
+#[test]
+fn a_contract_checks_nothing_where_its_rules_are_ignored() {
+    let untyped = format!("def show(order) -> None:\n{ACCESSES}");
+    let typed =
+        format!("from shop.models import Order\n\n\ndef show(order: Order) -> None:\n{ACCESSES}");
+    let p = owners("contracts_nothing_ignored", "");
+    let [tied, untied] = [
+        "\"MUT201\", \"MUT203\", \"MUT204\"",
+        "\"MUT205\", \"MUT206\", \"MUT207\"",
+    ];
+    for (ignored, other, rules, named) in [
+        (&untyped, "", "\"MUT\"", 0),
+        (&untyped, "", untied, 0),
+        (&untyped, "", tied, 3),
+        (&typed, &untyped, "\"MUT\"", 3),
+        (&typed, &untyped, tied, 3),
+        (&typed, &untyped, untied, 0),
+    ] {
+        p.write("shop/view.py", ignored)
+            .write("shop/other.py", other)
+            .write(
+                "heki.toml",
+                &format!("{OWNERS}\n[lint.per-file-ignores]\n\"shop/view.py\" = [{rules}]\n"),
+            );
+        assert_eq!(checked_nothing(&p, &[]).len(), named, "{rules}\n{ignored}");
+        let (_, out, err) = p.heki(&["inspect", "--contracts", "--output-format", "json"]);
+        let report: Value = serde_json::from_str(&out).expect(&err);
+        let holes = (report["contracts"].as_array().unwrap().iter())
+            .filter(|c| c["checked_sites"] == 0 && c["unresolved_sites"] != 0)
+            .count();
+        assert_eq!(holes, named, "{out}");
+    }
+}
+
 /// A read holding the lock of its contract is one the contract judges.
 #[test]
 fn a_contract_that_names_a_lock_checks_the_accesses_that_hold_it() {

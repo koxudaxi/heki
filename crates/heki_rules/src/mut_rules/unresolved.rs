@@ -140,7 +140,7 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
                         unique_to(rule.unresolved, globs, cx, (attr, named), in_family)
                     });
                     if !is_unique {
-                        rule.allowance.marks.pass_over(|| {
+                        rule.allowance.marks.pass_over((cx, "MUT205", key), || {
                             named && !allowed() && counts(&no_class, Callers::TieEveryClass)
                         });
                         continue;
@@ -390,7 +390,8 @@ pub(super) fn mut206(
                         .or_insert_with(|| {
                             let reported = counts(named);
                             if passed && !reported {
-                                rule.allowance.marks.pass_over(|| counts(true));
+                                (rule.allowance.marks)
+                                    .pass_over((cx, "MUT206", key), || counts(true));
                             }
                             reported
                         })
@@ -566,7 +567,7 @@ pub(super) fn mut207(
                             if counts(named && unique) {
                                 counted.extend_from_slice(group);
                             } else if named && classes && !unique {
-                                allowance.marks.pass_over(|| counts(true));
+                                (allowance.marks).pass_over((cx, "MUT207", key), || counts(true));
                             }
                         }
                         counted

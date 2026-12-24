@@ -8151,7 +8151,7 @@ pub(crate) fn mut203<'c>(
                 let (t, inside) = (&rule.targets[k], &mut inside[contract][k]);
                 let owner = cx.index.owner_at(key, read.span);
                 let builds = || initializes_itself(cx, owner, &t.classes, read.obj_params);
-                rule.allowance.marks.judge(builds);
+                rule.allowance.marks.judge((cx, "MUT203", key), builds);
                 // Asked for a read target only: it marks the protocol's entries.
                 if (rule.allowance).allows_protocol(cx.decls, &read.class_qualname, &read.attr) {
                     continue;
@@ -8205,7 +8205,7 @@ pub(crate) fn mut203<'c>(
             for (contract, (rule, inside)) in rules.iter().zip(&mut inside).enumerate() {
                 let lock = rule.allowance.guarded_by();
                 for k in access_hits(&rule.targets, &rule.external, a, false) {
-                    rule.allowance.marks.judge(|| false);
+                    rule.allowance.marks.judge((cx, "MUT203", key), || false);
                     if lock.is_some_and(|l| locks().holds_at_read(cx, l, (key, a.span), false)) {
                         continue;
                     }
