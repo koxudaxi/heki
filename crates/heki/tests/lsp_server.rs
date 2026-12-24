@@ -1894,14 +1894,15 @@ fn lsp_logs_a_configuration_it_does_not_read() {
     lsp.stop(true);
 }
 
-/// A file the configuration includes is read: only the other one is logged.
+/// A file the configuration includes is read, however its path is written: only the other one is
+/// logged.
 #[test]
 fn lsp_logs_no_included_file_as_unread() {
     let p = Project::new("lsp_included_configuration");
-    p.write("heki.toml", "include = [\".heki.toml\"]\n")
+    p.write("app/m.py", "x = 1\n")
+        .write("heki.toml", "include = [\"app/../.heki.toml\"]\n")
         .write(".heki.toml", "")
-        .write("pyproject.toml", "[tool.heki.lint]\nselect = []\n")
-        .write("m.py", "x = 1\n");
+        .write("pyproject.toml", "[tool.heki.lint]\nselect = []\n");
     let mut lsp = ready_server(&p, json!({}));
     let log = lsp.log("heki reads `heki.toml` and not");
     let text = log["params"]["message"].as_str().unwrap();

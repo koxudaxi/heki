@@ -3,7 +3,7 @@
 //! snapshot. They are the files of the disk, or, in a run of `--locked-config`, those of a commit.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 /// The text a commit has for a file, an error when it has none, and `None` for a file outside its
@@ -25,6 +25,11 @@ fn locked(path: &Path) -> Option<io::Result<String>> {
 /// The text of the settings file at `path`.
 pub fn read(path: &Path) -> io::Result<String> {
     locked(path).unwrap_or_else(|| std::fs::read_to_string(path))
+}
+
+/// The file at `path` by its one name: a link and a path through `..` name the same file.
+pub(crate) fn identity(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// The settings file the command line names, unless the commit the settings are read from does

@@ -1226,13 +1226,26 @@ fn one_configuration_does_not() {
     }
     p.write("app/heki.toml", "");
     assert_eq!(unread(&p, &["check"]), none);
-    // A file the configuration includes is read, and the third one is not.
-    p.write("heki.toml", "include = [\".heki.toml\"]\n")
-        .write(".heki.toml", "");
-    assert_eq!(unread(&p, &["check"]), none);
+    // A file the configuration includes is read, however its path is written, and the third one is
+    // not.
+    p.write(".heki.toml", "");
+    for path in [".heki.toml", "app/../.heki.toml"] {
+        p.write("heki.toml", &format!("include = [\"{path}\"]\n"));
+        assert_eq!(unread(&p, &["check"]), none, "{path}");
+    }
     p.write("pyproject.toml", "[tool.heki.lint]\nselect = []\n");
     let [line] = &unread(&p, &["check"])[..] else {
         panic!("one warning");
     };
     assert!(!line.contains(".heki.toml"), "{line}");
+}
+
+/// A second name of the configuration heki reads is no second configuration.
+#[cfg(unix)]
+#[test]
+fn a_link_to_the_configuration_does_not_warn() {
+    let p = Project::new("disc_linked_configuration");
+    p.write("app.py", "x = 1\n").write("heki.toml", "");
+    std::os::unix::fs::symlink("heki.toml", p.dir.join(".heki.toml")).unwrap();
+    assert_eq!(unread(&p, &["check"]), [""; 0]);
 }

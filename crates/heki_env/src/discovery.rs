@@ -2,6 +2,7 @@
 //! read, and the settings of another file beside it are not.
 
 use crate::{HekiConfig, settings_files};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 const PYPROJECT: &str = "pyproject.toml";
@@ -45,7 +46,9 @@ fn holds_settings(pyproject: &Path) -> bool {
 /// comes before them and includes only the files `included`; `None` when it reads all of them.
 pub fn unread_configurations(root: &Path, included: &[PathBuf]) -> Option<String> {
     let mut found = configurations(root);
-    found.retain(|name| !included.contains(&root.join(name)));
+    let known = included.iter().map(|file| settings_files::identity(file));
+    let mut known: BTreeSet<PathBuf> = known.collect();
+    found.retain(|name| known.insert(settings_files::identity(&root.join(name))));
     let (read, unread) = found.split_first()?;
     let named: Vec<String> = (unread.iter())
         .map(|name| match *name {

@@ -453,7 +453,7 @@ fn read_files_checked(
     check: impl Fn(&File) -> Result<(), ConfigError>,
 ) -> Result<Vec<File>, ConfigError> {
     let main = File::new(path.to_path_buf(), text.to_owned(), layout, doc);
-    let main_identity = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let main_identity = settings_files::identity(path);
     let mut seen: Vec<PathBuf> = Vec::new();
     let mut included = Vec::new();
     for (entry, at) in include_entries(main.doc(), layout) {
@@ -467,7 +467,7 @@ fn read_files_checked(
                 },
             )
         })?;
-        let identity = std::fs::canonicalize(&file).unwrap_or_else(|_| file.clone());
+        let identity = settings_files::identity(&file);
         if identity == main_identity {
             return Err(main.error(at, FoldProblem::IncludesMain(entry)));
         }
