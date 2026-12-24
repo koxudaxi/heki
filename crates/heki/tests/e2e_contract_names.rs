@@ -31,8 +31,12 @@ fn error(p: &Project, text: &str) -> String {
 }
 
 const MODEL: &str = "\
+import threading
+
+
 class State:
     def __init__(self) -> None:
+        self.lock = threading.Lock()
         self.total = 0
         self.cache: dict[str, int] = {}
 
@@ -81,7 +85,12 @@ fn drawn(name: &str, seed: u64) -> Project {
                 if imported.insert(of) {
                     text += &format!("import org.{of}.db\nimport org.{of}.model\n");
                 }
-                let act = ["state.total = 1", "print(state.cache)", "state.total += 2"][below(3)];
+                let act = [
+                    "state.total = 1",
+                    "print(state.cache)",
+                    "state.total += 2",
+                    "with state.lock:\n        state.total = len(state.cache)",
+                ][below(4)];
                 body += &format!(
                     "\n\ndef use_{i}(state: org.{of}.model.State, index: org.{of}.model.Index) -> None:\n    {act}\n    org.{of}.db.run()\n    org.{of}.model.load().clear()\n"
                 );
@@ -96,7 +105,7 @@ fn drawn(name: &str, seed: u64) -> Project {
 }
 
 /// One table of each kind that takes names. `NAME` ends the name of each.
-const TABLES: [&str; 8] = [
+const TABLES: [&str; 10] = [
     "[[write-owners]]
 name = \"write-stateNAME\"
 targets = [\"org.{domain}.model.State.total\"]
@@ -107,6 +116,16 @@ message = \"ask the store of {domain}\"
 name = \"read-stateNAME\"
 targets = [{ classes = { modules = [\"org.{domain}.model\"], subclasses-of = [\"org.{domain}.model.State\"] }, attributes = \"cache\" }]
 allowed-readers = [{ modules = [\"org.{domain}.{store,api}\"] }]
+",
+    "[[write-owners]]
+name = \"write-lockedNAME\"
+targets = [\"org.{domain}.model.State.total\"]
+guarded-by = \"org.{domain}.model.State.lock\"
+",
+    "[[read-owners]]
+name = \"read-lockedNAME\"
+targets = [\"org.{domain}.model.State.cache\"]
+guarded-by = \"org.{domain}.model.State.lock\"
 ",
     "[[call-owners]]
 name = \"run-queriesNAME\"
@@ -1612,6 +1631,44 @@ fn a_lock_names_something_when_it_does_for_a_value() {
         found[0].contains("`guarded-by` entry `org.{domain}.model.State.gone` of write-owners `state` (contract at heki.toml:1) names nothing for any value of `{domain}`"),
         "{found:?}"
     );
+}
+
+/// The lock of a value guards the state of that value alone. A write on an object of unknown class
+/// may be of any value, so it is one report of the whole table.
+#[test]
+fn a_lock_takes_the_value_of_its_contract() {
+    let p = Project::new("names_lock_values");
+    let locked = format!("import threading\n\n\n{STATE}        self.lock = threading.Lock()\n");
+    let uses = "\
+from org.billing.model import State
+from org.orders.model import State as Other
+
+
+def both(state: State, other: Other) -> None:
+    with state.lock:
+        state.total = 1
+        other.total = 1
+
+
+def loose(thing) -> None:
+    with thing.lock:
+        thing.total = 1
+";
+    packages(&p, &["billing", "orders"], &[("model.py", &locked)]);
+    p.write("org/uses.py", uses).write(
+        "heki.toml",
+        "[[write-owners]]\nname = \"state\"\ntargets = [\"org.{domain}.model.State.total\"]\nguarded-by = \"org.{domain}.model.State.lock\"\nfail = false\n",
+    );
+    let found = told(&p);
+    let expected = [
+        "org/uses.py:8 [state] `both` writes `org.orders.model.State.total` (by attribute) holding no `org.orders.model.State.lock`, the lock of `state[orders]`",
+        "org/uses.py:13 [state] `loose` writes `total` (by attribute) on an object of unknown class outside the write owners of `state`: heki cannot tell whether it writes `org.billing.model.State.total` or `org.orders.model.State.total`",
+    ];
+    assert_eq!(found, expected);
+    assert!((diagnostics(&p, &[]).iter()).all(|d| d["severity"] == "warning"));
+    let counts = &summary(&p)["contracts"][0];
+    let numbers = ["checked_sites", "unresolved_sites", "violations"].map(|key| &counts[key]);
+    assert_eq!(numbers, [2, 1, 1]);
 }
 
 /// A package named as another segment of the entry: the text of the entry stays its writer's.

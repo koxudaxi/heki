@@ -487,6 +487,8 @@ pub struct AllowanceUses {
     attribution: Option<Arc<Attribution>>,
     /// Where the rules note the sites their reports stand for, in a run that counts them.
     sites: Option<SiteNotes>,
+    /// [`Self::counts_every_place`].
+    every_place: bool,
 }
 
 impl AllowanceUses {
@@ -511,8 +513,15 @@ impl AllowanceUses {
     pub(crate) fn noting_sites() -> Self {
         Self {
             sites: Some(SiteNotes::default()),
+            every_place: true,
             ..Self::default()
         }
+    }
+
+    /// Whether the run counts the places of the contracts: a rule then reports one of them also
+    /// where another report answers for it.
+    pub(crate) fn counts_every_place(&self) -> bool {
+        self.every_place
     }
 
     pub(crate) fn site_notes(&self) -> Option<&SiteNotes> {

@@ -859,6 +859,112 @@ fn the_places_of_an_invalidation_contract_are_the_writes_of_its_targets() {
     assert_eq!(counted(&p)[1], json!(0));
 }
 
+const ACCOUNT: &str = "\
+import threading
+from typing import TypeVar
+
+T = TypeVar('T')
+
+
+def find(kind: type[T], number: int) -> T:
+    return kind()
+
+
+class Account:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._balance = 0
+        self.balance = 0
+
+    @property
+    def balance(self) -> int:
+        return self._balance
+
+    @balance.setter
+    def balance(self, value: int) -> None:
+        self._balance = value
+
+    def pay(self) -> None:
+        with self._lock:
+            self._balance -= 1
+        self.touch()
+
+    def lose(self) -> None:
+        self._balance -= 1
+
+    def touch(self) -> None:
+        print('changed')
+";
+
+/// Three assignments of the property, and one of the attribute on an object found by its class.
+const DESK: &str = "\
+from shop.account import Account, find
+
+
+def open_all(account: Account) -> None:
+    account.balance = 1
+    account.balance = 2
+
+
+def _reset(account: Account) -> None:
+    account.balance = 0
+
+
+def close(account: Account) -> None:
+    _reset(account)
+
+
+def fix() -> None:
+    find(Account, 1)._balance = 3
+";
+
+/// A write or a read that holds the lock of its contract is checked, and one without it breaks the
+/// contract too. An assignment of a property is a place of the contract its setter writes for,
+/// whoever answers for it, and so is a change that an invalidator announces.
+#[test]
+fn a_lock_a_setter_and_an_invalidator_tie_a_place_to_the_contract() {
+    let p = Project::new("coverage_accounts");
+    p.write("shop/__init__.py", "")
+        .write("shop/account.py", ACCOUNT)
+        .write("shop/desk.py", DESK);
+    let guard = "targets = [\"shop.account.Account._balance\"]";
+    let lock = "guarded-by = \"shop.account.Account._lock\"";
+    let touch = "invalidators = [\"shop.account.Account.touch\"]";
+    for (kind, keys, code, [checked, violations]) in [
+        // The setter answers for the assignments, or the code that makes them does.
+        ("write-owners", "allowed-writers = []", "MUT201", [7, 4]),
+        (
+            "write-owners",
+            "allowed-writers = [\"shop.account.*\"]",
+            "MUT201",
+            [7, 4],
+        ),
+        ("write-owners", lock, "MUT201", [7, 3]),
+        ("read-owners", lock, "MUT203", [3, 2]),
+        // A change of an object that a call gives needs no announcement.
+        ("invalidation", touch, "MUT208", [3, 2]),
+    ] {
+        p.write("heki.toml", &format!("[[{kind}]]\n{guard}\n{keys}\n"));
+        let [_, found, unresolved, broken] = counted(&p);
+        let expected = [json!(checked), json!(violations)];
+        assert_eq!([found, broken], expected, "{kind} {keys}");
+        assert_eq!(reported(&p, code), violations, "{kind} {keys}");
+        assert!(unresolved.as_u64().unwrap_or(0) == 0, "{kind} {keys}");
+    }
+    // A boundary also counts the calls of the code it judges, and one of them has an unknown callee.
+    p.write(
+        "heki.toml",
+        "[[effect-boundaries]]\nscopes = [\"shop.desk.*\"]\nforbid-writes = [\"shop.account.Account._balance\"]\n",
+    );
+    assert_eq!(counted(&p), [Value::Null, json!(6), json!(1), json!(4)]);
+    // A file for which the rule is off has no place of the contract.
+    p.write(
+        "heki.toml",
+        &format!("[[write-owners]]\n{guard}\n{lock}\n\n[lint.per-file-ignores]\n\"shop/desk.py\" = [\"MUT201\"]\n"),
+    );
+    assert_eq!(counted(&p)[1], json!(3));
+}
+
 /// The checked places of a `readonly-returns` contract are the calls of its producers, as many
 /// as it reports where each result is changed, and the changes it reports.
 #[test]

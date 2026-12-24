@@ -564,6 +564,8 @@ impl<'c> JudgeState<'c> {
         let is_own_lexical =
             view.via_chain.is_empty() || view.kind.through_helper() && view.via_chain.len() == 1;
         let run = accessor_run(cx.decls, key, &view);
+        let uses = cx.allowance_uses;
+        let counts_places = uses.is_some_and(AllowanceUses::counts_every_place);
         for (r, rule) in rules.iter().enumerate() {
             let lexical = rule.allowance.is_lexical();
             if lexical && !is_own_lexical {
@@ -580,8 +582,9 @@ impl<'c> JudgeState<'c> {
             let unlocked = rule.allowance.guarded_by().is_none();
             let run = (run.as_ref()).filter(|_| unlocked && written.iter().all(constructs));
             let by_accessor = run.map(|run| {
-                let judged =
-                    |t: &ContractTarget| !(rule.allowance).passes_over(cx, &run.0, &t.classes);
+                let judged = |t: &ContractTarget| {
+                    !counts_places && !(rule.allowance).passes_over(cx, &run.0, &t.classes)
+                };
                 self.accessor_writes[r].of(cx, (view.class_qualname, run), &rule.targets, judged)
             });
             for (w, answered) in by_accessor.iter().flat_map(|kept| &**kept) {

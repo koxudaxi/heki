@@ -2,11 +2,12 @@
 //! to it, those it could not tie, and those the contract reports.
 //!
 //! No rule counts apart from its reports. A place is one an owner contract reports when it allows
-//! nobody, one an `invalidation` contract reports when nothing announces it either, and one heki
-//! cannot tie is one a contract reports with `unresolved = "report"`: the rules run again with the
-//! contracts changed so, and note the sites each report stands for. An import boundary notes each
-//! import as it comes to a verdict on it ([`JudgedImports`]), an effect boundary the calls it
-//! searches, and `readonly-returns` the calls of a producer.
+//! nobody, also where the report of a setter answers for it, one an `invalidation` contract reports
+//! when nothing announces it either, and one heki cannot tie is one a contract reports with
+//! `unresolved = "report"`: the rules run again with the contracts changed so, and note the sites
+//! each report stands for. An import boundary notes each import as it comes to a verdict on it
+//! ([`JudgedImports`]), an effect boundary the calls it searches, and `readonly-returns` the calls
+//! of a producer.
 //!
 //! The contracts of a table with a name count as the table: a place two of them check is one.
 

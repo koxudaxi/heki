@@ -253,6 +253,29 @@ fn an_edit_of_what_a_contract_says_of_itself_is_refused() {
     }
 }
 
+/// The lock a contract names is what it checks: another one, or none, is an edit.
+#[test]
+fn an_edited_or_removed_lock_is_refused() {
+    let models = "import threading\n\nLOCK = threading.Lock()\nOTHER = threading.Lock()\n\n\nclass Order:\n    status: str = \"open\"\n    total: int = 0\n";
+    let locked = TOTAL.replace(
+        "allowed-writers = [\"shop.store.*\"]",
+        "guarded-by = \"shop.models.LOCK\"",
+    );
+    let r = Repo::new(
+        "locks",
+        &[("heki.toml", &locked), ("shop/models.py", models)],
+    );
+    for now in [
+        locked.replace("models.LOCK", "models.OTHER"),
+        locked.replace("guarded-by", "# guarded-by"),
+    ] {
+        r.edit(&[("heki.toml", &now)]);
+        r.refuses(&[
+            "this change edits the write-owners contract `order-total` (`guarded-by`), which `HEAD` checks",
+        ]);
+    }
+}
+
 #[test]
 fn one_of_two_contracts_with_one_name_is_no_cover_for_the_other() {
     let twice = format!("{STATUS}\n{}", TOTAL.replace("order-total", "order-status"));

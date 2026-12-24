@@ -1067,7 +1067,7 @@ fn a_coroutine_is_not_the_object_awaiting_it_gives() {
                 "{imports}\n\nfrom app.jobs import Job\n\n\nasync def discards(session: AsyncSession) -> None:\n    pending = {call}\n    pending.close()\n\n\nasync def closes(session: AsyncSession) -> None:\n    pending = {call}\n    job = await pending\n    job.close()\n"
             ),
         );
-        let found = reports(&p, &["--select", "EFF101,MUT204"]);
+        let found = reports(&p, &["--select", "EFF101", "--ignore", "MUT207"]);
         let closes = ["EFF101 closes", "MUT204 closes"].map(str::to_owned);
         let expected = closes.iter().filter(|_| call != "handed()");
         assert!(found.iter().eq(expected), "{call}: {found:?}");
