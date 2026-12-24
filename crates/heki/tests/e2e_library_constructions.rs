@@ -417,3 +417,85 @@ fn a_pydantic_builder_constructs_its_receivers_class() {
         ]
     );
 }
+
+/// The builders that read their input (`model_validate_json` a text, `parse_file` a file) make a
+/// new instance whatever they are passed, and so does the `parse_obj` of pydantic 1, which calls
+/// the class. The one of pydantic 2 is `model_validate`: given anything but a dict, it may return
+/// an instance as it is.
+#[test]
+fn a_pydantic_builder_reading_its_input_constructs_its_receivers_class() {
+    let models = r#"from pydantic import BaseModel
+from pydantic.v1 import BaseModel as BaseModelV1
+
+
+class Ref(BaseModel):
+    path: str = ""
+
+
+class Old(BaseModelV1):
+    path: str = ""
+"#;
+    let uses = r#"from pkg.models import Old, Ref
+
+
+def of_json(data):
+    return Ref.model_validate_json(data)
+
+
+def of_strings(data):
+    return Ref.model_validate_strings(data)
+
+
+def of_a_dict():
+    return Ref.parse_obj({"path": "a"})
+
+
+def of_anything(data):
+    return Ref.parse_obj(data)
+
+
+def of_text(data):
+    return Ref.parse_raw(data)
+
+
+def of_a_file(path):
+    return Ref.parse_file(path)
+
+
+def old_of_anything(data):
+    return Old.parse_obj(data)
+
+
+def old_of_text(data):
+    return Old.parse_raw(data)
+
+
+def old_of_a_file(path):
+    return Old.parse_file(path)
+"#;
+    let p = project(
+        "library_constructions_pydantic_inputs",
+        &[
+            ("refs", "\"pkg.models.Ref\""),
+            ("old", "\"pkg.models.Old\""),
+        ],
+        &[("pkg/models.py", models), ("pkg/use.py", uses)],
+    );
+    let of = |line: u64, func: &str, (target, contract): (&str, &str)| {
+        built("pkg/use.py", (line, 12), func, target, contract)
+    };
+    let (refs, old) = (("pkg.models.Ref", "refs"), ("pkg.models.Old", "old"));
+    assert_eq!(
+        reports(&p),
+        vec![
+            of(5, "of_json", refs),
+            of(9, "of_strings", refs),
+            of(13, "of_a_dict", refs),
+            of(21, "of_text", refs),
+            of(25, "of_a_file", refs),
+            of(29, "old_of_anything", old),
+            of(33, "old_of_text", old),
+            of(37, "old_of_a_file", old),
+        ]
+    );
+}

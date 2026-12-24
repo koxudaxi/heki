@@ -237,39 +237,48 @@ opaque_to_layer3 = true
 # The other class methods validating input into a new instance, annotated `-> Self` too
 # (checked in pydantic 2.14.4, `main.py`): `model_validate_json` (JSON text),
 # `model_validate_strings` (a dict of strings), and pydantic 1's `parse_obj`, `parse_raw` and
-# `parse_file`, which pydantic 2 keeps as deprecated methods.
+# `parse_file`, which pydantic 2 keeps as deprecated methods. `parse_obj` calls `model_validate`:
+# of an instance it returns the instance. The others read a text, a file or strings, and so
+# always build one.
 [[entries]]
 symbol = "pydantic.BaseModel.model_validate_json"
 effects = []
+builds_receiver = {}
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pydantic.BaseModel.model_validate_strings"
 effects = []
+builds_receiver = {}
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pydantic.BaseModel.parse_obj"
 effects = []
+builds_receiver = { arg = 0, param = "obj", only_from_dict = true }
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pydantic.BaseModel.parse_raw"
 effects = []
+builds_receiver = {}
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pydantic.BaseModel.parse_file"
 effects = ["fs"]
+builds_receiver = {}
 return_type = "Self"
 opaque_to_layer3 = true
 
 # The model of version 1, which pydantic 2 ships as `pydantic.v1`, is another class with the
-# class methods of that version.
+# class methods of that version. Its `parse_obj` calls the class with the entries of `obj`,
+# whatever that is, and `parse_raw` and `parse_file` call it (checked in pydantic 2.14.4,
+# `v1/main.py`).
 [[entries]]
 symbol = "pydantic.v1.BaseModel"
 aliases = ["pydantic.v1.main.BaseModel"]
@@ -279,18 +288,21 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "pydantic.v1.BaseModel.parse_obj"
 effects = []
+builds_receiver = { arg = 0, param = "obj" }
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pydantic.v1.BaseModel.parse_raw"
 effects = []
+builds_receiver = {}
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pydantic.v1.BaseModel.parse_file"
 effects = ["fs"]
+builds_receiver = {}
 return_type = "Self"
 opaque_to_layer3 = true
 

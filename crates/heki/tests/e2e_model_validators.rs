@@ -375,6 +375,29 @@ fn building_a_model_is_no_call_of_its_validators() {
     }
 }
 
+/// A contract on the callers of the class covers building the model from a text, with or without a
+/// validator.
+#[test]
+fn building_a_model_from_a_text_is_a_call_of_its_class() {
+    let models = "from pydantic import BaseModel, field_validator\n\n\nclass User(BaseModel):\n    email: str = \"\"\n\n    @field_validator(\"email\")\n    @classmethod\n    def _check(cls, value: str) -> str:\n        return value\n";
+    let core = "from app.models import User\n\n\ndef load(text):\n    return User.model_validate_json(text)\n";
+    let p = Project::new("validators_class_from_text");
+    p.write("app/__init__.py", "")
+        .write("app/models.py", models)
+        .write("app/core.py", core)
+        .write(
+            "heki.toml",
+            "[[call-owners]]\nname = \"users\"\ntargets = [\"app.models.User.*\"]\nallowed-callers = [\"app.models.*\"]\n\n[[effect-boundaries]]\nname = \"core\"\nscopes = [\"app.core\"]\nforbid-calls = [\"app.models.User.*\"]\n",
+        );
+    let (_, stdout, stderr) = p.check(&["--output-format", "concise"]);
+    let mut codes: Vec<&str> = (stdout.lines())
+        .filter(|line| line.starts_with("app/core.py:5:"))
+        .filter_map(|line| line.split(' ').nth(1))
+        .collect();
+    codes.sort_unstable();
+    assert_eq!(codes, ["EFF201", "MUT204"], "{stdout}{stderr}");
+}
+
 /// A validator that changes its input changes the object the caller handed over: a shared result
 /// is reported where the model is built, and a copy of it is not.
 #[test]

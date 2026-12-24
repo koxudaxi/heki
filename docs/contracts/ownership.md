@@ -538,7 +538,7 @@ The call side of `write-owners`.
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `name` | its first target | The contract's name in reports ([Naming a contract](index.md#naming-a-contract)). |
-| `targets` | `[]` | Functions, methods, or classes. A `Class.method` target covers the method's overrides in subclasses. A `Class.*` target names the class too, so it covers constructing the class, where the selector table `{ classes = "pkg.Class" }` names its methods only. A class target means constructing the class or a subclass, also by raising it (`raise Error`, and the cause of `raise ... from Error`, which Python calls with no arguments), through a `functools.partial` object holding it, and through a library method building an instance of its receiver's class (a pydantic model's `model_construct`, `model_validate` of a dict, `model_copy`). Building a pydantic model is a call of its class and not of its validators: a validator named as a target is called by the code that names it (`User._check(value)`). A target read as a module and a name (`pkg.Kind`, `pkg.*`) also names the names the module imports, read or called through the module object (`pkg.Kind.A`, below). An entry can also name functions and classes outside the project ([below](#symbols-outside-the-project)). A selector table, as `allowed-callers` takes it, makes each function and class it selects a target (below). |
+| `targets` | `[]` | Functions, methods, or classes. A `Class.method` target covers the method's overrides in subclasses. A `Class.*` target names the class too, so it covers constructing the class, where the selector table `{ classes = "pkg.Class" }` names its methods only. A class target means constructing the class or a subclass, also by raising it (`raise Error`, and the cause of `raise ... from Error`, which Python calls with no arguments), through a `functools.partial` object holding it, and through a library method building an instance of its receiver's class (a pydantic model's `model_construct`, `model_validate` or `parse_obj` of a dict, `model_validate_json`, `model_validate_strings`, `parse_raw`, `parse_file`, `model_copy`). Building a pydantic model is a call of its class and not of its validators: a validator named as a target is called by the code that names it (`User._check(value)`). A target read as a module and a name (`pkg.Kind`, `pkg.*`) also names the names the module imports, read or called through the module object (`pkg.Kind.A`, below). An entry can also name functions and classes outside the project ([below](#symbols-outside-the-project)). A selector table, as `allowed-callers` takes it, makes each function and class it selects a target (below). |
 | `allowed-callers` | `[]` | Functions allowed to call the targets. |
 | `forbidden-callers` | `[]` | When set, only calls by these functions are reported. |
 | `message` | none | The help of every report of the contract. |
@@ -567,7 +567,8 @@ count as calls:
 - a call of the function or method, and of an override in a subclass when the target is
   `Class.method`.
 - constructing a class target or a subclass, also by raising it (`raise Error`), through a
-  `functools.partial` object holding it, and through a pydantic model's `model_validate`.
+  `functools.partial` object holding it, and through a class method of a pydantic model that
+  builds one (`model_validate`, `model_validate_json`).
 - a call through a bound-method alias (`replace = dt.replace_reference`) or `getattr` with a
   constant name.
 - a call of a function outside the project, named by its full name
