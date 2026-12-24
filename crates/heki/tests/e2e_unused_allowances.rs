@@ -1719,6 +1719,33 @@ fn an_allowed_callee_changing_a_parameter_is_used_where_the_scope_hands_it_its_o
     assert_eq!(reported, ["other", "deep", "via"], "{stdout}");
 }
 
+/// A file that ignores the rule reports nothing, and what its code needs stays allowed.
+#[test]
+fn an_entry_is_used_by_a_file_that_ignores_the_rule() {
+    let p = Project::new("unused_allowances_ignored_file");
+    let config = "[[effect-boundaries]]\nname = \"pure\"\nscopes = [\"app.run\"]\n\
+                  forbid = [\"sleep\", \"mutates-params\"]\n\
+                  allow-calls = [\"app.wait\", \"app.idle\"]\nunused-allowances = \"warning\"\n";
+    p.write(
+        "app.py",
+        "import time\n\n\ndef wait() -> None:\n    time.sleep(1)\n\n\ndef idle() -> None:\n    pass\n\n\ndef run(xs: list[int]) -> None:\n    xs.append(1)\n    time.sleep(1)\n    wait()\n",
+    );
+    let ignores = "[lint.per-file-ignores]\n\"app.py\" = [\"EFF201\"]\n";
+    for (more, reports) in [("", 2), (ignores, 0)] {
+        p.write("heki.toml", &format!("{config}{more}"));
+        let (code, stdout, stderr) = p.heki(&["check"]);
+        assert_eq!(stdout.matches("EFF201 (").count(), reports, "{stdout}");
+        assert_eq!(code, i32::from(reports > 0), "{stderr}");
+        assert_eq!(
+            unused(&stderr),
+            [
+                "warning: `allow-calls` entry `app.idle` of effect-boundaries `pure` allowed no access"
+            ],
+            "{stderr}"
+        );
+    }
+}
+
 #[test]
 fn reach_contract_with_only_pair_exclusions_does_not_mark_unreachable_parent_exclusion() {
     // Only `p.m` imports `p`, which holds `p.m`, so no real importer walk enters `p`: the

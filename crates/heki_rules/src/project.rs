@@ -18,9 +18,8 @@ use heki_effect::imports::ImportGraph;
 use heki_effect::library_types::store::EnvironmentStore;
 use heki_effect::resolver::RootPackage;
 use heki_effect::{
-    Contracts, ModuleFound, ModuleInput, ModuleLayout, OptInFacts, ProjectDeclarations,
-    ProjectDecls, ProjectIndex, ProjectTree, TypedWrites, UnreadModule, analyze_declared_project,
-    project_declarations,
+    ModuleFound, ModuleInput, ModuleLayout, ProjectDeclarations, ProjectDecls, ProjectIndex,
+    ProjectTree, UnreadModule, analyze_declared_project, project_declarations,
 };
 use heki_env::environment::{self, Choices, Process, Selection};
 use heki_env::problem::suppression_settings;
@@ -37,14 +36,18 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use thiserror::Error;
 
+mod facts;
 mod file_reports;
 mod left_out;
+mod names;
 mod places;
 mod settings;
+pub use facts::{Facts, IndexFacts};
 pub use left_out::{
     IgnoredBy, IgnoredImport, LeftOutImport, ignored_imports, imports_left_out, loaded_left_out,
     paths_leave_out,
 };
+use names::modules_of;
 use places::{RulesRead, place_in, restored_files};
 pub use {places::own_path, settings::Settings};
 
@@ -1023,6 +1026,8 @@ pub struct ProjectOptions<'a> {
     /// `--python` and `--discover-python` of the command line, or the editor's `python`
     /// initialization option.
     pub python: Choices<'a>,
+    /// The project is held through edits of its files, any of which may end an error they make.
+    pub follows_edits: bool,
 }
 
 impl ProjectOptions<'_> {
@@ -1058,6 +1063,7 @@ pub struct ProjectEnv<C = Catalogs> {
     pub root: PathBuf,
     /// The file `cfg` was read from (`--config`, or the first configuration file at the root).
     pub config_file: Option<PathBuf>,
+    /// With each contract table that holds names written out as the contracts it stands for.
     pub cfg: HekiConfig,
     pub runtime: RuntimeProfile,
     pub layout: ModuleLayout,
@@ -1312,18 +1318,17 @@ pub type ProjectSources<C = CatalogInputs> = Project<(), C>;
 impl ProjectSources {
     /// Discover and decode the inputs once, before deciding whether they need analysis.
     pub fn read(opts: &ProjectOptions<'_>) -> Result<Self, ProjectError> {
-        let tree = opts.tree.unwrap_or(ProjectTree::disk());
-        Self::discover(ProjectEnv::read(opts)?, opts.paths, opts.overrides, tree)
+        Self::discover(ProjectEnv::read(opts)?, opts)
     }
 
     fn discover(
-        env: ProjectEnv<CatalogInputs>,
-        paths: &[PathBuf],
-        overrides: Option<&FxHashMap<PathBuf, String>>,
-        tree: &ProjectTree,
+        mut env: ProjectEnv<CatalogInputs>,
+        opts: &ProjectOptions<'_>,
     ) -> Result<Self, ProjectError> {
+        let tree = opts.tree.unwrap_or(ProjectTree::disk());
+        let overrides = opts.overrides;
         let exclude = exclude_set(&env.cfg)?;
-        let paths = paths.to_vec();
+        let paths = opts.paths.to_vec();
         let mut found = discovered_files(&paths, &env.root, &exclude, tree)?;
         // An open document that is not on the disk yet belongs to the project as it will once
         // saved (`discovers`); its text is in `overrides`.
@@ -1380,6 +1385,7 @@ impl ProjectSources {
                 }
             }
         }
+        env.write_names_out(&modules_of(&files, &unread), opts.follows_edits)?;
         Ok(Self {
             env,
             paths,
@@ -1664,33 +1670,10 @@ impl Project {
             "the module names, the parse and the test modules follow `src`, `target-version` and the pytest settings"
         );
         self.env.catalogs.kb = ProjectEnv::catalog(&self.env.root, &cfg)?;
-        Ok(std::mem::replace(&mut self.env.cfg, cfg))
-    }
-
-    /// The project with `src` set to `roots`, its files named as `heki check` names them under
-    /// that setting. Each file is parsed again: a module's name decides what its relative imports
-    /// name. A file that parsed parses again, as its text is the same.
-    pub fn with_src(self, roots: Vec<String>) -> Project {
-        let runtime = self.env.runtime;
-        let (mut sources, parses) = self.split_parses();
-        drop(parses);
-        sources.env.cfg.src = Some(roots);
-        sources.env.layout = ModuleLayout::detect(&sources.env.root, &sources.env.cfg);
-        let env = &sources.env;
-        let renamed: Vec<ProjectFile<()>> = (std::mem::take(&mut sources.files).into_iter())
-            .map(|f| ProjectFile::new(&f.path, f.rel, f.source, &env.layout, &env.cfg.test_files))
-            .collect();
-        sources.unread = (sources.errors.iter())
-            .map(|e| unread_module(&e.path, &env.root, &env.layout))
-            .collect();
-        let mut syntax = Vec::new();
-        let project = sources.map_files(|_| {
-            (par::each(renamed, |f| f.parse(runtime)).into_iter())
-                .filter_map(|parsed| parsed.map_err(|e| syntax.push(e)).ok())
-                .collect()
-        });
-        debug_assert!(syntax.is_empty(), "a file that parsed parses again");
-        project
+        let own = std::mem::replace(&mut self.env.cfg, cfg);
+        let modules = modules_of(&self.files, &self.unread);
+        self.env.write_names_out(&modules, false)?;
+        Ok(own)
     }
 
     /// The declarations of the project's files under its catalog: they stay those of the
@@ -1748,101 +1731,6 @@ pub fn import_candidates<C>(
     }
     let found = ImportGraph::loadable(index.files.values(), decls);
     found.into_iter().collect()
-}
-
-/// Which facts an index holds besides those the selected rules read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Facts {
-    /// None: `heki check` and its `--watch` engine.
-    Check,
-    /// Also what `heki inspect` shows ([`crate::inspect_facts`]): `heki inspect` and the language
-    /// server.
-    Inspect,
-    /// Also what `heki recommend` reads ([`crate::recommend_facts`]).
-    Recommend,
-    /// Also the import facts ([`crate::import_facts`]): `heki inspect --imports`, and a `heki
-    /// check` that leaves files out, whose imports may load them ([`import_candidates`]).
-    Imports,
-    /// Also every access a contract could name, and the typed writes each function reaches
-    /// through its callees ([`crate::contracts::observing_contracts`]): `heki inspect
-    /// --project`.
-    Project,
-}
-
-/// What an index is built with: the contracts its summaries depend on, whether typed writes
-/// propagate, and the opt-in facts it extracts.
-pub struct IndexFacts {
-    pub contracts: Option<Arc<dyn Contracts>>,
-    pub typed_writes: TypedWrites,
-    pub opt_in: OptInFacts,
-}
-
-impl IndexFacts {
-    /// The facts the rules `selection` runs on `config`, comparing with `snapshot`, read, with
-    /// `facts`.
-    pub fn of(
-        facts: Facts,
-        config: &HekiConfig,
-        kb: &EffectiveEcosystemKb,
-        selection: &RuleSelection,
-        snapshot: Option<&SummarySnapshot>,
-    ) -> Result<Self, RuleConfigError> {
-        let mut opt_in = match facts {
-            Facts::Check => crate::opt_in_facts(selection),
-            Facts::Inspect => crate::inspect_facts(selection),
-            Facts::Recommend => crate::recommend_facts(selection),
-            Facts::Imports => crate::import_facts(selection),
-            Facts::Project => crate::opt_in_facts(selection),
-        };
-        // The calls an effect boundary reporting what it cannot judge names (`EFF201`).
-        opt_in.blind_spots |= selection.is_enabled("EFF201")
-            && config
-                .effect_boundaries
-                .iter()
-                .any(|b| b.unresolved.as_deref() == Some("report"));
-        // A scope can supply a method's receiver even when the boundary skips unknown calls.
-        opt_in.parameter_methods =
-            selection.is_enabled("EFF201") && !config.effect_boundaries.is_empty();
-        // What a run says of its contracts reads the import facts of every file: `IMP201` and
-        // `IMP202`, the entries that name a library no file imports, and the imported files it
-        // leaves out. `IMP107` reads them for the modules the snapshot records and the project
-        // lacks.
-        opt_in.imports |=
-            config.declares_contracts() || crate::snapshot::compares_interface(selection, snapshot);
-        // A `write-owners` or `read-owners` contract naming a lock reads the locks held at writes/calls.
-        opt_in.guards_writes |= crate::mut_rules::guards_writes(config, selection);
-        opt_in.guarded |= opt_in.guards_writes || crate::mut_rules::guards_reads(config, selection);
-        // Contracts, effect boundaries, and recommend judge class-statement code in its class.
-        opt_in.class_owners |= matches!(facts, Facts::Recommend)
-            || crate::declares_ownership(config)
-            || !config.call_owners.is_empty()
-            || crate::eff_rules::judges_effect_boundaries(config, selection);
-
-        // The census of `heki recommend` reads the writes private helpers hand their callers.
-        let typed_writes = match facts {
-            Facts::Recommend | Facts::Project => TypedWrites::Propagated,
-            _ => crate::typed_writes(config, selection),
-        };
-        let contracts = match facts {
-            Facts::Project => Some(crate::contracts::observing_contracts(config, kb)?),
-            _ => crate::summary_contracts(config, kb)?,
-        };
-        Ok(Self {
-            contracts,
-            typed_writes,
-            opt_in,
-        })
-    }
-
-    /// Every fact, with no contract: what a summary snapshot records (`MUT103`; its entries
-    /// leave the writes to the output out).
-    pub fn snapshot() -> Self {
-        Self {
-            contracts: None,
-            typed_writes: TypedWrites::Propagated,
-            opt_in: OptInFacts::ALL,
-        }
-    }
 }
 
 /// A loaded project with the analysis `heki check` runs on it: the rule selection, the saved
@@ -2037,13 +1925,15 @@ impl Indexed {
         let env = &self.project.env;
         let uses = self.allowance_uses.as_ref();
         let shared = self.kept.as_ref().map(|kept| &kept.shared);
-        self.reports_with(&env.cfg, &self.index, (uses, shared), units, open_premises)
+        let run = (&env.cfg, &self.selection);
+        self.reports_with(run, &self.index, (uses, shared), units, open_premises)
     }
 
-    /// [`Self::reports`] with the contracts of `cfg` over `index` and shared judgments.
-    fn reports_with(
+    /// [`Self::reports`] of the rules `selection` with the contracts of `cfg` over `index` and
+    /// shared judgments.
+    pub(crate) fn reports_with(
         &self,
-        cfg: &HekiConfig,
+        (cfg, selection): (&HekiConfig, &RuleSelection),
         index: &ProjectIndex,
         (allowance_uses, project_shared): (Option<&AllowanceUses>, Option<&crate::ProjectShared>),
         units: &[ModuleUnit<'_>],
@@ -2081,7 +1971,7 @@ impl Indexed {
             sites: None,
             must_explainer: None,
         };
-        check_project(units, cfg, &env.kb, index, &self.selection, &extras)
+        check_project(units, cfg, &env.kb, index, selection, &extras)
     }
 }
 

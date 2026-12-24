@@ -3,6 +3,7 @@
 
 use crate::allowance_uses::par;
 use crate::allowance_uses::{AllowanceUses, EntryMarks};
+use crate::contract_view::sites::Noting;
 use crate::mut_rules::{
     CallTargetText, CallTargets, ClassMembers, ContractTarget, FunctionMatcher, FunctionMatchers,
     GlobNames, MemberHolder, Membership, Overrides, References, SiteId, Subclasses, allows_fresh,
@@ -19,8 +20,8 @@ use crate::{
 };
 use heki_ast::Span;
 use heki_diagnostics::{
-    Certainty, ContractEntry, Diagnostic, FoldKey, OpenPremise, OpenRecord, Reached, ReadAccess,
-    RelatedLocation, UnresolvedCall, UnresolvedRead, UnresolvedSite, UnresolvedWrite,
+    Certainty, ContractEntry, Diagnostic, FoldKey, OpenPremise, OpenRecord, Reached,
+    RelatedLocation,
 };
 use heki_effect::ProjectDecls;
 use heki_effect::guards::{loop_bit, per_item_bit};
@@ -1045,6 +1046,7 @@ mod escaping_input;
 mod fanout_exclusive;
 mod folding;
 mod held_across_io;
+mod listed_sites;
 mod lock_retaken;
 mod loop_help;
 mod loop_resets;
@@ -1062,6 +1064,7 @@ mod yield_in_scope;
 
 pub(crate) use escaping_input::Entries;
 pub use folding::{FoldedCount, ROOT_CAUSE_GROUP_THRESHOLD, fold_root_causes};
+use listed_sites::{Listed, ListedWhat, listed_sites};
 pub use unlocked_writes::GuardedView;
 
 /// `EFF106` (opt-in): `await` / blocking network I/O while a sync lock or DB transaction is
@@ -2378,11 +2381,6 @@ pub(crate) enum EnvironmentUse {
     Random,
 }
 
-/// `effect boundary `name``.
-fn boundary_label(name: &str) -> String {
-    format!("effect boundary {}", heki_env::contract_label(name))
-}
-
 /// The project's resolved call edges: what the bare searches of `unused-allowances` are
 /// budgeted by.
 fn project_call_edges(cx: &CheckContext<'_>) -> usize {
@@ -2476,7 +2474,10 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
         let mut contract = BoundaryContract {
             index,
             name: b.name.clone(),
-            label: boundary_label(&b.name),
+            label: format!(
+                "effect boundary {}",
+                (cx.config.sources).label("effect-boundaries", index, &b.name)
+            ),
             scopes,
             passed_to: passed_to.into_iter().cloned().collect(),
             effects,
@@ -2696,6 +2697,10 @@ fn search_unit<'c>(
 ) -> Result<UnitSearches, RuleConfigError> {
     let _judging = crate::allowance_uses::Judging::file(&unit.input.path);
     let mut judged = UnitSearches::default();
+    // A search that reports nothing in the file only marks what the allowances allow.
+    if !cx.enabled("EFF201", unit) && !boundaries.iter().any(|b| b.marks.is_on()) {
+        return Ok(judged);
+    }
     // By key, whether a class body, and boundary: a class and a function may share a name, each
     // defined in one branch of an `if`.
     let mut done: FxHashSet<(FuncKey, bool, usize)> = FxHashSet::default();
@@ -3617,77 +3622,6 @@ struct Found {
     called: BTreeMap<SiteId, String>,
 }
 
-/// A site a report lists, at `span` of `path`: its line and column are rendered with the report.
-struct Listed {
-    path: std::path::PathBuf,
-    span: Span,
-    /// The function holding the site, by fully qualified name.
-    function: String,
-    what: ListedWhat,
-}
-
-enum ListedWhat {
-    Call {
-        callee: Option<String>,
-        reason: &'static str,
-        parameter: Option<String>,
-    },
-    Write {
-        attribute: Option<String>,
-        kind: &'static str,
-    },
-    Read {
-        attribute: Option<String>,
-        kind: &'static str,
-    },
-}
-
-/// The sites `found` lists ([`Diagnostic::unresolved_sites`]), placed and ordered by place when
-/// their report is rendered.
-fn listed_sites(found: &Found) -> Vec<UnresolvedSite> {
-    (found.listed.values())
-        .map(|l| {
-            let (line, column) = (0, 0);
-            let (path, function) = (l.path.clone(), l.function.clone());
-            match &l.what {
-                ListedWhat::Call {
-                    callee,
-                    reason,
-                    parameter,
-                } => UnresolvedSite::Call(UnresolvedCall {
-                    path,
-                    line,
-                    column,
-                    function,
-                    callee: callee.clone(),
-                    reason: (*reason).to_owned(),
-                    parameter: parameter.clone(),
-                    span: l.span,
-                }),
-                ListedWhat::Write { attribute, kind } => UnresolvedSite::Write(UnresolvedWrite {
-                    path,
-                    line,
-                    column,
-                    function,
-                    attribute: attribute.clone(),
-                    kind: (*kind).to_owned(),
-                    span: l.span,
-                }),
-                ListedWhat::Read { attribute, kind } => UnresolvedSite::Read(UnresolvedRead {
-                    path,
-                    line,
-                    column,
-                    function,
-                    attribute: attribute.clone(),
-                    kind: (*kind).to_owned(),
-                    access: ReadAccess::Read,
-                    span: l.span,
-                }),
-            }
-        })
-        .collect()
-}
-
 thread_local! {
     /// The notes, keyed writes, and refused callees of the searches on this thread so far
     /// ([`facts_made`]).
@@ -4326,6 +4260,13 @@ impl<'a> Reach<'a> {
             if !b.takes(1 + own.len() + methods.len() + callees) {
                 reach.cut = true;
                 return Some(reach);
+            }
+            if let Some(noting) = Noting::of(cx).filter(|_| runs_body) {
+                let made =
+                    (calls.clone().chain(methods.iter().cloned())).map(|(_, s)| s.site().span);
+                let made = made.filter(|span| !reach.outside_root(i, *span));
+                let sites = made.map(|span| (func.fqn(), span));
+                noting.note_places(("EFF201", b.index), false, sites);
             }
             let held = reach.initialized_by(cx, i);
             if b.checks_reads() && runs_body {
@@ -6570,6 +6511,7 @@ impl<'a> Reach<'a> {
             let sites = d.sites.max(1);
             d.reached = vec![Reached::new(name, sites, sites)];
         };
+        let noting = Noting::of(cx);
         let mut emit = |found: &Found, target: String, message: String, entry| {
             let span = found.chain.first().map_or(found.span, |h| h.span);
             if let Some(d) = cx.emit(
@@ -6589,6 +6531,9 @@ impl<'a> Reach<'a> {
                 let sites = d.sites.max(1);
                 d.reached = (found.called_reached())
                     .unwrap_or_else(|| vec![Reached::new(target, sites, sites)]);
+                if let Some(noting) = noting.as_ref().filter(|_| found.listed.is_empty()) {
+                    noting.note_report(d, Arc::new(found.sites.clone()));
+                }
             }
         };
         let forbid = |position: Option<usize>| position.map(|p| ("forbid", p));
@@ -6778,6 +6723,10 @@ impl<'a> Reach<'a> {
             };
             emit(found, target, message, None);
         }
+        if let Some(noting) = &noting {
+            let open = self.unjudged.values().flat_map(|found| &found.sites);
+            noting.note_places(("EFF201", b.index), true, open.cloned());
+        }
         if let Some(position) = b.mutates_params {
             let (bits, sites) = self.mutated_params(cx, f.params.len());
             if bits != 0 {
@@ -6807,6 +6756,9 @@ impl<'a> Reach<'a> {
                     d.sites = u32::try_from(sites.len().max(1)).unwrap_or(u32::MAX);
                     of_boundary(d, forbid(Some(position)));
                     reaching(d, "mutates-params".to_owned());
+                    if let Some(noting) = &noting {
+                        noting.note_report(d, Arc::new(sites));
+                    }
                 }
             }
         }

@@ -1,6 +1,7 @@
 //! What a run does not check of the contracts the configuration declares, and which of their
 //! entries it judges.
 
+use crate::allowance_uses::Unchecked;
 use crate::contracts::contract_table_of_rule;
 use crate::gates::name_of;
 use crate::{CORE_RULES, RuleSelection};
@@ -97,13 +98,14 @@ pub(crate) fn runs(config: &HekiConfig, kind: &str, i: usize, selection: &RuleSe
     (rules_of(config, kind, i).iter()).any(|rule| selection.is_enabled(rule))
 }
 
-/// The contracts of `config` that `selection` does not check, or not in full: `ignore` names each
-/// rule they report through, or one of the two that a contract with a strict `unresolved` mode has.
+/// The contracts of `config`, as it is written, that `selection` does not check, or not in full:
+/// `ignore` names each rule they report through, or one of the two that a contract with a strict
+/// `unresolved` mode has.
 pub fn contracts_off<'c>(
     config: &'c HekiConfig,
     selection: &RuleSelection,
 ) -> Vec<ContractOff<'c>> {
-    let mut off = Vec::new();
+    let (config, mut off) = (config.as_written(), Vec::new());
     for (kind, names) in declared(config) {
         let main = main_rule(kind).unwrap_or_default();
         for (i, name) in names.into_iter().enumerate() {
@@ -139,6 +141,28 @@ pub fn contracts_off<'c>(
     off
 }
 
+/// Whether the contract `i` of `kind` passes accesses over that heki cannot tie to it and may be of
+/// others (`unresolved = "unique"`), without a report of them.
+pub(crate) fn passes_over(config: &HekiConfig, kind: &str, i: usize) -> bool {
+    let of_kind = UNRESOLVED_RULES.iter().find(|(of, ..)| *of == kind);
+    of_kind.is_some_and(|(_, _, modes, key)| modes::value(key(config, i), modes) == "unique")
+}
+
+/// The owner contract `i` of `kind`, which passed accesses over and judged none.
+pub(crate) fn checks_nothing(config: &HekiConfig, kind: &str, i: usize) -> Unchecked {
+    let name = name_of(config.as_written(), kind, config.sources.written(kind, i));
+    let contract = contract_label(name.unwrap_or_default());
+    let at = config.sources.contract(kind, i).map(|at| at.place.clone());
+    let place = at.as_ref().map(|at| format!(" ({}:{})", at.file, at.line));
+    let (place, access) = (place.unwrap_or_default(), kind.trim_end_matches("-owners"));
+    let message = format!(
+        "{kind} {contract}{place} checked no {access}: heki ties none to its `targets`, and passes \
+         over {access}s of the same names on objects of unknown type; `heki inspect --contracts` \
+         counts them, `unresolved = \"report\"` reports each"
+    );
+    (at, message)
+}
+
 /// How many of the declared contracts a run checks.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ContractsRun {
@@ -152,9 +176,9 @@ pub struct ContractsRun {
 }
 
 impl ContractsRun {
-    /// The contracts of `config` a run of the rules `selection` checks.
+    /// The contracts of `config`, as it is written, a run of the rules `selection` checks.
     pub fn of(config: &HekiConfig, selection: &RuleSelection) -> Self {
-        let mut run = Self::default();
+        let (config, mut run) = (config.as_written(), Self::default());
         for (kind, names) in declared(config) {
             run.declared += names.len();
             for i in 0..names.len() {

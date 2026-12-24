@@ -366,6 +366,78 @@ the name read (`plugins:reads:pkg.api.REGISTRY`). A key other than `modules` and
 than one glob in either, and a name with a dot are configuration errors at the line of the table.
 For every name of a package and of the modules below it, `pkg.*` needs no table.
 
+## One contract for each package
+
+A project with many packages of one shape needs the same contract for each of them. Write the
+package as a name in braces:
+
+```toml
+[[tool.heki.write-owners]]
+name = "domain-state"
+targets = ["org.{domain}.model.State.*"]
+allowed-writers = ["org.{domain}.store.*", "org.migrations.*"]
+```
+
+The table stands for one contract for each value of `{domain}`, with the value written in: only
+`org.orders.store` and `org.migrations` may write `org.orders.model.State`, and only
+`org.billing.store` and `org.migrations` may write `org.billing.model.State`. A report names the
+contract with its value:
+
+```text
+`cross` writes `org.billing.model.State.value` (by attribute) outside the write owners of `domain-state[billing]`
+```
+
+- **Values.** A name takes its values from the entries of the key that says what the contract
+  guards (`targets`, `scopes`, `producers`, `importers`, `layers`, `independent`, or
+  `entry-packages`). Its values are the modules and packages of the analyzed files at its place,
+  whatever follows the name in the entry. `org.utils` is a value of
+  `org.{domain}.model.State.*` too, and its contract guards nothing. A directory whose name is no
+  Python identifier (`org/two-words`) is no value. A new package has its contract from its first
+  file on, and a table without any value is no contract: the entries that hold its names are told
+  as entries that match nothing.
+- **Which values.** `heki inspect --contracts` says how many contracts each table stands for, with
+  the first three values, and "no value in the analyzed files" for a table without any:
+  ``write-owners `domain-state`, for each `domain` (31): billing, orders, search, ... and 28 more``.
+  With `--output-format json` each contract with names has them as `names`, and every value in
+  `instances` (`{ "values": { "domain": "billing" } }`).
+- **Every key.** A name has the same value in the whole table, also in selector tables and in
+  `message`. Text in braces that is no name of the table stays as it is in `message`.
+- **Several names.** `org.{domain}.{part}.*` is a contract for each pair that the modules have. A
+  report writes it as `` `parts[orders, model]` ``.
+- **`layers`.** `layers = ["org.{domain}.api.*", "org.{domain}.store.*"]` orders the layers of each
+  package. An import of another package is no report of it.
+- **`unresolved = "unique"`.** On an object of unknown class, an attribute that the classes of
+  several packages have is judged by the entries of all of them, as with `*` in place of the name:
+  each `store` may write `state.value`, and `org.shared` may not. The report names the contract
+  without a value, and `message` keeps `{domain}`. An attribute that one package alone has is judged
+  by the entries of that package.
+- **`--since`.** The reports of a new package are new, and those of the others stay old. A report on
+  an object of unknown class is of the table, not of a package, and so is one of an `independent`
+  entry without the name: a package that comes or goes makes none of them new.
+- **`independent`.** The packages must know each other here, so a name makes one entry for each
+  package in the one table: `independent = ["org.{domain}.*"]` keeps every package from importing
+  another ([Independent packages](imports.md#independent-packages)).
+- **One table.** In a baseline, in `--record-contract`, in the number of declared contracts, and in
+  `heki inspect --contracts` the table is one contract under its own name, and a place that two of
+  its values share counts once. An entry that matches nothing, or that allows nothing
+  (`unused-allowances`), is told once, when it does so for every value, with the reason of one of
+  them. A package without a `store` gives no warning.
+- **Groups, `include`, and defaults.** They are written out first, so an entry with a name may come
+  from any of them.
+
+A name is a whole part between two dots. These are configuration errors:
+
+- A name in another key that the guarded entries do not have, since it has no value.
+- A guarded entry without a name that another one has. Every contract of the table would guard it
+  for another package. Give it a table of its own. In `independent` an entry without any name is one
+  more entry.
+- In any key, text beside a name (`org.{domain}_api.*`), or a glob before it (`*.{domain}.model`).
+- A name in a `walk-mirrors` contract.
+- A table whose names have more than 256 values. `invalidation` takes 64 contracts in all, and each
+  value counts as one.
+
+`{a,b}` stays a [glob](#how-contracts-apply) with two alternatives.
+
 ## Defaults for the tables of a kind
 
 A configuration with many tables of one kind repeats the same values in each. A defaults table

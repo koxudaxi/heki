@@ -1,6 +1,7 @@
 //! Environment resolution, `RuntimeProfile`, and Ruff/`t-linter`-compatible `heki` configuration.
 
 mod config_schema;
+mod contract_names;
 mod declared;
 mod defaults;
 pub mod discovery;
@@ -9,6 +10,7 @@ pub mod environment;
 pub mod flags;
 mod fold;
 pub mod glob;
+mod import_boundary;
 mod inline_suppressions;
 mod layers;
 mod levels;
@@ -20,11 +22,13 @@ mod pytest_settings;
 pub mod regex;
 mod ruff;
 mod schema;
+pub mod segments;
 mod selector;
 pub mod settings_files;
 mod stdlib;
 
 pub use config_schema::config_schema;
+pub use contract_names::{NamedTwice, contract_label};
 pub use declared::{
     Build, Declared, EntryPoint, PackagesFind, builds_extension_modules, normalize_distribution,
     requirement_name, setup_cfg_builds,
@@ -35,6 +39,7 @@ pub use fold::{
     ConfigSources, DefinedAt, EntryPlace, FoldProblem, UnusedDefaults, UnusedGroup, included_files,
     shown_path,
 };
+pub use import_boundary::ImportBoundaryRule;
 pub use inline_suppressions::{
     AllowTable, DeniedTools, EveryTool, InlineSuppressionTable, InlineSuppressionWord,
     InlineSuppressions, SuppressionTool, SuppressionTools, ToolGroup, ToolSet,
@@ -503,70 +508,6 @@ pub struct CallOwnerRule {
     pub unused_allowances: Option<UnusedAllowances>,
 }
 
-/// `[[tool.heki.import-boundaries]]` contract for `IMP201`: which modules the modules of
-/// `importers` may import. Module patterns are whole module names or globs; `<stdlib>`,
-/// `<project>`, and `<third-party>` name groups, and `<private>` (in `forbid-imports`) the
-/// private modules of another package.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-pub struct ImportBoundaryRule {
-    pub name: String,
-    /// The modules judged; every module when unset.
-    pub importers: Option<Vec<String>>,
-    /// Layers of modules, the top one first: a module of a layer may import its own layer and
-    /// the lower ones, not a higher one. It is written without `importers`, `forbid-imports`,
-    /// `entry-packages`, and `relative-imports`.
-    pub layers: Option<Vec<Layer>>,
-    /// What the contract leaves out: a module pattern names modules of `importers` that are not
-    /// judged, and an import pair table (`{ importer = "...", imported = "..." }`) the imports it
-    /// accepts. An `@name` entry stands for the entries of a group.
-    pub exclude: Vec<ImportExclusion>,
-    /// The modules the importers may import: every other import is reported.
-    pub allow_imports: Vec<String>,
-    /// When set, only imports of these modules are reported (less the allowed ones).
-    pub forbid_imports: Vec<String>,
-    /// Packages entered from outside only through their own module (`__init__.py`): an import of
-    /// a module below one by an importer outside it, not a test module, is reported like a
-    /// forbidden one.
-    pub entry_packages: Vec<String>,
-    /// The modules the importers may import only through a relative import (`from . import
-    /// b`): one they import by its full name is reported, whatever the other lists say.
-    pub relative_imports: Vec<String>,
-    /// `"report"`: imports under `if TYPE_CHECKING:` count too; `"ignore"` (default) does not.
-    #[schemars(extend("enum" = modes::TYPE_CHECKING))]
-    pub type_checking: Option<String>,
-    /// `"statement"` (default): each import statement or call is judged; `"import-time"`: what
-    /// loading an importer loads while it loads; `"all"`: what any chain of imports that run
-    /// leads to.
-    #[schemars(extend("enum" = modes::REACH))]
-    pub reach: Option<String>,
-    /// `"report"`: also report (`IMP202`) the imports whose module heki cannot name;
-    /// `"ignore"` (default) does not.
-    #[schemars(extend("enum" = modes::UNRESOLVED))]
-    pub unresolved: Option<String>,
-    /// `"report"`: a module an importer reaches by value without importing it
-    /// (`pkg._impl.helper()`, `sys.modules["pkg._impl"]`) counts as an import of it;
-    /// `"ignore"` (default) does not.
-    #[schemars(extend("enum" = modes::MODULE_READS))]
-    pub module_reads: Option<String>,
-    /// The help of every `IMP201` report of this contract.
-    pub message: Option<String>,
-    /// `true` (default): the reports of this contract make `heki check` fail (exit code 1)
-    /// whatever their tier and severity, apart from the ones a baseline or a suppression hides;
-    /// `false`: they fail the run only as `lint.fail-on` says.
-    #[schemars(extend("default" = true))]
-    pub fail: Option<bool>,
-    /// `"never"`: the findings of this contract stay out of a Ratchet baseline, as `--update-baseline`
-    /// writes it and as a check reads it, and a baseline entry that holds only them is an error;
-    /// `"allow"` (default): a baseline records them like any other report.
-    #[schemars(extend("default" = BaselineMode::default()))]
-    pub baseline: Option<BaselineMode>,
-    /// `"warning"` or `"error"`: `heki check` over the whole project reports each entry of the
-    /// allowing keys that allowed no import; `"ignore"` (default) does not.
-    #[schemars(extend("default" = UnusedAllowances::default()))]
-    pub unused_allowances: Option<UnusedAllowances>,
-}
-
 /// A contract table, as the reader checks its values.
 trait ContractTable {
     fn name(&self) -> &str;
@@ -655,26 +596,6 @@ impl ContractTable for ImportBoundaryRule {
             Mode::new("unresolved", modes::UNRESOLVED, &self.unresolved),
             Mode::new("module-reads", modes::MODULE_READS, &self.module_reads),
         ]
-    }
-}
-
-impl ImportBoundaryRule {
-    /// The module patterns of `exclude`, the importers it leaves out, each with its place in the
-    /// list.
-    pub fn excluded_importers(&self) -> impl Iterator<Item = (usize, &str)> {
-        (self.exclude.iter().enumerate()).filter_map(|(position, entry)| match entry {
-            ImportExclusion::Importers(pattern) => Some((position, pattern.as_str())),
-            ImportExclusion::Pair(_) => None,
-        })
-    }
-
-    /// The import pair tables of `exclude`, the imports it accepts, each with its place in the
-    /// list.
-    pub fn excluded_imports(&self) -> impl Iterator<Item = (usize, &PairTable)> {
-        (self.exclude.iter().enumerate()).filter_map(|(position, entry)| match entry {
-            ImportExclusion::Importers(_) => None,
-            ImportExclusion::Pair(pair) => Some((position, pair)),
-        })
     }
 }
 
@@ -1148,68 +1069,16 @@ pub enum CopySanitizerSetting {
     Depth(String),
 }
 
-/// How a report names a contract: by its `name`, which the loaders give a contract without one
-/// ([`HekiConfig::derived_names`]).
-pub fn contract_label(name: &str) -> String {
-    format!("`{name}`")
-}
-
-/// The name of a contract of `kind` without `name`: the first entry of its subject
-/// ([`subject_keys`]), then ` +N` for the N others, or the kind when it has none.
-fn derived_name(kind: &str, subject: &[String]) -> String {
-    match subject {
-        [] => kind.to_owned(),
-        [first] => first.clone(),
-        [first, others @ ..] => format!("{first} +{}", others.len()),
-    }
-}
-
 /// The keys whose entries name a contract of `kind` without `name`: the first that is not
-/// empty. An import boundary without `importers` (every module) is named by its `layers` or its
-/// `entry-packages`.
+/// empty. An import boundary without `importers` (every module) is named by its `layers`, its
+/// `independent`, or its `entry-packages`.
 pub(crate) fn subject_keys(kind: &str) -> &'static [&'static str] {
     match kind {
         "effect-boundaries" => &["scopes"],
-        "import-boundaries" => &["importers", "layers", "entry-packages"],
+        "import-boundaries" => &["importers", "layers", "independent", "entry-packages"],
         "readonly-returns" => &["producers"],
         _ => &["targets"],
     }
-}
-
-/// Two contracts of a kind with one name, one of them named by [`derived_name`]: the derived
-/// one, at `index`, and the other.
-struct SameName {
-    kind: &'static str,
-    index: usize,
-    other: usize,
-    name: String,
-}
-
-impl SameName {
-    /// The error, at the table of the derived name as `sources` places it, else in `path`.
-    fn error(self, sources: &ConfigSources, path: &Path) -> ConfigError {
-        let at = sources.contract(self.kind, self.index);
-        ConfigError::SameName {
-            path: at.map_or_else(|| path.to_path_buf(), |at| at.path.clone()),
-            position: at.map(|at| (at.place.line, at.column)),
-            named: Box::new(NamedTwice {
-                kind: self.kind,
-                name: self.name,
-                other: sources
-                    .contract(self.kind, self.other)
-                    .map(|at| at.place.clone()),
-            }),
-        }
-    }
-}
-
-/// The name two contracts of a kind share ([`ConfigError::SameName`]).
-#[derive(Debug)]
-pub struct NamedTwice {
-    pub kind: &'static str,
-    pub name: String,
-    /// Where the other contract is defined.
-    pub other: Option<EntryPlace>,
 }
 
 /// Top-level `[tool.heki]` or `heki.toml` configuration.
@@ -1415,7 +1284,8 @@ pub enum ConfigError {
         value: &'static str,
         now: &'static str,
     },
-    /// The `layers` of an import boundary, with a key they replace or too few of them.
+    /// The `layers` or `independent` of an import boundary, with a key they replace or too few
+    /// entries.
     #[error("{fault} in import-boundaries `{name}`")]
     Layers { name: String, fault: LayersFault },
     /// A contract that no code can break ([`empty`]), at its table.
@@ -1425,6 +1295,9 @@ pub enum ConfigError {
         position: Option<(u32, u32)>,
         contract: EmptyContract,
     },
+    /// The `{name}` segments of a contract table.
+    #[error("{0}")]
+    Segments(Box<segments::ContractNames>),
 }
 
 impl Explain for ConfigError {
@@ -1543,6 +1416,7 @@ impl Explain for ConfigError {
                 position,
                 contract,
             } => contract.explain(at(problem, path, position)),
+            Self::Segments(names) => names.explain(problem),
             Self::SourceRoot { path, entry, .. } => problem
                 .help("list directories relative to the project root: `src = [\"src\"]`")
                 .docs(Docs::SourceRoots)
@@ -1651,6 +1525,7 @@ impl ConfigLayout {
         modes::check(&config)?;
         layers::check(&config)?;
         empty::check(&config)?;
+        segments::check(&config)?;
         Ok(config)
     }
 
@@ -2117,110 +1992,6 @@ impl HekiConfig {
         "walk-mirrors",
     ];
 
-    /// Name each contract without `name` by the first entry of its subject key and the count
-    /// of the others ([`derived_name`]), and record which in [`Self::derived_names`]. A derived
-    /// name another contract of the kind has is refused: the two would share the names of
-    /// their reports and baseline entries.
-    fn name_contracts(&mut self) -> Result<(), SameName> {
-        /// Names the contracts `rules` of `kind` without one, by the entries of their subject
-        /// keys as the configuration writes them (`sources`).
-        fn name_all<R>(
-            kind: &'static str,
-            rules: &mut [R],
-            name: fn(&mut R) -> &mut String,
-            sources: &ConfigSources,
-            derived: &mut BTreeSet<(&'static str, usize)>,
-        ) -> Option<SameName> {
-            for (i, rule) in rules.iter_mut().enumerate() {
-                if name(rule).is_empty() {
-                    let subject = (subject_keys(kind).iter())
-                        .filter_map(|key| sources.written_subject(kind, i, key))
-                        .find(|entries| !entries.is_empty())
-                        .unwrap_or_default();
-                    *name(rule) = derived_name(kind, subject);
-                    derived.insert((kind, i));
-                }
-            }
-            let names: Vec<String> = rules.iter_mut().map(|r| name(r).clone()).collect();
-            let mut first: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
-            for (i, n) in names.iter().enumerate() {
-                first.entry(n.as_str()).or_default().push(i);
-            }
-            (derived.iter())
-                .filter(|(k, _)| *k == kind)
-                .find_map(|&(_, i)| {
-                    let other = *first[names[i].as_str()].iter().find(|&&j| j != i)?;
-                    Some(SameName {
-                        kind,
-                        index: i,
-                        other,
-                        name: names[i].clone(),
-                    })
-                })
-        }
-        let (sources, derived) = (&self.sources, &mut self.derived_names);
-        // Every kind is named, and the first kind with two contracts of one name is the error.
-        let same = [
-            name_all(
-                "write-owners",
-                &mut self.write_owners,
-                |r| &mut r.name,
-                sources,
-                derived,
-            ),
-            name_all(
-                "read-owners",
-                &mut self.read_owners,
-                |r| &mut r.name,
-                sources,
-                derived,
-            ),
-            name_all(
-                "call-owners",
-                &mut self.call_owners,
-                |r| &mut r.name,
-                sources,
-                derived,
-            ),
-            name_all(
-                "effect-boundaries",
-                &mut self.effect_boundaries,
-                |r| &mut r.name,
-                sources,
-                derived,
-            ),
-            name_all(
-                "readonly-returns",
-                &mut self.readonly_returns,
-                |r| &mut r.name,
-                sources,
-                derived,
-            ),
-            name_all(
-                "invalidation",
-                &mut self.invalidation,
-                |r| &mut r.name,
-                sources,
-                derived,
-            ),
-            name_all(
-                "import-boundaries",
-                &mut self.import_boundaries,
-                |r| &mut r.name,
-                sources,
-                derived,
-            ),
-        ];
-        // A walk table is named by its home's function, which is one value, not a list.
-        for (i, rule) in self.walk_mirrors.iter_mut().enumerate() {
-            if rule.name.is_empty() {
-                rule.name = rule.derived_name();
-                derived.insert(("walk-mirrors", i));
-            }
-        }
-        same.into_iter().flatten().next().map_or(Ok(()), Err)
-    }
-
     /// The keys that take one of a few words of each contract, by kind and name.
     fn contract_modes(&self) -> impl Iterator<Item = (&'static str, &str, Vec<modes::Mode<'_>>)> {
         fn of<'c, T: ContractTable>(
@@ -2260,18 +2031,6 @@ impl HekiConfig {
         (self.sources.defaults())
             .and_then(|(text, _)| toml::from_str(text).ok())
             .unwrap_or_default()
-    }
-
-    /// Whether a contract is declared: a table of one of [`Self::CONTRACT_KEYS`].
-    pub fn declares_contracts(&self) -> bool {
-        !(self.write_owners.is_empty()
-            && self.read_owners.is_empty()
-            && self.call_owners.is_empty()
-            && self.effect_boundaries.is_empty()
-            && self.readonly_returns.is_empty()
-            && self.invalidation.is_empty()
-            && self.import_boundaries.is_empty()
-            && self.walk_mirrors.is_empty())
     }
 
     /// Load a configuration file ([`ConfigLayout`]) of the project rooted at `root`: the

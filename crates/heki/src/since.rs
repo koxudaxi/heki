@@ -14,7 +14,7 @@ use crate::check::{RunBaseline, project_wide_files};
 use crate::{CheckArgs, OutputFormat};
 use anyhow::{Result, bail};
 use base::{Base, Reports};
-use contracts::{Which, by_contract, ordinals};
+use contracts::{Contracts, Which, by_contract};
 use heki_ast::LineIndex;
 use heki_diagnostics::{Diagnostic, FileLines, RatchetBaseline, TextEdit};
 use heki_env::{
@@ -389,11 +389,11 @@ impl ResolvedSince {
         let comments = (diags.iter()).all(|d| d.rule_code == INLINE_SUPPRESSION);
         let comments = comments.then(|| self.base.analyze(run, Some(self)).ok());
         if let Some(old) = (comments.flatten().as_ref()).or_else(|| self.base.reports(run)) {
-            let there = self.leave_out(diags, all, &old.shown, run.0);
+            let there = self.leave_out(diags, all, (&old.shown, &old.contracts), run.0);
             self.left_out.set(FoldedCount::of(there.iter()).shown());
             for d in diags.iter().filter(|d| !self.on_added_line(d)) {
                 for contract in heki_rules::contracts_of(&run.0.env.cfg, d) {
-                    if !old.contracts.contains(&contract) {
+                    if !old.tables.contains(&contract) {
                         let mut added = self.added_contracts.borrow_mut();
                         *added.entry(contract.name).or_default() |= !d.baseline_never;
                     }
@@ -403,12 +403,12 @@ impl ResolvedSince {
     }
 
     /// Take out of `diags`, some of `all` in their order, those that `old`, the reports of the
-    /// base, holds of all of them.
+    /// base with the contracts of the run as they name them, holds of all of them.
     fn leave_out(
         &self,
         diags: &mut Vec<Diagnostic>,
         all: &[Diagnostic],
-        old: &Reports,
+        old: (&Reports, &Contracts),
         project: &ProjectSources<()>,
     ) -> Vec<Diagnostic> {
         let new = self.are_new(all, old, project);
@@ -419,20 +419,19 @@ impl ResolvedSince {
         there
     }
 
-    /// For each of `all`, every report of the run, whether `old`, the reports of the base, lacks
-    /// it under one of its contracts.
+    /// For each of `all`, every report of the run, whether `old` ([`Self::leave_out`]) lacks it
+    /// under one of its contracts.
     fn are_new(
         &self,
         all: &[Diagnostic],
-        old: &Reports,
+        (old, contracts): (&Reports, &Contracts),
         project: &ProjectSources<()>,
     ) -> Vec<bool> {
         let (none, key_path) = (RatchetBaseline::default(), project.baseline_key());
         let then = |of: &Option<Which>| old.get(of).unwrap_or(&none);
-        let (cfg, ordinals) = (&project.env.cfg, ordinals(&project.env.cfg));
         let mut are_new: Vec<bool> = all.iter().map(|d| self.always_new(d)).collect();
         let diags = (all.iter().enumerate()).filter(|(_, d)| !self.always_new(d));
-        for (contract, (counts, reports)) in by_contract(cfg, &ordinals, diags, then, &key_path) {
+        for (contract, (counts, reports)) in by_contract(contracts, diags, then, &key_path) {
             for grown in then(&contract).compare(&counts).regressions {
                 (reports[&grown.key].iter()).for_each(|at| are_new[*at] = true);
             }
@@ -448,8 +447,9 @@ impl ResolvedSince {
         run: SinceRun<'_>,
         format: OutputFormat,
     ) -> Vec<bool> {
-        let none = Reports::default();
-        let old = self.base.reports(run).map_or(&none, |old| &old.shown);
+        let none = (Reports::default(), contracts::each(&run.0.env.cfg));
+        let old = self.base.reports(run);
+        let old = old.map_or((&none.0, &none.1), |old| (&old.shown, &old.contracts));
         self.note(format, &|_| false);
         let new = self.are_new(all, old, run.0).into_iter();
         new.map(|new| !new).collect()
@@ -536,7 +536,12 @@ impl ResolvedSince {
             return FoldedCount::default();
         }
         if let Some(Ok(old)) = self.base.reports.get() {
-            self.leave_out(&mut past, &[all, withheld].concat(), &old.all, project);
+            self.leave_out(
+                &mut past,
+                &[all, withheld].concat(),
+                (&old.all, &old.contracts),
+                project,
+            );
         } else {
             past.retain(|d| self.in_changed_files(d));
         }

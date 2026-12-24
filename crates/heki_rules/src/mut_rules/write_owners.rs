@@ -8,9 +8,9 @@ use super::{
     InsideAllowed, MergedReports, Named, Overrides, SiteGroup, Sites, SitesByCaller,
     UnresolvedMode, WriteSiteView, access_hits, allows_fresh, allows_own_receiver, attribution,
     delegated_reports, escaping_for, expanded_names, external_name, hit_member_view,
-    indirect_write_outside_view, is_private, judged_outside_allowed, matched_name, member_text,
-    named_protocols, parse_targets, project_classes, shared_text_view, target_hits_view,
-    unresolved, write_attribute, write_hits,
+    indirect_write_outside_view, initializes_itself, is_private, judged_outside_allowed,
+    matched_name, member_text, named_protocols, parse_targets, project_classes, shared_text_view,
+    target_hits_view, unresolved, write_attribute, write_hits,
 };
 use crate::{CheckContext, RuleConfigError};
 use heki_ast::Span;
@@ -133,6 +133,7 @@ fn named_writes<'c>(
         for (contract, (rule, inside)) in rules.iter().zip(inside.iter_mut()).enumerate() {
             for k in access_hits(&rule.targets, &rule.external, a, true) {
                 let (t, inside) = (&rule.targets[k], &mut inside[k]);
+                rule.allowance.marks.judge((cx, "MUT201", key), || false);
                 let named = matched_name(&t.text, || a.shown());
                 let member = a.shown();
                 let owner = cx.index.owner_at(key, a.span);
@@ -202,7 +203,8 @@ fn named_writes<'c>(
 /// The `write-owners` contracts parsed (`MUT201`, `MUT205`), or the first configuration error.
 pub(crate) type OwnerRules = Result<Arc<[OwnerRule]>, RuleConfigError>;
 
-/// The `write-owners` contracts, parsed once per state of the index and the declarations.
+/// The `write-owners` contracts, parsed once per state of the index and the declarations, and
+/// after them those over the values of a table (`HekiConfig::with_joined`).
 fn owner_rules(cx: &CheckContext<'_>) -> OwnerRules {
     (cx.shared_tables().owner_rules)
         .get_or_init(|| parse_owner_rules(cx).map(Into::into))
@@ -217,11 +219,12 @@ pub(crate) fn guarded_by_contract<'c>(
     let rules = (guards_writes(cx.config, cx.selection))
         .then(|| owner_rules(cx).ok())
         .flatten();
-    let decls = cx.decls;
+    let (decls, own) = (cx.decls, cx.config.write_owners.len());
     move |state: &StateKey, written: &heki_effect::guarded::Written| {
         let Some(rules) = rules.as_ref() else {
             return false;
         };
+        let rules = &rules[..own];
         let guarded = rules.iter().filter(|r| r.allowance.guarded_by().is_some());
         let mut targets = guarded.flat_map(|r| &r.targets);
         let key = match &written.item {
@@ -267,7 +270,8 @@ fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfig
     let all_classes = project_classes(cx);
     let mut rules = Vec::new();
     let escaping = std::cell::OnceCell::new();
-    for (index, rule) in cx.config.write_owners.iter().enumerate() {
+    let contracts = (cx.config).with_joined("write-owners", |c| &c.write_owners, |r| &r.name);
+    for (index, label, rule) in contracts {
         let unresolved = UnresolvedMode::named(rule.unresolved.as_deref());
         let targets = parse_targets(
             cx,
@@ -301,13 +305,9 @@ fn parse_owner_rules(cx: &CheckContext<'_>) -> Result<Vec<OwnerRule>, RuleConfig
                 "write-owners.allowed-protocols",
             )?)
             .with_escaping(escaping_for(cx, unresolved.is_strict(), &escaping))
-            .with_marks(AllowanceUses::owner(
-                cx.allowance_uses,
-                "write-owners",
-                index,
-            ));
+            .with_marks(AllowanceUses::owner(cx, "write-owners", index));
         rules.push(OwnerRule {
-            label: heki_env::contract_label(&rule.name),
+            label,
             targets,
             external: FunctionMatchers::new(external, "write-owners.targets")?,
             allowance,
@@ -573,6 +573,9 @@ impl<'c> JudgeState<'c> {
                 if !shared && rule.allow_fresh && *construction == Construction::Yes {
                     continue;
                 }
+                let family = &t.classes;
+                let builds = || !shared && initializes_itself(cx, &judged, family, obj);
+                rule.allowance.marks.judge((cx, "MUT201", owner), builds);
                 if self.has_guarded
                     && rule.allowance.guarded_by().is_none()
                     && let SiteSource::Delegated { site, .. } = source
@@ -632,7 +635,6 @@ impl<'c> JudgeState<'c> {
                         }
                     }
                 }
-                let family = &t.classes;
                 let mut chain: Vec<FuncKey> = vec![judged.clone().into_owned()];
                 chain.extend(below_on_chain_hops(self.keys_by_fqn, view.via_chain).cloned());
                 if chain.iter().any(|k| rule.allowance.allows(k))
@@ -776,6 +778,7 @@ pub(crate) fn mut201(
         return Ok(());
     }
     let rules = owner_rules(cx)?;
+    let rules = &rules[..cx.config.write_owners.len()];
     let keys_by_fqn = (cx.shared_tables().function_keys).get_or_init(|| function_keys(cx.index));
 
     let mut paths: Vec<_> = cx.index.files.keys().collect();
@@ -816,7 +819,7 @@ pub(crate) fn mut201(
             for site in &s.typed_field_write_sites.own {
                 state.judge_site(
                     cx,
-                    &rules,
+                    rules,
                     path,
                     key,
                     WriteSiteView::of_own(site),
@@ -857,7 +860,7 @@ pub(crate) fn mut201(
                         .map_or(Span { start: 0, end: 0 }, |o| o.place.span);
                     state.judge_site(
                         cx,
-                        &rules,
+                        rules,
                         path,
                         key,
                         WriteSiteView::of_propagated(site),
@@ -877,7 +880,7 @@ pub(crate) fn mut201(
                 named_writes(
                     cx,
                     (sites, &state.delegations),
-                    (&rules, &mut state.inside),
+                    (rules, &mut state.inside),
                     key,
                     &mut state.reports,
                     &state.held_locks,
@@ -890,7 +893,7 @@ pub(crate) fn mut201(
         .emit(cx, ("MUT201", "allowed writers"), out, |examples| {
             let (found, reads) = (cx.shared_tables().write_examples).get_or_init(|| {
                 ReadLog::isolated(cx.decls, || {
-                    AllowedExamples::every(|every| write_examples(cx, &rules, every))
+                    AllowedExamples::every(|every| write_examples(cx, rules, every))
                 })
             });
             ReadLog::replay(cx.decls, Arc::clone(reads));

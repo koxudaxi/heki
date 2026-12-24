@@ -8,7 +8,7 @@
 mod common;
 
 use common::Project;
-use common::lsp::{Lsp, codes, uri};
+use common::lsp::{Lsp, codes, uri, uri_in};
 use serde_json::{Value, json};
 
 const CONFIG: &str = r#"[[read-owners]]
@@ -211,5 +211,108 @@ fn lsp_keeps_a_read_through_an_import_name_the_module_starts_to_bind_again() {
         d.iter().any(|d| d["range"]["start"]["line"] == 5)
     });
     assert_eq!(codes(&diags), ["EFF201"], "{diags:#?}");
+    lsp.stop(true);
+}
+
+/// A table with `{domain}` stands for a contract for each domain: a file of a new one, saved or
+/// reported by the watcher, brings its contract, and closing one that is gone takes it away.
+#[test]
+fn a_new_domain_brings_its_contract() {
+    let p = Project::new("lsp_contract_names");
+    let model = "class State:\n    value = 0\n";
+    let user = "from org.d01.model import State\n\n\ndef put(state: State) -> None:\n    state.value = 1\n";
+    p.write(
+        "heki.toml",
+        "[[write-owners]]\nname = \"state\"\ntargets = [\"org.{domain}.model.State.*\"]\nallowed-writers = [\"org.{domain}.store.*\"]\n",
+    )
+    .write("org/d00/model.py", model)
+    .write("user.py", user);
+    let (reporter, new) = (
+        uri(&p.dir.join("user.py")),
+        uri_in(&p.dir, "org/d01/model.py"),
+    );
+    let mut lsp = Lsp::start(&p.dir, &["server", "--stdio"]);
+    lsp.request(
+        "initialize",
+        json!({"processId": null, "rootUri": uri(&p.dir), "capabilities": {}}),
+    );
+    lsp.notify("initialized", json!({}));
+    lsp.ready();
+    lsp.open(&reporter, user);
+    lsp.diagnostics(&reporter, <[Value]>::is_empty);
+
+    let watched = |lsp: &mut Lsp, kind: u8| {
+        lsp.notify(
+            "workspace/didChangeWatchedFiles",
+            json!({"changes": [{"uri": new, "type": kind}]}),
+        );
+    };
+    p.write("org/d01/model.py", model);
+    watched(&mut lsp, 1);
+    let diags = lsp.diagnostics(&reporter, |d| !d.is_empty());
+    assert_eq!(codes(&diags), vec!["MUT201"]);
+    let message = diags[0]["message"].as_str().unwrap();
+    assert!(message.contains("`state[d01]`"), "{message}");
+    std::fs::remove_file(p.dir.join("org/d01/model.py")).unwrap();
+    watched(&mut lsp, 3);
+    lsp.diagnostics(&reporter, <[Value]>::is_empty);
+
+    // A new document that is saved, then closed after its file is gone.
+    lsp.open(&new, "");
+    p.write("org/d01/model.py", model);
+    save(&mut lsp, &p, "org/d01/model.py", 2, model);
+    let diags = lsp.diagnostics(&reporter, |d| !d.is_empty());
+    assert_eq!(codes(&diags), vec!["MUT201"]);
+    std::fs::remove_file(p.dir.join("org/d01/model.py")).unwrap();
+    lsp.notify(
+        "textDocument/didClose",
+        json!({"textDocument": {"uri": new}}),
+    );
+    lsp.diagnostics(&reporter, <[Value]>::is_empty);
+}
+
+/// With one file open that has no value of `{domain}`, the server has the values of the files
+/// nobody opened. In a folder that has none it says nothing of the table, as `heki check` over that
+/// folder. Where the whole project has none, it logs the entries as `heki check` tells them.
+#[test]
+fn a_table_whose_packages_are_not_open_is_no_error() {
+    let p = Project::new("lsp_names_elsewhere");
+    let (config, tool) = (
+        "[[write-owners]]\nname = \"state\"\ntargets = [\"org.{domain}.model.State.*\"]\nallowed-writers = [\"org.{domain}.store.*\"]\n",
+        "def run() -> int:\n    return 1\n",
+    );
+    p.write("heki.toml", config)
+        .write("org/d00/model.py", "class State:\n    value = 0\n")
+        .write("org/d00/store.py", "def own() -> None:\n    pass\n")
+        .write("tools/run.py", tool);
+    let open = uri(&p.dir.join("tools/run.py"));
+    let start = |folder: &std::path::Path| {
+        let mut lsp = Lsp::start(folder, &["server", "--stdio"]);
+        lsp.request(
+            "initialize",
+            json!({"processId": null, "rootUri": uri(folder), "capabilities": {}}),
+        );
+        lsp.notify("initialized", json!({}));
+        lsp.ready();
+        lsp.open(&open, tool);
+        let found = lsp.diagnostics(&open, |_| true);
+        assert!(found.is_empty(), "{found:#?}");
+        lsp
+    };
+    for folder in [p.dir.clone(), p.dir.join("tools")] {
+        let mut lsp = start(&folder);
+        lsp.settle();
+        lsp.request("heki/stats", Value::Null);
+        let told = |m: &&Value| {
+            (m["params"]["message"].as_str()).is_some_and(|text| text.contains(" entry `"))
+        };
+        let told: Vec<&Value> = lsp.backlog.iter().filter(told).collect();
+        assert!(told.is_empty(), "{told:#?}");
+        lsp.stop(true);
+    }
+    std::fs::remove_dir_all(p.dir.join("org")).unwrap();
+    let mut lsp = start(&p.dir);
+    let log = lsp.log("holds `{domain}`, which has no value in the analyzed files");
+    assert_eq!(log["params"]["type"], 1, "{log}");
     lsp.stop(true);
 }

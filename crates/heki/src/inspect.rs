@@ -16,7 +16,6 @@ use anyhow::{Context, Result};
 use heki_diagnostics::{Diagnostic, path_text};
 use heki_effect::{FixtureCallers, FuncKey, ProjectDecls, ProjectIndex};
 use heki_env::{Docs, Problem};
-use heki_rules::allowance_uses::AllowanceUses;
 use heki_rules::contract_view::{Judged, contracts_report, render_contracts_text};
 use heki_rules::import_view::{ImportsFailure, imports_report, render_imports_text};
 use heki_rules::inspect::facts::file_facts;
@@ -192,21 +191,18 @@ fn run_contracts(args: &InspectArgs) -> Result<ExitCode> {
         &selectors(&args.analysis),
         format,
         None,
-        Facts::Check,
+        Facts::Contracts,
     )?;
     warn_files_not_analyzed(&paths, &indexed.project, format);
     let problems = crate::failure::of_unanalyzed(&indexed.project.errors);
-    let project = &indexed.project;
-    let env = &project.env;
-    let whole_project = judges_allowances(project, format)?;
+    let whole_project = judges_allowances(&indexed.project, format)?;
     // Only a run over the whole project judges which entries allowed an access, as `heki check`
-    // judges `unused-allowances`, and it judges them all.
-    indexed.allowance_uses = whole_project
-        .then(|| AllowanceUses::of_every_contract(&env.cfg, &indexed.selection))
-        .flatten();
-    if indexed.allowance_uses.is_some() {
-        indexed.diagnose()?;
-    }
+    // judges `unused-allowances`, and it judges them all; only such a run counts the places each
+    // contract checked.
+    indexed.allowance_uses = None;
+    let sites = whole_project
+        .then(|| indexed.contract_sites())
+        .transpose()?;
     let env = &indexed.project.env;
     let judges_unmatched = whole_project || env.cfg.lint.unmatched_contract_entries.is_some();
     let unmatched = judges_unmatched
@@ -221,6 +217,7 @@ fn run_contracts(args: &InspectArgs) -> Result<ExitCode> {
     };
     let judged = Judged {
         uses: indexed.allowance_uses.as_ref(),
+        sites: sites.as_ref(),
         unmatched: unmatched.as_deref(),
         whole_project,
         baseline: baseline.as_ref().map(|(path, b)| (path.clone(), b)),
@@ -235,6 +232,15 @@ fn run_contracts(args: &InspectArgs) -> Result<ExitCode> {
             "{}",
             render_contracts_text(&report, &stdout_styles(args.color.color))
         );
+    }
+    if whole_project {
+        for left in indexed.uncounted_importers()? {
+            let left = left.message();
+            log!(
+                format,
+                "warning: incomplete counts: in a run that counts places, {left}"
+            );
+        }
     }
     let unjudged = (report.contracts.iter())
         .filter(|c| whole_project && c.counts.allowing > 0 && c.counts.allow_nothing.is_none())

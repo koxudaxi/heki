@@ -2322,6 +2322,10 @@ enum Action {
     Close(&'static str),
     /// Write a file that is not open (created or changed outside the editor) and announce it.
     Write(&'static str, String),
+    /// A new file the editor opens before the watcher tells of it: written, then opened.
+    Open(&'static str, String),
+    /// As many empty modules (`m0.py`, `m1.py`, ...) in a package, announced together.
+    Modules(&'static str, usize),
 }
 
 struct Step {
@@ -20060,6 +20064,130 @@ fn steps_left_out_import() -> Vec<Step> {
     ]
 }
 
+/// `{name}`: a table with one stands for a contract for each domain among the modules, so a file
+/// that makes a domain makes a contract, which reports the write of a file no edit touches, and
+/// the domain takes it along when it goes. More values than a table may have are an error that
+/// ends with them.
+fn steps_contract_names() -> Vec<Step> {
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"domain-state\"\ntargets = [\"pkg.org.{{domain}}.model.State.*\"]\nallowed-writers = [\"pkg.org.{{domain}}.store.*\"]\n"
+    );
+    let model = "class State:\n    value = 0\n".to_owned();
+    let text_of = |module: &str| {
+        format!(
+            "from pkg.{module} import State\n\n\ndef put(state: State) -> None:\n    state.value = 1\n"
+        )
+    };
+    let writes = |domain: &str| text_of(&format!("org.{domain}.model"));
+    let user = "pkg/names_user.py";
+    vec![
+        Step::new(
+            "a table for each of the domains, of which there is one",
+            vec![
+                Action::Create("pkg/org/__init__.py", String::new()),
+                Action::Create("pkg/org/d00/__init__.py", String::new()),
+                Action::Create("pkg/org/d00/model.py", model.clone()),
+                Action::Create(user, writes("d01")),
+                Action::Configure(config),
+            ],
+        )
+        .absent(&[("pkg/names_user.py", "MUT201")]),
+        Step::new(
+            "a new domain, whose state a known file writes",
+            vec![
+                Action::Create("pkg/org/d01/__init__.py", String::new()),
+                Action::Create("pkg/org/d01/model.py", model.clone()),
+            ],
+        )
+        .reported("pkg/names_user.py", &[(5, "MUT201")]),
+        Step::new(
+            "a file in a known domain, which may write it",
+            vec![Action::Create("pkg/org/d01/store.py", writes("d01"))],
+        )
+        .absent(&[("pkg/org/d01/store.py", "MUT201")])
+        .present(&[("pkg/names_user.py", "MUT201")]),
+        Step::new(
+            "it writes the state of another domain",
+            vec![save("pkg/org/d01/store.py", &writes("d00"))],
+        )
+        .reported("pkg/org/d01/store.py", &[(5, "MUT201")]),
+        Step::new(
+            "the domain goes",
+            vec![
+                Action::Delete("pkg/org/d01/store.py"),
+                Action::Delete("pkg/org/d01/model.py"),
+                Action::Delete("pkg/org/d01/__init__.py"),
+            ],
+        )
+        .absent(&[("pkg/names_user.py", "MUT201")]),
+        Step::new(
+            "the domain is back",
+            vec![
+                Action::Create("pkg/org/d01/__init__.py", String::new()),
+                Action::Create("pkg/org/d01/model.py", model.clone()),
+            ],
+        )
+        .reported("pkg/names_user.py", &[(5, "MUT201")]),
+        Step::new(
+            "a known file writes the state of a domain there is not",
+            vec![save(user, &writes("d02"))],
+        )
+        .absent(&[("pkg/names_user.py", "MUT201")]),
+        Step::new(
+            "the editor opens a file of that domain before the watcher tells of it",
+            vec![Action::Open("pkg/org/d02/model.py", model.clone())],
+        )
+        .reported("pkg/names_user.py", &[(5, "MUT201")]),
+        Step::new(
+            "as many modules as a name may stand for",
+            vec![
+                Action::Modules("pkg/many", 256),
+                save(user, &text_of("many.last")),
+            ],
+        )
+        .absent(&[("pkg/names_user.py", "MUT201")]),
+        Step::new(
+            "a table for each of them",
+            vec![Action::Configure(format!(
+                "{CONFIG}\n[[tool.heki.write-owners]]\nname = \"each\"\ntargets = [\"pkg.many.{{module}}.State.*\"]\nallowed-writers = []\n\n[[tool.heki.write-owners]]\nname = \"domains\"\ntargets = [\"pkg.org.d00.model.State.*\"]\nallowed-writers = []\n"
+            ))],
+        )
+        .absent(&[("pkg/names_user.py", "MUT201")]),
+        Step::new(
+            "one module more than a table may stand for",
+            vec![Action::Create("pkg/many/last.py", model.clone())],
+        )
+        .fails("`{module}` of write-owners `each` stands for 257 values in the analyzed files, more than 256"),
+        Step::new(
+            "another module goes",
+            vec![Action::Delete("pkg/many/m0.py")],
+        )
+        .reported("pkg/names_user.py", &[(5, "MUT201")]),
+        Step::new(
+            "an `invalidation` contract for each of 62 modules, with the two of the project as many as there may be",
+            vec![
+                Action::Modules("pkg/few", 61),
+                Action::Create("pkg/few/last.py", model),
+                save(user, &text_of("few.last")),
+                Action::Configure(format!(
+                    "{CONFIG}\n[[tool.heki.invalidation]]\nname = \"index\"\ntargets = [\"pkg.few.{{module}}.State.*\"]\ninvalidators = [\"pkg.few.{{module}}.refresh\"]\n"
+                )),
+            ],
+        )
+        .present(&[("pkg/names_user.py", "MUT208")]),
+        Step::new(
+            "one module more than that",
+            vec![Action::Create("pkg/few/more.py", String::new())],
+        )
+        .fails("65 `invalidation` contracts, with one for each value of `{module}`; at most 64 are supported"),
+        Step::new(
+            "another of those modules goes",
+            vec![Action::Delete("pkg/few/m0.py")],
+        )
+        .present(&[("pkg/names_user.py", "MUT208")]),
+    ]
+}
+
 /// `layers`: a module starts and stops importing one of a higher layer, and with `reach = "all"` a
 /// module in no layer between them gains and loses the import, which changes the report of the
 /// module that no edit touches. A module of a layer between them answers for itself. An import of
@@ -20191,6 +20319,128 @@ fn steps_layers() -> Vec<Step> {
             ],
         )
         .absent(&[("pkg/layer_mid.py", "IMP201")]),
+    ]
+}
+
+/// Two entries of `independent`: a module imports the other one's, by itself or through code in
+/// neither, and what the import may name appears and goes.
+fn steps_independent() -> Vec<Step> {
+    let config = |reach: &str| {
+        format!(
+            "{CONFIG}\n[[tool.heki.import-boundaries]]\nname = \"apart\"\nindependent = [\"pkg.apart_a.*\", \"pkg.apart_b.*\"]\nreach = \"{reach}\"\n"
+        )
+    };
+    let user = "pkg/apart_a/user.py";
+    vec![
+        Step::new(
+            "a module imports one of another independent entry",
+            vec![
+                Action::Configure(config("statement")),
+                Action::Create("pkg/apart_a/own.py", String::new()),
+                Action::Create("pkg/apart_b/model.py", String::new()),
+                Action::Create("pkg/apart_glue.py", String::new()),
+                Action::Create(user, "import pkg.apart_b.model\n".to_owned()),
+            ],
+        )
+        .reported("pkg/apart_a/user.py", &[(1, "IMP201")]),
+        Step::new(
+            "the other entry imports the first one",
+            vec![save("pkg/apart_b/model.py", "import pkg.apart_a.own\n")],
+        )
+        .reported("pkg/apart_b/model.py", &[(1, "IMP201")]),
+        Step::new(
+            "it imports a module of its own entry, and one of neither",
+            vec![save(
+                user,
+                "import pkg.apart_a.own\nimport pkg.apart_glue\n",
+            )],
+        )
+        .absent(&[("pkg/apart_a/user.py", "IMP201")]),
+        Step::new(
+            "the contract follows the imports, and the module of neither imports the other entry",
+            vec![
+                Action::Configure(config("all")),
+                save("pkg/apart_glue.py", "import pkg.apart_b.model\n"),
+            ],
+        )
+        .reported("pkg/apart_a/user.py", &[(2, "IMP201")]),
+        Step::new(
+            "the files and the contracts are restored",
+            vec![
+                Action::Delete("pkg/apart_a/user.py"),
+                Action::Delete("pkg/apart_a/own.py"),
+                Action::Delete("pkg/apart_b/model.py"),
+                Action::Delete("pkg/apart_glue.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/apart_b/model.py", "IMP201")]),
+    ]
+}
+
+/// The values of a name know each other: each package below `org` is an entry of `independent`, and
+/// an attribute that only the packages have is one of the table.
+fn steps_named_siblings() -> Vec<Step> {
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.import-boundaries]]\nname = \"apart\"\nindependent = [\"pkg.kin.{{domain}}.*\"]\nunresolved = \"report\"\n\n[[tool.heki.write-owners]]\nname = \"kin-state\"\ntargets = [\"pkg.kin.{{domain}}.model.State.*\"]\nallowed-writers = [\"pkg.kin.{{domain}}.store.*\"]\n"
+    );
+    let model = "class State:\n    kin_total = 0\n".to_owned();
+    let store = "import pkg.kin.b.model\n\n\ndef put(state) -> None:\n    state.kin_total = 1\n";
+    let load = "def load(name):\n    return __import__(name)\n".to_owned();
+    let loose = "def reset(state) -> None:\n    state.kin_total = 0\n".to_owned();
+    vec![
+        Step::new(
+            "one package, whose attribute shared code writes on any object",
+            vec![
+                Action::Create("pkg/kin/a/model.py", model.clone()),
+                Action::Create("pkg/kin/a/store.py", store.to_owned()),
+                Action::Create("pkg/kin/a/load.py", load),
+                Action::Create("pkg/kin_loose.py", loose),
+                Action::Configure(config),
+            ],
+        )
+        .reported("pkg/kin_loose.py", &[(2, "MUT205")])
+        .absent(&[
+            ("pkg/kin/a/load.py", "IMP202"),
+            ("pkg/kin/a/store.py", "IMP201"),
+            ("pkg/kin/a/store.py", "MUT205"),
+        ]),
+        Step::new(
+            "another package, which a known file imports, has the attribute too",
+            vec![Action::Create("pkg/kin/b/model.py", model.clone())],
+        )
+        .reported("pkg/kin/a/store.py", &[(1, "IMP201")])
+        .present(&[
+            ("pkg/kin/a/load.py", "IMP202"),
+            ("pkg/kin_loose.py", "MUT205"),
+        ]),
+        Step::new(
+            "a class outside the packages has it",
+            vec![Action::Create("pkg/kin_other.py", model)],
+        )
+        .absent(&[("pkg/kin_loose.py", "MUT205")]),
+        Step::new(
+            "the class goes, and the second package",
+            vec![
+                Action::Delete("pkg/kin_other.py"),
+                Action::Delete("pkg/kin/b/model.py"),
+            ],
+        )
+        .reported("pkg/kin_loose.py", &[(2, "MUT205")])
+        .absent(&[
+            ("pkg/kin/a/load.py", "IMP202"),
+            ("pkg/kin/a/store.py", "IMP201"),
+        ]),
+        Step::new(
+            "the files and the contracts are restored",
+            vec![
+                Action::Delete("pkg/kin/a/model.py"),
+                Action::Delete("pkg/kin/a/store.py"),
+                Action::Delete("pkg/kin/a/load.py"),
+                Action::Delete("pkg/kin_loose.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
     ]
 }
 
@@ -20732,6 +20982,23 @@ impl Session {
                 self.p.write(rel, text);
                 self.watched(rel, if created { 1 } else { 2 });
             }
+            Action::Open(rel, text) => {
+                self.p.write(rel, text);
+                self.open(rel, text);
+            }
+            Action::Modules(package, count) => {
+                let paths = (0..*count).map(|i| format!("{package}/m{i}.py"));
+                let changes: Vec<Value> = paths
+                    .map(|rel| {
+                        self.p.write(&rel, "");
+                        json!({"uri": self.uri(&rel), "type": 1})
+                    })
+                    .collect();
+                self.lsp.notify(
+                    "workspace/didChangeWatchedFiles",
+                    json!({"changes": changes}),
+                );
+            }
         }
     }
 
@@ -20988,7 +21255,9 @@ impl Session {
                 | Action::Create(rel, _)
                 | Action::Delete(rel)
                 | Action::Close(rel)
-                | Action::Write(rel, _) => self.uri(rel),
+                | Action::Write(rel, _)
+                | Action::Open(rel, _)
+                | Action::Modules(rel, _) => self.uri(rel),
                 Action::Configure(_) => self.uri("pyproject.toml"),
             })
             .collect();
@@ -21514,6 +21783,9 @@ sessions!(editing, Session::start, {
     layers: steps_layers,
     left_out_import: steps_left_out_import,
     ignored_contract_rule: steps_ignored_contract_rule,
+    contract_names: steps_contract_names,
+    independent: steps_independent,
+    named_siblings: steps_named_siblings,
 });
 
 // ------------------------------------------------------- files, layout, and buffers (session 2)

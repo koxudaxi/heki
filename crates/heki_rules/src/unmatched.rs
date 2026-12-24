@@ -19,9 +19,14 @@
 //! table is judged as the passed-to table it names, as one in the `scopes` of an effect boundary
 //! is.
 
+mod definitions;
+mod entries;
 mod migration;
 mod modules;
 mod outside;
+use definitions::bound_names;
+pub(crate) use definitions::matched_definitions;
+use entries::{judge_entry, keys_of, missed_by_all};
 pub use migration::{AmbiguousAt, OldForm, OldFormKind, removed_forms};
 use migration::{
     FormSource, NewForm, class_body_note, exception_entry_form, field_path, lambda_form,
@@ -31,10 +36,10 @@ pub(crate) use migration::{ambiguous_setting, apply_ambiguous_nesting};
 pub(crate) use modules::holds_no_code;
 use modules::{
     ModuleNames, OF_FILES, PROJECT_MODULES_ONLY, judge_module, judge_package, lacking_code,
-    modules_in_two_layers, nearest_modules, packages_alone, unmatched_layer,
+    modules_in_two_layers, nearest_modules, packages_alone,
 };
 
-use crate::imp_rules::own_module;
+use crate::imp_rules::{layers::context_of, own_module};
 use crate::mut_rules::{
     Allowance, AllowanceKeys, ContractClasses, ContractTarget, FunctionMatcher, Overrides,
     Subclasses, class_set, items_target, namespace_form, parse_targets, project_classes,
@@ -42,18 +47,23 @@ use crate::mut_rules::{
 };
 use crate::patterns::ProjectModules;
 use crate::selection::RuleSelection;
-use crate::selector::{FunctionSelector, TableSelector, Unselected, selected_methods};
+use crate::selector::{
+    ATTRIBUTES, CLASSES_EXCLUDE, FunctionSelector, Part, Selection, TableSelector, selected_methods,
+};
 use crate::{
     CheckContext, DottedPattern, GLOB_SYNTAX, RuleConfigError, def_spellings, has_glob_syntax,
-    last_name, split_last_dot,
+    last_name, split_last_dot, summary_contracts,
 };
 use heki_effect::{
-    AccessKind, ContractClass, FuncKey, ProjectDecls, ReadKind, Unresolved, resolver::FromImport,
+    Access, AccessKind, ContractClass, FuncKey, ProjectDecls, ReadKind, Unresolved,
+    UnresolvedAccessSite, resolver::FromImport,
 };
+use heki_env::glob::AnyGlob;
 use heki_env::{
-    AttributeEntry, AttributeTable, CallOwnerTarget, ClassEntry, ClassTable, EntryPlace,
-    FunctionEntry, FunctionTable, HekiConfig, ImportExclusion, Layer, LayerTable, NamesTable,
-    PairTable, PassedTo, RemovedEntry, ScopeEntry, Setting, UnmatchedEntries, WalkEntry,
+    AttributeEntry, AttributeTable, CallOwnerTarget, ClassEntry, ClassTable, ConfigSources,
+    EntryPlace, FunctionEntry, FunctionTable, HekiConfig, ImportExclusion, Layer, LayerTable,
+    NamesTable, PairTable, PassedTo, RemovedEntry, ScopeEntry, Setting, UnmatchedEntries,
+    WalkEntry, segments,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
@@ -63,6 +73,9 @@ use std::collections::hash_map::Entry;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
+
+/// The value of each name in a contract ([`ConfigSources::values`]).
+type Values<'c> = &'c [(String, String)];
 
 /// The most contracts, and the most names of a `{...}` group, the message of an entry names.
 const MAX_NAMED: usize = 3;
@@ -89,7 +102,8 @@ pub struct UnmatchedEntry {
     /// What it names none of, in the words of the message (`function or method`).
     pub names_no: String,
     /// For a selector table: why it selects nothing, or why an `exclude` entry of it removes
-    /// nothing, in the words of the message.
+    /// nothing, in the words of the message. For an entry with a name of its table (`{domain}`):
+    /// that it names nothing for any value, and why for one of them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection: Option<String>,
     /// Existing names like the entry, written as the entry is, the closest first (at most
@@ -128,11 +142,12 @@ pub struct UnmatchedEntry {
 
 /// The keys of a contract's subject, what it guards or confines: an entry of one that names
 /// nothing leaves the contract guarding nothing there.
-const SUBJECT_KEYS: [&str; 6] = [
+const SUBJECT_KEYS: [&str; 7] = [
     "targets",
     "scopes",
     "importers",
     "layers",
+    "independent",
     "producers",
     "entry-packages",
 ];
@@ -158,9 +173,10 @@ impl UnmatchedEntry {
             && SUBJECT_KEYS.contains(&self.key.as_str())
     }
 
-    /// Add the contract of `key`, which holds the entry at `position`, with its places.
-    fn held_by(&mut self, cx: &CheckContext<'_>, key: &Key<'_>, position: usize) {
-        let (sources, kind, name) = (&cx.config.sources, key.kind(), key.key());
+    /// Add the contract of `key`, which holds the entry at `position`, with its places in
+    /// `sources`.
+    fn held_by(&mut self, sources: &ConfigSources, key: &Key<'_>, position: usize) {
+        let (kind, name) = (key.kind(), key.key());
         if self.contracts.last() != Some(&key.contract) {
             self.contracts.push(key.contract.clone());
         }
@@ -237,27 +253,15 @@ impl UnmatchedEntry {
                 listed(&self.alternatives, |a| format!("`{a}`"))
             );
         }
-        let _ = write!(out, "{verb} no {} in the analyzed files", self.names_no);
-        if self.named_at_run_time {
-            let _ = write!(out, ", unless {they} the code names at run time");
-        }
-        out.push_str(&existing(&self.nearest));
+        let unless = self.named_at_run_time.then_some(they);
+        let none = entries::none(&self.names_no, unless, &self.nearest);
+        let _ = write!(out, "{verb} {none}");
         out
     }
 }
 
-/// The end of a message naming the existing names like an entry, or nothing without one.
-fn existing(nearest: &[String]) -> String {
-    let quoted: Vec<String> = nearest.iter().map(|n| format!("`{n}`")).collect();
-    match quoted.as_slice() {
-        [] => String::new(),
-        [one] => format!("; {one} exists"),
-        [first @ .., last] => format!("; {} or {last} exist", first.join(", ")),
-    }
-}
-
 /// `items` in a message, quoted by `quote`: the first [`MAX_NAMED`], and how many more.
-fn listed(items: &[String], quote: impl Fn(&str) -> String) -> String {
+pub(crate) fn listed(items: &[String], quote: impl Fn(&str) -> String) -> String {
     let named: Vec<String> = items.iter().take(MAX_NAMED).map(|i| quote(i)).collect();
     match (named.as_slice(), items.len() - named.len()) {
         ([one], 0) => one.clone(),
@@ -373,7 +377,7 @@ enum Listed<'c> {
     Attributes(&'c [AttributeEntry]),
     /// The `exclude` of an import boundary: module patterns and import pair tables.
     ImportExclusions(&'c [ImportExclusion]),
-    /// The `layers` of an import boundary: module patterns and tables of them.
+    /// The `layers` or `independent` of an import boundary: module patterns and tables of them.
     Layers(&'c [Layer]),
     Scopes(&'c [ScopeEntry]),
 }
@@ -770,17 +774,14 @@ fn judged_keys<'c>(config: &'c HekiConfig, selection: Option<&RuleSelection>) ->
         push(&mut out, (i, &r.name), &lists);
     }
     for (i, r) in config.import_boundaries.iter().enumerate() {
+        let (apart, layers) = r.apart().unwrap_or(("layers", &[]));
         let lists = [
             (
                 "import-boundaries.importers",
                 Listed::Texts(r.importers.as_deref().unwrap_or_default()),
                 Module,
             ),
-            (
-                "import-boundaries.layers",
-                Listed::Layers(r.layers.as_deref().unwrap_or_default()),
-                Module,
-            ),
+            (context_of(apart), Listed::Layers(layers), Module),
             (
                 "import-boundaries.exclude",
                 Listed::ImportExclusions(&r.exclude),
@@ -987,8 +988,18 @@ impl<'a> ProjectNames<'a> {
         let mut dict_read: FxHashMap<&str, FxHashSet<&str>> = FxHashMap::default();
         let (mut on_unknown, mut computed) = (FxHashSet::default(), FxHashSet::default());
         let mut fqns = Vec::with_capacity(defined.len());
+        // `heki inspect --contracts` keeps the accesses its counts need too, of which no contract
+        // reports any.
+        let own = summary_contracts(cx.config, cx.kb).ok().flatten();
+        let reported = |a: &&UnresolvedAccessSite| {
+            own.as_ref().is_some_and(|own| match a.access {
+                Access::Read(_) => own.unresolved_read(&a.name),
+                Access::Call => own.unresolved_call(&a.name),
+            })
+        };
         for (at, &(key, s)) in defined.iter().enumerate() {
-            on_unknown.extend(s.unresolved_access_sites.iter().map(|a| a.name.as_str()));
+            let unseen = s.unresolved_access_sites.iter().filter(reported);
+            on_unknown.extend(unseen.map(|a| a.name.as_str()));
             for w in &s.unresolved_write_sites {
                 match &w.what {
                     Unresolved::Receiver(attr) => {
@@ -1320,7 +1331,7 @@ fn guards_reads(context: &str) -> bool {
 pub(crate) fn unmatched_entries(
     cx: &CheckContext<'_>,
 ) -> Result<Vec<UnmatchedEntry>, RuleConfigError> {
-    let keys = judged_keys(cx.config, Some(cx.selection));
+    let keys = keys_of(cx.config, cx.selection);
     let lambda_tables = &cx.config.lambda_parameters;
     let inline = cx.config.lint.inline_suppression_table();
     // Each text once, whatever the tables writing it.
@@ -1329,62 +1340,44 @@ pub(crate) fn unmatched_entries(
         .flat_map(|a| a.scopes.iter().flatten())
         .collect();
     scopes.retain(|scope| seen.insert(scope.text()));
-    if lambda_tables.is_empty() && scopes.is_empty() && keys.iter().all(|k| k.entries.is_empty()) {
+    let no_entries = keys.iter().all(|(key, _)| key.entries.is_empty());
+    if lambda_tables.is_empty() && scopes.is_empty() && no_entries {
         return Ok(Vec::new());
     }
     let mut names = ProjectNames::new(cx);
     let mut found: Vec<UnmatchedEntry> = Vec::new();
-    // A class table's result depends on whether its key takes subclasses, so that is part of the key.
-    let mut judged: FxHashMap<(&str, &str, Shape, Option<Subclasses>), Vec<usize>> =
-        FxHashMap::default();
-    for key in &keys {
+    // A class table's result depends on whether its key takes subclasses, and that of an entry
+    // that holds a name on the values of the names of its table, so those are part of the key.
+    type Same<'c> = (&'c str, &'c str, Shape, Option<Subclasses>, Vec<Values<'c>>);
+    let mut judged: FxHashMap<Same<'_>, Vec<usize>> = FxHashMap::default();
+    let (sources, written) = (&cx.config.sources, &cx.config.as_written().sources);
+    for (key, made) in &keys {
         let (kind, name) = (key.kind(), key.key());
-        for (position, (entry, table)) in key.entries.iter().into_iter().enumerate() {
-            let subclasses = match table {
+        let values: Vec<Values<'_>> = made.iter().map(|k| sources.values(kind, k.index)).collect();
+        let named = values.first().is_none_or(|values| !values.is_empty());
+        for (position, entry) in key.entries.iter().into_iter().enumerate() {
+            let subclasses = match entry.1 {
                 Some(TableOf::Class(_, subclasses)) => Some(subclasses),
                 _ => None,
             };
-            let at = match judged.entry((key.context, entry, key.shape, subclasses)) {
+            let holds = segments::first_name(entry.0).filter(|_| named);
+            // The table stands for no contract, which its other entries tell.
+            if holds.is_none() && made.is_empty() {
+                continue;
+            }
+            let values = holds.map_or_else(Vec::new, |_| values.clone());
+            let at = match judged.entry((key.context, entry.0, key.shape, subclasses, values)) {
                 Entry::Occupied(at) => at.into_mut(),
                 Entry::Vacant(at) => {
-                    let unmatched = match table {
-                        Some(TableOf::Class(table, subclasses)) => {
-                            unmatched_classes(cx, &names.classes, key.context, (table, subclasses))?
-                        }
-                        Some(TableOf::Function(table)) => {
-                            unmatched_functions(cx, &names, key.shape, key.context, table)?
-                        }
-                        Some(TableOf::Attribute(entry, table)) => {
-                            let siblings = attribute_siblings(key, cx, (position, table));
-                            let own = (entry, table);
-                            unmatched_attributes(cx, &mut names, key.context, own, &siblings)?
-                        }
-                        Some(TableOf::Methods(text, table)) => {
-                            unmatched_methods(cx, &names, key.context, (text, table))?
-                        }
-                        Some(TableOf::PassedTo(to)) => unmatched_passed_to(cx, to, Selects::Passed),
-                        Some(TableOf::Names(table)) => {
-                            let context = (kind, key.context);
-                            unmatched_names(cx, &mut names, key.shape, context, table.pattern())?
-                        }
-                        // Judged side by side ([`Shape::ModulePair`]).
-                        Some(TableOf::Pair(table)) => {
-                            let pair = format!("{} -> {}", table.importer, table.imported);
-                            let shape = Shape::ModulePair;
-                            unmatched_names(cx, &mut names, shape, (kind, key.context), &pair)?
-                        }
-                        Some(TableOf::Layer(layer)) => {
-                            unmatched_layer(cx, &mut names, (kind, key.context), layer)?
-                        }
-                        None => {
-                            unmatched_names(cx, &mut names, key.shape, (kind, key.context), entry)?
-                        }
+                    let unmatched = match holds {
+                        Some(name) => missed_by_all(cx, &mut names, (key, made), (position, name)),
+                        None => judge_entry(cx, &mut names, &made[0], position, (entry, entry)),
                     };
-                    at.insert(record(&mut found, (kind, name), entry, unmatched))
+                    at.insert(record(&mut found, (kind, name), entry.0, unmatched?))
                 }
             };
             for &at in at.iter() {
-                found[at].held_by(cx, key, position);
+                found[at].held_by(written, key, position);
             }
         }
     }
@@ -1429,7 +1422,10 @@ pub(crate) fn unmatched_entries(
             Some(TableOf::Function(table)) => {
                 unmatched_functions(cx, &names, shape, INLINE_SCOPES, table)?
             }
-            _ => unmatched_names(cx, &mut names, shape, (INLINE_ALLOW, INLINE_SCOPES), entry)?,
+            _ => {
+                let context = (INLINE_ALLOW, INLINE_SCOPES);
+                unmatched_names(cx, &mut names, shape, context, (entry, &[]))?
+            }
         };
         record(&mut found, (INLINE_ALLOW, "scopes"), entry, unmatched);
     }
@@ -1534,13 +1530,14 @@ fn record(
 /// taken first ([`heki_env::glob::alternatives`]), in the text the rule matches as a pattern (a
 /// call target without its argument list, a `Class.attr` target without its key): a name
 /// names something when one of its forms does (`m:f` or `m:f.*` of `m:f{,.*}`). A name is
-/// written out (as its first form) only when the entry lists several.
+/// written out (as its first form) only when the entry lists several. The entry is judged with
+/// `values` in place of the names it holds.
 fn unmatched_names<'a>(
     cx: &CheckContext<'a>,
     names: &mut ProjectNames<'a>,
     shape: Shape,
     (section, context): (&'static str, &'static str),
-    entry: &str,
+    (entry, values): (&str, Values<'_>),
 ) -> Result<Vec<(Option<String>, Missing)>, RuleConfigError> {
     let (shape, entry) = own_module_of(shape, entry);
     let pattern = match shape {
@@ -1553,13 +1550,13 @@ fn unmatched_names<'a>(
     let rest = &entry[pattern.len()..];
     // Text the glob syntax rejects is the configuration error the rule reports.
     let listed =
-        heki_env::glob::alternatives(pattern).unwrap_or_else(|| vec![vec![pattern.into()]]);
+        segments::alternatives(pattern, values).unwrap_or_else(|| vec![vec![pattern.into()]]);
     let (count, several) = (listed.len(), listed.len() > 1);
     let mut out = Vec::new();
     'names: for forms in listed {
         let mut missing: Option<Missing> = None;
         for form in &forms {
-            let written = format!("{form}{rest}");
+            let written = segments::with_values(&format!("{form}{rest}"), values);
             let Some(m) = judge(cx, names, shape, (section, context), &written)? else {
                 continue 'names;
             };
@@ -1592,27 +1589,20 @@ fn own_module_of(shape: Shape, entry: &str) -> (Shape, &str) {
     }
 }
 
-/// The alternatives of the brace groups of an `attributes` glob that name no member the table
-/// selects, as written (their first form). Each alternative names members by itself, as a
-/// scope's alternatives do ([`unmatched_names`]): one naming none is a misspelt name the others
-/// hide.
-fn lacking_alternatives(
-    glob: Option<&str>,
-    writes: &[(&ContractTarget, &str, &str, Option<&str>)],
-) -> Vec<String> {
+/// The alternatives of the brace groups of an `attributes` glob, as written (their first form).
+/// Each names members by itself, as a scope's alternatives do ([`unmatched_names`]): one naming
+/// none is a misspelt name the others hide.
+fn alternatives(glob: Option<&str>, names_some: impl Fn(&AnyGlob) -> bool) -> Vec<Part> {
     let listed = glob
         .and_then(heki_env::glob::alternatives)
-        .unwrap_or_default();
-    if listed.len() < 2 {
-        return Vec::new();
-    }
-    let names_some = |form: &String| {
-        heki_env::glob::AnyGlob::new(form)
-            .is_ok_and(|glob| writes.iter().any(|&(_, _, name, _)| glob.is_match(name)))
-    };
-    (listed.into_iter())
-        .filter(|forms| !forms.iter().any(names_some))
-        .map(|mut forms| forms.swap_remove(0))
+        .filter(|listed| listed.len() > 1);
+    let names_some = |form: &String| AnyGlob::new(form).is_ok_and(|glob| names_some(&glob));
+    (listed.into_iter().flatten().enumerate())
+        .map(|(position, mut forms)| Part {
+            at: (ATTRIBUTES, position),
+            used: forms.iter().any(names_some),
+            text: forms.swap_remove(0),
+        })
         .collect()
 }
 
@@ -1624,17 +1614,8 @@ fn unmatched_classes(
     context: &'static str,
     (table, subclasses): (&ClassTable, Subclasses),
 ) -> Result<Vec<(Option<String>, Missing)>, RuleConfigError> {
-    let why = TableSelector::new(table, context)?.unmatched(cx, classes, subclasses);
-    Ok((why.into_iter())
-        .map(|why| {
-            let missing = Missing {
-                selection: Some(why.why),
-                names_something: why.selects,
-                ..Missing::new(Definition::Class.names_no().to_owned(), Vec::new())
-            };
-            (None, missing)
-        })
-        .collect())
+    let selection = TableSelector::new(table, context)?.selection(cx, classes, subclasses);
+    Ok(Missing::of_table(Definition::Class.names_no(), selection))
 }
 
 /// The other attribute tables of `key` that one list of `attributes` was written out as together
@@ -1750,24 +1731,22 @@ fn unmatched_attributes<'a>(
     (entry, table): (&AttributeEntry, &AttributeTable),
     siblings: &[(&AttributeEntry, &AttributeTable)],
 ) -> Result<Vec<(Option<String>, Missing)>, RuleConfigError> {
-    let found = |why: Unselected| {
-        let names_no = "attribute, method, or `__dict__` key".to_owned();
-        let missing = Missing {
-            selection: Some(why.why),
-            names_something: why.selects,
-            ..Missing::new(names_no, Vec::new())
-        };
-        vec![(None, missing)]
+    let found = |nothing: Option<String>, parts: Vec<Part>| {
+        let names_no = "attribute, method, or `__dict__` key";
+        Ok(Missing::of_table(names_no, Selection { nothing, parts }))
     };
     let section = context.strip_suffix(".targets").unwrap_or(context);
     let one = std::slice::from_ref(entry);
     let targets = parse_targets(cx, &names.classes, one, section, context)?;
-    if let Some(ClassEntry::Table(classes)) = &table.classes
-        && let Some(unselected) =
-            TableSelector::new(classes, context)?.unmatched(cx, &names.classes, Subclasses::Covered)
-    {
-        let why = format!("its `classes` table {}", unselected.why);
-        return Ok(found(Unselected { why, ..unselected }));
+    let mut parts = Vec::new();
+    if let Some(ClassEntry::Table(classes)) = &table.classes {
+        let selector = TableSelector::new(classes, context)?;
+        let classes = selector.selection(cx, &names.classes, Subclasses::Covered);
+        parts = classes.parts;
+        (parts.iter_mut()).for_each(|part| part.at.0 = CLASSES_EXCLUDE);
+        if let Some(why) = classes.nothing {
+            return found(Some(format!("its `classes` table {why}")), parts);
+        }
     }
     // The configuration admits an attribute table only with both keys.
     let classes_text = (table.classes.as_ref())
@@ -1775,32 +1754,25 @@ fn unmatched_attributes<'a>(
         .text();
     let attributes = table.attributes_glob().unwrap_or_default();
     let with_dict_reads = guards_reads(context);
+    // `None`: the code names attributes at run time, so each part may be used.
     let writes = match attribute_writes(
         cx,
         names,
         (&targets, classes_text, attributes),
         with_dict_reads,
     ) {
-        Collected::Early(why) => return Ok(found(Unselected::nothing(why))),
-        Collected::RunTime => return Ok(Vec::new()),
-        Collected::Writes(writes) => writes,
+        Collected::Early(why) => return found(Some(why), parts),
+        Collected::RunTime => None,
+        Collected::Writes(writes) => Some(writes),
+    };
+    let any = |matches: &dyn Fn(&Write<'_, '_>) -> bool| {
+        (writes.as_ref()).is_none_or(|writes| writes.iter().any(matches))
     };
     // What the table selects after all its `exclude` entries.
-    let selects = (writes.iter()).any(|&(t, c, n, k)| t.matches_entry(c, n, k));
-    let lacking = lacking_alternatives(table.attributes_glob(), &writes);
-    if !lacking.is_empty() {
-        let (alternatives, them) = match lacking.len() {
-            1 => ("alternative", "it names"),
-            _ => ("alternatives", "they name"),
-        };
-        let quoted = listed(&lacking, |a| format!("`{a}`"));
-        return Ok(found(Unselected {
-            why: format!(
-                "names no attribute through the `attributes` {alternatives} {quoted}: no member of the classes it selects is one {them}"
-            ),
-            selects,
-        }));
-    }
+    let selects = any(&|&(t, c, n, k)| t.matches_entry(c, n, k));
+    parts.extend(alternatives(table.attributes_glob(), |glob| {
+        any(&|(_, _, name, _)| glob.is_match(name))
+    }));
     // Each target holds the table's `exclude` entries, in order. An `attributes` list is written
     // out as one table per entry, so an `exclude` entry is judged over the writes of all of them.
     let mut others = Vec::new();
@@ -1812,7 +1784,7 @@ fn unmatched_attributes<'a>(
             sibling.1.attributes_glob().unwrap_or_default(),
         ));
     }
-    let mut removed = vec![false; table.exclude.len()];
+    let mut removed = vec![writes.is_none(); table.exclude.len()];
     let mut mark = |writes: &[Write<'_, '_>]| {
         for (j, removed) in removed.iter_mut().enumerate() {
             *removed |= writes
@@ -1820,10 +1792,10 @@ fn unmatched_attributes<'a>(
                 .any(|&(t, c, n, k)| t.exclude[j].matches_entry(c, n, k));
         }
     };
-    mark(&writes);
+    mark(writes.as_deref().unwrap_or_default());
     for (sibling_targets, glob) in &others {
-        // Siblings name the same classes, so none of them names attributes at run time (the
-        // table itself returned above when its classes do).
+        // Siblings name the same classes, so each of them names attributes at run time when the
+        // table itself does.
         let collected = attribute_writes(
             cx,
             names,
@@ -1834,18 +1806,10 @@ fn unmatched_attributes<'a>(
             mark(&writes);
         }
     }
-    if let Some((_, written)) = (table.exclude.iter().enumerate()).find(|&(j, _)| !removed[j]) {
-        return Ok(found(Unselected::excluding_nothing(
-            written.text(),
-            selects,
-        )));
-    }
-    if !selects {
-        return Ok(found(Unselected::nothing(
-            "selects nothing after `exclude`".to_owned(),
-        )));
-    }
-    Ok(Vec::new())
+    let exclude = table.exclude.iter().map(AttributeEntry::text).zip(removed);
+    let excluded = Selection::after_exclude(exclude, selects);
+    parts.extend(excluded.parts);
+    found(excluded.nothing, parts)
 }
 
 /// Why an attribute table of `call-owners` targets (`text`, as written) names no method of the
@@ -1864,11 +1828,8 @@ fn unmatched_methods(
         "selects no method: `classes` names no class that defines a method `attributes = {}` names, or `exclude` takes them all out",
         table.attributes_glob().unwrap_or_default()
     );
-    let missing = Missing {
-        selection: Some(why),
-        ..Missing::new(Definition::Function.names_no().to_owned(), Vec::new())
-    };
-    Ok(vec![(None, missing)])
+    let names_no = Definition::Function.names_no();
+    Ok(vec![(None, Missing::because(names_no, why))])
 }
 
 /// Why a selector table of functions selects no function of the analyzed files, or one of its
@@ -1890,27 +1851,21 @@ fn unmatched_functions(
         }
         _ => selector,
     };
-    let found = |why: Unselected| {
-        let missing = Missing {
-            selection: Some(why.why),
-            names_something: why.selects,
-            ..Missing::new(Definition::Function.names_no().to_owned(), Vec::new())
-        };
-        Ok(vec![(None, missing)])
-    };
     // A class body is code a list of code and a scope select, and a call target names the
     // class's construction. An invalidator is a function the code calls.
     let code = match lists_code(context) {
         true => cx.code_keys(),
         false => names.functions.clone(),
     };
-    if let Some(why) = selector.unmatched(cx.decls, &code) {
-        return found(why);
-    }
-    Ok(Vec::new())
+    let selection = selector.selection(cx.decls, &code);
+    Ok(Missing::of_table(
+        Definition::Function.names_no(),
+        selection,
+    ))
 }
 
 /// What an entry that matches nothing names none of ([`UnmatchedEntry`]).
+#[derive(Clone)]
 struct Missing {
     /// Why a selector table selects nothing, in the words of the message.
     selection: Option<String>,
@@ -1921,9 +1876,29 @@ struct Missing {
     names_something: bool,
     /// [`UnmatchedEntry::modules_below`].
     modules_below: u32,
+    /// What a selector table selects, to be judged with it for the other values of its names.
+    table: Option<Selection>,
 }
 
 impl Missing {
+    /// What an entry misses, told by `why` ([`Self::selection`]).
+    fn because(names_no: &str, why: String) -> Self {
+        Self {
+            selection: Some(why),
+            ..Self::new(names_no.to_owned(), Vec::new())
+        }
+    }
+
+    /// What a selector table of what `names_no` says misses, when it does.
+    fn of_table(names_no: &str, table: Selection) -> Vec<(Option<String>, Self)> {
+        let missed = Selection::unmatched(&[&table]).map(|(_, why, selects)| Self {
+            names_something: selects,
+            table: Some(table),
+            ..Self::because(names_no, why)
+        });
+        missed.map(|missing| (None, missing)).into_iter().collect()
+    }
+
     fn new(names_no: String, nearest: Vec<String>) -> Self {
         Self {
             selection: None,
@@ -1932,6 +1907,7 @@ impl Missing {
             named_at_run_time: false,
             names_something: false,
             modules_below: 0,
+            table: None,
         }
     }
 }
@@ -2169,7 +2145,7 @@ fn names_definition<'a>(
         Definition::CallTarget => {
             let m = FunctionMatcher::new(cx, &names.classes, name, context)?;
             functions.iter().any(|k| m.matches(k))
-                || m.looks_up_any()
+                || m.methods_looked_up().next().is_some()
                 || classes().any(|c| m.names_def(&c.fqn, c.qualname.as_deref().unwrap_or(&c.fqn)))
                 || binds_imported_name(cx, &m)
         }
@@ -2350,33 +2326,18 @@ fn judge_attribute<'a>(
 /// has a submodule of that name, which an import binds on it. The modules are those of the
 /// analyzed files and the packages holding them ([`ProjectNames::modules`]), so a namespace
 /// package, which has no file and no declarations, names its direct submodules.
-fn judge_namespace(
-    cx: &CheckContext<'_>,
-    names: &ProjectNames<'_>,
+fn judge_namespace<'a>(
+    cx: &CheckContext<'a>,
+    names: &mut ProjectNames<'a>,
     context: &'static str,
     (entry, written): (&str, &str),
 ) -> Result<Option<Missing>, RuleConfigError> {
     let pattern = DottedPattern::new(entry, context)?;
     let module_part = (pattern.module()).expect("a namespace target has a module part");
-    let named_modules: Vec<&str> = (names.modules.iter().copied())
-        .filter(|m| module_part.is_match(m))
-        .collect();
+    let named_modules = names.modules_like(module_part);
     let mut known: Vec<&str> = Vec::new();
     for &module in &named_modules {
-        // A module without declarations binds no name.
-        let bound = cx.decls.module(module).into_iter().flat_map(|decls| {
-            let defined =
-                (decls.classes.keys().chain(decls.functions.keys())).filter(|q| !q.contains('.'));
-            (decls.imports.keys().chain(decls.aliases.keys()))
-                .chain(&decls.unknown_globals)
-                .chain(defined)
-                .map(String::as_str)
-        });
-        let submodules = names.modules.iter().filter_map(|m| {
-            let rest = m.strip_prefix(module)?.strip_prefix('.')?;
-            (!rest.contains('.')).then_some(rest)
-        });
-        for name in bound.chain(submodules) {
+        for name in bound_names(cx, names, module) {
             if pattern.matches_def(&format!("{module}.{name}"), name) {
                 return Ok(None);
             }

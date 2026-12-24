@@ -225,7 +225,8 @@ message = "shop.core does not import shop.web."
 No module of `shop.core` may import `shop.web` or a module below it. heki reports the import in
 `shop/core/report.py`. With `allow-imports` instead, the importers may import only the modules
 it names, so the list usually holds `<stdlib>` (the standard library) too. For a project of several
-layers, [`layers`](imports.md#layers) lists them from top to bottom in one table.
+layers, [`layers`](imports.md#layers) lists them from top to bottom in one table, and
+[`independent`](imports.md#independent-packages) lists packages that may not import each other.
 
 ### `readonly-returns`
 
@@ -280,8 +281,11 @@ mirrors](walk-mirrors.md) shows it on an example of its own.
   other prefix is a configuration error that names the right one.
 - A name may be a glob with `*`, `?`, `[...]`, or `{a,b}`. A project name that matches nothing in
   the analyzed files is reported: an error in `targets`, `scopes`, `importers`, `layers`,
-  `entry-packages`, and `producers`, which fails the run, and a warning in the other keys
-  ([Entries that match nothing](governance.md#entries-that-match-nothing)).
+  `independent`, `entry-packages`, and `producers`, which fails the run, and a warning in the
+  other keys ([Entries that match nothing](governance.md#entries-that-match-nothing)).
+
+- A `{name}` between two dots, as in `shop.{domain}.models.*`, makes the table one contract for each
+  package at that place ([One contract for each package](advanced.md#one-contract-for-each-package)).
 
 [How contracts apply](advanced.md#how-contracts-apply) gives every rule of matching, globs and
 private names included.
@@ -328,11 +332,12 @@ reports `set_status` and not `refund_view`.
 
 A contract without `name` is named by the first entry of its subject, with ` +N` after it for the
 N other entries. The subject is `targets`, the `scopes` of an effect boundary, the `importers` of
-an import boundary (without them its `layers`, then its `entry-packages`), and the `producers` of
-`readonly-returns`. A group counts as one entry, written `@name`. So a `write-owners` table with
-three targets, the first `pkg.models.Order.status`, is named `pkg.models.Order.status +2`, and a
-contract with an empty subject is named by its kind. Two contracts of one kind with the same name,
-one of them named this way, are a configuration error that asks for a `name`.
+an import boundary (without them its `layers`, then its `independent`, then its `entry-packages`),
+and the `producers` of `readonly-returns`. A group counts as one entry, written `@name`. So a
+`write-owners` table with three targets, the first `pkg.models.Order.status`, is named
+`pkg.models.Order.status +2`, and a contract with an empty subject is named by its kind. Two
+contracts of one kind with the same name, one of them named this way, are a configuration error
+that asks for a `name`.
 
 The name changes with the first entry and with the number of entries. A baseline keys a report
 by what its code reaches, not by the name of its contract, so the change moves no entry

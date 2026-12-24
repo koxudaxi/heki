@@ -278,6 +278,10 @@ const EXAMPLES: &[(&str, &str)] = &[
         r#"["pkg.cli.*", { modules = ["pkg.parser.*", "pkg.model.*"] }]"#,
     ),
     (
+        "import-boundaries.independent",
+        r#"["pkg.billing.*", { modules = ["pkg.sales.*", "pkg.crm.*"] }]"#,
+    ),
+    (
         "import-boundaries.exclude",
         r#"["pkg.model.testing", { importer = "pkg.model.legacy", imported = "pkg.backends.sql" }]"#,
     ),

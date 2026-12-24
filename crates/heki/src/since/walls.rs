@@ -3,10 +3,10 @@
 //! allowing keys and the reach of a contract act on each other, and an edit taken for a harmless
 //! one by mistake would pass in silence.
 
-use super::contracts::{added, by_contract, listed, named, ordinals, paired};
+use super::contracts::{added, by_contract, each, listed, named, numbered, paired};
 use super::{ResolvedSince, SinceDiff, SinceRun};
 use crate::check::{
-    Notices, RunBaseline, log_line, output_base, shown_path_from, shown_text, tallies,
+    Analyzed, Notices, RunBaseline, log_line, output_base, shown_path_from, shown_text, tallies,
 };
 use crate::{CheckArgs, OutputFormat};
 use anyhow::{Error, Result};
@@ -14,9 +14,11 @@ use heki_diagnostics::{
     BaselineKey, BaselineVersion, Diagnostic, KeyCounts, NoticeKind, RatchetBaseline,
     ReportContract, RunNotice, Tally,
 };
+use heki_effect::ProjectTree;
 use heki_env::{DefinedAt, HekiConfig, Severity};
 use heki_rules::SNAPSHOT_FILE;
-use heki_rules::project::ProjectSources;
+use heki_rules::contract_view::allowing_nobody;
+use heki_rules::project::{Facts, Indexed, ProjectSources};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
@@ -34,7 +36,7 @@ const UNORDERED_KEYS: &str = "allow-calls allow-imports allow-reads allow-writes
     allowed-protocols allowed-readers allowed-writers attributes decorated-with ends-at \
     entry-packages exclude extend-exclude extend-select fail forbid forbid-calls forbid-imports \
     forbid-reads forbid-writes forbidden-callers forbidden-readers forbidden-writers ignore \
-    importers invalidators mirrors module-distributions modules names per-file-ignores producers \
+    importers independent invalidators mirrors module-distributions modules names per-file-ignores producers \
     relative-imports scopes select subclasses-of targets unfixable";
 
 /// What a change does to the walls of the ref.
@@ -176,6 +178,24 @@ fn add_contract_edits(edits: &mut Edits, old: &HekiConfig, new: &HekiConfig, git
     }
 }
 
+/// The places each table of `sources` ([`numbered`]) checks and those heki cannot tie to it, of a
+/// kind that has both. Nobody is allowed one: a place in allowed code counts in the second number
+/// too.
+fn places(
+    sources: ProjectSources,
+    (_, selection, snapshot): SinceRun<'_>,
+) -> Result<BTreeMap<(ReportContract, usize), [u64; 2]>> {
+    let (selection, snapshot) = (selection.clone(), snapshot.cloned());
+    let mut indexed = Indexed::build(sources.parse()?, selection, snapshot, Facts::Contracts)?;
+    indexed.project.env.cfg = allowing_nobody(&indexed.project.env.cfg);
+    let sites = indexed.contract_sites()?;
+    let counted = numbered(&indexed.project.env.cfg).filter_map(|(at, table)| {
+        let places = sites.of(at);
+        Some((table, [places.checked?, places.unresolved?]))
+    });
+    Ok(counted.collect())
+}
+
 /// The settings besides contracts that differ between `old` and `new`.
 fn edited_settings(old: &HekiConfig, new: &HekiConfig) -> Vec<String> {
     let of = |cfg: &HekiConfig| {
@@ -239,7 +259,7 @@ impl SinceDiff {
     ) -> Result<()> {
         let (git_ref, root) = (&self.git_ref, &project.env.root);
         let mut edits = Edits::of(args.output_format);
-        let mut now = project.env.cfg.clone();
+        let mut now = project.env.cfg.as_written().clone();
         now.lint.inline_suppressions = self.inline_suppressions.get().cloned().flatten();
         match self.base.configuration.get() {
             Some(Ok(old)) => {
@@ -349,20 +369,63 @@ impl ResolvedSince {
         &self,
         notices: &mut Notices,
         reports: [&[Diagnostic]; 2],
-        run: SinceRun<'_>,
-        format: OutputFormat,
+        analyzed: &Analyzed,
+        args: &CheckArgs,
     ) {
-        let Some(walls) = self.wall_changes.get() else {
-            return;
-        };
+        let (format, walls, run) = (args.output_format, self.wall_changes.get(), analyzed.run());
         let mut edits = Edits::of(format);
-        if let Some(edit) = &walls.baseline {
+        let (whole, cfg) = (analyzed.whole_project, &run.0.env.cfg);
+        let counts = args.deny_wall_changes && whole && cfg.declares_contracts();
+        if counts && let Err(cause) = self.add_code_out_of_walls(run, &mut edits) {
+            let message = format!(
+                "heki could not count what the contracts of `{}` check ({cause:#}), so it cannot tell what code this change takes out of them",
+                self.git_ref
+            );
+            edits.add(None, None, message);
+        }
+        if let Some(edit) = walls.and_then(|walls| walls.baseline.as_ref()) {
             self.add_baseline_edits(edit, reports, run, &mut edits);
         }
-        for notice in walls.notices.iter().cloned().chain(edits.notices) {
+        let found = walls.map_or(&[][..], |walls| &walls.notices);
+        for notice in found.iter().cloned().chain(edits.notices) {
             log_line(format, &notice.line());
             notices.found.push(notice);
         }
+    }
+
+    /// Add to `edits` the contracts that check fewer places than at the ref while more cannot be
+    /// tied to them: where a type is gone, code leaves a wall without an edit of a setting.
+    fn add_code_out_of_walls(&self, run: SinceRun<'_>, edits: &mut Edits) -> Result<()> {
+        let (cfg, git_ref) = (run.0.env.cfg.as_written(), &self.git_ref);
+        let then = self.base.sources(run)?;
+        let now = ProjectSources::read_in(ProjectTree::disk(), run.0, cfg.clone())?;
+        let [old, new] = [&then, &now].map(|of| of.files.iter().map(|f| (&f.rel, &f.source)));
+        if old.eq(new) {
+            return Ok(());
+        }
+        let pairs = paired(&named(&then.env.cfg), &named(cfg), &str::to_owned);
+        let [then, now] = [places(then, run)?, places(now, run)?];
+        for ((old, nth), [had, left]) in &then {
+            let table = pairs.get(old).map(|contract| (contract.clone(), *nth));
+            if let Some(table) = table
+                && let Some([has, leaves]) = now.get(&table)
+                && has < had
+                && leaves > left
+            {
+                let ReportContract { kind, name } = &table.0;
+                let imports = *kind == "import-boundaries";
+                let fix = if imports {
+                    "name the modules"
+                } else {
+                    "annotate the objects"
+                };
+                let message = format!(
+                    "this change takes code out of the {kind} contract `{name}`: it checked {had} place(s) at `{git_ref}` and checks {has} now, and heki cannot tie {leaves} to it, {left} at `{git_ref}`; {fix}, or merge without `--deny-wall-changes` after a look"
+                );
+                edits.add(None, None, message);
+            }
+        }
+        Ok(())
     }
 
     /// Add the entries of `edit` to `edits`, but for the sites of `reports` that contracts the
@@ -380,7 +443,7 @@ impl ResolvedSince {
         let new = then.map(|then| added(then, cfg)).unwrap_or_default();
         let same_place =
             |a: &Diagnostic, b: &Diagnostic| a.path == b.path && a.span.start == b.span.start;
-        let ordinals = ordinals(cfg);
+        let contracts = each(cfg);
         let mut of_added: BTreeMap<BaselineKey, Tally> = BTreeMap::new();
         for place in (reports.into_iter()).flat_map(|reports| reports.chunk_by(same_place)) {
             // The sites the contracts of the ref find under each key, and those of added ones. Two
@@ -388,8 +451,8 @@ impl ResolvedSince {
             // that may refuse an entry, and lets none of theirs pass.
             let mut sum: BTreeMap<BaselineKey, [Tally; 2]> = BTreeMap::new();
             let diags = place.iter().enumerate();
-            for (of, (counts, _)) in by_contract(cfg, &ordinals, diags, |_| &edit.new, &key_path) {
-                let is_added = of.is_some_and(|(_, contract)| new.contains(&contract));
+            for (of, (counts, _)) in by_contract(&contracts, diags, |_| &edit.new, &key_path) {
+                let is_added = of.is_some_and(|of| new.contains(&of.table));
                 for (key, found) in counts {
                     let sum = &mut sum.entry(key).or_default()[usize::from(is_added)];
                     *sum = *sum + found;

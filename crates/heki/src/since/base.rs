@@ -6,7 +6,7 @@
 //! those of the run. Nothing is checked out. What git cannot tell of the base stops the analysis,
 //! and every report of the run is shown.
 
-use super::contracts::{self, Which, by_contract};
+use super::contracts::{self, Contracts, Which, by_contract};
 use super::locked::{AtCommit, IgnoreFiles, untracked};
 use super::{ResolvedSince, SinceRun, run_git};
 use crate::check::add_file_reports;
@@ -57,8 +57,10 @@ pub(super) struct BaseReports {
     pub(super) shown: Reports,
     /// Those with the heuristic ones it withholds.
     pub(super) all: Reports,
-    /// The contracts of the run that the base had.
-    pub(super) contracts: BTreeSet<ReportContract>,
+    /// The tables of the run that the base had.
+    pub(super) tables: BTreeSet<ReportContract>,
+    /// The contracts of the run, as those reports name them.
+    pub(super) contracts: Contracts,
     /// The entries of [`Base::recorded`].
     pub(super) recorded: BTreeMap<BaselineKey, Tally>,
 }
@@ -99,25 +101,12 @@ impl Base {
     /// gives the reports on their suppression comments and no other for certain.
     pub(super) fn analyze(
         &self,
-        (project, selection, snapshot): SinceRun<'_>,
+        run: SinceRun<'_>,
         changed: Option<&ResolvedSince>,
     ) -> Result<BaseReports> {
         let _phase = heki_ir::walk::phase("base");
-        let tree = self.tree()?;
-        let mut sources = ProjectSources::read_in(&tree, project)?;
-        if let Some(of_base) = self.configuration.get() {
-            let cfg = std::mem::take(&mut sources.env.cfg);
-            sources.env.cfg = contracts::with_contracts(cfg, of_base.as_ref().ok());
-        }
-        if let Some(unread) = sources.errors.iter().find(|e| !e.kind.is_report()) {
-            bail!("git cannot read its `{}`", path_text(&unread.path));
-        }
-        sources.note_data_directories(selection, snapshot, &tree);
-        // One that is no source of the analysis, such as a build script.
-        if let Some(unread) = tree.unread() {
-            let unread = unread.strip_prefix(&self.repo_root).unwrap_or(unread);
-            bail!("git cannot read its `{}`", path_text(unread));
-        }
+        let (project, selection, snapshot) = run;
+        let mut sources = self.sources(run)?;
         let renamed = self.renamed_files(&project.env.root)?;
         let renamed = self.renamed.get_or_init(|| renamed);
         if let Some(changed) = changed {
@@ -134,7 +123,8 @@ impl Base {
         let (then, now) = (contracts::named(cfg), contracts::named(&project.env.cfg));
         // A name heki derived from an entry follows the module in it when the change edits it.
         let pairs = contracts::paired(&then, &now, &|name| names.names_in(name, true));
-        let (key_path, ordinals) = (indexed.project.baseline_key(), contracts::ordinals(cfg));
+        let [then, contracts] = contracts::compared(cfg, &project.env.cfg, &pairs);
+        let key_path = indexed.project.baseline_key();
         let called_now = |counts: BTreeMap<BaselineKey, Tally>| {
             let counts = counts.into_iter();
             counts.filter_map(|(key, sites)| Some((names.key(key)?, sites)))
@@ -142,14 +132,10 @@ impl Base {
         let recorded = |diags: &[Diagnostic]| {
             let (mut reports, none) = (Reports::new(), RatchetBaseline::default());
             let diags = diags.iter().enumerate();
-            for (contract, found) in by_contract(cfg, &ordinals, diags, |_| &none, &key_path) {
-                let now = (contract.as_ref())
-                    .and_then(|(ordinal, contract)| Some((*ordinal, pairs.get(contract)?.clone())));
-                if now.is_some() || contract.is_none() {
-                    let counts = called_now(found.0).collect();
-                    let of_it = RatchetBaseline::from_counts(counts, BTreeMap::new());
-                    reports.insert(now, matching_code_families(of_it));
-                }
+            for (contract, found) in by_contract(&then, diags, |_| &none, &key_path) {
+                let counts = called_now(found.0).collect();
+                let of_it = RatchetBaseline::from_counts(counts, BTreeMap::new());
+                reports.insert(contract, matching_code_families(of_it));
             }
             reports
         };
@@ -159,8 +145,32 @@ impl Base {
             shown,
             all: recorded(&diags),
             recorded: called_now(self.recorded.get().cloned().unwrap_or_default()).collect(),
-            contracts: pairs.into_values().collect(),
+            tables: pairs.into_values().collect(),
+            contracts,
         })
+    }
+
+    /// The project of the run as the base has it, with its contracts.
+    pub(super) fn sources(
+        &self,
+        (project, selection, snapshot): SinceRun<'_>,
+    ) -> Result<ProjectSources> {
+        let tree = self.tree()?;
+        let mut cfg = project.env.cfg.as_written().clone();
+        if let Some(of_base) = self.configuration.get() {
+            cfg = contracts::with_contracts(cfg, of_base.as_ref().ok());
+        }
+        let mut sources = ProjectSources::read_in(&tree, project, cfg)?;
+        if let Some(unread) = sources.errors.iter().find(|e| !e.kind.is_report()) {
+            bail!("git cannot read its `{}`", path_text(&unread.path));
+        }
+        sources.note_data_directories(selection, snapshot, &tree);
+        // One that is no source of the analysis, such as a build script.
+        if let Some(unread) = tree.unread() {
+            let unread = unread.strip_prefix(&self.repo_root).unwrap_or(unread);
+            bail!("git cannot read its `{}`", path_text(unread));
+        }
+        Ok(sources)
     }
 
     /// The files of the base.

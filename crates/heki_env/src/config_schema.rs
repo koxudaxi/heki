@@ -158,6 +158,7 @@ mod tests {
         "guarded-by",
         "importers",
         "layers",
+        "independent",
         "python",
         "reason",
         "effects",

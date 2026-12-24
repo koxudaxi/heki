@@ -504,7 +504,7 @@ fn a_directory_that_moves_a_module_between_layers_stays_out() {
         .write("backend/helper.py", "")
         .write("frontend.py", "")
         .write("other/worker.py", "");
-    for (layer, change) in [
+    for (key, layer, change) in [
         (
             "\"*.worker\"",
             Some("names module `backend.worker`, and would not name it as module `worker`"),
@@ -520,19 +520,22 @@ fn a_directory_that_moves_a_module_between_layers_stays_out() {
             ),
         ),
         ("{ modules = [\"backend.worker\", \"worker\"] }", None),
-    ] {
+    ]
+    .into_iter()
+    .flat_map(|(layer, change)| ["layers", "independent"].map(|key| (key, layer, change)))
+    {
         p.write(
             "heki.toml",
-            &format!("[[import-boundaries]]\nname = \"app\"\nlayers = [\"frontend\", {layer}]\n"),
+            &format!("[[import-boundaries]]\nname = \"app\"\n{key} = [\"frontend\", {layer}]\n"),
         );
         let (_, _, err) = p.heki(&["check"]);
         let says = change.map_or("so heki did not follow them: set `src = [\"backend\"]`".to_owned(), |change| {
             format!(
-                "`heki recommend` keeps `backend` out of `src`: `{}` (layers) of the import-boundaries contract `app` {change}\n",
+                "`heki recommend` keeps `backend` out of `src`: `{}` ({key}) of the import-boundaries contract `app` {change}\n",
                 layer.trim_matches('"')
             )
         });
-        assert!(err.contains(&says), "{layer}: {err}");
+        assert!(err.contains(&says), "{key} {layer}: {err}");
     }
 }
 

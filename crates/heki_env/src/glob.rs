@@ -26,7 +26,7 @@ pub enum Error {
 
 /// Whether `\` escapes the next character (as `globset` reads it; a Windows path separator
 /// otherwise).
-const BACKSLASH_ESCAPES: bool = cfg!(not(windows));
+pub(crate) const BACKSLASH_ESCAPES: bool = cfg!(not(windows));
 
 /// A pattern: the globs it stands for, one of which has to match.
 #[derive(Debug, Clone)]
@@ -106,47 +106,67 @@ impl Form {
 /// glob whose matches all start with a dotted head (`pkg.Model.` of `pkg.Model._[!_]*`) is tried
 /// only on the names that start with it, found from the dots of the name: a set compiles its
 /// globs into one automaton, which takes long to build and to run for thousands of globs. Only
-/// the globs without a head go into one set.
+/// the globs without a head go into sets. A glob that several patterns hold is matched once.
 #[derive(Debug)]
 pub struct GlobIndex {
-    /// The globs with a dotted head, by it, each with its number.
-    headed: FxHashMap<Box<str>, Vec<(usize, Form)>>,
-    /// The globs without one.
-    set: GlobSet,
-    /// The number of each glob of `set`.
-    numbers: Vec<usize>,
+    /// The globs with a dotted head, by it, each with its numbers.
+    headed: FxHashMap<Box<str>, Vec<(Vec<usize>, Form)>>,
+    /// The globs without one, [`GLOBS_IN_A_SET`] in each set but the last.
+    sets: Vec<GlobSet>,
+    /// The numbers of each glob of `sets`.
+    numbers: Vec<Vec<usize>>,
 }
 
+/// `globset` refuses a set whose automaton is too large, which some thousands of globs reach.
+const GLOBS_IN_A_SET: usize = 2048;
+
 impl GlobIndex {
-    /// The globs of `patterns` ([`AnyGlob::globs`]), numbered from 0 in their order. The set of
+    /// The globs of `patterns` ([`AnyGlob::globs`]), numbered from 0 in their order. A set of
     /// those without a head can still be too large to build.
     pub fn new<'p>(
         patterns: impl IntoIterator<Item = &'p AnyGlob>,
     ) -> Result<Self, globset::Error> {
-        let mut headed: FxHashMap<Box<str>, Vec<(usize, Form)>> = FxHashMap::default();
-        let mut set = GlobSetBuilder::new();
-        let mut numbers = Vec::new();
+        let mut distinct: Vec<(&Matcher, Vec<usize>)> = Vec::new();
+        let mut places: FxHashMap<&str, usize> = FxHashMap::default();
         let matchers = patterns.into_iter().flat_map(|p| p.matchers.iter());
         for (number, m) in matchers.enumerate() {
+            let place = *places.entry(m.glob.glob()).or_insert_with(|| {
+                distinct.push((m, Vec::new()));
+                distinct.len() - 1
+            });
+            distinct[place].1.push(number);
+        }
+        let mut headed: FxHashMap<Box<str>, Vec<(Vec<usize>, Form)>> = FxHashMap::default();
+        let (mut headless, mut numbers) = (Vec::new(), Vec::new());
+        for (m, numbers_of_glob) in distinct {
             match dotted_head(m.glob.glob()) {
                 Some(head) => {
-                    (headed.entry(head.into()).or_default()).push((number, m.form.clone()))
+                    (headed.entry(head.into()).or_default()).push((numbers_of_glob, m.form.clone()))
                 }
                 None => {
-                    set.add(m.glob.clone());
-                    numbers.push(number);
+                    headless.push(&m.glob);
+                    numbers.push(numbers_of_glob);
                 }
             }
         }
+        let set_of = |globs: &[&Glob]| {
+            let mut set = GlobSetBuilder::new();
+            globs.iter().for_each(|&glob| {
+                set.add(glob.clone());
+            });
+            set.build()
+        };
         Ok(Self {
             headed,
-            set: set.build()?,
+            sets: (headless.chunks(GLOBS_IN_A_SET))
+                .map(set_of)
+                .collect::<Result<_, _>>()?,
             numbers,
         })
     }
 
     pub fn is_empty(&self) -> bool {
-        self.headed.is_empty() && self.set.is_empty()
+        self.headed.is_empty() && self.sets.is_empty()
     }
 
     /// The numbers of the globs matching `name`, ascending.
@@ -155,11 +175,11 @@ impl GlobIndex {
         if !self.headed.is_empty() {
             for (dot, _) in name.match_indices('.') {
                 let globs = self.headed.get(&name[..=dot]).into_iter().flatten();
-                found.extend((globs.filter(|(_, form)| form.is_match(name))).map(|&(n, _)| n));
+                found.extend((globs.filter(|(_, form)| form.is_match(name))).flat_map(|(n, _)| n));
             }
         }
-        if !self.set.is_empty() {
-            found.extend(self.set.matches(name).into_iter().map(|g| self.numbers[g]));
+        for (set, numbers) in self.sets.iter().zip(self.numbers.chunks(GLOBS_IN_A_SET)) {
+            found.extend(set.matches(name).into_iter().flat_map(|g| &numbers[g]));
         }
         found.sort_unstable();
         found
@@ -553,7 +573,7 @@ fn parse<'p>(text: &'p str, at: &mut usize, in_group: bool) -> Option<Vec<Vec<Pi
 
 /// The length of the character class at the start of `rest` (`[a-z]`, `[!a]`, `[]a]`); `None`
 /// when it is not closed.
-fn class_len(rest: &str) -> Option<usize> {
+pub(crate) fn class_len(rest: &str) -> Option<usize> {
     let body = rest[1..].strip_prefix(['!', '^']).unwrap_or(&rest[1..]);
     let body = body.strip_prefix(']').unwrap_or(body);
     let end = body.find(']')?;
@@ -803,7 +823,7 @@ mod tests {
             .map(|text| AnyGlob::new(text).unwrap())
             .collect();
         let index = GlobIndex::new(&patterns).unwrap();
-        assert!(!index.headed.is_empty() && !index.set.is_empty());
+        assert!(!index.headed.is_empty() && !index.sets.is_empty());
         let mut set = GlobSetBuilder::new();
         for glob in patterns.iter().flat_map(AnyGlob::globs) {
             set.add(glob.clone());
@@ -818,6 +838,46 @@ mod tests {
             assert_eq!(index.matches(name), set.matches(name), "{name:?}");
         }
         assert!(GlobIndex::new([]).unwrap().is_empty());
+    }
+
+    /// Each number an index finds is one that the pattern's own matcher finds, for globs that
+    /// repeat, with a head and without, and more of them than one set holds.
+    #[test]
+    fn an_index_finds_what_each_pattern_finds_by_itself() {
+        let texts: Vec<String> = (0..3000)
+            .flat_map(|i| {
+                let n = i % 2500;
+                [
+                    format!("*.m{n}.*"),
+                    format!("pkg.m{n}.?*"),
+                    format!("m{n}*"),
+                ]
+            })
+            .chain(["*", "*.m7.*", "pkg.*", "*", "pkg.*"].map(str::to_owned))
+            .collect();
+        let patterns: Vec<AnyGlob> = (texts.iter())
+            .map(|text| AnyGlob::new(text).unwrap())
+            .collect();
+        let index = GlobIndex::new(&patterns).unwrap();
+        let mut found = 0;
+        for name in [
+            "pkg.m7.a",
+            "pkg.m499.a",
+            "x.m2499.b",
+            "m7",
+            "m2047.a",
+            "pkg.m",
+            "m249",
+            "",
+            "pkg.m2500.a",
+        ] {
+            let expected: Vec<usize> = (0..patterns.len())
+                .filter(|&i| patterns[i].is_match(name))
+                .collect();
+            assert_eq!(index.matches(name), expected, "{name:?}");
+            found += expected.len();
+        }
+        assert!(found > 40, "{found}");
     }
 
     #[test]

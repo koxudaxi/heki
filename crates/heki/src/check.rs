@@ -226,7 +226,7 @@ pub(crate) fn load_and_index(
 }
 
 /// One analysis pass: the project, and what its analysis found.
-struct Analyzed {
+pub(crate) struct Analyzed {
     project: ProjectSources<()>,
     /// Dropped between fix passes and left to the operating system when the final report exits.
     analysis: Option<(ProjectIndex, Vec<ParsedModule>)>,
@@ -242,7 +242,7 @@ struct Analyzed {
     /// The git diff of `--since`, when it is given.
     since: Option<ResolvedSince>,
     /// Whether the run analyzed every Python file of the project ([`analyzes_whole_project`]).
-    whole_project: bool,
+    pub(crate) whole_project: bool,
 }
 
 impl Analyzed {
@@ -255,7 +255,7 @@ impl Analyzed {
     }
 
     /// The run as the base of `--since` is checked.
-    fn run(&self) -> SinceRun<'_> {
+    pub(crate) fn run(&self) -> SinceRun<'_> {
         (&self.project, &self.selection, self.snapshot.as_ref())
     }
 
@@ -498,22 +498,22 @@ fn find(
             heki_rules::unmatched_entries(env, &indexed.index, &indexed.decls, &indexed.selection)
         })
         .transpose()?;
-    let unused_allowances = (indexed.allowance_uses.as_ref()).map(|uses| uses.unused(&env.cfg));
+    let judged = (indexed.allowance_uses.as_ref()).map(|uses| uses.found(&env.cfg));
+    let (unused_allowances, checking_nothing) = judged.unwrap_or_default();
     let unjudged_importers =
         heki_rules::unjudged_importers(env, &indexed.index, &indexed.decls, &indexed.selection)?;
-    let hook_notes = attr_hook_notes(indexed);
+    let files = indexed.project.files.iter();
     let found = Findings {
-        hook_notes,
+        hook_notes: attr_hook_notes(indexed),
         imports: import_candidates(env, &indexed.index, &indexed.decls, whole_project),
         diags,
         withheld,
         unused_allowances,
+        checking_nothing,
         unmatched_entries,
         unjudged_importers,
         missed_roots: None,
-        functions: (indexed.project.files.iter())
-            .map(|f| f.analysis.ir.functions.len())
-            .sum(),
+        functions: files.map(|f| f.analysis.ir.functions.len()).sum(),
     };
     Ok((found, hidden))
 }
@@ -1890,7 +1890,7 @@ fn report(
     let withheld = &analyzed.found.withheld;
     let since = analyzed.since.as_ref().filter(|_| !args.update_baseline);
     let since = since.map(|since| {
-        since.add_wall_changes(&mut notices, [&diags, withheld], analyzed.run(), fmt);
+        since.add_wall_changes(&mut notices, [&diags, withheld], analyzed, args);
         (since, diags.clone())
     });
     let text = matches!(fmt, OutputFormat::Full | OutputFormat::Concise);

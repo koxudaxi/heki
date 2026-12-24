@@ -10,8 +10,8 @@ use super::{
     AccessGroups, Accessed, Allowance, AllowanceKeys, ContractClasses, DelegatedReport,
     Delegations, FunctionMatcher, InsideAllowed, MemberPattern, MergedReports, Named, Overrides,
     References, Sites, UnresolvedMode, allows_own_receiver, attribution, binds_receiver,
-    counts_references, delegated_reports, escaping_for, implemented_within, matched_name,
-    named_protocols, placed_functions, project_classes, targets_call_each_other,
+    counts_references, delegated_reports, escaping_for, implemented_within, initializes_itself,
+    matched_name, named_protocols, placed_functions, project_classes, targets_call_each_other,
 };
 use crate::allowance_uses::AllowanceUses;
 use crate::allowance_uses::par;
@@ -992,6 +992,76 @@ fn add_call_report<'c>(
     );
 }
 
+/// How many definitions the targets of each table written name, by what matches a call of one:
+/// the functions and methods of the project (of `functions`), under the name of a class
+/// inheriting one or of a module importing one too, the classes they construct, and the names
+/// outside the project among those the code calls (`outside`) or, where class statements count,
+/// subclasses.
+pub(crate) fn call_definitions(
+    cx: &CheckContext<'_>,
+    classes: &ContractClasses,
+    (functions, outside): (&[&FuncKey], &FxHashSet<&str>),
+) -> Result<Vec<u64>, RuleConfigError> {
+    let (rules, context) = (&cx.config.call_owners, "call-owners.targets");
+    let mut parsed = Vec::new();
+    for rule in rules {
+        let subclasses = Subclasses::of(rule.subclasses, flags::SUBCLASSES);
+        let texts = call_owner_targets(cx, &rule.targets, context)?;
+        let targets = parse_call_targets(cx, classes, &texts, context, subclasses)?;
+        parsed.push(targets);
+    }
+    let calls = ContractCalls::new(parsed.iter())?;
+    let tables = cx.config.as_written().call_owners.len();
+    let table_of = |contract| cx.config.sources.written("call-owners", contract);
+    let mut named: Vec<FxHashSet<String>> = vec![FxHashSet::default(); tables];
+    let mut name = |matchers: Vec<usize>, definition: &str| {
+        for m in matchers {
+            named[table_of(calls.owners[m].0)].insert(definition.to_owned());
+        }
+    };
+    for key in functions {
+        // No call is of a module body or a lambda, whose names heki makes up.
+        if !last_name(&key.qualname).starts_with('<') {
+            name(calls.functions.matching(key), &key.fqn());
+        }
+    }
+    for (m, matcher) in calls.functions.matchers.iter().enumerate() {
+        (matcher.methods_looked_up()).for_each(|key| name(vec![m], &key.fqn()));
+    }
+    for file in cx.index.files.values() {
+        for bound in file.decls.imports.keys().chain(file.decls.aliases.keys()) {
+            let member = FuncKey {
+                module: file.module_name.clone(),
+                qualname: bound.clone(),
+            };
+            let naming = calls.functions.naming_module_member(&member);
+            let object = || cx.decls.object_named(&member.fqn(), Asker::Tests);
+            let definition = (!naming.is_empty()).then(object);
+            // A target judges a name bound to a function or class of the project alone.
+            if let Some(d) = definition.filter(|d| cx.decls.parameter_names(d).is_some()) {
+                name(naming, &d);
+            }
+        }
+    }
+    for symbol in outside {
+        name(calls.functions.naming_external(symbol), symbol);
+    }
+    for base in cx.decls.outside_bases() {
+        let mut naming = calls.functions.naming_external(base);
+        naming.retain(|&m| {
+            let references = rules[calls.owners[m].0].references.as_deref();
+            counts_references(references) >= References::CallsAndBases
+        });
+        name(naming, base);
+    }
+    for (class, owners) in &calls.constructors {
+        for &(contract, _) in owners {
+            named[table_of(contract)].insert(class.clone());
+        }
+    }
+    Ok(named.iter().map(|names| names.len() as u64).collect())
+}
+
 pub(super) struct CallOwnerRule<'r> {
     /// How a report names the contract ([`heki_env::contract_label`]).
     pub(super) label: String,
@@ -1048,7 +1118,8 @@ pub(crate) fn mut204<'c>(
     let all_classes = project_classes(cx);
     let mut rules = Vec::new();
     let escaping = std::cell::OnceCell::new();
-    for (index, rule) in cx.config.call_owners.iter().enumerate() {
+    let contracts = (cx.config).with_joined("call-owners", |c| &c.call_owners, |r| &r.name);
+    for (index, label, rule) in &contracts {
         let unresolved = UnresolvedMode::named(rule.unresolved.as_deref());
         let context = "call-owners.targets";
         let subclasses = Subclasses::of(rule.subclasses, flags::SUBCLASSES);
@@ -1059,7 +1130,7 @@ pub(crate) fn mut204<'c>(
         let operation = (0..texts.len()).filter(|&t| texts[t].in_operation);
         let guarded = (Arc::clone(&targets.functions), operation.collect());
         rules.push(CallOwnerRule {
-            label: heki_env::contract_label(&rule.name),
+            label: label.clone(),
             targets,
             allowance: Allowance::new(
                 &AllowanceKeys {
@@ -1078,11 +1149,7 @@ pub(crate) fn mut204<'c>(
                 "call-owners.allowed-protocols",
             )?)
             .with_escaping(escaping_for(cx, unresolved.is_strict(), &escaping))
-            .with_marks(AllowanceUses::owner(
-                cx.allowance_uses,
-                "call-owners",
-                index,
-            )),
+            .with_marks(AllowanceUses::owner(cx, "call-owners", *index)),
             note: rule.message.as_deref(),
             unresolved,
             references: counts_references(rule.references.as_deref()),
@@ -1092,6 +1159,7 @@ pub(crate) fn mut204<'c>(
         });
     }
     super::unresolved::mut207(cx, &rules, out);
+    rules.truncate(cx.config.call_owners.len());
     if !calls {
         return Ok(());
     }
@@ -1126,19 +1194,21 @@ pub(crate) fn mut204<'c>(
                 called.filter(|(c, _)| !reference || rules[*c].references.counts(site))
             {
                 let rule = &rules[c];
-                if through_allowed_protocol(cx, &rule.allowance, site)
-                    || (rule.allowance).allows_decorator_call(cx, key, site.span)
-                {
-                    continue;
-                }
+                let owner = cx.index.owner_at(key, site.span);
+                let is_allowed = through_allowed_protocol(cx, &rule.allowance, site)
+                    || (rule.allowance).allows_decorator_call(cx, key, site.span);
                 for group in groups {
-                    let (target, called) = group_texts(cx.decls, &rule.targets, &group, Some(site));
                     let (family_id, family, inside) =
                         families[c].at(cx, &rule.targets, &group, site);
                     let obj = receiver_params(site);
+                    let builds = || initializes_itself(cx, owner, &family, obj);
+                    rule.allowance.marks.judge((cx, "MUT204", key), builds);
+                    if is_allowed {
+                        continue;
+                    }
+                    let (target, called) = group_texts(cx.decls, &rule.targets, &group, Some(site));
                     let looked_up = looked_up_params(cx, site);
                     let allowance = rule.allowance_for(&group);
-                    let owner = cx.index.owner_at(key, site.span);
                     let walk = || {
                         delegated_reports(
                             cx,
@@ -1200,6 +1270,7 @@ pub(crate) fn mut204<'c>(
             }
             for (c, t) in contracts.naming_external(a) {
                 let rule = &rules[c];
+                rule.allowance.marks.judge((cx, "MUT204", key), || false);
                 if (rule.allowance).allows_decorator_call(cx, key, a.span) {
                     continue;
                 }

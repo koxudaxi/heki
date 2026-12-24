@@ -16,7 +16,7 @@ use heki_env::{CACHE_DIR_NAME, HekiConfig};
 use heki_kb::{EnvironmentReads, EnvironmentRows};
 use heki_rules::SummarySnapshot;
 use heki_rules::UnjudgedImporters;
-use heki_rules::allowance_uses::UnusedAllowance;
+use heki_rules::allowance_uses::{Unchecked, UnusedAllowance};
 use heki_rules::project::{
     CatalogInputs, FileError, FileErrorKind, Indexed, ProjectEnv, ProjectOptions, ProjectSources,
 };
@@ -44,7 +44,7 @@ use packed::{decode_frame as decode, encode_frame as encode};
 /// them: raised whenever the header or a stored type changes. [`FORMATS`] lists every version
 /// with the layout of the types it stores, and a test fails until a changed layout comes with a
 /// new version.
-const FORMAT_VERSION: u32 = 22;
+const FORMAT_VERSION: u32 = 23;
 
 /// Every format version with the fingerprint of the serialized layout of the types it stores, one
 /// `<version> <fingerprint>` line each, the current one last.
@@ -92,11 +92,11 @@ pub(crate) struct Findings {
     /// The heuristic reports of exact rules withheld because `lint.heuristic` is off.
     #[serde(with = "heki_diagnostics::stored")]
     pub withheld: Vec<Diagnostic>,
-    /// The allowance entries that allowed no access, when a contract judges its allowances
-    /// (`unused-allowances`).
+    /// The entries that allowed no access, if a contract judges them (`unused-allowances`).
     pub unused_allowances: Option<Vec<UnusedAllowance>>,
-    /// The contract entries that match nothing, when the run judges them
-    /// (`lint.unmatched-contract-entries`).
+    /// The contracts that passed accesses over and judged none, in a run over the whole project.
+    pub checking_nothing: Vec<Unchecked>,
+    /// The entries that match nothing, if judged (`lint.unmatched-contract-entries`).
     pub unmatched_entries: Option<Vec<UnmatchedEntry>>,
     /// The `import-boundaries` contracts whose walks leave importers unjudged.
     pub unjudged_importers: Vec<UnjudgedImporters>,

@@ -599,7 +599,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
                 label: RunLabel::SourceRootDiscovery,
             });
             let (project, generated, decls_after) =
-                under_source_roots(project.with_src(roots.clone()), &current)?;
+                under_source_roots(project.with_src(roots.clone())?, &current)?;
             (project, generated, Some(decls), decls_after)
         }
         None => (project, (generated, walls), None, decls),
@@ -682,7 +682,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
     let verified = verification != block::Additions::default();
     if verified {
         phase("Checking the proposed keys");
-        let mut applied = tried.clone();
+        let mut applied = tried.as_written().clone();
         let named = [&verification.extend_select, &verification.heuristic_of];
         let mut rules_run: Vec<&str> = (named.into_iter().flatten()).map(String::as_str).collect();
         (applied.lint.extend_select).extend(rules_run.iter().map(|&code| code.to_owned()));

@@ -903,6 +903,18 @@ impl State {
         (pubs, errors)
     }
 
+    /// Load the folders again whose contract tables stand for other contracts since the edits
+    /// of an analysis ([`Workspace::contracts_moved`]), adding to what it publishes.
+    fn load_moved_contracts(&mut self, (pubs, errors): &mut (Vec<Publish>, Vec<Log>)) {
+        for i in 0..self.folders.len() {
+            if (self.folders[i].workspace.as_ref()).is_some_and(Workspace::contracts_moved) {
+                let (p, e, _) = self.load(i);
+                pubs.extend(p);
+                errors.extend(e);
+            }
+        }
+    }
+
     /// Files changed on the disk (`workspace/didChangeWatchedFiles`): a folder whose
     /// configuration, summary snapshot, ignore file, or module layout changed is loaded again,
     /// as `heki check --watch` does. In the others, a created or changed file is re-analyzed
@@ -1457,7 +1469,8 @@ impl Backend {
         f: impl FnOnce(&mut State) -> (Vec<Publish>, Vec<Log>) + Send + 'static,
     ) -> ((Vec<Publish>, Vec<Log>), tokio::sync::MutexGuard<'w, ()>) {
         Self::blocking(work, state, move |st| {
-            let out = f(st);
+            let mut out = f(st);
+            st.load_moved_contracts(&mut out);
             st.show_failures(out)
         })
         .await

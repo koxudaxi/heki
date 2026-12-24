@@ -930,7 +930,7 @@
     },
     "call-owners-defaults": {
       "additionalProperties": false,
-      "description": "The value of a key that a table of `call-owners` leaves out. `name`, `targets`, `layers` identify or locate one contract, so a defaults table does not take them.",
+      "description": "The value of a key that a table of `call-owners` leaves out. `name`, `targets`, `layers`, `independent` identify or locate one contract, so a defaults table does not take them.",
       "properties": {
         "allowed-callers": {
           "default": [],
@@ -2525,7 +2525,7 @@
     },
     "effect-boundaries-defaults": {
       "additionalProperties": false,
-      "description": "The value of a key that a table of `effect-boundaries` leaves out. `name`, `targets`, `layers` identify or locate one contract, so a defaults table does not take them.",
+      "description": "The value of a key that a table of `effect-boundaries` leaves out. `name`, `targets`, `layers`, `independent` identify or locate one contract, so a defaults table does not take them.",
       "properties": {
         "allow-calls": {
           "default": [],
@@ -4346,6 +4346,36 @@
             },
             "type": "array"
           },
+          "independent": {
+            "description": "Modules that are independent of each other: a module of an entry imports none of another\nentry. It is written without the keys that `layers` excludes, and without `layers`.",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "The module patterns of one layer.",
+                  "properties": {
+                    "modules": {
+                      "description": "Module names and globs. An `@name` entry stands for the entries of a group.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "minItems": 1,
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "modules"
+                  ],
+                  "type": "object"
+                }
+              ],
+              "description": "A layer, or one entry of `independent`: a module pattern, or a table of the module patterns\nwhose modules are one layer. An `@name` entry is one layer too, the entries of the group."
+            },
+            "type": "array"
+          },
           "layers": {
             "description": "Layers of modules, the top one first: a module of a layer may import its own layer and\nthe lower ones, not a higher one. It is written without `importers`, `forbid-imports`,\n`entry-packages`, and `relative-imports`.",
             "items": {
@@ -4372,7 +4402,7 @@
                   "type": "object"
                 }
               ],
-              "description": "A layer: a module pattern, or a table of the module patterns whose modules are one layer. An\n`@name` entry is one layer too, the entries of the group."
+              "description": "A layer, or one entry of `independent`: a module pattern, or a table of the module patterns\nwhose modules are one layer. An `@name` entry is one layer too, the entries of the group."
             },
             "type": "array"
           },
@@ -4457,7 +4487,7 @@
     },
     "import-boundaries-defaults": {
       "additionalProperties": false,
-      "description": "The value of a key that a table of `import-boundaries` leaves out. `name`, `targets`, `layers` identify or locate one contract, so a defaults table does not take them.",
+      "description": "The value of a key that a table of `import-boundaries` leaves out. `name`, `targets`, `layers`, `independent` identify or locate one contract, so a defaults table does not take them.",
       "properties": {
         "allow-imports": {
           "default": [],
@@ -4913,7 +4943,7 @@
     },
     "invalidation-defaults": {
       "additionalProperties": false,
-      "description": "The value of a key that a table of `invalidation` leaves out. `name`, `targets`, `layers` identify or locate one contract, so a defaults table does not take them.",
+      "description": "The value of a key that a table of `invalidation` leaves out. `name`, `targets`, `layers`, `independent` identify or locate one contract, so a defaults table does not take them.",
       "properties": {
         "allowed-writers": {
           "default": [],
@@ -6117,7 +6147,7 @@
     },
     "read-owners-defaults": {
       "additionalProperties": false,
-      "description": "The value of a key that a table of `read-owners` leaves out. `name`, `targets`, `layers` identify or locate one contract, so a defaults table does not take them.",
+      "description": "The value of a key that a table of `read-owners` leaves out. `name`, `targets`, `layers`, `independent` identify or locate one contract, so a defaults table does not take them.",
       "properties": {
         "allowed-protocols": {
           "default": [],
@@ -6518,7 +6548,7 @@
     },
     "readonly-returns-defaults": {
       "additionalProperties": false,
-      "description": "The value of a key that a table of `readonly-returns` leaves out. `name`, `targets`, `layers` identify or locate one contract, so a defaults table does not take them.",
+      "description": "The value of a key that a table of `readonly-returns` leaves out. `name`, `targets`, `layers`, `independent` identify or locate one contract, so a defaults table does not take them.",
       "properties": {
         "baseline": {
           "default": "allow",
@@ -6841,7 +6871,7 @@
     },
     "walk-mirrors-defaults": {
       "additionalProperties": false,
-      "description": "The value of a key that a table of `walk-mirrors` leaves out. `name`, `targets`, `layers` identify or locate one contract, so a defaults table does not take them.",
+      "description": "The value of a key that a table of `walk-mirrors` leaves out. `name`, `targets`, `layers`, `independent` identify or locate one contract, so a defaults table does not take them.",
       "properties": {
         "baseline": {
           "default": "allow",
@@ -7630,7 +7660,7 @@
     },
     "write-owners-defaults": {
       "additionalProperties": false,
-      "description": "The value of a key that a table of `write-owners` leaves out. `name`, `targets`, `layers` identify or locate one contract, so a defaults table does not take them.",
+      "description": "The value of a key that a table of `write-owners` leaves out. `name`, `targets`, `layers`, `independent` identify or locate one contract, so a defaults table does not take them.",
       "properties": {
         "allowed-protocols": {
           "default": [],

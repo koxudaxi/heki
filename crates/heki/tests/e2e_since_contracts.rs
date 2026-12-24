@@ -892,6 +892,176 @@ fn contracts_with_one_name_are_compared_one_by_one() {
     }
 }
 
+/// One contract for the state of each package of `org`.
+const DOMAINS: &str = "\
+[[write-owners]]
+name = \"domain-state\"
+targets = [\"org.{domain}.model.State.*\"]
+allowed-writers = [\"org.{domain}.store.*\"]
+";
+
+/// The package `org.<name>` with the state `id`, and a command of that state that writes it past
+/// the store of the package.
+fn add_domain(r: &Repo, name: &str, id: &str) {
+    let command = format!(
+        "from org.{name}.model import State\n\n\ndef run(state: State) -> None:\n    state.value = 1\n"
+    );
+    let model = format!("class State:\n    \"\"\"The state of {id}.\"\"\"\n\n    value = 0\n");
+    r.edit(&[
+        (&format!("org/{name}/model.py"), &model),
+        (&format!("cli/{id}.py"), &command),
+    ]);
+}
+
+/// The contracts of a table with a name are those of the packages each side has: a package that
+/// comes, goes or is renamed is no reason to show the reports of another one, or its own again.
+#[test]
+fn a_package_that_comes_goes_or_is_renamed_leaves_the_reports_of_the_others_old() {
+    let r = Repo::new("domains", &[("heki.toml", DOMAINS)]);
+    for name in ["billing", "orders", "stock"] {
+        add_domain(&r, name, name);
+    }
+    r.commit("packages");
+    // A changed file that is no Python file has the contracts of the ref read, as written there.
+    r.edit(&[("README.md", "A shop.\n")]);
+    let old = "note: 3 report(s) were there at `HEAD` and do not fail this run";
+    assert!(r.passes(&[]).contains(old));
+    assert!(r.passes(&["--deny-wall-changes"]).contains(old));
+    std::fs::remove_dir_all(r.0.dir.join("org/orders")).unwrap();
+    std::fs::remove_file(r.0.dir.join("cli/orders.py")).unwrap();
+    r.git(&["mv", "org/billing", "org/accounts"]);
+    add_domain(&r, "accounts", "billing");
+    add_domain(&r, "shipping", "shipping");
+    r.git(&["add", "-A"]);
+    let stderr = r.fails_on(&["--deny-wall-changes"], &["cli/shipping.py:5:5: MUT201"]);
+    assert!(
+        stderr.contains("note: 2 report(s) were there at `HEAD`") && !stderr.contains("error:"),
+        "{stderr}"
+    );
+}
+
+/// A contract of a table with a name counts by itself, as contracts written one by one do.
+#[test]
+fn a_write_another_package_guards_now_is_new() {
+    let r = Repo::new("domains_shared", &[("heki.toml", DOMAINS)]);
+    add_domain(&r, "billing", "billing");
+    add_domain(&r, "orders", "orders");
+    r.commit("packages");
+    let model =
+        "from org.billing.model import State as Base\n\n\nclass State(Base):\n    value = 0\n";
+    r.edit(&[("org/orders/model.py", model)]);
+    r.fails_on(&[], &["cli/orders.py:5:5: MUT201"]);
+}
+
+const UNTYPED: &str = "\
+def put(x):
+    x.value = 1
+
+
+def show(x):
+    return x.value
+
+
+def save(x):
+    x.save()
+";
+
+/// An access on an object of unknown class is of the table: a package that sorts first, one that
+/// has the names too, and one that goes leave the reports of it old.
+#[test]
+fn a_report_on_an_object_of_unknown_class_is_of_no_package() {
+    let model = "class State:\n    def __init__(self) -> None:\n        self.value = 0\n\n    def save(self) -> None:\n        print(self)\n";
+    let old = "note: 3 report(s) were there at `HEAD` and do not fail this run";
+    for mode in ["unique", "report"] {
+        let tables = [
+            ("write", "writers", "value"),
+            ("read", "readers", "value"),
+            ("call", "callers", "save"),
+        ];
+        let tables = tables.map(|(kind, who, member)| {
+            format!(
+                "[[{kind}-owners]]\nname = \"{kind}\"\ntargets = [\"org.{{domain}}.model.State.{member}\"]\nallowed-{who} = [\"org.{{domain}}.model.State.*\"]\nunresolved = \"{mode}\"\n"
+            )
+        });
+        let r = Repo::new(
+            &format!("no_package_{mode}"),
+            &[
+                ("heki.toml", &tables.concat()),
+                ("org/c/model.py", model),
+                ("app.py", UNTYPED),
+            ],
+        );
+        r.edit(&[("org/b/model.py", model)]);
+        assert!(r.passes(&[]).contains(old), "{mode}");
+        r.commit("a second package");
+        r.edit(&[("org/a/other.py", "X = 1\n")]);
+        assert!(r.passes(&[]).contains(old), "{mode}");
+        std::fs::remove_dir_all(r.0.dir.join("org/b")).unwrap();
+        assert!(r.passes(&[]).contains(old), "{mode}");
+        let more = format!("{UNTYPED}\n\ndef drop(x):\n    x.value = 2\n");
+        r.edit(&[("app.py", &more)]);
+        r.fails_on(&[], &["app.py:14:5: MUT205"]);
+    }
+}
+
+/// An entry of `independent` without the name is of no package either, whatever its modules import.
+#[test]
+fn an_import_of_an_entry_without_the_name_is_of_no_package() {
+    let apart = "[[import-boundaries]]\nname = \"apart\"\nindependent = [\"org.{domain}.*\", \"tools.*\"]\nunresolved = \"report\"\n";
+    let load = "def load(name: str) -> object:\n    return __import__(name)\n";
+    let r = Repo::new(
+        "no_package_imports",
+        &[
+            ("heki.toml", apart),
+            ("org/b/x.py", "import tools.t\n"),
+            ("tools/t.py", "import org.b.x\n"),
+            ("tools/u.py", load),
+        ],
+    );
+    r.edit(&[("org/a/other.py", "X = 1\n")]);
+    let old = "note: 3 report(s) were there at `HEAD` and do not fail this run";
+    assert!(r.passes(&[]).contains(old));
+    r.edit(&[
+        ("org/a/other.py", "import tools.t\n"),
+        ("tools/t.py", "import org.b.x\nimport org.a.other\n"),
+    ]);
+    r.fails_on(
+        &[],
+        &["org/a/other.py:1:8: IMP201", "tools/t.py:2:8: IMP201"],
+    );
+}
+
+/// A table that stands for two contracts comes before the one that is edited: what each finds in a
+/// report they share is its own.
+#[test]
+fn a_contract_after_a_table_with_a_name_keeps_its_own_count() {
+    let walls = |more: &str| {
+        format!(
+            "{DOMAINS}\n[[write-owners]]\nname = \"orders\"\ntargets = [\"org.orders.model.State.*\"]\nallowed-writers = [\"org.orders.store.*\"{more}]\n"
+        )
+    };
+    let r = Repo::new(
+        "domains_first",
+        &[("heki.toml", &walls(", \"cli.orders._open\""))],
+    );
+    add_domain(&r, "billing", "billing");
+    r.edit(&[
+        (
+            "org/orders/model.py",
+            "from org.billing.model import State as Base\n\n\nclass State(Base):\n    value = 0\n    total = 0\n",
+        ),
+        (
+            "cli/orders.py",
+            "from org.orders.model import State\n\n\ndef _open(state: State) -> None:\n    state.value = 1\n\n\ndef _fill(state: State) -> None:\n    state.total = 1\n    _open(state)\n\n\ndef run(state: State) -> None:\n    _fill(state)\n",
+        ),
+    ])
+    .commit("packages");
+    r.edit(&[("README.md", "A shop.\n")]);
+    r.passes(&[]);
+    r.edit(&[("heki.toml", &walls(""))]);
+    r.fails_on(&[], &["cli/orders.py:14:5: MUT201"]);
+}
+
 /// A run after an edit that only moves lines takes the reports of the file from the judgment an
 /// earlier run kept, for the rules that judge over the whole index.
 #[test]

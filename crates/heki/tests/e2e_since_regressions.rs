@@ -1225,3 +1225,58 @@ fn a_run_names_an_edit_of_each_workspace_and_build_table() {
         );
     }
 }
+
+/// A table with a `{name}` segment is judged at the ref with the domains the ref has: an edit of
+/// the code or of the settings beside it, and a domain the change adds, bring only reports of
+/// their own.
+#[test]
+fn a_table_with_a_name_has_the_domains_of_the_ref() {
+    let model = "class State:\n    value = 0\n";
+    let table = "[[write-owners]]
+name = \"domain-state\"
+targets = [\"org.{domain}.model.State.*\"]
+allowed-writers = [\"org.{domain}.store.*\"]
+";
+    let writes = |domain: &str| {
+        format!(
+            "from org.{domain}.model import State\n\n\ndef put(state: State) -> None:\n    state.value = 1\n"
+        )
+    };
+    let r = Repo::new(
+        "names",
+        &[
+            ("heki.toml", table),
+            ("org/d00/model.py", model),
+            ("org/d01/model.py", model),
+            ("org/d00/store.py", &writes("d01")),
+        ],
+    );
+    r.passes(&[]);
+    r.edit(&[("org/d00/util.py", "x = 1\n")]).passes(&[]);
+    // The old violation moves with the table and stays old.
+    r.edit(&[("heki.toml", &format!("# the domains\n\n{table}"))]);
+    r.passes(&[]);
+    r.edit(&[
+        ("org/d02/model.py", model),
+        ("org/d02/store.py", &writes("d02")),
+    ]);
+    r.passes(&[]);
+    r.edit(&[("org/d01/store.py", &writes("d02"))]);
+    let new = ["org/d01/store.py:5:5: MUT201"];
+    r.fails_on(&[], &new);
+    r.fails_on(LOCKED, &new);
+}
+
+/// A guarded entry whose name has no value fails a run over the changes as it fails a whole one,
+/// though the table stands for no contract and no file changed.
+#[test]
+fn a_table_whose_names_have_no_value_fails_a_run_over_the_changes() {
+    let table = "[[write-owners]]\nname = \"state\"\ntargets = [\"org.{domain}.model.State.*\"]\n";
+    let r = Repo::new("no_values", &[("heki.toml", table), ("app.py", "")]);
+    for args in [&["check"][..], &["check", "--since", "HEAD"]] {
+        let (code, _, err) = r.0.heki(args);
+        assert_eq!(code, 1, "{args:?}: {err}");
+        let told = "`targets` entry `org.{domain}.model.State.*` of write-owners `state` (from heki.toml:3; contract at heki.toml:1) holds `{domain}`, which has no value in the analyzed files";
+        assert!(err.contains(told), "{args:?}: {err}");
+    }
+}

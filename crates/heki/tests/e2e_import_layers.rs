@@ -1,6 +1,7 @@
 //! The `layers` of an `import-boundaries` contract end to end (`IMP201`): a module of a layer
 //! imports its own layer and the lower ones, not a higher one, by a statement or, with `reach`,
-//! through modules in no layer.
+//! through modules in no layer. And its `independent`: a module of an entry imports none of
+//! another entry.
 
 mod common;
 
@@ -107,9 +108,9 @@ impl Graph {
         }
     }
 
-    /// Each module with the modules of higher layers that a chain of imports leads it to through
-    /// modules in no layer, with the imports in functions or without.
-    fn chains(&self, functions: bool) -> BTreeSet<(String, String)> {
+    /// Each module with the modules of layers that its own `forbids` to which a chain of imports
+    /// leads it through modules in no layer, with the imports in functions or without.
+    fn chains(&self, functions: bool, forbids: Forbids) -> BTreeSet<(String, String)> {
         let mut out = BTreeSet::new();
         for (m, (module, layer)) in self.modules.iter().enumerate() {
             let Some(own) = layer else { continue };
@@ -120,7 +121,7 @@ impl Graph {
                 for &(_, to, _) in steps {
                     match self.modules[to].1 {
                         None if seen.insert(to) => queue.push_back(to),
-                        Some(layer) if layer < *own => {
+                        Some(layer) if forbids(*own, layer) => {
                             out.insert((module.clone(), self.modules[to].0.clone()));
                         }
                         _ => {}
@@ -132,41 +133,61 @@ impl Graph {
     }
 }
 
+/// Whether the modules of the first layer may not import those of the second.
+type Forbids = fn(usize, usize) -> bool;
+
 /// Over several graphs of modules, a table of layers gives the reports of the tables it stands
 /// for, one for each layer below the top one. With `reach`, it gives each module of a higher layer
 /// that a module of a layer is led to through modules in no layer, and nothing past a layer.
 #[test]
 fn layers_equal_written_out_boundaries() {
-    let layers =
-        "layers = [\"app.l0.*\", { modules = [\"app.l1.*\"] }, \"app.{l2,gone}.*\", \"@low\"]";
+    list_equals_written_out_boundaries("layers", |own, other| other < own);
+}
+
+/// The same of a table of independent entries, which stands for one table for each entry.
+#[test]
+fn independent_equals_written_out_boundaries() {
+    list_equals_written_out_boundaries("independent", |own, other| other != own);
+}
+
+fn list_equals_written_out_boundaries(key: &str, forbids: Forbids) {
+    let list = format!(
+        "{key} = [\"app.l0.*\", {{ modules = [\"app.l1.*\"] }}, \"app.{{l2,gone}}.*\", \"@low\"]"
+    );
     let groups = "\n[groups]\nlow = [\"app.l3.m0\", \"app.l3.m[12]\"]";
     let unmatched = "\n[lint]\nunmatched-contract-entries = \"ignore\"";
     let mut written = String::new();
-    for k in 1..4 {
-        let above: Vec<String> = (0..k).map(|l| format!("\"app.l{l}.*\"")).collect();
+    for k in 0..4 {
+        let forbidden: Vec<String> = (0..4)
+            .filter(|&l| forbids(k, l))
+            .map(|l| format!("\"app.l{l}.*\""))
+            .collect();
+        if forbidden.is_empty() {
+            continue;
+        }
         written += &format!(
-            "\n[[import-boundaries]]\nname = \"below-{k}\"\nimporters = [\"app.l{k}.*\"]\nforbid-imports = [{}]\n",
-            above.join(", ")
+            "\n[[import-boundaries]]\nname = \"of-{k}\"\nimporters = [\"app.l{k}.*\"]\nforbid-imports = [{}]\n",
+            forbidden.join(", ")
         );
     }
     let mut all = 0;
     for seed in 0..8 {
         let graph = Graph::drawn(seed, 20 + 8 * seed as usize);
-        let p = Project::new("layers_written_out");
+        let p = Project::new(&format!("{key}_written_out"));
         graph.write(&p, seed % 2 == 0);
         p.write("heki.toml", &written);
         let expected = reports(&p);
-        contract(&p, &format!("{layers}{groups}{unmatched}"));
+        contract(&p, &format!("{list}{groups}{unmatched}"));
         assert_eq!(reports(&p), expected, "seed {seed}");
         all += expected.len();
 
         // Without `__init__.py` files, as an import loads those of the packages above too.
-        let p = Project::new("layers_written_out_walks");
+        let p = Project::new(&format!("{key}_written_out_walks"));
         graph.write(&p, false);
         for (reach, functions) in [("all", true), ("import-time", false)] {
             contract(
                 &p,
-                &format!("{layers}\nreach = \"{reach}\"{groups}{unmatched}"),
+                &format!("{list}\nreach = \"{reach}\"{groups}{unmatched}"),
             );
             let found: BTreeSet<(String, String)> = (reports(&p).iter())
                 .map(|report| {
@@ -175,7 +196,8 @@ fn layers_equal_written_out_boundaries() {
                     (path.replace('/', "."), target.to_owned())
                 })
                 .collect();
-            assert_eq!(found, graph.chains(functions), "seed {seed} {reach}");
+            let expected = graph.chains(functions, forbids);
+            assert_eq!(found, expected, "seed {seed} {reach}");
             all += found.len();
         }
     }
@@ -475,11 +497,11 @@ fn layers_refuse_other_keys() {
         ),
         (
             "layers = [\"app.high.*\", {}]",
-            "the table of a layer takes `modules`",
+            "a table of modules takes `modules`",
         ),
         (
             "layers = [\"app.high.*\", { modules = [\"app\"], names = [\"x\"] }]",
-            "unknown key `names` in the table of a layer, which takes `modules`",
+            "unknown key `names` in a table of modules, which takes `modules`",
         ),
         (
             "layers = [\"app.high.*\", 3]",
@@ -780,47 +802,49 @@ fn an_import_known_by_its_start_enters_a_layer_through_a_module() {
 /// allows each module of one with such a name, and the entries that do are used.
 #[test]
 fn an_import_known_by_its_start_may_be_allowed() {
-    let layers = "layers = [\"*.api\", \"mid.*\", \"low\"]";
-    let load =
-        "import importlib\n\n\ndef load(name):\n    importlib.import_module(\"app.\" + name)\n";
-    let p = layered(
-        "layers_open_allowed",
-        "",
-        &[("app/api.py", ""), ("mid/a.py", ""), ("low.py", load)],
-    );
-    let run_as = |unresolved: &str, allowed: &str| {
-        let keys = format!(
-            "{layers}\nallow-imports = [{allowed}]\nunresolved = \"{unresolved}\"\nunused-allowances = \"error\"\n\n\
-             [lint]\nextend-select = [\"IMP202\"]"
+    for list in ["layers", "independent"] {
+        let layers = format!("{list} = [\"*.api\", \"mid.*\", \"low\"]");
+        let load =
+            "import importlib\n\n\ndef load(name):\n    importlib.import_module(\"app.\" + name)\n";
+        let p = layered(
+            "layers_open_allowed",
+            "",
+            &[("app/api.py", ""), ("mid/a.py", ""), ("low.py", load)],
         );
-        contract(&p, &keys);
-        let (_, out, err) = p.check(&[]);
-        let unused: Vec<String> = (err.lines())
-            .filter(|line| line.contains("allowed no"))
-            .map(|line| line.split('`').nth(3).unwrap().to_owned())
-            .collect();
-        (out.matches("IMP202").count(), unused)
-    };
-    let run = |allowed: &str| run_as("report", allowed);
-    for allowed in [
-        "\"app.api.*\"",
-        "\"app.api\"",
-        "\"*.api\"",
-        "\"app.*\"",
-        "\"<project>\"",
-    ] {
-        assert_eq!(run(allowed), (0, vec![]), "{allowed}");
+        let run_as = |unresolved: &str, allowed: &str| {
+            let keys = format!(
+                "{layers}\nallow-imports = [{allowed}]\nunresolved = \"{unresolved}\"\nunused-allowances = \"error\"\n\n\
+             [lint]\nextend-select = [\"IMP202\"]"
+            );
+            contract(&p, &keys);
+            let (_, out, err) = p.check(&[]);
+            let unused: Vec<String> = (err.lines())
+                .filter(|line| line.contains("allowed no"))
+                .map(|line| line.split('`').nth(3).unwrap().to_owned())
+                .collect();
+            (out.matches("IMP202").count(), unused)
+        };
+        let run = |allowed: &str| run_as("report", allowed);
+        for allowed in [
+            "\"app.api.*\"",
+            "\"app.api\"",
+            "\"*.api\"",
+            "\"app.*\"",
+            "\"<project>\"",
+        ] {
+            assert_eq!(run(allowed), (0, vec![]), "{list} {allowed}");
+        }
+        assert_eq!(run("\"mid.*\""), (1, vec!["mid.*".to_owned()]));
+        // An import the contract would not report needs no entry.
+        assert_eq!(
+            run_as("ignore", "\"app.api\""),
+            (0, vec!["app.api".to_owned()])
+        );
+        // One module is left that no entry allows, and the entry still allows the other.
+        p.write("app/web/api.py", "");
+        assert_eq!(run("\"app.api\""), (1, vec![]));
+        assert_eq!(run("\"app.api\", \"app.web.*\""), (0, vec![]));
     }
-    assert_eq!(run("\"mid.*\""), (1, vec!["mid.*".to_owned()]));
-    // An import the contract would not report needs no entry.
-    assert_eq!(
-        run_as("ignore", "\"app.api\""),
-        (0, vec!["app.api".to_owned()])
-    );
-    // One module is left that no entry allows, and the entry still allows the other.
-    p.write("app/web/api.py", "");
-    assert_eq!(run("\"app.api\""), (1, vec![]));
-    assert_eq!(run("\"app.api\", \"app.web.*\""), (0, vec![]));
 }
 
 /// `from pkg import api` may take a name of the package or the submodule: it may enter the layer
@@ -863,8 +887,8 @@ fn a_name_that_is_no_module_is_in_no_layer() {
     }
 }
 
-/// A module that no analyzed file defines is in the layer its name says where a statement names it
-/// whole. In `from pkg import api` it may be a name of the package.
+/// A module that no analyzed file defines is in the layer, or in the independent entry, its name
+/// says where a statement names it whole. In `from pkg import api` it may be a name of the package.
 #[test]
 fn a_module_left_out_is_in_the_layer_of_its_name() {
     let p = layered(
@@ -876,10 +900,15 @@ fn a_module_left_out_is_in_the_layer_of_its_name() {
             (".hekiignore", "api.py\n"),
         ],
     );
-    for reach in ["statement", "all"] {
+    for (list, reach) in [
+        ("layers", "statement"),
+        ("layers", "all"),
+        ("independent", "statement"),
+        ("independent", "all"),
+    ] {
         contract(
             &p,
-            &format!("layers = [\"*.api\", \"low\"]\nreach = \"{reach}\""),
+            &format!("{list} = [\"*.api\", \"low\"]\nreach = \"{reach}\""),
         );
         for (import, found) in [
             ("import pkg.api", Some("low.py:1 pkg.api")),
@@ -888,7 +917,7 @@ fn a_module_left_out_is_in_the_layer_of_its_name() {
         ] {
             p.write("low.py", &format!("{import}\n"));
             let found = found.map(str::to_owned).into_iter().collect();
-            assert_eq!(reports(&p), found, "{reach}: {import}");
+            assert_eq!(reports(&p), found, "{list}, {reach}: {import}");
         }
     }
 }
@@ -987,4 +1016,221 @@ fn layers_whose_walks_stop_early_warn_once() {
     let warning = "the `import-boundaries` contract `app-layers` judged 663 of its 801 importers \
                    before its walks reached their budget: the 138 left (`a.m397`, ";
     assert!(err.contains(warning), "{err}");
+}
+
+const DOMAINS: &str =
+    "independent = [\"org.d00.*\", { modules = [\"org.d01.*\", \"org.shipping.*\"] }]";
+
+/// Two domains, each with a store that needs its own model, and `store` as the text of the first.
+fn domains(name: &str, keys: &str, store: &str) -> Project {
+    layered(
+        name,
+        keys,
+        &[
+            ("org/d00/store.py", store),
+            ("org/d00/model.py", "class State:\n    pass\n"),
+            (
+                "org/d01/store.py",
+                "import org.d01.model\nimport org.shipping.box\nimport org.shared\n",
+            ),
+            ("org/d01/model.py", "class State:\n    pass\n"),
+            ("org/d01/api.py", "from org.d01.model import State\n"),
+            ("org/shipping/box.py", "import org.d01.store\n"),
+            ("org/shared.py", "import json\n"),
+        ],
+    )
+}
+
+/// An import of another entry's module names both entries, in either order of the list.
+#[test]
+fn independent_entries_may_not_import_each_other() {
+    let p = domains(
+        "independent_order",
+        DOMAINS,
+        "import org.d00.model\nfrom org.d01.model import State\n",
+    );
+    p.write("org/d01/more.py", "import org.d00.model\n");
+    let (code, out, err) = p.check(&["--output-format", "full"]);
+    assert_eq!(code, 1, "{err}");
+    for text in [
+        "org/d00/store.py:2:27: IMP201 (import-boundary-violation) [error] `<module>` imports `org.d01.model.State` while `org.d00.store` loads, in `org.d01.*`, which is independent of `org.d00.*`, a forbidden import of `app-layers`",
+        "`<module>` imports `org.d00.model` while `org.d01.more` loads, in `org.d00.*`, which is independent of `org.d01.*`, a forbidden import of `app-layers`",
+        "= help: import what `allow-imports` lists, or move what both need to a module outside them",
+    ] {
+        assert!(out.contains(text), "{text}\n{out}");
+    }
+    let found = diagnostics(&p, &[]);
+    assert_eq!(found.len(), 2, "{found:#?}");
+    assert_eq!(
+        found[0]["contract_locations"][1]["message"],
+        "`independent` entry `{ modules = [\"org.d01.*\", \"org.shipping.*\"] }`"
+    );
+    // A pair of `exclude` accepts the import.
+    contract(
+        &p,
+        &format!(
+            "{DOMAINS}\nexclude = [{{ importer = \"org.d00.store\", imported = \"org.d01.model\" }}]"
+        ),
+    );
+    assert_eq!(
+        Vec::from_iter(reports(&p)),
+        ["org/d01/more.py:1 org.d00.model"]
+    );
+}
+
+/// The public interface of an entry (`allow-imports`) is free under each `reach`, with what it
+/// loads of its own entry. A chain through code that no entry names is a report.
+#[test]
+fn the_public_interface_of_an_independent_entry_is_free() {
+    for reach in ["statement", "import-time", "all"] {
+        let keys = format!("{DOMAINS}\nallow-imports = [\"org.*.api\"]\nreach = \"{reach}\"");
+        let p = domains("independent_api", &keys, "import org.d01.api\n");
+        let (code, out, err) = p.check(&[]);
+        assert_eq!((code, out.as_str()), (0, ""), "{reach}: {err}");
+        p.write("org/d00/store.py", "import org.shared\n")
+            .write("org/shared.py", "import org.d01.model\n");
+        let expected: &[&str] = match reach {
+            "statement" => &[],
+            _ => &["org/d00/store.py:1 org.d01.model"],
+        };
+        assert_eq!(Vec::from_iter(reports(&p)), expected, "{reach}");
+    }
+    // The import of a module runs the packages above it, which the table then allows too.
+    let packages = |allowed: &str| {
+        let keys = format!("{DOMAINS}\nallow-imports = [{allowed}]\nreach = \"all\"");
+        let p = domains("independent_packages", &keys, "import org.d01.api\n");
+        p.write("org/__init__.py", "")
+            .write("org/d00/__init__.py", "")
+            .write("org/d01/__init__.py", "");
+        reports(&p)
+    };
+    assert_eq!(
+        Vec::from_iter(packages("\"org.*.api\"")),
+        ["org/d00/store.py:1 org.d01"]
+    );
+    assert!(packages("\"org.*.api\", \"org.d00\", \"org.d01\"").is_empty());
+}
+
+/// An import of which heki knows only how the name starts may enter another entry, not the
+/// importer's own.
+#[test]
+fn an_import_that_may_enter_another_independent_entry() {
+    let p = domains(
+        "independent_open",
+        &format!("{DOMAINS}\nunresolved = \"report\"\n\n[lint]\nextend-select = [\"IMP202\"]"),
+        "import importlib\n\n\ndef load(name: str):\n    importlib.import_module(\"org.d01.\" + name)\n    importlib.import_module(\"org.d00.\" + name)\n    importlib.import_module(\"org.shared\" + name)\n",
+    );
+    let found = diagnostics(&p, &[]);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0]["line"], 5);
+    let message = found[0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("which may be a forbidden import of `app-layers`"),
+        "{message}"
+    );
+}
+
+/// What the configuration of `independent` refuses, beside what it shares with `layers`.
+#[test]
+fn an_independent_list_that_says_nothing_is_an_error() {
+    let two = "independent = [\"org.d00.*\", \"org.d01.*\"]";
+    let p = domains("independent_errors", two, "");
+    for (keys, what) in [
+        ("independent = []".to_owned(), "no entry in `independent`"),
+        (
+            "independent = [\"org.*\"]".to_owned(),
+            "heki.toml:3:1: only one entry in `independent`",
+        ),
+        (
+            "independent = [\"org.*\"]".to_owned(),
+            "`independent = [\"pkg.billing.*\", \"pkg.sales.*\"]`",
+        ),
+        (
+            format!("{two}\nlayers = [\"a\", \"b\"]"),
+            "`independent` beside `layers`",
+        ),
+        (
+            format!("{two}\nimporters = [\"org.*\"]"),
+            "`importers` beside `independent`",
+        ),
+        (
+            format!("{two}\nforbid-imports = [\"json\"]"),
+            "`forbid-imports` beside `independent`",
+        ),
+        (
+            format!("{two}\nentry-packages = [\"org.d00\"]"),
+            "`entry-packages` beside `independent`",
+        ),
+        (
+            format!("{two}\nrelative-imports = [\"org.d00.*\"]"),
+            "`relative-imports` beside `independent`",
+        ),
+        (
+            "independent = [\"<stdlib>\", \"org.*\"]".to_owned(),
+            "group `<stdlib>` in import-boundaries.independent",
+        ),
+    ] {
+        contract(&p, &keys);
+        let err = error(&p);
+        assert!(err.contains(what), "{keys}: {err}");
+    }
+    p.write(
+        "heki.toml",
+        &format!("[import-boundaries-defaults]\n{two}\n\n[[import-boundaries]]\nname = \"a\"\n"),
+    );
+    assert!(error(&p).contains("independent"));
+}
+
+/// The entries of `independent` are judged like those of `layers`. A module in two of them is no
+/// other entry's module for either, and its own imports are judged as in both.
+#[test]
+fn an_independent_entry_names_modules_of_its_own() {
+    let p = domains(
+        "independent_entries",
+        "independent = [\"org.d00.*\", \"org.d01.*\", \"org.*.api\", \"org.gone.*\"]",
+        "import org.d01.api\n",
+    );
+    let (code, _, err) = p.check(&[]);
+    assert_eq!(code, 1);
+    let of = "of import-boundaries `app-layers` (from heki.toml:3; contract at heki.toml:1)";
+    for line in [
+        format!(
+            "error: `independent` entry `org.*.api` {of} names `org.d01.api`, which the entry `org.d01.*` holds already: a module has one entry of `independent`\n"
+        ),
+        format!(
+            "error: `independent` entry `org.gone.*` {of} names no module in the analyzed files\n"
+        ),
+    ] {
+        assert!(err.contains(&line), "{line}\n{err}");
+    }
+    p.write("org/d01/more.py", "import org.d01.api\n");
+    assert_eq!(
+        Vec::from_iter(reports(&p)),
+        [
+            "org/d00/store.py:1 org.d01.api",
+            "org/d01/api.py:1 org.d01.model.State"
+        ]
+    );
+}
+
+/// `heki inspect --contracts` counts the modules of each independent entry and those in none, and a
+/// contract without a name is named by its entries.
+#[test]
+fn inspect_counts_the_modules_of_each_independent_entry() {
+    let p = domains("independent_inspect", DOMAINS, "");
+    let (code, out, err) = p.heki(&["inspect", "--contracts"]);
+    assert_eq!(code, 0, "{err}");
+    let listed = "\nIndependent entries of import-boundaries `app-layers`:\n  `org.d00.*`: 2 module(s)\n  `{ modules = [\"org.d01.*\", \"org.shipping.*\"] }`: 4 module(s)\n  in no entry, not judged: 1 module(s) (`org.shared`)\n";
+    assert!(out.contains(listed), "{out}");
+    let (_, out, _) = p.heki(&["inspect", "--contracts", "--output-format", "json"]);
+    let report = serde_json::from_str::<Value>(&out).unwrap()["contracts"][0].clone();
+    assert_eq!(report["independent"][1]["modules"], 4);
+    assert!(report.get("layers").is_none(), "{report}");
+    p.write("heki.toml", &format!("[[import-boundaries]]\n{DOMAINS}\n"))
+        .write("org/d00/store.py", "import org.d01.model\n");
+    let (_, out, _) = p.check(&[]);
+    assert!(
+        out.contains("a forbidden import of `org.d00.* +1`"),
+        "{out}"
+    );
 }

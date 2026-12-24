@@ -500,6 +500,13 @@ impl RuleSelection {
         })
     }
 
+    /// This selection with those of its rules that `codes` names alone.
+    pub(crate) fn only(&self, codes: &[&str]) -> Self {
+        let mut out = self.clone();
+        out.enabled.retain(|code| codes.contains(code));
+        out
+    }
+
     /// What `lint.inline-suppressions` reports.
     pub fn inline_policy(&self) -> &InlinePolicy {
         &self.inline

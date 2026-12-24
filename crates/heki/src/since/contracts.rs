@@ -11,8 +11,9 @@ use std::path::Path;
 /// Contracts, each with whether heki derived its name from the entries of the contract.
 pub(crate) type Named = BTreeSet<(ReportContract, bool)>;
 
-/// The contracts `cfg` declares.
+/// The contracts `cfg` declares: a table that holds names is one.
 pub(crate) fn named(cfg: &HekiConfig) -> Named {
+    let cfg = cfg.as_written();
     heki_rules::contract_names(cfg)
         .map(|(kind, index, name)| {
             let name = name.to_owned();
@@ -71,41 +72,102 @@ pub(super) fn added(then: &HekiConfig, now: &HekiConfig) -> BTreeSet<ReportContr
     new.cloned().collect()
 }
 
-/// A contract with its ordinal: several of a kind may have one name.
-pub(super) type Which = (usize, ReportContract);
-pub(super) type Ordinals = BTreeMap<(&'static str, usize), usize>;
+/// A contract that reports are of.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Which {
+    pub(super) table: ReportContract,
+    /// Of the tables of a kind with one name, which.
+    ordinal: usize,
+    /// Those of the names the table holds, `None` for the whole table and for values the other
+    /// side does not have.
+    values: Option<Vec<String>>,
+}
 
-/// The ordinal of each contract of `cfg`, by kind and place, among those of its kind and name.
-pub(super) fn ordinals(cfg: &HekiConfig) -> Ordinals {
+/// The contracts of a configuration, by kind and place.
+pub(super) type Contracts = BTreeMap<(&'static str, u32), Which>;
+
+/// The tables of `cfg` by kind and place, each with which it is of those that have its name.
+pub(super) fn numbered(
+    cfg: &HekiConfig,
+) -> impl Iterator<Item = ((&'static str, usize), (ReportContract, usize))> {
     let mut named = BTreeMap::new();
-    let ordinals = heki_rules::contract_names(cfg).map(|(kind, index, name)| {
+    heki_rules::contract_names(cfg).map(move |(kind, table, name)| {
         let ordinal = named.entry((kind, name)).or_insert(0);
         *ordinal += 1;
-        ((kind, index), *ordinal)
+        let name = name.to_owned();
+        ((kind, table), (ReportContract { kind, name }, *ordinal))
+    })
+}
+
+/// Each contract that the tables of `cfg` stand for.
+pub(super) fn each(cfg: &HekiConfig) -> Contracts {
+    let mut out = Contracts::new();
+    for ((kind, table), (contract, ordinal)) in numbered(cfg) {
+        let which = |values| Which {
+            table: contract.clone(),
+            ordinal,
+            values,
+        };
+        for place in cfg.sources.made_of(kind, table) {
+            let whole = cfg.sources.whole(kind, place);
+            out.insert((kind, whole as u32), which(None));
+            let values = cfg.sources.values(kind, place).iter();
+            let values = values.map(|(_, value)| value.clone()).collect();
+            out.insert((kind, place as u32), which(Some(values)));
+        }
+    }
+    out
+}
+
+/// The contracts of `then` whose table is one of `now` by `pairs`, under its name there, and those
+/// of `now`. The values of a table that one side lacks count as one contract: a package may have
+/// another name on the other side, and the keys of its reports tell which it is.
+pub(super) fn compared(
+    then: &HekiConfig,
+    now: &HekiConfig,
+    pairs: &BTreeMap<ReportContract, ReportContract>,
+) -> [Contracts; 2] {
+    let mut then = each(then);
+    then.retain(|_, which| {
+        let now = pairs.get(&which.table);
+        now.map(|now| which.table.clone_from(now)).is_some()
     });
-    ordinals.collect()
+    let mut sides = [then, each(now)];
+    let [then, now] = (sides.each_ref()).map(|side| BTreeSet::from_iter(side.values().cloned()));
+    for (side, other) in sides.iter_mut().zip([now, then]) {
+        for which in side.values_mut().filter(|which| !other.contains(*which)) {
+            which.values = None;
+        }
+    }
+    sides
 }
 
 /// What one contract finds by itself, by its keys: the sites, and its reports.
 type Found = (ByKey<Tally>, ByKey<Vec<usize>>);
 type ByKey<T> = BTreeMap<BaselineKey, T>;
 
-/// What each contract of `cfg` finds in `diags`, whatever others find there, and the reports of
-/// none under `None`, by the keys they have in the baseline `keyed_by` gives for each.
+/// What each of `contracts` finds in `diags`, whatever others find there, and the reports of none
+/// under `None`, by the keys they have in the baseline `keyed_by` gives for each.
 pub(super) fn by_contract<'d, 'b>(
-    cfg: &HekiConfig,
-    ordinals: &Ordinals,
+    contracts: &Contracts,
     diags: impl Iterator<Item = (usize, &'d Diagnostic)>,
     keyed_by: impl Fn(&Option<Which>) -> &'b RatchetBaseline,
     key_path: &dyn Fn(&Path) -> String,
 ) -> BTreeMap<Option<Which>, Found> {
     let mut out = BTreeMap::<_, Found>::new();
     for (at, d) in diags {
-        let contracts = heki_rules::contracts_of(cfg, d);
-        let of_none = contracts.is_empty().then_some(None);
-        let contracts = contracts.into_iter().map(Some).chain(of_none);
-        for (contract, of) in contracts.zip(d.contracts.iter().chain([&0])) {
-            let contract = contract.map(|c| (ordinals[&(c.kind, *of as usize)], c));
+        let kind = heki_rules::contract_table_of_rule(&d.rule_code).unwrap_or_default();
+        let mut of_each: BTreeMap<Option<&Which>, Vec<u32>> = BTreeMap::new();
+        if d.contracts.is_empty() {
+            of_each.insert(None, Vec::new());
+        }
+        for &place in &d.contracts {
+            if let Some(which) = contracts.get(&(kind, place)) {
+                of_each.entry(Some(which)).or_default().push(place);
+            }
+        }
+        for (contract, places) in of_each {
+            let contract = contract.cloned();
             let baseline = keyed_by(&contract);
             let by_member = baseline.version.keys_by_code();
             let keys = baseline.keys_of(d, key_path(&d.path));
@@ -114,7 +176,10 @@ pub(super) fn by_contract<'d, 'b>(
                 let reached = (d.reached.get(nth)).filter(|r| by_member && !r.found.is_empty());
                 let all = Some(Tally::of(sites, d.certainty));
                 // `None`: only other contracts of the report find this member.
-                let own = reached.map_or(all, |reached| reached.found.get(of).copied());
+                let own = reached.map_or(all, |reached| {
+                    let found = places.iter().filter_map(|of| reached.found.get(of));
+                    found.max().copied()
+                });
                 let Some(own) = own else { continue };
                 // The message of a report on a suppression comment says how far the comment reaches.
                 if is_suppression_report(&d.rule_code) {

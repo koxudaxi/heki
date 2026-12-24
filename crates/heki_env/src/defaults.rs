@@ -2,16 +2,16 @@
 //! the defaults table, so a configuration of many tables that repeat one value writes it once.
 //!
 //! A table's own key wins, and a list is the table's whole or the default's whole, never both.
-//! `name`, `targets`, and `layers` identify one contract: they cannot be defaulted. The defaults are
-//! folded into the text before the tables are read ([`crate::fold`]), so each reader (a check,
-//! `heki inspect`) sees the effective values. A tool that adds a table to the configuration
-//! (`heki recommend` trying a candidate) takes them through [`with_defaults`].
+//! `name`, `targets`, `layers`, and `independent` identify one contract: they cannot be defaulted.
+//! The defaults are folded into the text before the tables are read ([`crate::fold`]), so each
+//! reader (a check, `heki inspect`) sees the effective values. A tool that adds a table to the
+//! configuration (`heki recommend` trying a candidate) takes them through [`with_defaults`].
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 /// The keys that name one contract of a kind, or say all it judges.
-pub(crate) const NOT_DEFAULTED: [&str; 3] = ["name", "targets", "layers"];
+pub(crate) const NOT_DEFAULTED: [&str; 4] = ["name", "targets", "layers", "independent"];
 
 /// The suffix of a contract key's defaults table: `call-owners-defaults`.
 pub(crate) const SUFFIX: &str = "-defaults";

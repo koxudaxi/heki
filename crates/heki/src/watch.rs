@@ -304,7 +304,7 @@ fn note_not_checked(report: &mut Report, ws: &Workspace, notices: &mut Notices) 
     let imports = heki_rules::project::import_candidates(env, index, decls, true);
     let left = heki_rules::unjudged_importers(env, index, decls, ws.selection())?;
     let unjudged = heki_rules::UnjudgedImporters::messages_for(&left, files(), None);
-    let found = not_checked(env, ws.selection(), files(), &imports, unjudged)?;
+    let found = not_checked(env, ws.selection(), files(), &imports, ([], unjudged))?;
     notices.not_checked(&env.root, found, false, &mut report.said);
     Ok(())
 }
@@ -569,6 +569,10 @@ pub(crate) fn run(args: &CheckArgs, styles: &Stylesheet) -> Result<ExitCode> {
             report.failure = None;
             report.apply(ws, &files, &now_files);
             files = now_files;
+            // The next poll loads the project again, and shows its reports.
+            if ws.reload_cause().is_some() {
+                continue;
+            }
         } else {
             continue;
         }

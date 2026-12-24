@@ -7644,6 +7644,98 @@ fn the_packages_a_contract_names_alone_are_found_in_one_pass() {
     assert_eq!(timed_linear(20_000, 200_000, warned), (1, 1));
 }
 
+/// The contracts of one table share the patterns of its allowances, and thousands of patterns are
+/// matched in several sets: neither the 159 contracts of 160 layers, nor the 40 of as many
+/// independent entries, nor nine thousand patterns of one contract are too many to match together.
+#[test]
+fn many_contracts_with_the_same_allowances_share_their_patterns() {
+    for (key, entries, allowances) in [
+        ("layers", 160, 160),
+        ("independent", 40, 400),
+        ("independent", 2, 9_000),
+    ] {
+        let p = Project::new("bounds_shared_allowances");
+        for entry in 0..entries {
+            p.write(&format!("org/d{entry}/a.py"), "");
+        }
+        let last = allowances - 1;
+        p.write("org/d0/allow3/m.py", "")
+            .write(&format!("org/d0/allow{last}/m.py"), "")
+            .write(
+                &format!("org/d{}/a.py", entries - 1),
+                &format!("import org.d0.a\nimport org.d0.allow3.m\nimport org.d0.allow{last}.m\n"),
+            );
+        let quoted = |count: usize, text: &dyn Fn(usize) -> String| {
+            let all: Vec<String> = (0..count).map(|i| format!("\"{}\"", text(i))).collect();
+            all.join(", ")
+        };
+        p.write(
+            "heki.toml",
+            &format!(
+                "[lint]\nunmatched-contract-entries = \"ignore\"\n\n[[import-boundaries]]\nname = \"domains\"\n{key} = [{}]\nallow-imports = [{}]\n",
+                quoted(entries, &|i| format!("org.d{i}.*")),
+                quoted(allowances, &|i| format!("*.allow{i}.*")),
+            ),
+        );
+        let found = check(&p);
+        let targets: Vec<&Value> = found.iter().map(|d| &d["target"]).collect();
+        assert_eq!(targets, ["org.d0.a"], "{key} {entries} {allowances}");
+    }
+}
+
+/// A name in `independent` stands for an entry of one table for each value, and so in its other
+/// lists: 250 packages are judged as if the table listed them all.
+#[test]
+fn a_name_in_independent_stands_for_many_entries() {
+    let p = Project::new("bounds_named_siblings");
+    let packages = 250;
+    for d in 0..packages {
+        p.write(&format!("org/d{d}/api.py"), "").write(
+            &format!("org/d{d}/store.py"),
+            &format!(
+                "import org.d{0}.api\nimport org.d{0}.store\n",
+                (d + 1) % packages
+            ),
+        );
+    }
+    p.write(
+        "heki.toml",
+        "[[import-boundaries]]\nname = \"domains\"\nindependent = [\"org.{domain}.*\"]\nallow-imports = [\"org.{domain}\", \"org.{domain}.api\"]\nreach = \"all\"\n",
+    );
+    let found = check(&p);
+    assert_eq!(found.len(), packages);
+    assert!(found.iter().all(|d| d["line"] == 2), "{:?}", found[0]);
+}
+
+/// Shared code writes one attribute of 250 packages on objects of unknown class thousands of times:
+/// which of the 250 targets written with its name have a class with it is found once per name, not
+/// for each write.
+#[test]
+fn a_name_that_many_values_have_is_looked_up_once() {
+    let p = Project::new("bounds_named_unique");
+    for d in 0..250 {
+        p.write(
+            &format!("org/d{d}/model.py"),
+            "class State:\n    def __init__(self) -> None:\n        self.value = 0\n",
+        );
+    }
+    let writes = 3000;
+    let shared: String = (0..writes)
+        .map(|i| format!("def put{i}(state) -> None:\n    state.value = {i}\n\n\n"))
+        .collect();
+    p.write("org/shared.py", &shared).write(
+        "heki.toml",
+        "[lint]\nselect = [\"MUT205\"]\n\n[[write-owners]]\nname = \"state\"\ntargets = [\"org.{domain}.model.State.value\"]\nallowed-writers = []\n",
+    );
+    let found = check(&p);
+    assert_eq!(found.len(), writes);
+    assert!(
+        found
+            .iter()
+            .all(|d| d["message"].as_str().unwrap().contains("or 248 more"))
+    );
+}
+
 /// Thousands of references to a `call-owners` target, each a rebinding of one name that a long
 /// chain of phis carries to one use, `last` (with `references`): which values reach a use taking
 /// them is found in one walk of the function, not once per reference (a function twice as long
@@ -13662,6 +13754,34 @@ fn the_layers_of_an_import_contract_share_their_walks() {
     };
     judged(40, &check_linear(modules, |n| shape(20, n / 20)));
     judged(4, &check_linear(modules, |n| shape(n / 4, 4)));
+}
+
+/// A table with a name is a contract for each of many domains, every domain writing its own state
+/// and that of the next: the work grows with the writes, not with the writes of all the domains
+/// for each contract.
+#[test]
+fn a_table_for_each_of_many_domains_grows_with_the_accesses() {
+    let domains = 160;
+    let reported = check_linear(domains, |domains| {
+        let p = Project::new("bounds_contract_names");
+        p.write(
+            "heki.toml",
+            "[lint]\nselect = [\"MUT201\", \"MUT205\", \"IMP201\"]\n\n[[write-owners]]\nname = \"state\"\ntargets = [\"org.{domain}.model.State.*\"]\nallowed-writers = [\"org.{domain}.store.*\"]\n\n[[import-boundaries]]\nname = \"stack\"\nlayers = [\"org.{domain}.store\", \"org.{domain}.model\"]\nreach = \"all\"\n",
+        );
+        for i in 0..domains {
+            let next = (i + 1) % domains;
+            p.write(
+                &format!("org/d{i}/model.py"),
+                "class State:\n    def __init__(self) -> None:\n        self.total = 0\n",
+            )
+            .write(
+                &format!("org/d{i}/store.py"),
+                &format!("from org.d{i}.model import State\nfrom org.d{next}.model import State as Next\n\n\ndef own(state: State) -> None:\n    state.total = 1\n\n\ndef cross(state: Next) -> None:\n    state.total = 1\n"),
+            );
+        }
+        p
+    });
+    assert_eq!(reported.len(), domains, "{reported:#?}");
 }
 
 /// The walks that judge which allowance entries of a contract its importers use share one
@@ -26924,4 +27044,59 @@ fn lookups_of_missing_modules_end_with_their_budget() {
         p
     };
     check_past_budgets(1200, &["heki_rules::project::ignored_imports"], shape);
+}
+
+/// The time `heki inspect --contracts` takes over `files` below a package `pkg` with the contracts
+/// `config`, and whether each contract names one definition.
+fn time_of_counts(
+    name: &str,
+    config: &str,
+    files: impl Iterator<Item = String>,
+) -> (bool, std::time::Duration) {
+    let p = Project::new(name);
+    p.write("heki.toml", config).write("pkg/__init__.py", "");
+    for (i, text) in files.enumerate() {
+        p.write(&format!("pkg/m{i}.py"), &text);
+    }
+    let args = ["inspect", "--contracts", "--output-format", "json"];
+    let (report, took) = common::timed(|| heki_json(&p, &args));
+    let contracts = report["contracts"].as_array().unwrap();
+    let names_one = |c: &Value| c["matched_definitions"] == json!(1);
+    (contracts.iter().all(names_one), took)
+}
+
+/// `n` modules of twenty constants, and a contract guarding a constant of each: the names of the
+/// one module a target names are read, and the modules below a package are found once.
+#[test]
+fn the_module_names_many_contracts_guard_are_counted_in_linear_time() {
+    let constants: String = (0..20).map(|k| format!("A{k} = {k}\n")).collect();
+    let timed = |n: usize| {
+        let config: String = (0..n)
+            .map(|i| format!("[[write-owners]]\nname = \"c{i}\"\ntargets = [\"pkg.m{i}.A0\"]\n\n"))
+            .collect();
+        let files = (0..n).map(|_| constants.clone());
+        time_of_counts(&format!("bounds_count_modules_{n}"), &config, files)
+    };
+    assert_eq!(timed_linear(300, 3_000, timed), (true, true));
+}
+
+/// `n` functions, and a contract over the calls of each: each function is looked up once among the
+/// targets of every contract.
+#[test]
+fn the_functions_many_contracts_guard_are_counted_in_linear_time() {
+    let timed = |n: usize| {
+        let config: String = (0..n)
+            .map(|i| {
+                let target = format!("pkg.m{}.f{i}", i / 100);
+                format!("[[call-owners]]\nname = \"c{i}\"\ntargets = [\"{target}\"]\n\n")
+            })
+            .collect();
+        let files = (0..n / 100).map(|m| {
+            (m * 100..(m + 1) * 100)
+                .map(|k| format!("def f{k}() -> None:\n    pass\n\n\n"))
+                .collect()
+        });
+        time_of_counts(&format!("bounds_count_functions_{n}"), &config, files)
+    };
+    assert_eq!(timed_linear(1_000, 10_000, timed), (true, true));
 }

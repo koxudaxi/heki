@@ -8,15 +8,81 @@
 //! while preserving per-file `Judging::file(...)` cache attribution and `heki check == LSP`
 //! parity.
 
-use super::{Holders, ImportContracts, Imported, Run};
+use super::{Findings, Holders, ImportContracts, Imported, Reach, Run};
 use crate::CheckContext;
 use crate::allowance_uses::Judging;
 use heki_effect::imports::{ImportGraph, ModuleRef, Target};
+use heki_env::HekiConfig;
 use heki_ir::walk::{Answer, Budget, Closure, Visit, reach_breadth_first};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::VecDeque;
 use std::sync::Arc;
+
+/// `config` with the allowing keys of its `import-boundaries` contracts empty.
+pub(super) fn without_allowances(config: &HekiConfig) -> HekiConfig {
+    let mut out = config.clone();
+    for rule in &mut out.import_boundaries {
+        rule.allow_imports.clear();
+        rule.exclude.clear();
+    }
+    out
+}
+
+/// Mark the importer patterns of the `exclude` of each contract that judges its allowances whose
+/// checked importers the contract would report something of with its allowing keys empty
+/// (`bare`): each is judged by that contract once, with the same statements, walk, and module
+/// reads, its reports dropped.
+pub(super) fn mark_exempt_importers(
+    cx: &CheckContext<'_>,
+    contracts: &ImportContracts<'_>,
+    bare: &ImportContracts<'_>,
+    graph: &ImportGraph<'_>,
+    ids: &[u32],
+) {
+    let probed = (contracts.contracts.iter().enumerate())
+        .filter(|&(c, contract)| contract.marks.excluded.is_on() && contracts.exempts_importers(c))
+        .map(|(c, _)| c);
+    let mut dropped = Vec::new();
+    for c in probed {
+        let marks = &contracts.contracts[c].marks.excluded;
+        let budget = graph.budget("import_boundaries");
+        for &m in ids {
+            let _judging = Judging::file(graph.path(m));
+            let importer = graph.name(ModuleRef::Project(m));
+            let exempting: Vec<usize> = (contracts.exempting(importer))
+                .filter(|&(k, _)| k == c)
+                .map(|(_, position)| position)
+                .collect();
+            if exempting.is_empty() || !contracts.importing(importer).contains(&c) {
+                continue;
+            }
+            dropped.clear();
+            let mut run = Run {
+                cx,
+                contracts: bare,
+                graph,
+                out: &mut dropped,
+            };
+            let judged = match bare.contracts[c].reach {
+                Reach::Statement => {
+                    run.statements(c, m);
+                    true
+                }
+                _ => {
+                    let cut_budget = graph.budget("import_cuts");
+                    run.walk(c, m, &budget, Findings::Reported(&cut_budget))
+                }
+            };
+            if bare.contracts[c].module_reads {
+                run.module_reads(c, m);
+            }
+            if !judged || !dropped.is_empty() {
+                exempting.iter().for_each(|&p| marks.set(p));
+            }
+        }
+    }
+}
 
 /// What judges the `allow-imports` entries naming the steps the walks of one contract stop,
 /// past them: the contracts with their allowing keys empty, and the budget those judgments share,

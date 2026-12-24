@@ -317,9 +317,9 @@ struct CheckArgs {
     locked_config: bool,
     /// With `--since`, fail when the change edits the walls REF has: a contract it edits or
     /// removes, any other setting, a baseline entry it adds or lets grow, a pattern of an ignore
-    /// file, the summary snapshot. A contract it adds, with the baseline entries of that
-    /// contract, passes. Whether an edit loosens a wall is for a person to say: run the check
-    /// without the option once the edit is reviewed.
+    /// file, the summary snapshot. It also fails when a contract checks fewer places than at
+    /// REF and more cannot be tied to it. A contract it adds, with its baseline entries, passes.
+    /// Whether an edit loosens a wall is for a person to say: check without it after a review.
     #[arg(
         long,
         requires = "since",

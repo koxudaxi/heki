@@ -1,10 +1,15 @@
 //! The producers of read-only values `MUT202` and `MUT114` follow.
 
+use super::Mut202Fn;
+use crate::contract_view::sites::Noting;
 use crate::{CheckContext, DottedPattern, RuleConfigError, SitesBySpan, last_name};
+use heki_ast::Span;
+use heki_diagnostics::Diagnostic;
 use heki_effect::{CallSite, ContractSharing, EffectSummary, FuncKey, ProjectIndex, func_qualname};
 use heki_env::HekiConfig;
 use heki_ir::{Inst, InstKind, IrFunction};
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::sync::Arc;
 
 /// `readonly-returns` producers from the configuration.
 #[derive(Debug)]
@@ -43,6 +48,33 @@ impl ReadOnlyProducers {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.rules.is_empty()
+    }
+}
+
+impl Mut202Fn<'_> {
+    /// What the function, attribute, or symbol used at `span` shares as a producer
+    /// ([`ReadOnlyProducers::protecting`]), which makes that use a place its contracts check.
+    pub(super) fn declared(
+        &self,
+        (fqn, qualname): (&str, &str),
+        span: Span,
+    ) -> Option<ContractSharing> {
+        let sharing = self.returns.producers.protecting(fqn, qualname)?;
+        if let Some(noting) = Noting::of(self.cx) {
+            for contract in sharing.places(|_| true) {
+                let site = (self.key.fqn(), span);
+                noting.note_places(("MUT202", contract as usize), false, [site]);
+            }
+        }
+        Some(sharing)
+    }
+
+    /// Make `d` the report of a change that breaks `contracts`.
+    pub(super) fn of_contracts(&self, d: &mut Diagnostic, contracts: &Vec<u32>) {
+        d.contracts.clone_from(contracts);
+        if let Some(noting) = Noting::of(self.cx) {
+            noting.note_report(d, Arc::new([(self.key.fqn(), d.span)].into()));
+        }
     }
 }
 

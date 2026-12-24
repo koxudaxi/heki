@@ -460,7 +460,8 @@ would count. When you edit `heki.toml` yourself, the hook goes on with the setti
 until the edit is merged, and a note says which files it did not use. `heki check` without the option
 tries the edit. Give a change of the settings a pull request of its own.
 [`--deny-wall-changes`](adoption.md#a-change-that-edits-its-own-check) in place of `--locked-config`
-fails the run on each edit of the settings, and checks the contracts the change adds.
+fails the run on each edit of the settings and where code leaves a contract with its type
+annotation, and checks the contracts the change adds.
 
 ```sh
 #!/bin/sh

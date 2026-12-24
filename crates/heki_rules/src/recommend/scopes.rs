@@ -80,7 +80,8 @@ fn table_of(modules: &[String], exclude: &[String]) -> FunctionEntry {
     FunctionEntry::Table(Box::new(FunctionTable::of_modules(modules, exclude)))
 }
 
-/// Checks generated contract candidates against [`crate::unmatched::ambiguous_entry`], caching
+/// Checks generated contract candidates against [`crate::unmatched::ambiguous_entry`], and the
+/// names of the entries they inherit against [`heki_env::segments::check`], caching
 /// inherited `*-defaults` results per `(ContractKind, allowed_empty)` so large defaults lists
 /// are scanned at most once per shape instead of once per candidate.
 pub(super) struct AmbiguityFilter<'a> {
@@ -99,7 +100,8 @@ impl<'a> AmbiguityFilter<'a> {
     }
 
     /// Whether the `*-defaults` entries inherited by a `kind` candidate (with `allowed_empty`
-    /// indicating whether the candidate leaves its `allowed-*` list unset) are ambiguous.
+    /// indicating whether the candidate leaves its `allowed-*` list unset) are ambiguous, or
+    /// hold a `{name}`, which the targets of a candidate do not.
     pub(super) fn defaults_ambiguous(&mut self, kind: ContractKind, allowed_empty: bool) -> bool {
         let (cfg, decls) = (self.cfg, self.decls);
         *self
@@ -150,7 +152,8 @@ impl<'a> AmbiguityFilter<'a> {
                             .push(with_defaults(&e, cfg.effect_boundaries_defaults.as_ref()));
                     }
                 }
-                crate::unmatched::ambiguous_entry(&only, decls, None).is_err()
+                heki_env::segments::check(&only).is_err()
+                    || crate::unmatched::ambiguous_entry(&only, decls, None).is_err()
             })
     }
 

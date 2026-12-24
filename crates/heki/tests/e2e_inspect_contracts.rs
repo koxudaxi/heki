@@ -157,9 +157,19 @@ fn the_worked_example_lists_the_entries_that_allow_nothing_name_nothing_or_are_c
         "\
 Contracts of heki.toml: 2 table(s), 10 allowing entry(ies) (1 module(s), 7 named, 2 pattern(s)), judged over the whole project
 
-Contract                      Allowing  Modules  Named  Patterns  Allow nothing  Name nothing  Covered  Baseline sites
-write-owners  `order-status`         8        0      7         1              1             0        6               1
-call-owners   `commit`               2        1      0         1              1             1        0               2
+Contract                      Definitions  Checked  Unresolved  Violations  Baseline sites
+write-owners  `order-status`            1        7           0           1               1
+call-owners   `commit`                  1        3           0           2               2
+
+Definitions: what the contract guards or judges in the analyzed files.
+Checked: the places heki tied to the contract and judged, allowed ones too.
+Unresolved: places that may be of the contract, where heki cannot tell the type of the object, the function called, or the module.
+Violations: the checked places the contract reports now, those of the baseline too.
+Baseline sites: the old violations of the contract that the baseline records.
+
+Contract                      Allowing  Modules  Named  Patterns  Allow nothing  Name nothing  Covered
+write-owners  `order-status`         8        0      7         1              1             0        6
+call-owners   `commit`               2        1      0         1              1             1        0
 
 Allowing: the entries of the allowing keys, groups, included files, and defaults written out.
 Modules: a module or package (`pkg.*`). Named: one function, method, class, or attribute.
@@ -167,7 +177,6 @@ Patterns: other globs (`Store.*`) and tables.
 Allow nothing: allowed no access in this run, as `unused-allowances` judges.
 Name nothing: names nothing in the analyzed files, as `unmatched-contract-entries` judges.
 Covered: another entry of the same list of code names everything it names, so heki reports the same without it.
-Baseline sites: the old violations of the contract that the baseline records.
 Allow nothing, Name nothing, and Covered overlap (a covered entry may allow nothing too): they do not add up.
 
 write-owners `order-status` (heki.toml:1):
@@ -190,7 +199,8 @@ Modules named one function at a time:
         report["total"],
         json!({
             "tables": 2, "allowing": 10, "modules": 1, "named": 7, "patterns": 2,
-            "allow_nothing": 2, "name_nothing": 1, "covered": 6, "baseline_sites": 3,
+            "allow_nothing": 2, "name_nothing": 1, "covered": 6, "matched_definitions": 2,
+            "checked_sites": 10, "unresolved_sites": 0, "violations": 3, "baseline_sites": 3,
         })
     );
     assert_eq!(
@@ -493,17 +503,28 @@ fn every_allowing_key_is_counted_by_what_its_entries_name() {
     // No list of the code an access is judged in: nothing covered.
     assert_eq!(counts("layers")[6], Value::Null);
     assert_eq!(counts("pure")[6], Value::Null);
+    let checked = |name: &str| {
+        let contracts = report["contracts"].as_array().unwrap();
+        let contract = contracts.iter().find(|c| c["name"] == json!(name)).unwrap();
+        contract["checked_sites"].clone()
+    };
+    // Its targets are written only in the model that `build` makes: nothing to announce.
+    assert_eq!(checked("cache"), json!(0));
+    // The four calls of `build`, and its read of `os.environ`.
+    assert_eq!(checked("pure"), json!(5));
+    assert_eq!(checked("pkg.store.build"), json!(0));
     assert_eq!(
         report["total"],
         json!({
             "tables": 7, "allowing": 35, "modules": 9, "named": 15, "patterns": 11,
-            "allow_nothing": 20, "name_nothing": 1, "covered": 11, "baseline_sites": null,
+            "allow_nothing": 20, "name_nothing": 1, "covered": 11, "matched_definitions": 4,
+            "checked_sites": 12, "unresolved_sites": 0, "violations": 0, "baseline_sites": null,
         })
     );
     let (code, out, err) = p.heki(&["inspect", "--contracts"]);
     assert_eq!((code, err.as_str()), (0, ""), "{out}");
     for line in [
-        "readonly-returns   `pkg.store.build`                 0        0      0         0              -             -        -               -",
+        "readonly-returns   `pkg.store.build`                 0        0      0         0              -             -        -",
         r#"  pyproject.toml:5   `pkg.store.build` (named, group `store`, reason "The store builds models."): allows nothing, covered by `pkg.store`"#,
         "  pyproject.toml:15  `pkg.old.*` (pattern): names nothing, allows nothing",
         "  ... and 2 more: `--output-format json` lists every entry",
@@ -523,9 +544,9 @@ fn a_run_over_part_of_the_project_or_without_a_rule_judges_nothing_it_cannot() {
             "\
 Contracts of heki.toml: 2 table(s), 10 allowing entry(ies) (0 module(s), 8 named, 2 pattern(s)), judged over part of the project
 
-Contract                      Allowing  Modules  Named  Patterns  Allow nothing  Name nothing  Covered  Baseline sites
-write-owners  `order-status`         8        0      7         1              -             -        -               -
-call-owners   `commit`               2        0      1         1              -             -        -               -
+Contract                      Allowing  Modules  Named  Patterns  Allow nothing  Name nothing  Covered
+write-owners  `order-status`         8        0      7         1              -             -        -
+call-owners   `commit`               2        0      1         1              -             -        -
 "
         ),
         "{out}"
@@ -554,7 +575,7 @@ call-owners   `commit`               2        0      1         1              - 
     assert_eq!(code, 0, "{out}{err}");
     assert!(
         out.contains(
-            "write-owners  `order-status`         8        0      7         1              -             0        6               -\n"
+            "write-owners  `order-status`         8        0      7         1              -             0        6\n"
         ),
         "{out}"
     );
@@ -670,7 +691,8 @@ fn the_text_shows_the_largest_contracts_and_the_json_every_one() {
     assert_eq!((code, err.as_str()), (0, ""), "{out}");
     for line in [
         "Contracts of heki.toml: 22 table(s), 74 allowing entry(ies) (0 module(s), 63 named, 11 pattern(s)), judged over the whole project",
-        "call-owners  `gone`        11        0      0        11             11            11        0               -",
+        "call-owners  `c00`            1        0           0           0               -",
+        "call-owners  `gone`        11        0      0        11             11            11        0",
         "... and 2 more contract(s): `--output-format json` lists every contract",
         "  ... and 1 more: `--output-format json` lists every entry",
         "  call-owners `c00`: 3 of the 4 functions of `pkg.many`",

@@ -757,6 +757,64 @@ fn three_contracts_added_at_once_pass_with_the_entries_they_record() {
     ]);
 }
 
+/// A table with a name is one contract: a package that comes gives it no edit, and an edit is told
+/// once, whatever packages there are.
+#[test]
+fn a_table_with_a_name_is_compared_as_it_is_written() {
+    let domains = "[[write-owners]]\nname = \"domain-state\"\ntargets = [\"org.{domain}.model.State.*\"]\nallowed-writers = [\"org.{domain}.store.*\"]\n";
+    let state = "class State:\n    value = 0\n";
+    let run = |name: &str| {
+        format!(
+            "from org.{name}.model import State\n\n\ndef run(state: State) -> None:\n    state.value = 1\n"
+        )
+    };
+    let empty = "version = 8\nentries = []\n";
+    let r = Repo::new(
+        "domains",
+        &[
+            ("heki.toml", &format!("{RECORDED}{STATUS}")),
+            ("b.toml", empty),
+            ("org/billing/model.py", state),
+            ("org/orders/model.py", state),
+            ("cli/orders.py", &run("orders")),
+            ("cli/any.py", "def run(state):\n    state.value = 1\n"),
+        ],
+    );
+    // The table and the entries of its contracts are added together.
+    r.edit(&[("heki.toml", &format!("{RECORDED}{STATUS}\n{domains}"))]);
+    let recorded = r.records(&["--record-contract", "domain-state"]);
+    assert_eq!(recorded.len(), 2, "{recorded:?}");
+    let (code, _, stderr) = r.denied(&[]);
+    assert_eq!(code, 0, "{stderr}");
+    r.commit("one contract for each package");
+
+    let before = r.0.read("heki.toml");
+    r.edit(&[("org/stock/model.py", state), ("README.md", "A shop.\n")]);
+    r.passes();
+    r.edit(&[(
+        "heki.toml",
+        &before.replace("{domain}.store.*", "{domain}.*"),
+    )]);
+    r.refuses(&["this change edits the write-owners contract `domain-state` (`allowed-writers`), which `HEAD` checks"]);
+    r.edit(&[("heki.toml", &format!("{RECORDED}{STATUS}"))]);
+    r.refuses(&[
+        "this change removes the write-owners contract `domain-state`, which `HEAD` checks",
+    ]);
+    // The contract of a new package is one of the table, which the ref has.
+    r.edit(&[
+        ("org/stock/model.py", state),
+        ("cli/stock.py", &run("stock")),
+    ]);
+    let entry = |name: &str| {
+        format!(
+            "  {{ rule_code = \"MUT201\", path = \"cli/{name}.py\", qualname = \"run\", target = \"org.{name}.model.State.value\", count = 1, heuristic = 1, contracts = [\"domain-state\"] }},\n"
+        )
+    };
+    let both = [entry("orders"), entry("stock")].concat();
+    r.edit(&[("b.toml", &format!("version = 8\nentries = [\n{both}]\n"))]);
+    r.refuses(&["this change adds the baseline entry cli/stock.py::run MUT201 `org.stock.model.State.value`"]);
+}
+
 /// An entry says of which contracts it is, and the reports of the run say whether that is so.
 #[test]
 fn an_entry_is_of_an_added_contract_only_as_the_run_finds_it() {
@@ -1099,5 +1157,195 @@ fn the_option_goes_with_since_alone() {
     ] {
         let (code, _, stderr) = r.0.heki(args);
         assert_eq!(code, 2, "{args:?}: {stderr}");
+    }
+}
+
+/// Three views that change the status, which another class has too: heki ties a write to `Order` by
+/// the annotation alone.
+const BULK: &str = "\
+from shop.models import Order
+
+
+def ship(order: Order) -> None:
+    order.status = \"shipped\"
+
+
+def hold(order: Order) -> None:
+    order.status = \"held\"
+
+
+def drop(order: Order) -> None:
+    order.status = \"dropped\"
+";
+
+const JOBS: &str = "class Job:\n    status: str = \"new\"\n    value: int = 0\n";
+
+/// What a run says of a contract that checked `had` places and checks `has` now, with `left` ones
+/// it cannot tie and none before.
+fn takes_code_out(contract: &str, [had, has, left]: [u32; 3], fix: &str) -> String {
+    format!(
+        "this change takes code out of the {contract}: it checked {had} place(s) at `HEAD` and checks {has} now, and heki cannot tie {left} to it, 0 at `HEAD`; {fix}, or merge without `--deny-wall-changes` after a look"
+    )
+}
+
+#[test]
+fn code_that_leaves_a_contract_with_its_annotations_is_refused() {
+    let files = [
+        ("heki.toml", STATUS),
+        ("shop/jobs.py", JOBS),
+        ("shop/web/bulk.py", BULK),
+    ];
+    let r = Repo::new("annotations", &files);
+    let untyped = BULK.replace("order: Order", "order");
+    let refused = takes_code_out(
+        "write-owners contract `order-status`",
+        [5, 2, 3],
+        "annotate the objects",
+    );
+    r.edit(&[("shop/web/bulk.py", &untyped)]);
+    r.refuses(&[&refused]);
+    // The edits of settings are told beside it.
+    r.edit(&[
+        ("shop/web/bulk.py", &untyped),
+        ("heki.toml", &format!("exclude = [\"generated\"]\n{STATUS}")),
+    ]);
+    r.refuses(&[
+        "this change edits the setting `exclude` of `HEAD`",
+        &refused,
+    ]);
+    // A run over a part of the project counts nothing.
+    r.edit(&[("shop/web/bulk.py", &untyped)]);
+    r.passes_with(&["shop/web"]);
+}
+
+#[test]
+fn code_that_goes_moves_or_comes_without_a_type_passes() {
+    let files = [
+        ("heki.toml", STATUS),
+        ("shop/jobs.py", JOBS),
+        ("shop/web/bulk.py", BULK),
+    ];
+    let r = Repo::new("other_code", &files);
+    let (head, last) = BULK.split_at(BULK.find("def drop").unwrap());
+    let untyped = last.replace("order: Order", "order");
+    let import = "from shop.models import Order\n\n\n";
+    // A writer goes.
+    r.edit(&[("shop/web/bulk.py", head)]);
+    r.passes();
+    // One heki cannot tie comes.
+    let comes = format!("{BULK}\n\n{}", untyped.replace("drop", "lose"));
+    r.edit(&[("shop/web/bulk.py", &comes)]);
+    r.passes();
+    // One moves to another module.
+    r.edit(&[
+        ("shop/web/bulk.py", head),
+        ("shop/web/single.py", &format!("{import}{last}")),
+    ]);
+    r.passes();
+}
+
+#[test]
+fn a_package_of_a_table_with_a_name_that_loses_its_types_is_refused() {
+    let domains = "[[write-owners]]\nname = \"domain-state\"\ntargets = [\"org.{domain}.model.State.*\"]\nallowed-writers = [\"org.{domain}.store.*\"]\n";
+    let store = |name: &str| {
+        format!(
+            "from org.{name}.model import State\n\n\ndef run(state: State) -> None:\n    state.value = 1\n"
+        )
+    };
+    let state = "class State:\n    value: int = 0\n";
+    let r = Repo::new(
+        "domain_types",
+        &[
+            ("heki.toml", domains),
+            ("shop/jobs.py", JOBS),
+            ("org/billing/model.py", state),
+            ("org/billing/store.py", &store("billing")),
+            ("org/orders/model.py", state),
+            ("org/orders/store.py", &store("orders")),
+        ],
+    );
+    let untyped = store("orders").replace("state: State", "state");
+    r.edit(&[("org/orders/store.py", &untyped)]);
+    r.refuses(&[&takes_code_out(
+        "write-owners contract `domain-state`",
+        [2, 1, 1],
+        "annotate the objects",
+    )]);
+}
+
+/// Two tables of a kind may have one name. Code that comes to one hides nothing that leaves the
+/// other.
+#[test]
+fn tables_with_one_name_are_counted_apart() {
+    let jobs = STATUS
+        .replace("shop.models.Order", "shop.jobs.Job")
+        .replace("shop.store.*", "shop.web.single.*");
+    let r = Repo::new(
+        "one_name",
+        &[
+            ("heki.toml", &format!("{STATUS}\n{jobs}")),
+            ("shop/jobs.py", JOBS),
+            ("shop/web/bulk.py", BULK),
+        ],
+    );
+    let single = BULK
+        .replace("shop.models", "shop.jobs")
+        .replace("Order", "Job");
+    r.edit(&[
+        ("shop/web/bulk.py", &BULK.replace("order: Order", "order")),
+        ("shop/web/single.py", &single),
+    ]);
+    r.refuses(&[&takes_code_out(
+        "write-owners contract `order-status`",
+        [5, 2, 3],
+        "annotate the objects",
+    )]);
+}
+
+#[test]
+fn an_import_heki_cannot_name_any_more_is_refused() {
+    let boundary = "[[import-boundaries]]\nname = \"store-no-web\"\nimporters = [\"shop.store\"]\nforbid-imports = [\"shop.web.*\"]\n";
+    let store = "from shop.jobs import Job\nfrom shop.models import Order\n";
+    let files = [
+        ("heki.toml", boundary),
+        ("shop/jobs.py", JOBS),
+        ("shop/store.py", store),
+    ];
+    let r = Repo::new("computed_import", &files);
+    r.edit(&[(
+        "shop/store.py",
+        "import importlib\n\n\ndef pay(order, name: str) -> None:\n    models = importlib.import_module(name)\n    models.pay(order)\n",
+    )]);
+    let (code, _, stderr) = r.denied(&[]);
+    let refused = takes_code_out(
+        "import-boundaries contract `store-no-web`",
+        [2, 1, 1],
+        "name the modules",
+    );
+    assert!(code == 1 && stderr.contains(&refused), "{stderr}");
+}
+
+/// Without the code of the ref nothing tells what left its contracts, and a project without a
+/// contract has none to tell of.
+#[cfg(unix)]
+#[test]
+fn code_of_the_ref_that_cannot_be_read_is_refused_where_contracts_check_it() {
+    let r = Repo::new("unread_ref", &[("heki.toml", STATUS)]);
+    let link = r.0.dir.join("shop/link.py");
+    for (config, refused) in [(STATUS, true), ("", false)] {
+        r.edit(&[("heki.toml", config)]);
+        std::os::unix::fs::symlink("models.py", &link).unwrap();
+        r.git(&["add", "-A"]);
+        r.git(&["commit", "-q", "--allow-empty", "-m", "a link"]);
+        std::fs::remove_file(&link).unwrap();
+        std::fs::write(&link, "TODO = 1\n").unwrap();
+        let (code, _, stderr) = r.denied(&[]);
+        let said = "error: heki could not count what the contracts of `HEAD` check (the symbolic link `shop/link.py` changed), so it cannot tell what code this change takes out of them";
+        assert_eq!(
+            (code, stderr.contains(said)),
+            (i32::from(refused), refused),
+            "{stderr}"
+        );
+        std::fs::remove_file(&link).unwrap();
     }
 }
