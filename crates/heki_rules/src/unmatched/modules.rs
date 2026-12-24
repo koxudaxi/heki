@@ -4,6 +4,7 @@
 
 use super::{Key, MAX_NAMED, Missing, ProjectNames, Shape, TableOf, UnmatchedEntry};
 use crate::imp_rules::layers::{LAYERS_CONTEXT, Layers};
+use crate::patterns::PartIndex;
 use crate::{CheckContext, NamePart, RuleConfigError, has_glob_syntax, names_module_literally};
 use heki_effect::FileSummary;
 use heki_env::LayerTable;
@@ -31,6 +32,9 @@ pub(super) const PROJECT_MODULES_ONLY: [&str; 3] = [
     "import-boundaries.layers",
     "import-boundaries.relative-imports",
 ];
+
+/// The keys whose modules a contract judges: a package without a file imports nothing.
+pub(super) const OF_FILES: [&str; 2] = ["import-boundaries.importers", LAYERS_CONTEXT];
 
 impl ProjectNames<'_> {
     /// What an entry naming nothing names none of when it names a package that has no code of its
@@ -139,49 +143,50 @@ pub(super) fn nearest_modules<'a>(
 }
 
 /// Add to `found` the entries of `keys` that name a package alone in a key where that leaves
-/// reports out ([`RESTRICTING_KEYS`]): the modules below the package are not named, which a
-/// forgotten `.*` does without a report. An entry is meant when its list names a module below the
-/// package too, or when another key of its contract names `package.*`: both spellings stand side
-/// by side. A selector table says it is meant.
+/// reports out ([`RESTRICTING_KEYS`]): the modules below the package that no other entry of the
+/// list names, which a forgotten `.*` does without a report. An entry is meant when its list
+/// spells a name below the package too, or when another key of its contract names `package.*`:
+/// both spellings stand side by side. A selector table says it is meant.
 pub(super) fn packages_alone(
     cx: &CheckContext<'_>,
     keys: &[Key<'_>],
     names: &ProjectNames<'_>,
     found: &mut Vec<UnmatchedEntry>,
-) {
-    let mut modules: Vec<&str> = names.modules.iter().copied().collect();
-    modules.sort_unstable();
-    let below = |package: &str| {
-        let inside = format!("{package}.");
-        let from = &modules[modules.partition_point(|m| *m < inside.as_str())..];
-        from.partition_point(|m| m.starts_with(&inside))
-    };
-    let mut told: FxHashMap<(&str, &str, String), usize> = FxHashMap::default();
-    for key in keys {
+) -> Result<(), RuleConfigError> {
+    let listed: Vec<Vec<(Option<usize>, String)>> = keys.iter().map(patterns_of).collect();
+    let starred: FxHashSet<(&str, usize, &str)> = (keys.iter().zip(&listed))
+        .flat_map(|(key, listed)| listed.iter().map(move |(_, pattern)| (key, pattern)))
+        .filter_map(|(key, pattern)| Some((key.kind(), key.index, pattern.strip_suffix(".*")?)))
+        .collect();
+    let mut told: FxHashMap<(&str, &str, &str, usize), usize> = FxHashMap::default();
+    for (key, listed) in keys.iter().zip(&listed) {
         if !RESTRICTING_KEYS.contains(&key.context) {
             continue;
         }
-        let listed = patterns_of(key);
-        for (position, package) in &listed {
+        let list = Listed::of(listed, key.context)?;
+        for (position, package) in listed {
             let Some(position) = *position else {
                 continue;
             };
-            let count = below(package);
             let inside = format!("{package}.");
-            let star = format!("{package}.*");
-            let of_contract = |k: &&Key<'_>| (k.kind(), k.index) == (key.kind(), key.index);
-            if count == 0
-                || listed.iter().any(|(_, other)| other.starts_with(&inside))
-                || (keys.iter().filter(of_contract))
-                    .any(|k| patterns_of(k).iter().any(|(_, other)| *other == star))
+            let below = &names.with_file.names()[names.with_file.under(&inside)];
+            if below.is_empty()
+                || list.spells_below(&inside)
+                || starred.contains(&(key.kind(), key.index, package.as_str()))
                 || lacking_code(cx, names, key.context, package).is_some()
             {
                 continue;
             }
+            // The entry itself names none of them.
+            let count = below.iter().filter(|module| !list.names(module)).count();
+            if count == 0 {
+                continue;
+            }
             let (entry, _) = key.entries.iter()[position];
-            let at = *(told.entry((key.context, entry, package.clone()))).or_insert_with(|| {
+            let at = *(told.entry((key.context, entry, package, count))).or_insert_with(|| {
+                let left = (count, count == below.len());
                 let missing = Missing {
-                    selection: Some(alone_text(cx, key, (package, count))),
+                    selection: Some(alone_text(cx, key, package, left)),
                     names_something: true,
                     modules_below: u32::try_from(count).unwrap_or(u32::MAX),
                     ..Missing::new("module".to_owned(), Vec::new())
@@ -190,6 +195,40 @@ pub(super) fn packages_alone(
             });
             found[at].held_by(cx, key, position);
         }
+    }
+    Ok(())
+}
+
+/// The patterns of one key ([`patterns_of`]), to ask what they name together.
+struct Listed<'k> {
+    sorted: Vec<&'k str>,
+    index: PartIndex,
+}
+
+impl<'k> Listed<'k> {
+    fn of(
+        listed: &'k [(Option<usize>, String)],
+        context: &'static str,
+    ) -> Result<Self, RuleConfigError> {
+        let mut sorted: Vec<&str> = listed.iter().map(|(_, text)| text.as_str()).collect();
+        sorted.sort_unstable();
+        // A group, or a pattern that is an error of its own, names no module.
+        let parts: Vec<NamePart> = (sorted.iter())
+            .filter_map(|text| NamePart::new(text, text, context).ok())
+            .collect();
+        let index = PartIndex::new(parts.iter().enumerate(), context)?;
+        Ok(Self { sorted, index })
+    }
+
+    fn spells_below(&self, inside: &str) -> bool {
+        let at = self.sorted.partition_point(|text| *text < inside);
+        (self.sorted.get(at)).is_some_and(|text| text.starts_with(inside))
+    }
+
+    fn names(&self, module: &str) -> bool {
+        let mut naming = Vec::new();
+        self.index.find(module, &mut naming);
+        !naming.is_empty()
     }
 }
 
@@ -234,14 +273,24 @@ pub(super) fn lacking_code(
     names.names_no_code_of_package(cx, package)
 }
 
-/// What an entry of `key` naming `package` alone leaves out, `count` modules, and the ways to
-/// write what is meant.
-fn alone_text(cx: &CheckContext<'_>, key: &Key<'_>, (package, count): (&str, usize)) -> String {
-    let (modules, all) = match count {
-        1 => ("module".to_owned(), "both"),
-        _ => (format!("{count} modules"), "all of them"),
+/// What an entry of `key` naming `package` alone leaves out, `count` modules (`every` module below
+/// it, or those no other entry names), and the ways to write what is meant.
+fn alone_text(
+    cx: &CheckContext<'_>,
+    key: &Key<'_>,
+    package: &str,
+    (count, every): (usize, bool),
+) -> String {
+    let modules = match count {
+        1 => "module".to_owned(),
+        _ => format!("{count} modules"),
     };
-    let star = format!("the {modules} below it: write `{package}.*` for {all}");
+    let (rest, all) = match (every, count) {
+        (true, 1) => ("", "both"),
+        (true, _) => ("", "all of them"),
+        (false, _) => (" that no other entry names", "all below it"),
+    };
+    let star = format!("the {modules} below it{rest}: write `{package}.*` for {all}");
     if cx.decls.module(package).is_none() {
         return format!("names only the package `{package}`, not {star}");
     }
@@ -273,21 +322,24 @@ pub(crate) fn holds_no_code(file: &FileSummary) -> bool {
 }
 
 /// [`judge`] of an `import-boundaries` module pattern: it must match a module of the analyzed
-/// files or a package holding one, as `import` finds a namespace package too, or, where the list
-/// takes names (`takes_names`), name a name a project module binds (`app.billing.Invoice`), as
-/// the import of it reads it, or a glob of the names of one.
+/// files or, where the key names imported modules, a package holding one, as `import` finds a
+/// namespace package too. Where the list takes names (`takes_names`), it may name a name a project
+/// module binds (`app.billing.Invoice`), as the import of it reads it, or a glob of the names of
+/// one.
 pub(super) fn judge_module<'a>(
     cx: &CheckContext<'a>,
     names: &mut ProjectNames<'a>,
     entry: &str,
     (context, takes_names): (&'static str, bool),
 ) -> Result<Option<Missing>, RuleConfigError> {
+    let with_file = OF_FILES.contains(&context);
     let names_some = |names: &ProjectNames<'a>, entry: &str| {
         let part = NamePart::new(entry, entry, context)?;
         let binds = |module: &str, name: &str| {
             has_glob_syntax(name) || cx.decls.module(module).is_some_and(|m| m.may_bind(name))
         };
-        Ok(names.modules.iter().any(|m| part.is_match(m))
+        let mut matching = names.modules.iter().filter(|m| part.is_match(m));
+        Ok(matching.any(|m| !with_file || names.with_file.contains(m))
             || takes_names
                 && (entry.rsplit_once('.')).is_some_and(|(module, name)| {
                     let module = NamePart::new(module, entry, context);
@@ -338,15 +390,13 @@ pub(super) fn modules_in_two_layers(
     names: &ProjectNames<'_>,
     found: &mut Vec<UnmatchedEntry>,
 ) -> Result<(), RuleConfigError> {
-    let mut modules: Vec<&str> = names.modules.iter().copied().collect();
-    modules.sort_unstable();
     for key in keys.iter().filter(|k| k.context == LAYERS_CONTEXT) {
         let Some(layers) = Layers::of(&cx.config.import_boundaries[key.index])? else {
             continue;
         };
         let entries = key.entries.iter();
         let mut told: FxHashSet<(usize, usize)> = FxHashSet::default();
-        for module in &modules {
+        for module in names.with_file.names() {
             let holding = layers.holding(module);
             let Some((&(first, named), others)) = holding.split_first() else {
                 continue;

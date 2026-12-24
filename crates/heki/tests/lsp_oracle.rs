@@ -19709,9 +19709,10 @@ fn steps_entry_packages() -> Vec<Step> {
 
 /// `layers`: a module starts and stops importing one of a higher layer, and with `reach = "all"` a
 /// module in no layer between them gains and loses the import, which changes the report of the
-/// module that no edit touches. A module of a layer between them answers for itself.
+/// module that no edit touches. A module of a layer between them answers for itself. An import of
+/// which heki knows only how the name starts is reported while the higher layer has such a module.
 fn steps_layers() -> Vec<Step> {
-    let layers = "layers = [\"pkg.layer_high\", \"pkg.layer_mid\", \"pkg.layer_low\"]";
+    let layers = "layers = [{ modules = [\"pkg.layer_high\", \"pkg.layer_plugins.*\"] }, \"pkg.layer_mid\", \"pkg.layer_low\"]";
     let config = |reach: &str| {
         format!(
             "{CONFIG}\n[[tool.heki.import-boundaries]]\nname = \"layers\"\n{layers}\nreach = \"{reach}\"\n"
@@ -19765,8 +19766,42 @@ fn steps_layers() -> Vec<Step> {
         )
         .absent(&[("pkg/layer_low.py", "IMP201")]),
         Step::new(
+            "it imports a module of which heki knows only how the name starts",
+            vec![
+                Action::Create("pkg/layer_plugins/__init__.py", String::new()),
+                Action::Configure(
+                    config("statement") + "unresolved = \"report\"\n",
+                ),
+                save(
+                    low,
+                    "import importlib\n\n\ndef load(name):\n    return importlib.import_module(\"pkg.layer_plugins.\" + name)\n",
+                ),
+            ],
+        )
+        .absent(&[("pkg/layer_low.py", "IMP202")]),
+        Step::new(
+            "the higher layer gets a module of such a name",
+            vec![Action::Create("pkg/layer_plugins/a.py", String::new())],
+        )
+        .reported("pkg/layer_low.py", &[(5, "IMP202")]),
+        Step::new(
+            "the module is gone again",
+            vec![Action::Delete("pkg/layer_plugins/a.py")],
+        )
+        .absent(&[("pkg/layer_low.py", "IMP202")]),
+        Step::new(
+            "it comes back, with a syntax error",
+            vec![Action::Create(
+                "pkg/layer_plugins/a.py",
+                "def broken(:\n".to_owned(),
+            )],
+        )
+        .present(&[("pkg/layer_low.py", "IMP202")]),
+        Step::new(
             "the files and the contracts are restored",
             vec![
+                Action::Delete("pkg/layer_plugins/a.py"),
+                Action::Delete("pkg/layer_plugins/__init__.py"),
                 Action::Delete("pkg/layer_low.py"),
                 Action::Delete("pkg/layer_glue.py"),
                 Action::Delete("pkg/layer_mid.py"),

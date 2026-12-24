@@ -1064,6 +1064,68 @@ fn a_bare_package_is_quiet_when_its_modules_are_named_or_it_is_meant() {
     }
 }
 
+/// The modules a package named alone leaves out are those of the files below it that no other entry
+/// of its list names, however that entry is written.
+#[test]
+fn a_bare_package_leaves_out_the_modules_no_other_entry_names() {
+    let both = "the 2 modules below it: write `shop.api.*` for all of them, or";
+    let one =
+        "the module below it that no other entry names: write `shop.api.*` for all below it, or";
+    for (others, left) in [
+        ("shop.db.*", Some(both)),
+        ("shop.*.views", Some(one)),
+        ("shop.*.views\", \"*.admin", None),
+        ("shop.?pi.*", None),
+        ("shop.*", None),
+    ] {
+        for contract in [
+            format!("{NO_DB}importers = [\"shop.api\", \"{others}\"]\nforbid-imports = [\"os\"]\n"),
+            format!(
+                "[[effect-boundaries]]\nname = \"pure\"\nscopes = [\"shop.api\", \"{others}\"]\nforbid = [\"reads-environment\"]\n"
+            ),
+        ] {
+            let p = shop("alone_left_out", "", &contract);
+            let (_, _, stderr) = p.heki(&["check"]);
+            let warned = lines(&stderr, "warning: ");
+            assert_eq!(
+                warned.len(),
+                usize::from(left.is_some()),
+                "{contract}: {stderr}"
+            );
+            if let (Some(left), [line]) = (left, &warned[..]) {
+                assert!(
+                    line.contains(&format!("`shop/api/__init__.py`, not {left}")),
+                    "{line}"
+                );
+            }
+        }
+    }
+    // Each contract has its own list.
+    let of =
+        |importers: &str| format!("{NO_DB}importers = [{importers}]\nforbid-imports = [\"os\"]\n");
+    let two = of("\"shop.api\", \"shop.*.views\"") + "\n" + &of("\"shop.api\"");
+    let (_, _, stderr) = shop("alone_two_lists", "", &two).heki(&["check"]);
+    let warned = lines(&stderr, "warning: ");
+    assert_eq!(warned.len(), 2, "{stderr}");
+    assert!(
+        warned[0].contains(one) && warned[1].contains(both),
+        "{stderr}"
+    );
+    // A package without a file is none of them.
+    let p = Project::new("alone_namespace");
+    p.write("pkg/__init__.py", "X = 1\n")
+        .write("pkg/ns/a.py", "")
+        .write(
+            "heki.toml",
+            "[[import-boundaries]]\nname = \"c\"\nimporters = [\"pkg\"]\nforbid-imports = [\"os\"]\n",
+        );
+    let (_, _, stderr) = p.heki(&["check"]);
+    assert!(
+        stderr.contains("not the module below it: write `pkg.*` for both, or"),
+        "{stderr}"
+    );
+}
+
 /// The reports of a check as `line path module`, sorted.
 fn import_reports(p: &Project) -> Vec<String> {
     let (_, stdout, stderr) = p.heki(&["check", "--output-format", "concise"]);

@@ -7,6 +7,7 @@
 use crate::allowance_uses::{AllowanceUses, Allowing, Contract, contracts};
 use crate::imp_rules::layers::Layers;
 use crate::mut_rules::{FunctionMatcher, Overrides};
+use crate::patterns::ProjectModules;
 use crate::project::ProjectEnv;
 use crate::selection::RuleSelection;
 use crate::unmatched::{UnmatchedEntry, judges_entries_of};
@@ -21,7 +22,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
 use serde::Serialize;
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -415,13 +416,11 @@ fn count_layers(
             modules: 0,
         })
         .collect();
-    let modules = index.files.values().map(|f| f.module_name.as_str());
-    let modules: BTreeSet<&str> = modules.filter(|m| !m.is_empty()).collect();
     let mut outside = Vec::new();
-    for module in modules {
+    for module in ProjectModules::of(index).names() {
         let holding = layers.holding(module);
         if holding.is_empty() {
-            outside.push(module.to_owned());
+            outside.push(module.clone());
         }
         (holding.iter()).for_each(|&(layer, _)| report.layers[layer].modules += 1);
     }

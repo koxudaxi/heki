@@ -1264,7 +1264,7 @@ and applies none of their fixes:
   `exclude` leaves `tests` out). Before, `heki check` said nothing about it. Correct or remove the entry, or
   set `unmatched-contract-entries = "warning"` under `[tool.heki.lint]`.
 - An entry that names a package alone, such as `importers = ["shop.api"]`, is a warning when the
-  package has modules below it. Write `shop.api.*` for all of them, or `shop.api.__init__` when only
+  package has modules below it that no other entry of the list names. Write `shop.api.*` for all of them, or `shop.api.__init__` when only
   the package is meant. With `unmatched-contract-entries = "error"` the warning fails the run.
 
 ## Effect snapshots (`MUT103`)

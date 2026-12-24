@@ -10,7 +10,7 @@
 //! store into an instance, the size of the Soundness lane's
 //! proof state, the values `EFF107` follows from a task factory, the walk to the callable a builtin
 //! calls once per item, contracts with many call targets and argument lists, the names offered for
-//! contract entries that match nothing, the mappings a call unpacks, the walk to the uses handing a
+//! contract entries that match nothing, the packages a long list names alone, the mappings a call unpacks, the walk to the uses handing a
 //! reference to a call target on, the locks `EFF109` follows, the thread locks and guarded writes
 //! `EFF117` follows, the shields and re-delivered cancellations `EFF118` follows, the copies a
 //! type test narrows, the tests of flags on the way to the changes of copies chosen under them, the rows of a function table naming thousands of classes, the values class statements pass as bases, the bindings the deque rewrite's
@@ -7617,6 +7617,29 @@ fn modules_like_entries_that_name_none_are_found_under_a_budget() {
     let few = named(200);
     assert!((1..200).contains(&few), "{few}");
     assert_eq!(named(2_000), few);
+}
+
+/// The patterns of a contract are written out of their braces once for all the packages it names
+/// alone, of which each is compared with the others.
+#[test]
+fn the_packages_a_contract_names_alone_are_found_in_one_pass() {
+    let warned = |entries: usize| {
+        let p = Project::new("bounds_packages_alone");
+        p.write("pkg/__init__.py", "X = 1\n").write("pkg/a.py", "");
+        let listed = vec!["\"pkg\""; entries].join(", ");
+        p.write(
+            "heki.toml",
+            &format!(
+                "[[import-boundaries]]\nname = \"alone\"\nimporters = [{listed}]\nforbid-imports = [\"os\"]\n"
+            ),
+        );
+        let start = std::time::Instant::now();
+        let (code, _, stderr) = p.heki(&["check"]);
+        let took = start.elapsed();
+        assert_eq!(code, 0, "{stderr}");
+        (stderr.matches("not the module below it").count(), took)
+    };
+    assert_eq!(timed_linear(2_000, 20_000, warned), (1, 1));
 }
 
 /// Thousands of references to a `call-owners` target, each a rebinding of one name that a long

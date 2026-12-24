@@ -316,7 +316,7 @@ error: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-cach
   `tests` is not analyzed). Neither are entries starting with a standard library module or a
   module the analyzed files import from outside the project. A producer names a function, a
   method, or an attribute of a class. A module pattern names a module of the analyzed files or a package holding one, a namespace package
-  without `__init__.py` included. A name of a module (`pkg.db.Session`) needs the module to bind it, in the lists that take names.
+  without `__init__.py` included. In `importers` and `layers`, whose modules a contract judges, it needs a module with a file. A name of a module (`pkg.db.Session`) needs the module to bind it, in the lists that take names.
 - Only project modules can match the `importers`, `layers`, and `relative-imports` of
   `import-boundaries`, so an entry is judged whatever its first name (`shpo.api.*`), unless that
   name is a glob (`*.api`). An entry for files the run does not analyze (`tests.*` with `tests`
@@ -406,8 +406,9 @@ error: `targets` entry `pkg.model.Field._gone_cache` of write-owners `field-cach
   `forbidden-callers`, `scopes`, `importers`, `layers`, `forbid-imports`, and `relative-imports`:
   ``warning: `importers` entry `shop.api` of import-boundaries `api` (from heki.toml:3; contract at heki.toml:1) names only `shop/api/__init__.py`, not the 2 modules below it: write `shop.api.*` for all of them, or `shop.api.__init__` if only the package is meant``.
   In a list of functions or scopes, `{ modules = ["shop.api"] }` says that only the package is
-  meant. There is no warning when the same list names a module below the package too, or when
-  another key of the contract names `shop.api.*`.
+  meant. The modules that another entry of the list names, such as `shop.*.views`, are not
+  counted, and there is no warning when none is left. There is none either when an entry of the list
+  starts with `shop.api.`, or when another key of the contract names `shop.api.*`.
 - A target naming a submodule of a package (`pkg.api`) names it: an import binds the submodule
   on its package. A namespace package (no `__init__.py`) has no namespace heki reads, so
   `pkg.api` under one names an attribute of a class `pkg`.

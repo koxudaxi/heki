@@ -514,8 +514,8 @@ fn a_module_in_two_layers_is_an_error() {
     assert_eq!(code, 1);
     let of = "error: `layers` entry `app.*` of import-boundaries `app-layers` (from heki.toml:3; contract at heki.toml:1) names";
     assert!(
-        err.contains(&format!("{of} `app.api`, which the layer `app.api.*` holds already: a module has one layer\n"))
-            && err.contains(&format!("{of} `app.service`, which the layer `app.service.*` holds already: a module has one layer\n")),
+        err.contains(&format!("{of} `app.api.views`, which the layer `app.api.*` holds already: a module has one layer\n"))
+            && err.contains(&format!("{of} `app.service.pay`, which the layer `app.service.*` holds already: a module has one layer\n")),
         "{err}"
     );
     assert_eq!(err.matches("holds already").count(), 2, "{err}");
@@ -537,6 +537,44 @@ fn a_module_in_two_layers_is_an_error() {
             && found.contains("app/service/pay.py:1 app.api.views"),
         "{found:?}"
     );
+}
+
+/// A package without a file is no module, so two layers whose patterns share only its name hold no
+/// module together, and a layer or an importer that names nothing else names no module.
+#[test]
+fn a_package_without_a_file_is_in_no_layer() {
+    let keys = "layers = [\"*.api\", \"app.feature.*\"]";
+    let files = [("app/feature/api/views.py", ""), ("web/api.py", "")];
+    let p = layered("layers_namespace", keys, &files);
+    let (code, out, err) = p.check(&[]);
+    assert_eq!((code, out.as_str()), (0, ""), "{err}");
+    assert!(!err.contains("`layers` entry"), "{err}");
+    for (keys, entry) in [
+        ("layers = [\"app.*.api\", \"web.*\"]", "app.*.api"),
+        (
+            "importers = [\"app.feat?re\"]\nforbid-imports = [\"web\"]",
+            "app.feat?re",
+        ),
+    ] {
+        contract(&p, keys);
+        let (code, _, err) = p.check(&[]);
+        assert_eq!(code, 1, "{keys}: {err}");
+        let key = keys.split_once(' ').unwrap().0;
+        assert!(
+            err.contains(&format!("error: `{key}` entry `{entry}` ")),
+            "{err}"
+        );
+        assert!(
+            err.contains(" names no module in the analyzed files"),
+            "{err}"
+        );
+    }
+    // An import can name it.
+    contract(
+        &p,
+        "importers = [\"web.*\"]\nforbid-imports = [\"app.feat?re\"]",
+    );
+    assert_eq!(p.check(&[]).0, 0);
 }
 
 /// The entries of `layers` are judged like those of `importers`, in a table too.
@@ -687,6 +725,45 @@ fn an_import_that_may_enter_a_higher_layer() {
             .all(|m| m.contains("which may be a forbidden import of `app-layers`")),
         "{found:#?}"
     );
+}
+
+/// An import of which heki knows only how the name starts may enter a higher layer where the
+/// project has a module of that layer with such a name, whatever its pattern could match.
+#[test]
+fn an_import_known_by_its_start_enters_a_layer_through_a_module() {
+    let p = layered(
+        "layers_open_heads",
+        "layers = [\"*.api\", \"app.mid.*\", \"app.low.*\"]\nunresolved = \"report\"\n\n[lint]\nextend-select = [\"IMP202\"]",
+        &[
+            ("app/api.py", ""),
+            ("app/mid/a.py", ""),
+            ("app/none.py", ""),
+            // A package without a file, which the pattern of the highest layer matches.
+            ("ext/api/v1.py", ""),
+        ],
+    );
+    let import = |head: &str| {
+        format!(
+            "import importlib\n\n\ndef load(name):\n    importlib.import_module(\"{head}\" + name)\n"
+        )
+    };
+    for (file, head, open) in [
+        ("app/low/b.py", "app.", true),
+        ("app/low/b.py", "app.a", true),
+        ("app/low/b.py", "app.mid.", true),
+        ("app/low/b.py", "app.low.", false),
+        ("app/low/b.py", "app.n", false),
+        ("app/low/b.py", "app.api.", false),
+        ("app/low/b.py", "ext.", false),
+        ("app/low/b.py", "other.", false),
+        ("app/mid/b.py", "app.mid.", false),
+        ("app/mid/b.py", "app.a", true),
+    ] {
+        p.write("app/low/b.py", "").write("app/mid/b.py", "");
+        p.write(file, &import(head));
+        let found = diagnostics(&p, &[]);
+        assert_eq!(found.len(), usize::from(open), "{file} {head}: {found:#?}");
+    }
 }
 
 /// A layer holds modules of the project: a glob of one names no module outside it, for an

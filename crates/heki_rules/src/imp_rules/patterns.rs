@@ -311,7 +311,7 @@ impl ImportPattern {
 }
 
 /// Whether some module whose name starts with `head` may match `part`, a module pattern.
-pub(super) fn may_match_under(part: &NamePart, head: &str) -> bool {
+fn may_match_under(part: &NamePart, head: &str) -> bool {
     match part.glob() {
         None => part.text().len() > head.len() && part.text().starts_with(head),
         Some(_) => {

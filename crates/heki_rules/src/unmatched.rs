@@ -29,7 +29,7 @@ use migration::{
 pub(crate) use migration::{ambiguous_setting, apply_ambiguous_nesting};
 pub(crate) use modules::holds_no_code;
 use modules::{
-    ModuleNames, PROJECT_MODULES_ONLY, judge_module, judge_package, lacking_code,
+    ModuleNames, OF_FILES, PROJECT_MODULES_ONLY, judge_module, judge_package, lacking_code,
     modules_in_two_layers, nearest_modules, packages_alone, unmatched_layer,
 };
 
@@ -39,6 +39,7 @@ use crate::mut_rules::{
     Subclasses, class_set, items_target, named_part, namespace_form, parse_targets,
     project_classes, split_item,
 };
+use crate::patterns::ProjectModules;
 use crate::selection::RuleSelection;
 use crate::selector::{FunctionSelector, TableSelector, Unselected, selected_methods};
 use crate::{
@@ -878,6 +879,8 @@ struct ProjectNames<'a> {
     /// The modules of the analyzed files and the packages holding them, namespace packages
     /// included: what a module pattern may name.
     modules: FxHashSet<&'a str>,
+    /// Those of them that have a file.
+    with_file: ProjectModules,
     /// The packages whose `__init__.py` holds no code ([`holds_no_code`]).
     empty_packages: FxHashSet<&'a str>,
     /// The top-level modules outside the project heki knows the analyzed files to use: those
@@ -1089,6 +1092,7 @@ impl<'a> ProjectNames<'a> {
         Self {
             project_modules,
             modules,
+            with_file: ProjectModules::of(cx.index),
             empty_packages,
             imported_outside,
             outside_calls,
@@ -1499,7 +1503,7 @@ pub(crate) fn unmatched_entries(
             }
         }
     }
-    packages_alone(cx, &keys, &names, &mut found);
+    packages_alone(cx, &keys, &names, &mut found)?;
     modules_in_two_layers(cx, &keys, &names, &mut found)?;
     // A `lambda-parameters` table types the lambdas its passed-to table selects, for every
     // contract: it is judged as that passed-to table, at its own place, whatever rules run.
@@ -2075,10 +2079,8 @@ fn judge<'a>(
             return names.only_called(cx.kb, context, entry);
         }
         Shape::Module
-            if matches!(
-                context,
-                "import-boundaries.importers" | "import-boundaries.layers"
-            ) && let Some(missing) = lacking_code(cx, names, context, entry) =>
+            if OF_FILES.contains(&context)
+                && let Some(missing) = lacking_code(cx, names, context, entry) =>
         {
             return Ok(Some(missing));
         }

@@ -5,11 +5,12 @@
 //! the break, and what lies past one of the same or a lower layer is found by the walk from that
 //! module. Only modules in no layer are walked through.
 
-use super::patterns::{Imported, may_match_under, module_part};
-use crate::patterns::PartIndex;
-use crate::{NamePart, RuleConfigError};
+use super::patterns::{Imported, module_part};
+use crate::patterns::{PartIndex, ProjectModules};
+use crate::{CheckContext, NamePart, RuleConfigError};
+use heki_effect::ProjectIndex;
 use heki_env::ImportBoundaryRule;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 pub(super) const LAYERS: &str = "layers";
 pub(crate) const LAYERS_CONTEXT: &str = "import-boundaries.layers";
@@ -18,6 +19,8 @@ pub(crate) const LAYERS_CONTEXT: &str = "import-boundaries.layers";
 pub(crate) struct Layers {
     index: PartIndex,
     patterns: Vec<LayerPattern>,
+    /// [`Self::tops`].
+    tops: OnceLock<(ProjectModules, Vec<Option<usize>>)>,
 }
 
 struct LayerPattern {
@@ -47,7 +50,19 @@ impl Layers {
         Ok(Some(Self {
             index: PartIndex::new(parts, LAYERS_CONTEXT)?,
             patterns,
+            tops: OnceLock::new(),
         }))
+    }
+
+    /// The modules of the project, and the top layer each is in: made at the first import of which
+    /// heki knows only how the name starts.
+    fn tops(&self, index: &ProjectIndex) -> &(ProjectModules, Vec<Option<usize>>) {
+        self.tops.get_or_init(|| {
+            let modules = ProjectModules::of(index);
+            let top = |module: &String| Some(self.holding(module).first()?.0);
+            let tops = modules.names().iter().map(top).collect();
+            (modules, tops)
+        })
     }
 
     /// The places of the patterns that `module`, a module of the project, matches, in the order
@@ -110,11 +125,11 @@ impl LayerStep {
         self.is_above(top).then_some(top)
     }
 
-    /// Whether a module of a layer above may have a name that starts with `head`.
-    pub(super) fn may_be_above(&self, head: &str) -> bool {
-        (self.layers.patterns.iter())
-            .take_while(|p| p.layer < self.layer)
-            .any(|p| may_match_under(&p.part, head))
+    /// Whether a module of a layer above has a name that starts with `head`.
+    pub(super) fn may_be_above(&self, cx: &CheckContext<'_>, head: &str) -> bool {
+        cx.decls.note_files();
+        let (modules, tops) = self.layers.tops(cx.index);
+        (tops[modules.under(head)].iter().flatten()).any(|&top| top < self.layer)
     }
 
     fn is_above(&self, place: usize) -> bool {

@@ -246,8 +246,13 @@ impl ImportContract<'_> {
     }
 
     /// Whether an import by `by` of a module whose name starts with `head` may be forbidden.
-    fn may_forbid_under(&self, head: &str, by: Option<Importer<'_>>) -> bool {
-        (self.layer.as_ref()).is_some_and(|layer| layer.may_be_above(head))
+    fn may_forbid_under(
+        &self,
+        cx: &CheckContext<'_>,
+        head: &str,
+        by: Option<Importer<'_>>,
+    ) -> bool {
+        (self.layer.as_ref()).is_some_and(|layer| layer.may_be_above(cx, head))
             || (self.forbidden.patterns.iter()).any(|p| !p.exempts(by) && p.may_match_under(head))
     }
 
@@ -837,6 +842,7 @@ impl<'c> ImportContracts<'c> {
     /// Empty when no such import can.
     fn may_break_under(
         &self,
+        cx: &CheckContext<'_>,
         c: usize,
         head: &str,
         absolute: bool,
@@ -855,7 +861,7 @@ impl<'c> ImportContracts<'c> {
             None
         } else if !covering.is_empty() {
             // An open import is reported only with `unresolved = "report"`.
-            let may_break = !contract.forbids() || contract.may_forbid_under(head, by);
+            let may_break = !contract.forbids() || contract.may_forbid_under(cx, head, by);
             if contract.report_unresolved && may_break {
                 covering.iter().for_each(|&p| contract.marks.allowed.set(p));
             }
@@ -863,7 +869,7 @@ impl<'c> ImportContracts<'c> {
         } else if !contract.forbids() {
             Some(Why::NotAllowed)
         } else {
-            (contract.may_forbid_under(head, by)).then_some(Why::Forbidden)
+            (contract.may_forbid_under(cx, head, by)).then_some(Why::Forbidden)
         };
         spelled
             .then_some(Why::Absolute)
@@ -1401,6 +1407,8 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         let one = |module: ModuleRef, i: usize, loading: bool| {
             judge(Imported::of(graph, module).at(site).by(by), i, loading)
         };
+        let under =
+            |head: &str, i: usize| contracts.may_break_under(self.cx, c, head, absolute(i), by);
         match target {
             Target::Module(module) => match one(*module, 0, !walked) {
                 Some(why) => Verdict::Breaks(vec![(graph.name(*module).to_owned(), why)]),
@@ -1467,7 +1475,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                         },
                         Target::Missing(_) => Part::Fine,
                         Target::Under(head) => {
-                            let whys = contracts.may_break_under(c, head, absolute(i), by);
+                            let whys = under(head, i);
                             if whys.is_empty() {
                                 Part::Fine
                             } else {
@@ -1517,7 +1525,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
                 Verdict::Open(OpenImport::AnyOf(names), whys)
             }
             Target::Under(head) => {
-                let whys = contracts.may_break_under(c, head, absolute(0), by);
+                let whys = under(head, 0);
                 if whys.is_empty() {
                     return Verdict::Fine;
                 }
@@ -1526,7 +1534,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
             // A by-name import takes no name, so a forbidden name never breaks; the rest of the
             // contract (a module of `relative-imports` written in full) may.
             Target::Open if site.form.is_by_name() && contract.forbidden.only_names() => {
-                let whys = contracts.may_break_under(c, "", absolute(0), by);
+                let whys = under("", 0);
                 if whys.is_empty() {
                     return Verdict::Fine;
                 }
