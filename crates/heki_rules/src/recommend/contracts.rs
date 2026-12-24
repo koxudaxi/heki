@@ -1399,7 +1399,7 @@ impl<'a> Calls<'a> {
         // Each method's calls, one per call site, by the function making it.
         let mut calls: FxHashMap<&'a FuncKey, Vec<Accesses<'a>>> = FxHashMap::default();
         for file in self.index.files.values() {
-            for site in &file.call_sites {
+            for site in (file.call_sites.iter()).filter(|s| !s.runner.validates()) {
                 for callee in site.project_callees() {
                     let Some((&method, _)) = class_of.get_key_value(&callee.callee) else {
                         continue;

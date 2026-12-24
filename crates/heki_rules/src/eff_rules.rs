@@ -30,7 +30,7 @@ use heki_effect::with_paths;
 use heki_effect::{
     Access, AccessKind, Asker, BlindCall, BoundCallee, BoundaryReport, CallHop, CallSite,
     CallTarget, ClassOwner, ComputedRead, Delivery, EffectSummary, EntryKey, ExternalAccess, Facts,
-    FuncKey, HopGap, MustGap, NewArg, NewCond, NewKind, ReadKind, Runner, SharedState, SiteEffect,
+    FuncKey, HopGap, MustGap, NewArg, NewCond, NewKind, ReadKind, SharedState, SiteEffect,
     SiteMust, TypeCtx, TypedFieldReadSite, TypedFieldWriteSite, Unresolved, UnresolvedAccessSite,
     UnresolvedWriteSite, WriteKind, anchors_call_site, boundary_reports_in, effect_bit,
     func_qualname, initializes_own_self,
@@ -2936,7 +2936,7 @@ impl Place {
     fn below(self, cx: &CheckContext<'_>, site: &CallSite, callee: &FuncKey) -> Self {
         let on = if self.on == On::Process || site.passes_copies() {
             On::Process
-        } else if self.on == On::Thread || site.runner == Runner::Worker {
+        } else if self.on == On::Thread || site.runner.on_worker() {
             On::Thread
         } else {
             On::Caller

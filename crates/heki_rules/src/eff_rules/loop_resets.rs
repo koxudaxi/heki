@@ -8,9 +8,7 @@
 use crate::mut_rules::{CallInst, bind_arguments};
 use crate::{CheckContext, FnSites};
 use heki_effect::guards::loop_bit;
-use heki_effect::{
-    BoundCallee, CallSite, DroppedSlot, InputGuard, KeptSlot, ProjectDecls, Runner, SiteRole,
-};
+use heki_effect::{BoundCallee, CallSite, DroppedSlot, InputGuard, KeptSlot, ProjectDecls};
 use heki_ir::walk::{Budget, Def, FnShape};
 use heki_ir::{BlockId, InstKind, NaturalLoop, VarId};
 use rustc_hash::FxHashMap;
@@ -246,11 +244,10 @@ impl<'s, 'i> LoopResets<'s, 'i> {
     }
 }
 
-/// A call the caller makes itself, at its position: not one a helper or a pool runs, nor a
-/// construction (whose `__init__` gets a new object).
+/// A call that runs at its position, made by the caller or by a model that validates its input: not
+/// one a helper or a pool runs, nor a construction (whose `__init__` gets a new object).
 fn direct(site: &CallSite) -> bool {
-    site.role == SiteRole::Call
-        && site.runner == Runner::Caller
+    site.runs_targets_here()
         && site.handed_callable.is_none()
         && site.constructs.is_none()
         && site.per_item.is_none()

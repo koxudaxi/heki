@@ -30,8 +30,7 @@ use crate::held::{Acquisitions, Change};
 use crate::ownership::Live;
 use crate::resolver::{TypeCtx, Val};
 use crate::{
-    BoundCallee, CallHop, CallSite, EffectGuards, EffectSummary, FuncKey, InputGuard, Runner,
-    SharedChain,
+    BoundCallee, CallHop, CallSite, EffectGuards, EffectSummary, FuncKey, InputGuard, SharedChain,
 };
 use crate::{callgraph, owned_chain};
 use heki_ast::Span;
@@ -338,7 +337,7 @@ pub(crate) fn through_call(
     own_writes: &BTreeMap<u8, BTreeSet<String>>,
     capacities: &crate::capacity::ParamCapacities,
 ) -> Option<(ObjRef, LockAcquire)> {
-    if site.runner == Runner::Worker {
+    if site.runner.on_worker() {
         return None;
     }
     let mapped = lock.through(bc)?;

@@ -237,16 +237,20 @@ opaque_to_layer3 = true
 # The other class methods validating input into a new instance, annotated `-> Self` too
 # (checked in pydantic 2.14.4, `main.py`): `model_validate_json` (JSON text),
 # `model_validate_strings` (a dict of strings), and pydantic 1's `parse_obj`, `parse_raw` and
-# `parse_file`, which pydantic 2 keeps as deprecated methods.
+# `parse_file`, which pydantic 2 keeps as deprecated methods. The first two take no instance of the
+# class, so they always build one. The others call `model_validate`, which a class of the project
+# may define itself.
 [[entries]]
 symbol = "pydantic.BaseModel.model_validate_json"
 effects = []
+builds_receiver = {}
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pydantic.BaseModel.model_validate_strings"
 effects = []
+builds_receiver = {}
 return_type = "Self"
 opaque_to_layer3 = true
 

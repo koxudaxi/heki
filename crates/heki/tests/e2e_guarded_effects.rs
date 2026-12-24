@@ -2650,6 +2650,109 @@ fn lazy_initialization_reset_by_a_helper_in_the_loop() {
     );
 }
 
+/// A model whose validator opens the connection or runs the query opens it again in a loop that
+/// clears it, and so does a call after a model whose validator clears it. Building the model in a
+/// loop that clears nothing does not.
+#[test]
+fn lazy_initialization_reset_around_a_validator() {
+    let models = r#"from pydantic import BaseModel, field_validator
+
+from pkg.conns import dispose, get_conn
+from pkg.meta import columns
+
+
+class Job(BaseModel):
+    id: int
+
+    @field_validator("id")
+    @classmethod
+    def _known(cls, value: int) -> int:
+        get_conn()
+        return value
+
+
+class Row(BaseModel):
+    id: int
+
+    @field_validator("id")
+    @classmethod
+    def _column(cls, value: int) -> int:
+        columns()
+        return value
+
+
+class Fresh(BaseModel):
+    id: int
+
+    @field_validator("id")
+    @classmethod
+    def _fresh(cls, value: int) -> int:
+        dispose()
+        return value
+"#;
+    let meta = r#"import sqlite3
+
+_cur: sqlite3.Cursor = sqlite3.connect("data.db").cursor()
+_columns = None
+
+
+def columns():
+    global _columns
+    if _columns is None:
+        _columns = _cur.execute("SELECT * FROM meta")
+    return _columns
+
+
+def clear():
+    global _columns
+    _columns = None
+"#;
+    let jobs = r#"from pkg.conns import dispose, get_conn
+from pkg.meta import clear
+from pkg.models import Fresh, Job, Row
+
+
+def run(ids):
+    for i in ids:
+        dispose()
+        Job(id=i)  # EFF102
+
+
+def run_kept(ids):
+    for i in ids:
+        Job(id=i)
+
+
+def query(ids):
+    for i in ids:
+        clear()
+        Row(id=i)  # EFF103 [heuristic]
+
+
+def query_kept(ids):
+    for i in ids:
+        Row(id=i)
+
+
+def cleared_by_the_model(ids):
+    for i in ids:
+        Fresh(id=i)
+        get_conn()  # EFF102
+"#;
+    check_marks(
+        "guards_loop_resets_validators",
+        &[
+            ("pkg/__init__.py", ""),
+            ("pkg/conns.py", LOOP_RESETS_GLOBAL),
+            ("pkg/meta.py", meta),
+            ("pkg/models.py", models),
+            ("pkg/jobs.py", jobs),
+        ],
+        &[],
+        &["EFF102", "EFF103"],
+    );
+}
+
 /// A query result kept lazily is queried again in each iteration of a loop that also calls a
 /// helper clearing it, through a method or in the loop itself, not when the loop only reads it
 /// after a clear before the loop.

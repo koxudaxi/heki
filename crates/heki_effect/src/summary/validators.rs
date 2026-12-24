@@ -3,10 +3,18 @@
 //! (`User(email=...)`) runs or one of a class method that validates an input
 //! (`User.model_validate(data)`).
 
-use super::{Call, Callee, Extractor};
+use super::{Call, Callee, Extractor, Targets};
 use crate::resolver::{FirstParam, MODEL_BASES, Val, Validator};
-use crate::{ArgOrigin, BoundCallee, NewArg, NewCond, NewKind};
+use crate::{ArgOrigin, BoundCallee, CallSite, CallTarget, NewArg, NewCond, NewKind, Runner};
 use heki_ir::{InstKind, VarId};
+
+/// The call `site` as one of a validator, which pydantic makes.
+pub(super) fn run(site: CallSite) -> CallSite {
+    CallSite {
+        runner: Runner::Validation { on_worker: false },
+        ..site
+    }
+}
 
 impl Extractor<'_> {
     /// The calls of the project's `__new__` and of its metaclass's `__call__` that the
@@ -67,7 +75,11 @@ impl Extractor<'_> {
     /// The validators the call of `callee`, a library function or a project `__init__`, may run
     /// ([`crate::resolver::TypeCtx::validators_run`]). Whether pydantic runs one depends on
     /// the input and on the others, so heki never takes one for a call that is made.
-    pub(super) fn validators_of(&self, callee: &Callee, call: &Call<'_>) -> Vec<BoundCallee> {
+    pub(super) fn validators_of(
+        &self,
+        callee: &Callee,
+        call: &Call<'_>,
+    ) -> Vec<(CallTarget, Targets)> {
         let Some((class, new)) = self.validated(callee, call) else {
             return Vec::new();
         };
@@ -88,11 +100,12 @@ impl Extractor<'_> {
         (runs.iter())
             .map(|(callee, v)| {
                 let (params, new_params) = handed(v);
-                BoundCallee {
+                let validator = BoundCallee {
                     callee: callee.clone(),
                     params,
                     new_params,
-                }
+                };
+                (CallTarget::Project(vec![validator]), Targets::Incomplete)
             })
             .collect()
     }

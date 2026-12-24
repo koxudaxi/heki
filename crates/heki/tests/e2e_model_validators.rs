@@ -340,6 +340,190 @@ fn a_contract_sees_the_calls_of_a_validator() {
     );
 }
 
+/// Building a model is a call of its class, as with an `__init__`: only the code that names a
+/// validator calls it for a contract on its callers.
+#[test]
+fn building_a_model_is_no_call_of_its_validators() {
+    let models = "from pydantic import BaseModel, field_validator\n\n\nclass User(BaseModel):\n    email: str = \"\"\n\n    @field_validator(\"email\")\n    @classmethod\n    def _check(cls, value: str) -> str:\n        return value\n";
+    let core = "from app.models import User\n\n\ndef build(value):\n    return User(email=value)\n\n\ndef load(data):\n    return User.model_validate(data)\n\n\ndef call(value):\n    return User._check(value)\n";
+    for (name, contract, code) in [
+        (
+            "validators_call_owners",
+            "[[call-owners]]\nname = \"private\"\ntargets = [\"app.models.User._check\"]\nallowed-callers = [\"app.models.*\"]\nfail = true\n",
+            "MUT204",
+        ),
+        (
+            "validators_forbid_calls",
+            "[[effect-boundaries]]\nname = \"private\"\nscopes = [\"app.core\"]\nforbid-calls = [\"app.models.User._check\"]\nfail = true\n",
+            "EFF201",
+        ),
+    ] {
+        let p = Project::new(name);
+        p.write("app/__init__.py", "")
+            .write("app/models.py", models)
+            .write("app/core.py", core)
+            .write("heki.toml", contract);
+        let (exit, stdout, stderr) = p.check(&["--output-format", "concise"]);
+        assert_eq!(exit, 1, "{stdout}{stderr}");
+        let reports: Vec<&str> = (stdout.lines())
+            .filter(|line| line.starts_with("app/"))
+            .collect();
+        assert!(
+            matches!(&reports[..], [one] if one.starts_with("app/core.py:13:") && one.contains(code)),
+            "{stdout}"
+        );
+    }
+}
+
+/// A worker that builds a model runs its validators, which blocks no caller, and is no call of them.
+#[test]
+fn a_worker_that_builds_a_model_runs_its_validators() {
+    let models = r#"import requests
+from pydantic import BaseModel, field_validator
+
+
+class User(BaseModel):
+    email: str = ""
+
+    def __init__(self, email: str) -> None:
+        super().__init__(email=email)
+
+    @field_validator("email")
+    @classmethod
+    def _check(cls, value: str) -> str:
+        requests.get("https://example.com/" + value)
+        return value
+"#;
+    let core = r#"import asyncio
+from concurrent.futures import ThreadPoolExecutor
+
+from app.models import User
+
+
+def mapped(pool: ThreadPoolExecutor, rows):
+    return list(pool.map(User, rows))
+
+
+def submitted(pool: ThreadPoolExecutor, row):
+    return pool.submit(User, row)
+
+
+async def on_a_thread(row):
+    return await asyncio.to_thread(User, row)
+
+
+async def on_the_loop(row):
+    return User(row)
+
+
+def named(pool: ThreadPoolExecutor, rows):
+    return list(pool.map(User._check, rows))
+"#;
+    let p = Project::new("validators_on_a_worker");
+    p.write("app/__init__.py", "")
+        .write("app/models.py", models)
+        .write("app/core.py", core)
+        .write(
+            "heki.toml",
+            "[lint]\nselect = [\"EFF101\"]\n\n[[call-owners]]\nname = \"private\"\ntargets = [\"app.models.User._check\"]\nallowed-callers = [\"app.models.*\"]\n\n[[effect-boundaries]]\nname = \"core\"\nscopes = [\"app.core\"]\nforbid-calls = [\"app.models.User._check\"]\n",
+        );
+    let (_, stdout, stderr) = p.check(&["--output-format", "concise"]);
+    let mut reports: Vec<(&str, &str)> = (stdout.lines())
+        .filter_map(|line| {
+            let (at, rest) = line.strip_prefix("app/core.py:")?.split_once(':')?;
+            Some((at, rest.split(' ').nth(1)?))
+        })
+        .collect();
+    reports.sort_unstable();
+    assert_eq!(
+        reports,
+        [("20", "EFF101"), ("24", "EFF201"), ("24", "MUT204")],
+        "{stdout}{stderr}"
+    );
+}
+
+/// A contract on the callers of the class covers building the model from a text, with or without a
+/// validator.
+#[test]
+fn building_a_model_from_a_text_is_a_call_of_its_class() {
+    let models = "from pydantic import BaseModel, field_validator\n\n\nclass User(BaseModel):\n    email: str = \"\"\n\n    @field_validator(\"email\")\n    @classmethod\n    def _check(cls, value: str) -> str:\n        return value\n";
+    let core = "from app.models import User\n\n\ndef load(text):\n    return User.model_validate_json(text)\n";
+    let p = Project::new("validators_class_from_text");
+    p.write("app/__init__.py", "")
+        .write("app/models.py", models)
+        .write("app/core.py", core)
+        .write(
+            "heki.toml",
+            "[[call-owners]]\nname = \"users\"\ntargets = [\"app.models.User.*\"]\nallowed-callers = [\"app.models.*\"]\n\n[[effect-boundaries]]\nname = \"core\"\nscopes = [\"app.core\"]\nforbid-calls = [\"app.models.User.*\"]\n",
+        );
+    let (_, stdout, stderr) = p.check(&["--output-format", "concise"]);
+    let mut codes: Vec<&str> = (stdout.lines())
+        .filter(|line| line.starts_with("app/core.py:5:"))
+        .filter_map(|line| line.split(' ').nth(1))
+        .collect();
+    codes.sort_unstable();
+    assert_eq!(codes, ["EFF201", "MUT204"], "{stdout}{stderr}");
+}
+
+/// A validator that changes its input changes the object the caller handed over: a shared result
+/// is reported where the model is built, and a copy of it is not.
+#[test]
+fn a_validator_that_changes_a_shared_result_is_reported_where_the_model_is_built() {
+    let p = Project::new("validators_shared_input");
+    p.write("app/__init__.py", "")
+        .write(
+            "app/models.py",
+            "from pydantic import BaseModel, field_validator\n\n\ndef state() -> dict:\n    return {}\n\n\nclass User(BaseModel):\n    data: dict\n\n    @field_validator(\"data\", mode=\"before\")\n    @classmethod\n    def clean(cls, data):\n        data[\"name\"] = \"x\"\n        return data\n",
+        )
+        .write(
+            "app/core.py",
+            "import copy\n\nfrom app.models import User, state\n\n\ndef shared():\n    return User(data=state())\n\n\ndef copied():\n    return User(data=copy.deepcopy(state()))\n",
+        )
+        .write(
+            "heki.toml",
+            "[[readonly-returns]]\nname = \"state\"\nproducers = [\"app.models.state\"]\ndeep = true\n",
+        );
+    let (_, stdout, stderr) = p.check(&["--output-format", "concise"]);
+    let reports: Vec<&str> = (stdout.lines())
+        .filter(|line| line.starts_with("app/"))
+        .collect();
+    assert!(
+        matches!(&reports[..], [one] if one.starts_with("app/core.py:7:") && one.contains("MUT202")),
+        "{stdout}{stderr}"
+    );
+}
+
+/// `heki recommend` proposes no owners of the calls of a validator, which no code calls.
+#[test]
+fn no_call_owners_table_is_proposed_for_a_validator() {
+    let models = |call: &str| {
+        format!(
+            "from pydantic import BaseModel, model_validator\n\n\nclass User(BaseModel):\n    email: str\n\n    @model_validator(mode=\"after\")\n    def normalize(self):\n        return self\n\n\nclass Admin(User):\n    def normalize(self):\n        self.email = self.email.lower()\n        return self\n\n\ndef build(email: str):\n    return {call}\n"
+        )
+    };
+    let proposed = |name: &str, call: &str| {
+        let p = Project::new(name);
+        p.write("app/__init__.py", "")
+            .write("app/models.py", &models(call))
+            .write(
+                "app/views.py",
+                "from app.models import Admin\n\n\ndef show(admin: Admin):\n    return admin.email\n",
+            )
+            .write("pyproject.toml", "[project]\nname = \"t\"\n");
+        let (_, stdout, stderr) = p.heki(&["recommend", "--all"]);
+        assert!(stdout.contains("contract candidates"), "{stdout}{stderr}");
+        stdout.contains("app.models.Admin.normalize")
+    };
+    assert!(!proposed(
+        "validators_recommend_built",
+        "Admin(email=email)"
+    ));
+    assert!(proposed(
+        "validators_recommend_called",
+        "Admin(email=email).normalize()"
+    ));
+}
+
 /// An `after` validator writes the model being built, as an `__init__` does: that is no write of
 /// an object other code holds. A write of another object is, and so is one of the instance a
 /// `wrap` validator of the model may hand on.

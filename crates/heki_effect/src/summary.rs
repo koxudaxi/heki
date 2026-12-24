@@ -198,11 +198,11 @@ fn offloaded_callable(
     })
 }
 
-/// The callees of a worker and the callables they run as helpers share its execution context.
+/// A worker's callees, the callables they run as helpers and the validators share its context.
 fn run_on_worker(sites: &mut [CallSite], target: OffloadsTo, never_runs: bool) {
     for (i, site) in sites.iter_mut().enumerate() {
-        if i == 0 || site.runner == Runner::Helper {
-            site.runner = Runner::Worker;
+        if i == 0 || site.runner == Runner::Helper || site.runner.validates() {
+            site.runner = site.runner.moved_to_worker();
             site.offloads_to = target;
             site.never_runs = never_runs;
             bind_pickled_copies(site);
@@ -12492,8 +12492,8 @@ impl<'a> Extractor<'a> {
             }
         };
         for validator in self.validators_of(callee, call) {
-            let target = (CallTarget::Project(vec![validator]), Targets::Incomplete);
-            self.sites.push(self.site(bb, target, false, call.span));
+            let site = self.site(bb, validator, false, call.span);
+            self.sites.push(validators::run(site));
         }
         made
     }

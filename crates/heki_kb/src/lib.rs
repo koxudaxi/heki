@@ -950,11 +950,11 @@ pub struct HeldValue {
     pub default: Option<u8>,
 }
 
-/// Where a call building an instance of its receiver's class takes the values of the fields
-/// from (`EcosystemEntry::builds_receiver`): the keywords it is passed (`keywords`), or the
-/// entries of the mapping at position `arg` (the receiver not counted) or passed by the keyword
-/// `param`. With `only_from_dict`, the call builds an instance only when that argument is a
-/// dict: given another value, it may return the value itself (`model_validate` of an instance).
+/// Where a call building an instance of its receiver's class takes the fields' values from
+/// (`EcosystemEntry::builds_receiver`): the keywords it is passed (`keywords`), the entries of the
+/// mapping at position `arg` (the receiver not counted) or passed by the keyword `param`, or, with
+/// no key, what it reads (`model_validate_json`). With `only_from_dict`, it builds one only when
+/// that argument is a dict: another value it may return itself (`model_validate` of an instance).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FieldValues {

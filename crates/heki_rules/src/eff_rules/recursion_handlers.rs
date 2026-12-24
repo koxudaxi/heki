@@ -31,7 +31,7 @@ use heki_effect::handlers::{
     Clause, Takes, class_named, clause_chain, clause_takes, dispatch_blocks, with_exit,
 };
 use heki_effect::{
-    BoundCallee, CallCycle, CallSite, Callee, Facts, FuncKey, Need, ProjectDecls, Runner, SiteRole,
+    BoundCallee, CallCycle, CallSite, Callee, Facts, FuncKey, Need, ProjectDecls, SiteRole,
     TypeCtx, Val, call_cycle_parts,
 };
 use heki_ir::walk::{Answer, Budget, FnShape, Sparse, Visit, fixpoint, reach};
@@ -415,7 +415,7 @@ fn cycle_at<'a>(cx: &CheckContext<'a>, site: &'a CallSite) -> Option<Witness<'a>
 /// cycle, each with the needs, in the caller's terms, it arrives under
 /// ([`call_cycle_parts`]).
 fn arrivals<'a>(cx: &CheckContext<'a>, site: &'a CallSite) -> Vec<(Witness<'a>, Vec<Need>)> {
-    if site.runner == Runner::Worker {
+    if site.runner.on_worker() {
         return Vec::new();
     }
     (site.project_callees().iter())
@@ -720,7 +720,7 @@ fn helper_report(cx: &CheckContext<'_>, site: &CallSite) -> ErrorReport {
             .map_or(ErrorReport::Silent, |s| s.error_report)
     };
     (site.project_callees().iter().map(report).min())
-        .filter(|_| site.role == SiteRole::Call && site.runner != Runner::Worker)
+        .filter(|_| site.role == SiteRole::Call && !site.runner.on_worker())
         .unwrap_or_default()
 }
 

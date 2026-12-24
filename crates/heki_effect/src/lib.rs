@@ -80,6 +80,7 @@ mod query;
 pub mod readonly;
 mod report;
 pub mod resolver;
+mod runner;
 mod scc;
 pub mod slots;
 pub mod starts;
@@ -137,6 +138,7 @@ pub use resolver::{
     WriteHook, aliases_of, detect_source_roots, func_qualname, is_source_dir, module_name_for_path,
     module_prefix, resolve_relative_module, self_aliases,
 };
+pub use runner::Runner;
 pub use summary::BLOCKING_EFFECTS;
 
 use heki_ast::{Place, Span};
@@ -4063,44 +4065,6 @@ pub enum CallbackBinding {
     },
 }
 
-/// How an API runs a callable it is handed ([`CallSite::runner`]).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Runner {
-    /// Called directly, on the caller's thread.
-    #[default]
-    Caller,
-    /// On a worker thread: an offloading API's callable (`asyncio.to_thread(f, x)`,
-    /// `ex.submit(f, x)`, once per item with [`CallSite::per_item`]: `ex.map(f, xs)`), a function
-    /// decorated with `@sync_to_async`. Everything it does happens, but its blocking effects
-    /// never block the caller's thread.
-    Worker,
-    /// On the caller's thread with a synchronous facade over an async database connection
-    /// (SQLAlchemy's `AsyncSession.run_sync(f)`, Layer 2 `sync_facade_arg`): its database I/O
-    /// through the facade is awaited for it; its other blocking calls block.
-    SyncFacade,
-    /// On the caller's thread, once per item of what a builtin iterates (`map(f, xs)`,
-    /// `sorted(xs, key=f)`: [`CallSite::per_item`]). The items are its arguments, none of them a
-    /// value of the caller.
-    PerItem,
-    /// On the caller's thread, by a project callee it is handed to, through the parameter that
-    /// callee calls (`each(xs, visit)` calling `visit`): whether and on which paths the callee
-    /// calls it are the callee's facts of its own calls of the parameter, which the site reads
-    /// through [`CallSite::handed_by`]; how often it calls it is not modeled. A callee run on a
-    /// worker runs it there (`Runner::Worker`).
-    Helper,
-}
-
-impl Runner {
-    /// Execution effects that stay on the thread running the call.
-    fn hides(self, e: ExecEffectKind) -> bool {
-        match self {
-            Runner::Caller | Runner::PerItem | Runner::Helper => false,
-            Runner::Worker => e.blocks() || e == ExecEffectKind::Checkpoint,
-            Runner::SyncFacade => e == ExecEffectKind::BlockingDb,
-        }
-    }
-}
-
 /// The project callee that runs the callable of a site through its parameter `param`
 /// ([`CallSite::handed_by`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4166,7 +4130,7 @@ impl CallSite {
     /// not, nor does what a call returns when it is iterated or handed on. Only such a site's completeness and paths ([`Self::complete`],
     /// [`Self::on_every_return`]) are about those bodies.
     pub fn runs_targets_here(&self) -> bool {
-        self.role == SiteRole::Call && self.runner == Runner::Caller
+        self.role == SiteRole::Call && self.runner.runs_here()
     }
 
     /// How far the call has to get for the caller to have had its effect `e`: a Layer 2 call

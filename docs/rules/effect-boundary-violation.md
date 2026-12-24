@@ -450,7 +450,8 @@ No automatic fix.
     of modules outside the project, the boundary allows (needs `forbid-reads`).
   - `forbid-calls`: functions, methods, or classes, as for the `targets` of
     `[[tool.heki.call-owners]]`, or functions and classes outside the project by their full
-    name.
+    name. Building a pydantic model matches an entry naming its class, and none naming one of its
+    validators.
   - `fresh-objects`: `"allow"` (default) or `"report"`: whether writes that construct the object
     they write count, as for `[[tool.heki.write-owners]]`.
   - `unresolved`: `"ignore"` (default) or `"report"`: whether what the boundary cannot judge in

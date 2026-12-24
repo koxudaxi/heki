@@ -1138,6 +1138,14 @@ pub(super) fn pydantic_models() -> Vec<(Vec<String>, EcosystemEntry)> {
             s(&[
                 "pydantic.BaseModel.model_validate_json",
                 "pydantic.BaseModel.model_validate_strings",
+            ]),
+            EcosystemEntry {
+                builds_receiver: Some(FieldValues::default()),
+                ..returning(SELF_RETURN_TYPE, entry(&[]))
+            },
+        ),
+        (
+            s(&[
                 "pydantic.BaseModel.parse_obj",
                 "pydantic.BaseModel.parse_raw",
                 "pydantic.BaseModel.parse_file",

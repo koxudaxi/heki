@@ -417,3 +417,20 @@ fn a_pydantic_builder_constructs_its_receivers_class() {
         ]
     );
 }
+
+/// The builders that take a text or strings, and so no instance of the class, make a new one whatever
+/// they are passed.
+#[test]
+fn a_pydantic_builder_from_a_text_constructs_its_receivers_class() {
+    let uses = "from pkg.models import Reference\n\n\ndef of_json(data):\n    return Reference.model_validate_json(data)\n\n\ndef of_strings(data):\n    return Reference.model_validate_strings(data)\n";
+    let p = project(
+        "library_constructions_pydantic_texts",
+        &[("references", "\"pkg.models.Reference\"")],
+        &[("pkg/models.py", MODELS), ("pkg/use.py", uses)],
+    );
+    let of = |line: u64, func: &str| {
+        let target = "pkg.models.Reference";
+        built("pkg/use.py", (line, 12), func, target, "references")
+    };
+    assert_eq!(reports(&p), vec![of(5, "of_json"), of(9, "of_strings")]);
+}
