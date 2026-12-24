@@ -26,12 +26,14 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 
 /// What heki takes for a setting in a `pyproject.toml`; the rest of it says what the project is.
-const SETTINGS_IN_PYPROJECT: [&[&str]; 5] = [
+const SETTINGS_IN_PYPROJECT: [&[&str]; 7] = [
+    &["build-system"],
     &["project", "requires-python"],
     &["tool", "heki"],
     &["tool", "pytest"],
     &["tool", "ruff"],
     &["tool", "ty"],
+    &["tool", "uv", "workspace"],
 ];
 
 /// The files of a commit, read by the path they have in the working tree.
@@ -80,6 +82,15 @@ impl AtCommit {
             Error::other(format!("Git cannot read `{place}` of the commit `{oid}`"))
         };
         self.blobs.read(&entry.blob).map_err(unread)
+    }
+
+    /// Whether the commit has a file below the directory `dir`.
+    fn has_directory(&self, dir: &Path) -> bool {
+        let Ok(Ok(place)) = self.resolve(dir) else {
+            return false;
+        };
+        let next = self.files.range(place.clone()..).next();
+        next.is_some_and(|(file, _)| file.starts_with(&place))
     }
 
     /// What [`settings_files::AtCommit::text`] decodes.
@@ -183,11 +194,15 @@ impl Lock {
                 return Err(e.into());
             }
         }
+        let at = Arc::clone(commit);
         let manifests = move |path: &Path| {
             let text = is_manifest(path).then(|| settings_files::locked(path))??;
             let missing = (text.as_ref()).is_err_and(|e| e.kind() == ErrorKind::NotFound);
-            // The change may add a package, with its manifest.
-            let is_added = missing && path.ends_with("pyproject.toml");
+            // The change may add a package, with its manifest. One in a directory the commit has
+            // would change how the run reads the code that was there.
+            let is_added = missing
+                && path.ends_with("pyproject.toml")
+                && !path.parent().is_some_and(|dir| at.has_directory(dir));
             (!is_added).then(|| text.map(String::into_bytes))
         };
         let shown = (ignore_files.as_ref()).map(|files| (commit.top.clone(), files.0.clone()));
