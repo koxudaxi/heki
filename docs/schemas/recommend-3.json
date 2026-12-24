@@ -24,16 +24,16 @@
       "type": "object"
     },
     "Activation": {
-      "description": "What makes a rule run.",
+      "description": "When a rule runs without being named by its code or name.",
       "oneOf": [
         {
           "const": "default",
-          "description": "In the default selection. Only an exact rule is a `Default` one.",
+          "description": "In the default selection, and matched by a prefix or `ALL`. Only an exact rule is a\n`Default` one.",
           "type": "string"
         },
         {
           "const": "opt-in",
-          "description": "Only when `select` or `extend-select` selects it: by its code or name, or, unless it is\nexperimental, by a prefix or `ALL`.",
+          "description": "Only by its exact code or name.",
           "type": "string"
         },
         {
@@ -174,17 +174,6 @@
             "$ref": "#/$defs/SymbolCalls"
           },
           "type": "array"
-        },
-        "imports_by_path": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ImportsByPath"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Absent when no import names a file so, and with `src` set."
         },
         "source_roots": {
           "description": "Directories that resolve imports naming no project module once they are source roots,\nthe most imports first: at most 50.",
@@ -997,39 +986,6 @@
         "walls",
         "declared",
         "rejected"
-      ],
-      "type": "object"
-    },
-    "ImportsByPath": {
-      "additionalProperties": false,
-      "description": "The imports heki does not follow because they name files below a detected source root by their\npath from the project root (`src.store.db`). `src = [\".\"]` names every module so.",
-      "properties": {
-        "directories": {
-          "description": "The source roots the files are below, in the order of the imports.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "example": {
-          "description": "The module the first of them names.",
-          "type": "string"
-        },
-        "imports": {
-          "format": "uint",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "named_now": {
-          "description": "The name heki gives this module now (`store.db`).",
-          "type": "string"
-        }
-      },
-      "required": [
-        "imports",
-        "directories",
-        "example",
-        "named_now"
       ],
       "type": "object"
     },
@@ -2546,12 +2502,6 @@
         "kind": {
           "description": "The contracts' kind (`write-owners`), `lambda-parameters` for such a table, or\n`lint.inline-suppressions.allow` for a scope of an inline-suppression allow table.",
           "type": "string"
-        },
-        "modules_below": {
-          "description": "For an entry naming a package alone (`shop.api`) in a key where that leaves reports out:\nhow many modules lie below the package, which the entry does not name.",
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
         },
         "named_at_run_time": {
           "description": "The class family gets attributes named at run time, which may include the entry's:\nheki cannot tell whether it names one (judged only with\n`unmatched-contract-entries = \"error\"`).",
