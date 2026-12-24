@@ -169,7 +169,7 @@ fn a_directory_heki_recommend_refuses_is_named_with_its_reason() {
     let line = "10 import(s) name files below `backend`, which is no source root, so heki did not \
                 follow them. `heki recommend` keeps `backend` out of `src`: ";
     let (_, reason) = notes(&err).split_once(line).expect(&err);
-    let (_, advice, _) = p.heki(&["recommend"]);
+    let (_, advice, _) = p.heki(&["recommend", "--all"]);
     let reason = reason.trim_end();
     assert!(!reason.contains('\n'), "{err}");
     assert!(

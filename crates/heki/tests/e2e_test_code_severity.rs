@@ -479,35 +479,6 @@ fn the_other_commands_count_the_errors_beside_the_warnings_of_test_code() {
 }
 
 #[test]
-fn recommend_names_an_error_to_fix_before_a_warning_of_test_code() {
-    let first = |p: &Project| {
-        let (_, stdout, _) = p.heki(&["recommend"]);
-        stdout.lines().nth(2).unwrap_or_default().to_owned()
-    };
-    // The report in test code names one place, and that of the application two.
-    let p = project("severity_takeaway", "");
-    p.write("tests/test_api.py", LOST);
-    let fix = "1. Fix the bug heki is sure of at";
-    let which = "the only one here, through 1 place(s). heki check shows it (Reports now)";
-    assert_eq!(
-        first(&p),
-        format!("{fix} tests/test_api.py:2 in ordered (MUT119), {which}")
-    );
-    p.write("app.py", BLOCKING);
-    let which = "the only one here of severity error, through 2 place(s). heki check shows it (Reports now)";
-    assert_eq!(
-        first(&p),
-        format!("{fix} app.py:5 in handler (EFF101), {which}")
-    );
-    p.write("worker.py", LOST);
-    let which = "of the 2 here of severity error the one through the fewest places (1). heki check shows it (Reports now)";
-    assert_eq!(
-        first(&p),
-        format!("{fix} worker.py:2 in ordered (MUT119), {which}")
-    );
-}
-
-#[test]
 fn broken_files_collapse_into_a_line_per_severity() {
     let p = Project::new("severity_collapse");
     for i in 1..=6 {

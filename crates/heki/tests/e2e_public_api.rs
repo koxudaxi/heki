@@ -3243,9 +3243,9 @@ fn an_existing_snapshot_does_not_enable_imp107_without_selection() {
     assert_eq!(diags[0]["rule_code"], "IMP107");
     assert_eq!(diags[0]["target"], "pkg.close");
 
-    // `heki recommend` advises selecting `IMP107` directly without overwriting the existing
+    // `heki recommend --all` advises selecting `IMP107` directly without overwriting the existing
     // snapshot, and handles unread root snapshots cleanly for `MUT103`.
-    let (code, stdout, stderr) = p.heki(&["recommend"]);
+    let (code, stdout, stderr) = p.heki(&["recommend", "--all"]);
     assert_eq!(code, 0, "{stdout}{stderr}");
     assert!(
         stdout.contains("IMP107: a snapshot file exists at the project root"),
@@ -3259,7 +3259,7 @@ fn an_existing_snapshot_does_not_enable_imp107_without_selection() {
 
     // Selecting `IMP107` loads the API-only root snapshot, so `MUT103` reports that it holds no
     // effect summaries rather than claiming it can compare immediately.
-    let (code, stdout, stderr) = p.heki(&["recommend", "--extend-select", "IMP107"]);
+    let (code, stdout, stderr) = p.heki(&["recommend", "--all", "--extend-select", "IMP107"]);
     assert_eq!(code, 0, "{stdout}{stderr}");
     assert!(
         stdout.contains("MUT103: the root snapshot holds no effect summaries"),
@@ -3268,7 +3268,7 @@ fn an_existing_snapshot_does_not_enable_imp107_without_selection() {
 
     // Colored output paints the backticked selection instructions in snapshot advice with the
     // shared stylesheet.
-    let (code, colored, stderr) = p.heki(&["recommend", "--color", "always"]);
+    let (code, colored, stderr) = p.heki(&["recommend", "--all", "--color", "always"]);
     assert_eq!(code, 0, "{colored}{stderr}");
     assert!(
         colored.contains("\x1b[96m`IMP107`\x1b[0m"),
@@ -3286,6 +3286,7 @@ fn an_existing_snapshot_does_not_enable_imp107_without_selection() {
     .unwrap();
     let (code, stdout, stderr) = p.heki(&[
         "recommend",
+        "--all",
         "--extend-select",
         "MUT103",
         "--snapshot",
@@ -3302,6 +3303,7 @@ fn an_existing_snapshot_does_not_enable_imp107_without_selection() {
     );
     let (code, stdout, stderr) = p.heki(&[
         "recommend",
+        "--all",
         "--extend-select",
         "IMP107",
         "--snapshot",
@@ -3314,6 +3316,7 @@ fn an_existing_snapshot_does_not_enable_imp107_without_selection() {
     );
     let (code, stdout, stderr) = p.heki(&[
         "recommend",
+        "--all",
         "--select",
         "MUT103",
         "--ignore",
@@ -3328,8 +3331,13 @@ fn an_existing_snapshot_does_not_enable_imp107_without_selection() {
     );
     let hyphen_snap = "-old.json";
     std::fs::rename(p.dir.join(snap_name), p.dir.join(hyphen_snap)).unwrap();
-    let (code, stdout, stderr) =
-        p.heki(&["recommend", "--select", "MUT103", "--snapshot=-old.json"]);
+    let (code, stdout, stderr) = p.heki(&[
+        "recommend",
+        "--all",
+        "--select",
+        "MUT103",
+        "--snapshot=-old.json",
+    ]);
     assert_eq!(code, 0, "{stdout}{stderr}");
     assert!(
         stdout.contains("--select IMP107 --snapshot=-old.json"),
@@ -3339,6 +3347,7 @@ fn an_existing_snapshot_does_not_enable_imp107_without_selection() {
     p.write("--snapshot", "");
     let (code, stdout, stderr) = p.heki(&[
         "recommend",
+        "--all",
         "--select",
         "MUT103",
         "--config=--snapshot",
@@ -3362,7 +3371,7 @@ fn an_existing_snapshot_does_not_enable_imp107_without_selection() {
         .write("pkg/__init__.py", "def add(xs):\n    xs.append(1)\n");
     write_snapshot(&with_fx);
     with_fx.write("pyproject.toml", "[project]\nname = \"pkg\"\n");
-    let (code, stdout, stderr) = with_fx.heki(&["recommend", "--select", "IMP107"]);
+    let (code, stdout, stderr) = with_fx.heki(&["recommend", "--all", "--select", "IMP107"]);
     assert_eq!(code, 0, "{stdout}{stderr}");
     assert!(
         stdout.contains("MUT103: a snapshot file exists at the project root: select `MUT103`"),
@@ -3374,8 +3383,14 @@ fn an_existing_snapshot_does_not_enable_imp107_without_selection() {
         with_fx.dir.join(fx_name),
     )
     .unwrap();
-    let (code, stdout, stderr) =
-        with_fx.heki(&["recommend", "--select", "IMP107", "--snapshot", fx_name]);
+    let (code, stdout, stderr) = with_fx.heki(&[
+        "recommend",
+        "--all",
+        "--select",
+        "IMP107",
+        "--snapshot",
+        fx_name,
+    ]);
     assert_eq!(code, 0, "{stdout}{stderr}");
     assert!(
         stdout.contains("--select MUT103 --snapshot 'effects base.json'"),

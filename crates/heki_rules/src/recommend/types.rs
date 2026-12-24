@@ -390,8 +390,7 @@ pub struct Suggestions {
 /// Which groups the section lists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Listing {
-    /// The first [`MAX_LISTED`] exact groups by rank; the text shows the first
-    /// [`super::MAX_EXAMPLES`] of them.
+    /// The first [`MAX_LISTED`] exact groups by rank.
     First,
     /// Every exact group (`--focus types`).
     Exact,
@@ -2713,8 +2712,8 @@ const LABELS: &[(&str, &str)] = &[
     ("list[str]", "a `Sequence[str]` also admits a plain `str`"),
 ];
 
-/// The section as the text prints it: the groups `listing` lists, of [`Listing::First`] the
-/// first [`super::MAX_EXAMPLES`], the heuristic ones last with the premises they leave open.
+/// The section as the text prints it: the groups `listing` lists, the heuristic ones last with
+/// the premises they leave open.
 pub(super) fn render(
     out: &mut String,
     section: &Section,
@@ -2742,11 +2741,10 @@ pub(super) fn render(
         }
         return;
     }
-    let listed_later = match listing {
-        _ if heuristic == 0 => String::new(),
-        Listing::First => format!(" ({recommend} --all lists them)"),
-        Listing::Exact => format!(" ({recommend} --focus types --all lists them)"),
-        Listing::Every => String::new(),
+    let listed_later = if heuristic > 0 && listing == Listing::Exact {
+        format!(" ({recommend} --focus types --all lists them)")
+    } else {
+        String::new()
     };
     let _ = writeln!(
         out,
@@ -2760,21 +2758,11 @@ pub(super) fn render(
             "  No type checker configuration found: half of each guard is a type checker's.\n",
         ),
     }
-    let shown: Vec<&Group> = match listing {
-        Listing::First => section.groups.iter().take(super::MAX_EXAMPLES).collect(),
-        Listing::Exact | Listing::Every => section.groups.iter().collect(),
-    };
+    let shown = &section.groups;
     let (exact_rows, heuristic_rows): (Vec<&Group>, Vec<&Group>) = shown
         .iter()
         .partition(|g| g.certainty == SuggestionCertainty::Exact);
     rows(out, &exact_rows);
-    if exact > exact_rows.len() {
-        let _ = writeln!(
-            out,
-            "    and {} more exact group(s) ({recommend} --focus types lists them)",
-            exact - exact_rows.len()
-        );
-    }
     if !heuristic_rows.is_empty() {
         out.push_str("  heuristic: a premise of the edit is open, or a label holds it back\n");
         rows(out, &heuristic_rows);
@@ -2787,7 +2775,7 @@ pub(super) fn render(
          every function it is handed to, and that it does not leave them. The edits of a group go \
          together; --output-format json has them.\n",
     );
-    guards(out, &shown);
+    guards(out, shown);
     for (label, means) in LABELS {
         if shown.iter().any(|g| g.labels.iter().any(|l| l == label)) {
             let _ = writeln!(out, "  {label}: {means}");
@@ -2801,35 +2789,35 @@ pub(super) fn render(
     }
 }
 
+/// The cells of a group's line: the place, function and parameter, and change of type of its
+/// first item, and its labels.
+pub(super) fn cells(group: &Group) -> Option<[String; 4]> {
+    let item = group.items.first()?;
+    let more = match group.items.len() {
+        1 => String::new(),
+        n => format!(" and {} more in the group", n - 1),
+    };
+    Some([
+        format!("{}:{}", item.path, item.line),
+        format!("{}({}){more}", item.qualname, item.target),
+        format!("{} -> {}", item.current, item.proposed),
+        group.labels.join(", "),
+    ])
+}
+
 /// One line per group, the columns aligned, and for a heuristic group the premises it leaves
 /// open, each once with its first cause.
 fn rows(out: &mut String, groups: &[&Group]) {
-    let first = |g: &Group| g.items.first().cloned();
-    let cells: Vec<(String, String, String, String)> = groups
-        .iter()
-        .filter_map(|g| {
-            let item = first(g)?;
-            let more = match g.items.len() {
-                1 => String::new(),
-                n => format!(" and {} more in the group", n - 1),
-            };
-            Some((
-                format!("{}:{}", item.path, item.line),
-                format!("{}({}){more}", item.qualname, item.target),
-                format!("{} -> {}", item.current, item.proposed),
-                g.labels.join(", "),
-            ))
-        })
-        .collect();
-    let width = |cell: fn(&(String, String, String, String)) -> &String| {
+    let cells: Vec<[String; 4]> = groups.iter().filter_map(|g| cells(g)).collect();
+    let width = |cell: usize| {
         cells
             .iter()
-            .map(|c| cell(c).len())
+            .map(|c| c[cell].len())
             .max()
             .unwrap_or_default()
     };
-    let (at, name, change) = (width(|c| &c.0), width(|c| &c.1), width(|c| &c.2));
-    for (g, (place, param, types, labels)) in groups.iter().zip(&cells) {
+    let (at, name, change) = (width(0), width(1), width(2));
+    for (g, [place, param, types, labels]) in groups.iter().zip(&cells) {
         let line = format!("    {place:<at$}  {param:<name$}  {types:<change$}  {labels}");
         let _ = writeln!(out, "{}", line.trim_end());
         let mut seen = BTreeSet::new();
@@ -2845,7 +2833,7 @@ fn rows(out: &mut String, groups: &[&Group]) {
 
 /// What reports a later change of the types the groups write: the type checker, and heki's
 /// rules as the groups name them, with their certainty and whether they run.
-fn guards(out: &mut String, groups: &[&Group]) {
+fn guards(out: &mut String, groups: &[Group]) {
     let rules: BTreeSet<String> = (groups.iter())
         .flat_map(|g| &g.guards)
         .filter(|guard| guard.by == "heki")

@@ -219,8 +219,9 @@ pub(crate) const RECOMMEND: LongHelp = LongHelp {
     examples: &[
         (
             "heki recommend",
-            "advice for the project in the working directory",
+            "what to turn on in the project in the working directory, on one screen",
         ),
+        ("heki recommend --all", "every section, with the evidence"),
         (
             "heki recommend --focus types",
             "every standard type the code already keeps, as suggestions",

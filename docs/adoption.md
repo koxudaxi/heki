@@ -10,7 +10,7 @@ commands, run in the project root, then show today's findings, record them and a
    `inline-suppressions = { deny = "all" }` (so a new `# noqa`, `# type: ignore`, or
    `# heki: ignore[...]` fails the run while existing ones enter the baseline) and at most three [import walls](recommend.md#import-walls) that no import crosses today, plus a
    [Ratchet baseline](#ratchet-baselines) of today's findings, so that heki fails only on new ones.
-   Run `heki recommend` to inspect fine-grained ownership candidates (or pass `--contracts all` to
+   Run `heki recommend --all` to inspect fine-grained ownership candidates (or pass `--contracts all` to
    enable the ready ones too).
 
 Look over `heki.toml` before you commit it. Each wall is a decision once you keep it, and a change
@@ -834,7 +834,7 @@ them in [`lint.fail`](configuration.md#rule-selection-toolhekilint)
 (`fail = ["EFF109", "invalid-syntax"]`).
 A contract table makes the reports of its contract fail the run unless it sets `fail = false`, and
 `fail-on = "warning"` in `[tool.heki.lint]` (or `--fail-on warning`) makes every one of them fail it.
-[`heki recommend`](recommend.md) says how many reports fail the run now.
+[`heki recommend --all`](recommend.md) says how many reports fail the run now.
 
 In GitHub Actions (`GITHUB_ACTIONS=true`), `heki check` writes annotations. To keep the text output
 there, pass `--output-format full`, or set `HEKI_OUTPUT_FORMAT` (any format) in the job's `env`.
@@ -1138,8 +1138,8 @@ heki is pre-1.0, and any release can change what it reports, its options, and it
 ## Rolling out rules
 
 1. Run [`heki recommend`](recommend.md) (experimental): it says which rules would report on
-   the project, what heki could not see, and the contracts the code already keeps, with the keys
-   to add. It writes no file.
+   the project, which import walls the code keeps, and which keys to add. With `--all` it also says
+   what heki could not see, and lists the other contracts the code already keeps. It writes no file.
 2. Start with the default rules and a baseline, or `--select` one family at a time. Only the
    default rules, which are exact, run by default. Name the heuristic rules you want in
    `extend-select`.

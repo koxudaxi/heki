@@ -451,11 +451,11 @@ fn types_text(p: &Project, args: &[&str]) -> String {
         .nth(1)
         .and_then(|rest| rest.split("\n\n").next())
         .unwrap_or_else(|| panic!("{out}"));
-    format!("{section}\n")
+    format!("{}\n", section.trim_end())
 }
 
 #[test]
-fn the_text_lists_the_exact_groups_first_and_the_heuristic_ones_with_all() {
+fn the_text_lists_the_exact_groups_and_the_heuristic_ones_with_all() {
     let p = project("recommend_types_text");
     let claim = "  Each group states that the parameter itself is never changed, in its function \
                  and in every function it is handed to, and that it does not leave them. The \
@@ -467,17 +467,14 @@ fn the_text_lists_the_exact_groups_first_and_the_heuristic_ones_with_all() {
                  public as its class); callers, overriders, and implementers outside the checked \
                  files are not known\n\
                  \x20 To apply the groups heki is sure of: heki recommend --focus types --diff | git apply\n";
-    // The first 3 exact groups by rank, the others counted.
+    // The screen has the first 3 exact groups by rank, and the command that applies every one.
     assert_eq!(
         types_text(&p, &[]),
-        format!(
-            "  7 read-only parameter group(s) heki is sure of, 7 heuristic (heki recommend --all lists them)\n\
-             \x20 type checker: mypy (pyproject.toml)\n\
-             \x20   app/core.py:39   outer(rows) and 1 more in the group  list[int] -> Sequence[int]           public\n\
-             \x20   app/core.py:6    total(rows)                          list[int] -> Sequence[int]           public\n\
-             \x20   app/core.py:107  lookup(table)                        dict[str, int] -> Mapping[str, int]  public\n\
-             \x20   and 4 more exact group(s) (heki recommend --focus types lists them)\n{claim}"
-        )
+        "  7 group(s) of parameters the code never changes: heki recommend --focus types --diff | \
+         git apply\n\
+         \x20   app/core.py:39  outer(rows) and 1 more in the group  list[int] -> Sequence[int]\n\
+         \x20   app/core.py:6  total(rows)  list[int] -> Sequence[int]\n\
+         \x20   app/core.py:107  lookup(table)  dict[str, int] -> Mapping[str, int]\n"
     );
     // `--focus types` prints the section alone, with every exact group.
     let (code, focused, err) = p.heki(&["recommend", "--focus", "types"]);
@@ -499,13 +496,14 @@ fn the_text_lists_the_exact_groups_first_and_the_heuristic_ones_with_all() {
             .filter(|l| l.starts_with("    app/"))
             .count()
             == 7
-            && !focused.contains("more exact group")
+            && focused.contains("\n  type checker: mypy (pyproject.toml)\n")
+            && claim.lines().all(|line| focused.contains(line))
             && !focused.contains("heuristic: a premise"),
         "{focused}"
     );
     assert_eq!(
-        types_text(&p, &["--focus", "types", "--all"]).trim_end(),
-        types_text(&p, &["--all"]).trim_end()
+        types_text(&p, &["--focus", "types", "--all"]),
+        types_text(&p, &["--all"])
     );
     // The hint names the paths and options the request gave.
     let (_, sub, _) = p.heki(&["recommend", "app", "--focus", "types"]);
@@ -550,7 +548,7 @@ fn the_text_lists_the_exact_groups_first_and_the_heuristic_ones_with_all() {
              def run() -> int:\n    return _total([1])\n",
         );
     assert_eq!(
-        types_text(&q, &[]),
+        types_text(&q, &["--focus", "types"]),
         "  1 read-only parameter group(s) heki is sure of, 0 heuristic\n\
          \x20 No type checker configuration found: half of each guard is a type checker's.\n\
          \x20   app/core.py:1  _total(rows)  list[int] -> Sequence[int]\n\
@@ -564,10 +562,10 @@ fn the_text_lists_the_exact_groups_first_and_the_heuristic_ones_with_all() {
     );
     // A guard the configuration does not run says so.
     assert!(
-        types_text(&q, &["--ignore", "MUT110"])
+        types_text(&q, &["--focus", "types", "--ignore", "MUT110"])
             .contains("; MUT110 (exact, off) reports handing it"),
         "{}",
-        types_text(&q, &["--ignore", "MUT110"])
+        types_text(&q, &["--focus", "types", "--ignore", "MUT110"])
     );
     // Only heuristic groups: counted, none listed without `--all`.
     q.write(
@@ -576,13 +574,13 @@ fn the_text_lists_the_exact_groups_first_and_the_heuristic_ones_with_all() {
          def run() -> bool:\n    return _named([\"a\"])\n",
     );
     assert_eq!(
-        types_text(&q, &[]),
-        "  0 read-only parameter group(s) heki is sure of, 1 heuristic (heki recommend --all lists them)\n\
+        types_text(&q, &["--focus", "types"]),
+        "  0 read-only parameter group(s) heki is sure of, 1 heuristic (heki recommend --focus types --all lists them)\n\
          \x20 No type checker configuration found: half of each guard is a type checker's.\n"
     );
     q.write("app/core.py", "def run() -> int:\n    return 1\n");
     assert_eq!(
-        types_text(&q, &[]),
+        types_text(&q, &["--focus", "types"]),
         "  No read-only parameter to suggest a type for here.\n"
     );
 }
@@ -2702,27 +2700,20 @@ fn a_project_implementer_of_the_read_only_type_opens_the_reads_it_may_run() {
 }
 
 #[test]
-fn the_takeaways_name_the_types_path_when_exact_groups_exist() {
-    let line = "Mark 7 group(s) of parameters the code never changes as read-only (`Sequence`, \
-                `Mapping`), so that a type checker keeps them so: heki recommend --focus types \
-                --diff | git apply (Read-only parameters)";
-    let (_, out, _) = project("recommend_types_takeaway").heki(&["recommend"]);
-    let takeaways = out.split("\n\nReports now").next().unwrap();
-    assert!(takeaways.contains(line), "{out}");
+fn the_screen_names_the_types_command_when_exact_groups_exist() {
     // The command keeps the paths the report analyzed.
-    let (_, out, _) = project("recommend_types_takeaway_paths").heki(&["recommend", "app"]);
-    let takeaways = out.split("\n\nReports now").next().unwrap();
+    let text = types_text(&project("recommend_types_screen_paths"), &["app"]);
     assert!(
-        takeaways.contains("heki recommend app --focus types --diff | git apply (Read-only"),
-        "{out}"
+        text.contains(": heki recommend app --focus types --diff | git apply\n"),
+        "{text}"
     );
-    let none = Project::new("recommend_types_takeaway_none");
+    let none = Project::new("recommend_types_screen_none");
     none.write(
         "app.py",
         "def f(rows: list[int]) -> None:\n    rows.append(1)\n",
     );
     let (_, out, _) = none.heki(&["recommend"]);
-    assert!(!out.contains("never changes as read-only"), "{out}");
+    assert!(!out.contains("Read-only parameters"), "{out}");
 }
 
 /// Exact groups in public and private functions, a special method, a private module, and an
@@ -2817,7 +2808,7 @@ fn only_path_and_only_private_narrow_the_output_and_the_diff_alike() {
     );
     assert_eq!(both, private);
     // The text and the diff leave out the same groups and say how many.
-    let text = types_text(&p, &["--only-private"]);
+    let text = types_text(&p, &["--focus", "types", "--only-private"]);
     assert!(
         text.contains(
             "  --only-path and --only-private leave out 2 exact and 1 heuristic group(s)\n"
@@ -2838,7 +2829,7 @@ fn only_path_and_only_private_narrow_the_output_and_the_diff_alike() {
          leave out 4 more.\n"
     );
     // Narrowed to nothing, the section says so instead of finding nothing.
-    let text = types_text(&p, &["--only-path", "docs"]);
+    let text = types_text(&p, &["--focus", "types", "--only-path", "docs"]);
     assert!(
         text.contains("leave out 5 exact and 1 heuristic group(s)\n"),
         "{text}"

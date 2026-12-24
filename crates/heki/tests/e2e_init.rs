@@ -39,7 +39,7 @@ const RECORDED_BLOCKING: &str = "heki-baseline.toml records 1 report(s), which h
     longer shows:\napp.py:4:5: EFF101 [error] `handler` runs the waiting call `time.sleep` on the \
     event loop\n`heki check --no-baseline` shows them.\n";
 /// The last line of the comment above the keys `heki recommend` proposes.
-const PROPOSED_END: &str = "`heki recommend` shows the evidence of each.\n";
+const PROPOSED_END: &str = "`heki recommend --all` shows the evidence of each.\n";
 const BEGIN: &str = "<!-- heki:begin -->";
 const END: &str = "<!-- heki:end -->";
 
@@ -374,7 +374,7 @@ fn the_proposed_keys_are_commented_out_and_hold_once_uncommented() {
     );
     assert!(!text.contains("write-owners"), "{text}");
     for line in [
-        "heki recommend found 1 fine-grained ownership candidate(s): run `heki recommend` to inspect them.\n",
+        "heki recommend found 1 fine-grained ownership candidate(s): run `heki recommend --all` to inspect them.\n",
         "heki recommend found 1 exact type suggestion group(s): `heki recommend --focus types --diff | git apply` adds the annotations (heki init changes no Python file).\n",
     ] {
         assert!(stderr.contains(line), "{line}: {stderr}");
@@ -399,7 +399,7 @@ fn the_proposed_keys_are_commented_out_and_hold_once_uncommented() {
     );
     assert!(
         stderr.contains(
-            "heki.toml holds the keys heki recommend proposes, commented out: review them (`heki recommend` shows the evidence of each) and remove the `#` of those you keep.\n"
+            "heki.toml holds the keys heki recommend proposes, commented out: review them (`heki recommend --all` shows the evidence of each) and remove the `#` of those you keep.\n"
         ),
         "{stderr}"
     );
@@ -1716,7 +1716,7 @@ const ENABLED: &str = "\
 # heki check, and the report's help is the contract's `message`. Each is a
 # decision once you keep it, so move it in a reviewed change. A test that needs the state a
 # contract keeps to its owners reads it through their functions, or a person adds the test module
-# to the contract's allowed list. `heki recommend` shows the evidence of each.
+# to the contract's allowed list. `heki recommend --all` shows the evidence of each.
 ";
 
 /// The contract of `tests/sample_service`, kept with high confidence, as `heki init` writes it
@@ -1769,7 +1769,7 @@ fn all_writes_the_ready_contracts_enabled_and_heki_check_keeps_them() {
     );
     assert!(
         stderr.contains(
-            "heki recommend found 1 fine-grained ownership candidate(s): run `heki recommend` to inspect them.\n"
+            "heki recommend found 1 fine-grained ownership candidate(s): run `heki recommend --all` to inspect them.\n"
         ),
         "{stderr}"
     );
@@ -1973,7 +1973,7 @@ fn every_ready_contract_is_enabled_and_the_commented_ones_are_the_first_three_of
     assert!(!stderr.contains("Enable the"), "{stderr}");
     assert!(
         stderr.contains(
-            "heki recommend found 4 fine-grained ownership candidate(s): run `heki recommend` to inspect them.\n"
+            "heki recommend found 4 fine-grained ownership candidate(s): run `heki recommend --all` to inspect them.\n"
         ),
         "{stderr}"
     );
@@ -2108,7 +2108,7 @@ fn a_contract_short_of_high_confidence_stays_commented_out_beside_one_enabled() 
     );
     assert!(!enabled.contains("write-owners"), "{text}");
     assert!(
-        stderr.contains("\nheki.toml enables the 1 contract(s) the code keeps with high confidence (1 read-owners), and heki check fails on a change that breaks one. Look over them before you commit heki.toml.\nheki.toml holds the other keys heki recommend proposes, commented out: review them (`heki recommend` shows the evidence of each) and remove the `#` of those you keep.\n"),
+        stderr.contains("\nheki.toml enables the 1 contract(s) the code keeps with high confidence (1 read-owners), and heki check fails on a change that breaks one. Look over them before you commit heki.toml.\nheki.toml holds the other keys heki recommend proposes, commented out: review them (`heki recommend --all` shows the evidence of each) and remove the `#` of those you keep.\n"),
         "{stderr}"
     );
     assert_eq!(concise(&p), (0, String::new()));
@@ -2410,7 +2410,7 @@ fn effect_boundaries_are_written_commented_out_up_to_three_and_ownership_tables_
     assert!(!commented.contains("write-owners"), "{commented}");
     assert!(
         stderr.contains(
-            "heki recommend found 2 fine-grained ownership candidate(s): run `heki recommend` to inspect them."
+            "heki recommend found 2 fine-grained ownership candidate(s): run `heki recommend --all` to inspect them."
         ),
         "{stderr}"
     );
@@ -2424,8 +2424,9 @@ fn effect_boundaries_are_written_commented_out_up_to_three_and_ownership_tables_
         commented.replace(LINT_SECTION, DENYING_LINT_SECTION)
     );
     assert!(
-        stderr
-            .contains("fine-grained ownership candidate(s): run `heki recommend` to inspect them."),
+        stderr.contains(
+            "fine-grained ownership candidate(s): run `heki recommend --all` to inspect them."
+        ),
         "{stderr}"
     );
 

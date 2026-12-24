@@ -72,7 +72,7 @@ Contract tables go in `heki.toml`, or under `[tool.heki]` in `pyproject.toml`.
 - [Project Checks over Facts](https://heki.koxudaxi.dev/contracts/project-checks/): heki inspect --project writes the facts heki knows of every function of the project, and a project test can read them to check a rule that no contract kind states
 - [Migrating Contracts](https://heki.koxudaxi.dev/contracts/migrating/): A configuration that writes a contract form or key heki no longer reads fails every command that reads it with exit code 2, and the help of the error says what to write instead
 - [Proven Fixes (--fix)](https://heki.koxudaxi.dev/fixes/): heki check --fix rewrites an OPT finding only when heki proves that the rewrite keeps what the program does
-- [Configuration Advice](https://heki.koxudaxi.dev/recommend/): heki recommend analyzes a project as heki check does and prints advice on its configuration, with counts from the project and the keys to add to [tool.heki]
+- [Configuration Advice](https://heki.koxudaxi.dev/recommend/): heki recommend analyzes a project as heki check does and prints advice on its configuration, with counts from the project: which rules to turn on, which walls between packages the code keeps, which parameters can be typed read-only, and the keys to add to [tool.heki]
 
 ## Reference
 

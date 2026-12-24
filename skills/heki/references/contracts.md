@@ -12,7 +12,7 @@ wants enforced. A list nobody can review protects nothing.
 
 ## 2. Start from evidence
 
-Run `heki recommend`, `heki inspect <function>`, and `heki inspect --imports <module>`. Their
+Run `heki recommend --all`, `heki inspect <function>`, and `heki inspect --imports <module>`. Their
 candidates are what the code keeps today, not architectural intent. Read the architecture rules the
 project's `AGENTS.md` or `CLAUDE.md` states: once `heki.toml` enforces one, propose deleting its
 sentence there.

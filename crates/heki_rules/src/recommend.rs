@@ -19,8 +19,8 @@ pub mod import_walls;
 pub mod premises;
 pub mod rules;
 mod scopes;
+mod screen;
 pub mod source_roots;
-mod takeaways;
 pub mod types;
 
 use crate::project::{
@@ -28,9 +28,7 @@ use crate::project::{
     regressed, retain_unsuppressed,
 };
 use crate::selection::{RuleSelection, SelectionError, Selectors, not_failing_note};
-use crate::{
-    CORE_RULES, Certainty, Consequence, RuleConfigError, SummarySnapshot, fold_root_causes,
-};
+use crate::{CORE_RULES, Certainty, RuleConfigError, SummarySnapshot, fold_root_causes};
 use heki_diagnostics::{Diagnostic, RatchetBaseline, Stylesheet};
 use heki_effect::ProjectDeclarations;
 use heki_env::{ConfigLayout, HekiConfig, LintConfig, Severity, UnmatchedEntries};
@@ -38,6 +36,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use schemars::JsonSchema;
 use serde::Serialize;
 use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
@@ -296,6 +295,10 @@ pub struct RecommendReport {
     pub config_toml: String,
     /// The report as the text output prints it.
     pub content: String,
+    /// The part of `config_toml` the screen shows: no contract on owners or effects, and no rule
+    /// only such a contract needs.
+    #[serde(skip)]
+    pub short_keys: String,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, JsonSchema)]
@@ -397,58 +400,6 @@ pub struct ReportsNow {
     /// make it fail (exit code 1) at the configuration's `fail-on`: the errors, or every one at
     /// `fail-on = "warning"`.
     pub failing: usize,
-    /// Of the exact reports of a bug `heki check` judges now, the one naming the fewest other
-    /// places, an error before a warning, which the text names.
-    #[serde(skip)]
-    pub easiest_exact: Option<ExactReport>,
-}
-
-/// One report `heki check` prints, as the text names it.
-#[derive(Debug, Clone)]
-pub struct ExactReport {
-    pub code: String,
-    pub path: String,
-    pub line: u32,
-    /// The function the report is in; empty at module level.
-    pub function: String,
-    /// The report's own place and the others it names: the hops of a call chain, a definition.
-    pub places: usize,
-    /// The exact reports of a bug `heki check` judges now, this one among them: the errors alone
-    /// when [`Self::before_warnings`].
-    pub among: usize,
-    /// The report is an error, and others of these reports are warnings (those in test code).
-    pub before_warnings: bool,
-}
-
-impl ExactReport {
-    /// Of the exact reports of a bug in `judged`, or of the errors among them when there are any,
-    /// the one naming the fewest other places, the first `heki check` prints on a tie.
-    fn easiest(judged: &[Diagnostic], shown: &dyn Fn(&Path) -> String) -> Option<Self> {
-        let bug = |d: &&Diagnostic| {
-            d.certainty == Certainty::Exact
-                && crate::find_rule(&d.rule_code).is_some_and(|r| r.consequence == Consequence::Bug)
-        };
-        let mut bugs: Vec<&Diagnostic> = judged.iter().filter(bug).collect();
-        let errors = bugs
-            .iter()
-            .filter(|d| d.severity == Severity::Error)
-            .count();
-        let before_warnings = (1..bugs.len()).contains(&errors);
-        if before_warnings {
-            bugs.retain(|d| d.severity == Severity::Error);
-        }
-        let d = (bugs.iter())
-            .min_by_key(|d| (d.related.len(), &d.path, d.line, d.column, &d.rule_code))?;
-        Some(Self {
-            code: d.rule_code.clone(),
-            path: shown(&d.path),
-            line: d.line,
-            function: d.qualname.clone(),
-            places: 1 + d.related.len(),
-            among: bugs.len(),
-            before_warnings,
-        })
-    }
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -512,7 +463,6 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         (None, true) => rules::SnapshotState::RootFile { has_effects },
         (None, false) => rules::SnapshotState::None,
     };
-    let snapshot_available = !matches!(snapshot_state, rules::SnapshotState::None);
     let listing = match (all, focus) {
         (true, _) => types::Listing::Every,
         (false, Some(Focus::Types)) => types::Listing::Exact,
@@ -569,13 +519,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         snapshot_state,
     });
     let fail_on = discovery.project.env.cfg.lint.fail_on_severity();
-    let reports_now = reports_now(
-        &current,
-        baseline.as_ref(),
-        files_analyzed,
-        &diags,
-        (fail_on, shown),
-    );
+    let reports_now = reports_now(&current, baseline.as_ref(), files_analyzed, &diags, fail_on);
     let env = &discovery.project.env;
     let (index, completed) = (&discovery.index, &discovery.decls);
     let unmatched_entries = crate::unmatched_entries(env, index, completed, &current)?;
@@ -774,6 +718,10 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         src,
         ..additions(&rules, &section, &current, &needs_src)
     };
+    let mut short = block::Additions {
+        src: additions.src.clone(),
+        ..rule_additions(&rules)
+    };
     time("Writing the report");
     for wall in walls.iter_mut().flat_map(|walls| &mut walls.walls) {
         let table = wall.proposed(&renamed);
@@ -783,13 +731,18 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         };
         wall.toml = block::render(&alone, &user, layout).toml;
         if wall.crossings.is_empty() {
-            additions.contracts.push(table);
-            let rule = (!current.is_enabled(import_walls::RULE)).then_some(import_walls::RULE);
-            (additions.extend_select).extend(rule.map(str::to_owned));
+            for keys in [&mut additions, &mut short] {
+                keys.contracts.push(table.clone());
+                if !current.is_enabled(import_walls::RULE) {
+                    keys.extend_select.push(import_walls::RULE.to_owned());
+                }
+            }
         }
     }
-    additions.extend_select.sort();
-    additions.extend_select.dedup();
+    for keys in [&mut additions, &mut short] {
+        keys.extend_select.sort();
+        keys.extend_select.dedup();
+    }
     let block = block::render(&additions, &user, layout);
     let mut notes = Vec::new();
     notes.extend(left_out_note(&left_out));
@@ -842,12 +795,12 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
         config: block.config.clone(),
         config_toml: block.toml.clone(),
         content: String::new(),
+        short_keys: block::render(&short, &user, layout).toml,
     };
     let text = TextOptions {
         all,
         listing,
         focus,
-        snapshot_saved: snapshot_available,
     };
     report.content = render_text(&report, text, &Stylesheet::plain());
     let edited = if diff {
@@ -976,6 +929,21 @@ fn under_source_roots(
     Ok((project, generated, decls))
 }
 
+/// The rules the block enables.
+fn rule_additions(rules: &[rules::RuleAdvice]) -> block::Additions {
+    let in_block = rules.iter().filter(|r| r.in_block);
+    let (on_now, off): (Vec<&rules::RuleAdvice>, _) = in_block.partition(|r| r.enabled_now);
+    let codes = |rules: Vec<&rules::RuleAdvice>| -> Vec<String> {
+        let codes: BTreeSet<String> = rules.into_iter().map(|r| r.code.clone()).collect();
+        codes.into_iter().collect()
+    };
+    block::Additions {
+        extend_select: codes(off),
+        heuristic_of: codes(on_now),
+        ..block::Additions::default()
+    }
+}
+
 /// What the block adds: the rules section 2 enables, the contracts section 3 keeps, each marked
 /// when `needs_src` says it needs the source roots the block sets, and the contract rules those
 /// need that the current selection does not run.
@@ -985,25 +953,13 @@ fn additions(
     current: &RuleSelection,
     needs_src: &dyn Fn(&HekiConfig) -> bool,
 ) -> block::Additions {
-    let (on_now, off): (Vec<&rules::RuleAdvice>, Vec<&rules::RuleAdvice>) = rules
-        .iter()
-        .filter(|r| r.in_block)
-        .partition(|r| r.enabled_now);
-    let mut extend_select: Vec<String> = off
-        .into_iter()
-        .map(|r| r.code.clone())
-        .chain(section.rules_to_select(current))
-        .collect();
-    extend_select.sort();
-    extend_select.dedup();
-    let mut heuristic_of: Vec<String> = on_now.into_iter().map(|r| r.code.clone()).collect();
-    heuristic_of.sort();
-    heuristic_of.dedup();
+    let mut added = rule_additions(rules);
+    (added.extend_select).extend(section.rules_to_select(current));
+    added.extend_select.sort();
+    added.extend_select.dedup();
     block::Additions {
-        extend_select,
-        heuristic_of,
         contracts: section.proposed(needs_src),
-        ..block::Additions::default()
+        ..added
     }
 }
 
@@ -1014,7 +970,7 @@ fn reports_now(
     baseline: Option<&RatchetBaseline>,
     files: &[ParsedFile],
     diags: &[Diagnostic],
-    (fail_on, shown_path): (Severity, &dyn Fn(&Path) -> String),
+    fail_on: Severity,
 ) -> ReportsNow {
     let mut now: Vec<Diagnostic> = diags
         .iter()
@@ -1041,17 +997,12 @@ fn reports_now(
             allowed: printed(allowed).len(),
             regressions: regressions.len(),
         };
-        let easiest = ExactReport::easiest(&regressions, shown_path);
-        (split, failing(&regressions), easiest)
+        (split, failing(&regressions))
     });
     let shown = printed(now);
-    let (baseline, failing, easiest_exact) = match split {
-        Some((split, failing, easiest)) => (Some(split), failing, easiest),
-        None => (
-            None,
-            failing(&shown),
-            ExactReport::easiest(&shown, shown_path),
-        ),
+    let (baseline, failing) = match split {
+        Some((split, failing)) => (Some(split), failing),
+        None => (None, failing(&shown)),
     };
     let exact = shown
         .iter()
@@ -1065,7 +1016,6 @@ fn reports_now(
         heuristic_rules_off: 0,
         baseline,
         failing,
-        easiest_exact,
     }
 }
 
@@ -1197,17 +1147,15 @@ fn left_out_note(left_out: &LeftOut) -> Option<String> {
     ))
 }
 
-/// What the text shows beyond the JSON object.
+/// Which text of the report to print.
 #[derive(Debug, Clone, Copy)]
 pub struct TextOptions {
-    /// `--all`: every rule without reports by name.
+    /// `--all`: every section, not the screen.
     pub all: bool,
     /// The suggestion groups shown, as the object holds them.
     pub listing: types::Listing,
     /// The section printed alone, without the others.
     pub focus: Option<Focus>,
-    /// Whether the project root holds a saved summary snapshot, which `MUT103` compares with.
-    pub snapshot_saved: bool,
 }
 
 /// `heki <subcommand>` with the paths and options that analyze and select as the run did.
@@ -1219,7 +1167,7 @@ pub fn analysis_command(analyzed: &Analyzed, subcommand: &str) -> String {
 pub fn render_text(report: &RecommendReport, text: TextOptions, styles: &Stylesheet) -> String {
     let mut out = String::new();
     let analyzed = &report.analyzed;
-    let _ = writeln!(
+    let _ = write!(
         out,
         "{} on {}: {} file(s), {} function(s)",
         styles.heading("heki recommend (experimental)"),
@@ -1227,7 +1175,9 @@ pub fn render_text(report: &RecommendReport, text: TextOptions, styles: &Stylesh
         analyzed.files,
         analyzed.functions
     );
+    let now = &report.reports_now;
     if text.focus == Some(Focus::Types) {
+        out.push('\n');
         types::render(
             &mut out,
             &report.suggestions,
@@ -1241,18 +1191,21 @@ pub fn render_text(report: &RecommendReport, text: TextOptions, styles: &Stylesh
         }
         return out;
     }
-    out.push('\n');
-    let takeaways = takeaways::lines(report, styles);
-    for (n, line) in takeaways.iter().enumerate() {
-        let _ = writeln!(out, "{} {line}", styles.number(format_args!("{}.", n + 1)));
+    if !text.all {
+        let _ = match &now.baseline {
+            None => writeln!(out, "; heki check shows {} report(s) now", now.shown),
+            Some(split) => writeln!(
+                out,
+                "; heki check shows {} report(s) now, and the baseline allows {} more",
+                split.regressions, split.allowed
+            ),
+        };
+        screen::render(&mut out, report, styles);
+        return out;
     }
-    if !takeaways.is_empty() {
-        out.push('\n');
-    }
-    let now = &report.reports_now;
     let _ = writeln!(
         out,
-        "{}  {} shown ({} exact, {} heuristic), {} heuristic withheld",
+        "\n\n{}  {} shown ({} exact, {} heuristic), {} heuristic withheld",
         styles.heading("Reports now"),
         now.shown,
         now.exact,
@@ -1278,17 +1231,12 @@ pub fn render_text(report: &RecommendReport, text: TextOptions, styles: &Stylesh
         &report.rules,
         now.baseline.is_some(),
         &report.analyzed,
-        text,
         styles,
     );
     contracts::render(
         &mut out,
         &report.contracts,
-        (
-            &report.rejected_contracts,
-            &report.contracts_not_tried,
-            &report.contracts_not_shown,
-        ),
+        (&report.rejected_contracts, &report.contracts_not_tried),
         &report.contract_blockers,
         styles,
     );
@@ -1304,15 +1252,7 @@ pub fn render_text(report: &RecommendReport, text: TextOptions, styles: &Stylesh
     }
     // The reports this section is about are those `heki check` does not show: what can be
     // adopted comes first.
-    premises::render(
-        &mut out,
-        &report.open_premises,
-        (
-            text.all,
-            &rules::analysis_command(&report.analyzed, "recommend"),
-        ),
-        styles,
-    );
+    premises::render(&mut out, &report.open_premises, styles);
     // What heki cannot see comes after what it found in the code.
     blind_spots::render(&mut out, &report.blind_spots, styles);
     if !report.notes.is_empty() {
@@ -1321,23 +1261,33 @@ pub fn render_text(report: &RecommendReport, text: TextOptions, styles: &Stylesh
             let _ = writeln!(out, "  - {note}");
         }
     }
-    let file = report.config_file.as_deref().unwrap_or(NEW_CONFIG_FILE);
     if report.config_toml.is_empty() {
+        let file = config_file(report);
         let _ = writeln!(
             out,
             "\n{}",
             styles.heading(format!("{file}: nothing to add"))
         );
     } else {
-        let heading = format!("{file}: keys to add or change");
-        let _ = writeln!(out, "\n{}", styles.heading(heading));
-        for line in report.config_toml.lines() {
-            if line.is_empty() {
-                out.push('\n');
-            } else {
-                let _ = writeln!(out, "  {line}");
-            }
-        }
+        render_keys(&mut out, report, &report.config_toml, styles);
     }
     out
+}
+
+/// The file the keys go into.
+fn config_file(report: &RecommendReport) -> &str {
+    (report.config_file.as_deref()).unwrap_or(NEW_CONFIG_FILE)
+}
+
+/// The keys `toml` under the file they go into.
+fn render_keys(out: &mut String, report: &RecommendReport, toml: &str, styles: &Stylesheet) {
+    let heading = format!("{}: keys to add or change", config_file(report));
+    let _ = writeln!(out, "\n{}", styles.heading(heading));
+    for line in toml.lines() {
+        if line.is_empty() {
+            out.push('\n');
+        } else {
+            let _ = writeln!(out, "  {line}");
+        }
+    }
 }

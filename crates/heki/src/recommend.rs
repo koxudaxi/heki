@@ -136,7 +136,7 @@ fn advise(
         errors,
         all: args.all,
         focus: args.focus.map(|RecommendFocus::Types| Focus::Types),
-        tries_unseen: true,
+        tries_unseen: args.all || matches!(args.output_format, ReportFormat::Json),
         diff: args.diff,
         narrowing: Narrowing {
             paths: args.only_path.clone(),

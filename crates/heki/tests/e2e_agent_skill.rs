@@ -317,7 +317,7 @@ fn the_contracts_and_upkeep_references_are_linked_and_installed() {
     for words in [
         "Keep contracts thin",
         "`MUT103` snapshots",
-        "`heki recommend`",
+        "`heki recommend --all`",
         "`heki inspect --imports",
         "fail-on = \"warning\"",
         "--update-baseline",

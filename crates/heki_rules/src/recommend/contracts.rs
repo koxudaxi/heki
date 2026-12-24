@@ -2942,7 +2942,7 @@ fn first_of(items: &[String]) -> String {
 pub(super) fn render(
     out: &mut String,
     contracts: &[ContractAdvice],
-    (rejected, not_tried, not_shown): (&[RejectedContract], &[NotTried], &[NotShown]),
+    (rejected, not_tried): (&[RejectedContract], &[NotTried]),
     blockers: &ContractBlockers,
     styles: &Stylesheet,
 ) {
@@ -2998,16 +2998,6 @@ pub(super) fn render(
             n.candidates,
             n.kind.key(),
             n.tried
-        );
-    }
-    for n in not_shown {
-        let _ = writeln!(
-            out,
-            "  Not shown: {} more {} block(s) of {} candidate(s); heki recommend --all shows \
-             every block",
-            n.blocks,
-            n.kind.key(),
-            n.candidates
         );
     }
     if !contracts.is_empty() {

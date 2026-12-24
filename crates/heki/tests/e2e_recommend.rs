@@ -139,7 +139,7 @@ fn heki_timing_prints_the_time_of_each_phase_of_the_advice() {
         .write("app/api.py", API)
         .write("app/lists.py", LISTS);
     for args in [
-        &["recommend"][..],
+        &["recommend", "--all"][..],
         &["init", "--dry-run", "--yes", "--contracts", "high"],
     ] {
         let run = |timing: &str| {
@@ -184,7 +184,7 @@ fn heki_timing_prints_the_time_of_each_phase_of_the_advice() {
 #[test]
 fn reports_now_are_what_heki_check_shows_and_withholds() {
     let p = shop("recommend_now");
-    let (code, out, err) = p.heki(&["recommend"]);
+    let (code, out, err) = p.heki(&["recommend", "--all"]);
     assert_eq!((code, err.as_str()), (0, ""));
     // The sections of what keeps reports heuristic and what heki cannot see have tests of their
     // own.
@@ -200,18 +200,6 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
     assert_eq!(
         rest,
         "heki recommend (experimental) on .: 8 file(s), 21 function(s)\n\
-         \n\
-         1. Fix the bug heki is sure of at app/api.py:4 in get_user (EFF101), the only one here, \
-         through 4 place(s). heki check shows it (Reports now)\n\
-         2. See what 3 more rule(s) find here: 4 report(s) not shown now (EFF101 1, OPT101 2, \
-         OPT110 1). heki check --extend-select EFF101,OPT101,OPT110 shows them (Rules to turn on)\n\
-         3. Keep a rule the code follows today: 3 function(s) of app.lists reach no blocking call \
-         heki sees, called from 1 other module(s). The contract \"app.lists without blocking \
-         calls\" (medium confidence, in the keys at the end) makes heki check fail on an edit \
-         that makes one reach a blocking call (Rules the code already follows)\n\
-         4. Annotate the parameters behind 1 call(s) heki cannot follow: they have no \
-         annotation, or say `Any` or `object`. Naming the class lets heki check what the calls \
-         do (Code heki cannot see into)\n\
          \n\
          Reports now  1 shown (1 exact, 0 heuristic), 1 heuristic withheld\n\
          \n\
@@ -229,8 +217,16 @@ fn reports_now_are_what_heki_check_shows_and_withholds() {
          no: slower code, not a bug\n\
          \x20 see the 4 report(s): heki check --extend-select EFF101,OPT101,OPT110\n\
          \x20 No reports here: 38 rule(s); exact: DATA101, EFF105, MUT101, OPT102, OPT103, \
-         OPT111, OPT113, OPT120, OPT121, OPT130; heki recommend --all names the 28 heuristic \
-         one(s)\n\
+         OPT111, OPT113, OPT120, OPT121, OPT130; heuristic: DATA102, DATA103, DATA104, DATA105, \
+         EFF106, EFF107, EFF110, EFF115, EFF118, EFF119, EFF121, EFF124, EFF125, IMP101, IMP102, \
+         IMP104, IMP105, IMP106, IMP302, MUT106, MUT107, MUT108, MUT113, MUT115, MUT118, MUT120, \
+         MUT121, OPT112\n\
+         \x20 Not suggested, right about the code in under 70% of their measured reports: \
+         EFF112, EFF114, EFF117, MUT111, MUT112\n\
+         \x20 MUT103: it compares with a saved summary snapshot: run `heki snapshot --write`, then \
+         select it.\n\
+         \x20 IMP107: it compares with a saved summary snapshot: run `heki snapshot --write`, then \
+         select it.\n\
          \n\
          Rules the code already follows (contract candidates)\n\
          \x20 effect-boundaries  app.lists  medium\n\
@@ -393,8 +389,13 @@ fn the_json_object_names_the_project_and_its_run() {
             ))
         )
     );
-    let (_, text, _) = p.heki(&["recommend"]);
-    assert_eq!(report["content"], json!(text));
+    for (args, options) in [
+        (&["recommend"][..], &[][..]),
+        (&["recommend", "--all"], &["--all"]),
+    ] {
+        let (_, text, _) = p.heki(args);
+        assert_eq!(recommend_json(&p, options).1["content"], json!(text));
+    }
     // Without a contract or rule to add, the discovery run is the only one.
     let (_, ignoring, _) = recommend_json(&p, &["--heuristic", "--ignore", "EFF201"]);
     assert_eq!(ignoring["runs"], json!([{"label": "discovery"}]));
@@ -433,7 +434,7 @@ fn the_candidates_note_and_the_tables_are_the_same_at_any_fail_on() {
 #[test]
 fn paths_narrower_than_the_root_leave_files_out_with_a_note() {
     let p = shop("recommend_left_out");
-    let (code, out, _) = p.heki(&["recommend", "app"]);
+    let (code, out, _) = p.heki(&["recommend", "--all", "app"]);
     assert_eq!(code, 0);
     assert!(
         out.contains(
@@ -496,7 +497,7 @@ fn a_baseline_splits_the_reports_into_allowed_and_regressions() {
         "[project]\nname = \"t\"\n\n[tool.heki]\nbaseline = \"b.toml\"\n\n[tool.heki.lint]\n\
          extend-select = [\"OPT101\"]\n",
     );
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--all"]);
     assert!(
         out.contains("\n  with the baseline: 3 allowed, 1 regression(s)\n"),
         "{out}"
@@ -509,7 +510,7 @@ fn a_baseline_splits_the_reports_into_allowed_and_regressions() {
 fn a_file_that_does_not_parse_is_named_by_its_report_after_the_advice() {
     let p = shop("recommend_errors");
     p.write("app/broken.py", "def f(:\n");
-    let (code, out, err) = p.heki(&["recommend"]);
+    let (code, out, err) = p.heki(&["recommend", "--all"]);
     assert_eq!(code, 0, "{err}");
     assert!(
         out.starts_with("heki recommend (experimental) on .: 8 file(s)"),
@@ -545,7 +546,7 @@ fn a_file_that_does_not_parse_is_named_by_its_report_after_the_advice() {
     );
     // A configuration error is an error of the command.
     p.write("pyproject.toml", "[tool.heki]\nnope = 1\n");
-    let (code, out, err) = p.heki(&["recommend"]);
+    let (code, out, err) = p.heki(&["recommend", "--all"]);
     assert_eq!((code, out.as_str()), (2, ""));
     assert!(
         err.starts_with("error: pyproject.toml:2:1: unknown key `nope` in [tool.heki]\n"),
@@ -566,7 +567,7 @@ fn the_configuration_file_decides_where_the_keys_go() {
         (&report["config_file"], &report["table_prefix"]),
         (&json!("heki.toml"), &json!(""))
     );
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--all"]);
     assert!(
         out.ends_with(&format!(
             "\nheki.toml: keys to add or change\n  [[effect-boundaries]]\n  name = \"app.lists \
@@ -589,10 +590,15 @@ fn the_configuration_file_decides_where_the_keys_go() {
         (&none["config_file"], &none["table_prefix"]),
         (&Value::Null, &json!("tool.heki"))
     );
+    let keys = none["config_toml"].as_str().unwrap();
+    assert!(
+        keys.contains("\n[[tool.heki.effect-boundaries]]\n"),
+        "{keys}"
+    );
     let content = none["content"].as_str().unwrap();
     assert!(
         content.contains("\npyproject.toml: keys to add or change\n  [tool.heki.lint]\n")
-            && content.contains("\n  [[tool.heki.effect-boundaries]]\n"),
+            && !content.contains("effect-boundaries"),
         "{none}"
     );
     assert_follows_the_schema(&none);
@@ -818,7 +824,7 @@ fn every_rule() -> String {
 #[test]
 fn rules_worth_enabling_follow_the_policy() {
     let p = shop_with_opt_in("recommend_rules_policy");
-    let (code, out, _) = p.heki(&["recommend"]);
+    let (code, out, _) = p.heki(&["recommend", "--all"]);
     assert_eq!(code, 0);
     let section = out
         .split("\nRules to turn on\n")
@@ -838,7 +844,15 @@ fn rules_worth_enabling_follow_the_policy() {
         \x20 EFF110        1      -  bug          not measured                      -          no: experimental\n\
         \x20 see the 8 report(s): heki check --extend-select EFF101,EFF107,MUT106,MUT107,OPT101,OPT110,EFF110\n\
         \x20 No reports here: 34 rule(s); exact: DATA101, EFF105, MUT101, OPT102, OPT103, OPT111, \
-        OPT113, OPT120, OPT121, OPT130; heki recommend --all names the 24 heuristic one(s)"
+        OPT113, OPT120, OPT121, OPT130; heuristic: DATA102, DATA103, DATA104, DATA105, EFF106, \
+        EFF115, EFF118, EFF119, EFF121, EFF124, EFF125, IMP101, IMP102, IMP104, IMP105, IMP106, \
+        IMP302, MUT108, MUT113, MUT115, MUT118, MUT120, MUT121, OPT112\n\
+        \x20 Not suggested, right about the code in under 70% of their measured reports: EFF112, \
+        EFF114, EFF117, MUT111, MUT112\n\
+        \x20 MUT103: it compares with a saved summary snapshot: run `heki snapshot --write`, then \
+        select it.\n\
+        \x20 IMP107: it compares with a saved summary snapshot: run `heki snapshot --write`, then \
+        select it."
     );
     assert!(
         out.contains(
@@ -847,42 +861,13 @@ fn rules_worth_enabling_follow_the_policy() {
         ),
         "{out}"
     );
-    // `--all` names the heuristic ones, the rules it does not suggest, and `MUT103`, as a saved
-    // snapshot does.
-    let quiet_lines = |args: &[&str]| -> Vec<String> {
-        let mut all = vec!["recommend"];
-        all.extend_from_slice(args);
-        let (_, out, _) = p.heki(&all);
-        (out.lines())
-            .skip_while(|l| !l.starts_with("  No reports here: "))
-            .take_while(|l| !l.is_empty())
-            .map(str::to_owned)
-            .collect()
-    };
-    let listed = quiet_lines(&["--all"]);
-    assert!(
-        listed[0].ends_with(
-            "; exact: DATA101, EFF105, MUT101, OPT102, OPT103, OPT111, OPT113, OPT120, OPT121, \
-             OPT130; heuristic: DATA102, DATA103, DATA104, DATA105, EFF106, EFF115, EFF118, \
-             EFF119, EFF121, EFF124, EFF125, IMP101, IMP102, IMP104, IMP105, IMP106, IMP302, \
-             MUT108, MUT113, MUT115, MUT118, MUT120, MUT121, OPT112"
-        ),
-        "{listed:?}"
-    );
-    assert_eq!(
-        listed[1],
-        "  Not suggested, right about the code in under 70% of their measured reports: EFF112, \
-         EFF114, EFF117, MUT111, MUT112"
-    );
-    let snapshot = "  MUT103: it compares with a saved summary snapshot: run `heki snapshot --write`, \
-                    then select it.";
-    assert_eq!(listed[2], snapshot);
     let (code, _, err) = p.heki(&["snapshot", "--write"]);
     assert_eq!(code, 0, "{err}");
     let saved_mut103 = "  MUT103: a snapshot file exists at the project root: select `MUT103` \
                         (`extend-select = [\"MUT103\"]` or `--select MUT103`) to compare if it \
                         records effects, or preserve it before refreshing with `MUT103` enabled.";
-    assert_eq!(quiet_lines(&[])[1], saved_mut103);
+    let (_, out, _) = p.heki(&["recommend", "--all"]);
+    assert!(out.contains(&format!("\n{saved_mut103}\n")), "{out}");
     std::fs::remove_file(p.dir.join(".heki-summary-snapshot.json")).unwrap();
     let (_, report, _) = recommend_json(&p, &[]);
     assert_eq!(
@@ -1077,9 +1062,9 @@ fn the_block_enables_exactly_the_reports_it_promises() {
     }
 }
 
-/// The command the text of `heki recommend <args>` names under "Rules to turn on".
+/// The command the text of `heki recommend --all <args>` names under "Rules to turn on".
 fn command_shown(p: &Project, args: &[&str]) -> Vec<String> {
-    let mut all = vec!["recommend"];
+    let mut all = vec!["recommend", "--all"];
     all.extend_from_slice(args);
     let (_, out, _) = p.heki(&all);
     let line = (out.lines())
@@ -1170,16 +1155,15 @@ fn the_command_under_the_rules_shows_every_report_they_count() {
     // A path a shell would split is quoted.
     let q = Project::new("recommend_rules_command_quoted");
     q.write("my app/opt_in.py", OPT_IN);
-    let (_, out, _) = q.heki(&["recommend", "my app"]);
+    let (_, out, _) = q.heki(&["recommend", "--all", "my app"]);
     assert!(
         out.contains(": heki check 'my app' --extend-select "),
         "{out}"
     );
 }
 
-/// The sections of the text, in the order it prints them.
+/// The sections of the text of `--all`, in the order it prints them.
 const SECTIONS: &[&str] = &[
-    "\n1. ",
     "\nReports now  ",
     "\nRead-only parameters\n",
     "\nRules to turn on\n",
@@ -1191,195 +1175,248 @@ const SECTIONS: &[&str] = &[
 ];
 
 #[test]
-fn the_sections_come_in_their_order() {
+fn all_prints_every_section() {
     let p = shop_with_opt_in("recommend_section_order");
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--all"]);
     let at: Vec<usize> = SECTIONS
         .iter()
         .map(|s| out.find(s).unwrap_or_else(|| panic!("{s:?}: {out}")))
         .collect();
     assert!(at.is_sorted(), "{at:?}: {out}");
-}
-
-/// The takeaways `heki recommend <args>` starts with, without their numbers, which count up
-/// from 1.
-fn takeaways(p: &Project, args: &[&str]) -> Vec<String> {
-    let mut all = vec!["recommend"];
-    all.extend_from_slice(args);
-    let (_, out, _) = p.heki(&all);
-    let mut lines = out.lines().skip(2);
-    let mut found = Vec::new();
-    while let Some(line) =
-        (lines.next()).and_then(|l| l.strip_prefix(&format!("{}. ", found.len() + 1)))
-    {
-        found.push(line.to_owned());
+    // The default text has none of what explains the counts, and no condition on a library name.
+    let (_, screen, _) = p.heki(&["recommend"]);
+    for section in [
+        "Reports now",
+        "contract candidates",
+        "Why some reports are heuristic",
+        "if it waits",
+        "Notes",
+    ] {
+        assert!(!screen.contains(section), "{section}: {screen}");
     }
-    found
+    assert!(
+        screen.ends_with(
+            "\nheki recommend --all shows the evidence, 1 contract(s) on who may write, read or \
+             call what, and the code heki cannot see into.\n"
+        ),
+        "{screen}"
+    );
 }
 
-#[test]
-fn the_takeaways_come_first_one_of_each_kind() {
-    let p = shop_with_opt_in("recommend_takeaways");
-    let (_, out, _) = p.heki(&["recommend"]);
-    let lines = takeaways(&p, &[]);
-    assert_eq!(
-        lines,
-        [
-            "Fix the bug heki is sure of at app/api.py:4 in get_user (EFF101), the only one \
-             here, through 4 place(s). heki check shows it (Reports now)",
-            "See what 7 more rule(s) find here: 8 report(s) not shown now (EFF101 1, EFF107 1, \
-             MUT106 1, MUT107 1, OPT101 2, OPT110 1, EFF110 1). heki check --extend-select \
-             EFF101,EFF107,MUT106,MUT107,OPT101,OPT110,EFF110 shows them (Rules to turn on)",
-            "Keep a rule the code follows today: 11 function(s) of app.lists and 1 more reach no \
-             blocking call heki sees, called from 1 other module(s). The contract \
-             \"scopes of app without blocking calls\" (medium confidence, in the keys at the \
-             end) makes heki check fail on an edit that makes one reach a blocking call (Rules \
-             the code already follows)",
-            "Annotate the parameters behind 1 call(s) heki cannot follow: they have no \
-             annotation, or say `Any` or `object`. Naming the class lets heki check what the \
-             calls do (Code heki cannot see into)",
-        ],
-        "{out}"
-    );
-    // Each says what a part further down says: the report heki check prints, the table in the
-    // keys, the calls the section counts.
-    let eff101 = checked(&p, &[]);
-    assert!(
-        (eff101.iter())
-            .any(|d| d["rule_code"] == "EFF101" && d["line"] == 4 && d["certainty"] == "exact"),
-        "{eff101:#?}"
-    );
-    assert!(
-        out.contains("\n  name = \"scopes of app without blocking calls\"\n"),
-        "{out}"
-    );
-    assert!(
-        out.contains("\n  calls heki does not resolve: 1 call(s) in 1 function(s)\n"),
-        "{out}"
-    );
-    // `--all` lists more, and starts with the same takeaways.
-    assert_eq!(takeaways(&p, &["--all"]), lines);
-    // A contract's reports fail the run at either setting, so the line is the same at
-    // `fail-on = "warning"`.
-    p.write("heki.toml", "[lint]\nfail-on = \"warning\"\n");
-    assert_eq!(takeaways(&p, &[]), lines);
-}
-
-#[test]
-fn the_quickest_safety_win_is_the_rule_with_the_most_exact_reports_of_a_bug() {
-    let p = shop("recommend_takeaway_rule");
-    let lines = takeaways(&p, &["--select", "OPT101"]);
-    assert_eq!(
-        lines[0],
-        "Turn on EFF101: it finds 1 bug(s) here that heki is sure of. heki check --select \
-         OPT101 --extend-select EFF101 shows them (Rules to turn on)"
-    );
-    let command: Vec<&str> = "--select OPT101 --extend-select EFF101"
-        .split(' ')
-        .collect();
-    let shown = checked(&p, &command);
-    assert!(
-        (shown.iter()).any(|d| d["rule_code"] == "EFF101" && d["certainty"] == "exact"),
-        "{shown:#?}"
-    );
-    // With EFF101 on, the exact report of a bug shown now through the fewest places.
-    p.write(
-        "app/jobs.py",
-        "import time\n\n\nasync def tick():\n    time.sleep(1)\n",
-    );
-    assert_eq!(
-        takeaways(&p, &[])[0],
-        "Fix the bug heki is sure of at app/jobs.py:5 in tick (EFF101), of the 2 here the one \
-         through the fewest places (2). heki check shows it (Reports now)"
-    );
-    // With a baseline, the regressions among its reports.
-    let (code, _, err) = p.heki(&[
-        "check",
-        "--select",
-        &every_rule(),
-        "--baseline",
-        "b.toml",
-        "--update-baseline",
-    ]);
+/// `heki recommend <args>`, which exits with 0.
+fn screen(p: &Project, args: &[&str]) -> String {
+    let (code, out, err) = p.heki(&[&["recommend"], args].concat());
     assert_eq!(code, 0, "{err}");
+    out
+}
+
+/// The lines of the part `heading` of the default text.
+fn part<'t>(screen: &'t str, heading: &str) -> Vec<&'t str> {
+    let part = (screen.split("\n\n")).find_map(|p| p.strip_prefix(heading)?.strip_prefix('\n'));
+    part.unwrap_or_else(|| panic!("{heading}: {screen}"))
+        .lines()
+        .collect()
+}
+
+#[test]
+fn the_default_text_is_one_screen_of_what_to_do() {
+    let p = shop("recommend_screen");
+    // An ignored rule is not offered, though its reports are exact: `ignore` wins.
     assert_eq!(
-        takeaways(&p, &["--select", "OPT101", "--baseline", "b.toml"])[0],
-        "Turn on EFF101: it finds 2 bug(s) here that heki is sure of, 0 regression(s) among its \
-         reports. heki check --select OPT101 --baseline b.toml --extend-select EFF101 shows them \
-         (Rules to turn on)"
+        screen(&p, &["--ignore", "OPT101"]),
+        "heki recommend (experimental) on .: 8 file(s), 21 function(s); heki check shows 1 \
+         report(s) now\n\
+         \n\
+         Rules to turn on\n\
+         \x20 EFF101     1 report(s),   0 exact  bug        async-blocking-call\n\
+         \x20 heki check --ignore OPT101 --extend-select EFF101 shows them\n\
+         \x20 1 more rule(s) have reports here: heki recommend --ignore OPT101 --all\n\
+         \n\
+         Walls between packages\n\
+         \x20 None: the imports of t show no package that only the top of the project uses, none \
+         that the rest builds on, no private modules that stay inside their packages, and no test \
+         package the program leaves alone\n\
+         \n\
+         pyproject.toml: keys to add or change\n\
+         \x20 [tool.heki.lint]\n\
+         \x20 extend-select = [\"EFF101\"]  # adds the heuristic reports of EFF101 (on already)\n\
+         \n\
+         heki recommend --ignore OPT101 --all shows the evidence, 1 contract(s) on who may write, \
+         read or call what, and the code heki cannot see into.\n"
     );
 }
 
 #[test]
-fn a_takeaway_with_nothing_behind_it_is_left_out() {
-    let p = Project::new("recommend_takeaways_none");
+fn a_screen_with_nothing_to_do_says_so() {
+    let p = Project::new("recommend_screen_none");
     p.write("app.py", "def f():\n    return 1\n");
-    let (_, out, _) = p.heki(&["recommend"]);
+    let out = screen(&p, &[]);
+    assert_eq!(
+        part(&out, "Rules to turn on"),
+        ["  None: no rule that is off finds a report here that heki is sure of"]
+    );
     assert!(
-        out.lines().nth(2).unwrap().starts_with("Reports now  "),
+        out.ends_with(
+            "leaves alone\n\nheki recommend --all shows the evidence, and the code heki cannot \
+             see into.\n"
+        ),
         "{out}"
     );
-    // Nothing removes an A1 hazard but a change of the code.
-    p.write("app.py", "def introspect():\n    return locals()\n");
-    let (_, out, _) = p.heki(&["recommend"]);
-    assert!(out.contains(" function(s) with an A1 hazard"), "{out}");
-    assert_eq!(takeaways(&p, &[]), Vec::<String>::new(), "{out}");
 }
 
+/// Two exact reports on file reads in an `async def` (`EFF105`, slower code) and one on a cached
+/// property its class makes stale (`MUT101`, a bug).
+const SLOW_AND_STALE: &str = "\
+from functools import cached_property
+
+
+class Basket:
+    def __init__(self, price: int) -> None:
+        self.price = price
+
+    @cached_property
+    def total(self) -> int:
+        return self.price + 1
+
+    def reprice(self, price: int) -> int:
+        before = self.total
+        self.price = price
+        return before
+
+
+async def first() -> str:
+    with open(\"a.txt\") as f:
+        return f.read()
+
+
+async def second() -> str:
+    with open(\"b.txt\") as f:
+        return f.read()
+";
+
 #[test]
-fn a_source_root_the_block_adds_comes_after_the_findings() {
-    let p = subdirectory_app("recommend_takeaways_src");
-    p.write(
-        "backend/jobs.py",
-        "import time\n\n\nasync def tick():\n    time.sleep(1)\n",
-    );
+fn the_screen_puts_bugs_before_slowdowns() {
+    let p = Project::new("recommend_screen_order");
+    p.write("app.py", SLOW_AND_STALE);
+    // The report lists the rule with the most reports first.
+    let (_, report, _) = recommend_json(&p, &[]);
+    let codes: Vec<&str> = (report["rules"].as_array().unwrap().iter())
+        .filter(|r| r["exact"].as_u64().unwrap() > 0)
+        .map(|r| r["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(codes[..2], ["EFF105", "MUT101"]);
+    let out = screen(&p, &[]);
     assert_eq!(
-        takeaways(&p, &[]),
+        part(&out, "Rules to turn on")[..3],
         [
-            "Fix the bug heki is sure of at backend/jobs.py:5 in tick (EFF101), the only one \
-             here, through 2 place(s). heki check shows it (Reports now)",
-            "Add src = [\"backend\"] (in the keys at the end): 2 import(s) name files below \
-             backend, which heki does not take for a source root. Then run heki recommend again, \
-             as it renames modules (Code heki cannot see into)",
+            "  MUT101     1 report(s),   1 exact  bug        cached-property-stale-mutation",
+            "  EFF105     4 report(s),   2 exact  slowdown   async-blocking-fs",
+            "  heki check --extend-select MUT101,EFF105 shows them",
         ]
     );
 }
 
 #[test]
-fn the_biggest_blind_spot_is_the_part_with_the_most_calls_a_setting_or_an_annotation_removes() {
-    let p = Project::new("recommend_takeaway_blind");
-    p.write("app/__init__.py", "").write("app/pay.py", BLIND);
-    let blind_spot = |p: &Project| takeaways(p, &[]).pop().unwrap();
-    // Three calls of `stripe`, one of a name the catalog lacks, one on a parameter without
-    // annotation.
-    assert_eq!(
-        blind_spot(&p),
-        "Tell heki what 3 library name(s) do, such as stripe.Charge.create: heki knows nothing \
-         of them and takes their 3 call(s) to do nothing. An [[tool.heki.ecosystem]] entry for a \
-         name whose effects you know fixes that (Code heki cannot see into)"
+fn a_baseline_leaves_the_regressions_on_the_screen() {
+    let p = Project::new("recommend_screen_baseline");
+    p.write("app.py", SLOW_AND_STALE);
+    let every = every_rule();
+    let record = ["check", "--select", &every, "--baseline", "b.toml"];
+    let (code, _, err) = p.heki(&[&record[..], &["--update-baseline"]].concat());
+    assert_eq!(code, 0, "{err}");
+    p.write(
+        "late.py",
+        "import time\n\n\nasync def late() -> str:\n    time.sleep(1)\n    with \
+         open(\"c.txt\") as f:\n        return f.read()\n",
     );
-    // In a heki.toml, the table is at the top level.
-    p.write("heki.toml", "");
+    let out = screen(&p, &["--baseline", "b.toml"]);
     assert!(
-        blind_spot(&p).contains(". An [[ecosystem]] entry for a name"),
-        "{}",
-        blind_spot(&p)
-    );
-    // A name of a package the catalog covers is for the catalog.
-    let q = Project::new("recommend_takeaway_catalog");
-    q.write(
-        "app.py",
-        "import requests\n\n\nasync def link(path: str):\n    return requests.utils.quote(path)\n",
+        out.starts_with(
+            "heki recommend (experimental) on .: 2 file(s), 9 function(s); heki check shows 1 \
+             report(s) now, and the baseline allows 0 more\n"
+        ),
+        "{out}"
     );
     assert_eq!(
-        takeaways(&q, &[]),
-        [format!(
-            "Check 1 name(s) heki does not know in packages it covers, such as \
-             requests.utils.quote (1 call(s)): if they wait or send a database query, report \
-             them at {}/issues so that heki learns them (Code heki cannot see into)",
-            env!("CARGO_PKG_REPOSITORY")
-        )]
+        part(&out, "Rules to turn on")[..3],
+        [
+            "  MUT101     1 report(s),   1 exact, 0 regression(s)  bug        \
+             cached-property-stale-mutation",
+            "  EFF105     6 report(s),   3 exact, 2 regression(s)  slowdown   async-blocking-fs",
+            "  heki check --baseline b.toml --extend-select MUT101,EFF105 shows the regressions \
+             among them",
+        ]
     );
+}
+
+/// `Order.items` is written by `app.store` alone and read in two other modules.
+const OWNED: [(&str, &str); 5] = [
+    ("app/__init__.py", ""),
+    (
+        "app/models.py",
+        "class Order:\n    def __init__(self) -> None:\n        self.items: list[str] = []\n",
+    ),
+    (
+        "app/store.py",
+        "from app.models import Order\n\n\ndef add(order: Order, item: str) -> None:\n    \
+         order.items.append(item)\n",
+    ),
+    (
+        "app/report.py",
+        "from app.models import Order\n\n\ndef count(order: Order) -> int:\n    return \
+         len(order.items)\n",
+    ),
+    (
+        "app/api.py",
+        "from app.models import Order\n\n\ndef first(order: Order) -> str:\n    return \
+         order.items[0]\n",
+    ),
+];
+
+#[test]
+fn the_default_text_names_no_ownership_contract() {
+    let p = Project::new("recommend_screen_owners");
+    for (path, text) in OWNED {
+        p.write(path, text);
+    }
+    // The selection leaves the rule of the contract off, so the keys of the object select it.
+    let args = ["--select", "EFF101"];
+    let (_, report, _) = recommend_json(&p, &args);
+    let keys = report["config_toml"].as_str().unwrap();
+    assert!(
+        keys.contains("[[tool.heki.write-owners]]") && keys.contains("\"MUT201\""),
+        "{keys}"
+    );
+    let contracts = report["contracts"].as_array().unwrap().len();
+    let out = screen(&p, &args);
+    assert!(
+        out.contains(&format!(", {contracts} contract(s) on who may write, ")),
+        "{out}"
+    );
+    for word in ["owners", "MUT201", "keys to add", "Order"] {
+        assert!(!out.contains(word), "{word}: {out}");
+    }
+}
+
+/// The JSON object holds the trial of the names heki does not know, which only `--all` prints.
+#[test]
+fn json_holds_the_trial_without_all() {
+    let p = Project::new("recommend_screen_trial");
+    p.write("app/__init__.py", "").write("app/pay.py", BLIND);
+    let trial = json!({"label": "hypothetical-catalog"});
+    for args in [&[][..], &["--all"]] {
+        let (_, report, _) = recommend_json(&p, args);
+        let runs = report["runs"].as_array().unwrap();
+        assert!(runs.contains(&trial), "{args:?}: {runs:?}");
+    }
+    let phases = |args: &[&str]| {
+        let mut command = common::heki_command();
+        command.args(args).current_dir(&p.dir);
+        common::output(command.env("HEKI_TIMING", "1")).2
+    };
+    let tried = "  Trying what heki could not see ";
+    assert!(phases(&["recommend", "--all"]).contains(tried));
+    assert!(!phases(&["recommend"]).contains(tried));
 }
 
 #[test]
@@ -1440,7 +1477,7 @@ fn a_baseline_splits_each_rules_reports() {
         rule(&report, "OPT110")["baseline"],
         json!({"allowed": 1, "regressions": 1})
     );
-    let (_, out, _) = p.heki(&["recommend", "--baseline", "b.toml"]);
+    let (_, out, _) = p.heki(&["recommend", "--all", "--baseline", "b.toml"]);
     assert!(
         out.contains("  rule    reports  exact  regressions  consequence  ")
             && out.contains("\n  MUT106        1      -            1  bug  "),
@@ -1454,13 +1491,6 @@ fn a_baseline_splits_each_rules_reports() {
         out.contains(&format!(
             ", {regressions} regression(s) among them: heki check --baseline b.toml --extend-select "
         )),
-        "{out}"
-    );
-    // The takeaway says the command shows only the regressions, as the run uses the baseline.
-    assert!(
-        out.contains(&format!(
-            ", {regressions} regression(s) among them. heki check --baseline b.toml --extend-select "
-        )) && out.contains(" shows the regressions (Rules to turn on)"),
         "{out}"
     );
     assert_follows_the_schema(&report);
@@ -1485,7 +1515,7 @@ fn a_rarely_harmful_bug_is_listed_without_entering_the_block() {
         (&mut110["in_block"], &mut110["reason"]),
         (&json!(false), &json!("a bug that is rarely harmful"))
     );
-    let (_, out, _) = p.heki(&["recommend", "--select", "EFF101"]);
+    let (_, out, _) = p.heki(&["recommend", "--all", "--select", "EFF101"]);
     assert!(
         out.contains(
             "\n  MUT110        1      0  minor bug    100% (57-100%), n=5, 2026-12-04   0%         \
@@ -1562,7 +1592,7 @@ fn an_exact_rule_opt_in_for_its_harm_is_listed_for_review() {
         "{}",
         report["config"]
     );
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--all"]);
     let section = out
         .split("\nRules to turn on\n")
         .nth(1)
@@ -1653,9 +1683,9 @@ fn under_the_bar(name: &str, suggested: bool) -> Project {
     p
 }
 
-/// The lines of the "Rules to turn on" section of `heki recommend <args>`, header first.
-fn rules_section(p: &Project, args: &[&str]) -> Vec<String> {
-    let (code, out, _) = p.heki(&[&["recommend"][..], args].concat());
+/// The lines of the "Rules to turn on" section of `heki recommend --all`, header first.
+fn rules_section(p: &Project) -> Vec<String> {
+    let (code, out, _) = p.heki(&["recommend", "--all"]);
     assert_eq!(code, 0, "{out}");
     let section = (out.split("\nRules to turn on\n").nth(1))
         .and_then(|rest| rest.split("\n\n").next())
@@ -1668,11 +1698,12 @@ const NOT_SUGGESTED: [&str; 5] = ["EFF112", "EFF114", "EFF117", "MUT111", "MUT11
 #[test]
 fn a_rule_right_in_under_70_percent_of_its_measured_reports_is_not_suggested() {
     let p = under_the_bar("recommend_under_the_bar", true);
-    // The table has a row for `OPT101` only, the command and the first takeaway name `OPT101`
-    // only, and the rules with no report here leave out the rules not suggested.
-    let section = rules_section(&p, &[]);
+    // The table has a row for `OPT101` only, the command and the screen name `OPT101` only, and
+    // the rules with no report here leave out the rules not suggested, which are named on a line
+    // of their own.
+    let section = rules_section(&p);
     assert_eq!(
-        section,
+        section[..5],
         [
             "  rule    reports  exact  consequence  right about the code (published)  real harm  \
              block",
@@ -1680,8 +1711,12 @@ fn a_rule_right_in_under_70_percent_of_its_measured_reports_is_not_suggested() {
              no: slower code, not a bug",
             "  see the 1 report(s): heki check --extend-select OPT101",
             "  No reports here: 39 rule(s); exact: DATA101, EFF105, MUT101, OPT102, OPT103, OPT110, \
-             OPT111, OPT113, OPT120, OPT121, OPT130; heki recommend --all names the 28 heuristic \
-             one(s)",
+             OPT111, OPT113, OPT120, OPT121, OPT130; heuristic: DATA102, DATA103, DATA104, \
+             DATA105, EFF106, EFF107, EFF110, EFF115, EFF118, EFF119, EFF121, EFF124, EFF125, \
+             IMP101, IMP102, IMP104, IMP105, IMP106, IMP302, MUT106, MUT107, MUT108, MUT113, \
+             MUT115, MUT118, MUT120, MUT121, OPT112",
+            "  Not suggested, right about the code in under 70% of their measured reports: EFF112, \
+             EFF114, EFF117, MUT111, MUT112",
         ]
     );
     assert_eq!(
@@ -1689,26 +1724,11 @@ fn a_rule_right_in_under_70_percent_of_its_measured_reports_is_not_suggested() {
         ["check", "--extend-select", "OPT101"]
     );
     assert_eq!(
-        takeaways(&p, &[])[0],
-        "See what 1 more rule(s) find here: 1 report(s) not shown now (OPT101 1). heki check \
-         --extend-select OPT101 shows them (Rules to turn on)"
-    );
-    // `--all` names them on a line of their own, sorted, after the rules with no report here.
-    let all = rules_section(&p, &["--all"]);
-    let no_reports = (all.iter())
-        .position(|l| l.starts_with("  No reports here: "))
-        .unwrap_or_else(|| panic!("{all:#?}"));
-    assert!(
-        NOT_SUGGESTED
-            .iter()
-            .all(|code| !all[no_reports].contains(code)),
-        "{}",
-        all[no_reports]
-    );
-    assert_eq!(
-        all[no_reports + 1],
-        "  Not suggested, right about the code in under 70% of their measured reports: EFF112, \
-         EFF114, EFF117, MUT111, MUT112"
+        part(&screen(&p, &[]), "Rules to turn on"),
+        [
+            "  OPT101     1 report(s),   1 exact  slowdown   list-quadratic-concat",
+            "  heki check --extend-select OPT101 shows them",
+        ]
     );
     // The JSON keeps the rule's entry, with its report and the reason.
     let (code, report, _) = recommend_json(&p, &[]);
@@ -1742,28 +1762,26 @@ fn a_rule_right_in_under_70_percent_of_its_measured_reports_is_not_suggested() {
 }
 
 #[test]
-fn rules_not_suggested_are_named_only_with_all() {
-    let p = under_the_bar("recommend_under_the_bar_all", true);
-    let (code, out, _) = p.heki(&["recommend"]);
-    assert_eq!(code, 0, "{out}");
-    assert!(!out.contains("Not suggested"), "{out}");
-}
-
-#[test]
 fn a_report_of_a_rule_not_suggested_alone_gives_no_command() {
     let p = under_the_bar("recommend_under_the_bar_alone", false);
-    // No row, no command to show the report, and no takeaway: the report is counted nowhere.
+    // No row, no command to show the report, and nothing on the screen: the report is counted
+    // nowhere.
     assert_eq!(
-        rules_section(&p, &[]),
+        rules_section(&p)[..2],
         [
             "  rule    reports  exact  consequence  right about the code (published)  real harm  \
              block",
             "  No reports here: 40 rule(s); exact: DATA101, EFF105, MUT101, OPT101, OPT102, OPT103, \
-             OPT110, OPT111, OPT113, OPT120, OPT121, OPT130; heki recommend --all names the 28 \
-             heuristic one(s)",
+             OPT110, OPT111, OPT113, OPT120, OPT121, OPT130; heuristic: DATA102, DATA103, \
+             DATA104, DATA105, EFF106, EFF107, EFF110, EFF115, EFF118, EFF119, EFF121, EFF124, \
+             EFF125, IMP101, IMP102, IMP104, IMP105, IMP106, IMP302, MUT106, MUT107, MUT108, \
+             MUT113, MUT115, MUT118, MUT120, MUT121, OPT112",
         ]
     );
-    assert_eq!(takeaways(&p, &[]), Vec::<String>::new());
+    assert_eq!(
+        part(&screen(&p, &[]), "Rules to turn on"),
+        ["  None: no rule that is off finds a report here that heki is sure of"]
+    );
     let (_, report, _) = recommend_json(&p, &[]);
     assert_eq!(rule(&report, "MUT112")["reports"], 1);
 }
@@ -1791,7 +1809,7 @@ fn the_heuristic_reports_of_a_rule_not_suggested_are_not_counted_as_open_premise
         .collect();
     assert_eq!(mut111, [(17, "heuristic".to_owned())]);
     let section = |p: &Project| {
-        let (_, out, _) = p.heki(&["recommend"]);
+        let (_, out, _) = p.heki(&["recommend", "--all"]);
         let start = out.find("\nWhy some reports are heuristic\n").unwrap();
         let rest = &out[start + 1..];
         rest[..rest.find("\n\n").unwrap_or(rest.len())].to_owned()
@@ -1938,27 +1956,14 @@ fn cause_rows(report: &Value) -> Vec<(String, String, String, u64, u64)> {
 const WORK_LIST: &str = "def steps(final, preds):\n    result = []\n    todo = []\n    seen = set()\n    todo.append(final)\n    while todo:\n        step = todo.pop(0)\n        if step in seen:\n            if step != final:\n                result.remove(step)\n                result.append(step)\n            continue\n        seen.add(step)\n        result.append(step)\n        todo.extend(preds.get(step, ()))\n    return list(reversed(result))\n";
 
 #[test]
-fn the_text_lists_the_first_five_causes_and_counts_the_others() {
+fn the_text_lists_every_cause() {
     let p = heuristic_claims("recommend_open_premises_cap");
     p.write("app/steps.py", WORK_LIST);
-    let section = |args: &[&str]| {
-        let (_, out, _) = p.heki(&[&["recommend", "--extend-select", "OPT120"][..], args].concat());
-        let start = out.find("\nWhy some reports are heuristic\n").unwrap();
-        let rest = &out[start + 1..];
-        rest[..rest.find("\n\n").unwrap_or(rest.len())].to_owned()
-    };
-    let causes = |text: &str| text.lines().filter(|l| l.starts_with("    e.g. ")).count();
-    let first = section(&[]);
-    assert_eq!(causes(&first), 5, "{first}");
-    assert!(
-        first.contains(
-            "\n  and 3 more cause(s): heki recommend --extend-select OPT120 --all lists every one\n"
-        ),
-        "{first}"
-    );
-    let all = section(&["--all"]);
-    assert_eq!(causes(&all), 8, "{all}");
-    assert!(!all.contains("more cause(s)"), "{all}");
+    let (_, out, _) = p.heki(&["recommend", "--all", "--extend-select", "OPT120"]);
+    let start = out.find("\nWhy some reports are heuristic\n").unwrap();
+    let section = out[start + 1..].split("\n\n").next().unwrap();
+    let causes = (section.lines()).filter(|l| l.starts_with("    e.g. "));
+    assert_eq!(causes.count(), 8, "{section}");
 }
 
 #[test]
@@ -2038,7 +2043,7 @@ fn heuristic_reports_are_counted_by_the_premise_they_leave_open_and_why() {
         "{report:#}"
     );
     assert_follows_the_schema(&report);
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--all"]);
     let text = out
         .split("\nWhy some reports are heuristic\n")
         .nth(1)
@@ -2123,7 +2128,7 @@ fn closing_the_cause_in_the_code_makes_the_report_exact() {
     );
     // Without heuristic reports of exact claims, the section says so.
     p.write("app/queries.py", "");
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--all"]);
     assert!(
         out.contains(
             "\nWhy some reports are heuristic\n  No heuristic reports of the exact rules heki recommend suggests.\n"
@@ -2266,7 +2271,7 @@ fn library_names_without_a_catalog_entry_are_listed_with_what_heki_would_report(
         "{report:#}"
     );
     assert_follows_the_schema(&report);
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--all"]);
     for line in [
         "  calls of packages heki's catalog does not cover: 3 call(s) of 3 name(s) in 1 \
          package(s)",
@@ -2299,7 +2304,7 @@ fn library_names_without_a_catalog_entry_are_listed_with_what_heki_would_report(
         busy["blind_spots"]["uncatalogued"][0]["symbols"][0]["symbol"],
         "stripe.Refund.create_async"
     );
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--all"]);
     assert!(
         out.contains(
             "\n    stripe.Charge (2 names)      2      1      1  EFF101 1 exact  EFF103 1 exact\n    \
@@ -2357,7 +2362,7 @@ fn calls_heki_does_not_resolve_are_listed_with_why() {
             &json!({"functions": 1, "unmodeled": 0})
         )
     );
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--all"]);
     assert!(
         out.contains(
             "\n  calls heki does not resolve: 1 call(s) in 1 function(s)\n    function          \
@@ -2417,7 +2422,7 @@ fn a_call_on_a_lambda_parameter_is_not_asked_an_annotation() {
             "unpassed-lambda-parameter": 1
         })
     );
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--all"]);
     assert!(
         out.contains(
             "parameter `q` of a lambda has no class: type the parameter of the callable the \
@@ -2430,10 +2435,6 @@ fn a_call_on_a_lambda_parameter_is_not_asked_an_annotation() {
             "parameter `r` of a lambda that is passed to no call has no class: use a named \
              function with an annotated parameter (go)"
         ),
-        "{out}"
-    );
-    assert!(
-        out.contains("Annotate the parameters behind 1 call(s)"),
         "{out}"
     );
 }
@@ -2603,7 +2604,7 @@ fn a_directory_whose_files_imports_name_becomes_a_source_root_after_its_trial() 
     );
     assert_eq!(report["config"], json!({"src": ["backend"]}));
     assert_follows_the_schema(&report);
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--all"]);
     assert!(
         out.contains(
             "\n  source root `backend`: 2 import(s) name its files (config.env.load, config.env): \
@@ -2993,7 +2994,7 @@ fn a_source_root_stays_out_when_it_would_rename_what_a_root_taken_before_resolve
     );
     assert_eq!(report["config"], json!({"src": ["a"]}));
     assert_follows_the_schema(&report);
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--all"]);
     assert!(
         out.contains(
             "\n  source root `a/b`: 1 import(s) name its files (c): stays out: `b.c` in \
@@ -3086,7 +3087,7 @@ fn the_text_lists_the_unresolved_calls_with_the_most_reach_first() {
     assert_eq!(blind["unresolved"][1]["function"], json!("app.job_00"));
     // The functions of one file heki misses the same calls in for the same reason are one row,
     // named after the first.
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--all"]);
     assert!(
         out.contains(
             "\n    app.job_11 and 11 more     12      1      0  -         parameter `client` has \
@@ -3119,7 +3120,7 @@ fn the_text_lists_the_unresolved_calls_with_the_most_reach_first() {
             Some(&"tests.test_jobs.test_poll")
         )
     );
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--all"]);
     let rows: Vec<&str> = (out.lines())
         .skip_while(|l| !l.starts_with("  calls heki does not resolve: "))
         .skip(2)
@@ -3181,7 +3182,7 @@ fn long_lists_fold_into_counts_in_the_text() {
         ),
         (&json!(64), &json!(6), &json!(53))
     );
-    let (_, out, _) = p.heki(&["recommend", "proj"]);
+    let (_, out, _) = p.heki(&["recommend", "--all", "proj"]);
     // 50 names of `alpha` are listed, and 10 of `beta`, 6 of which are past the 64 tried; no
     // trial changes a report, so there is no table.
     for line in [
@@ -3219,7 +3220,7 @@ fn rows_past_the_text_limit_are_counted() {
             "def f(a, b):\n    a.run()\n    b.walk()\n",
         );
     }
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--all"]);
     for line in [
         "    and 1 more receiver(s) whose trial changes a report",
         "    and 1 more row(s)",
@@ -3235,7 +3236,7 @@ fn rows_past_the_text_limit_are_counted() {
             "tests/test_app.py",
             "def test_job(client):\n    client.run()\n",
         );
-    let (_, out, _) = tests.heki(&["recommend"]);
+    let (_, out, _) = tests.heki(&["recommend", "--all"]);
     assert!(out.contains("in tests, samples or vendored code"), "{out}");
 }
 
@@ -3270,7 +3271,7 @@ fn unresolved_calls_in_loops_come_before_more_groups() {
         ],
         "{report:#}"
     );
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--all"]);
     let rows: Vec<&str> = (out.lines())
         .skip_while(|l| !l.starts_with("  calls heki does not resolve: "))
         .skip(2)
@@ -3304,7 +3305,7 @@ fn unresolved_calls_in_loops_come_before_more_groups() {
         ],
         "{report:#}"
     );
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--all"]);
     let rows: Vec<Vec<&str>> = (out.lines())
         .skip_while(|l| !l.starts_with("  calls heki does not resolve: "))
         .skip(2)
@@ -3332,7 +3333,7 @@ fn a_project_heki_sees_whole_says_so() {
             "mod.py",
             "from . import other\n\n\ndef g() -> int:\n    return other.f()\n",
         );
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--all"]);
     assert!(
         out.contains(
             "\nCode heki cannot see into (no report either way)\n  Nothing: every call resolves, every \
@@ -3390,7 +3391,7 @@ fn an_import_below_several_directories_is_the_one_of_the_importing_files_own() {
     );
     p.write("tool.py", "");
     assert_eq!(verdict(&p).2, json!({"src": ["svc_a", "tools"]}));
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--all"]);
     assert!(
         out.contains(
             "\n  source root `svc_a`: 4 import(s) name its files (forms, jobs, utils, ...): in the \
@@ -3512,7 +3513,7 @@ fn the_report_lists_the_contract_entries_that_match_nothing() {
         }])
     );
     assert_follows_the_schema(&report);
-    let (_, text, _) = p.heki(&["recommend"]);
+    let (_, text, _) = p.heki(&["recommend", "--all"]);
     assert!(
         text.contains("\nContract entries that match nothing\n  - `targets` entry `pkg.model.Field.knd` of write-owners `fields` (from pyproject.toml:9; contract at pyproject.toml:7) names no attribute, method, or `__dict__` key of `pkg.model.Field` in the analyzed files; `pkg.model.Field.kind` exists\n"),
         "{text}"
@@ -3570,7 +3571,7 @@ fn blind_spots_list_tests_samples_and_vendored_code_apart() {
         ],
         "{report}"
     );
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--all"]);
     let rows: Vec<&str> = (out.lines())
         .skip_while(|l| !l.starts_with("  calls heki does not resolve: "))
         .skip(1)
@@ -3634,7 +3635,7 @@ fn library_names_are_one_row_per_receiver_and_test_only_names_apart() {
         ]),
         "{report}"
     );
-    let (_, out, _) = p.heki(&["recommend"]);
+    let (_, out, _) = p.heki(&["recommend", "--all"]);
     let rows: Vec<&str> = (out.lines())
         .skip_while(|l| !l.starts_with("  calls of packages heki's catalog does not cover: "))
         .skip(2)
@@ -3691,53 +3692,48 @@ fn a_module_heki_sees_none_of_gets_no_wall() {
 fn the_text_report_is_colored_as_heki_check_colors() {
     const RESET: &str = "\x1b[0m";
     const BOLD: &str = "\x1b[1m";
-    const SEP: &str = "\x1b[36m:\x1b[0m";
     const RULE_CODE: &str = "\x1b[1m\x1b[31m";
-    const NUMBER: &str = "\x1b[1m\x1b[94m";
     const COMMAND: &str = "\x1b[1m\x1b[96m";
     let p = shop("recommend_colors");
-    let uncolored = |text: &str| {
-        let mut out = String::new();
-        let mut rest = text;
-        while let Some(start) = rest.find('\x1b') {
-            out.push_str(&rest[..start]);
-            let end = rest[start..].find('m').unwrap();
-            rest = &rest[start + end + 1..];
-        }
-        out.push_str(rest);
-        out
-    };
-    let (code, plain, _) = p.heki(&["recommend"]);
-    assert_eq!(code, 0);
-    assert!(!plain.contains('\x1b'), "{plain}");
-    // The cold and the warm run (the cache keeps the colored report apart) print the same.
-    let (code, colored, _) = p.heki(&["recommend", "--color", "always"]);
-    assert_eq!(code, 0);
-    assert_eq!(uncolored(&colored), plain);
-    let check = "heki check --extend-select EFF101,OPT101,OPT110";
-    for styled in [
-        format!("{BOLD}heki recommend (experimental){RESET} on {BOLD}.{RESET}: 8 file(s)"),
-        format!(
-            "\n{NUMBER}1.{RESET} Fix the bug heki is sure of at {BOLD}app/api.py{RESET}{SEP}4 in \
-             get_user ({RULE_CODE}EFF101{RESET}), the only one here, through 4 place(s). \
-             {COMMAND}heki check{RESET} shows it (Reports now)\n"
-        ),
-        format!(
-            "\n{NUMBER}2.{RESET} See what 3 more rule(s) find here: 4 report(s) not shown now \
-             ({RULE_CODE}EFF101{RESET} 1, {RULE_CODE}OPT101{RESET} 2, {RULE_CODE}OPT110{RESET} 1). \
-             {COMMAND}{check}{RESET} shows them (Rules to turn on)\n"
-        ),
-        format!("\n{NUMBER}3.{RESET} Keep a rule"),
+    let title = format!("{BOLD}heki recommend (experimental){RESET} on {BOLD}.{RESET}: 8 file(s)");
+    let keys = format!("\n\n{BOLD}pyproject.toml: keys to add or change{RESET}\n");
+    let offered = |codes: &str| format!("{COMMAND}heki check --extend-select {codes}{RESET}");
+    let all = [
+        title.clone(),
         format!("\n{BOLD}Reports now{RESET}  1 shown"),
         format!("\n\n{BOLD}Rules to turn on{RESET}\n"),
         format!("\n  {RULE_CODE}EFF101{RESET}        1      0  bug"),
-        format!("\n  see the 4 report(s): {COMMAND}{check}{RESET}\n"),
-        format!("; {COMMAND}heki recommend --all{RESET} names the 28 heuristic one(s)\n"),
+        format!(
+            "\n  see the 4 report(s): {}\n",
+            offered("EFF101,OPT101,OPT110")
+        ),
         format!("\n\n{BOLD}Notes{RESET}\n"),
-        format!("\n\n{BOLD}pyproject.toml: keys to add or change{RESET}\n"),
-    ] {
-        assert!(colored.contains(&styled), "{styled:?} not in {colored:?}");
+        keys.clone(),
+    ];
+    let screen = [
+        title,
+        format!("\n\n{BOLD}Rules to turn on{RESET}\n  {RULE_CODE}EFF101 {RESET}    1 report(s)"),
+        format!("\n  {} shows them\n", offered("EFF101,OPT101")),
+        format!("here: {COMMAND}heki recommend --all{RESET}\n"),
+        format!("\n\n{BOLD}Walls between packages{RESET}\n"),
+        keys,
+        format!("\n\n{COMMAND}heki recommend --all{RESET} shows the evidence"),
+    ];
+    let color = ["--color", "always"];
+    for (args, expected) in [(&["recommend", "--all"][..], all), (&["recommend"], screen)] {
+        let (code, plain, _) = p.heki(args);
+        assert_eq!(code, 0);
+        assert!(!plain.contains('\x1b'), "{plain}");
+        // The cold and the warm run (the cache keeps the colored report apart) print the same.
+        let (code, colored, _) = p.heki(&[args, &color].concat());
+        assert_eq!(code, 0);
+        assert_eq!(common::uncolored(&colored), plain);
+        for styled in expected {
+            assert!(colored.contains(&styled), "{styled:?} not in {colored:?}");
+        }
     }
+    let (_, plain, _) = p.heki(&["recommend"]);
+    let (_, colored, _) = p.heki(&[&["recommend"][..], &color].concat());
     let run = |args: &[&str], vars: &[(&str, &str)]| {
         let mut command = common::heki_command();
         command
@@ -3878,7 +3874,7 @@ def retarget(leaf: Leaf, kept: Reference) -> None:
         .map(|r| &r["label"])
         .collect();
     assert!(labels.contains(&&json!("slot-trial")), "{labels:?}");
-    let (_, text, _) = p.heki(&["recommend"]);
+    let (_, text, _) = p.heki(&["recommend", "--all"]);
     for line in [
         "the items of `Reference.children`, annotated `list[Any]` (replace_reference)",
         "annotate `Reference.children` as `list[DataModel | DataType]` (stored at \
@@ -4242,7 +4238,7 @@ def by_key(h: Holder, k: str) -> None:
     h.table[k].go()
 "#,
     );
-    let (_, text, _) = p.heki(&["recommend"]);
+    let (_, text, _) = p.heki(&["recommend", "--all"]);
     for line in [
         "the value of `Holder.keyed[\"x\"]`, annotated `dict[str, Any]` (go)",
         "the values of `Holder.table`, annotated `dict[str, Any]` (go)",

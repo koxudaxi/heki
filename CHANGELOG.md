@@ -16,6 +16,7 @@ version, run `heki baseline upgrade` once
 - With `--since`, a new exact finding outside test code fails the run also when its rule is a warning by default (`EFF102`, `EFF103`, `EFF116`, `MUT110`, and the opt-in rules on slower code). Its severity in the output is `error`. To let the findings of a rule pass, set its severity: `severity = { EFF102 = "warning" }` under `[tool.heki.lint]`. Heuristic findings, the default rules' findings in test code, and contracts with `fail = false` do not fail the run, as before.
 - `heki rule CODE` prints a short page: what the rule claims, an example and its fix. Pass `--full` for the whole page.
 - `heki init` with `--agents-md`, `--skill`, or `--contracts high` or `all` writes `inline-suppressions = { deny = "all" }`, so a new suppression comment of any tool fails `heki check`. The baseline records the comments that are there. Before, it wrote `"report"`. To keep that, set `inline-suppressions = "report"` under `[lint]` ([Denying inline suppressions](docs/configuration.md#denying-inline-suppressions)).
+- `heki recommend` prints one screen: the rules to turn on, the walls between packages, the read-only parameters, and their keys. `heki recommend --all` prints the other parts. The numbered takeaways are gone. The JSON object keeps its fields, and its `content` holds the text of the run ([Configuration Advice](docs/recommend.md#what-it-prints)).
 - `heki recommend --output-format json` is version 4, with the schema `recommend-4.json`: the `form` of an import wall can be `private` or `tests`.
 
 ### Added

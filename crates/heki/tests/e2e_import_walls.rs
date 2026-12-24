@@ -60,6 +60,59 @@ fn names(prefix: &str, n: usize) -> Vec<String> {
     (0..n).map(|i| format!("{prefix}{i}")).collect()
 }
 
+/// Reports of seven rules `heki recommend` offers: `MUT106`, `EFF107` and `MUT107`, which it
+/// enables, and `MUT101`, `EFF105`, `OPT110` and `OPT120`, whose reports are exact.
+const RULES: &str = "\
+import asyncio
+from functools import cached_property
+
+
+def total_and_count(rows):
+    items = (r for r in rows)
+    total = sum(items)
+    count = len(list(items))
+    return total, count
+
+
+async def work():
+    await asyncio.sleep(1)
+
+
+async def start():
+    task = asyncio.create_task(work())
+    await asyncio.sleep(0)
+
+
+class Point:
+    def __init__(self, x):
+        self.x = x
+
+    def __hash__(self):
+        return hash(self.x)
+
+    def move(self, dx):
+        self.x += dx
+
+
+class Basket:
+    def __init__(self, price: int) -> None:
+        self.price = price
+
+    @cached_property
+    def total(self) -> int:
+        return self.price + 1
+
+    def reprice(self, price: int) -> int:
+        before = self.total
+        self.price = price
+        return before
+
+
+async def first() -> str:
+    with open(\"a.txt\") as f:
+        return f.read()
+";
+
 /// The report of `heki recommend`, which its published schema accepts.
 fn recommended(p: &Project) -> Value {
     let (code, stdout, stderr) = p.heki(&["recommend", "--output-format", "json"]);
@@ -545,7 +598,7 @@ fn a_nearly_kept_wall_is_proposed_with_the_keys_it_needs_once_nothing_crosses_it
     let p = tree.write_below("backend/", "walls_near_recommend");
     let config = "[lint]\nselect = [\"EFF101\"]\n";
     p.write("heki.toml", config);
-    let (code, stdout, stderr) = p.heki(&["recommend"]);
+    let (code, stdout, stderr) = p.heki(&["recommend", "--all"]);
     assert_eq!(code, 0, "{stderr}");
     assert!(
         stdout.contains(
@@ -558,13 +611,31 @@ fn a_nearly_kept_wall_is_proposed_with_the_keys_it_needs_once_nothing_crosses_it
         ),
         "{stdout}"
     );
+    // The default text names the first import, and the object holds the keys to add.
+    let screen = |p: &Project| p.heki(&["recommend"]).1;
+    let crossed = "\nWalls between packages\n  in `app`, only itself and `app.main` may import \
+                   `app.api.*`, which builds on the rest of `app`\n    1 import(s) cross it: \
+                   backend/app/services/s0.py:1\n";
+    assert!(screen(&p).contains(crossed), "{}", screen(&p));
     let block = |p: &Project| -> String {
         let report = recommended(p);
         report["config_toml"].as_str().unwrap().to_owned()
     };
     assert!(!block(&p).contains("import-boundaries"));
+    p.write("backend/app/services/s1.py", "import app.api.r0\n");
+    let two = "    2 import(s) cross it: backend/app/services/s0.py:1 and 1 more\n";
+    assert!(screen(&p).contains(two), "{}", screen(&p));
+    p.write("backend/app/services/s1.py", "");
     p.write("backend/app/services/s0.py", "");
     let proposed = block(&p);
+    // The screen shows the same keys, which have no other contract here.
+    let shown = screen(&p);
+    let keys = shown.split_once("keys to add or change\n").unwrap().1;
+    let keys: String = (keys.lines())
+        .take_while(|line| !line.starts_with("heki "))
+        .map(|line| format!("{}\n", line.strip_prefix("  ").unwrap_or(line)))
+        .collect();
+    assert_eq!(keys.trim_end(), proposed.trim_end());
     assert!(proposed.contains("src = [\"backend\"]"), "{proposed}");
     assert!(proposed.contains("IMP201"), "{proposed}");
     p.write("heki.toml", &proposed);
@@ -603,9 +674,15 @@ fn a_wall_with_a_name_the_project_reads_two_ways_is_rejected() {
     let rejected = "`app.core.*` imports only itself and `app.foo.bar` from `app`, which builds \
                     on it: import-boundaries.allow-imports entry `app.foo.bar` names both the \
                     module `app.foo.bar` and the name `bar` the package `app.foo` binds";
-    let walls = &recommended(&p)["import_walls"];
+    let report = recommended(&p);
+    let walls = &report["import_walls"];
     assert_eq!(walls["walls"], serde_json::json!([]));
     assert_eq!(walls["rejected"], serde_json::json!([rejected]));
+    let content = report["content"].as_str().unwrap();
+    assert!(
+        content.contains("\n  None to add: 1 rejected, heki recommend --all says why\n"),
+        "{content}"
+    );
     let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high"]);
     assert_eq!(code, 0, "{stderr}");
     assert!(stderr.contains(rejected), "{stderr}");
@@ -659,7 +736,7 @@ fn no_wall_is_proposed_where_the_configuration_changes_what_it_reports() {
 fn recommend_puts_a_kept_wall_in_the_block_and_leaves_out_a_declared_one() {
     let p = foundation(20, 0, 10).write("walls_recommend");
     p.write("heki.toml", "[lint]\nselect = [\"EFF101\"]\n");
-    let (code, stdout, stderr) = p.heki(&["recommend"]);
+    let (code, stdout, stderr) = p.heki(&["recommend", "--all"]);
     assert_eq!(code, 0, "{stderr}");
     assert!(
         stdout.contains(
@@ -683,7 +760,12 @@ fn recommend_puts_a_kept_wall_in_the_block_and_leaves_out_a_declared_one() {
     assert_eq!(report["import_walls"]["walls"], serde_json::json!([]));
     assert_eq!(report["import_walls"]["declared"], 1);
     let content = report["content"].as_str().unwrap();
-    assert!(!content.contains("None: the imports of"), "{content}");
+    assert!(
+        content.contains(
+            "\nWalls between packages\n  None to add: the configuration declares 1 already\n"
+        ),
+        "{content}"
+    );
 }
 
 #[test]
@@ -702,7 +784,7 @@ fn without_a_wall_init_says_what_it_looked_for() {
     assert_eq!(code, 0, "{stderr}");
     let said = format!("\nNo wall is proposed: {none}");
     assert!(stderr.contains(&said), "{stderr}");
-    let (code, stdout, stderr) = p.heki(&["recommend"]);
+    let (code, stdout, stderr) = p.heki(&["recommend", "--all"]);
     assert_eq!(code, 0, "{stderr}");
     assert!(stdout.contains(&format!("\n  None: {none}")), "{stdout}");
     // A project without a name or a package holding it.
@@ -710,7 +792,7 @@ fn without_a_wall_init_says_what_it_looked_for() {
     q.write("pyproject.toml", "")
         .write("a.py", "")
         .write("b.py", "");
-    let (_, stdout, _) = q.heki(&["recommend"]);
+    let (_, stdout, _) = q.heki(&["recommend", "--all"]);
     assert!(
         stdout.contains("None: the imports of the project show"),
         "{stdout}"
@@ -732,11 +814,8 @@ fn a_wall_code_beside_the_program_crosses_is_rejected() {
         report["import_walls"]["rejected"],
         serde_json::json!([rejected])
     );
-    let content = report["content"].as_str().unwrap();
-    assert!(
-        content.contains(&format!("  Rejected: {rejected}\n")),
-        "{content}"
-    );
+    let (_, all, _) = p.heki(&["recommend", "--all"]);
+    assert!(all.contains(&format!("  Rejected: {rejected}\n")), "{all}");
     let (code, _, stderr) = p.heki(&["init", "--yes", "--contracts", "high"]);
     assert_eq!(code, 0, "{stderr}");
     assert!(
@@ -962,7 +1041,9 @@ fn private_modules_nothing_crosses_are_a_wall() {
         stdout.starts_with("app/cli/run.py:1:8: IMP201 ") && stdout.lines().count() == 1,
         "{stdout}"
     );
-    let (_, stdout, _) = private(5).write("walls_private_text").heki(&["recommend"]);
+    let (_, stdout, _) = private(5)
+        .write("walls_private_text")
+        .heki(&["recommend", "--all"]);
     assert!(
         stdout.contains(
             "\n  a private module (`_name`) is imported only inside its own package\n    judges 7 \
@@ -1028,7 +1109,7 @@ fn program_code_never_imports_the_tests() {
     assert_eq!(tree.walls("walls_tests_no_root"), []);
     let (_, stdout, _) = tested("tests", 5, 3)
         .write("walls_tests_text")
-        .heki(&["recommend"]);
+        .heki(&["recommend", "--all"]);
     assert!(
         stdout.contains("\n    judges 5 module(s); 3 test module(s) are outside it\n"),
         "{stdout}"
@@ -1102,4 +1183,68 @@ fn at_most_three_walls_the_uncrossed_first() {
         tree.walls("walls_four"),
         [form("role", 0), form("private", 0), form("tests", 0)]
     );
+}
+
+/// The rows `text` takes on a terminal of 100 columns.
+fn rows(text: &str) -> usize {
+    (text.lines())
+        .map(|line| line.chars().count().div_ceil(100).max(1))
+        .sum()
+}
+
+#[test]
+fn the_default_text_fits_a_screen() {
+    // An entry layer one import crosses, file roles, and private modules, with more rules and
+    // read-only parameters than the screen lists.
+    let mut tree = entry(5, 30);
+    tree.module("app.services.s0", &["app.api.r0".to_owned()]);
+    for (name, (imports, functions)) in roles(20, 20).0 {
+        let moved = |name: &str| name.replacen("app", "app.features", 1);
+        let imports: Vec<String> = imports.iter().map(|i| moved(i)).collect();
+        tree.module(&moved(&name), &imports)
+            .functions(&moved(&name), functions);
+    }
+    for name in names("app.features.f0.a", 5) {
+        tree.module(&name, &["app.features.f0._impl".to_owned()]);
+    }
+    tree.module("app.features.f0._impl", &[]);
+    let p = tree.write("walls_screen");
+    p.write("app/stores/rules.py", RULES);
+    let sums: String = (0..20)
+        .map(|i| format!("def sum{i}(rows: list[int]) -> int:\n    return sum(rows)\n\n\n"))
+        .collect();
+    p.write("app/stores/sums.py", &sums);
+    let report = recommended(&p);
+    let screen = report["content"].as_str().unwrap();
+    let count = |start: &str, end: &str| {
+        let lines = screen.lines().map(str::trim_start);
+        lines
+            .filter(|l| l.starts_with(start) && l.contains(end))
+            .count()
+    };
+    assert_eq!(count("", " exact  "), 5, "{screen}");
+    assert_eq!(count("app/stores/sums.py:", " -> Sequence[int]"), 3);
+    assert!(
+        screen.contains("\n  20 group(s) of parameters "),
+        "{screen}"
+    );
+    let walls = report["import_walls"]["walls"].as_array().unwrap();
+    assert_eq!(walls.len(), 3);
+    for wall in walls {
+        assert_eq!(count(wall["keeps"].as_str().unwrap(), ""), 1, "{screen}");
+    }
+    assert!(rows(screen) <= 45, "{} rows: {screen}", rows(screen));
+
+    let sample = Project::new("walls_screen_sample");
+    for file in ["api", "models", "report", "store"] {
+        let path = format!("app/{file}.py");
+        sample.write(&path, &repo_file(&format!("tests/sample_service/{path}")));
+    }
+    sample.write(
+        "pyproject.toml",
+        &repo_file("tests/sample_service/pyproject.toml"),
+    );
+    let report = recommended(&sample);
+    let screen = report["content"].as_str().unwrap();
+    assert!(rows(screen) <= 45, "{} rows: {screen}", rows(screen));
 }

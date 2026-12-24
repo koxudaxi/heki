@@ -153,7 +153,7 @@ fn recommend_lists_a_conftest_with_the_test_code() {
             "async def fixture(client):\n    client.run()\n    client.stop()\n",
         );
     }
-    let (_, out, err) = p.heki(&["recommend"]);
+    let (_, out, err) = p.heki(&["recommend", "--all"]);
     // The project's own functions are table rows; every conftest, at any depth, is test code on
     // the line after them.
     let rows: Vec<&str> = (out.lines())
