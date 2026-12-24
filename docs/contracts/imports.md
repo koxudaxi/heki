@@ -150,7 +150,9 @@ app/domain/order.py:1:8: IMP201 (import-boundary-violation) [error] `<module>` i
   at the module where it enters, so each import that breaks the order is reported once. The default
   `"statement"` judges each module's own imports.
 - A layer holds modules of the project only. A glob such as `"*.path"` does not name `os.path`,
-  and a package without an `__init__.py` is no module of its own.
+  and a package without an `__init__.py` is no module of its own. The import of a module that no
+  analyzed file defines is judged by its name where the statement names it whole
+  (`import app.api.views`); `from app.api import views` then counts as an import of `app.api` alone.
 - With `unresolved = "report"`, an import of which heki knows only the start of the name
   (`import_module("app." + name)`) is reported when a module of a higher layer that
   `allow-imports` does not list has a name that starts so.

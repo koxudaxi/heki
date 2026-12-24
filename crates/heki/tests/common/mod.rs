@@ -24,10 +24,11 @@ pub const HANG: Duration = Duration::from_secs(300);
 
 /// The `rule_code` of a record that `heki check --output-format json` adds for a setting that fails
 /// the run.
-const SETTINGS: [&str; 7] = [
+const SETTINGS: [&str; 8] = [
     "baseline-exact",
     "baseline-not-updated",
     "baseline-reasons",
+    "deny-wall-changes",
     "report-unused-suppressions",
     "unchecked-contracts",
     "unmatched-contract-entries",

@@ -453,6 +453,20 @@ fn only_a_file_an_import_loads_is_named() {
     );
 }
 
+/// A project whose root is a package imports its modules from there.
+#[test]
+fn a_left_out_file_beside_the_init_file_of_the_root_is_named() {
+    let p = bot("left_out_root_package", "");
+    p.write("__init__.py", "from . import gen\n")
+        .write("gen.py", "")
+        .write(".hekiignore", "gen.py\ncogs\n");
+    let (code, lines) = told(&p);
+    assert!(
+        code == 0 && lines.len() == 1 && lines[0].contains("`gen` (gen.py, by an ignore file)"),
+        "{lines:?}"
+    );
+}
+
 /// The imports by name are looked up whatever rules run, in a run the cache answers too.
 #[test]
 fn a_left_out_file_an_import_by_name_loads_fails_the_run() {

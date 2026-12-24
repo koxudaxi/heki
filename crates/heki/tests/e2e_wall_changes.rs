@@ -474,18 +474,28 @@ fn the_file_the_command_line_names_is_compared() {
 
 #[test]
 fn a_configuration_of_the_ref_that_cannot_be_read_is_refused() {
-    let r = Repo::new("unreadable", &[("heki.toml", "[[write-owners]\n")]);
-    r.edit(&[("heki.toml", STATUS)]);
-    let (code, _, stderr) = r.denied(&[]);
-    assert_eq!(code, 1, "{stderr}");
-    assert!(
-        stderr.contains("error: heki could not read the configuration of `HEAD` ("),
-        "{stderr}"
-    );
-    assert!(
-        stderr.contains("), so it cannot tell what this change edits\n"),
-        "{stderr}"
-    );
+    let nothing = STATUS.replace("\"shop.models.Order.status\"", "");
+    let lists_nothing =
+        "(`targets` of write-owners `order-status` lists nothing, so the contract checks nothing)";
+    for (config, cause) in [
+        (
+            "[[write-owners]\n",
+            "(the configuration file is not valid TOML",
+        ),
+        (&nothing, lists_nothing),
+    ] {
+        let r = Repo::new("unreadable", &[("heki.toml", config)]);
+        r.edit(&[("heki.toml", STATUS)]);
+        let (code, _, stderr) = r.denied(&[]);
+        assert_eq!(code, 1, "{stderr}");
+        let error = format!("error: heki could not read the configuration of `HEAD` {cause}");
+        assert!(stderr.contains(&error), "{stderr}");
+        // The change that repairs the configuration fails too, so the error says how it is checked.
+        assert!(
+            stderr.contains("), so it cannot tell what this change edits; if the change repairs that configuration, check it without `--deny-wall-changes`\n"),
+            "{stderr}"
+        );
+    }
 }
 
 /// A change that leaves the run nothing to check still says what it did.
@@ -1007,15 +1017,55 @@ fn a_fix_keeps_the_wall_changes_and_every_format_has_them() {
         ];
         let (code, stdout, stderr) = r.0.heki(&args);
         assert_eq!(code, 1, "{stdout}{stderr}");
-        assert!(
-            stdout.contains("removes the write-owners contract") || format == "json",
-            "{format}: {stdout}{stderr}"
-        );
-        assert!(
-            stderr.contains("removes the write-owners contract") || format != "json",
-            "{format}: {stdout}{stderr}"
-        );
+        let removes = "removes the write-owners contract `order-total`";
+        assert!(stdout.contains(removes), "{format}: {stdout}{stderr}");
+        if format == "json" {
+            let records: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+            assert_eq!(records[0]["rule_code"], "deny-wall-changes", "{stdout}");
+        }
     }
+}
+
+/// A contract that `ignore` turns off is still a wall of the ref: the edit that turns it off, and one
+/// of the contract, are told beside what the run does not check. No entry counts as one of an added
+/// contract that the run does not check.
+#[test]
+fn a_contract_that_is_off_is_compared_too() {
+    let off = "[lint]\nignore = [\"MUT201\", \"MUT205\"]\n\n";
+    let not_checked = "so the write-owners contract `order-status` is not checked";
+    let ignores = "this change edits the setting `lint.ignore` of `HEAD`";
+    let edits = "this change edits the write-owners contract `order-status` (`allowed-writers`), which `HEAD` checks";
+    let r = Repo::new("off", &[("heki.toml", STATUS)]);
+    let refused = |config: &str, edits: &[&str]| {
+        r.edit(&[("heki.toml", config)]);
+        let (_, _, stderr) = r.denied(&[]);
+        assert!(stderr.contains(not_checked), "{stderr}");
+        r.refuses(edits);
+    };
+    refused(&format!("{off}{STATUS}"), &[ignores]);
+    refused(&format!("{off}{STORE_ONLY}"), &[edits, ignores]);
+    r.edit(&[("heki.toml", &format!("{off}{STATUS}"))])
+        .commit("off");
+    refused(&format!("{off}{STORE_ONLY}"), &[edits]);
+    r.edit(&[("notes.txt", "")]);
+    r.passes();
+
+    let (on, recorded) = (
+        format!("{RECORDED}{NO_WEB}"),
+        format!("{RECORDED}{NO_WEB}\n{STORE_ONLY}"),
+    );
+    let r = Repo::new("off_entries", &[("heki.toml", &on)]);
+    r.records(&[]);
+    r.commit("recorded");
+    let adds = |r: &Repo| {
+        r.edit(&[("heki.toml", &recorded)]);
+        r.records(&["--record-contract", "order-status"]);
+    };
+    adds(&r);
+    r.passes();
+    adds(&r);
+    let entry = "this change adds the baseline entry shop/web/views.py::cancel MUT201 `shop.models.Order.status`";
+    r.refuses_with(&["--ignore", "MUT201,MUT205"], &[entry]);
 }
 
 #[test]

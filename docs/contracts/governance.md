@@ -302,6 +302,10 @@ The lists of [groups](#named-groups) and the [defaults of a kind](advanced.md#de
 count, as they are written out first. An allowing list may be empty (`allowed-writers = []` allows
 no writer).
 
+Take such a contract out in a change of its own. heki cannot read the contracts of a `<ref>` that
+has one, so `heki check --since <ref>` shows every report of a contract and says why, and
+`--deny-wall-changes` fails.
+
 ## Entries that match nothing
 
 A contract entry that names nothing guards nothing: renaming or removing what it named leaves the

@@ -246,7 +246,7 @@ impl SinceDiff {
                 }
             }
             Some(Err(cause)) => edits.add(None, None, format!(
-                "heki could not read the configuration of `{git_ref}` ({cause}), so it cannot tell what this change edits"
+                "heki could not read the configuration of `{git_ref}` ({cause}), so it cannot tell what this change edits; if the change repairs that configuration, check it without `--deny-wall-changes`"
             )),
             None => {}
         }

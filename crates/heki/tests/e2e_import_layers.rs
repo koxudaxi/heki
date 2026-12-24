@@ -863,6 +863,36 @@ fn a_name_that_is_no_module_is_in_no_layer() {
     }
 }
 
+/// A module that no analyzed file defines is in the layer its name says where a statement names it
+/// whole. In `from pkg import api` it may be a name of the package.
+#[test]
+fn a_module_left_out_is_in_the_layer_of_its_name() {
+    let p = layered(
+        "layers_left_out",
+        "",
+        &[
+            ("pkg/__init__.py", ""),
+            ("pkg/api.py", ""),
+            (".hekiignore", "api.py\n"),
+        ],
+    );
+    for reach in ["statement", "all"] {
+        contract(
+            &p,
+            &format!("layers = [\"*.api\", \"low\"]\nreach = \"{reach}\""),
+        );
+        for (import, found) in [
+            ("import pkg.api", Some("low.py:1 pkg.api")),
+            ("from pkg.api import load", Some("low.py:1 pkg.api.load")),
+            ("from pkg import api", None),
+        ] {
+            p.write("low.py", &format!("{import}\n"));
+            let found = found.map(str::to_owned).into_iter().collect();
+            assert_eq!(reports(&p), found, "{reach}: {import}");
+        }
+    }
+}
+
 /// A layer holds modules of the project: a glob of one names no module outside it, for an
 /// import, for a walk, and for the entries that would allow one.
 #[test]

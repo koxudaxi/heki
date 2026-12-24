@@ -391,6 +391,18 @@ fn contracts_the_base_cannot_give_show_every_report_of_a_contract() {
         "{stderr}"
     );
     assert!(!stderr.contains("has no contract"), "{stderr}");
+    // One that heki refuses is none it can read: a contract that checks nothing, or a wrong one.
+    let wrong =
+        "[[effect-boundaries]]\nname = \"pure\"\nscopes = [\"shop.*\"]\nforbid = [\"waits\"]\n";
+    for refused in [&STATUS.replace("\"shop.models.Order.status\"", ""), wrong] {
+        r.edit(&[("heki.toml", refused)]).commit("refused");
+        r.edit(&[("heki.toml", STATUS)]);
+        let stderr = r.fails_on(&[], &[WRITE]);
+        assert!(
+            stderr.contains("note: heki could not read the contracts of `HEAD` ("),
+            "{stderr}"
+        );
+    }
 }
 
 #[test]
@@ -423,6 +435,91 @@ fn a_locked_run_names_the_contracts_it_does_not_check() {
     r.edit(&[("heki.toml", "[[write-owners]\n")]);
     let stderr = r.passes(&locked);
     assert!(stderr.contains("counts once it is merged\n"), "{stderr}");
+}
+
+/// The import of a file that no run analyzes is judged at the ref as it is now, whichever side leaves
+/// the file out.
+#[test]
+fn an_import_of_a_file_left_out_is_old_as_far_as_the_ref_had_it() {
+    let (names, leaves_out) = ([".hekiignore", ".gitignore"], "views.py\n");
+    let r = Repo::new("left_out", SHOP);
+    r.edit(&[("heki.toml", NO_WEB)]).commit("a wall");
+    // The change leaves the file out.
+    let old = "note: 1 report(s) were there at `HEAD` and do not fail this run\n";
+    for name in names {
+        r.edit(&[(name, leaves_out)]);
+        let stderr = r.passes(&[]);
+        assert!(stderr.contains(old), "{name}: {stderr}");
+        r.git(&["clean", "-qfd"]);
+    }
+    // The ref left it out already, and a run with its settings does so whatever the change says.
+    r.edit(&[(".hekiignore", leaves_out)]).commit("left out");
+    let admin = "import shop.web.views\n";
+    r.edit(&[("shop/domain.py", &format!("{DOMAIN}\n\n{admin}"))]);
+    let new = ["shop/domain.py:8:8: IMP201 [error, heuristic]"];
+    let left_out = "`shop.web.views` (shop/web/views.py, by an ignore file)";
+    for (patterns, args) in [
+        (leaves_out, &[][..]),
+        (leaves_out, &["--locked-config"]),
+        ("", &["--locked-config"]),
+    ] {
+        r.edit(&[(".hekiignore", patterns)]);
+        let stderr = r.fails_on(args, &new);
+        assert!(
+            stderr.contains(old) && stderr.contains(left_out),
+            "{args:?}: {stderr}"
+        );
+    }
+    // Analyzed again, the file is one more that is not left out.
+    let stderr = r.fails_on(&[], &["shop/domain.py:8:8: IMP201 [error]"]);
+    assert!(!stderr.contains(left_out), "{stderr}");
+}
+
+/// `unchecked-contracts` says what the run does with what it does not check, whether the ref checked
+/// it or not. A locked run takes the setting from the ref.
+#[test]
+fn what_a_run_does_not_check_is_no_report_to_compare() {
+    let lint = |unchecked: &str, more: &str| {
+        format!("[lint]\nunchecked-contracts = \"{unchecked}\"\n{more}\n{NO_WEB}")
+    };
+    let r = Repo::new("unchecked", SHOP);
+    r.edit(&[("heki.toml", &lint("error", "")), ("shop/domain.py", "")])
+        .commit("a wall");
+    let off = "ignore = [\"IMP201\"]\n";
+    let not_checked = "so the import-boundaries contract `domain-no-web` is not checked";
+    // The change turns the wall off, and then what would say so.
+    for (unchecked, code) in [("error", 1), ("warning", 0), ("ignore", 0)] {
+        r.edit(&[("heki.toml", &lint(unchecked, off))]);
+        let (found, stdout, stderr) = r.since(&[]);
+        assert_eq!(
+            (found, stdout.as_str()),
+            (code, ""),
+            "{unchecked}: {stderr}"
+        );
+        assert_eq!(
+            stderr.contains(not_checked),
+            unchecked != "ignore",
+            "{stderr}"
+        );
+        let stderr = r.passes(&["--locked-config"]);
+        assert!(!stderr.contains(not_checked), "{unchecked}: {stderr}");
+    }
+    // The ref had it off already.
+    r.edit(&[("heki.toml", &lint("error", off))]).commit("off");
+    for (unchecked, args, code) in [
+        ("error", &[][..], 1),
+        ("ignore", &[], 0),
+        ("ignore", &["--locked-config"], 1),
+    ] {
+        r.edit(&[("heki.toml", &lint(unchecked, off)), ("notes.txt", "")]);
+        let (found, stdout, stderr) = r.since(args);
+        assert_eq!(
+            (found, stdout.as_str()),
+            (code, ""),
+            "{unchecked} {args:?}: {stderr}"
+        );
+        assert_eq!(stderr.contains(not_checked), code == 1, "{stderr}");
+    }
 }
 
 /// A call heki could not resolve at the base is the same report once it does, under the same

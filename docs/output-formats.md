@@ -79,8 +79,9 @@ another file whose call chain passes through them. The cache makes the next run 
   the reports and in the shape of an `invalid-syntax` one: `path` and `line` are where the entry is
   written, and `rule_code` is the setting that judges it (`unmatched-contract-entries`,
   `unused-allowances`, `unchecked-contracts`, `report-unused-suppressions`, `baseline-exact`,
-  `baseline-reasons`), or `baseline-not-updated` for a refused `--update-baseline`. So `[]` with
-  exit code 1 does not occur. What only warns is on stderr alone, as in every format.
+  `baseline-reasons`), `deny-wall-changes` for an edit that option refuses, or
+  `baseline-not-updated` for a refused `--update-baseline`. So `[]` with exit code 1 does not
+  occur. What only warns is on stderr alone, as in every format.
 
 For a program that stays open, `heki check --watch --output-format json` checks again after each
 change and prints the whole array each time, on one line (JSON Lines): read one result per line.
