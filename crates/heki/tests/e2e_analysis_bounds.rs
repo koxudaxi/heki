@@ -26514,6 +26514,45 @@ fn stacked_decorators_and_a_wrapper_of_many_branches_stay_linear() {
     );
 }
 
+/// A factory and its decorator that each return one function on many branches: each is judged
+/// once, however many `return`s give it.
+#[test]
+fn many_returns_of_one_wrapper_stay_linear() {
+    let shape = |n: usize| {
+        let mut lines = vec![
+            "import time".to_owned(),
+            "def tagged(mode):".to_owned(),
+            "    def decorate(fn):".to_owned(),
+            "        def wrapper(key):".to_owned(),
+        ];
+        let mut branches = |indent: &str, name: &str, given: &str| {
+            for i in 0..n {
+                lines.push(format!("{indent}if {name} == {i}:"));
+                lines.push(format!("{indent}    return {given}"));
+            }
+            lines.push(format!("{indent}return {given}"));
+        };
+        branches("            ", "key", "fn(key)");
+        branches("        ", "mode", "wrapper");
+        branches("    ", "mode", "decorate");
+        lines.push("@tagged(1)".to_owned());
+        lines.push("def load(key):".to_owned());
+        lines.push("    time.sleep(1)".to_owned());
+        lines.push("async def handler(key):".to_owned());
+        lines.push("    load(key)".to_owned());
+        let p = Project::new(&format!("bounds_returned_wrapper_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(1000, shape);
+    assert!(
+        found
+            .iter()
+            .any(|d| d["rule_code"] == "EFF101" && d["qualname"] == "handler"),
+        "{found:#?}"
+    );
+}
+
 /// A model with as many validators as heki follows, built at many calls.
 #[test]
 fn many_constructions_of_a_model_with_many_validators_stay_linear() {

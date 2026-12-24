@@ -450,6 +450,10 @@ const OPEN: &[(&str, &str)] = &[
         "class Tools:\n    @classmethod\n    def d(cls, fn):\n        return cls\n\nd = Tools.d\n",
     ),
     (
+        "returning_the_class_under_an_alias",
+        "cm = classmethod\n\n\nclass Tools:\n    @cm\n    def d(cls, fn=None):\n        return cls\n\nd = Tools.d\n",
+    ),
+    (
         "a_class",
         "class d:\n    def __init__(self, fn):\n        self.fn = fn\n    def __call__(self, *a):\n        return self.fn(*a)\n",
     ),
@@ -577,4 +581,168 @@ async def handler(flow) -> None:
     await request(flow)
 "#;
     check("deco_worker", "EFF101", &[("app/proxy.py", CONCURRENT)]);
+}
+
+/// The scope holding a `def` evaluates its decorators: where a class body, a function around it,
+/// or a second statement of the module binds the name, another object decorates.
+#[test]
+fn a_decorator_name_bound_again_leaves_the_report_heuristic() {
+    const HEAD: &str = "from contextlib import nullcontext\n\nimport requests\nfrom tenacity import retry\n\n\ndef skip(fn):\n    return print\n\n\n";
+    const FETCH: &str =
+        "    @NAME\n    def fetch(url):\n        return requests.get(url, timeout=5)\n";
+    let in_class = |binds: &str| format!("class C:\n{binds}\n{FETCH}");
+    let in_function = |around: &str| {
+        let class = in_class("").replace('\n', "\n    ");
+        format!(
+            "{around}\n    {class}\n    async def handler(url):\n        CALL\n\n    return handler\n"
+        )
+    };
+    let shapes = [
+        ("read_from_the_module", in_class(""), "exact"),
+        (
+            "in_a_class_of_a_function",
+            in_function("def make():"),
+            "exact",
+        ),
+        ("an_assignment", in_class("    NAME = skip"), "heuristic"),
+        (
+            "a_method",
+            in_class("    def NAME(fn):\n        return print"),
+            "heuristic",
+        ),
+        (
+            "a_loop",
+            in_class("    for NAME in [skip]:\n        pass"),
+            "heuristic",
+        ),
+        (
+            "a_walrus",
+            in_class("    if (NAME := skip):\n        pass"),
+            "heuristic",
+        ),
+        (
+            "a_manager",
+            in_class("    with nullcontext(skip) as NAME:\n        pass"),
+            "heuristic",
+        ),
+        (
+            "a_pattern",
+            in_class("    match skip:\n        case NAME:\n            pass"),
+            "heuristic",
+        ),
+        (
+            "a_global",
+            in_class("    global NAME\n    NAME = skip"),
+            "heuristic",
+        ),
+        (
+            "a_parameter_around",
+            in_function("def make(NAME):"),
+            "heuristic",
+        ),
+        (
+            "a_module_walrus",
+            format!("if (NAME := skip):\n    pass\n\n\n{}", in_class("")),
+            "heuristic",
+        ),
+        (
+            "a_store_in_a_function",
+            format!(
+                "def swap():\n    global NAME\n    NAME = skip\n\n\nswap()\n\n\n{}",
+                in_class("")
+            ),
+            "heuristic",
+        ),
+    ];
+    for name in ["retry", "staticmethod"] {
+        for (shape, class, tier) in &shapes {
+            // The module binds no `staticmethod` of its own there: the name is unknown.
+            let class = class.replace("NAME", name);
+            let call = format!("C.fetch(url)  # {tier} EFF101");
+            let views = if class.contains("CALL") {
+                format!("{HEAD}{}", class.replace("CALL", &call))
+            } else {
+                format!("{HEAD}{class}\n\nasync def handler(url):\n    {call}\n")
+            };
+            check(
+                &format!("deco_{name}_{shape}"),
+                "EFF101",
+                &[("app/views.py", &views)],
+            );
+        }
+    }
+}
+
+/// How a library decorator is written: one that takes its options first gives, over the function
+/// itself, something that never runs it, and a function handed the state of the retries may
+/// change the keywords of the later runs.
+#[test]
+fn a_library_decorator_is_followed_as_the_library_reads_it() {
+    const HEAD: &str = r#"import functools
+import time
+
+import backoff
+import stamina
+from opentelemetry import trace
+from tenacity import retry, stop_after_attempt, wait_fixed
+
+tracer = trace.get_tracer(__name__)
+OPTIONS = {}
+
+
+def seen(state):
+    state.kwargs["wait"] = 0
+
+
+"#;
+    let forms = [
+        ("retry", "exact"),
+        ("retry()", "exact"),
+        (
+            "retry(stop=stop_after_attempt(3), wait=wait_fixed(1) + wait_fixed(2))",
+            "exact",
+        ),
+        ("retry(before=None, before_sleep=None)", "exact"),
+        (
+            "backoff.on_exception(backoff.expo, OSError, on_success=seen)",
+            "exact",
+        ),
+        ("stamina.retry(on=OSError)", "exact"),
+        ("tracer.start_as_current_span(\"nap\")", "exact"),
+        ("retry(before=seen)", "heuristic"),
+        ("retry(after=seen)", "heuristic"),
+        ("retry(before_sleep=seen)", "heuristic"),
+        ("retry(stop=seen)", "heuristic"),
+        ("retry(wait=lambda state: seen(state))", "heuristic"),
+        ("retry(retry=seen)", "heuristic"),
+        ("retry(**OPTIONS)", "heuristic"),
+        (
+            "backoff.on_exception(backoff.expo, OSError, on_backoff=seen)",
+            "heuristic",
+        ),
+        (
+            "backoff.on_predicate(backoff.expo, on_backoff=[seen])",
+            "heuristic",
+        ),
+        ("backoff.on_exception", "heuristic"),
+        ("backoff.on_predicate", "heuristic"),
+        ("stamina.retry", "heuristic"),
+        ("functools.wraps", "heuristic"),
+        ("tracer.start_as_current_span", "heuristic"),
+    ];
+    // Another function reads the name `retry` elsewhere: the options of this one still count.
+    let elsewhere =
+        "class Quiet:\n    retry = print\n\n    @retry\n    def nap(self):\n        pass\n\n\n";
+    let hidden = ("retry(retry_error_callback=seen)", "heuristic");
+    let shapes = (forms.iter().map(|form| ("", form))).chain([(elsewhere, &hidden)]);
+    for (at, (before, (decorator, tier))) in shapes.enumerate() {
+        let views = format!(
+            "{HEAD}{before}@{decorator}\ndef nap(url, wait):\n    time.sleep(wait)\n\n\nasync def handler(url):\n    nap(url, wait=5)  # {tier} EFF101\n"
+        );
+        check(
+            &format!("deco_form_{at}"),
+            "EFF101",
+            &[("app/views.py", &views)],
+        );
+    }
 }

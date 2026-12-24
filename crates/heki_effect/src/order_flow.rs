@@ -993,7 +993,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
         // Module imports are SSA locals in the module body, even when the decorator
         // has no LoadGlobal instruction. Resolve them in the module's own bindings.
         if self.f.is_module_body {
-            return self.cx.module.decorator_symbol(text);
+            return self.cx.module.module_decorator(text);
         }
         let globals = self.global_loads.get_or_init(|| {
             self.f
@@ -1005,7 +1005,7 @@ impl<'f, 'c> LocalFlow<'f, 'c> {
                 .collect()
         });
         if globals.contains(&span.start) {
-            return self.cx.module.decorator_symbol(text);
+            return self.cx.module.module_decorator(text);
         }
         self.cx.nested_decorator_symbol(
             text,

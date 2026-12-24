@@ -673,3 +673,35 @@ def count(value):
         "{stdout}{stderr}"
     );
 }
+
+/// A `computed_field` makes a property of the function, and hands on what is one already.
+#[test]
+fn a_computed_field_is_read_as_a_property() {
+    const HEAD: &str = "import functools\n\nimport requests\nfrom pydantic import BaseModel, computed_field\n\n\nclass M(BaseModel):\n    name: str\n\n";
+    for (at, (decorators, tier)) in [
+        ("@computed_field", "exact"),
+        ("@computed_field(return_type=str)", "exact"),
+        ("@computed_field\n    @property", "exact"),
+        (
+            "@computed_field\n    @functools.cached_property",
+            "heuristic",
+        ),
+        ("@computed_field\n    @classmethod", ""),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mark = match tier {
+            "" => String::new(),
+            _ => format!("  # {tier} EFF101"),
+        };
+        let views = format!(
+            "{HEAD}    {decorators}\n    def seen(self):\n        return requests.get(self.name, timeout=5)\n\n\nasync def handler(value):\n    return M(name=value).seen{mark}\n"
+        );
+        check(
+            &format!("computed_{at}"),
+            "EFF101",
+            &[("app/views.py", &views)],
+        );
+    }
+}

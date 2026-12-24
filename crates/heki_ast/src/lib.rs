@@ -700,7 +700,9 @@ pub enum Argument {
     Bool(bool),
     /// An integer literal (`0`, `1_000`, `0x40`), `u64::MAX` for one past it.
     Int(u64),
-    /// Any other expression (a name, `-1`, `size + 1`): only a run gives its value.
+    /// A dotted name or a `lambda`, which may be a function the code defines.
+    Function,
+    /// Any other expression (`-1`, `size + 1`, `make(3)`): only a run gives its value.
     Other,
 }
 
@@ -737,6 +739,7 @@ pub fn call_arguments(
         Expr::NumberLiteral(n) => (n.value.as_int()).map_or(Argument::Other, |i| {
             Argument::Int(i.as_u64().unwrap_or(u64::MAX))
         }),
+        Expr::Name(_) | Expr::Attribute(_) | Expr::Lambda(_) => Argument::Function,
         _ => Argument::Other,
     };
     let (args, keywords) = (&call.arguments.args, &call.arguments.keywords);

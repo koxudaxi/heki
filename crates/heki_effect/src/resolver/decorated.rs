@@ -11,12 +11,13 @@
 
 use super::forwarded::{Cells, decl_of};
 use super::{
-    Asker, FunctionDecl, ModuleDecls, ProjectDecls, Symbol, TypeCtx, bound_name, decorator_parts,
+    Asker, FunctionDecl, ModuleDecls, ProjectDecls, Symbol, TypeCtx, decorator_parts,
     is_called_as_defined, is_overload, is_summarized_function,
 };
 use crate::decorators::{self, BodyRuns, Decorator};
 use crate::types::Ty;
 use crate::{FuncKey, ThroughDecorators};
+use heki_ast::Branches;
 use heki_ir::walk::{Budget, FnShape, Use};
 use heki_ir::{
     BlockId, FnIndex, FunctionId, FunctionKind, InstKind, IrFunction, ModuleIr, PathReader, Paths,
@@ -24,6 +25,7 @@ use heki_ir::{
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 /// The methods of a dict that change it in place: a wrapper calling one on its `**kwargs`
 /// hands the function other keywords than the call's.
@@ -53,7 +55,9 @@ pub(super) fn decorator_objects<'i>(
     for f in ir.functions.iter().filter(|f| is_summarized_function(f)) {
         let objects: DecoratorObjects = (f.decorators.iter())
             .filter(|d| !decorators::is(d, decls, |k| k.keeps_call))
-            .filter_map(|d| decls.resolve_dotted(decorator_parts(d).0, false))
+            .map(|d| decorator_parts(d).0)
+            .filter(|head| !decls.shadows_decorator(head, Some(f)))
+            .filter_map(|head| decls.resolve_dotted(head, false))
             .map(Box::from)
             .collect();
         let definitions = out.entry(&f.qualname).or_default();
@@ -107,18 +111,11 @@ impl CallArguments {
         matches!(self, Self::AsWritten)
     }
 
-    /// What the decorators of `f`, one definition of `ir`, the module `decls` describes, make of
-    /// the arguments ([`DecoratorScopes`] of `ir`).
-    pub(super) fn of(
-        f: &IrFunction,
-        ir: &ModuleIr,
-        decls: &ModuleDecls,
-        scopes: &DecoratorScopes<'_>,
-    ) -> Self {
+    /// What the decorators of `f`, one definition of the module `decls` describes, make of the
+    /// arguments.
+    pub(super) fn of(f: &IrFunction, decls: &ModuleDecls) -> Self {
         let mut uses = Vec::new();
-        let replacing = (f.decorators.iter().enumerate())
-            .filter(|(_, d)| !decorators::keeps_arguments(d, decls));
-        for (at, d) in replacing {
+        for d in (f.decorators.iter()).filter(|d| !decorators::keeps_arguments(d, decls)) {
             // The expression's own structure: only a call binds arguments through the called
             // factory, and a conditional expression decorates with either branch, one of
             // another kind with what heki does not know.
@@ -130,17 +127,18 @@ impl CallArguments {
                 if decorators::keeps_arguments(&branch, decls) {
                     continue;
                 }
-                let first = head.split('.').next().unwrap_or(&head);
                 // A module global the module binds itself (`tracer = trace.get_tracer(...)`)
                 // decorates with what its object is where the call binds
                 // ([`ProjectDecls::binds_call_arguments`]).
                 let own_global = || {
-                    (decls.unknown_globals.contains(first))
+                    (decls.unknown_globals.contains(first_name(&head)))
                         .then(|| format!("{}.{head}", decls.module_name))
                 };
+                // The table was asked for no function, so what it says of the text may be missing.
+                let on = |object: &String| decorators::of_symbol(object).is_none().then_some(f);
                 let named = (decls.resolve_dotted(&head, false))
                     .or_else(own_global)
-                    .filter(|_| scopes.reads_global(f, ir, at, first));
+                    .filter(|object| !decls.shadows_decorator(&head, on(object)));
                 let Some(object) = named else {
                     return Self::Unknown;
                 };
@@ -175,55 +173,64 @@ impl CallArguments {
     }
 }
 
-/// What the scopes holding the module's decorated `def`s bind, for the names their decorators
-/// read: the scope holding a `def` evaluates its decorators.
-pub(super) struct DecoratorScopes<'i> {
-    /// The names each class body binds itself.
-    class_names: FxHashMap<FunctionId, FxHashSet<&'i str>>,
-    /// The module names each function reads, by where the read starts.
-    global_reads: FxHashSet<(FunctionId, u32, &'i str)>,
-}
-
-impl<'i> DecoratorScopes<'i> {
-    pub(super) fn of(ir: &'i ModuleIr) -> Self {
-        let decorated = ir.functions.iter().filter(|f| !f.decorators.is_empty());
-        let around: FxHashSet<FunctionId> = decorated.filter_map(|f| f.enclosing).collect();
-        let mut scopes = Self {
-            class_names: FxHashMap::default(),
-            global_reads: FxHashSet::default(),
-        };
-        for s in (ir.functions.iter()).filter(|s| around.contains(&s.id) && !s.is_module_body) {
-            let insts = s.blocks.iter().flat_map(|b| &b.insts);
-            if s.is_class_body {
-                let names = insts.filter_map(|i| bound_name(s, &i.kind));
-                scopes.class_names.insert(s.id, names.collect());
-            } else {
-                scopes
-                    .global_reads
-                    .extend(insts.filter_map(|i| match &i.kind {
-                        InstKind::LoadGlobal { name, .. } => {
-                            Some((s.id, i.span.start, name.as_str()))
-                        }
-                        _ => None,
-                    }));
+/// Records [`super::SparseDecls::shadowed_decorators`], which every lookup of a decorator reads
+/// ([`ModuleDecls::shadows_decorator`]). The scope holding a `def` evaluates its decorators: it
+/// reads the module's binding of a name only where it loads the global, so a class body or a
+/// function around it that binds the name gives another object. So may a second binding of an
+/// import ([`ModuleDecls::rebound_imports`]).
+pub(super) fn record_shadowed_decorators(ir: &ModuleIr, decls: &mut ModuleDecls) {
+    let decorated = || ir.functions.iter().filter(|f| !f.decorators.is_empty());
+    let around: FxHashSet<FunctionId> = decorated().filter_map(|f| f.enclosing).collect();
+    let mut loads: BTreeSet<(FunctionId, &str, u32)> = BTreeSet::new();
+    for s in (ir.functions.iter()).filter(|s| around.contains(&s.id) && !s.is_module_body) {
+        for inst in s.blocks.iter().flat_map(|b| &b.insts) {
+            if let InstKind::LoadGlobal { name, .. } = &inst.kind {
+                loads.insert((s.id, name, inst.span.start));
             }
         }
-        scopes
+    }
+    let again = (decls.rebound_imports.as_deref()).filter(|_| !ir.constants.dynamic);
+    let mut shadowed: BTreeSet<(Box<str>, Box<str>)> = BTreeSet::new();
+    for f in decorated() {
+        let scope = f.enclosing.filter(|id| !ir.function(*id).is_module_body);
+        for (d, span) in f.decorators.iter().zip(&f.decorator_spans) {
+            for (head, ..) in heki_ast::decorator_uses(d).into_iter().flatten() {
+                let name = first_name(&head);
+                let reads_module = scope.is_none_or(|s| {
+                    let inside = (s, name, span.start)..(s, name, span.end);
+                    loads.range(inside).next().is_some()
+                });
+                let rebound = again.is_some_and(|names| names.contains(name));
+                if (rebound || !reads_module) && !is_own_accessor(f, d) {
+                    shadowed.insert((name.into(), f.qualname.as_str().into()));
+                }
+            }
+        }
+    }
+    if !shadowed.is_empty() {
+        let sparse = decls.sparse.get_or_insert_with(Box::default);
+        sparse.shadowed_decorators = shadowed.into_iter().collect();
+    }
+}
+
+/// The first name of the dotted name `head`.
+fn first_name(head: &str) -> &str {
+    head.split('.').next().unwrap_or(head)
+}
+
+impl ModuleDecls {
+    /// The symbol the decorator `text` reads ([`Self::module_decorator`]): none where any
+    /// decorator of the module reads the name elsewhere, for the caller names no function.
+    pub fn decorator_symbol(&self, text: &str) -> Option<String> {
+        let read = !self.shadows_decorator(decorator_parts(text).0, None);
+        read.then(|| self.module_decorator(text)).flatten()
     }
 
-    /// Whether the decorator `at` of `f`, a function of `ir`, reads the module's binding of its
-    /// first name `name`: a class body binding the name itself shadows the module's, and a
-    /// function reads it from the module only where it binds the name neither itself nor in a
-    /// function around it (a load of the global where the decorator starts).
-    fn reads_global(&self, f: &IrFunction, ir: &ModuleIr, at: usize, name: &str) -> bool {
-        let scope = f.enclosing.map(|id| ir.function(id));
-        let start = f.decorator_spans.get(at).map(|span| span.start);
-        scope.is_none_or(|s| {
-            let class_body = s.is_class_body && !f.qualname.contains("<locals>");
-            let shadowed = (self.class_names.get(&s.id)).is_some_and(|names| names.contains(name));
-            let loads_global =
-                start.is_some_and(|at| self.global_reads.contains(&(s.id, at, name)));
-            s.is_module_body || (class_body && !shadowed) || loads_global
+    /// Whether a decorator of `on`, or of any function without one, reads the first name of
+    /// `head` from another binding than the module's.
+    fn shadows_decorator(&self, head: &str, on: Option<&IrFunction>) -> bool {
+        (self.sparse.iter().flat_map(|s| &s.shadowed_decorators)).any(|(name, function)| {
+            **name == *first_name(head) && on.is_none_or(|f| **function == *f.qualname)
         })
     }
 }
@@ -252,6 +259,11 @@ impl AsDecorator {
         decls: &ModuleDecls,
         cells: &mut Cells<'i>,
     ) -> Self {
+        // The first parameter of a class method is the class, not the function it decorates.
+        let binds_class = |d: &String| decls.decorator_is(d, &["classmethod"], Branches::Any);
+        if f.decorators.iter().any(binds_class) {
+            return Self::default();
+        }
         Self {
             hands_on: HandsCallOn::of(f, ir, decls),
             runs: RunsDecorated::of(f, ir, decls, cells),
@@ -297,17 +309,13 @@ impl RunsDecorated {
     }
 
     /// Which functions `f`, a function of `ir` in the module `decls` describes, runs as a
-    /// decorator, or as a factory each `return` of which gives such a decorator. The first
-    /// parameter of a `classmethod` is the class, not the function it decorates.
+    /// decorator, or as a factory each `return` of which gives such a decorator.
     fn of<'i>(
         f: &'i IrFunction,
         ir: &'i ModuleIr,
         decls: &ModuleDecls,
         cells: &mut Cells<'i>,
     ) -> Option<Self> {
-        if f.has_decorator(&["classmethod"], heki_ast::Branches::Any) {
-            return None;
-        }
         if let Some(runs) = Self::as_applied(f, ir, decls, cells) {
             return Some(runs);
         }
@@ -435,11 +443,8 @@ impl HandsCallOn {
         if decorates(f, ir, decls) {
             return Some(Self::Decorator);
         }
-        let mut seen = FxHashSet::default();
-        let mut first_time = |id: FunctionId| seen.insert(id);
-        let factory = (returned(f, ir)?.1.iter()).all(
-            |r| matches!(r, Returned::Defined(g) if !first_time(g.id) || decorates(g, ir, decls)),
-        );
+        let factory = (returned(f, ir)?.1.iter())
+            .all(|r| matches!(r, Returned::Defined(g) if decorates(g, ir, decls)));
         factory.then_some(Self::Factory)
     }
 }
@@ -454,7 +459,8 @@ enum Returned<'i> {
 
 /// What every `return` of `f`, a function of `ir`, gives, when each gives its first parameter
 /// or a function it defines, with that parameter where nothing in `f` binds its name again: a
-/// function defined in `f` reads the name when it runs.
+/// function defined in `f` reads the name when it runs. Several `return`s of one function count
+/// once.
 fn returned<'i>(
     f: &'i IrFunction,
     ir: &'i ModuleIr,
@@ -498,7 +504,9 @@ fn returned<'i>(
             _ => None,
         }
     };
-    let all = returns.into_iter().map(one).collect::<Option<_>>()?;
+    let mut all = returns.into_iter().map(one).collect::<Option<Vec<_>>>()?;
+    let mut seen = FxHashSet::default();
+    all.retain(|r| !matches!(r, Returned::Defined(g) if !seen.insert(g.id)));
     Some((decorated, all))
 }
 
@@ -509,11 +517,9 @@ fn decorates(f: &IrFunction, ir: &ModuleIr, decls: &ModuleDecls) -> bool {
     let Some((Some(decorated), all)) = returned(f, ir) else {
         return false;
     };
-    // Several `return`s of one function it defines are judged once.
-    let mut seen = FxHashSet::default();
     all.iter().all(|r| match r {
         Returned::Decorated => true,
-        Returned::Defined(g) => !seen.insert(g.id) || hands_on_arguments(g, &decorated.name, decls),
+        Returned::Defined(g) => hands_on_arguments(g, &decorated.name, decls),
     })
 }
 
@@ -686,10 +692,11 @@ impl ProjectDecls {
                         }
                 });
         }
-        // A row that keeps no arguments is among the uses (a validator).
-        (decorators::of_symbol(&u.object).filter(|d| !u.called || d.takes_arguments))
+        // A row that keeps no arguments is among the uses (a validator, a retry with a hook), and
+        // its text has said whether it runs the body ([`decorators::runs_body`]).
+        (decorators::of_symbol(&u.object).filter(|d| d.applies(u.called)))
             .or_else(|| self.held_method(&object, u.called))
-            .is_some_and(|d| d.runs == BodyRuns::Always)
+            .is_some_and(|d| d.runs != BodyRuns::May)
     }
 
     /// Whether an instance of the project class `class` decorates as a
@@ -719,7 +726,7 @@ impl ProjectDecls {
         let row = (!self.is_project_class(&obj.class))
             .then(|| decorators::of_symbol(&format!("{}.{name}", obj.class)))
             .flatten();
-        row.filter(|d| !called || d.takes_arguments)
+        row.filter(|d| d.applies(called))
     }
 }
 

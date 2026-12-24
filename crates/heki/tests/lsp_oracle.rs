@@ -6751,6 +6751,37 @@ fn steps_decorator_runs_the_function() -> Vec<Step> {
     ]
 }
 
+/// Where the decorators of another module read their names (`SparseDecls::shadowed_decorators`).
+fn steps_decorator_name_bound_in_a_class() -> Vec<Step> {
+    const MODULE: &str = "import time\n\nfrom tenacity import retry\n\n\nclass Client:\n    timeout = 5\n\n    @retry\n    def load(key):\n        time.sleep(1)\n";
+    const USE: &str = "from pkg.decname_client import Client\n\n\nasync def handler(key):\n    Client.load(key)\n";
+    let bound = MODULE.replace("    timeout = 5\n", "    retry = print\n");
+    let is = |label, text: &str, tier| {
+        Step::new(label, vec![save("pkg/decname_client.py", text)])
+            .reported("pkg/decname_use.py", tier)
+    };
+    vec![
+        Step::new(
+            "the decorator is the module's import",
+            vec![
+                Action::Create("pkg/decname_client.py", MODULE.to_owned()),
+                Action::Create("pkg/decname_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/decname_use.py", &[(5, "EFF101")]),
+        is(
+            "the class binds its name",
+            &bound,
+            &[(5, "EFF101 [heuristic]")],
+        ),
+        is(
+            "the decorator is the import again",
+            MODULE,
+            &[(5, "EFF101")],
+        ),
+    ]
+}
+
 /// The validators of a model of another module (`SparseDecls::validators`), its fields'
 /// defaults, and its bases.
 fn steps_validators_of_a_model() -> Vec<Step> {
@@ -21005,6 +21036,7 @@ sessions!(editing, Session::start, {
     library_state_handed: steps_library_state_handed,
     library_state_unfollowed: steps_library_state_unfollowed,
     decorator_runs_the_function: steps_decorator_runs_the_function,
+    decorator_name_bound_in_a_class: steps_decorator_name_bound_in_a_class,
     validators_of_a_model: steps_validators_of_a_model,
     helper_gives_batches: steps_helper_gives_batches,
     library_client_decorated: steps_library_client_decorated,
