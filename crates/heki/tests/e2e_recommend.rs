@@ -3730,7 +3730,7 @@ fn library_names_are_one_row_per_receiver_and_test_only_names_apart() {
         )
         .write(
             "examples/demo.py",
-            "import widgets\n\n\nasync def demo():\n    widgets.demo()\n",
+            "import widgets\n\n\nasync def demo():\n    widgets.demo()\n    widgets.zoom()\n    widgets.zoom()\n",
         );
     let (_, report, _) = recommend_json(&p, &[]);
     let codes: BTreeMap<&str, &str> = (report["blind_spots"]["uncatalogued"][0]["symbols"]
@@ -3747,6 +3747,7 @@ fn library_names_are_one_row_per_receiver_and_test_only_names_apart() {
             ("widgets.demo", "sample"),
             ("widgets.render", "own"),
             ("widgets.reset", "test"),
+            ("widgets.zoom", "sample"),
         ]),
         "{report}"
     );
@@ -3757,15 +3758,15 @@ fn library_names_are_one_row_per_receiver_and_test_only_names_apart() {
         .take_while(|l| l.starts_with("    "))
         .map(|l| l.trim_start().split("  ").next().unwrap())
         .collect();
-    // The class and its method are one row, the constructor counted with it. A name only a
-    // sample calls is apart; a test's call to one waits on nothing `relax-async-in-tests` reports.
+    // The class and its method are one row, the constructor counted with it. The names only a
+    // sample calls are apart, the one with the most calls first; a test's call to one waits on nothing `relax-async-in-tests` reports.
     assert_eq!(
         rows,
         [
             "widgets.Panel (2 names)",
             "widgets.render",
-            "1 name(s) whose trial changes a report, called only in tests, samples or vendored \
-             code (widgets.demo)",
+            "2 name(s) whose trial changes a report, called only in tests, samples or vendored \
+             code (widgets.zoom, widgets.demo)",
             "and 1 more name(s) whose trial changes no report (widgets.reset)",
         ],
         "{out}"

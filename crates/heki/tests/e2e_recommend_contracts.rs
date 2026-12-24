@@ -1294,6 +1294,16 @@ fn each_site_keeping_blocks_at_unresolved_ignore_is_listed_once() {
         ),
         (7, &json!(false))
     );
+    // The text counts the sites past those the object lists.
+    let resets: String = (0..50)
+        .map(|i| format!("def reset{i}(o) -> None:\n    o.items = []\n\n\n"))
+        .collect();
+    p.write("app/resets.py", &resets);
+    let (_, out, _) = p.heki(&["recommend", "--all", "--ignore", "EFF201"]);
+    assert!(
+        section(&out).contains("\n    and 7 more site(s)\n"),
+        "{out}"
+    );
 }
 
 /// The `scopes` of the boundary block that name `prefix` or the modules below it.

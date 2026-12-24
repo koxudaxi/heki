@@ -725,20 +725,6 @@ fn on_event_loop(c: &Counts) -> bool {
     c.on_event_loop + c.awaited > 0
 }
 
-/// The order of the names of a table (docs/recommend.md, "Code heki cannot see into"): those whose trial changes a report first, then those the project's own code calls,
-/// then those called on an event loop, then the most calls. No weight: each key only breaks the
-/// ties of the one before, and the trial's counts are no key, since they say what heki would
-/// report if the name waited, not whether it does.
-fn name_order(s: &SymbolCalls) -> impl Ord + '_ {
-    (
-        hypothetical_reports(s) == 0,
-        s.code != Code::Own,
-        !on_event_loop(&s.counts),
-        std::cmp::Reverse(s.counts.calls),
-        &s.symbol,
-    )
-}
-
 /// One row of a table of library names: a receiver, a class with the methods of it called or a
 /// module with the functions of it called, or a name alone.
 struct Receiver<'s> {
@@ -872,7 +858,10 @@ fn names_table(out: &mut String, symbols: &[&SymbolCalls]) -> bool {
     }
     if !apart.is_empty() {
         let mut apart = apart;
-        apart.sort_by(|a, b| name_order(a).cmp(&name_order(b)));
+        apart.sort_by_key(|s| {
+            let calls = std::cmp::Reverse(s.counts.calls);
+            (!on_event_loop(&s.counts), calls, s.symbol.as_str())
+        });
         let _ = writeln!(
             out,
             "    {} name(s) whose trial changes a report, called only {APART} ({})",
