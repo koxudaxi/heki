@@ -14,14 +14,14 @@ use heki_effect::{
 };
 use heki_env::{CACHE_DIR_NAME, HekiConfig};
 use heki_kb::{EnvironmentReads, EnvironmentRows};
-use heki_rules::SummarySnapshot;
-use heki_rules::UnjudgedImporters;
+use heki_lsp::engine::KeptReads;
 use heki_rules::allowance_uses::{Unchecked, UnusedAllowance};
 use heki_rules::project::{
     CatalogInputs, FileError, FileErrorKind, Indexed, ProjectEnv, ProjectOptions, ProjectSources,
 };
 use heki_rules::selection::{RuleSelection, Selectors};
 use heki_rules::unmatched::UnmatchedEntry;
+use heki_rules::{SummarySnapshot, UnjudgedImporters};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::de::DeserializeOwned;
@@ -518,8 +518,6 @@ pub(crate) struct FileEntry<S, D> {
 /// What the check of one file found, as a run's state holds it ([`FileAt`]).
 #[derive(Serialize, Deserialize)]
 struct StoredCheck<'a> {
-    /// What the check read of the declarations, when that was recorded.
-    reads: Option<Cow<'a, DeclKeys>>,
     /// Its reports after inline suppressions, before the baseline.
     diags: StoredDiags<'a>,
     /// Its heuristic reports of exact rules the selection withholds.
@@ -691,6 +689,8 @@ pub(crate) struct RunState<'a> {
     /// The reports of the rules judged over the whole index, by rule and file
     /// ([`heki_rules::ProjectShared::reports_by_file`]).
     shared: Vec<Vec<SharedReports<'a>>>,
+    /// What the checks read of the declarations, of the files where that was recorded.
+    reads: KeptReads,
     /// The slots of the allowance entries the judgments over the whole index marked.
     shared_marks: Vec<u32>,
     /// The contract entries that name nothing in the project, when the run judges them: they
@@ -946,7 +946,6 @@ impl<'a> Captured<'a> {
                     StoredDiags::Borrowed(diags.remove(path.as_path()).unwrap_or_default())
                 };
                 let check = StoredCheck {
-                    reads: None,
                     diags: take(&mut diags),
                     withheld: take(&mut withheld),
                     marks: marked.files.remove(&path).unwrap_or_default(),
@@ -977,6 +976,7 @@ impl<'a> Captured<'a> {
             files: Vec::new(),
             decls: String::new(),
             shared,
+            reads: KeptReads::default(),
             shared_marks: marked.shared,
             unmatched: found.unmatched_entries.as_deref().map(Cow::Borrowed),
             unjudged: Cow::Borrowed(&found.unjudged_importers),
@@ -2336,7 +2336,6 @@ def run(points: list[Point], *args: int, **kwargs: str) -> dict[str, int]:
                     glance: Glance::default(),
                     entry: Kept::New(Box::new(entry(s))),
                     check: StoredCheck {
-                        reads: None,
                         diags: StoredDiags::Borrowed(Vec::new()),
                         withheld: StoredDiags::Owned(Vec::new()),
                         marks: vec![1],
@@ -2347,6 +2346,7 @@ def run(points: list[Point], *args: int, **kwargs: str) -> dict[str, int]:
                 files: Vec::new(),
                 decls: String::new(),
                 shared: Vec::new(),
+                reads: KeptReads::default(),
                 shared_marks: Vec::new(),
                 unmatched: None,
                 unjudged: Cow::Owned(Vec::new()),

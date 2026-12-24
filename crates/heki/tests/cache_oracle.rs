@@ -11,6 +11,7 @@
 mod common;
 
 use common::{Project, heki_command, output, packs};
+use std::path::Path;
 
 const CONFIG: &str = "[project]
 name = \"t\"
@@ -625,6 +626,62 @@ fn a_file_replaced_by_a_link_is_no_longer_the_module_it_was() {
             step("its file is there once more", file_again(), Way::Warm(read)),
         ],
     );
+}
+
+/// Under a contract that follows the imports of the project, the check of each file reads what
+/// resolving all of them reads. What a run keeps of the reads grows with the names all the same,
+/// not with the files times the names, which would pass the size the cache may have. The
+/// compression of the cache folds the lists of the files as long as one is short, so the larger
+/// project has more names than that.
+#[test]
+fn the_kept_reads_of_an_import_contract_grow_with_the_names() {
+    let kept = |files: usize| {
+        let p = Project::new(&format!("cache_oracle_reads_{files}"));
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[[tool.heki.import-boundaries]]\nname = \"loaded\"\nreach = \"import-time\"\nforbid-imports = [\"ctypes\"]\n",
+        )
+        .write("pkg/__init__.py", "");
+        let module = |i: usize| {
+            let next = (i + 1) % files;
+            let taken: String = (0..300).map(|k| format!("    V{next}_{k},\n")).collect();
+            let own: String = (0..300).map(|k| format!("V{i}_{k} = {k}\n")).collect();
+            format!("from pkg.m{next} import (\n{taken})\n\n{own}")
+        };
+        for i in 0..files {
+            p.write(&format!("pkg/m{i}.py"), &module(i));
+        }
+        let cache = p.dir.join(".heki_cache");
+        let (_, way) = p.heki_incrementally(&cache, &["check"]);
+        assert!(way.starts_with("cold"), "{way}");
+        // The checks of the first run after it are the first whose reads are recorded. The run
+        // after that takes them back and keeps them again.
+        for i in 0..2 {
+            p.write(&format!("pkg/m{i}.py"), &format!("{}ONE = 1\n", module(i)));
+            let (_, way) = p.heki_incrementally(&cache, &["check"]);
+            assert!(way.starts_with("warm"), "{way}");
+        }
+        largest_file(&cache)
+    };
+    let (small, large) = (kept(10), kept(40));
+    assert!(
+        large <= small * 8,
+        "{small} bytes for 10 files, {large} for 40"
+    );
+}
+
+/// The size of the largest file under `folder`.
+fn largest_file(folder: &Path) -> u64 {
+    (std::fs::read_dir(folder).unwrap())
+        .map(|entry| {
+            let entry = entry.unwrap();
+            match entry.file_type().unwrap().is_dir() {
+                true => largest_file(&entry.path()),
+                false => entry.metadata().unwrap().len(),
+            }
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 /// A warm run stops analyzing again past its limit and analyzes the whole project: the output

@@ -297,6 +297,7 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Wa
         files: kept,
         decls: _,
         shared,
+        reads,
         shared_marks,
         unmatched,
         unjudged,
@@ -365,11 +366,7 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Wa
         let check = parsed.then(|| {
             let (diags, withheld) = (stored.diags.into_owned(), stored.withheld.into_owned());
             stored_checks.insert(path.clone(), (diags.clone(), withheld.clone()));
-            RestoredCheck {
-                diags,
-                withheld,
-                reads: stored.reads.map(Cow::into_owned),
-            }
+            RestoredCheck { diags, withheld }
         });
         files.push(RestoredFile {
             text: (parsed && unchanged)
@@ -409,6 +406,7 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Wa
     let run_texts = RunTexts::new(&text_of);
     let restored = Restored {
         files,
+        reads,
         pass1,
         shared,
         derived,
@@ -670,7 +668,6 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Wa
             was.map(|b| b.marks.clone()).unwrap_or_default()
         };
         let check = StoredCheck {
-            reads: ws.check_reads(path).map(Cow::Owned),
             diags: StoredDiags::Borrowed(diags),
             withheld: StoredDiags::Borrowed(withheld),
             marks,
@@ -736,6 +733,7 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Wa
                 files: Vec::new(),
                 decls: String::new(),
                 shared,
+                reads: ws.kept_reads(),
                 shared_marks,
                 unmatched: found.unmatched_entries.as_deref().map(Cow::Borrowed),
                 unjudged: Cow::Borrowed(&found.unjudged_importers),
