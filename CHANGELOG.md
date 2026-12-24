@@ -8,7 +8,7 @@ that need an action from you under "Breaking changes", with the steps. After rai
 version, run `heki baseline upgrade` once
 ([After upgrading heki](docs/adoption.md#after-upgrading-heki)).
 
-## [Unreleased]
+## [0.38.0] - Unreleased
 
 ### Breaking changes
 
@@ -121,6 +121,13 @@ version, run `heki baseline upgrade` once
 - A setter that stores under its lock no longer loses the lock to the getter of the same property.
 - An attribute `guarded-by` names counts as a lock when heki does not know its type (`self._lock = lock or threading.Lock()`, or a lock made in the class body).
 - `heki inspect` (experimental) said `pure` for a function that awaits a call of an asynchronous client, opens a connection with `asyncio`, reads an environment variable or the clock, changes the working directory, or calls an abstract method no project class implements.
+
+### Known problems
+
+- `forbid = ["pure"]` and the `pure` verdict of `heki inspect` can miss what a function does through code no call shows: a special method that an operator, a conversion to text, a hash or `sorted` runs (#2628), and a function handed to a library call such as `re.sub` or `json.dumps(default=...)`, or to `default_factory` of a dataclass (#2629). Forbid the effect in a contract on the function that runs there.
+- `EFF101` can report a coroutine that a decorator of the project runs in a thread with an event loop of its own: the call blocks only that loop. Such a report can be exact. Suppress it at the call with `# heki: ignore[EFF101]`. Where `inline-suppressions` denies new comments, as `heki init` sets it up for coding agents, also add `{ tools = ["heki"], codes = ["EFF101"], scopes = ["app.worker"] }` to its `allow` list, with the module of the call (#2578).
+- heki does not follow an import that names a file below a detected source root by its path from the project root (`from src.store import load` for `src/store.py`). `heki check` says so when they are 1% of the project's own imports, and `heki recommend` for any number. Set `src = ["."]` if every import is written that way: heki then names the modules by that path, also in contracts and the baseline, and does not follow `import store` (#2579).
+- The `src` key that `heki recommend` and `heki check` propose can take a correct report away when a file below the directory is also imported by its full path in a string or with `*`, or is named like a built-in module. Compare the reports before and after you add the key (#2589).
 
 ## [0.37.0] - 2026-12-23
 
