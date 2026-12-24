@@ -7113,7 +7113,9 @@ app/domain/order.py:1:8: IMP201 (import-boundary-violation) [error] `<module>` i
   at the module where it enters, so each import that breaks the order is reported once. The default
   `"statement"` judges each module's own imports.
 - A layer holds modules of the project only. A glob such as `"*.path"` does not name `os.path`,
-  and a package without an `__init__.py` is no module of its own.
+  and a package without an `__init__.py` is no module of its own. The import of a module that no
+  analyzed file defines is judged by its name where the statement names it whole
+  (`import app.api.views`); `from app.api import views` then counts as an import of `app.api` alone.
 - With `unresolved = "report"`, an import of which heki knows only the start of the name
   (`import_module("app." + name)`) is reported when a module of a higher layer that
   `allow-imports` does not list has a name that starts so.
@@ -7893,6 +7895,10 @@ so it is an error of the configuration (exit code 2), whatever `unmatched-contra
 The lists of [groups](https://heki.koxudaxi.dev/contracts/governance/#named-groups) and the [defaults of a kind](https://heki.koxudaxi.dev/contracts/advanced/#defaults-for-the-tables-of-a-kind)
 count, as they are written out first. An allowing list may be empty (`allowed-writers = []` allows
 no writer).
+
+Take such a contract out in a change of its own. heki cannot read the contracts of a `<ref>` that
+has one, so `heki check --since <ref>` shows every report of a contract and says why, and
+`--deny-wall-changes` fails.
 
 ## Entries that match nothing
 
@@ -12439,8 +12445,9 @@ another file whose call chain passes through them. The cache makes the next run 
   the reports and in the shape of an `invalid-syntax` one: `path` and `line` are where the entry is
   written, and `rule_code` is the setting that judges it (`unmatched-contract-entries`,
   `unused-allowances`, `unchecked-contracts`, `report-unused-suppressions`, `baseline-exact`,
-  `baseline-reasons`), or `baseline-not-updated` for a refused `--update-baseline`. So `[]` with
-  exit code 1 does not occur. What only warns is on stderr alone, as in every format.
+  `baseline-reasons`), `deny-wall-changes` for an edit that option refuses, or
+  `baseline-not-updated` for a refused `--update-baseline`. So `[]` with exit code 1 does not
+  occur. What only warns is on stderr alone, as in every format.
 
 For a program that stays open, `heki check --watch --output-format json` checks again after each
 change and prints the whole array each time, on one line (JSON Lines): read one result per line.
