@@ -139,6 +139,9 @@ assigns to `get_settings().debug` or appends to `get_settings().hosts` as `MUT20
 [Imports](imports.md#architecture-import-boundaries) and
 [State Ownership](ownership.md#which-contract-do-i-need).
 
+When every package has its place in one order, one table with `layers` lists them from top to
+bottom in place of a wall for each ([Layers](contracts/imports.md#layers)).
+
 When the project crosses a new wall today, record those imports in the baseline, so that only a new
 one fails: `heki check --update-baseline --record-contract domain-is-a-leaf` with a baseline in the
 configuration, `heki check --baseline heki-baseline.toml --update-baseline` for a first one
@@ -1262,6 +1265,18 @@ and 0.37 left out of the default rules too, run by default again.
   broken on purpose, leave them out with `extend-exclude`, set
   `severity = { invalid-syntax = "warning" }`, or record them in a
   [baseline](#ratchet-baselines).
+
+### From heki 0.37 and earlier
+
+`heki check` judges more entries of `import-boundaries` contracts:
+
+- An entry of `importers` or `entry-packages` that names no module of the analyzed files is an
+  error, also when its first name exists nowhere in the project (`shpo.api.*`, or `tests.*` when
+  `exclude` leaves `tests` out). Before, `heki check` said nothing about it. Correct or remove the entry, or
+  set `unmatched-contract-entries = "warning"` under `[tool.heki.lint]`.
+- An entry that names a package alone, such as `importers = ["shop.api"]`, is a warning when the
+  package has modules below it that no other entry of the list names. Write `shop.api.*` for all of them, or `shop.api.__init__` when only
+  the package is meant. With `unmatched-contract-entries = "error"` the warning fails the run.
 
 ## Effect snapshots (`MUT103`)
 

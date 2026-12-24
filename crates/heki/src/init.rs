@@ -22,9 +22,8 @@ use anyhow::Result;
 use heki_diagnostics::{
     BaselineVersion, Diagnostic, RatchetBaseline, Stylesheet, baseline_contracts, baseline_counts,
 };
-use heki_env::{
-    ConfigLayout, Docs, HekiConfig, Problem, RequiresPython, RequiresPythonFit, Severity,
-};
+use heki_env::discovery::configurations;
+use heki_env::{ConfigLayout, Docs, Problem, RequiresPython, RequiresPythonFit, Severity};
 use heki_rules::project::{
     Facts, FileError, Indexed, Project, ProjectOptions, find_root, rel_posix,
 };
@@ -147,7 +146,11 @@ fn plan(args: &InitArgs) -> Result<Plan> {
     let root = find_root(Path::new("."), &std::env::current_dir()?);
     let asker = Asker::new(args, &root);
     let pyproject = PyProject::read(&root)?;
-    let existing = configurations(&root, pyproject.as_ref());
+    let mut existing = configurations(&root);
+    // An empty table, or one of another type, is replaced as well, with the comments in it.
+    if !existing.contains(&PYPROJECT) && pyproject.as_ref().is_some_and(PyProject::has_settings) {
+        existing.push(PYPROJECT);
+    }
     if let Some(first) = existing.first().filter(|_| !args.force) {
         return Err(Problem::new("the project has a heki configuration already")
             .at_file(&shown_path(&root.join(first)))
@@ -724,17 +727,6 @@ impl PyProject {
             .remove("heki");
         doc.to_string()
     }
-}
-
-/// The heki configurations of the project root, in the order heki looks for them.
-fn configurations(root: &Path, pyproject: Option<&PyProject>) -> Vec<&'static str> {
-    HekiConfig::FILES
-        .into_iter()
-        .filter(|name| match *name {
-            PYPROJECT => pyproject.is_some_and(PyProject::has_settings),
-            name => root.join(name).is_file(),
-        })
-        .collect()
 }
 
 /// The file the configuration goes into: `--config`, else the answer to the first question,
@@ -1437,6 +1429,9 @@ fn advice_lines(
                  `heki recommend` to inspect them."
             ));
         }
+    }
+    if let Some(by_path) = &advice.report.blind_spots.imports_by_path {
+        lines.push(format!("{}.", by_path.line("")));
     }
     let (exact, _) = advice.report.suggestions.totals();
     if exact > 0 {

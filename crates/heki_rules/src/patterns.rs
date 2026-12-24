@@ -3,8 +3,38 @@
 //! patterns one by one.
 
 use crate::{NamePart, RuleConfigError};
+use heki_effect::ProjectIndex;
 use heki_env::glob::{AnyGlob, GlobIndex};
 use rustc_hash::FxHashMap;
+use std::collections::BTreeSet;
+use std::ops::Range;
+
+/// The modules the files of a project define, each once, in the order of their names. A package
+/// without an `__init__.py` is none, though the pattern of a contract may match its name.
+pub(crate) struct ProjectModules(Vec<String>);
+
+impl ProjectModules {
+    pub(crate) fn of(index: &ProjectIndex) -> Self {
+        let names = index.files.values().map(|f| &f.module_name);
+        let names: BTreeSet<&String> = names.filter(|name| !name.is_empty()).collect();
+        Self(names.into_iter().cloned().collect())
+    }
+
+    pub(crate) fn names(&self) -> &[String] {
+        &self.0
+    }
+
+    pub(crate) fn contains(&self, name: &str) -> bool {
+        self.0.binary_search_by(|n| n.as_str().cmp(name)).is_ok()
+    }
+
+    /// The places of those whose names start with `head`.
+    pub(crate) fn under(&self, head: &str) -> Range<usize> {
+        let start = self.0.partition_point(|name| name.as_str() < head);
+        let count = self.0[start..].partition_point(|name| name.starts_with(head));
+        start..start + count
+    }
+}
 
 /// Parts of the matchers' texts ([`NamePart`]): the literal ones, with the matchers of each, and
 /// the globs, with the matcher of each.

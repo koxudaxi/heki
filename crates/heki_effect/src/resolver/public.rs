@@ -530,7 +530,7 @@ impl DeclKeys {
 
 impl ProjectDecls {
     /// Note that the analysis reads which files the project has, and import facts of them.
-    pub(crate) fn note_files(&self) {
+    pub fn note_files(&self) {
         self.read(|k| k.note(KeyKind::Module, ANY_FILE));
     }
 

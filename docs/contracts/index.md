@@ -221,7 +221,8 @@ message = "shop.core does not import shop.web."
 
 No module of `shop.core` may import `shop.web` or a module below it. heki reports the import in
 `shop/core/report.py`. With `allow-imports` instead, the importers may import only the modules
-it names, so the list usually holds `<stdlib>` (the standard library) too.
+it names, so the list usually holds `<stdlib>` (the standard library) too. For a project of several
+layers, [`layers`](imports.md#layers) lists them from top to bottom in one table.
 
 ### `readonly-returns`
 
@@ -265,14 +266,18 @@ mirrors](walk-mirrors.md) shows it on an example of its own.
   `allowed-writers`, and in `scopes`, the class name alone (`shop.core.store.Store`) names the
   class body, its methods, and the functions nested in them.
 - A package's name alone (`shop.core`) names only its `__init__.py`. Write `shop.core.*` for the
-  package and every module below it.
+  package and every module below it. Where the bare name leaves reports out, `heki check` warns
+  about it ([Entries that match nothing](governance.md#entries-that-match-nothing)).
 - In `targets`, `Store.save` covers the methods that override it in subclasses too. In a list of
   code such as `allowed-callers`, the same name is that one method.
 - The names of `import-boundaries` are module names and module patterns (`shop.web.*`), never a
   class.
+- The keys `allowed-*` and `forbidden-*` name who may do something: writers, readers, callers. The
+  keys `allow-*` and `forbid-*` name what may be done: imports, calls, reads, writes. A key with the
+  other prefix is a configuration error that names the right one.
 - A name may be a glob with `*`, `?`, `[...]`, or `{a,b}`. A project name that matches nothing in
-  the analyzed files is reported: an error in `targets`, `scopes`, `importers`, and `producers`,
-  which fails the run, and a warning in the other keys
+  the analyzed files is reported: an error in `targets`, `scopes`, `importers`, `layers`,
+  `entry-packages`, and `producers`, which fails the run, and a warning in the other keys
   ([Entries that match nothing](governance.md#entries-that-match-nothing)).
 
 [How contracts apply](advanced.md#how-contracts-apply) gives every rule of matching, globs and
@@ -320,7 +325,7 @@ reports `set_status` and not `refund_view`.
 
 A contract without `name` is named by the first entry of its subject, with ` +N` after it for the
 N other entries. The subject is `targets`, the `scopes` of an effect boundary, the `importers` of
-an import boundary (its `entry-packages` without `importers`), and the `producers` of
+an import boundary (without them its `layers`, then its `entry-packages`), and the `producers` of
 `readonly-returns`. A group counts as one entry, written `@name`. So a `write-owners` table with
 three targets, the first `pkg.models.Order.status`, is named `pkg.models.Order.status +2`, and a
 contract with an empty subject is named by its kind. Two contracts of one kind with the same name,

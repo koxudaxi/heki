@@ -1387,15 +1387,22 @@ fn effect_boundaries_cover_modules_and_packages_reaching_no_blocking_call() {
 fn a_package_holding_a_test_module_names_its_other_modules_one_by_one() {
     let p = layers("recommend_contract_boundary_tests_inside");
     p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nunmatched-contract-entries = \"error\"\n",
+    )
+    .write(
         "app/domain/test_rules.py",
         "import time\n\nfrom app.domain.rules import check\n\n\ndef test_check() -> None:\n    \
          time.sleep(1)\n    assert check(1)\n",
     );
     let report = recommend_json(&p, &[]);
     // A wildcard would cover the test module, and its blocking call would reject the boundary.
+    // The package is a table: a name alone is read as one whose `.*` was forgotten.
+    let boundary = candidate(&report, "effect-boundaries", "app.domain");
     assert_eq!(
-        scopes_of(&report, "app.domain"),
-        ["app.domain", "app.domain.rules"]
+        boundary["entry"]["scopes"],
+        json!([{"modules": ["app.domain"]}, "app.domain.rules", "app.payments", "app.pricing",
+               "lib.*"])
     );
     let modules = &candidate(&report, "effect-boundaries", "app.domain")["evidence"]["modules"];
     assert!(
@@ -1409,7 +1416,6 @@ fn a_package_holding_a_test_module_names_its_other_modules_one_by_one() {
                 .contains(&json!("app.domain.test_rules")),
         "{modules:#}"
     );
-    assert_eq!(scopes_of(&report, "lib"), ["lib.*"]);
     assert_eq!(report["rejected_contracts"], json!([]), "{report:#}");
 }
 
@@ -1450,10 +1456,10 @@ fn only_a_test_file_is_test_code_not_a_module_defining_a_test_function() {
     );
     let report = recommend_json(&p, &[]);
     assert_eq!(
-        scopes_of(&report, "app.domain"),
-        ["app.domain", "app.domain.rules"]
+        candidate(&report, "effect-boundaries", "app.domain")["entry"]["scopes"],
+        json!([{"modules": ["app.domain"]}, "app.domain.rules", "app.payments", "app.pricing",
+               "lib.*"])
     );
-    assert_eq!(scopes_of(&report, "lib"), ["lib.*"]);
 }
 
 #[test]

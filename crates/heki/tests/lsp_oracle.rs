@@ -19873,6 +19873,140 @@ fn steps_entry_packages() -> Vec<Step> {
     ]
 }
 
+/// `layers`: a module starts and stops importing one of a higher layer, and with `reach = "all"` a
+/// module in no layer between them gains and loses the import, which changes the report of the
+/// module that no edit touches. A module of a layer between them answers for itself. An import of
+/// which heki knows only how the name starts is reported while the higher layer has such a module.
+fn steps_layers() -> Vec<Step> {
+    let layers = "layers = [{ modules = [\"pkg.layer_high\", \"pkg.layer_plugins.*\"] }, \"pkg.layer_mid\", \"pkg.layer_low\"]";
+    let config = |reach: &str| {
+        format!(
+            "{CONFIG}\n[[tool.heki.import-boundaries]]\nname = \"layers\"\n{layers}\nreach = \"{reach}\"\n"
+        )
+    };
+    let low = "pkg/layer_low.py";
+    vec![
+        Step::new(
+            "a module of the lowest layer imports one of its own",
+            vec![
+                Action::Configure(config("statement")),
+                Action::Create("pkg/layer_high.py", String::new()),
+                Action::Create("pkg/layer_mid.py", String::new()),
+                Action::Create("pkg/layer_glue.py", String::new()),
+                Action::Create(low, "import pkg.layer_low\n".to_owned()),
+            ],
+        )
+        .absent(&[("pkg/layer_low.py", "IMP201")]),
+        Step::new(
+            "it imports one of the highest layer",
+            vec![save(low, "import pkg.layer_high\n")],
+        )
+        .reported("pkg/layer_low.py", &[(1, "IMP201")]),
+        Step::new(
+            "it imports a module in no layer",
+            vec![save(low, "import pkg.layer_glue\n")],
+        )
+        .absent(&[("pkg/layer_low.py", "IMP201")]),
+        Step::new(
+            "the contract follows the imports",
+            vec![Action::Configure(config("all"))],
+        )
+        .absent(&[("pkg/layer_low.py", "IMP201")]),
+        Step::new(
+            "the module in no layer imports the highest layer",
+            vec![save("pkg/layer_glue.py", "import pkg.layer_high\n")],
+        )
+        .reported("pkg/layer_low.py", &[(1, "IMP201")]),
+        Step::new(
+            "it imports the layer between them, which imports the highest one",
+            vec![
+                save("pkg/layer_glue.py", "import pkg.layer_mid\n"),
+                save("pkg/layer_mid.py", "import pkg.layer_high\n"),
+            ],
+        )
+        .reported("pkg/layer_low.py", &[(1, "IMP201")])
+        .present(&[("pkg/layer_mid.py", "IMP201")]),
+        Step::new(
+            "it imports none of them",
+            vec![save("pkg/layer_glue.py", "")],
+        )
+        .absent(&[("pkg/layer_low.py", "IMP201")]),
+        Step::new(
+            "it imports a module of which heki knows only how the name starts",
+            vec![
+                Action::Create("pkg/layer_plugins/__init__.py", String::new()),
+                Action::Configure(
+                    config("statement") + "unresolved = \"report\"\n",
+                ),
+                save(
+                    low,
+                    "import importlib\n\n\ndef load(name):\n    return importlib.import_module(\"pkg.layer_plugins.\" + name)\n",
+                ),
+            ],
+        )
+        .absent(&[("pkg/layer_low.py", "IMP202")]),
+        Step::new(
+            "the higher layer gets a module of such a name",
+            vec![Action::Create("pkg/layer_plugins/a.py", String::new())],
+        )
+        .reported("pkg/layer_low.py", &[(5, "IMP202")]),
+        Step::new(
+            "the module is gone again",
+            vec![Action::Delete("pkg/layer_plugins/a.py")],
+        )
+        .absent(&[("pkg/layer_low.py", "IMP202")]),
+        Step::new(
+            "it comes back, with a syntax error",
+            vec![Action::Create(
+                "pkg/layer_plugins/a.py",
+                "def broken(:\n".to_owned(),
+            )],
+        )
+        .present(&[("pkg/layer_low.py", "IMP202")]),
+        Step::new(
+            "it imports a name of the package, which is a module of the higher layer",
+            vec![save(low, "from pkg import layer_high\n")],
+        )
+        .reported("pkg/layer_low.py", &[(1, "IMP201")]),
+        Step::new(
+            "the module is gone",
+            vec![Action::Delete("pkg/layer_high.py")],
+        )
+        .absent(&[
+            ("pkg/layer_low.py", "IMP201"),
+            ("pkg/layer_low.py", "IMP202"),
+        ]),
+        Step::new(
+            "the package binds the name, and the module comes back",
+            vec![
+                save("pkg/__init__.py", "layer_high = None\n"),
+                Action::Create("pkg/layer_high.py", String::new()),
+            ],
+        )
+        .present(&[("pkg/layer_low.py", "IMP202")]),
+        Step::new(
+            "the package binds the name without the module",
+            vec![Action::Delete("pkg/layer_high.py")],
+        )
+        .absent(&[("pkg/layer_low.py", "IMP202")]),
+        Step::new(
+            "the files and the contracts are restored",
+            vec![
+                save("pkg/__init__.py", ""),
+                Action::Create("pkg/layer_high.py", String::new()),
+                Action::Delete("pkg/layer_plugins/a.py"),
+                Action::Delete("pkg/layer_plugins/__init__.py"),
+                Action::Delete("pkg/layer_low.py"),
+                Action::Delete("pkg/layer_glue.py"),
+                Action::Delete("pkg/layer_mid.py"),
+                Action::Delete("pkg/layer_high.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        )
+        .absent(&[("pkg/layer_mid.py", "IMP201")]),
+    ]
+}
+
 const STAR_IMPL: &str = "import time\n\n__all__ = [\"fetch\"]\n\n\ndef fetch(url):\n    time.sleep(1)\n    return url\n";
 const STAR_USER: &str =
     "from pkg.star import fetch\n\n\nasync def handle(url):\n    return fetch(url)\n";
@@ -21189,6 +21323,7 @@ sessions!(editing, Session::start, {
     import_boundaries: steps_import_boundaries,
     module_reads: steps_module_reads,
     entry_packages: steps_entry_packages,
+    layers: steps_layers,
 });
 
 // ------------------------------------------------------- files, layout, and buffers (session 2)

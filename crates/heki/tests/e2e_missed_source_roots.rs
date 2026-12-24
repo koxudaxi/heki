@@ -124,10 +124,6 @@ fn runs_that_say_nothing_of_missed_source_roots() {
     let (_, _, err) = p.heki(&["check", "backend"]);
     assert!(!err.contains("source root"), "{err}");
 
-    let few = shop("missed_roots_few", 9);
-    let (_, _, err) = few.heki(&["check"]);
-    assert!(notes(&err).starts_with(NEXT), "{err}");
-
     // Ten of 1,010 imports.
     let rare = shop("missed_roots_rare", 10);
     rare.write("util.py", "x = 1\n")
@@ -315,4 +311,257 @@ fn a_first_run_that_shows_nothing_prints_at_most_three_lines() {
         "{err}"
     );
     assert_eq!(format!("{}\n", lines[2]), BACKEND);
+}
+
+/// One import that heki does not follow is a line in a project with few imports of its own.
+#[test]
+fn one_missed_import_in_a_small_project() {
+    let p = shop("missed_roots_one", 1);
+    let (_, _, err) = p.heki(&["check"]);
+    assert_eq!(notes(&err), BACKEND.replacen("10", "1", 1));
+}
+
+/// A project whose code in `src/`, no package, is imported by its path from the project root,
+/// `routes` times.
+fn by_path(name: &str, routes: usize) -> Project {
+    let p = Project::new(name);
+    p.write("src/shop/__init__.py", "")
+        .write("src/shop/rates.py", RATES);
+    for i in 0..routes {
+        p.write(
+            &format!("src/shop/route_{i}.py"),
+            &ROUTE.replace("shop.rates", "src.shop.rates"),
+        );
+    }
+    p
+}
+
+/// What heki says of `count` such imports, with where the key goes.
+fn by_path_line(count: usize, place: &str) -> String {
+    format!(
+        "{count} import(s) name files below `src` by their path from the project root \
+         (`src.shop.rates`), and heki does not follow them. With `src = [\".\"]`{place} it does, \
+         and names every module by that path: `shop.rates` is then `src.shop.rates`, also in \
+         contracts and baselines"
+    )
+}
+
+/// heki names the files below `src` from there. Where imports name them from the project root, each
+/// command says so and what the setting does that names them so, and none proposes it.
+#[test]
+fn imports_by_the_path_from_the_project_root() {
+    let p = by_path("missed_by_path", 3);
+    let (code, out, err) = p.heki(&["check"]);
+    let line = format!("{}\n", by_path_line(3, &format!("{PLACE},")));
+    assert_eq!((code, out.as_str(), notes(&err)), (0, "", line.as_str()));
+    let line = by_path_line(3, "");
+    let (_, advice, _) = p.heki(&["recommend"]);
+    assert!(advice.contains(&format!("\n  {line}\n")), "{advice}");
+    // `src` in the block, or as a directory tried.
+    assert!(!advice.contains("\nsrc = "), "{advice}");
+    assert!(!advice.contains("source root `"), "{advice}");
+    let (_, out, _) = p.heki(&["recommend", "--output-format", "json"]);
+    let report: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        report["blind_spots"]["imports_by_path"],
+        serde_json::json!({
+            "imports": 3,
+            "directories": ["src"],
+            "example": "src.shop.rates",
+            "named_now": "shop.rates",
+        })
+    );
+    // The names are of the project, not of a library `src`.
+    assert_eq!(report["blind_spots"]["uncatalogued"], serde_json::json!([]));
+    let (code, out, err) = p.heki(&["init", "--yes"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(format!("{out}{err}").contains(&line), "{out}{err}");
+    let written = std::fs::read_to_string(p.dir.join("heki.toml")).unwrap();
+    assert!(!written.contains("src = "), "{written}");
+    // A configured project, then the setting: heki follows the imports.
+    p.write("heki.toml", "");
+    let (_, _, err) = p.heki(&["check"]);
+    assert_eq!(notes(&err), format!("{line}\n"));
+    p.write("heki.toml", "src = [\".\"]\n");
+    let (code, out, err) = p.heki(&["check", "--output-format", "concise"]);
+    assert_eq!((code, out.matches("EFF101").count()), (1, 3), "{out}");
+    assert!(!err.contains("import(s)"), "{err}");
+}
+
+/// Beside files below another directory that imports name from there, each has its sentence.
+#[test]
+fn imports_by_path_beside_a_missed_directory() {
+    let p = by_path("missed_by_path_beside", 1);
+    p.write("backend/lib.py", "x = 1\n")
+        .write("backend/run.py", "import lib\n");
+    let (_, _, err) = p.heki(&["check"]);
+    let below = "1 import(s) name files below `backend`, which is no source root, so heki did not \
+                 follow them: set `src = [\"src\", \"backend\"]`";
+    let by_path = by_path_line(1, &format!("{PLACE},"));
+    assert_eq!(notes(&err), format!("{below}{PLACE}. {by_path}\n"));
+}
+
+/// An import counts where the module it names is a file: `(imports, count)`.
+#[test]
+fn imports_by_path_name_a_file() {
+    let p = Project::new("missed_by_path_shapes");
+    p.write("src/pkg/__init__.py", "")
+        .write("src/pkg/db.py", "x = 1\n")
+        .write("src/ns/a.py", "")
+        .write("python/b.py", "")
+        .write("top.py", "");
+    for (imports, count) in [
+        ("import src.pkg.db", 1),
+        ("import src.pkg.db as db", 1),
+        ("import src.pkg", 1),
+        ("import src.pkg.db, src.pkg", 2),
+        ("from src.pkg import db", 1),
+        ("from src.pkg.db import x", 1),
+        ("from src.pkg.db import *", 1),
+        ("from src.ns import a", 1),
+        (
+            "import src.a\nfrom src.pkg.none import x\nfrom src.ns import b",
+            0,
+        ),
+        ("import src\nimport src.ns\nfrom src import pkg", 1),
+        ("import pkg.db\nfrom pkg.db import *\nimport top", 0),
+        ("from .src.pkg import db\nfrom .src.pkg.db import *", 0),
+    ] {
+        p.write("use.py", &format!("{imports}\n"));
+        let (_, _, err) = p.heki(&["check"]);
+        let says = "import(s) name files below `src` by their path from the project root";
+        let found = err.split_once(says).map_or(0, |(head, _)| {
+            let count = head.trim_end().rsplit([' ', '\n']).next();
+            count.unwrap().parse().unwrap()
+        });
+        assert_eq!(found, count, "{imports}: {err}");
+    }
+    // The file `src.py` is the module `src` then, which holds none of them.
+    p.write("src.py", "").write("use.py", "import src.pkg.db\n");
+    let (_, _, err) = p.heki(&["check"]);
+    assert!(!err.contains("by their path"), "{err}");
+    std::fs::remove_file(p.dir.join("src.py")).unwrap();
+    // Each source root the files are below.
+    p.write(
+        "use.py",
+        "import src.ns.a\nimport python.b\nimport src.ns.a\n",
+    );
+    let (_, _, err) = p.heki(&["check"]);
+    let says = "3 import(s) name files below `src`, `python` by their path from the project root \
+                (`src.ns.a`), and";
+    assert!(notes(&err).starts_with(says), "{err}");
+}
+
+/// What a run says of these imports is what a run without a cache says after an edit of one kind of
+/// import, and after a file they name comes and goes.
+#[test]
+fn a_warm_run_counts_the_imports_by_path_again() {
+    let p = by_path("missed_by_path_warm", 1);
+    p.write("use.py", "");
+    let cache = p.dir.join(".heki_cache");
+    let run = |way: &str, count: usize| {
+        let ((_, _, err), took) = p.heki_incrementally(&cache, &["check"]);
+        assert!(took.starts_with(way), "{took}");
+        let line = by_path_line(count, &format!("{PLACE},"));
+        assert_eq!(notes(&err), format!("{line}\n"));
+    };
+    run("cold", 1);
+    p.write("use.py", "from src.shop.rates import *\n");
+    run("warm", 2);
+    p.write("use.py", "from src.shop.more import *\n");
+    run("warm", 1);
+    p.write("src/shop/more.py", "");
+    run("warm", 2);
+    std::fs::remove_file(p.dir.join("src/shop/more.py")).unwrap();
+    run("warm", 1);
+}
+
+/// `src` takes no path with a character of the glob syntax: such a directory stays out.
+#[test]
+fn a_directory_src_cannot_name_stays_out() {
+    let p = Project::new("missed_roots_brackets");
+    p.write("folder[0]/helpers.py", "")
+        .write("folder[0]/main.py", "import helpers\n");
+    let reason = "`src` would read `folder[0]` as a glob";
+    let (_, _, err) = p.heki(&["check"]);
+    assert!(
+        err.ends_with(&format!("keeps `folder[0]` out of `src`: {reason}\n")),
+        "{err}"
+    );
+    let (code, advice, err) = p.heki(&["recommend"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        advice.contains(&format!("stays out: {reason}\n")),
+        "{advice}"
+    );
+}
+
+/// A directory that as a source root would take a module out of a layer, or into one, stays out.
+#[test]
+fn a_directory_that_moves_a_module_between_layers_stays_out() {
+    let p = Project::new("missed_roots_layers");
+    p.write("backend/worker.py", "import helper\nimport frontend\n")
+        .write("backend/helper.py", "")
+        .write("frontend.py", "")
+        .write("other/worker.py", "");
+    for (layer, change) in [
+        (
+            "\"*.worker\"",
+            Some("names module `backend.worker`, and would not name it as module `worker`"),
+        ),
+        (
+            "{ modules = [\"backend.w*\", \"other.*\"] }",
+            Some("names module `backend.worker`, and would not name it as module `worker`"),
+        ),
+        (
+            "{ modules = [\"other.*\", \"worker\"] }",
+            Some(
+                "would name module `backend.worker` as module `worker`, which it does not name now",
+            ),
+        ),
+        ("{ modules = [\"backend.worker\", \"worker\"] }", None),
+    ] {
+        p.write(
+            "heki.toml",
+            &format!("[[import-boundaries]]\nname = \"app\"\nlayers = [\"frontend\", {layer}]\n"),
+        );
+        let (_, _, err) = p.heki(&["check"]);
+        let says = change.map_or("so heki did not follow them: set `src = [\"backend\"]`".to_owned(), |change| {
+            format!(
+                "`heki recommend` keeps `backend` out of `src`: `{}` (layers) of the import-boundaries contract `app` {change}\n",
+                layer.trim_matches('"')
+            )
+        });
+        assert!(err.contains(&says), "{layer}: {err}");
+    }
+}
+
+/// `from m import *` is one of the project's own imports: it counts beside those heki does not
+/// follow, and a source root may not change what it names.
+#[test]
+fn followed_star_imports_are_kept() {
+    let p = Project::new("missed_roots_stars");
+    p.write("src/util.py", "x = 1\n")
+        .write("one.py", "import src.util\n");
+    let line = "1 import(s) name files below `src` by their path";
+    for (stars, told) in [(99, true), (100, false)] {
+        p.write("use.py", &"from util import *\n".repeat(stars));
+        let (_, _, err) = p.heki(&["check"]);
+        assert_eq!(err.contains(line), told, "{stars}: {err}");
+    }
+    let p = Project::new("missed_roots_star_kept");
+    p.write("backend/helper.py", "x = 1\n")
+        .write("backend/main.py", "import helper\n")
+        .write("other.py", "from backend.helper import *\n")
+        .write("broken.py", "def broken(:\n");
+    let reason = "would name no project module, not backend/helper.py";
+    let (_, _, err) = p.heki(&["check"]);
+    assert!(
+        err.contains("keeps `backend` out of `src`: `backend.helper` in other.py")
+            && err.contains(reason),
+        "{err}"
+    );
+    // The advice on one directory reads the files outside it too.
+    let (_, advice, err) = p.heki(&["recommend", "backend"]);
+    assert!(advice.contains(reason), "{advice}{err}");
 }
