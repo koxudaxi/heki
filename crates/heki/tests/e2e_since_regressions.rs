@@ -828,8 +828,9 @@ fn a_locked_run_leaves_out_a_project_file_added_beside_old_code() {
             ("src/pkg/api.py", "def run():\n    return 1\n"),
         ],
     );
+    std::fs::remove_file(r.0.dir.join("pyproject.toml")).unwrap();
     assert_eq!(r.0.heki(&["snapshot", "--write"]).0, 0);
-    r.commit("snapshot");
+    r.commit("a snapshot and no project file");
     std::fs::remove_file(r.0.dir.join("src/pkg/api.py")).unwrap();
     let (code, locked, stderr) = r.since(LOCKED);
     assert_eq!(code, 1, "{locked}{stderr}");
