@@ -502,9 +502,16 @@ impl<T: Ord> SmallSet<T> {
         self.iter().filter(|value| !other.contains(*value))
     }
 
-    /// The values `other` has as well.
+    /// The values both sets have. The values of the smaller set are looked up in the other, only
+    /// those between its first and its last, so sets whose ranges do not meet are not walked.
     pub fn intersection<'a>(&'a self, other: &'a Self) -> impl Iterator<Item = &'a T> {
-        self.iter().filter(|value| other.contains(*value))
+        let (few, many) = match self.len() <= other.len() {
+            true => (self, other),
+            false => (other, self),
+        };
+        let ends = many.first().zip(many.last()).into_iter();
+        ends.flat_map(|(first, last)| few.range::<T, _>(first..=last))
+            .filter(|value| many.contains(*value))
     }
 
     pub fn is_disjoint(&self, other: &Self) -> bool {
@@ -512,7 +519,7 @@ impl<T: Ord> SmallSet<T> {
     }
 
     pub fn is_subset(&self, other: &Self) -> bool {
-        self.difference(other).next().is_none()
+        self.len() <= other.len() && self.difference(other).next().is_none()
     }
 }
 

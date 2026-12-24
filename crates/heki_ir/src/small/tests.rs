@@ -2,6 +2,7 @@
 //! same results, on both sides of the count at which the form changes.
 
 use super::{FEW, Form, SmallMap, SmallSet};
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
@@ -293,6 +294,53 @@ fn sets_are_compared_by_their_values() {
         }
     }
     assert_eq!(SmallSet::from([3, 1, 3]), [1, 3].into_iter().collect());
+}
+
+thread_local! {
+    static COMPARISONS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// A value that counts its comparisons.
+#[derive(PartialEq, Eq)]
+struct Counted(u32);
+
+impl PartialOrd for Counted {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Counted {
+    fn cmp(&self, other: &Self) -> Ordering {
+        COMPARISONS.set(COMPARISONS.get() + 1);
+        self.0.cmp(&other.0)
+    }
+}
+
+/// Large sets are compared without a walk of all their values when their ranges do not meet, and
+/// with a lookup per value of the smaller one when they do.
+#[test]
+fn large_sets_are_not_walked_to_be_told_apart() {
+    let set = |values: &mut dyn Iterator<Item = u32>| values.map(Counted).collect::<SmallSet<_>>();
+    let low = set(&mut (0..1000));
+    let high = set(&mut (1000..2000));
+    let ends = set(&mut [0, 5000].into_iter());
+    let even = set(&mut (0..1000).map(|i| 2 * i + 2));
+    for (a, b, disjoint) in [
+        (&low, &high, true),
+        (&ends, &even, true),
+        (&ends, &low, false),
+        (&ends, &high, true),
+    ] {
+        for (a, b) in [(a, b), (b, a)] {
+            COMPARISONS.set(0);
+            assert_eq!(a.is_disjoint(b), disjoint);
+            assert!(COMPARISONS.get() < 100, "{}", COMPARISONS.get());
+        }
+    }
+    COMPARISONS.set(0);
+    assert!(!low.is_subset(&ends));
+    assert_eq!(COMPARISONS.get(), 0);
 }
 
 #[test]
