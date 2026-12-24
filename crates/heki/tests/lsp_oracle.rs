@@ -6729,6 +6729,17 @@ fn steps_decorator_runs_the_function() -> Vec<Step> {
         "        value",
         "        if not args:\n            return None\n        value",
     );
+    let copied = format!(
+        "{}\n\ntraced = first\n",
+        ALWAYS.replace("def traced", "def first")
+    );
+    let swapped = copied.replace(
+        "traced = first",
+        "def swap():\n    global first\n    first = print\n\n\nswap()\ntraced = first",
+    );
+    let copy = |label, text: &str, tier| {
+        Step::new(label, vec![save("pkg/decrun_deco.py", text)]).reported("pkg/decrun_use.py", tier)
+    };
     vec![
         Step::new(
             "the wrapper calls the function on every return",
@@ -6748,6 +6759,17 @@ fn steps_decorator_runs_the_function() -> Vec<Step> {
             vec![save("pkg/decrun_deco.py", ALWAYS)],
         )
         .reported("pkg/decrun_use.py", &[(12, "EFF101")]),
+        copy("the name is a copy of another", &copied, &[(12, "EFF101")]),
+        copy(
+            "a function binds the other name again first",
+            &swapped,
+            &[(12, "EFF101 [heuristic]")],
+        ),
+        copy(
+            "the other name is bound once again",
+            &copied,
+            &[(12, "EFF101")],
+        ),
     ]
 }
 

@@ -16668,21 +16668,17 @@ fn structural_decls(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> Modul
     let stores = GlobalStores::of(&input.ir.functions);
     (decls.aliases, decls.alias_paths, decls.alias_imports) =
         module_aliases(input, &decls, &bindings, &stores);
-    let mut multi_aliases: Vec<Box<str>> = decls
-        .aliases
-        .keys()
+    let again = applied::names_bound_again(&bindings.shape, &stores);
+    let mut multi_aliases: Vec<Box<str>> = (decls.aliases.keys())
         .filter(|name| {
             !decls.classes.contains_key(*name)
                 && !decls.functions.contains_key(*name)
                 && !decls.imports.contains_key(*name)
-                && !stores.once(name)
+                && again.contains(name.as_str())
         })
         .chain(decls.imports.keys().filter(|name| {
             bindings.by_name.get(name.as_str()).is_some_and(|binds| {
-                binds
-                    .at
-                    .iter()
-                    .any(|&(_, at)| !bindings.kept.contains(&(name.as_str(), at)))
+                (binds.at.iter()).any(|&(_, at)| !bindings.kept.contains(&(name.as_str(), at)))
             })
         }))
         .map(|name| name.as_str().into())
