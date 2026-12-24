@@ -35,6 +35,11 @@ impl<C> ProjectEnv<C> {
 }
 
 impl Project {
+    /// The names of its modules, those heki could not read among them.
+    pub(crate) fn module_names(&self) -> Vec<&str> {
+        modules_of(&self.files, &self.unread)
+    }
+
     /// The project with `src` set to `roots`, its files named as `heki check` names them under
     /// that setting. Each file is parsed again: a module's name decides what its relative imports
     /// name. A file that parsed parses again, as its text is the same.

@@ -661,7 +661,7 @@ pub fn recommend(request: Request<'_>) -> Result<Advice, RecommendError> {
             label: RunLabel::ContractTrial,
         });
         if let Ok(walls) = &mut walls {
-            walls.judge(&tried, (&kept, &suppressed), shown);
+            walls.judge((&kept, &suppressed), shown);
         }
         contracts::judge(
             generated,

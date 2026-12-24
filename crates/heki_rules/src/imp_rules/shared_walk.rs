@@ -806,7 +806,9 @@ pub(crate) fn unjudged_importers(
     Ok(found.filter(|contract| !contract.left.is_empty()).collect())
 }
 
-/// What one contract judges in a run.
+/// What one table judges in a run: its layers and the values of its names are one contract to its
+/// reader.
+#[derive(Default)]
 pub(crate) struct Judged {
     /// How many modules it judges.
     pub modules: usize,
@@ -817,7 +819,7 @@ pub(crate) struct Judged {
     pub leads_to: Option<String>,
 }
 
-/// What each contract of `run` judges.
+/// What each table `run` declares judges, in their order.
 pub(crate) fn judged(run: &Indexed) -> Result<Vec<Judged>, RuleConfigError> {
     let (env, index) = (&run.project.env, &run.index);
     let (cfg, kb, soundness) = (&env.cfg, &env.kb, &env.soundness_kb);
@@ -843,14 +845,16 @@ pub(crate) fn judged(run: &Indexed) -> Result<Vec<Judged>, RuleConfigError> {
             leads_to[c] = judged.find_map(|&m| run.written_end((c, m), &ends, &budget));
         }
     }
-    let judged = importers.iter().zip(leads_to);
-    Ok(judged
-        .map(|(judged, leads_to)| Judged {
-            modules: judged.len(),
-            hidden: judged.iter().find_map(|&m| hidden[m as usize].clone()),
-            leads_to,
-        })
-        .collect())
+    let tables = cfg.as_written().import_boundaries.iter();
+    let mut tables: Vec<Judged> = tables.map(|_| Judged::default()).collect();
+    for ((contract, judged), leads_to) in contracts.contracts.iter().zip(&importers).zip(leads_to) {
+        let table = &mut tables[(cfg.sources).written("import-boundaries", contract.rule)];
+        table.modules += judged.len();
+        let mut hiding = judged.iter().filter_map(|&m| hidden[m as usize].as_ref());
+        table.hidden = table.hidden.take().or_else(|| hiding.next().cloned());
+        table.leads_to = table.leads_to.take().or(leads_to);
+    }
+    Ok(tables)
 }
 
 impl Run<'_, '_, '_> {

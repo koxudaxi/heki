@@ -22,6 +22,7 @@ use crate::unmatched::UnmatchedEntry;
 use heki_diagnostics::{Diagnostic, Stylesheet};
 use heki_effect::code_kind::is_tooling;
 use heki_effect::imports::{ImportGraph, ModuleRef, Timing};
+use heki_env::segments::with_names;
 use heki_env::{Docs, HekiConfig, ImportBoundaryRule, ImportExclusion};
 use heki_ir::walk::Answer;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -130,6 +131,10 @@ pub struct ImportWall {
     /// Why its table is not proposed whatever its reports.
     #[serde(skip)]
     refused: Option<String>,
+    /// The places the reports of the trial name its table by: one for each value of a name in it,
+    /// and one for the whole table.
+    #[serde(skip)]
+    contracts: BTreeSet<usize>,
     /// The module it does not allow that the code imports ([`judged`]).
     #[serde(skip)]
     leads_to: Option<String>,
@@ -269,14 +274,19 @@ fn covers(declared: &ImportBoundaryRule, rule: &ImportBoundaryRule) -> bool {
         && (rule.type_checking.is_none() || declared.type_checking == rule.type_checking)
 }
 
-/// Whether every entry of `rule` has one meaning: one with two ends `heki check`, and the trial
-/// with it.
-fn readable(rule: &ImportBoundaryRule, discovery: &Indexed) -> Result<(), RuleConfigError> {
+/// Whether every entry of `rule` has one meaning, and a name in it not too many values: `heki
+/// check` ends at the others, and the trial with it.
+fn readable(rule: &ImportBoundaryRule, discovery: &Indexed) -> Result<(), String> {
     let alone = HekiConfig {
         import_boundaries: vec![rule.clone()],
         ..HekiConfig::default()
     };
-    crate::unmatched::ambiguous_entry(&alone, &discovery.decls, None)
+    let alone = with_names(&alone, &discovery.project.module_names()).unwrap_or(alone);
+    if let Some(fault) = alone.sources.names_fault() {
+        return Err(fault.to_string());
+    }
+    let ambiguous = crate::unmatched::ambiguous_entry(&alone, &discovery.decls, None);
+    ambiguous.map_err(|error| error.to_string())
 }
 
 impl ImportWalls {
@@ -379,13 +389,13 @@ impl ImportWalls {
         taken: &mut FxHashSet<String>,
     ) {
         for mut rule in converted {
-            let configured = &discovery.project.env.cfg.import_boundaries;
+            let configured = &discovery.project.env.cfg.as_written().import_boundaries;
             if configured.iter().any(|r| covers(r, &rule)) {
                 self.declared += 1;
                 continue;
             }
             if let Err(why) = readable(&rule, discovery) {
-                let (name, why) = (rule.name, why.to_string());
+                let name = rule.name;
                 tool.not_converted.push(NotConverted { name, why });
                 continue;
             }
@@ -414,8 +424,12 @@ impl ImportWalls {
         let uses = run.allowance_uses.as_ref();
         let unused = uses.and_then(|uses| uses.found(&env.cfg).0);
         let unused = unused.unwrap_or_default();
-        let judged = judged(run)?.into_iter().rev();
-        for (wall, judged) in self.walls.iter_mut().rev().zip(judged) {
+        let first = env.cfg.as_written().import_boundaries.len() - self.walls.len();
+        let judged = judged(run)?.into_iter().enumerate().skip(first);
+        for (wall, (table, judged)) in self.walls.iter_mut().zip(judged) {
+            let values = env.cfg.sources.made_of(KIND, table);
+            wall.contracts = values.clone().collect();
+            (wall.contracts).insert(env.cfg.sources.whole(KIND, values.start));
             let name = &wall.rule.name;
             let mut refused = refused.iter().filter(|entry| entry.kind == KIND);
             let refused = refused.find(|entry| entry.contracts.contains(name));
@@ -443,7 +457,7 @@ impl ImportWalls {
         cfg.import_boundaries.extend(rules);
     }
 
-    /// Give each wall its crossings, what a run of `cfg` with them declared reported (`kept`) and
+    /// Give each wall its crossings, what the trial with them declared reported (`kept`) and
     /// what inline suppressions hid of it (`suppressed`), and reject one the trial refused
     /// ([`Self::read_trial`]) or crossed in more than [`MAX_CROSSINGS`] files, by samples or by
     /// imports its structure leaves out. Of more than [`MAX_WALLS`], those that can be enabled
@@ -451,14 +465,16 @@ impl ImportWalls {
     /// replaces the walls it covers.
     pub(super) fn judge(
         &mut self,
-        cfg: &HekiConfig,
         (kept, suppressed): (&[Diagnostic], &[Diagnostic]),
         shown: &dyn Fn(&Path) -> String,
     ) {
         let mut crossings = vec![Vec::new(); self.walls.len()];
-        let first = cfg.import_boundaries.len();
         for d in (kept.iter().chain(suppressed)).filter(|d| d.rule_code == RULE) {
-            for wall in (d.contracts.iter()).filter_map(|&p| (p as usize).checked_sub(first)) {
+            let crossed = |p: &u32| {
+                let mut walls = self.walls.iter();
+                walls.position(|wall| wall.contracts.contains(&(*p as usize)))
+            };
+            for wall in d.contracts.iter().filter_map(crossed) {
                 crossings[wall].push(Crossing::of(d, shown));
             }
         }
