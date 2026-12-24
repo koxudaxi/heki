@@ -58,7 +58,7 @@ keeps `heki check` from
 
 `heki recommend` proposes such tables from the packages and file names of the project
 ([Import walls](../recommend.md#import-walls)), and `heki init --contracts high` enables those no
-import crosses.
+import crosses, one around the [private modules](#private-modules) among them.
 
 ### What `import-boundaries` reports
 

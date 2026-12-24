@@ -1481,7 +1481,7 @@ fn strict_findings_are_counted_by_the_ratchet_baseline() {
         "{stdout}"
     );
 
-    let (code, doc, _) = p.heki(&["rule", "MUT205"]);
+    let (code, doc, _) = p.heki(&["rule", "MUT205", "--full"]);
     assert_eq!(code, 0);
     assert!(
         doc.starts_with("# unresolved-guarded-write (MUT205)\n\n"),

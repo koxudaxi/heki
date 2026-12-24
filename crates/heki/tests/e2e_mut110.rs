@@ -444,7 +444,7 @@ fn mut110_runs_by_default_and_mut108_does_not() {
     );
     assert!(diagnostics(&p, &["--ignore", "readonly-param-mutation"]).is_empty());
 
-    let (code, doc, _) = p.heki(&["rule", "MUT110"]);
+    let (code, doc, _) = p.heki(&["rule", "MUT110", "--full"]);
     assert_eq!(code, 0);
     assert!(
         doc.starts_with("# readonly-param-mutation (MUT110)\n\n"),

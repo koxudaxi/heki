@@ -15,7 +15,7 @@ const POLICY: &str = "Experimental features can still change in behavior or prec
 #[test]
 fn rule_command_says_that_a_rule_is_experimental() {
     let p = Project::new("experimental_rule");
-    let (code, doc, _) = p.heki(&["rule", "MUT112"]);
+    let (code, doc, _) = p.heki(&["rule", "MUT112", "--full"]);
     assert_eq!(code, 0);
     let summary = "# conditional-ownership-mutation (MUT112)\n\nChanging in place a value \
         that is a new object on one path and borrowed state (a parameter, an attribute, a global, or \
@@ -31,13 +31,13 @@ fn rule_command_says_that_a_rule_is_experimental() {
         )),
         "{doc}"
     );
-    let (_, other, _) = p.heki(&["rule", "MUT113"]);
+    let (_, other, _) = p.heki(&["rule", "MUT113", "--full"]);
     let note = "This rule is experimental. It has few reports, and most of them are still false.";
     assert!(
         other.contains(&format!(".\n\n{note} {POLICY}\n\n## What it does\n")),
         "{other}"
     );
-    let (_, stable, _) = p.heki(&["rule", "MUT107"]);
+    let (_, stable, _) = p.heki(&["rule", "MUT107", "--full"]);
     assert!(!stable.to_lowercase().contains("experimental"), "{stable}");
 
     let json = |rule: &str| -> Value {

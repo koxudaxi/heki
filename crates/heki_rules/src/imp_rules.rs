@@ -24,7 +24,7 @@ pub(crate) use dependencies::imp302;
 pub use development::development_import_files;
 pub(crate) use development::imp104;
 pub(crate) use lazy_listing::imp105_imp106;
-pub(crate) use patterns::{entry_package_part, own_module};
+pub(crate) use patterns::{entry_package_part, own_module, private_owner};
 
 use crate::allowance_uses::{AllowanceUses, EntryMarks, Judging};
 use crate::mut_rules::{contract_places, reports_unresolved};
@@ -44,8 +44,7 @@ use heki_env::{HekiConfig, ImportBoundaryRule};
 use heki_ir::walk::{Answer, Budget, ReadLog, Visit, reach_breadth_first};
 use layers::{LAYERS, LayerStep};
 use patterns::{
-    Group, ImportPattern, Imported, Importer, entered_package, module_part, private_owner,
-    taken_name,
+    Group, ImportPattern, Imported, Importer, entered_package, module_part, taken_name,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use shared_walk::SharedWalk;

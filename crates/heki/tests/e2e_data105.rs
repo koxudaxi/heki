@@ -694,7 +694,7 @@ fn the_rule_runs_only_when_selected() {
 #[test]
 fn heki_rule_explains_it() {
     let p = Project::new("data105_rule");
-    let (code, stdout, _) = p.heki(&["rule", "DATA105"]);
+    let (code, stdout, _) = p.heki(&["rule", "DATA105", "--full"]);
     assert_eq!(code, 0);
     assert!(stdout.contains("quoted-git-pathnames"));
     assert!(stdout.contains("Quoted listing"));

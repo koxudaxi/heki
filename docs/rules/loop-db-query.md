@@ -201,7 +201,7 @@ Use instead:
 ```python
 import sqlite3
 
-CHUNK = 500
+CHUNK = 500  # a database caps the parameters of one statement
 
 
 def names(cursor: sqlite3.Cursor, ids: list[int]) -> list[str]:

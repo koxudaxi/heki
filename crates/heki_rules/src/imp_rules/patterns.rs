@@ -57,7 +57,7 @@ pub(super) struct Importer<'n> {
 /// (`pkg.model` for `pkg.model._impl` and `pkg.model._impl.base._x`). A segment is private when
 /// it starts with an underscore and is no dunder name (`__main__`). `None` for a module with no
 /// private segment, and for a top-level private module, which belongs to no package.
-pub(super) fn private_owner(module: &str) -> Option<&str> {
+pub(crate) fn private_owner(module: &str) -> Option<&str> {
     let mut end = 0;
     for segment in module.split('.') {
         let dunder = segment.len() > 4 && segment.starts_with("__") && segment.ends_with("__");

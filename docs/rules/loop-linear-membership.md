@@ -63,12 +63,14 @@ def allowed(items: list[int]) -> list[int]:
 Use instead:
 ```python
 def allowed(items: list[int]) -> list[int]:
-    ok = set(range(0, 1000, 3))
+    ok = set(range(0, 1000, 3))  # the values must be hashable
     return [i for i in items if i in ok]
 ```
 
 ## Fix safety
-Proven safe only when:
+The fix is offered only when heki proves it safe.
+
+What it proves:
 
 - the container is an exact `list` / `tuple` bound outside the loop and not changed inside it
   (a list mutated in the loop would make the hoisted set stale).

@@ -202,6 +202,10 @@ targets = ["app.store.Store.items"]
 
     // Each rule that applies, with what `heki rule` says of it.
     let rules = section(&text, "Rules that apply");
+    assert!(
+        rules.contains("`heki rule <CODE> --full` prints"),
+        "{rules}"
+    );
     for r in rule_records(&p) {
         let code = r["code"].as_str().unwrap();
         let line = format!(

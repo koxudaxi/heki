@@ -68,8 +68,8 @@ now, so that only new reports fail. Run it in the project root after `heki check
 $ uvx heki init --contracts high
 heki init in .: Enter takes the answer in capitals.
 Write the configuration to heki.toml (n: the [tool.heki] table of pyproject.toml)? [Y/n]
-heki check reports 1 diagnostic(s) now: record them in a Ratchet baseline, heki-baseline.toml? [Y/n]
 Set up coding agents (the Agent Skill, AGENTS.md)? [y/N]
+heki check reports 1 diagnostic(s) now: record them in heki-baseline.toml, so that only new ones fail? [Y/n]
 Created heki.toml
 Created heki-baseline.toml (1 entries, 1 diagnostic(s))
 
@@ -77,7 +77,7 @@ heki-baseline.toml records 1 report(s), which heki check no longer shows:
 handler.py:4:5: EFF101 [error] `handler` runs the waiting call `time.sleep` on the event loop
 `heki check --no-baseline` shows them.
 
-No wall is enabled: the imports of sample-service show no package that only the top of the project uses, and none that the rest builds on. Declare the walls you intend: https://heki.koxudaxi.dev/adoption/#a-layered-application
+No wall is enabled: the imports of sample-service show no package that only the top of the project uses, none that the rest builds on, no private modules that stay inside their packages, and no test package the program leaves alone. Declare the walls you intend: https://heki.koxudaxi.dev/adoption/#a-layered-application
 heki recommend found 1 fine-grained ownership candidate(s): run `heki recommend` to inspect them.
 heki recommend found 1 exact type suggestion group(s): `heki recommend --focus types --diff | git apply` adds the annotations (heki init changes no Python file).
 Give heki.toml and heki-baseline.toml an owner in CODEOWNERS (.github/CODEOWNERS), so that a maintainer reviews every change to them.
@@ -107,10 +107,13 @@ want, and move a kept one only in a reviewed change.
 when that takes more than a second), and writes:
 
 - `heki.toml`, or a `[tool.heki]` table at the end of `pyproject.toml`, with `target-version`
-  from `requires-python` and `[lint]` setting `inline-suppressions = "report"` (which reports
-  `# heki: ignore[...]`, bare `# noqa`, and `# noqa` lists naming heki rules, with a commented
-  example for replacing it with `{ deny = "all" }` to also audit other-tool-only lists such as
-  `# noqa: E501` and `# type: ignore`).
+  from `requires-python` and `[lint]` setting `inline-suppressions`. When the run enables contracts
+  or sets up coding agents (`--contracts high` or `all`, `--agents-md`, `--skill`, or yes to one of
+  those questions), that is `{ deny = "all" }`: a new suppression comment of any tool fails
+  `heki check`, a `# type: ignore` or a `# noqa: E501` as well as a `# heki: ignore[...]`
+  ([Denying inline suppressions](configuration.md#denying-inline-suppressions)). Otherwise it is
+  `"report"`, which looks only at the comments that suppress heki rules (`# heki: ignore[...]`, a
+  bare `# noqa`, a `# noqa` list naming a heki rule).
 - With `--contracts high` (experimental), the [import walls](recommend.md#import-walls) of the
   package structure that no import crosses, at most three, enabled with their `message`. A wall
   crossed in up to three files is written commented out, below the imports crossing it and how to
@@ -121,15 +124,16 @@ when that takes more than a second), and writes:
   When an enabled contract needs the source roots `heki recommend` proposes, `src` is enabled with
   them. Otherwise `src`
   stays commented out with the other keys. The baseline holds what `heki check` reports with the
-  configuration written, including any pre-existing `# heki: ignore[...]` comments.
+  configuration written, the suppression comments the code has now included.
 - The other coarse keys `heki recommend` proposes (experimental), commented out, with up to three
   `effect-boundaries` candidates: those commented keys change nothing until you remove their `#`.
-  (The `[lint]` `inline-suppressions = "report"` audit above is active immediately.)
+  (The `inline-suppressions` key above is active immediately.)
   `--no-recommend` leaves the recommended keys out, and skips `heki recommend`, the slower
   analysis.
 - `heki-baseline.toml` and the `baseline` key, when `heki check` reports something now, so that
   only new reports fail. The summary lists the reports it records once, those that fail a run
-  first, up to ten and a count of the rest. `heki check --no-baseline` shows them all. A file
+  first, up to ten and a count of the rest, then the number of suppression comments.
+  `heki check --no-baseline` shows them all. A file
   that does not parse or decode is listed in the summary as one to repair and stays checked:
   `heki check` reports it (`invalid-syntax`), and the baseline records that report. With
   `--exclude-unparseable` (or `y` at the question), `heki init` names these files in
@@ -174,8 +178,8 @@ $ heki init --config pyproject.toml --no-recommend --no-baseline
 
 When the standard input is not a terminal, as in CI or a coding agent's shell, a question no
 option answers stops the run at once with exit code 2. Its help names the command for a coding
-agent's shell, `heki init --yes --agents-md --skill claude-code` (`--skill codex` for Codex), as
-the default answers set up no agent. The [CLI reference](cli-reference.md#heki-init) lists the
+agent's shell, the options of the run with `--yes --agents-md --skill claude-code` (`--skill codex`
+for Codex), as the default answers set up no agent. The [CLI reference](cli-reference.md#heki-init) lists the
 options.
 
 For completion and checking of `heki.toml` in an editor that reads JSON Schema, put
@@ -253,7 +257,8 @@ app/api.py:5:12: EFF101 (async-blocking-call) [error] `app.users.load_user` alwa
 | `related` lines | the hops of the chain of calls behind it, to follow it across files. Editors show them as related information you can jump to |
 | `help` line | what to do about it |
 
-`heki rule EFF101` explains the rule, its exclusions, and what to do instead. The
+`heki rule EFF101` says what the rule reports, with an example and what to do instead, and
+`heki rule EFF101 --full` prints its whole page, with the exclusions. The
 [rules reference](rules/index.md) has the same text for every rule.
 
 ## Look at one function
@@ -365,7 +370,7 @@ $ heki check --output-format json
 | `full` (default, `github` in GitHub Actions) | each diagnostic with its source line, call chain, and help |
 | `concise` | one line per diagnostic: the message, without the help |
 | `json` | every field: also the help, the evidence, the blocker that stops a fix, and the fix edits ([fields](coding-agents.md#before-finishing-heki-check)) |
-| `github` | GitHub Actions annotations with the message, and the help for a suppression comment `lint.inline-suppressions` denies ([CI](adoption.md#continuous-integration)) |
+| `github` | GitHub Actions annotations with the message, the help, and the call chain ([CI](adoption.md#continuous-integration)) |
 | `sarif` | the message, the location, the call chain, and the help (`properties.help`), for code-scanning dashboards (no evidence or blocker) |
 
 Without `--output-format`, `HEKI_OUTPUT_FORMAT` chooses the format, and in GitHub Actions

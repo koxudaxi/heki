@@ -9,6 +9,7 @@ use crate::check::{
     RunBaseline, Touched, add_file_reports, fail_on, load_and_index, show_paths, shown_dir,
     shown_errors, shown_text,
 };
+use crate::rule_page::first_paragraph;
 use crate::{CheckArgs, OutputFormat};
 use anyhow::Result;
 use heki_diagnostics::{Diagnostic, FileLines, Stylesheet, render};
@@ -305,15 +306,7 @@ impl AppliedRule {
 
 /// The first paragraph of the rule's "What a report states" section, on one line.
 fn claim(rule: &RuleMeta) -> String {
-    let section = rule
-        .doc
-        .split_once("\n## What a report states\n")
-        .map_or("", |(_, rest)| rest);
-    let paragraph = section
-        .trim_start()
-        .split("\n\n")
-        .next()
-        .unwrap_or_default();
+    let paragraph = first_paragraph(rule.doc, "What a report states");
     paragraph.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -505,7 +498,7 @@ fn write_rules(out: &mut String, rules: &[AppliedRule]) {
          established every premise of a report's claim; a `heuristic` one may have left a \
          premise open, so its report can be wrong about the code. The activation says when a \
          rule runs: `default` without being named, `opt-in` only when selected, `contract` when its \
-         contract is declared. `heki rule <CODE>` prints a rule's documentation: what it checks, \
+         contract is declared. `heki rule <CODE> --full` prints a rule's documentation: what it checks, \
          the premises of its claim, and what to do instead.\n\n",
         rules.len()
     );

@@ -864,7 +864,7 @@ fn the_rule_is_opt_in() {
 #[test]
 fn heki_rule_explains_it() {
     let p = Project::new("eff114_rule");
-    let (code, stdout, _) = p.heki(&["rule", "EFF114"]);
+    let (code, stdout, _) = p.heki(&["rule", "EFF114", "--full"]);
     assert_eq!(code, 0);
     assert!(stdout.contains("recursion-error-as-value"));
     assert!(stdout.contains("Completes normally"));

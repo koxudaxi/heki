@@ -349,7 +349,7 @@ fn the_rule_is_opt_in() {
 #[test]
 fn heki_rule_explains_it() {
     let p = Project::new("eff115_rule");
-    let (code, stdout, _) = p.heki(&["rule", "EFF115"]);
+    let (code, stdout, _) = p.heki(&["rule", "EFF115", "--full"]);
     assert_eq!(code, 0);
     assert!(stdout.contains("async-def-as-sync-callback"));
     assert!(stdout.contains("Coroutine function"));

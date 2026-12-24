@@ -1259,7 +1259,7 @@ fn contract_rule_docs() {
         ("EFF201", "effect-boundary-violation", "allow-calls"),
         ("MUT201", "write-owner-violation", "allowed-writers"),
     ] {
-        let (status, doc, _) = p.heki(&["rule", code]);
+        let (status, doc, _) = p.heki(&["rule", code, "--full"]);
         assert_eq!(status, 0);
         assert!(doc.starts_with(&format!("# {slug} ({code})\n\n")), "{doc}");
         let at = |h: &str| doc.find(h).unwrap_or_else(|| panic!("{code}: no {h}"));
@@ -1273,7 +1273,7 @@ fn contract_rule_docs() {
         );
         assert!(doc.contains(option), "{doc}");
     }
-    let (_, doc, _) = p.heki(&["rule", "MUT201"]);
+    let (_, doc, _) = p.heki(&["rule", "MUT201", "--full"]);
     assert!(doc.contains("`message`"), "{doc}");
 }
 

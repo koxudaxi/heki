@@ -460,8 +460,8 @@ fn output_formats_and_config_selection() {
             "[project]\nname = \"t\"\n\n[tool.heki.lint]\nper-file-ignores = { \"src/pkg/legacy.py\" = [\"EFF\"] }\n\n[tool.heki.lint.severity]\nEFF101 = \"error\"\n",
         );
     // The message is one sentence; the help is a line of its own in `full`, a field in JSON,
-    // the result's `properties.help` in SARIF, and left out of `concise` and `github`. `github` lists the
-    // related locations after the message.
+    // the result's `properties.help` in SARIF, and left out of `concise`. `github` has it after
+    // the message, before the related locations.
     let message = "`handler` runs the waiting call `time.sleep` on the event loop";
     let help = "use `await asyncio.sleep(...)`, or offload it with `asyncio.to_thread`";
     let (code, stdout, _) = p.heki(&["--output-format", "github"]);
@@ -469,7 +469,7 @@ fn output_formats_and_config_selection() {
     assert_eq!(
         stdout.lines().collect::<Vec<_>>(),
         vec![format!(
-            "::error file=src/pkg/api.py,line=4,col=5,title=heki EFF101::{message}%0Arelated: src/pkg/api.py:4:5: `handler` calls `time.sleep`"
+            "::error file=src/pkg/api.py,line=4,col=5,title=heki EFF101::{message}%0Ahelp: {help}%0Arelated: src/pkg/api.py:4:5: `handler` calls `time.sleep`"
         )]
     );
     let (_, stdout, _) = p.heki(&["--output-format", "concise"]);
@@ -1681,7 +1681,7 @@ fn github_annotation_lists_the_related_locations_of_a_touched_chain() {
         "{head}"
     );
     let body = body.replace("%0A", "\n");
-    let related: Vec<&str> = body.lines().skip(1).collect();
+    let related: Vec<&str> = body.lines().skip(2).collect();
     assert_eq!(related.len(), 3, "{body}");
     assert!(related[0].starts_with("related: app/api.py:"), "{body}");
     assert!(related[1].starts_with("related: app/service.py:"), "{body}");
@@ -1694,6 +1694,46 @@ fn github_annotation_lists_the_related_locations_of_a_touched_chain() {
 
     let (code, stdout, stderr) = github(&p, "app/__init__.py");
     assert_eq!((code, stdout.as_str()), (0, ""), "{stderr}");
+}
+
+#[test]
+fn a_github_annotation_has_the_help_before_the_hops() {
+    let p = chain_project("github_help", CHAIN_USERS);
+    let (_, stdout, stderr) = p.heki(&["app", "--select", "EFF101", "--output-format", "github"]);
+    assert_eq!(stdout.lines().count(), 1, "{stdout}{stderr}");
+    let (_, json, _) = p.heki(&["app", "--select", "EFF101", "--output-format", "json"]);
+    let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let help = json[0]["help"].as_str().unwrap();
+    let parts: Vec<&str> = stdout.trim_end().split("%0A").collect();
+    assert_eq!(parts[1], format!("help: {help}"));
+    let hops = &parts[2..];
+    assert_eq!(hops.len(), 3, "{stdout}");
+    assert!(hops.iter().all(|h| h.starts_with("related: ")), "{stdout}");
+}
+
+#[test]
+fn a_contract_message_of_two_lines_with_a_percent_sign_is_one_annotation() {
+    let p = Project::new("github_message");
+    p.write("app/__init__.py", "")
+        .write("app/store.py", "def write(order):\n    return order\n")
+        .write(
+            "app/web.py",
+            "from app import store\n\n\ndef save(order):\n    store.write(order)\n",
+        )
+        .write("app/repo.py", "def save(order):\n    return order\n")
+        .write(
+            "heki.toml",
+            "[[call-owners]]\nname = \"writes\"\ntargets = [\"app.store.write\"]\nallowed-callers = [\"app.repo.*\"]\nmessage = \"call app.repo.save, 100% of the time:\\n::error::ask a maintainer\"\n",
+        );
+    let (code, stdout, stderr) = p.plain(&["--output-format", "github"]);
+    assert_eq!(code, 1, "{stderr}");
+    assert_eq!(stdout.lines().count(), 1, "{stdout}");
+    assert!(
+        stdout.contains(
+            "%0Ahelp: call app.repo.save, 100%25 of the time:%0A::error::ask a maintainer"
+        ),
+        "{stdout}"
+    );
 }
 
 #[test]

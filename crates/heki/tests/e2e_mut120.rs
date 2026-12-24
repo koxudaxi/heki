@@ -442,7 +442,7 @@ fn mut120_is_opt_in_and_honors_suppressions() {
     assert_eq!(found(&diagnostics(&p, &[])), expected);
     assert!(diagnostics(&p, &["--ignore", "MUT120"]).is_empty());
 
-    let (code, doc, _) = p.heki(&["rule", "MUT120"]);
+    let (code, doc, _) = p.heki(&["rule", "MUT120", "--full"]);
     assert_eq!(code, 0);
     assert!(
         doc.starts_with("# readonly-view-mutation (MUT120)\n\n"),

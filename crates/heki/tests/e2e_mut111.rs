@@ -698,7 +698,7 @@ fn mut111_is_opt_in_and_counts_suppressed_writes() {
     let qualnames: Vec<String> = reads(&diags).into_iter().map(|r| r.2).collect();
     assert_eq!(qualnames, vec!["Parser.parse_one", "Parser.is_draft"]);
 
-    let (code, doc, _) = p.heki(&["rule", "MUT111"]);
+    let (code, doc, _) = p.heki(&["rule", "MUT111", "--full"]);
     assert_eq!(code, 0);
     assert!(
         doc.starts_with("# cached-property-stale-read (MUT111)\n\n"),

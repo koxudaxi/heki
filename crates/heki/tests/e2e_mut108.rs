@@ -843,7 +843,7 @@ fn mut108_is_opt_in_and_honors_suppressions() {
     assert_eq!(found(&diagnostics(&p, &[])), expected);
     assert!(diagnostics(&p, &["--ignore", "MUT108"]).is_empty());
 
-    let (code, doc, _) = p.heki(&["rule", "MUT108"]);
+    let (code, doc, _) = p.heki(&["rule", "MUT108", "--full"]);
     assert_eq!(code, 0);
     assert!(
         doc.starts_with("# readonly-type-mutation (MUT108)\n\n"),

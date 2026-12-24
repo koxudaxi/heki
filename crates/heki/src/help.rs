@@ -55,7 +55,7 @@ pub(crate) const HEKI: LongHelp = LongHelp {
             "check two directories with two rule families",
         ),
         ("heki check --fix", "apply the fixes heki proves safe"),
-        ("heki rule EFF101", "the documentation of one rule"),
+        ("heki rule EFF101", "what one rule reports, with an example"),
         (
             "heki init",
             "set up the configuration, a baseline, and the coding agents in a few questions",
@@ -141,7 +141,11 @@ pub(crate) const RULE: LongHelp = LongHelp {
         (2, "no rule has that code or name"),
     ],
     examples: &[
-        ("heki rule EFF101", "a rule by its code"),
+        (
+            "heki rule EFF101",
+            "what a rule reports, with an example and its repair",
+        ),
+        ("heki rule EFF101 --full", "the rule's whole page"),
         ("heki rule async-blocking-call", "a rule by its name"),
         ("heki rule --all", "every rule, with its code and name"),
     ],

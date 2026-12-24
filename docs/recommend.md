@@ -416,18 +416,20 @@ Every candidate carries the caveat that accesses inside code heki cannot follow 
 An import wall is an [`import-boundaries`](contracts/imports.md) table drawn from the packages, the
 file names, and the imports between the project's modules. Test code, samples, vendored code, and
 top-level folders of scripts (`scripts/`, `tools/`, `benchmarks/`) are left out, and so are imports
-under `if TYPE_CHECKING:`. heki proposes at most one wall of each form, each with at most three
-patterns a key:
+under `if TYPE_CHECKING:`. heki proposes at most one wall of each form and three in all, those nothing crosses first, in the
+order of this table. A key of a wall has few patterns, so that a person can review it:
 
 | Form | What it says | What the code shows |
 |---|---|---|
 | `entry` | in `app`, only itself and `app.main` may import `app.api.*`. Modules outside `app` are not judged | only modules directly below the project's package, or in a package of at most three modules, import the package, and it makes at least 20 imports that reach half of the other packages, or at least 100. With four such packages or more, the project is a set of features beside each other, and none is proposed |
 | `role` | `app.*.repository` never imports `app.*.service` | the modules named `service` make at least 20 imports of those named `repository` and none goes back, with at least 10 modules on each side |
 | `foundation` | `app.core.*` imports only itself from `app`. What it imports from outside `app` is not judged | at least 20 modules, or a third of the others, import the package, and it imports at most two other places |
+| `private` | a private module (`_name`) is imported only inside its own package ([Private modules](contracts/imports.md#private-modules)) | packages make at least 5 imports of their own private modules, and nothing imports one from outside its package. A private module of the top package belongs to all of it and does not count |
+| `tests` | `app` never imports `tests.*`. The test code inside `app` is left out | the package `tests` or `test` beside the project's package has at least 3 test modules, the project's package at least 5 modules, and none of them imports it. At most three names cover the test code inside the package |
 
 The contract trial below declares the walls too. A wall it reports nothing for goes into the block,
 and `heki init --contracts high` enables it. A wall that imports in at most three files cross is
-nearly kept: it stays out of the block, and the section shows each crossing by file and line, how to
+nearly kept (a `private` or `tests` wall that anything crosses is not shown at all): it stays out of the block, and the section shows each crossing by file and line, how to
 remove them, and the table. An import that an inline suppression hides is a crossing too. Once
 nothing crosses the wall, `heki recommend` proposes its table in the block, with the `src` and the
 rule selection it needs. A wall crossed in more files, or with a module name the project reads two
@@ -608,7 +610,7 @@ Rules the code already follows (contract candidates)
   None here.
 
 Import walls (from the package structure)
-  None: the imports of t show no package that only the top of the project uses, and none that the rest builds on. Declare the walls you intend: https://heki.koxudaxi.dev/adoption/#a-layered-application
+  None: the imports of t show no package that only the top of the project uses, none that the rest builds on, no private modules that stay inside their packages, and no test package the program leaves alone. Declare the walls you intend: https://heki.koxudaxi.dev/adoption/#a-layered-application
 
 Why some reports are heuristic
   1 heuristic report(s) of exact claims: OPT110 1
@@ -741,8 +743,9 @@ are counted in the text and in `suggestions.narrowed_out` (`exact`, `heuristic`)
 `--output-format json` prints one object, described by the JSON Schema at
 [schemas/recommend-4.json](schemas/recommend-4.json), the URL its `$schema` field names, which
 `heki recommend --output-format-json-schema` prints. Version 3 lists contracts as blocks, with
-`targets` in place of one `target`. In version 4, `reports_now.withheld_heuristic` counts the
-withheld reports of every rule that runs, not of the exact rules alone.
+`targets` in place of one `target`. In version 4, the `form` of an import wall can be `private` or
+`tests` too, and `reports_now.withheld_heuristic` counts the withheld reports of every rule that
+runs, not of the exact rules alone.
 
 The `version` changes when a field is removed, renamed, or changes meaning, and when a field whose
 values the schema lists can have a new one, such as the `form` of an import wall, the `kind` of a
@@ -761,7 +764,7 @@ not know.
 | `rules` | each rule of "Rules to turn on": its metadata, the reports it would add, its published measurement, whether the block enables it, and why |
 | `contracts` | each block the configuration block declares, the first 3 of each kind (`--all`: every one): its kind, its targets (or the packages and modules of its scopes), the candidates it stands for, its entry, confidence, whether its table is ready to enable as it is (`ready`), the names its targets name that classes they do not cover have too (`shared_names`), evidence, what the trial reported for its candidates, the class patterns tried with what the pattern trial reported and whether the block names them, and caveats |
 | `contracts_not_shown` | per kind, the blocks past the first 3 and the candidates they stand for |
-| `import_walls` | the [import walls](#import-walls): the project, how many modules heki looked at, each wall with its form, what it keeps, its entry, its table as TOML, the modules it judges, its evidence (the imports going the way it allows, or for a foundation the modules using it), and the imports crossing it; how many the configuration declares already; and the rejected ones with the reason. `null` when the configuration gets none, as a note says |
+| `import_walls` | the [import walls](#import-walls): the project, how many modules heki looked at, each wall with its form, what it keeps, its entry, its table as TOML, the modules it judges, its evidence (the imports going the way it allows, for a foundation the modules using it, for the tests their modules), and the imports crossing it; how many the configuration declares already; and the rejected ones with the reason. `null` when the configuration gets none, as a note says |
 | `contract_blockers` | the sites of accesses heki cannot tie to a class that keep blocks at `unresolved = "ignore"`: how many, the first 5 (`--all`: 50) with the rule, path, line, function, the report as `heki check` writes it, and the candidates and blocks each holds back, and whether the list is cut |
 | `suggestions` | the standard types the code already keeps: per kind, the exact and heuristic groups; the type checker the project configures (`found`, `config`, or `null`); the groups, the exact ones by rank, the first 50 (`--focus types`: every exact one; `--all`: every one, the heuristic ones after them), each with its `id` (kind, module, qualified name, parameter; no line), `certainty`, `message`, `items` (path, line, column, the byte span of the annotation's head, qualified name, parameter, the annotation now and as proposed), byte-span `edits` with a path each (applied together; spans are offsets in the file's text as UTF-8, the file's own bytes unless a PEP 263 declaration names Latin-1), `premises` and whether each is established, the `open` ones with their cause and place, `related` places, `guards`, `leverage` (the calls binding it, and those passing an attribute), and `labels` (`public`, `list[str]`, `family`); `truncated`; `narrowed_out` (the exact and heuristic groups `--only-path` and `--only-private` left out); the groups the annotation trial withheld, by `reason` (`fact-would-change`, `report-would-change`, `trial-limit`), with what changed for the first 50; the parameters left out as test code, in generated files, or declared by a stub; per premise, the parameters it leaves out, the first 10 causes of those, and those it keeps heuristic; and where the project reads annotations at run time (`reader_sites`) |
 | `rejected_contracts` | the candidates a run reported for, each alone, with the run and its reports |

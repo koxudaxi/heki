@@ -23,6 +23,7 @@ mod output;
 mod progress;
 mod prompt;
 mod recommend;
+mod rule_page;
 mod schemas;
 mod settings_notes;
 mod since;
@@ -71,7 +72,7 @@ enum OutputFormat {
 }
 
 /// `--color`: when a command colors its text output (Ruff's `--color`).
-#[derive(Debug, Clone, Copy, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum ColorChoice {
     Auto,
     Always,
@@ -753,7 +754,7 @@ struct InitArgs {
     config: Option<String>,
     /// Run `heki recommend` and add the coarse keys it proposes to the configuration, commented
     /// out (the default): those commented keys change nothing until you remove their `#`. The
-    /// `[lint]` table enabling `inline-suppressions = "report"` is still written either way.
+    /// `[lint]` table with `inline-suppressions` is written either way.
     #[arg(long, overrides_with = "no_recommend")]
     recommend: bool,
     /// Do not run `heki recommend`, which takes longer than `heki check` on a large project.
@@ -767,7 +768,10 @@ struct InitArgs {
     /// source roots `heki recommend` proposes, `src` is enabled with them, and the baseline is of
     /// what `heki check` reports with the configuration written. `commented` (the default answer)
     /// comments them out. `effect-boundaries` candidates, up to 3, are always commented out.
-    /// Without it, `heki init` asks when there are contracts to enable.
+    /// Without it, `heki init` asks when there are contracts to enable. With `high`, `all`, or yes
+    /// to that question, a new suppression comment of any tool (`# noqa`, `# type: ignore`) fails
+    /// `heki check` (`inline-suppressions = { deny = "all" }`), and the baseline records those the
+    /// code has now.
     #[arg(
         long,
         value_enum,
@@ -788,11 +792,13 @@ struct InitArgs {
     #[arg(long)]
     exclude_unparseable: bool,
     /// Install the Agent Skill into the project for this coding agent, as `heki skill install`
-    /// does; give it twice for both.
+    /// does; give it twice for both. A new suppression comment then fails `heki check`, as with
+    /// `--contracts high`.
     #[arg(long, value_enum, value_name = "AGENT")]
     skill: Vec<SkillAgent>,
     /// Add a heki section to `AGENTS.md` and `CLAUDE.md`, those the project has (a `CLAUDE.md`
-    /// with an `@AGENTS.md` line reads that file already), or to a new `AGENTS.md`.
+    /// with an `@AGENTS.md` line reads that file already), or to a new `AGENTS.md`. A new
+    /// suppression comment then fails `heki check`, as with `--contracts high`.
     #[arg(long)]
     agents_md: bool,
     /// Print the files it would write, the text ones as diffs, and write nothing.
@@ -871,6 +877,11 @@ struct RuleArgs {
     /// reports now, so that old suppression comments and selections can be mapped.
     #[arg(long, conflicts_with_all = ["rule", "all"])]
     removed: bool,
+    /// Print the rule's whole page: what it leaves out, its options, and its limits too. The
+    /// short page says what a report states, with one example and its repair. JSON always holds
+    /// the whole page.
+    #[arg(long, conflicts_with_all = ["all", "removed"])]
+    full: bool,
     /// `text`, or `json` with each rule's metadata and documentation.
     #[arg(long, value_enum, default_value_t = ReportFormat::Text)]
     output_format: ReportFormat,
@@ -1138,7 +1149,7 @@ struct DumpOpenPremisesArgs {
     analysis: AnalysisArgs,
 }
 
-/// `heki rule`: one rule's page in `ruff rule`'s layout, or with `--all` a table of every rule.
+/// `heki rule`: one rule's page ([`rule_page`]), or with `--all` a table of every rule.
 fn rule(args: &RuleArgs) -> Result<ExitCode> {
     let json = args.output_format == ReportFormat::Json;
     let styles = color::stdout_styles(args.color);
@@ -1174,24 +1185,11 @@ fn rule(args: &RuleArgs) -> Result<ExitCode> {
     if json {
         println!("{}", serde_json::to_string_pretty(&RuleRecord::new(r))?);
     } else {
-        // `ruff rule` layout: the rule's Markdown page, with a heuristic rule's note and an
-        // experimental rule's note before its documentation.
-        let heuristic = r.heuristic_note().map(|n| format!("{n}\n\n"));
-        let experimental = experimental_rule(r.code).map(|f| {
-            format!(
-                "This rule is experimental. {} {EXPERIMENTAL_POLICY}\n\n",
-                f.reason
-            )
-        });
-        let note = format!(
-            "{}{}",
-            heuristic.unwrap_or_default(),
-            experimental.unwrap_or_default()
-        );
-        let page = format!(
-            "# {} ({})\n\n{}\n\n{note}{}",
-            r.slug, r.code, r.summary, r.doc
-        );
+        let page = if args.full {
+            rule_page::full(r)
+        } else {
+            rule_page::short(r)
+        };
         print!("{}", styles.markdown(&page));
     }
     Ok(ExitCode::SUCCESS)

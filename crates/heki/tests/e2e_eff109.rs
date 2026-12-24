@@ -1057,7 +1057,7 @@ fn eff109_selection_and_rule_page() {
     let plain: Vec<Value> = serde_json::from_str(&plain).unwrap();
     assert_eq!(found(&plain), found(&exact));
     assert_eq!(named[0]["rule_slug"], "lock-reacquired-while-held");
-    let (code, doc, _) = p.heki(&["rule", "EFF109"]);
+    let (code, doc, _) = p.heki(&["rule", "EFF109", "--full"]);
     assert_eq!(code, 0);
     assert!(
         doc.starts_with("# lock-reacquired-while-held (EFF109)\n\n"),

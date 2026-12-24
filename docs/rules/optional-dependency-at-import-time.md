@@ -131,7 +131,7 @@ Use instead:
 class Cache:
     def __init__(self, url: str) -> None:
         try:
-            import redis
+            import redis  # only when no code reads the name while the module loads
         except ImportError as e:
             raise ImportError("install acme[redis] to use Cache") from e
         self.client = redis.Redis.from_url(url)

@@ -922,7 +922,7 @@
           "type": "object"
         },
         "evidence": {
-          "description": "The imports going the way it allows; of a foundation, the modules using it.",
+          "description": "The imports going the way it allows; of a foundation, the modules using it; of the test\npackage, its modules.",
           "format": "uint",
           "minimum": 0,
           "type": "integer"
@@ -984,7 +984,7 @@
           "type": "array"
         },
         "walls": {
-          "description": "At most one of each form.",
+          "description": "At most one of each form, and three in all.",
           "items": {
             "$ref": "#/$defs/ImportWall"
           },
@@ -2704,6 +2704,16 @@
         {
           "const": "foundation",
           "description": "A package much of the project uses, which imports at most two other places.",
+          "type": "string"
+        },
+        {
+          "const": "private",
+          "description": "The private modules (`_name`), which only the package owning each imports.",
+          "type": "string"
+        },
+        {
+          "const": "tests",
+          "description": "The test package beside the program, which the program never imports.",
           "type": "string"
         }
       ]

@@ -18,6 +18,7 @@ a name the hook serves is not one until it has been read, so `dir()` leaves it o
 ## What a report states
 
 A report states that `dir()` of the module leaves the listed names out.
+
 Its premises:
 
 - **Served by the hook**: the module's own `__getattr__` returns a value for the name, which no
@@ -56,7 +57,7 @@ def __getattr__(name):
     raise AttributeError(name)
 ```
 
-## Use instead:
+Use instead:
 Read one table in both hooks:
 
 ```python

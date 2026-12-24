@@ -804,6 +804,9 @@ is not reported, since Ruff reads it too (its `PGH004` reports it).
 inline-suppressions = "report"
 ```
 
+`heki init` writes this value, or `{ deny = "all" }` when it sets up coding agents or enables
+contracts.
+
 With `inline-suppressions = "report"`, `heki check`, `--watch`, and the language server report each
 comment that suppresses heki rules on its line (`inline-suppression`, an error), whatever it hides,
 for a project that keeps its exceptions in a [baseline](adoption.md#ratchet-baselines):

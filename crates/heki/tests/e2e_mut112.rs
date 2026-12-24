@@ -1417,7 +1417,7 @@ fn mut112_selection_suppression_and_rule_page() {
         .len(),
         1
     );
-    let (code, doc, _) = p.heki(&["rule", "MUT112"]);
+    let (code, doc, _) = p.heki(&["rule", "MUT112", "--full"]);
     assert_eq!(code, 0);
     assert!(
         doc.starts_with("# conditional-ownership-mutation (MUT112)\n\n"),

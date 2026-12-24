@@ -169,45 +169,47 @@ fn every_command_and_option_the_skill_and_the_page_name_exists() {
     assert!(help.contains_key("check") && help.contains_key("skill install"));
 }
 
-/// The rows of the first table after `marker` in `text`, with each link's target dropped
-/// (`[Rule Precision](precision.md)` reads `[Rule Precision]`): the skill links the site, the
-/// page links its neighbors.
+/// The rows of the first table after `marker` in `text`.
 fn table_after(text: &str, marker: &str) -> Vec<String> {
     let start = text.find(marker).unwrap_or_else(|| panic!("no `{marker}`"));
     text[start..]
         .lines()
         .skip_while(|l| !l.starts_with('|'))
         .take_while(|l| l.starts_with('|'))
-        .map(|row| {
-            let mut out = String::new();
-            let mut rest = row;
-            while let Some(at) = rest.find("](") {
-                out.push_str(&rest[..=at]);
-                let close = rest[at..].find(')').unwrap();
-                rest = &rest[at + close + 1..];
-            }
-            out.push_str(rest);
-            out
-        })
+        .map(str::to_owned)
         .collect()
 }
 
+/// The skill says what the fields answer, and leaves their description to the page and the schema.
 #[test]
-fn the_skill_lists_the_output_fields_the_page_lists() {
+fn every_output_field_the_skill_names_is_in_a_table_of_the_page() {
     let page = repo_file(PAGE);
     let output = repo_file(&format!("{SKILL_DIR}/references/output.md"));
-    let check = table_after(&page, "Each diagnostic has:");
-    assert!(check.len() > 10, "{check:?}");
-    assert_eq!(
-        table_after(&output, "## `heki check --output-format json`"),
-        check
-    );
-    let inspect = table_after(&page, "## What a function does: `heki inspect`");
-    assert!(inspect.len() > 8, "{inspect:?}");
-    assert_eq!(
-        table_after(&output, "## `heki inspect --output-format json`"),
-        inspect
-    );
+    assert!(!output.contains("\n|"), "{output}");
+    for (heading, marker, least) in [
+        (
+            "## `heki check --output-format json`",
+            "Each diagnostic has:",
+            8,
+        ),
+        (
+            "## `heki inspect <function> --output-format json`",
+            "## What a function does: `heki inspect`",
+            10,
+        ),
+    ] {
+        let table = table_after(&page, marker).join("\n");
+        let (_, section) = output.split_once(heading).unwrap();
+        let section = section.split("\n## ").next().unwrap();
+        let is_name = |c: char| c.is_ascii_lowercase() || c == '_';
+        let fields: Vec<&str> = (section.split('`').skip(1).step_by(2))
+            .filter(|span| span.chars().all(is_name))
+            .collect();
+        assert!(fields.len() >= least, "{heading}: {fields:?}");
+        for field in fields {
+            assert!(table.contains(&format!("`{field}`")), "{heading}: {field}");
+        }
+    }
 }
 
 /// The heading anchors of a Markdown page, as the site writes them.
@@ -609,15 +611,22 @@ fn the_stop_hook_hands_a_failing_or_broken_run_back_once() {
         );
         assert_eq!(hook(again), (0, String::new()), "{command}");
     }
-    // A baseline that cannot be read (exit code 2), as after its deletion.
-    p.write(
-        "pyproject.toml",
-        "[project]\nname = \"t\"\n\n[tool.heki]\nbaseline = \"heki-baseline.toml\"\n",
-    );
+    // Settings the agent loosens do not count.
+    let ignores = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nignore = [\"EFF101\"]\n";
+    p.write("pyproject.toml", ignores);
     let (code, stderr) = hook(stop);
-    assert_eq!(code, 2, "{stderr}");
     assert!(
-        stderr.contains("heki-baseline.toml: cannot read the baseline"),
+        code == 2 && stderr.contains("sub/b.py:5:5: EFF101"),
+        "{stderr}"
+    );
+    // Settings of `main` heki cannot read (exit code 2).
+    p.write("pyproject.toml", &ignores.replace("EFF101", "EFF999"));
+    git(&["add", "pyproject.toml"]);
+    git(&["commit", "-q", "-m", "ignore an unknown rule"]);
+    git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let (code, stderr) = hook(stop);
+    assert!(
+        code == 2 && stderr.contains("unknown rule selector `EFF999`"),
         "{stderr}"
     );
     assert_eq!(hook(again), (0, String::new()));
