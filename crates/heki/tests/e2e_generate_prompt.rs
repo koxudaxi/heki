@@ -270,6 +270,75 @@ targets = ["app.store.Store.items"]
     assert_eq!(concise_format, text);
 }
 
+/// The command line chooses the rules with `--select` / `--extend-select`: the guidance names the
+/// fix command with that selection, because `--fix` rewrites only the rules the run selects. A
+/// run whose selection comes from the configuration keeps the plain command.
+#[test]
+fn the_guidance_of_a_cli_selection_names_the_fix_command_with_it() {
+    let p = configured("prompt_cli_selection");
+    let text = prompt(&p, &["--generate-prompt", "--extend-select", "EFF102"]);
+    let guidance = section(&text, "How to answer");
+    assert!(
+        guidance.contains(
+            "Rely on proven fixes only: `heki check --fix --extend-select EFF102` applies the \
+             rewrites heki proved safe for the rules this run selects, and the `blocker` of a \
+             diagnostic names what keeps its rewrite from being safe. `--fix` rewrites only the \
+             rules the run selects: give it the selection of this run."
+        ),
+        "{guidance}"
+    );
+    let object = prompt_json(&p, &["--generate-prompt", "--extend-select", "EFF102"]);
+    let items: Vec<String> = object["guidance"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| format!("- {}", g.as_str().unwrap()))
+        .collect();
+    assert_eq!(guidance.trim_end(), items.join("\n"));
+
+    let selected = prompt(
+        &p,
+        &[
+            "--generate-prompt",
+            "--select",
+            "OPT101,EFF101",
+            "--ignore",
+            "OPT110",
+        ],
+    );
+    let guidance = section(&selected, "How to answer");
+    assert!(
+        guidance.contains("`heki check --fix --select OPT101,EFF101 --ignore OPT110`"),
+        "{guidance}"
+    );
+
+    // A selector list with spaces inside an entry joins to one argument the shell keeps whole.
+    let spaced = prompt(&p, &["--generate-prompt", "--select", "OPT101, EFF101"]);
+    let spaced_guidance = section(&spaced, "How to answer");
+    assert!(
+        spaced_guidance.contains("`heki check --fix --select OPT101,EFF101`"),
+        "{spaced_guidance}"
+    );
+
+    let ignored = prompt(&p, &["--generate-prompt", "--ignore", "OPT101"]);
+    let ignored_guidance = section(&ignored, "How to answer");
+    assert!(
+        ignored_guidance.contains("`heki check --fix --ignore OPT101`"),
+        "{ignored_guidance}"
+    );
+
+    let plain = prompt(&p, &["--generate-prompt"]);
+    let plain_guidance = section(&plain, "How to answer");
+    assert!(
+        plain_guidance.contains(
+            "Rely on proven fixes only: `heki check --fix` applies the \
+             rewrites heki proved safe"
+        ),
+        "{plain_guidance}"
+    );
+    assert!(!plain_guidance.contains("--fix --"), "{plain_guidance}");
+}
+
 #[test]
 fn the_json_object_holds_the_same_content_and_follows_its_schema() {
     let p = configured("prompt_json");

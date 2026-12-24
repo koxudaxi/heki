@@ -16,7 +16,7 @@ use heki_diagnostics::{Diagnostic, FileLines, Stylesheet, render};
 use heki_env::{HekiConfig, Severity};
 use heki_rules::project::{CommandPaths, Facts, ProjectEnv};
 use heki_rules::{
-    Activation, CORE_RULES, Certainty, EffectiveSelectors, RuleMeta, RuleSelection,
+    Activation, CORE_RULES, Certainty, EffectiveSelectors, RuleMeta, RuleSelection, Selectors,
     fold_root_causes, heuristic_hint,
 };
 use serde::ser::SerializeMap as _;
@@ -43,6 +43,13 @@ prompt holds the configuration of one `heki check` run, the rules that ran, and 
 they reported. heki's documentation for models: https://heki.koxudaxi.dev/llms.txt.
 ";
 
+/// The bullet of [`GUIDANCE`] on proven fixes. `--fix` rewrites only the rules the run selects,
+/// so a run whose selection comes from the command line names the command with that selection
+/// ([`guidance`]).
+const PROVEN_FIXES: &str = "Rely on proven fixes only: `heki check --fix` applies the rewrites \
+     heki proved safe, and the `blocker` of a diagnostic names what keeps its rewrite from being \
+     safe.";
+
 /// How to answer, the end of the prompt.
 const GUIDANCE: &[&str] = &[
     "Fix each diagnostic at its root cause. `heki check --output-format json` lists every hop of \
@@ -57,8 +64,7 @@ const GUIDANCE: &[&str] = &[
      change of a contract to the maintainer.",
     "A `heuristic` diagnostic can be wrong about the code: check what its message says against \
      the code before changing anything, and say so when it does not hold.",
-    "Rely on proven fixes only: `heki check --fix` applies the rewrites heki proved safe, and the \
-     `blocker` of a diagnostic names what keeps its rewrite from being safe.",
+    PROVEN_FIXES,
     "To make heki enforce a rule of the code base that no type states (who may write, read, or \
      call something, what a scope must not reach, or which modules a module may import), write \
      a contract: an array of tables under `[tool.heki]` in `pyproject.toml`, at the top level of \
@@ -81,7 +87,7 @@ struct Prompt {
     configuration: Configuration,
     rules: Vec<AppliedRule>,
     diagnostics: Diagnostics,
-    guidance: &'static [&'static str],
+    guidance: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -159,10 +165,11 @@ struct ShownDiagnostic {
 
 pub(crate) fn run(args: &CheckArgs, question: &str) -> Result<ExitCode> {
     let paths = CommandPaths::of(&args.paths);
+    let selectors = crate::check::selectors(&args.analysis);
     let indexed = load_and_index(
         &paths.analyzed,
         &args.analysis,
-        &crate::check::selectors(&args.analysis),
+        &selectors,
         args.output_format,
         None,
         Facts::Check,
@@ -183,8 +190,8 @@ pub(crate) fn run(args: &CheckArgs, question: &str) -> Result<ExitCode> {
     show_paths(&mut diags, &std::env::current_dir().unwrap_or_default());
     let selection = &indexed.selection;
     let withheld = heki_rules::FoldedCount::of(&shown);
-    let told = heki_rules::shows_next_steps(&project.env.cfg, baseline.is_some())
-        || crate::check::selectors(&args.analysis).chosen();
+    let told =
+        heki_rules::shows_next_steps(&project.env.cfg, baseline.is_some()) || selectors.chosen();
     let prompt = Prompt {
         version: PROMPT_VERSION,
         question: Some(question.trim())
@@ -210,7 +217,7 @@ pub(crate) fn run(args: &CheckArgs, question: &str) -> Result<ExitCode> {
             heuristic_hint(&withheld, told, None),
             shown_errors(&project.errors),
         ),
-        guidance: GUIDANCE,
+        guidance: guidance(&selectors),
     };
     if matches!(args.output_format, OutputFormat::Json) {
         println!("{}", serde_json::to_string_pretty(&prompt)?);
@@ -366,6 +373,49 @@ fn code_list(items: &[impl AsRef<str>]) -> String {
     codes.join(", ")
 }
 
+/// The guidance of a run: [`GUIDANCE`] when the configuration selects the rules, and with the
+/// bullet on proven fixes naming the command with that selection when the command line chooses
+/// rules (`--select`, `--extend-select`) or excludes them (`--ignore`), because `--fix` rewrites
+/// only the rules the run selects.
+fn guidance(selectors: &Selectors) -> Vec<String> {
+    if !selectors.chosen() && selectors.ignore.is_empty() {
+        return GUIDANCE.iter().map(|&line| (*line).to_owned()).collect();
+    }
+    GUIDANCE
+        .iter()
+        .map(|&line| {
+            if line == PROVEN_FIXES {
+                format!(
+                    "Rely on proven fixes only: `heki check --fix{}` applies the rewrites heki \
+                     proved safe for the rules this run selects, and the `blocker` of a \
+                     diagnostic names what keeps its rewrite from being safe. `--fix` rewrites \
+                     only the rules the run selects: give it the selection of this run.",
+                    selection_flags(selectors)
+                )
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect()
+}
+
+/// The selection options of the command line after `heki check --fix`, each list comma-joined as
+/// its option takes them: the rules `--fix` rewrites are the rules the run selects.
+fn selection_flags(selectors: &Selectors) -> String {
+    let mut out = String::new();
+    for (flag, list) in [
+        ("--select", &selectors.select),
+        ("--extend-select", &selectors.extend_select),
+        ("--ignore", &selectors.ignore),
+    ] {
+        let names: Vec<&str> = list.iter().map(|name| name.trim()).collect();
+        if !names.is_empty() {
+            let _ = write!(out, " {flag} {}", names.join(","));
+        }
+    }
+    out
+}
+
 impl Prompt {
     fn markdown(&self) -> Result<String> {
         let mut out = INTRO.to_owned();
@@ -379,7 +429,7 @@ impl Prompt {
         write_rules(&mut out, &self.rules);
         write_diagnostics(&mut out, &self.diagnostics, &self.configuration);
         out.push_str("\n## How to answer\n\n");
-        for line in self.guidance {
+        for line in &self.guidance {
             let _ = writeln!(out, "- {line}");
         }
         Ok(out)
