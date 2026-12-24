@@ -4166,7 +4166,7 @@ impl CallSite {
     /// not, nor does what a call returns when it is iterated or handed on. Only such a site's completeness and paths ([`Self::complete`],
     /// [`Self::on_every_return`]) are about those bodies.
     pub fn runs_targets_here(&self) -> bool {
-        self.role == SiteRole::Call && self.runner == Runner::Caller
+        self.role == SiteRole::Call && matches!(self.runner, Runner::Caller | Runner::Validation)
     }
 
     /// How far the call has to get for the caller to have had its effect `e`: a Layer 2 call

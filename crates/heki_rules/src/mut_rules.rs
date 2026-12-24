@@ -5567,20 +5567,19 @@ fn site_calls<'s, 'i: 's>(
     inst: &'i Inst,
     worker: bool,
 ) -> impl Iterator<Item = CallParts<'i>> + 's {
-    let runner = if worker {
-        heki_effect::Runner::Worker
-    } else {
-        heki_effect::Runner::Caller
+    let on_worker = |s: &CallSite| {
+        s.role == SiteRole::Call && s.runner == heki_effect::Runner::Worker && s.per_item.is_none()
     };
     sites
         .at(inst.span)
         .iter()
         .copied()
         .filter(move |s| {
-            s.role == SiteRole::Call
-                && s.runner == runner
-                && (!worker || s.per_item.is_none())
-                && s.one_of.is_none()
+            (if worker {
+                on_worker(s)
+            } else {
+                s.runs_targets_here()
+            }) && s.one_of.is_none()
                 && !s.project_callees().is_empty()
         })
         .filter_map(move |site| {

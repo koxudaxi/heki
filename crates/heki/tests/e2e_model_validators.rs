@@ -375,6 +375,65 @@ fn building_a_model_is_no_call_of_its_validators() {
     }
 }
 
+/// A validator that changes its input changes the object the caller handed over: a shared result
+/// is reported where the model is built, and a copy of it is not.
+#[test]
+fn a_validator_that_changes_a_shared_result_is_reported_where_the_model_is_built() {
+    let p = Project::new("validators_shared_input");
+    p.write("app/__init__.py", "")
+        .write(
+            "app/models.py",
+            "from pydantic import BaseModel, field_validator\n\n\ndef state() -> dict:\n    return {}\n\n\nclass User(BaseModel):\n    data: dict\n\n    @field_validator(\"data\", mode=\"before\")\n    @classmethod\n    def clean(cls, data):\n        data[\"name\"] = \"x\"\n        return data\n",
+        )
+        .write(
+            "app/core.py",
+            "import copy\n\nfrom app.models import User, state\n\n\ndef shared():\n    return User(data=state())\n\n\ndef copied():\n    return User(data=copy.deepcopy(state()))\n",
+        )
+        .write(
+            "heki.toml",
+            "[[readonly-returns]]\nname = \"state\"\nproducers = [\"app.models.state\"]\ndeep = true\n",
+        );
+    let (_, stdout, stderr) = p.check(&["--output-format", "concise"]);
+    let reports: Vec<&str> = (stdout.lines())
+        .filter(|line| line.starts_with("app/"))
+        .collect();
+    assert!(
+        matches!(&reports[..], [one] if one.starts_with("app/core.py:7:") && one.contains("MUT202")),
+        "{stdout}{stderr}"
+    );
+}
+
+/// `heki recommend` proposes no owners of the calls of a validator, which no code calls.
+#[test]
+fn no_call_owners_table_is_proposed_for_a_validator() {
+    let models = |call: &str| {
+        format!(
+            "from pydantic import BaseModel, model_validator\n\n\nclass User(BaseModel):\n    email: str\n\n    @model_validator(mode=\"after\")\n    def normalize(self):\n        return self\n\n\nclass Admin(User):\n    def normalize(self):\n        self.email = self.email.lower()\n        return self\n\n\ndef build(email: str):\n    return {call}\n"
+        )
+    };
+    let proposed = |name: &str, call: &str| {
+        let p = Project::new(name);
+        p.write("app/__init__.py", "")
+            .write("app/models.py", &models(call))
+            .write(
+                "app/views.py",
+                "from app.models import Admin\n\n\ndef show(admin: Admin):\n    return admin.email\n",
+            )
+            .write("pyproject.toml", "[project]\nname = \"t\"\n");
+        let (_, stdout, stderr) = p.heki(&["recommend", "--all"]);
+        assert!(stdout.contains("contract candidates"), "{stdout}{stderr}");
+        stdout.contains("app.models.Admin.normalize")
+    };
+    assert!(!proposed(
+        "validators_recommend_built",
+        "Admin(email=email)"
+    ));
+    assert!(proposed(
+        "validators_recommend_called",
+        "Admin(email=email).normalize()"
+    ));
+}
+
 /// An `after` validator writes the model being built, as an `__init__` does: that is no write of
 /// an object other code holds. A write of another object is, and so is one of the instance a
 /// `wrap` validator of the model may hand on.

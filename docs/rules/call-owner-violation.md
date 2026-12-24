@@ -34,7 +34,8 @@ the allowed callers and resolves to a target:
   stdlib dataclass or a `NamedTuple`, which call the class of `facts` (a class along the MRO
   defining its own `__replace__`, `_replace` or `_make` decides what `copy.replace` makes, and
   such a call is not matched), and with
-  `subclasses = false`, constructing exactly the class.
+  `subclasses = false`, constructing exactly the class. Building a pydantic model is a call of the
+  class and not of its validators: only code that names a validator (`User._check(value)`) calls it.
 - what a property returns, called (`self.data_type(is_dict=True)` with a property `data_type`
   returning `type[DataType]` constructs `DataType`): the value the getter's return annotation
   names is called, and the getter runs as reading the property does.
