@@ -9,8 +9,8 @@ use crate::mut_rules::{
     FunctionMatchers, GlobNames, MemberHolder, Membership, Overrides, References, SiteId,
     Subclasses, allows_fresh, call_verb, called_members, contract_places, counts_references,
     group_texts, helper_changes_field, hit_member, initializes_itself, member_text,
-    parse_call_targets, parse_read_targets, parse_targets, project_classes, read_name,
-    reports_unresolved, site_callee, split_item, write_attribute, write_hits,
+    parse_call_targets, parse_read_targets, parse_targets, project_classes, read_name, site_callee,
+    split_item, write_attribute, write_hits,
 };
 use crate::opt_rules::{Creators, Sizes};
 use crate::premises::{self, ConditionCause, OpenCause};
@@ -28,12 +28,11 @@ use heki_effect::guards::{loop_bit, per_item_bit};
 use heki_effect::resolver::{NoItems, PassedArgument};
 use heki_effect::with_paths;
 use heki_effect::{
-    Access, AccessKind, Asker, BLOCKING_EFFECTS, BlindCall, BoundCallee, BoundaryReport, CallHop,
-    CallSite, CallTarget, ClassOwner, ComputedRead, Delivery, EffectSummary, EntryKey,
-    ExternalAccess, Facts, FuncKey, HopGap, MustGap, NewArg, NewCond, NewKind, ReadKind, Runner,
-    SiteEffect, SiteMust, TypeCtx, TypedFieldReadSite, TypedFieldWriteSite, Unresolved,
-    UnresolvedAccessSite, UnresolvedWriteSite, WriteKind, anchors_call_site, boundary_reports_in,
-    initializes_own_self,
+    Access, AccessKind, Asker, BlindCall, BoundCallee, BoundaryReport, CallHop, CallSite,
+    CallTarget, ClassOwner, ComputedRead, Delivery, EffectSummary, EntryKey, ExternalAccess, Facts,
+    FuncKey, HopGap, MustGap, NewArg, NewCond, NewKind, ReadKind, Runner, SiteEffect, SiteMust,
+    TypeCtx, TypedFieldReadSite, TypedFieldWriteSite, Unresolved, UnresolvedAccessSite,
+    UnresolvedWriteSite, WriteKind, anchors_call_site, boundary_reports_in, initializes_own_self,
 };
 use heki_env::{
     AttributeEntry, EffectBoundaryRule, FunctionEntry, HekiConfig, PassedTo, ScopeEntry,
@@ -53,7 +52,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::{Arc, LazyLock, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 /// The rules whose reports are split by the must-facts of execution effects
 /// (`heki_effect::EffectSummary::must_exec`): an established report is exact, the rest
@@ -1048,12 +1047,15 @@ mod escaping_input;
 mod fanout_exclusive;
 mod folding;
 mod held_across_io;
+mod lattice;
 mod listed_sites;
 mod lock_retaken;
 mod loop_help;
 mod loop_resets;
 mod never_iterated;
+mod outside;
 mod path_held;
+mod purity;
 pub(crate) mod recursion_handlers;
 mod retried_effects;
 mod round_trips;
@@ -1066,7 +1068,14 @@ mod yield_in_scope;
 
 pub(crate) use escaping_input::Entries;
 pub use folding::{FoldedCount, ROOT_CAUSE_GROUP_THRESHOLD, fold_root_causes};
+pub(crate) use lattice::{
+    CatalogToken, Fact, Forbidden, OldForbid, forbid_table, forbids, old_forbid,
+    validate_boundaries,
+};
+pub use lattice::{boundary_reads_outside, boundary_reports_unresolved};
 use listed_sites::{Listed, ListedWhat, listed_sites};
+pub use purity::{Purities, PurityFound};
+pub(crate) use purity::{pure_check, purities, with_pure_boundary};
 pub use unlocked_writes::GuardedView;
 
 /// `EFF106` (opt-in): `await` / blocking network I/O while a sync lock or DB transaction is
@@ -1206,144 +1215,6 @@ pub(crate) fn eff125(
     path_held::run(cx, unit, out);
 }
 
-/// `forbid` tokens of `[[tool.heki.effect-boundaries]]` and the execution effects each one
-/// forbids (`mutates-params` and the [`CatalogToken`]s forbid facts of another kind instead).
-const FORBID_TOKENS: &[(&str, &[ExecEffectKind])] = &[
-    ("blocking", BLOCKING_EFFECTS),
-    ("blocking-net", &[ExecEffectKind::BlockingNet]),
-    ("blocking-db", &[ExecEffectKind::BlockingDb]),
-    ("blocking-fs", &[ExecEffectKind::BlockingFs]),
-    ("blocking-subprocess", &[ExecEffectKind::BlockingSubprocess]),
-    ("blocking-sync", &[ExecEffectKind::BlockingSync]),
-    ("sleep", &[ExecEffectKind::Sleep]),
-    ("mutates-params", &[]),
-    (CatalogToken::ReadsEnvironment.name(), &[]),
-    (CatalogToken::ReadsEnvironmentVariables.name(), &[]),
-    (CatalogToken::ImportProbes.name(), &[]),
-    (CatalogToken::WritesEnvironmentVariables.name(), &[]),
-    (CatalogToken::Nondeterminism.name(), &[]),
-];
-
-/// The `forbid` tokens whose accesses the ecosystem catalog tags (and, for `import-probes`, the
-/// imports inside a `try` taking an `ImportError`). A scope function's accesses are reported once
-/// per token, under the token that forbids them ([`Boundary::forbids_environment`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum CatalogToken {
-    ReadsEnvironment,
-    /// The part of `reads-environment` reading the environment variables of the process
-    /// ([`EcosystemEntry::reads_environment_variables`]).
-    ReadsEnvironmentVariables,
-    ImportProbes,
-    WritesEnvironmentVariables,
-    Nondeterminism,
-}
-
-impl CatalogToken {
-    const ALL: [Self; 5] = [
-        Self::ReadsEnvironment,
-        Self::ReadsEnvironmentVariables,
-        Self::ImportProbes,
-        Self::WritesEnvironmentVariables,
-        Self::Nondeterminism,
-    ];
-
-    /// The token as `forbid` spells it, and as the target of its reports names it.
-    pub(crate) const fn name(self) -> &'static str {
-        match self {
-            Self::ReadsEnvironment => "reads-environment",
-            Self::ReadsEnvironmentVariables => "reads-environment-variables",
-            Self::ImportProbes => "import-probes",
-            Self::WritesEnvironmentVariables => "writes-environment-variables",
-            Self::Nondeterminism => "nondeterminism",
-        }
-    }
-}
-
-/// Display label for the table holding an unknown `forbid` token.
-pub(crate) fn forbid_table(boundary: &str) -> String {
-    if boundary.is_empty() {
-        "effect-boundaries-defaults".to_owned()
-    } else {
-        format!("effect-boundaries `{boundary}`")
-    }
-}
-
-/// Whether every `forbid` token is known, and every contract that allows accesses forbids some.
-pub(crate) fn validate_boundaries(config: &HekiConfig) -> Result<(), RuleConfigError> {
-    for b in &config.effect_boundaries {
-        forbidden_effects(b)?;
-        if !b.allow_writes.is_empty() && b.forbid_writes.is_empty() {
-            return Err(RuleConfigError::AllowWritesWithoutForbid(b.name.clone()));
-        }
-        if !b.allow_reads.is_empty() && b.forbid_reads.is_empty() {
-            return Err(RuleConfigError::AllowReadsWithoutForbid(b.name.clone()));
-        }
-    }
-    for b in &config.defaults_tables().effect_boundaries {
-        forbidden_effects(b)?;
-    }
-    Ok(())
-}
-
-/// The execution effects the `forbid` tokens of `boundary` forbid, each with the place in
-/// `forbid` of the first token forbidding it.
-pub(crate) fn forbidden_effects(
-    boundary: &EffectBoundaryRule,
-) -> Result<BTreeMap<ExecEffectKind, usize>, RuleConfigError> {
-    let mut effects = BTreeMap::new();
-    for (position, token) in boundary.forbid.iter().enumerate() {
-        let Some((_, kinds)) = FORBID_TOKENS.iter().find(|(t, _)| t == token) else {
-            return Err(RuleConfigError::UnknownForbid {
-                boundary: boundary.name.clone(),
-                token: token.clone(),
-                expected: FORBID_EXPECTED.as_str(),
-                values: FORBID_NAMES.as_slice(),
-            });
-        };
-        for &kind in *kinds {
-            effects.entry(kind).or_insert(position);
-        }
-    }
-    Ok(effects)
-}
-
-/// What a `forbid` token a release removed or renamed is now.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum OldForbid {
-    /// Removed: the key whose list forbids what the token forbade.
-    List(&'static str),
-    /// Renamed: the token's new name.
-    Renamed(&'static str),
-}
-
-/// The `forbid` tokens a release removed or renamed.
-const OLD_FORBID_TOKENS: &[(&str, OldForbid)] = &[
-    ("writes-targets", OldForbid::List("forbid-writes")),
-    ("reads-targets", OldForbid::List("forbid-reads")),
-    ("calls", OldForbid::List("forbid-calls")),
-    (
-        "writes-environment",
-        OldForbid::Renamed(CatalogToken::WritesEnvironmentVariables.name()),
-    ),
-];
-
-/// What the old `forbid` token `token` is now, if a release removed or renamed it.
-pub(crate) fn old_forbid(token: &str) -> Option<OldForbid> {
-    (OLD_FORBID_TOKENS.iter())
-        .find(|(old, _)| *old == token)
-        .map(|(_, now)| *now)
-}
-
-/// The tokens of [`FORBID_TOKENS`].
-static FORBID_NAMES: LazyLock<Vec<&'static str>> =
-    LazyLock::new(|| FORBID_TOKENS.iter().map(|(t, _)| *t).collect());
-
-/// `UnknownForbid::expected`, built from [`FORBID_TOKENS`].
-static FORBID_EXPECTED: LazyLock<String> = LazyLock::new(|| {
-    let tokens: Vec<String> = FORBID_NAMES.iter().map(|t| format!("`{t}`")).collect();
-    format!("one of {}", tokens.join(", "))
-});
-
 /// The parts of one parsed `[[tool.heki.effect-boundaries]]` contract that its allowing keys
 /// leave as they are: shared by the contract and its bare form ([`Boundary::bare`]).
 #[derive(PartialEq)]
@@ -1356,11 +1227,7 @@ pub(crate) struct BoundaryContract {
     scopes: BoundaryScopes,
     /// The passed-to tables of the scopes, which select lambdas and functions ([`PassedTo`]).
     passed_to: Vec<PassedTo>,
-    /// The forbidden execution effects, with the place in `forbid` of the token forbidding each
-    /// ([`forbidden_effects`]).
-    effects: BTreeMap<ExecEffectKind, usize>,
-    /// The place in `forbid` of `mutates-params`.
-    mutates_params: Option<usize>,
+    forbidden: Forbidden,
     /// Writes reported unless `allow_writes` names them (`forbid-writes`).
     forbid_writes: Vec<ContractTarget>,
     /// Reads reported unless `allow_reads` names them (`forbid-reads`).
@@ -1378,10 +1245,6 @@ pub(crate) struct BoundaryContract {
     note: Option<String>,
     /// `fresh-objects = "allow"`: writes constructing the object they write are allowed.
     allow_fresh: bool,
-    /// The [`CatalogToken`]s of `forbid`, each with its place there.
-    catalog_tokens: BTreeMap<CatalogToken, usize>,
-    /// `unresolved = "report"`: what the boundary cannot judge in the reach is reported.
-    report_unresolved: bool,
     /// What the class families of the glob read and write entries have of the names their globs
     /// may name on an object of unknown class, by list and place ([`Self::glob_names_of`]).
     glob_names: BTreeMap<EntryPlace, GlobNames>,
@@ -1418,6 +1281,8 @@ struct Boundary {
     /// place among them.
     scopes_held: Rc<ScopeIndex>,
     place: usize,
+    /// The functions the searches start at instead of those of the scopes ([`purities`]).
+    starts: Option<Arc<FxHashSet<FuncKey>>>,
     /// Whether the allowances name the member (`None`: any member) for every class of an
     /// entry's family, by allowance list, entry text, and member ([`Self::allows_unresolved`]).
     covered: RefCell<FxHashMap<CoverKey, bool>>,
@@ -1816,6 +1681,14 @@ impl Boundary {
         self.scopes_held.scope_holds(self.place, key)
     }
 
+    /// Whether a search starts at `key`.
+    fn starts_at(&self, key: &FuncKey) -> bool {
+        match &self.starts {
+            Some(starts) => starts.contains(key),
+            None => self.in_scope(key),
+        }
+    }
+
     /// Whether `allow-calls` names the project function `key`.
     fn allows_callee(&self, key: &FuncKey) -> bool {
         names_function(&self.allowances.allow_calls, key)
@@ -1883,6 +1756,7 @@ impl Boundary {
             allowances: Arc::default(),
             scopes_held,
             place,
+            starts: None,
             covered: RefCell::default(),
             allowing: RefCell::default(),
             allowing_steps: Budget::unmetered("eff_rules::Boundary::allowing"),
@@ -2241,7 +2115,7 @@ impl Boundary {
 
     /// The place in `forbid` of `token`, if the boundary forbids it.
     fn token_place(&self, token: CatalogToken) -> Option<usize> {
-        self.catalog_tokens.get(&token).copied()
+        self.forbidden.fact(Fact::Access(token))
     }
 
     /// The token forbidding `access` as a read of the environment, if one does, and how it reads
@@ -2413,8 +2287,7 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
     // configuration is the one reported.
     let configured: Vec<_> = cx.config.effect_boundaries.iter().enumerate().collect();
     let parse = |&(index, b): &(usize, &EffectBoundaryRule)| {
-        let effects = forbidden_effects(b)?;
-        let position = |token: &str| b.forbid.iter().position(|t| t == token);
+        let forbidden = Forbidden::parse(b)?;
         let external_reads = (b.forbid_reads.iter())
             .map(|t| {
                 FunctionMatcher::outside_names(
@@ -2484,8 +2357,7 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
             ),
             scopes,
             passed_to: passed_to.into_iter().cloned().collect(),
-            effects,
-            mutates_params: position("mutates-params"),
+            forbidden,
             forbid_writes,
             forbid_reads,
             external_reads,
@@ -2495,10 +2367,6 @@ fn parse_boundaries(cx: &CheckContext<'_>) -> Result<Vec<ParsedBoundary>, RuleCo
             references,
             note: b.message.clone(),
             allow_fresh: allows_fresh(b.fresh_objects.as_deref()),
-            catalog_tokens: (CatalogToken::ALL.into_iter())
-                .filter_map(|t| Some((t, position(t.name())?)))
-                .collect(),
-            report_unresolved: reports_unresolved(b.unresolved.as_deref()),
             glob_names: BTreeMap::new(),
         };
         // Accesses on a helper's parameter are judged through the classes its callers pass
@@ -2682,6 +2550,8 @@ pub(crate) fn eff201(
 #[derive(Default)]
 struct UnitSearches {
     reports: Vec<Diagnostic>,
+    /// The calls to what each report names, for the searches of [`purities`].
+    chains: Vec<Vec<CallHop>>,
     later: Vec<Later>,
 }
 
@@ -2736,7 +2606,7 @@ fn search_unit<'c>(
             }
         });
         for (bi, b) in boundaries.iter().enumerate() {
-            if !b.in_scope(&key) {
+            if !b.starts_at(&key) {
                 continue;
             }
             // A class made per call is the code of the function making it.
@@ -2747,7 +2617,7 @@ fn search_unit<'c>(
                 let module = matches!(root, RootCode::Owner(_)).then(|| (*module).as_ref());
                 let root = (root.clone(), module.flatten());
                 let reach = Reach::search(cx, (sites, references), b, (&start, f.span), root);
-                reach.report(cx, b, unit, f, &key, &mut judged.reports);
+                reach.report(cx, b, unit, f, &key, &mut judged);
                 judged.later.push(Later {
                     place: bi,
                     refused: reach.into_refused(b, f.params.len()),
@@ -2781,7 +2651,7 @@ fn search_unit<'c>(
             let start = (&key, f.span);
             let root = (RootCode::Lambdas(spans), None);
             let reach = Reach::search(cx, (sites, references), b, start, root);
-            reach.report(cx, b, unit, f, &key, &mut judged.reports);
+            reach.report(cx, b, unit, f, &key, &mut judged);
             judged.later.push(Later {
                 place: bi,
                 refused: reach.into_refused(b, f.params.len()),
@@ -3634,7 +3504,16 @@ fn note<K: Ord>(
     count_fact();
     let found = map.entry(key).or_insert_with(|| {
         let (chain, span, kind) = first();
-        Found {
+        Found::at(chain, span, kind)
+    });
+    found.sites.insert(site);
+    found
+}
+
+impl Found {
+    /// What `chain` leads to at `span`, with no site yet.
+    fn at(chain: Vec<CallHop>, span: Span, kind: &'static str) -> Self {
+        Self {
             chain,
             span,
             kind,
@@ -3643,12 +3522,8 @@ fn note<K: Ord>(
             listed: BTreeMap::new(),
             called: BTreeMap::new(),
         }
-    });
-    found.sites.insert(site);
-    found
-}
+    }
 
-impl Found {
     /// What a `forbid-calls` report reaches ([`Found::called`]), each callee with the sites
     /// calling it, `None` for a report of another kind.
     fn called_reached(&self) -> Option<Vec<Reached>> {
@@ -3688,16 +3563,7 @@ fn note_environment(
     count_fact();
     let (found, _, _) = found.entry(token).or_insert_with(|| {
         let (chain, span, kind, name) = first();
-        let found = Found {
-            chain,
-            span,
-            kind: kind.describe(),
-            entry: None,
-            sites: BTreeSet::new(),
-            listed: BTreeMap::new(),
-            called: BTreeMap::new(),
-        };
-        (found, how, name)
+        (Found::at(chain, span, kind.describe()), how, name)
     });
     found.sites.insert(site);
 }
@@ -3819,6 +3685,8 @@ struct Reach<'a> {
     environment: EnvironmentFound,
     /// What the boundary cannot judge (`unresolved = "report"`), by kind.
     unjudged: BTreeMap<Unjudged, Found>,
+    /// The changes of global state and the calls the catalog says nothing of.
+    outside: outside::Outside,
     /// The callees the allowances refuse, with marks on ([`Boundary::judge_refused`]).
     refused: Vec<Refused>,
     /// By entry of `refused`: the node calling the callee, and the callee as the call binds it
@@ -4174,6 +4042,7 @@ impl<'a> Reach<'a> {
             calls: BTreeMap::new(),
             environment: BTreeMap::new(),
             unjudged: BTreeMap::new(),
+            outside: outside::Outside::default(),
             refused: Vec::new(),
             refused_at: Vec::new(),
             cut: false,
@@ -4259,6 +4128,7 @@ impl<'a> Reach<'a> {
             }
             if runs_body {
                 reach.collect_external(cx, b, i, &func);
+                reach.collect_outside(cx, b, (i, &func), own);
             }
             let owner = reach.owner_name(i);
             let named = owner.unwrap_or(&func);
@@ -4281,10 +4151,12 @@ impl<'a> Reach<'a> {
                         symbol, effects, ..
                     } => {
                         let on_full = cx.index.while_full_effects(site).into_iter().flatten();
-                        let mut forbidden = (effects.iter().chain(on_full))
-                            .filter(|e| b.effects.contains_key(*e) && !reach.place[i].hides(**e));
+                        let here: Vec<ExecEffectKind> = (effects.iter().chain(on_full).copied())
+                            .filter(|e| !reach.place[i].hides(*e))
+                            .collect();
+                        let forbidden = b.forbidden.reported(&here);
                         if !runs_body || b.allows_symbol(cx, symbol) {
-                            if runs_body && forbidden.next().is_some() {
+                            if runs_body && !forbidden.is_empty() {
                                 b.mark_named(cx, symbol, symbol);
                             }
                             continue;
@@ -4295,7 +4167,7 @@ impl<'a> Reach<'a> {
                         }
                         for e in forbidden {
                             let nodes = &reach.nodes;
-                            note(&mut reach.exec, *e, (func.fqn(), site.span), || {
+                            note(&mut reach.exec, e, (func.fqn(), site.span), || {
                                 let mut chain = chain_to(nodes, i);
                                 chain.push(hop(named, symbol.clone()));
                                 (chain, site.span, "")
@@ -4354,7 +4226,7 @@ impl<'a> Reach<'a> {
         }
         // The calls it cannot judge, once every followed call into each node is known: a call of
         // a parameter runs what they bind there.
-        if b.report_unresolved {
+        if b.forbidden.unresolved {
             let bound = reach.bound_callables(cx, |arg| arg.handed || arg.is_none());
             // Calling a member of `None` raises before any function runs.
             let modules = reach.bound_callables(cx, |arg| arg.members_handed || arg.is_none());
@@ -4509,8 +4381,8 @@ impl<'a> Reach<'a> {
         let summary = cx.index.summary(func);
         b.checks_writes() && summary.is_some_and(|s| !s.unresolved_write_sites.is_empty())
             || b.checks_reads() && summary.is_some_and(|s| !s.unresolved_access_sites.is_empty())
-            || b.report_unresolved && self.makes_open_calls(cx, k, func)
-            || b.mutates_params.is_some()
+            || b.forbidden.unresolved && self.makes_open_calls(cx, k, func)
+            || b.forbidden.fact(Fact::MutatesParams).is_some()
                 && body_locals(cx, func, *facts).is_some_and(|l| l.mutates_params != 0)
     }
 
@@ -5233,7 +5105,7 @@ impl<'a> Reach<'a> {
         for (i, p, w) in std::mem::take(&mut self.keyed_names) {
             let slots = (Some(p), object_param(w.obj_params));
             let routes = keys.get(i, slots, Some(&w.construction));
-            if routes.is_empty() && b.report_unresolved {
+            if routes.is_empty() && b.forbidden.unresolved {
                 let func = self.nodes[i].0.clone();
                 self.judge_unjudged_write(cx, i, &func, &w, b, None);
             }
@@ -5321,7 +5193,7 @@ impl<'a> Reach<'a> {
     ) {
         let func = self.nodes[i].0.clone();
         let (Some(name), what) = (name, &w.what) else {
-            if b.report_unresolved {
+            if b.forbidden.unresolved {
                 self.judge_unjudged_write(cx, i, &func, w, b, Some(chain));
             }
             return;
@@ -5346,7 +5218,7 @@ impl<'a> Reach<'a> {
                 );
                 self.judge_write(cx, b, i, (&site, &[]), Some(length), chain);
             }
-            Unresolved::Anything if b.report_unresolved => {
+            Unresolved::Anything if b.forbidden.unresolved => {
                 let named = UnresolvedWriteSite {
                     what: Unresolved::Receiver(name.to_owned()),
                     name_param: None,
@@ -5725,7 +5597,7 @@ impl<'a> Reach<'a> {
             };
             // What the classes leave open is kept only for the reports of what the boundary
             // cannot judge.
-            let entries = b.report_unresolved.then(|| b.reads_on_unknown(&a.name));
+            let entries = b.forbidden.unresolved.then(|| b.reads_on_unknown(&a.name));
             let mut leave_open = |route| {
                 if let Some(entries) = &entries {
                     unjudged.push(UnjudgedRead {
@@ -5778,7 +5650,7 @@ impl<'a> Reach<'a> {
             let chain = |nodes: &Nodes, edges: &[Followed<'a>]| objects.route(nodes, edges, state);
             self.judge_read(cx, b, (i, func), &site, Some((length, &chain)));
         }
-        if !b.report_unresolved {
+        if !b.forbidden.unresolved {
             return;
         }
         let all = (summary.iter()).flat_map(|s| s.computed_reads.iter().flat_map(|c| c.iter()));
@@ -5992,7 +5864,8 @@ impl<'a> Reach<'a> {
                 summary.is_some_and(|s| s.unknown_calls) && !blind.iter().any(|c| unresolved(&c))
             }
         };
-        if stub || unmodeled {
+        let unimplemented = i != 0 && outside::unimplemented(cx, func);
+        if stub || unmodeled || unimplemented {
             let nodes = &self.nodes;
             // At the call reaching the function, or at the scope function itself.
             let reaching = nodes[i].2.as_ref().and_then(|(_, h)| h.last());
@@ -6002,6 +5875,8 @@ impl<'a> Reach<'a> {
             let span = reaching.map_or(self.start_span, |h| h.span);
             let (what, reason) = if stub {
                 ("a body only a stub declares", "stub-body")
+            } else if unimplemented {
+                (outside::UNIMPLEMENTED, "unimplemented-method")
             } else {
                 ("a body heki does not model", "unmodeled-body")
             };
@@ -6046,7 +5921,7 @@ impl<'a> Reach<'a> {
                 &w.what,
                 passed_objects(objects, i, w.obj_params, Some(&w.construction)),
             ) else {
-                if b.report_unresolved {
+                if b.forbidden.unresolved {
                     self.judge_unjudged_write(cx, i, func, w, b, None);
                 }
                 continue;
@@ -6108,7 +5983,7 @@ impl<'a> Reach<'a> {
                     {
                         continue;
                     }
-                    _ if !b.report_unresolved => continue,
+                    _ if !b.forbidden.unresolved => continue,
                     _ => {}
                 }
                 let chain =
@@ -6307,8 +6182,13 @@ impl<'a> Reach<'a> {
     /// Parameters of the scope function that a reached function mutates
     /// ([`Self::param_holds`]), and the distinct sites of those changes (each in the body making
     /// it).
-    fn mutated_params(&self, cx: &CheckContext<'_>, params: usize) -> (u64, BTreeSet<SiteId>) {
-        self.changed_params(cx, &self.param_holds(params, false))
+    fn mutated_params(
+        &self,
+        cx: &CheckContext<'_>,
+        b: &Boundary,
+        params: usize,
+    ) -> (u64, BTreeSet<SiteId>) {
+        self.changed_params(cx, b, &self.param_holds(params, false))
     }
 
     /// By node, what the parameters of its function hold of the first `params` parameters of
@@ -6365,12 +6245,18 @@ impl<'a> Reach<'a> {
 
     /// The parameters of the start that a reached function mutates, by what each node's
     /// parameters hold of them (`found`, [`Self::param_holds`]), and the distinct sites of those
-    /// changes (each in the body making it).
+    /// changes (each in the body making it). With `fresh-objects = "allow"`, the changes an
+    /// initializer makes of its own `self` construct it, as a forbidden write of them would.
     fn changed_params(
         &self,
         cx: &CheckContext<'_>,
+        b: &Boundary,
         found: &[Option<ParamHolds>],
     ) -> (u64, BTreeSet<SiteId>) {
+        let start = &self.nodes[0].0;
+        let constructs = b.allow_fresh
+            && (cx.index.summary(start)).is_some_and(|s| initializes_own_self(start, s, 1));
+        let counted = if constructs { !1 } else { u64::MAX };
         let mut out = 0;
         let mut sites = BTreeSet::new();
         for (i, (func, facts, _)) in self.nodes.iter().enumerate() {
@@ -6397,7 +6283,7 @@ impl<'a> Reach<'a> {
                     } else {
                         0
                     };
-                let scope_params = full | below;
+                let scope_params = (full | below) & counted;
                 if scope_params != 0 {
                     out |= scope_params;
                     sites.extend(changes.iter().map(|span| (func.fqn(), *span)));
@@ -6436,7 +6322,7 @@ impl<'a> Reach<'a> {
     /// call ([`Refused::passed`]): the bare search past it counts a change of a parameter only
     /// through them.
     fn into_refused(mut self, b: &Boundary, params: usize) -> Vec<Refused> {
-        if b.mutates_params.is_some() && !self.refused.is_empty() {
+        if b.forbidden.fact(Fact::MutatesParams).is_some() && !self.refused.is_empty() {
             let found = self.param_holds(params, false);
             for (r, (i, bc)) in self.refused.iter_mut().zip(&self.refused_at) {
                 let mut passed = ParamHolds::new();
@@ -6457,11 +6343,12 @@ impl<'a> Reach<'a> {
                 && self.reads.is_empty()
                 && self.calls.is_empty()
                 && self.unjudged.is_empty()
+                && self.outside.is_empty()
                 && self.environment.is_empty());
-        let changes = if other || b.mutates_params.is_none() {
+        let changes = if other || b.forbidden.fact(Fact::MutatesParams).is_none() {
             (0, 0)
         } else {
-            let changed = |copies| (self.changed_params(cx, &self.param_holds(64, copies))).0;
+            let changed = |copies| (self.changed_params(cx, b, &self.param_holds(64, copies))).0;
             (changed(false), changed(true))
         };
         BareFound { other, changes }
@@ -6474,8 +6361,13 @@ impl<'a> Reach<'a> {
         unit: &ModuleUnit<'_>,
         f: &IrFunction,
         key: &FuncKey,
-        out: &mut Vec<Diagnostic>,
+        judged: &mut UnitSearches,
     ) {
+        let UnitSearches {
+            reports: out,
+            chains,
+            ..
+        } = judged;
         let forbids = |what: String| format!("{what}, which {} forbids", b.label);
         let help = || b.note.clone();
         // The contract of a report, and the entry of it the access matched.
@@ -6492,7 +6384,7 @@ impl<'a> Reach<'a> {
             d.reached = vec![Reached::new(name, sites, sites)];
         };
         let noting = Noting::of(cx);
-        let mut emit = |found: &Found, target: String, message: String, entry| {
+        let mut emit_with = |found: &Found, target: String, message: String, entry, own| {
             let span = found.chain.first().map_or(found.span, |h| h.span);
             if let Some(d) = cx.emit(
                 out,
@@ -6502,7 +6394,7 @@ impl<'a> Reach<'a> {
                 &key.qualname,
                 format!("{}:{target}", b.name),
                 message,
-                help(),
+                Option::or(own, help()),
                 &found.chain,
             ) {
                 d.sites = u32::try_from(found.sites.len()).unwrap_or(u32::MAX);
@@ -6514,29 +6406,34 @@ impl<'a> Reach<'a> {
                 if let Some(noting) = noting.as_ref().filter(|_| found.listed.is_empty()) {
                     noting.note_report(d, Arc::new(found.sites.clone()));
                 }
+                if b.starts.is_some() {
+                    chains.push(found.chain.clone());
+                }
             }
         };
         let forbid = |position: Option<usize>| position.map(|p| ("forbid", p));
+        for r in self.outside.worded(cx, &key.qualname) {
+            let help = r.help.map(|own| match &b.note {
+                Some(note) => format!("{note}; {own}"),
+                None => own,
+            });
+            let place = forbid(b.forbidden.fact(r.fact));
+            emit_with(r.found, r.target, forbids(r.message), place, help);
+        }
+        let mut emit = |found: &Found, target, message, entry| {
+            emit_with(found, target, message, entry, None);
+        };
         for (effect, found) in &self.exec {
             let sink = found.chain.last().map_or("", |h| h.callee.as_str());
             let via = match found.chain.as_slice() {
                 [first, _, ..] => format!(" via `{}`", first.callee),
                 _ => String::new(),
             };
-            let name = effect_name(*effect);
-            // The report spells the effect as the `forbid` token naming it alone does
-            // (`blocking-db`), and the baseline key keeps its catalog name (`blocking_db`).
-            let token = name.replace('_', "-");
-            let message = forbids(format!(
-                "`{}` reaches {token} (`{sink}`{via})",
-                key.qualname
-            ));
-            emit(
-                found,
-                name.to_owned(),
-                message,
-                forbid(b.effects.get(effect).copied()),
-            );
+            let does = lattice::does(*effect);
+            let message = forbids(format!("`{}` {does} (`{sink}`{via})", key.qualname));
+            // A baseline keys the report by the effect's catalog name (`blocking_db`).
+            let target = effect_name(*effect).to_owned();
+            emit(found, target, message, forbid(b.forbidden.effect(*effect)));
         }
         let via_first = |found: &Found| {
             found
@@ -6632,9 +6529,13 @@ impl<'a> Reach<'a> {
                 Unjudged::Calls => {
                     let what = match found.kind {
                         // The chain ends at the call heki cannot resolve.
-                        "" => {
+                        "" | outside::UNIMPLEMENTED => {
                             let callee = found.chain.last().map_or("", |h| h.callee.as_str());
-                            format!("a call heki cannot resolve (`{callee}`{})", via_callee(1))
+                            let call = match found.kind {
+                                "" => "a call heki cannot resolve",
+                                unimplemented => unimplemented,
+                            };
+                            format!("{call} (`{callee}`{})", via_callee(1))
                         }
                         body => match via_callee(0) {
                             via if via.is_empty() => body.to_owned(),
@@ -6707,8 +6608,8 @@ impl<'a> Reach<'a> {
             let open = self.unjudged.values().flat_map(|found| &found.sites);
             noting.note_places(("EFF201", b.index), true, open.cloned());
         }
-        if let Some(position) = b.mutates_params {
-            let (bits, sites) = self.mutated_params(cx, f.params.len());
+        if let Some(position) = b.forbidden.fact(Fact::MutatesParams) {
+            let (bits, sites) = self.mutated_params(cx, b, f.params.len());
             if bits != 0 {
                 let names: Vec<String> = f
                     .params
@@ -6736,6 +6637,14 @@ impl<'a> Reach<'a> {
                     d.sites = u32::try_from(sites.len().max(1)).unwrap_or(u32::MAX);
                     of_boundary(d, forbid(Some(position)));
                     reaching(d, "mutates-params".to_owned());
+                    if b.starts.is_some() {
+                        let changes = |(func, ..): &(FuncKey, _, _)| {
+                            let func = func.fqn();
+                            sites.iter().any(|(changing, _)| *changing == func)
+                        };
+                        let at = self.nodes.iter().position(changes).unwrap_or(0);
+                        chains.push(chain_to(&self.nodes, at));
+                    }
                     if let Some(noting) = &noting {
                         noting.note_report(d, Arc::new(sites));
                     }

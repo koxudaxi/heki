@@ -441,7 +441,7 @@ fn contract_errors_point_at_the_value() {
             format!("{boundary}forbid = [\"import-probe\"]\n"),
             vec![
                 "error: pyproject.toml:7:11: unknown `forbid` token `import-probe` in effect-boundaries `b`",
-                "  = help: did you mean `import-probes`?",
+                "  = help: did you mean `import-probes` or `io`?",
             ],
             "configuration/#effect-boundaries",
         ),

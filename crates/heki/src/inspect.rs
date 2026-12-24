@@ -1070,6 +1070,7 @@ fn build<'p>(
     let units: Vec<_> = checked.iter().map(|f| f.unit()).collect();
     let (diags, _) = indexed.diagnose_units(&units, false)?;
     let reports = with_baseline(args, indexed, diags)?;
+    let purities = indexed.purities(&units, asked.iter().map(|(_, key, _)| (*key).clone()))?;
     let (cfg, kb, soundness) = (&env.cfg, &env.kb, &env.soundness_kb);
     let contracts =
         heki_rules::contract_roles(cfg, kb, soundness, index, decls, &indexed.selection)?;
@@ -1091,6 +1092,7 @@ fn build<'p>(
         reports,
         contracts: &contracts,
         errors: errors.to_vec(),
+        purities: &purities,
         fixtures: Some(&fixtures),
     };
     let inspector = Inspector::new(&inputs);

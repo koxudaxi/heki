@@ -215,10 +215,10 @@ pub struct EffectBoundaryRule {
     /// the code nested in it, as the `exclude` of a table of `scopes` does. An `@name` entry
     /// stands for the entries of a group.
     pub exclude: Vec<FunctionEntry>,
-    /// Forbidden effects: `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`,
-    /// `blocking-sync`, `sleep`, `blocking` (all six), `mutates-params`, `reads-environment`,
-    /// `reads-environment-variables` (a part of `reads-environment`), `import-probes`,
-    /// `writes-environment-variables`, `nondeterminism`.
+    /// Forbidden effects: `pure` for all but `blocking`, `io` (with `net`, `db`, `fs`, `subprocess`),
+    /// `spawns`, `global-state`, `unknown`, `mutates-params`, `reads-environment` (`-variables`),
+    /// `writes-environment-variables`, `import-probes`, `nondeterminism`, `blocking` (with `sleep`,
+    /// `blocking-net`, `blocking-db`, `blocking-fs`, `blocking-subprocess`, `blocking-sync`).
     pub forbid: Vec<String>,
     /// `Class.attr` entries whose writes the boundary forbids, unless `allow-writes` names them,
     /// attribute tables naming members as a `write-owners` target does, and names of modules,

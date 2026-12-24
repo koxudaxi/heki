@@ -4859,6 +4859,90 @@ fn steps_party_starts() -> Vec<Step> {
     ]
 }
 
+/// What a function two calls below a `pure` boundary does outside its call, in another file: it
+/// awaits a client (`ExecEffectKind::Net`), changes a global (`SharedStateFacts::changed`), starts
+/// a task, calls a library function the catalog has no entry for (`Blind::Uncatalogued`), and
+/// changes the object another module's function returns (`SharedStateFacts::earlier`), which that
+/// function keeps or makes. The scope function's report names each, so each edit reaches it.
+fn steps_outside_facts() -> Vec<Step> {
+    const LEAF: &str = "import asyncio\n\nimport httpx\nimport somelib\n\nfrom pkg.calc_found import find\n\nCOUNT = 0\n\n\nasync def tick():\n    pass\n\n\nasync def leaf(client: httpx.AsyncClient):\n    return 1\n";
+    const MID: &str = "from pkg.calc_leaf import leaf\n\n\nasync def mid(client):\n    return await leaf(client)\n";
+    const USE: &str = "from pkg.calc_mid import mid\n\n\nasync def total(client):\n    return await mid(client)\n";
+    const MADE: &str = "class Node:\n    def __init__(self):\n        self.done = False\n\n\nKEPT = Node()\n\n\ndef find():\n    return Node()\n";
+    const RUNS: Reported = &[(5, "EFF201")];
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"calc\"\nscopes = [\"pkg.calc_use.*\"]\nforbid = [\"pure\"]\nunresolved = \"ignore\"\n"
+    );
+    let create = |rel: &'static str, text: &str| Action::Create(rel, text.to_owned());
+    let leaf = |body: &str| LEAF.replace("    return 1\n", body);
+    let found = MADE.replace("return Node()", "return KEPT");
+    let edits = [
+        (
+            "the function awaits a client",
+            "    return await client.get(\"/\")\n",
+        ),
+        (
+            "it changes a global instead",
+            "    global COUNT\n    COUNT += 1\n",
+        ),
+        (
+            "it starts a task instead",
+            "    asyncio.create_task(tick())\n",
+        ),
+        (
+            "it calls a library function without an entry instead",
+            "    return somelib.compute()\n",
+        ),
+    ];
+    let mut steps = vec![
+        Step::new(
+            "a function two calls below a boundary does nothing outside its call",
+            vec![
+                Action::Configure(config),
+                create("pkg/calc_found.py", MADE),
+                create("pkg/calc_leaf.py", LEAF),
+                create("pkg/calc_mid.py", MID),
+                create("pkg/calc_use.py", USE),
+            ],
+        )
+        .reported("pkg/calc_use.py", &[]),
+    ];
+    for (says, body) in edits {
+        steps.push(
+            Step::new(says, vec![save("pkg/calc_leaf.py", &leaf(body))])
+                .reported("pkg/calc_use.py", RUNS),
+        );
+    }
+    steps.extend([
+        Step::new(
+            "it changes an object made for it instead",
+            vec![save("pkg/calc_leaf.py", &leaf("    find().done = True\n"))],
+        )
+        .reported("pkg/calc_use.py", &[]),
+        Step::new(
+            "the function returning the object keeps it",
+            vec![save("pkg/calc_found.py", &found)],
+        )
+        .reported("pkg/calc_use.py", RUNS),
+        Step::new(
+            "the function does nothing outside its call again",
+            vec![save("pkg/calc_leaf.py", LEAF)],
+        )
+        .reported("pkg/calc_use.py", &[]),
+        Step::new(
+            "the files and the contracts are restored",
+            vec![
+                Action::Delete("pkg/calc_use.py"),
+                Action::Delete("pkg/calc_mid.py"),
+                Action::Delete("pkg/calc_leaf.py"),
+                Action::Delete("pkg/calc_found.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]);
+    steps
+}
+
 const MEMBER_SLOW: &str = "import time\n\n\ndef name():\n    time.sleep(1)\n";
 const MEMBER_QUIET: &str = "def name():\n    pass\n";
 const MEMBER_HELPERS: &str = "def apply(c):\n    c.name()\n";
@@ -22060,6 +22144,7 @@ sessions!(editing, Session::start, {
     default_globals: steps_default_globals,
     output_writes: steps_output_writes,
     party_starts: steps_party_starts,
+    outside_facts: steps_outside_facts,
     store_types: steps_store_types,
     unused_suppressions: steps_unused_suppressions,
     inline_suppressions: steps_inline_suppressions,

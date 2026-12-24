@@ -3,8 +3,8 @@
 //! parallel parse → semantic model → IR, inline-suppression filtering, and the index the
 //! commands that report from `heki check`'s analysis build.
 
-use crate::allowance_uses::AllowanceUses;
-use crate::allowance_uses::par;
+use crate::allowance_uses::{AllowanceUses, par};
+use crate::eff_rules::Purities;
 use crate::{
     CheckExtras, ModuleUnit, ProjectLayout, RuleConfigError, RuleSelection, SummarySnapshot,
     check_project, find_rule,
@@ -18,8 +18,8 @@ use heki_effect::imports::ImportGraph;
 use heki_effect::library_types::store::EnvironmentStore;
 use heki_effect::resolver::RootPackage;
 use heki_effect::{
-    ModuleFound, ModuleInput, ModuleLayout, ProjectDeclarations, ProjectDecls, ProjectIndex,
-    ProjectTree, UnreadModule, analyze_declared_project, project_declarations,
+    FuncKey, ModuleFound, ModuleInput, ModuleLayout, ProjectDeclarations, ProjectDecls,
+    ProjectIndex, ProjectTree, UnreadModule, analyze_declared_project, project_declarations,
 };
 use heki_env::environment::{self, Choices, Process, Selection};
 use heki_env::problem::suppression_settings;
@@ -1929,16 +1929,48 @@ impl Indexed {
         self.reports_with(run, &self.index, (uses, shared), units, open_premises)
     }
 
+    /// What `pure` forbids of what each of the functions `keys` of the files `units` does: the
+    /// search of an effect boundary over an index with the facts of [`Facts::Inspect`].
+    pub fn purities(
+        &self,
+        units: &[ModuleUnit<'_>],
+        keys: impl IntoIterator<Item = FuncKey>,
+    ) -> Result<Purities, RuleConfigError> {
+        let env = &self.project.env;
+        let (cfg, selection) = crate::eff_rules::pure_check(&env.cfg);
+        let keys = Arc::new(keys.into_iter().collect());
+        self.with_extras((None, None), false, |extras| {
+            let shared = crate::ProjectShared::default();
+            let state = (&*self.decls, &shared);
+            let (kb, index) = (&env.kb, &self.index);
+            let cx = crate::check_context(units, &cfg, kb, index, &selection, extras, state);
+            crate::eff_rules::purities(&cx, &keys)
+        })
+    }
+
     /// [`Self::reports`] of the rules `selection` with the contracts of `cfg` over `index` and
     /// shared judgments.
     pub(crate) fn reports_with(
         &self,
         (cfg, selection): (&HekiConfig, &RuleSelection),
         index: &ProjectIndex,
-        (allowance_uses, project_shared): (Option<&AllowanceUses>, Option<&crate::ProjectShared>),
+        shared: (Option<&AllowanceUses>, Option<&crate::ProjectShared>),
         units: &[ModuleUnit<'_>],
         open_premises: bool,
     ) -> Result<Vec<Diagnostic>, RuleConfigError> {
+        self.with_extras(shared, open_premises, |extras| {
+            let kb = &self.project.env.kb;
+            check_project(units, cfg, kb, index, selection, extras)
+        })
+    }
+
+    /// `run` with what a check of the project takes besides its files and its configuration.
+    fn with_extras<T>(
+        &self,
+        (allowance_uses, project_shared): (Option<&AllowanceUses>, Option<&crate::ProjectShared>),
+        open_premises: bool,
+        run: impl FnOnce(&CheckExtras<'_>) -> T,
+    ) -> T {
         let env = &self.project.env;
         let sources: FxHashMap<&Path, &str> = self
             .project
@@ -1971,7 +2003,7 @@ impl Indexed {
             sites: None,
             must_explainer: None,
         };
-        check_project(units, cfg, &env.kb, index, selection, &extras)
+        run(&extras)
     }
 }
 

@@ -619,6 +619,10 @@ Catalog lookups are exact. These contribute no effect until you add them with
   `client["app"]["users"]`, Django's related managers (`question.choice_set`, a many-to-many
   field read on an instance).
 
+An effect boundary that forbids `unknown` or `pure` reports the calls of library functions the
+catalog says nothing of ([Libraries the catalog does not
+know](contracts/effects.md#libraries-the-catalog-does-not-know)).
+
 Django's `Model.objects` is a `Manager` (a `[[class_attributes]]` row of the catalog): reading
 it on a model class, or on `cls` or `type(self)`, gives the manager Django adds to a model that
 declares none, and a name the model's body binds to a manager it declares (`objects =

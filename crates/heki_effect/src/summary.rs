@@ -81,10 +81,12 @@ use std::sync::Arc;
 
 mod calls;
 mod computed_names;
+mod earlier_objects;
 mod entries;
 mod held_locks;
 mod imports;
 mod keywords;
+mod library_calls;
 mod objects;
 mod patch_undos;
 mod reads;
@@ -96,6 +98,7 @@ mod validators;
 
 use computed_names::{Adds, ComputedName};
 use keywords::KwArg;
+use library_calls::{LibraryRun, MadeBy};
 
 /// The (value, place) pairs the store walk of `return_origins` may take per byte of a function's
 /// source, above a floor: a function past it returns objects of unknown origin.
@@ -944,7 +947,11 @@ fn add_state_changes(into: &mut EffectSummary, other: Option<&SharedStateFacts>)
 /// many bodies and normalizes once ([`SharedStateFacts::normalize`]). Whether it added any.
 fn append_state_changes(into: &mut EffectSummary, other: Option<&SharedStateFacts>) -> bool {
     let Some(other) = other.filter(|o| {
-        o.globals || !o.cells.is_empty() || !o.changed.is_empty() || !o.handed.is_empty()
+        o.globals
+            || !o.cells.is_empty()
+            || !o.changed.is_empty()
+            || !o.handed.is_empty()
+            || !o.earlier.is_empty()
     }) else {
         return false;
     };
@@ -953,6 +960,7 @@ fn append_state_changes(into: &mut EffectSummary, other: Option<&SharedStateFact
     f.cells.extend(other.cells.iter().cloned());
     f.changed.extend(other.changed.iter().cloned());
     f.handed.extend(other.handed.iter().cloned());
+    f.earlier.extend(other.earlier.iter().cloned());
     true
 }
 
@@ -1930,6 +1938,8 @@ struct Extractor<'a> {
     /// The shared state each value may be reached from, as far as one name
     /// ([`Self::reached_state`]).
     global_reach: Closure<VarId, Reached>,
+    /// The calls each value is reached from the result of ([`Self::earlier_objects`]).
+    returned_by: Closure<VarId, KeySet<Span>>,
     /// The changes of objects [`Self::change_object`] recorded: the value, the span, and how
     /// many changes of shared state were recorded before it ([`Self::add_object_changes`]).
     /// The last part is the shared state the object was found to be reached from when the
@@ -2552,6 +2562,7 @@ impl<'a> Extractor<'a> {
             reach: FxHashMap::default(),
             roots: Closure::new(),
             global_reach: Closure::new(),
+            returned_by: Closure::new(),
             object_changes: Vec::new(),
             mappings: RefCell::default(),
             unstored: RefCell::default(),
@@ -4293,6 +4304,7 @@ impl<'a> Extractor<'a> {
         if !self.opt_in.shared_state {
             return;
         }
+        self.note_earlier_change(var, span);
         let reached = self.reached_state(var);
         if reached.global() {
             self.effect_point(raises::Targets {
@@ -8798,7 +8810,7 @@ impl<'a> Extractor<'a> {
                         symbol.clone(),
                         passed,
                         false,
-                        true,
+                        MadeBy::Instruction,
                         Runner::Caller,
                     );
                     self.note_returned_realloc(&symbol, Some(*dst), std::slice::from_ref(index));
@@ -9102,20 +9114,22 @@ impl<'a> Extractor<'a> {
                 iteration_protocol(*is_async),
                 false,
                 span,
-                true,
+                MadeBy::Instruction,
             ),
             InstKind::EnterWith {
                 mgr,
                 is_async: false,
                 ..
-            } => self.protocol_call(bb, *mgr, "__enter__", false, span, true),
+            } => self.protocol_call(bb, *mgr, "__enter__", false, span, MadeBy::Instruction),
             // Entering an async context manager awaits its `__aenter__` (a lock's acquisition).
             InstKind::EnterWith {
                 mgr,
                 is_async: true,
                 ..
-            } if self.opt_in.checkpoints => {
-                self.protocol_call(bb, *mgr, "__aenter__", true, span, true);
+            } => {
+                if let Some(by) = self.awaited_protocol() {
+                    self.protocol_call(bb, *mgr, "__aenter__", true, span, by);
+                }
             }
             _ => {}
         }
@@ -9708,14 +9722,8 @@ impl<'a> Extractor<'a> {
                 _ => None,
             });
         if let Some(is_async) = first_is_async {
-            self.protocol_call(
-                bb,
-                iterable,
-                iteration_protocol(is_async),
-                false,
-                span,
-                false,
-            );
+            let protocol = iteration_protocol(is_async);
+            self.protocol_call(bb, iterable, protocol, false, span, MadeBy::Operation);
         }
     }
 
@@ -9725,7 +9733,7 @@ impl<'a> Extractor<'a> {
     /// it is a call at `span` (`for row in session.query(User):` runs the query,
     /// `with fsspec.open(path):` opens the file; `__aenter__`, awaited, when an `async with`
     /// enters it). [`Self::implicit_calls_at`] follows a project class's `__enter__` and
-    /// `__exit__`. Its iteration and asynchronous protocols are not followed. `own` as for
+    /// `__exit__`. Its iteration and asynchronous protocols are not followed. `by` as for
     /// [`Self::external_call`]. An open value ([`Val::Open`]) is read as the value it holds, which
     /// it may not be, so the call through it is not complete.
     fn protocol_call(
@@ -9735,28 +9743,38 @@ impl<'a> Extractor<'a> {
         protocol: &str,
         is_awaited: bool,
         span: Span,
-        own: bool,
+        by: MadeBy,
     ) {
         let Some(val) = self.val(value) else {
             return;
         };
-        let open = matches!(val, Val::Open(_));
+        let by = match val {
+            Val::Open(_) if by == MadeBy::Instruction => MadeBy::Operation,
+            _ => by,
+        };
         let Val::Inst(class, _) = val.closed() else {
             return;
         };
         if class.starts_with("builtins.") || self.cx.project.is_project_class(class) {
             return;
         }
-        let symbol = format!("{class}.{protocol}");
-        if self.cx.catalog(&symbol).is_some() {
-            self.external_call(
-                (bb, span),
-                symbol,
-                Passed::NOTHING,
-                is_awaited,
-                own && !open,
-                Runner::Caller,
-            );
+        // Each step of an `async for` awaits an `__anext__`.
+        let step =
+            (protocol == "__aiter__" && self.opt_in.io).then_some(("__anext__", true, MadeBy::Api));
+        let calls = [Some((protocol, is_awaited, by)), step].map(|call| {
+            call.map(|(protocol, is_awaited, by)| (format!("{class}.{protocol}"), is_awaited, by))
+        });
+        for (symbol, is_awaited, by) in calls.into_iter().flatten() {
+            if self.cx.catalog(&symbol).is_some() {
+                self.external_call(
+                    (bb, span),
+                    symbol,
+                    Passed::NOTHING,
+                    is_awaited,
+                    by,
+                    Runner::Caller,
+                );
+            }
         }
     }
 
@@ -9884,7 +9902,7 @@ impl<'a> Extractor<'a> {
                     symbol,
                     Passed::NOTHING,
                     c.is_awaited,
-                    false,
+                    MadeBy::Operation,
                     runner,
                 );
                 if let Some(callback) = c.callback {
@@ -11902,18 +11920,16 @@ impl<'a> Extractor<'a> {
                     registered,
                 }
             }
-            Callee::TooMany(_) | Callee::Unresolved => Blind::Unresolved {
-                name: name(),
-                reason: recv_var
-                    .or(value)
-                    .map_or(UnresolvedReason::UntypedValue, |subject| {
+            Callee::TooMany(_) | Callee::Unresolved => {
+                let subject = recv_var.or(value);
+                Blind::Unresolved {
+                    name: name(),
+                    reason: subject.map_or(UnresolvedReason::UntypedValue, |subject| {
                         self.unresolved_reason(callee, subject)
                     }),
-                values: match callee {
-                    Callee::TooMany(listed) => listed.clone(),
-                    _ => None,
-                },
-            },
+                    values: self.may_run(callee, value, recv_var.map(|recv| (recv, member))),
+                }
+            }
         };
         let params = (value.filter(|_| recv_var.is_none()))
             .map_or(0, |v| self.one_of_params(v) | self.item_params(v));
@@ -11941,7 +11957,7 @@ impl<'a> Extractor<'a> {
         callee: &Callee,
         (call, runner): (&Call<'_>, Runner),
     ) {
-        if !matches!(callee, Callee::TooMany(_) | Callee::Unresolved) {
+        if matches!(callee, Callee::Project(..)) {
             return;
         }
         let (name, subject) = match self.bound_method(var) {
@@ -12206,6 +12222,7 @@ impl<'a> Extractor<'a> {
                         imports_project_module: imports
                             && !environment::guarded_against_import_errors(self.shape, bb)
                             && self.imports_project_module(&call.passed()),
+                        reads_state: self.reads_state(symbol, &call.passed()),
                         ..ExternalAccess::new(AccessKind::Call, name.to_string(), call.span)
                     });
                 }
@@ -12215,7 +12232,7 @@ impl<'a> Extractor<'a> {
                     symbol.clone(),
                     call.passed(),
                     call.is_awaited,
-                    true,
+                    MadeBy::Instruction,
                     Runner::Caller,
                 );
                 // `len(*xs)` tests an item of `xs`, not `xs`.
@@ -12236,7 +12253,7 @@ impl<'a> Extractor<'a> {
                         iteration_protocol(false),
                         false,
                         call.span,
-                        true,
+                        MadeBy::Instruction,
                     );
                 }
                 self.note_returned_realloc(symbol, call.dst, call.args);
@@ -12281,6 +12298,7 @@ impl<'a> Extractor<'a> {
                 // What each callee returns at the call, for `Self::project_alloc`.
                 let mut returns = Vec::with_capacity(keys.len());
                 let mut handed_state: Vec<HandedState> = Vec::new();
+                let mut earlier = Vec::new();
                 // What the callees call of what the call hands them.
                 let mut run_handed: Vec<HandedRun<'_>> = Vec::new();
                 // A constructor call binds the object it creates, unless the class may return
@@ -12540,12 +12558,9 @@ impl<'a> Extractor<'a> {
                         handovers.push((decl, callees.len(), handed_args));
                     }
                     if !offloaded && self.opt_in.shared_state {
-                        handed_state.extend(self.handed(
-                            call.span,
-                            callees.len(),
-                            handed_recv.filter(|_| receiver_binds),
-                            &bound,
-                        ));
+                        let recv = handed_recv.filter(|_| receiver_binds);
+                        handed_state.extend(self.handed(call.span, callees.len(), recv, &bound));
+                        earlier.extend(self.earlier_handed(call, callees.len(), recv, &bound));
                         let globals = cx.project.default_globals(key);
                         if !globals.is_empty() {
                             handed_state.extend(self.handed_defaults(
@@ -12591,6 +12606,9 @@ impl<'a> Extractor<'a> {
                 if !handed_state.is_empty() {
                     self.summary.shared_state_mut().handed.extend(handed_state);
                 }
+                if !earlier.is_empty() {
+                    self.summary.shared_state_mut().earlier.extend(earlier);
+                }
                 for (decl, i, handed_args) in handovers {
                     self.hand_over(call, decl, i, &handed_args);
                 }
@@ -12603,7 +12621,7 @@ impl<'a> Extractor<'a> {
                         symbol,
                         passed,
                         call.is_awaited,
-                        true,
+                        MadeBy::Instruction,
                         Runner::Caller,
                     );
                 }
@@ -13384,6 +13402,20 @@ impl<'a> Extractor<'a> {
                 .is_some_and(|d| !d.is_generator && (!d.is_async || awaited))
         };
         let Callee::Project(targets, _) = &callee else {
+            if let (Callee::External(symbol), Handing::Api(_), false) =
+                (&callee, handing, worker_unstarted)
+            {
+                let run = LibraryRun {
+                    at: bb,
+                    recv: recv_var,
+                    // The arguments the API passes on, and whether the call's keywords are.
+                    passes: takes_call_args.then(|| call.args.len() - passed.len()),
+                    keywords: (worker_entry.and_then(|e| e.result_of)).is_some_and(|r| r.keywords),
+                    runner,
+                    worker,
+                };
+                self.handed_library_call(symbol, call, run);
+            }
             if member.is_none()
                 && runner != Runner::Helper
                 && !worker_unstarted
@@ -15532,10 +15564,10 @@ impl<'a> Extractor<'a> {
         symbol: String,
         passed: Passed<'_>,
         is_awaited: bool,
-        own: bool,
+        by: MadeBy,
         runner: Runner,
     ) {
-        let args = passed.args;
+        let (own, args) = (by == MadeBy::Instruction, passed.args);
         if let Some(patch) = self.cx.kb.patch(&symbol) {
             // A patcher used as a decorator replaces its target in the function it decorates.
             if !(patch.patcher && self.decorates(span)) {
@@ -15613,6 +15645,7 @@ impl<'a> Extractor<'a> {
         if self.opt_in.raises && symbol == "sys.exit" && self.is_one(passed.args.first()) {
             self.exits_with_one = true;
         }
+        let written = by != MadeBy::Api;
         // A call starting a party needs no entry: its row is read only while a reader of starts
         // runs, and an entry it lacks is one with no other fact.
         let starts = (self.opt_in.starts)
@@ -15629,7 +15662,7 @@ impl<'a> Extractor<'a> {
         if let Some(row) = starts {
             self.party_start(row, &symbol, passed, span, own);
         }
-        if self.opt_in.waits {
+        if self.opt_in.waits && written {
             self.wait_call(entry, &symbol, passed, span, own);
         }
         // An excluded entry (logging) is never reported: of its effects it keeps only the write
@@ -15638,7 +15671,7 @@ impl<'a> Extractor<'a> {
         if entry.excluded && !output {
             return;
         }
-        if self.opt_in.raises && !entry.raises.is_empty() {
+        if self.opt_in.raises && written && !entry.raises.is_empty() {
             self.catalog_raises(bb, entry, &symbol, passed, span);
         }
         let case = entry.case_for(|i, k| passed.fact((i, k), |v| self.arg_fact(v)));
@@ -15660,14 +15693,15 @@ impl<'a> Extractor<'a> {
             .copied()
             .chain(started.iter().copied())
             .filter(|e| !((is_awaited || finished) && BLOCKING_EFFECTS.contains(e)))
+            .filter(|e| !(finished && *e == ExecEffectKind::Wait))
             .filter(|e| !runner.hides(*e))
             .filter(|e| {
                 *e != ExecEffectKind::Checkpoint || self.checkpoint_counts(&symbol, is_awaited)
             })
-            .filter(|e| self.opt_in.keeps(*e))
+            .filter(|e| self.opt_in.keeps(*e) && by.counts(*e))
             .filter(|e| !entry.excluded || *e == ExecEffectKind::Output)
             .filter(|e| !(ddl && *e == ExecEffectKind::DbQuery))
-            .filter(|e| !(setting && *e == ExecEffectKind::BlockingDb))
+            .filter(|e| !(setting && matches!(e, ExecEffectKind::BlockingDb | ExecEffectKind::Db)))
             .collect();
         // A `put` waits only on a bounded queue: the code may decide its capacity here, or leave
         // it to the project (what the callers bind to a parameter).
@@ -15695,14 +15729,15 @@ impl<'a> Extractor<'a> {
                 }
             }
         }
-        if let Some(k) = entry.offloads_blocking_arg
+        let offloads = entry.offloads_blocking_arg.filter(|_| written);
+        if let Some(k) = offloads
             && let Some((p, None)) = args
                 .get(usize::from(k))
                 .and_then(|a| self.param_alias.get(a))
         {
             self.summary.offloads_blocking_params |= 1u64 << p;
         }
-        if effects.is_empty() && entry.offloads_blocking_arg.is_none() && while_full.is_none() {
+        if effects.is_empty() && offloads.is_none() && while_full.is_none() {
             return;
         }
         let occurrence = self.guards.occurrence(&self.guard_inputs(), bb);
@@ -15859,7 +15894,7 @@ impl<'a> Extractor<'a> {
         case: Option<&heki_kb::ArgCase>,
         passed: Passed<'_>,
         effects: &BTreeSet<ExecEffectKind>,
-    ) -> u16 {
+    ) -> u32 {
         let deciding = |c: &&heki_kb::ArgCase| c.effects.is_some() || c.emits.is_some();
         let from_caller = entry
             .cases
@@ -15914,7 +15949,7 @@ impl<'a> Extractor<'a> {
         entry: &heki_kb::EcosystemEntry,
         passed: Passed<'_>,
         effects: &BTreeSet<ExecEffectKind>,
-        unconditional: u16,
+        unconditional: u32,
     ) -> Vec<(ExecEffectKind, u8, crate::ValueTest)> {
         let open = effects
             .iter()
@@ -15975,57 +16010,6 @@ impl<'a> Extractor<'a> {
             out.extend(test.map(|(param, test)| (e, param, test)));
         }
         out
-    }
-
-    /// A `[[tool.heki.ecosystem]]` entry naming the function declares what calling it does, as
-    /// for an external function (the built-in catalog does not apply to project code): its
-    /// `effects` run in the body, its `offloads_blocking_arg` (the receiver not counted) is a
-    /// parameter the body offloads, and `excluded` / `async_safe` keep every effect / the
-    /// blocking ones from its callers.
-    fn apply_declaration(&mut self) {
-        let fqn = self.key.fqn();
-        let Some(entry) = self.cx.kb.declared(&fqn) else {
-            return;
-        };
-        let hidden: BTreeSet<ExecEffectKind> = if entry.excluded {
-            let loop_sensitive = [
-                ExecEffectKind::UnpooledClientAlloc,
-                ExecEffectKind::DbQuery,
-                ExecEffectKind::QuadraticRealloc,
-            ];
-            BLOCKING_EFFECTS
-                .iter()
-                .copied()
-                .chain(loop_sensitive)
-                .collect()
-        } else if entry.async_safe {
-            BLOCKING_EFFECTS.iter().copied().collect()
-        } else {
-            BTreeSet::new()
-        };
-        for &e in entry.effects.iter().filter(|e| self.opt_in.keeps(**e)) {
-            let had = !self.summary.direct_exec_effects.insert(e);
-            guards::add_occurrence(
-                &mut self.summary.exec_guards,
-                e,
-                had,
-                &crate::EffectGuards::default(),
-            );
-            let chain = vec![Arc::new(self.hop(fqn.clone(), self.f.span))];
-            self.summary.add_way(e, Vec::new(), false, chain, true);
-        }
-        if let Some(k) = entry.offloads_blocking_arg {
-            let static_method = self
-                .f
-                .has_decorator(&["staticmethod"], heki_ast::Branches::Any);
-            let bound_first = self.f.owner_class_qualname.is_some() && !static_method;
-            let p = u32::from(k) + u32::from(bound_first);
-            if p < 64 {
-                self.summary.offloads_blocking_params |= 1u64 << p;
-            }
-        }
-        self.summary.hide_exec_effects(&hidden);
-        self.summary.declared_hidden = hidden;
     }
 
     /// The tests of a parameter of the function the catalog sets on `effects` of a call of
@@ -16241,9 +16225,14 @@ fn on_every_call(emits: heki_kb::Emits, e: ExecEffectKind) -> bool {
     match emits {
         heki_kb::Emits::Always => true,
         heki_kb::Emits::IfOnDisk => e != ExecEffectKind::BlockingDb,
-        heki_kb::Emits::MayAvoidTheFileSystem => e != ExecEffectKind::BlockingFs,
+        heki_kb::Emits::MayAvoidTheFileSystem => {
+            !matches!(e, ExecEffectKind::BlockingFs | ExecEffectKind::Fs)
+        }
         heki_kb::Emits::UnlessConfiguredOtherwise => false,
-        _ => !matches!(e, ExecEffectKind::BlockingDb | ExecEffectKind::DbQuery),
+        _ => !matches!(
+            e,
+            ExecEffectKind::BlockingDb | ExecEffectKind::DbQuery | ExecEffectKind::Db
+        ),
     }
 }
 

@@ -207,7 +207,7 @@ impl Extractor<'_> {
         param: u8,
         complete: bool,
         by_value: &mut Vec<(heki_kb::ExecEffectKind, crate::InputGuard)>,
-        unconditional: &mut u16,
+        unconditional: &mut u32,
         given: &mut Vec<(heki_kb::ExecEffectKind, u8, crate::ValueTest)>,
     ) {
         by_value.push((

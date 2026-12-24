@@ -48,8 +48,8 @@ pub use contracts::{
     typed_writes,
 };
 pub use eff_rules::{
-    FoldedCount, GuardedView, ROOT_CAUSE_GROUP_THRESHOLD, fold_root_causes,
-    modules_checked_against_options,
+    FoldedCount, GuardedView, ROOT_CAUSE_GROUP_THRESHOLD, boundary_reads_outside,
+    boundary_reports_unresolved, fold_root_causes, modules_checked_against_options,
 };
 pub use gates::{contract_names, contracts_of, entry_contracts, renamed_entry_targets};
 pub use heki_diagnostics::{Certainty, Consequence};

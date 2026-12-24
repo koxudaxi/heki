@@ -712,7 +712,7 @@ impl ProjectIndex {
     /// The shared state `func`'s calls `sites` hand to a callee whose facts running there change
     /// that argument (`helper(CACHE)`, `REGISTRY.add(x)`): the propagation of
     /// `SharedStateFacts::handed`, call by call.
-    fn handed_changes<'s>(
+    pub fn handed_changes<'s>(
         &'s self,
         func: &FuncKey,
         sites: &[&'s CallSite],
@@ -742,30 +742,6 @@ impl ProjectIndex {
             }
         }
         out
-    }
-
-    /// The nearest function, among `start` and the callees whose facts run in it, whose own
-    /// typed writes include one on an object that none of its parameters is and that it does
-    /// not construct: with typed writes left where they are made, its callers do not see it.
-    pub fn first_object_write(
-        &self,
-        calls: &mut CallsByCaller<'_>,
-        start: &FuncKey,
-    ) -> ChangeChain {
-        self.nearest(
-            calls,
-            start,
-            |site, callee| self.delivery(site, callee).is_some(),
-            |key, _| {
-                self.local_summary(key).is_some_and(|local| {
-                    local
-                        .typed_field_write_sites
-                        .own
-                        .iter()
-                        .any(|w| w.obj_params == 0 && !w.fresh)
-                })
-            },
-        )
     }
 
     /// The summary of `func` before propagation (its own body's facts).

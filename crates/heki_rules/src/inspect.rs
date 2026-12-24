@@ -10,14 +10,14 @@ mod text;
 
 pub use text::render_text;
 
-use crate::eff_rules::effect_name;
+use crate::eff_rules::{Purities, PurityFound, effect_name};
 use crate::{ContractRoles, DottedPattern, ModuleUnit, RunTexts, has_glob_syntax};
 use heki_ast::Span;
 use heki_diagnostics::{Diagnostic, RelatedLocation};
 use heki_effect::{
-    AttrKeyPath, Blind, BlindCall, CallHop, CallSite, CallerSite, CallsByCaller, CellChange,
-    EffectSummary, FixtureCaller, FixtureCallers, FuncKey, GuardTest, Need, ParamChange,
-    ProjectDecls, ProjectIndex, RequestedBy, SharedState, SiteRole, Slot, func_qualname, is_stub,
+    AttrKeyPath, CallHop, CallSite, CallerSite, CallsByCaller, CellChange, EffectSummary,
+    FixtureCaller, FixtureCallers, FuncKey, GuardTest, Need, ParamChange, ProjectDecls,
+    ProjectIndex, RequestedBy, SharedState, SiteRole, Slot, func_qualname, is_stub,
 };
 use heki_ir::IrFunction;
 use heki_kb::{EffectiveEcosystemKb, EffectiveSoundnessKb, ExecEffectKind};
@@ -428,7 +428,8 @@ pub struct InspectReport {
     pub raises: Raises,
     /// The modules the function may import when it runs, itself or in the functions its calls
     /// run. An import sets `sys.modules` under the module's name and each package's above it;
-    /// the entries stay after the call. Not an effect: it leaves the purity verdict as it is.
+    /// the entries stay after the call. Not an effect. Only an import by name counts in the purity
+    /// verdict, as a read of the environment.
     pub imports: Imports,
     /// For a method, what the project stores into the containers the attributes of its class's
     /// instances hold, by attribute and part (`heki_effect::slots`): an annotation naming item
@@ -680,14 +681,28 @@ pub struct Purity {
     /// `pure`, `impure`, or `unknown`.
     #[schemars(extend("enum" = ["pure", "impure", "unknown"]))]
     pub verdict: &'static str,
-    /// Why the verdict is `unknown`: `unresolved_calls`, `uncatalogued_calls`, `untracked_writes`, or `no_body`; for `impure`, the evidence found: `effects`, `writes_output`, `starts_processes`, `starts_threads`, `changes_params`, `changes_self`, `writes_objects`, or `changes_globals`.
-    pub because: Vec<&'static str>,
+    /// Why the verdict is `impure` or `unknown`: what an `EFF201` report of an effect boundary with `forbid = ["pure"]` names, the effects first (`net`, `global-state`, `mutates-params`, `reads-environment`), then what heki does not know (`unknown:<library>`, `unresolved-calls`). `no-body` for a function whose body is abstract or only a stub declares.
+    pub because: Vec<String>,
+    /// The calls to each entry of `because` but `no-body`, in the same order.
+    pub evidence: Vec<PurityEvidence>,
     /// The first entry of `unknown_reach`, whatever the verdict.
     pub unknown_at: Option<UnknownAt>,
     /// The functions heki cannot follow.
     pub unknown_reach: UnknownReach,
     /// The assumptions the verdict rests on.
     pub assumes: Vec<&'static str>,
+}
+
+/// Where the function does what an entry of [`Purity::because`] names.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct PurityEvidence {
+    /// The entry of `because`.
+    pub target: String,
+    /// The library function doing it, or the function called whose body does; none when the function's own body does it.
+    pub call: Option<String>,
+    /// The calls from the function to it.
+    pub chain: Vec<Hop>,
 }
 
 /// The functions heki cannot follow (calls it cannot resolve, calls of a library function the
@@ -714,7 +729,7 @@ pub struct UnknownAt {
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct EffectInfo {
-    /// The effect, by its name in the catalogs (`blocking_net`).
+    /// The effect, by its name in the catalogs (`net`, `blocking_net`).
     pub effect: &'static str,
     /// Whether it blocks the event loop.
     pub blocking: bool,
@@ -734,13 +749,13 @@ pub struct EffectInfo {
     pub via_subclasses: Vec<SubclassChain>,
 }
 
-/// A process or a thread the function starts (`heki_effect::starts`).
+/// A process, a thread, or a task the function starts (`heki_effect::starts`).
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct StartInfo {
-    /// `process` (a child process, or a program run in place of this one), `thread`, or
-    /// `thread_or_process` (a worker of a pool that may be either).
-    #[schemars(extend("enum" = ["process", "thread", "thread_or_process"]))]
+    /// `process` (a child process, or a program run in place of this one), `thread`,
+    /// `thread_or_process` (a worker of a pool that may be either), or `task` (of the event loop).
+    #[schemars(extend("enum" = ["process", "thread", "thread_or_process", "task"]))]
     pub party: &'static str,
     /// The library call starting it (`subprocess.Popen`, `threading.Thread.start`).
     pub call: String,
@@ -852,7 +867,7 @@ pub struct TimeoutInfo {
     pub line: u32,
 }
 
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct GuardInfo {
     /// The parameter the test is about.
@@ -874,7 +889,7 @@ pub struct GuardInfo {
     pub holds: bool,
 }
 
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct SubclassChain {
     /// The parameter the subclass's method is called on (`self` for the method's own).
@@ -889,7 +904,7 @@ pub struct SubclassChain {
     pub chain: Vec<Hop>,
 }
 
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct SubclassOf {
     /// The parameter the subclass's method is called on, or its attribute (`self.loader`).
@@ -1191,6 +1206,9 @@ pub struct InspectInputs<'a> {
     pub contracts: &'a ContractRoles<'a>,
     /// Files that could not be read or parsed.
     pub errors: Vec<String>,
+    /// What a `pure` effect boundary finds from each function inspected
+    /// ([`crate::project::Indexed::purities`]).
+    pub purities: &'a Purities,
     /// The tests and fixtures pytest calls the fixture functions of the project for: callers.
     pub fixtures: Option<&'a FixtureCallers<'a>>,
 }
@@ -1206,7 +1224,7 @@ pub struct InspectQuery<'q> {
 
 const ASSUMES: &[&str] = &[
     "standard-library functions outside the ecosystem catalog have no effects",
-    "objects of unknown origin changed in place are not tracked",
+    "a change of an object a library call returns is not seen",
 ];
 const TYPED_WRITES_NEED: &str =
     "an ownership contract, MUT108, MUT112, or MUT120 propagates writes to other objects";
@@ -1539,14 +1557,7 @@ impl<'a, 'i> Inspector<'a, 'i> {
         let reports = reports(b, key, path, query, &callers);
         let shown: Vec<&Diagnostic> = reports.iter().map(|r| &r.diagnostic).collect();
         let contracts = inputs.contracts.of(key, &shown);
-        let purity = purity(
-            b,
-            key,
-            summary,
-            (&effects, &starts),
-            &changes,
-            function.stub,
-        );
+        let purity = purity(b, key, function.stub || summary.is_abstract());
         let registered = self.registered(key, &params);
         let raises = b.raises(summary, &params);
         let imports = b.imports(summary, &params);
@@ -1712,6 +1723,7 @@ impl<'a, 'i> Inspector<'a, 'i> {
             reports: Vec::new(),
             contracts: inputs.contracts,
             errors: Vec::new(),
+            purities: inputs.purities,
             fixtures: None,
         };
         let under = Inspector::new(&scratch_inputs);
@@ -1891,9 +1903,6 @@ fn effects(b: &Builder<'_, '_>, s: &EffectSummary, params: &[String]) -> Vec<Eff
     out
 }
 
-const PARTY_PROCESS: &str = "process";
-const PARTY_THREAD: &str = "thread";
-
 /// The longest text of a value handed a party [`StartValue`] shows.
 const MAX_VALUE_TEXT: usize = 80;
 
@@ -1992,11 +2001,7 @@ fn start_info(
         kept_in: h.kept_in.clone(),
     });
     StartInfo {
-        party: match start.party {
-            heki_kb::Party::Process => PARTY_PROCESS,
-            heki_kb::Party::Thread => PARTY_THREAD,
-            heki_kb::Party::ThreadOrProcess => "thread_or_process",
-        },
+        party: start.party.name(),
         call: start.symbol.clone(),
         direct,
         runs,
@@ -2713,55 +2718,20 @@ fn reports(
     out
 }
 
-fn purity(
-    b: &Builder<'_, '_>,
-    key: &FuncKey,
-    s: &EffectSummary,
-    (effects, starts): (&[EffectInfo], &[StartInfo]),
-    changes: &Changes,
-    stub: bool,
-) -> Purity {
-    let index = b.inputs.index;
-    let self_of_method = |c: &ParamChangeInfo| c.index == 0 && s.owner_class_qualname.is_some();
-    // Impure rests on evidence; it wins over unknown.
-    // A write to the output is no effect of the other kinds, but a function writing one is
-    // not safe to cache or to call twice either.
-    let output = effect_name(ExecEffectKind::Output);
-    let impure: Vec<&'static str> = [
-        ("effects", effects.iter().any(|e| e.effect != output)),
-        ("writes_output", effects.iter().any(|e| e.effect == output)),
-        (
-            "starts_processes",
-            starts.iter().any(|t| t.party != PARTY_THREAD),
-        ),
-        (
-            "starts_threads",
-            starts.iter().any(|t| t.party != PARTY_PROCESS),
-        ),
-        (
-            "changes_params",
-            changes.params.iter().any(|c| !self_of_method(c)),
-        ),
-        (
-            "changes_self",
-            !changes.self_attrs.is_empty()
-                || !changes.invalidates.is_empty()
-                || changes.params.iter().any(self_of_method),
-        ),
-        (
-            "writes_objects",
-            changes.class_attrs.iter().flatten().any(|w| !w.fresh),
-        ),
-        (
-            "changes_globals",
-            s.changes_globals() || !s.changes_cells().is_empty(),
-        ),
-    ]
-    .into_iter()
-    .filter_map(|(reason, holds)| holds.then_some(reason))
-    .collect();
-    let mut calls = b.calls.borrow_mut();
-    let mut unknown = index.unknown_within(&mut calls, key, MAX_UNKNOWN + 1);
+/// Whether the function `key` is pure, by what a `pure` effect boundary finds from it. What a
+/// function without a body of its own (`no_body`) does is unknown, unless the search finds some.
+fn purity(b: &Builder<'_, '_>, key: &FuncKey, no_body: bool) -> Purity {
+    let found = b.inputs.purities.get(key).map(Vec::as_slice);
+    let no_body = no_body || found.is_none();
+    let found = found.unwrap_or_default();
+    // The search enters every function below, so without a call it does not know there is no
+    // function to list.
+    let mut unknown = if no_body || found.iter().any(PurityFound::is_unknown) {
+        let mut calls = b.calls.borrow_mut();
+        (b.inputs.index).unknown_within(&mut calls, key, MAX_UNKNOWN + 1)
+    } else {
+        Vec::new()
+    };
     let truncated = unknown.len() > MAX_UNKNOWN;
     unknown.truncate(MAX_UNKNOWN);
     let unknown_reach = UnknownReach {
@@ -2777,61 +2747,31 @@ fn purity(
         truncated,
     };
     let unknown_at = unknown_reach.entries.first().cloned();
-    if !impure.is_empty() {
-        return Purity {
-            verdict: "impure",
-            because: impure,
-            unknown_at,
-            unknown_reach,
-            assumes: ASSUMES.to_vec(),
-        };
+    let impure = !found.iter().all(PurityFound::is_unknown);
+    // The search reports a body only a stub declares as a call it cannot resolve.
+    let found = if no_body && !impure { &[] } else { found };
+    let mut because: Vec<String> = found.iter().map(|f| f.target.clone()).collect();
+    if no_body && !impure {
+        because.push("no-body".to_owned());
     }
-    let untracked = !index.propagates_typed_writes()
-        && index
-            .first_object_write(&mut calls, key)
-            .changed_in
-            .is_some();
-    // The nearest function heki cannot follow: unresolved calls, calls of a library function
-    // the catalog has no entry for, or a body only a stub declares.
-    let nearest = unknown.first().and_then(|u| u.changed_in.as_ref());
-    let stub_below = nearest.and_then(|k| index.file_of(k)).is_some_and(is_stub);
-    let (unresolved_below, uncatalogued_below) =
-        nearest.map_or((false, false), |k| blind_below(index, k));
-    let because: Vec<&'static str> = [
-        (
-            "unresolved_calls",
-            unknown_at.is_some() && !stub_below && unresolved_below,
-        ),
-        ("uncatalogued_calls", uncatalogued_below),
-        ("untracked_writes", untracked),
-        ("no_body", stub || s.is_abstract() || stub_below),
-    ]
-    .into_iter()
-    .filter_map(|(reason, holds)| holds.then_some(reason))
-    .collect();
     Purity {
-        verdict: if because.is_empty() {
-            "pure"
-        } else {
-            "unknown"
+        verdict: match () {
+            () if impure => "impure",
+            () if because.is_empty() => "pure",
+            () => "unknown",
         },
         because,
+        evidence: (found.iter())
+            .map(|f| PurityEvidence {
+                target: f.target.clone(),
+                call: f.chain.last().map(|hop| hop.callee.clone()),
+                chain: b.hops(&f.chain),
+            })
+            .collect(),
         unknown_at,
         unknown_reach,
         assumes: ASSUMES.to_vec(),
     }
-}
-
-/// Whether heki cannot follow `func`'s own body for a call it cannot resolve (or an A1 hazard),
-/// and whether for a call of a library function the catalog has no entry for.
-fn blind_below(index: &ProjectIndex, func: &FuncKey) -> (bool, bool) {
-    let blind = index
-        .file_of(func)
-        .map_or(&[][..], |path| index.files[path].blind_calls_of(func));
-    let uncatalogued = |c: &BlindCall| matches!(c.blind, Blind::Uncatalogued { .. });
-    let unresolved = index.summary(func).is_some_and(|s| s.unknown_calls)
-        || blind.iter().any(|c| !uncatalogued(c));
-    (unresolved, blind.iter().any(uncatalogued))
 }
 
 #[cfg(test)]

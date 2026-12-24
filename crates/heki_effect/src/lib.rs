@@ -57,6 +57,9 @@ pub mod library_types;
 pub mod locks;
 pub mod one_at_a_time;
 mod only_read;
+mod outside_facts;
+pub use outside_facts::{ChangedObject, EarlierChange, OutsideFacts};
+mod opt_in;
 pub mod raises;
 pub use only_read::{
     AnnotationFacts, AnnotationReads, ContainerParams, LiteralAnnotation, ParamAnnotation,
@@ -672,8 +675,8 @@ pub fn entries_named_by_params(names: &BTreeSet<String>) -> impl Iterator<Item =
 /// instance is the container, and `key` the entry's. No attribute has this name.
 pub const ITEMS_ATTR: &str = "[*]";
 
-pub const fn effect_bit(e: ExecEffectKind) -> u16 {
-    1 << (e as u16)
+pub const fn effect_bit(e: ExecEffectKind) -> u32 {
+    1 << (e as u32)
 }
 
 /// What a method call's receiver tells about the implementations its callees run
@@ -2238,6 +2241,9 @@ pub struct SharedStateFacts {
     /// the receiver, by call: changed when the callee changes that parameter
     /// ([`EffectSummary::changes_argument`]). A local fact.
     pub handed: Vec<HandedState>,
+    /// The changes of objects older than the call that no global of the body holds. A local fact.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier: Vec<EarlierChange>,
 }
 
 impl SharedStateFacts {
@@ -2261,10 +2267,13 @@ impl SharedStateFacts {
         self.new_cells.dedup();
         self.handed.sort();
         self.handed.dedup();
+        self.earlier.sort();
+        self.earlier.dedup();
         self.changed.shrink_to_fit();
         self.cells.shrink_to_fit();
         self.new_cells.shrink_to_fit();
         self.handed.shrink_to_fit();
+        self.earlier.shrink_to_fit();
     }
 }
 
@@ -2965,6 +2974,7 @@ impl EffectSummary {
             for h in &mut f.handed {
                 h.site = Span { start: 0, end: 0 };
             }
+            (f.earlier.iter_mut()).for_each(EarlierChange::without_locations);
         }
         out.param_inplace_sites.clear();
         // Read only by `heki inspect`, never by a rule or a caller's summary.
@@ -3818,7 +3828,7 @@ pub enum CallTarget {
         /// The effects the call has whatever the state and the arguments it does not show
         /// ([`effect_bit`]s; computed with `CallSite::complete`): its entry `emits` them on
         /// every call, and no argument a caller passes in can select a case of it.
-        unconditional: u16,
+        unconditional: u32,
     },
 }
 
@@ -5172,6 +5182,8 @@ pub struct OptInFacts {
     pub locks: bool,
     pub exclusive: bool,
     pub shared_state: bool,
+    /// [`SharedStateFacts::earlier`] (an effect boundary forbidding `global-state`).
+    pub earlier_objects: bool,
     /// [`EffectSummary::must_exec`] and what computes it at call sites.
     pub must_effects: bool,
     /// What `MUT101`'s exact claim reads of a kept value: [`EffectSummary::must_read_self_attrs`],
@@ -5202,6 +5214,9 @@ pub struct OptInFacts {
     /// The writes to the output catalog calls make (`ExecEffectKind::Output`), which
     /// `heki inspect` shows; no rule reads them yet.
     pub output: bool,
+    /// What catalog calls do on any thread ([`ExecEffectKind::CATEGORIES`]), which `heki
+    /// inspect` shows and effect boundaries forbid.
+    pub io: bool,
     /// The starts of processes and threads (`ExecEffectKind::ProcessStart`,
     /// `ExecEffectKind::ThreadStart`, [`EffectSummary::party_starts`]), which `heki inspect`
     /// shows. No rule reads them yet.
@@ -5248,72 +5263,6 @@ pub struct OptInFacts {
     pub environment: bool,
     /// [`EffectSummary::path_changes`] (`EFF125`).
     pub path_changes: bool,
-}
-
-impl OptInFacts {
-    /// Every opt-in fact a rule or `heki inspect` reads. The blind spots and the environment
-    /// reads no contract names, which neither reads, are left out, and so are the registration facts, which summary snapshots do not record,
-    /// and the class owners, which an index holds only for contracts naming owners.
-    pub const ALL: Self = Self {
-        return_origins: true,
-        iterations: true,
-        locks: true,
-        exclusive: true,
-        shared_state: true,
-        must_effects: true,
-        kept_values: true,
-        blind_spots: false,
-        parameter_methods: false,
-        set_order: true,
-        data_values: true,
-        listed_paths: true,
-        call_cycles: true,
-        unawaited_handoffs: true,
-        calls_beyond_sites: true,
-        guarded: true,
-        guards_writes: false,
-        checkpoints: true,
-        output: true,
-        starts: true,
-        waits: true,
-        task_scopes: true,
-        fresh_returns: true,
-        imports: true,
-        only_read: true,
-        suggestions: false,
-        dispatch: false,
-        class_owners: false,
-        raises: true,
-        raise_effects: true,
-        imported_modules: true,
-        slot_classes: true,
-        environment: false,
-        path_changes: true,
-    };
-
-    /// Whether the summaries keep the effect `e` of the catalog calls and declared functions:
-    /// the writes to the output ([`Self::output`]) and the starts ([`Self::starts`]) only while a
-    /// reader of them runs.
-    pub fn keeps(self, e: ExecEffectKind) -> bool {
-        match e {
-            ExecEffectKind::Output => self.output,
-            ExecEffectKind::ProcessStart | ExecEffectKind::ThreadStart => self.starts,
-            _ => true,
-        }
-    }
-
-    /// Whether the call sites carry [`CallSite::complete`] and [`CallSite::on_every_return`]
-    /// (`EFF114` builds its cycles over complete calls; `EFF119`'s scope held through a project
-    /// context manager asks every implementation the call runs to hold it).
-    pub fn site_paths(self) -> bool {
-        self.must_effects || self.kept_values || self.call_cycles || self.task_scopes
-    }
-}
-
-impl Default for OptInFacts {
-    fn default() -> Self {
-        Self::ALL
-    }
 }
 
 /// The local summaries of every module of a project with `contracts`, recording what each read

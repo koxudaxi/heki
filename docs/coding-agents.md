@@ -299,13 +299,11 @@ contracts' reports. Use it only when you want that, and record today's findings 
 first, so that only new ones fail. The [starter recipe](adoption.md#walls-for-a-team-or-a-coding-agent) has the whole file.
 
 A project of any domain can start from three walls: each package entered only through its
-`__init__.py`, process and sleep calls kept in one wrapper module, and a core that neither blocks
-nor reads the clock or a random value through the calls heki tags
-([Values that change from run to run](contracts/effects.md#values-that-change-from-run-to-run)
-lists them and the forms left out, such as `time.localtime()`). Replace `app` and the names with
-yours, and record what already crosses the walls with `heki check --update-baseline`. A baseline
-that exists already refuses the new findings: record them into it with `--record-contract` and
-each wall's name (`heki check --update-baseline --record-contract package-entries
+`__init__.py`, process and sleep calls kept in one wrapper module, and a core of pure functions
+that does I/O through its ports alone ([A pure core](contracts/effects.md#a-pure-core)).
+Replace `app` and the names with yours, and record what already crosses the walls with
+`heki check --update-baseline`. A baseline that exists already refuses the new findings: record
+them into it with `--record-contract` and each wall's name (`heki check --update-baseline --record-contract package-entries
 --record-contract process-and-sleep --record-contract core-is-pure`,
 [Ratchet baselines](adoption.md#ratchet-baselines)).
 
@@ -328,7 +326,9 @@ message = "run commands with app.system.run_command() and wait with app.system.w
 [[effect-boundaries]]
 name = "core-is-pure"
 scopes = ["app.core.*"]
-forbid = ["blocking", "nondeterminism"]
+exclude = ["app.core.ports"]
+forbid = ["pure"]
+allow-calls = ["app.core.ports.*"]
 message = "pass the time and the data in as arguments: app.core computes, its callers do the I/O"
 ```
 
@@ -342,10 +342,13 @@ message = "pass the time and the data in as arguments: app.core computes, its ca
   ([How contracts apply](contracts/advanced.md#how-contracts-apply)). A legacy
   API goes into a contract the same way, with its replacement in the `message`
   ([Stop new calls of a legacy API](adoption.md#stop-new-calls-of-a-legacy-api)).
-- `blocking` covers the network, the database, files, subprocesses, lock waits, and `sleep`, and
-  `nondeterminism` the clock and random values ([`effect-boundaries`](contracts/effects.md#effect-boundaries)).
-  A core function that calls `app.system.wait()` is still reported: `call-owners` decides who
-  may call `time.sleep`, and the boundary what the core may reach.
+- `pure` covers I/O of every kind, awaited or not, starting a thread, a process or a task,
+  changing a parameter or a global, reading the environment, the clock or a random value, and the
+  calls heki cannot follow ([the tokens](contracts/effects.md#effect-boundaries)).
+  `app.core.ports` holds the protocols of the core, whose implementations live outside it. A
+  project that is not there yet starts with `forbid = ["io"]`, which leaves out the calls heki
+  does not know. A core function that calls `app.system.wait()` is still reported: `call-owners`
+  decides who may call `time.sleep`, and the boundary what the core may reach.
 
 ### Keep the walls thin
 
@@ -691,7 +694,7 @@ $ printf '%s\n' app.users.load_user 'app.orders.*' | heki inspect - --output-for
 | `imports` | the modules it may import when it runs, itself or in the functions its calls run: an `import` statement in a function body, and a call the [catalog](configuration.md#ecosystem-knowledge-toolhekiecosystem) lists as importing a module by name (`importlib.import_module`, `__import__`), each with the shortest call chain. `module` names the module, or the start of its name and `*` where the code fixes only that (`pkg.plugins.*` of `f"pkg.plugins.{name}"`). `param` names the parameter whose value names it instead, which each call decides: a caller passing a string constant names the module, one passing its own parameter hands it on. A module whose name heki cannot tell has neither. `keys` lists the keys of `sys.modules` the import sets, the module's name and each package's above it, top-level first, each but the first also bound as an attribute of the one before it. `by` is the import (`import` for a statement), `at` its place, and `chain` the calls to the function holding it. A `from` import lists the package it names, not a submodule it may load. An import under `if TYPE_CHECKING:` or in a module body, and a call that runs in a worker, are not listed. `more` says it may import more: past 16 modules, or in a call cycle past its pass limit. Not an effect and no reason for `impure`. Opt-in: computed only for `heki inspect` and the language server |
 | `slots` | for a method, what the project stores into the containers the attributes of its class's instances hold, by attribute and part (`items` of a list, deque or set, `values` of a dict, or the value under one string-literal key), with the classes stored and the place of each store; no classes when a store adds a value heki gives no class, or more than 3 classes. An annotation naming item types (`list[Any]`) does not hide the stores. Absent for none. Opt-in: computed only for `heki inspect` and `heki recommend` |
 | `patches` | the function's own calls of library rows that change state a test or a scope undoes later (`monkeypatch.setattr`, `delitem`, `setenv`, `syspath_prepend`, `chdir`, `context()`), each with the call, its place, what it changes (`target`, and `key` when the call spells it as a string), `undo` (`old-value`: the old value, or its absence, is recorded whatever it was; `if-present`: recorded only when the name is present, so a delete of an absent name with `raising=False` (`raising_false`) records nothing and what code adds under that name afterwards stays; `whole`: the whole container is restored; `scope`: every call on the object the block yields is undone when it exits). Absent for none |
-| `purity` | `pure`, `impure` with the reasons (`starts_processes` and `starts_threads` among them), or `unknown` with the reasons. Whatever the verdict, the functions below it whose calls heki cannot resolve, nearest first, each with the call chain to it, and what the verdict assumes |
+| `purity` | `pure`, `impure` or `unknown`. `because` holds the reasons in the words of an [`effect-boundaries`](contracts/effects.md#a-pure-core) contract with `forbid = ["pure"]`: `net`, `global-state`, `mutates-params`, `reads-environment`, `nondeterminism`, then what heki does not know, `unknown:<library>` and `unresolved-calls`. `evidence` has the call (`call`) and the call chain (`chain`) to each of them (`target`). `no-body` stands alone, for an abstract function or one only a stub declares. Whatever the verdict, the functions below it whose calls heki cannot resolve, nearest first, each with the call chain to it, and what the verdict assumes |
 | `callees` | the project functions its calls run, in the order of the calls, each with the place of the call and `candidates`, how many functions the call may run (1: heki resolved it to that function alone. A call of a method subclasses override lists each of them). Calls heki cannot resolve and library calls are not in it (`purity.unknown_reach`, `effects`) |
 | `callers` | who calls it, whether in a loop. For a pytest fixture, also the tests and fixtures pytest calls it for (`fixture`: the name they request, and `by` a `parameter`, a `usefixtures` mark, or an `autouse` fixture in their scope), as pytest looks the names up from each test, the fixtures' too. With `--callers`, transitively |
 | `reports` | what `heki check` reports in it. With `--callers`, also above it |
@@ -714,11 +717,17 @@ $ printf '%s\n' app.users.load_user 'app.orders.*' | heki inspect - --output-for
   ambiguous). A name that names no single function takes its place in the array as the error
   object it prints alone, the others are still reported, and the exit code is 2. No names give
   an empty array.
-- `pure` means heki found no effect and no change of an input or of shared state, and resolved
-  every call below. Standard-library functions the
+- `pure` means that a [`pure` effect boundary](contracts/effects.md#a-pure-core) around the
+  function would report nothing: heki found no I/O, no start of a thread, a process or a task, no
+  change of an input or of state from before the call, and no read of the environment, the clock
+  or a random value, and resolved every call below. The verdict and the boundary are one search.
+  Neither reads the guards of a callee, so a function that hands a callee an `io.StringIO` is
+  `impure` when the callee opens a file for a path. `effects` leaves that call out.
+- Standard-library functions that the
   [catalog](configuration.md#ecosystem-knowledge-toolhekiecosystem) does not list count as having
-  no effects. A call of another library's function the catalog does not list leaves the verdict
-  `unknown` (`uncatalogued_calls`), in the function and in every caller it runs in.
+  no effects, but for those of a module that does I/O. A call of one of these, or of another
+  library's function the catalog does not list, leaves the verdict `unknown`
+  (`unknown:<library>`), in the function and in every caller it runs in.
 - Constructing an object changes no existing one: `changes.class_attrs` marks the writes of an
   object under construction `fresh`, and the text form leaves them out. Such an object is one the
   function allocates and fills, or the `self` of a class's own initialization, written by the

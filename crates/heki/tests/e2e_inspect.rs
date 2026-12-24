@@ -223,11 +223,11 @@ fn a_stub_and_conditional_definitions() {
     let g = report(&p, "only.g");
     assert_eq!(g["function"]["stub"], true);
     assert_eq!(g["purity"]["verdict"], "unknown");
-    assert_eq!(strings(&g["purity"]["because"]), ["no_body"]);
+    assert_eq!(strings(&g["purity"]["because"]), ["no-body"]);
     // A call into a body only a stub declares: unknown, not pure.
     let stubbed = report(&p, "wrap.stubbed");
     assert_eq!(stubbed["purity"]["verdict"], "unknown");
-    assert_eq!(strings(&stubbed["purity"]["because"]), ["no_body"]);
+    assert_eq!(strings(&stubbed["purity"]["because"]), ["unresolved-calls"]);
     assert_eq!(stubbed["purity"]["unknown_at"]["fqn"], "only.g");
     // The `.py` implementation next to a stub is a known body.
     assert_eq!(report(&p, "wrap.known")["purity"]["verdict"], "pure");
@@ -532,7 +532,7 @@ fn a_parameter_change_chain_is_the_one_mut110_reports() {
     assert_eq!(relay["changes"]["params"][0]["at"]["line"], 13);
     assert_eq!(
         relay["purity"]["because"],
-        serde_json::json!(["changes_params"])
+        serde_json::json!(["mutates-params", "unresolved-calls"])
     );
     // With `--callers`, the report of the caller whose chain runs through the function.
     let r = report_with(&p, &["helper", "--callers"]);
@@ -724,7 +724,7 @@ fn effects_say_when_they_run_and_what_they_need() {
     assert_eq!(effect(&lazy, "blocking_net")["runs"], "result_iterated");
     assert_eq!(
         lazy["returns"]["iterated_effects"],
-        serde_json::json!(["blocking_net", "unpooled_client_alloc"])
+        serde_json::json!(["blocking_net", "unpooled_client_alloc", "net"])
     );
     let work = report(&p, "work");
     assert_eq!(
@@ -766,7 +766,7 @@ fn changes_of_self_through_calls_and_handed_attributes() {
     assert_eq!(remember["changes"]["self_attrs"][0]["direct"], true);
     assert_eq!(
         remember["purity"]["because"],
-        serde_json::json!(["changes_self"])
+        serde_json::json!(["mutates-params"])
     );
     let forget = report(&p, "Store.forget");
     assert_eq!(
@@ -775,7 +775,7 @@ fn changes_of_self_through_calls_and_handed_attributes() {
     );
     assert_eq!(
         forget["purity"]["because"],
-        serde_json::json!(["changes_self"])
+        serde_json::json!(["mutates-params"])
     );
     // A function removes the entries of the instance it is handed, here under the name its
     // parameter takes, which only a call names.
@@ -964,7 +964,7 @@ fn shared_state_handed_to_callees_and_merged_and_at_import() {
     assert_eq!(cache["at"]["line"], 24);
     assert_eq!(
         update["purity"]["because"],
-        serde_json::json!(["changes_globals"])
+        serde_json::json!(["global-state", "unresolved-calls"])
     );
     // A module-level object whose method changes `self`.
     let register = report(&p, "m.register");
@@ -1133,7 +1133,7 @@ fn a_default_naming_a_module_global_is_handed_where_the_call_leaves_it() {
         [(10, "pkg.m.via_default".to_owned())]
     );
     assert_eq!(global["at"]["line"], 6);
-    assert_eq!(r["purity"]["because"], json!(["changes_globals"]));
+    assert_eq!(r["purity"]["because"], json!(["global-state"]));
     // Passed explicitly, as before; an unpacking may leave it to the default.
     for symbol in ["pkg.m.caller_explicit", "pkg.m.caller_unpacked"] {
         assert_eq!(changed(symbol).0, ["_reported"], "{symbol}");
@@ -1182,7 +1182,7 @@ fn facts_the_configuration_does_not_compute_are_null() {
         selected["changes"]["class_attrs"],
         serde_json::json!([{"class": "m.Model", "attr": "name", "kind": "direct_attr", "fresh": false}])
     );
-    assert!(strings(&selected["purity"]["because"]).contains(&"writes_objects".to_owned()));
+    assert_eq!(strings(&selected["purity"]["because"]), ["mutates-params"]);
     p.write(
         "pyproject.toml",
         "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"names\"\ntargets = [\"Model.name\"]\nallowed-writers = [\"set_name\"]\n",
@@ -1243,12 +1243,11 @@ fn an_initializer_and_its_helpers_write_the_object_it_constructs() {
         [("members".to_owned(), true), ("optional".to_owned(), true)]
     );
     assert_eq!(constructs["purity"]["verdict"], "pure");
-    let init = r("Node.__init__");
-    assert_eq!(strings(&init["purity"]["because"]), ["changes_self"]);
+    assert_eq!(r("Node.__init__")["purity"]["verdict"], "pure");
     for writer in ["relinks", "Node.relink", "link_all"] {
         let w = r(writer);
         assert_eq!(attrs(&w), [("optional".to_owned(), false)], "{writer}");
-        assert!(strings(&w["purity"]["because"]).contains(&"writes_objects".to_owned()));
+        assert_eq!(strings(&w["purity"]["because"]), ["mutates-params"]);
     }
     let (code, out, err) = p.heki(&["inspect", "constructs", "--extend-select", "MUT112"]);
     assert_eq!(code, 0, "{err}");
@@ -1281,7 +1280,7 @@ fn purity_rests_on_evidence_and_says_what_is_unknown() {
     assert_eq!(top["purity"]["verdict"], "unknown");
     assert_eq!(
         top["purity"]["because"],
-        serde_json::json!(["unresolved_calls"])
+        serde_json::json!(["unresolved-calls"])
     );
     assert_eq!(top["purity"]["unknown_at"]["fqn"], "m.bottom");
     assert_eq!(
@@ -1291,14 +1290,11 @@ fn purity_rests_on_evidence_and_says_what_is_unknown() {
     assert_eq!(report(&p, "run")["purity"]["verdict"], "unknown");
     // The generator is created and dropped: its body never runs.
     assert_eq!(report(&p, "creates")["purity"]["verdict"], "pure");
-    let touch = report(&p, "touch");
-    assert_eq!(
-        touch["purity"]["because"],
-        serde_json::json!(["untracked_writes"])
-    );
+    // The object it changes is one the call made.
+    assert_eq!(report(&p, "touch")["purity"]["verdict"], "pure");
     assert_eq!(
         report(&p, "Shape.area")["purity"]["because"],
-        serde_json::json!(["no_body"])
+        serde_json::json!(["no-body"])
     );
     assert_eq!(report(&p, "Shape.area")["function"]["abstract"], true);
     let assumes = strings(&top["purity"]["assumes"]);
@@ -1308,7 +1304,31 @@ fn purity_rests_on_evidence_and_says_what_is_unknown() {
     assert_eq!(load["purity"]["verdict"], "impure");
     assert_eq!(
         load["purity"]["because"],
-        serde_json::json!(["effects", "changes_self", "changes_globals"])
+        serde_json::json!(["global-state", "sleep", "net", "mutates-params"])
+    );
+    // The call each stands on, none for a change the body itself makes.
+    let evidence: Vec<_> = (load["purity"]["evidence"].as_array().unwrap().iter())
+        .map(|e| {
+            let lines = hops(&e["chain"]).into_iter().map(|(line, _)| line);
+            (
+                e["target"].as_str().unwrap(),
+                e["call"].as_str(),
+                lines.collect::<Vec<_>>(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        evidence,
+        [
+            ("global-state", None, vec![]),
+            ("sleep", Some("time.sleep"), vec![15, 34]),
+            ("net", Some("requests.get"), vec![15, 35]),
+            (
+                "mutates-params",
+                Some("pkg.users.Loader._remember"),
+                vec![14]
+            ),
+        ]
     );
     assert_eq!(report(&users, "pure")["purity"]["verdict"], "pure");
 }
@@ -1327,14 +1347,14 @@ fn purity_is_unknown_below_a_library_call_the_catalog_does_not_list() {
     assert_eq!(named["purity"]["verdict"], "unknown");
     assert_eq!(
         named["purity"]["because"],
-        serde_json::json!(["uncatalogued_calls"])
+        serde_json::json!(["unknown:vendor"])
     );
     assert_eq!(named["purity"]["unknown_at"]["fqn"], "m.named");
     let caller = report(&p, "caller");
     assert_eq!(caller["purity"]["verdict"], "unknown");
     assert_eq!(
         caller["purity"]["because"],
-        serde_json::json!(["uncatalogued_calls"])
+        serde_json::json!(["unknown:vendor"])
     );
     assert_eq!(
         hops(&caller["purity"]["unknown_at"]["chain"]),
@@ -1342,11 +1362,11 @@ fn purity_is_unknown_below_a_library_call_the_catalog_does_not_list() {
     );
     assert_eq!(
         report(&p, "unlisted")["purity"]["because"],
-        serde_json::json!(["uncatalogued_calls"])
+        serde_json::json!(["unknown:requests"])
     );
     assert_eq!(
         report(&p, "both")["purity"]["because"],
-        serde_json::json!(["unresolved_calls", "uncatalogued_calls"])
+        serde_json::json!(["unknown:vendor", "unresolved-calls"])
     );
 }
 
@@ -1435,7 +1455,7 @@ fn calls_on_values_whose_type_says_nothing_are_unresolved() {
         assert_eq!(purity["verdict"], "unknown", "{name}: {purity:#}");
         assert_eq!(
             purity["because"],
-            serde_json::json!(["unresolved_calls"]),
+            serde_json::json!(["unresolved-calls"]),
             "{name}"
         );
         assert_eq!(purity["unknown_at"]["fqn"], format!("m.{name}"), "{name}");
@@ -1446,7 +1466,7 @@ fn calls_on_values_whose_type_says_nothing_are_unresolved() {
     // Builtins called with such a value are known: `print` writes to the output.
     let known = report(&p, "known");
     assert_eq!(known["purity"]["verdict"], "impure", "{known:#}");
-    assert_eq!(known["purity"]["because"], json!(["writes_output"]));
+    assert_eq!(known["purity"]["because"], json!(["output"]));
 }
 
 /// Methods called on constants, on locals and module names bound only to constants, and the
@@ -1528,7 +1548,7 @@ fn methods_of_constants_are_their_builtin_class_methods() {
     // A local a constant binds on one path only has no class on the other.
     let purity = &report(&p, "constant_or_unknown")["purity"];
     assert_eq!(purity["verdict"], "unknown", "{purity:#}");
-    assert_eq!(purity["because"], serde_json::json!(["unresolved_calls"]));
+    assert_eq!(purity["because"], serde_json::json!(["unresolved-calls"]));
 }
 
 /// A dispatch through a table heki does not resolve (another function adds to it), in functions
@@ -1594,7 +1614,10 @@ fn unresolved_calls_in_reach_are_named_whatever_the_verdict() {
     // A function that writes is impure, and still names the call heki cannot follow.
     let writes = &report(&p, "writes_and_dispatches")["purity"];
     assert_eq!(writes["verdict"], "impure");
-    assert_eq!(writes["because"], serde_json::json!(["changes_params"]));
+    assert_eq!(
+        writes["because"],
+        serde_json::json!(["mutates-params", "unresolved-calls"])
+    );
     assert_eq!(writes["unknown_at"]["fqn"], "m.writes_and_dispatches");
     assert_eq!(writes["unknown_at"]["chain"], serde_json::json!([]));
     // So does every caller, with the chain down to it.
@@ -1626,7 +1649,7 @@ fn unresolved_calls_in_reach_are_named_whatever_the_verdict() {
     assert_eq!(code, 0, "{err}");
     assert!(
         out.contains(
-            "  impure: changes_params\n  cannot follow\n    vague            m.py:40 m.vague\n    only_dispatches  m.py:39 m.calls_one_that_dispatches -> m.py:31 m.only_dispatches\n"
+            "  impure: mutates-params, unresolved-calls\n    mutates-params  m.py:39 m.calls_one_that_dispatches\n  cannot follow\n    vague            m.py:40 m.vague\n    only_dispatches  m.py:39 m.calls_one_that_dispatches -> m.py:31 m.only_dispatches\n"
         ),
         "{out}"
     );
@@ -3196,11 +3219,14 @@ fn the_text_form_has_one_line_per_fact() {
     let expected = "\
 Loader.load  (pkg.users)
   pkg/users.py:11-15  method
-  impure: effects, changes_self, changes_globals
-  assumes: standard-library functions outside the ecosystem catalog have no effects; objects of unknown origin changed in place are not tracked
+  impure: global-state, sleep, net, mutates-params
+    sleep           pkg/users.py:15 users.fetch -> pkg/users.py:34 time.sleep
+    net             pkg/users.py:15 users.fetch -> pkg/users.py:35 requests.get
+    mutates-params  pkg/users.py:14 Loader._remember
+  assumes: standard-library functions outside the ecosystem catalog have no effects; a change of an object a library call returns is not seen
 
 effects
-  blocking_net (called), 2 calls down, whenever it runs
+  net (blocking) (called), 2 calls down, whenever it runs
     pkg/users.py:15     users.fetch
     pkg/users.py:35     requests.get
   sleep (called), 2 calls down, whenever it runs
@@ -3816,7 +3842,7 @@ fn the_text_form_shows_every_kind_of_fact() {
         assert!(flat(out).contains(&flat(line)), "`{line}` not in:\n{out}");
     };
     let maybe = text("facts.maybe", &[]);
-    has(&maybe, "blocking_net (called), directly, only when live");
+    has(&maybe, "net (blocking) (called), directly, only when live");
     has(&text("m.nothing_unless", &[]), "only when x is None");
     has(&text("m.only_for", &[]), "only when isinstance(x, m.A)");
     has(&text("m.only_with", &[]), "only when hasattr(x, \"url\")");
@@ -3869,7 +3895,10 @@ fn the_text_form_shows_every_kind_of_fact() {
     let unknown = text("facts.Mixin.execute", &[]);
     has(&unknown, "  pure");
     let top = text("m.chaiclassless", &[]);
-    has(&top, "impure: effects");
+    has(
+        &top,
+        "impure: net\n    net  m.py:65 m.chain3 -> ... -> m.py:77 requests.get\n",
+    );
     let owned = Project::new("inspect_text_owned");
     owned
         .write("pyproject.toml", CONTRACTS)
@@ -3905,7 +3934,7 @@ fn the_text_form_shows_every_kind_of_fact() {
     let (_, out, _) = users.heki(&["inspect", "--heuristic", "pkg.calls.vague"]);
     has(
         &out,
-        "  unknown: unresolved_calls\n  cannot follow\n    vague  itself\n",
+        "  unknown: unresolved-calls\n  cannot follow\n    vague  itself\n",
     );
     let (_, out, _) = users.heki(&["inspect", "--heuristic", "fetch", "--callers"]);
     has(&out, "  calls.far  pkg/calls.py:5  (return)");
@@ -5602,7 +5631,7 @@ fn a_write_to_the_output_makes_the_function_impure() {
     ] {
         let r = report(&p, symbol);
         assert_eq!(r["purity"]["verdict"], "impure", "{symbol}: {r:#}");
-        assert_eq!(r["purity"]["because"], json!(["writes_output"]), "{symbol}");
+        assert_eq!(r["purity"]["because"], json!(["output"]), "{symbol}");
         let effects = r["effects"].as_array().unwrap();
         assert_eq!(effects.len(), 1, "{symbol}: {r:#}");
         assert_eq!(effects[0]["effect"], "output", "{symbol}");
@@ -5620,7 +5649,7 @@ fn a_write_to_the_output_makes_the_function_impure() {
     let r = report(&p, "m.counts_and_prints");
     assert_eq!(
         r["purity"]["because"],
-        json!(["writes_output", "changes_globals"]),
+        json!(["global-state", "output"]),
         "{r:#}"
     );
     // heki check reports none of them.
@@ -5773,7 +5802,7 @@ fn imported(v: &Value) -> Vec<String> {
 
 /// The modules a function may import when it runs: its own `import` statements and calls
 /// importing by name, and those of the functions its calls run, a module a parameter names as
-/// each call passes it. Neither an effect nor a reason for `impure`.
+/// each call passes it. No effect. An import by name reads what is installed.
 #[test]
 fn imports_list_the_modules_a_function_and_its_calls_import() {
     let p = Project::new("inspect_imported_modules");
@@ -5788,7 +5817,11 @@ fn imports_list_the_modules_a_function_and_its_calls_import() {
         ["<name> by importlib.import_module at pkg/run.py:11 [] "]
     );
     assert_eq!(load["imports"]["more"], json!(false));
-    assert_eq!(load["purity"]["verdict"], json!("pure"), "{load:#}");
+    assert_eq!(
+        load["purity"]["because"],
+        json!(["reads-environment"]),
+        "{load:#}"
+    );
     assert_eq!(load["effects"], json!([]));
     assert_eq!(
         imported(&report(&p, "pkg.run.load_plugin")),
@@ -6070,10 +6103,11 @@ fn a_started_process_or_thread_makes_the_function_impure() {
     assert_eq!(r["purity"]["verdict"], "impure", "{r:#}");
     assert_eq!(
         r["purity"]["because"],
-        json!(["starts_processes", "starts_threads"]),
+        json!(["thread_start", "subprocess"]),
         "{r:#}"
     );
-    assert!(r["effects"].as_array().unwrap().is_empty(), "{r:#}");
+    assert_eq!(r["effects"].as_array().unwrap().len(), 1, "{r:#}");
+    assert_eq!(effect(&r, "subprocess")["blocking"], false);
     let starts = &r["starts"];
     assert_eq!(
         starts[0],
@@ -6113,7 +6147,7 @@ fn a_started_process_or_thread_makes_the_function_impure() {
     let r = report(&p, "m.watch");
     assert_eq!(
         r["purity"]["because"],
-        json!(["starts_processes", "starts_threads"]),
+        json!(["thread_start", "subprocess"]),
         "{r:#}"
     );
     assert_eq!(
@@ -6141,11 +6175,7 @@ fn a_started_process_or_thread_makes_the_function_impure() {
     );
     // A call waiting for its process hands it the parameters.
     let r = report(&p, "m.run_in");
-    assert_eq!(
-        r["purity"]["because"],
-        json!(["effects", "starts_processes"]),
-        "{r:#}"
-    );
+    assert_eq!(r["purity"]["because"], json!(["subprocess"]), "{r:#}");
     let t = &r["starts"][0];
     assert_eq!(
         (&t["argv"], &t["cwd"], &t["env"], &t["waits"], &t["handle"]),
@@ -6237,11 +6267,11 @@ fn a_started_process_or_thread_makes_the_function_impure() {
         json!({"text": "work", "params": ["work"]}),
         "{r:#}"
     );
-    // A pool that may run threads or processes may start either.
+    // A pool that may run threads or processes may start either, and what it runs is a parameter.
     let r = report(&p, "m.either");
     assert_eq!(
         r["purity"]["because"],
-        json!(["starts_processes", "starts_threads"]),
+        json!(["thread_start", "unresolved-calls"]),
         "{r:#}"
     );
     assert_eq!(r["starts"][0]["party"], "thread_or_process", "{r:#}");
@@ -6255,10 +6285,11 @@ fn a_started_process_or_thread_makes_the_function_impure() {
             "{symbol}: {r:#}"
         );
     }
-    // A coroutine not awaited here starts nothing yet.
-    for symbol in ["m.adds", "m.spawn_later"] {
+    // A coroutine not awaited here starts nothing yet, and what its library call does counts at
+    // the call: a caller may await it.
+    for (symbol, verdict) in [("m.adds", "pure"), ("m.spawn_later", "impure")] {
         let r = report(&p, symbol);
-        assert_eq!(r["purity"]["verdict"], "pure", "{symbol}: {r:#}");
+        assert_eq!(r["purity"]["verdict"], verdict, "{symbol}: {r:#}");
         assert!(
             r["starts"].as_array().unwrap().is_empty(),
             "{symbol}: {r:#}"

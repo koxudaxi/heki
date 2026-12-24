@@ -8,6 +8,7 @@
 //! - Call-chain hops become `DiagnosticRelatedInformation`; `OPT` edits become `quickfix` /
 //!   `refactor.rewrite.heki` code actions; every diagnostic offers `# heki: ignore[CODE]`.
 
+mod contract_reach;
 pub mod convert;
 pub mod engine;
 mod pending;

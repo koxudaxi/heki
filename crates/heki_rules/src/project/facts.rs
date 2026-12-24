@@ -1,10 +1,12 @@
 //! Which facts the index of a run holds.
 
 use crate::contract_view::sites::reporting_unresolved;
+use crate::eff_rules::{Forbidden, with_pure_boundary};
 use crate::{RuleConfigError, RuleSelection, SummarySnapshot};
 use heki_effect::{Contracts, OptInFacts, TypedWrites};
 use heki_env::HekiConfig;
 use heki_kb::EffectiveEcosystemKb;
+use std::borrow::Cow;
 use std::sync::Arc;
 
 /// Which facts an index holds besides those the selected rules read.
@@ -15,8 +17,11 @@ pub enum Facts {
     /// Those of [`Self::Check`], with the places no contract can tie, whatever its `unresolved`
     /// says: `heki inspect --contracts`.
     Contracts,
-    /// Also what `heki inspect` shows ([`crate::inspect_facts`]): `heki inspect` and the language
-    /// server.
+    /// Also what `heki inspect` shows but its purity verdict ([`crate::inspect_facts`]): the
+    /// language server.
+    Editor,
+    /// Also what a `pure` effect boundary reads, whose search the purity verdict is
+    /// ([`super::Indexed::purities`]): `heki inspect`.
     Inspect,
     /// Also what `heki recommend` reads ([`crate::recommend_facts`]).
     Recommend,
@@ -50,21 +55,28 @@ impl IndexFacts {
     ) -> Result<Self, RuleConfigError> {
         let reporting = (facts == Facts::Contracts).then(|| reporting_unresolved(config));
         let config = reporting.as_ref().unwrap_or(config);
+        // The purity verdict judges a boundary the configuration does not hold.
+        let pure = facts == Facts::Inspect;
+        let judged = if pure {
+            Cow::Owned(with_pure_boundary(config))
+        } else {
+            Cow::Borrowed(config)
+        };
         let mut opt_in = match facts {
             Facts::Check | Facts::Contracts | Facts::Project => crate::opt_in_facts(selection),
-            Facts::Inspect => crate::inspect_facts(selection),
+            Facts::Editor | Facts::Inspect => crate::inspect_facts(selection),
             Facts::Recommend => crate::recommend_facts(selection),
             Facts::Imports => crate::import_facts(selection),
         };
-        // The calls an effect boundary reporting what it cannot judge names (`EFF201`).
-        opt_in.blind_spots |= selection.is_enabled("EFF201")
-            && config
-                .effect_boundaries
-                .iter()
-                .any(|b| b.unresolved.as_deref() == Some("report"));
+        // What the effect boundaries judge besides what every check computes (`EFF201`).
+        let boundaries = pure || selection.is_enabled("EFF201");
+        if boundaries {
+            for forbidden in Forbidden::of_boundaries(&judged) {
+                forbidden.turn_on(&mut opt_in);
+            }
+        }
         // A scope can supply a method's receiver even when the boundary skips unknown calls.
-        opt_in.parameter_methods =
-            selection.is_enabled("EFF201") && !config.effect_boundaries.is_empty();
+        opt_in.parameter_methods = boundaries && !judged.effect_boundaries.is_empty();
         // What a run says of its contracts reads the import facts of every file: `IMP201` and
         // `IMP202`, the entries that name a library no file imports, and the imported files it
         // leaves out. `IMP107` reads them for the modules the snapshot records and the project
@@ -78,6 +90,7 @@ impl IndexFacts {
         opt_in.class_owners |= matches!(facts, Facts::Recommend)
             || crate::declares_ownership(config)
             || !config.call_owners.is_empty()
+            || pure
             || crate::eff_rules::judges_effect_boundaries(config, selection);
 
         // The census of `heki recommend` reads the writes private helpers hand their callers.
@@ -87,7 +100,7 @@ impl IndexFacts {
         };
         let contracts = match facts {
             Facts::Project => Some(crate::contracts::observing_contracts(config, kb)?),
-            _ => crate::summary_contracts(config, kb)?,
+            _ => crate::summary_contracts(&judged, kb)?,
         };
         Ok(Self {
             contracts,

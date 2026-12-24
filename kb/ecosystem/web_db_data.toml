@@ -7,12 +7,12 @@
 # - An async API (a coroutine function, or a method returning an awaitable or an async context
 #   manager) is `async_safe` and never carries a blocking effect: it is often called without a
 #   direct `await` (`async with`, `asyncio.gather`, `asyncio.wait_for`), where the `is_awaited`
-#   filter does not apply. Its loop-sensitive effects (`db_query`, `unpooled_client_alloc`) stay
-#   for `EFF102` / `EFF103`.
+#   filter does not apply. It names its category (`effects = ["net"]`, see stdlib.toml), and its
+#   loop-sensitive effects (`db_query`, `unpooled_client_alloc`) stay for `EFF102` / `EFF103`.
 # - A constructor or factory that does no I/O until the client is used (`redis.Redis`,
 #   `pymongo.MongoClient`, `sqlalchemy.create_engine`) carries only `unpooled_client_alloc`; the
 #   calls that do the I/O carry the blocking effects. Methods that only build an object
-#   (`Redis.pipeline`, lazy `QuerySet.filter`, `Session.query`) carry no effect, only a
+#   (`Redis.pipeline`, lazy `QuerySet.filter`, `Session.query`) have `effects = []` and a
 #   `return_type`. Iterating an object (`for row in query:`, a comprehension) runs its class's
 #   `__iter__` entry, where the catalog has one (`sqlalchemy.orm.Query.__iter__`).
 # - `db_query` marks one statement sent to the database and waited for (what `EFF103` counts).
@@ -34,7 +34,7 @@ opaque_packages = [
     "anthropic", "google", "polars", "torch", "psutil", "fsspec", "xinference_client", "supabase",
     "postgrest", "curl_cffi", "playwright", "loguru", "rich", "async_timeout", "pydantic_ai", "mcp", "trio_websocket",
     "orjson", "langchain_core", "litellm", "huggingface_hub", "apscheduler", "telegram", "langgraph",
-    "watchfiles", "model2vec",
+    "watchfiles", "model2vec", "aiofiles", "aiosqlite",
 ]
 
 # --- Offloads blocking work (argument index of the offloaded callable) ---
@@ -146,6 +146,7 @@ opaque_to_layer3 = true
 # receiver's fields, the entries of `update` set over them without validation.
 [[entries]]
 symbol = "pydantic.BaseModel.model_copy"
+effects = []
 copy_sanitizer = "shallow"
 builds_receiver = { param = "update" }
 opaque_to_layer3 = true
@@ -154,17 +155,20 @@ opaque_to_layer3 = true
 # new string; they change nothing.
 [[entries]]
 symbol = "pydantic.BaseModel.model_dump"
+effects = []
 return_type = "builtins.dict"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pydantic.BaseModel.model_dump_json"
+effects = []
 return_type = "builtins.str"
 opaque_to_layer3 = true
 
 # `BaseModel.__copy__` creates an instance with a new field dictionary holding the same values.
 [[entries]]
 symbol = "pydantic.BaseModel.__copy__"
+effects = []
 copy_sanitizer = "shallow"
 opaque_to_layer3 = true
 
@@ -172,6 +176,7 @@ opaque_to_layer3 = true
 # `__dict__` (its fields), its extra values, and its private attributes.
 [[entries]]
 symbol = "pydantic.BaseModel.__deepcopy__"
+effects = []
 copy_sanitizer = "deep"
 opaque_to_layer3 = true
 
@@ -186,11 +191,13 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pydantic.BaseModel.__setattr__"
+effects = []
 stores_on_instance = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pydantic.BaseModel.__delattr__"
+effects = []
 stores_on_instance = true
 opaque_to_layer3 = true
 
@@ -203,6 +210,7 @@ opaque_to_layer3 = true
 [[entries]]
 symbol = "pydantic.BaseModel"
 aliases = ["pydantic.main.BaseModel"]
+effects = []
 keeps_hashable_defaults = true
 opaque_to_layer3 = true
 class_vars = ["model_config"]
@@ -214,12 +222,14 @@ class_vars = ["model_config"]
 # annotated `-> Self`: called on a subclass, they give an instance of that subclass.
 [[entries]]
 symbol = "pydantic.BaseModel.model_construct"
+effects = []
 builds_receiver = { keywords = true }
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pydantic.BaseModel.model_validate"
+effects = []
 builds_receiver = { arg = 0, param = "obj", only_from_dict = true }
 return_type = "Self"
 opaque_to_layer3 = true
@@ -230,26 +240,31 @@ opaque_to_layer3 = true
 # `parse_file`, which pydantic 2 keeps as deprecated methods.
 [[entries]]
 symbol = "pydantic.BaseModel.model_validate_json"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pydantic.BaseModel.model_validate_strings"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pydantic.BaseModel.parse_obj"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pydantic.BaseModel.parse_raw"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pydantic.BaseModel.parse_file"
+effects = ["fs"]
 return_type = "Self"
 opaque_to_layer3 = true
 
@@ -475,6 +490,7 @@ opaque_to_layer3 = true
 # of one on an adapter instance or on the class replaces what the session's requests run.
 [[entries]]
 symbol = "requests.adapters.HTTPAdapter"
+effects = []
 delegates_to = [
     "add_headers", "build_connection_pool_key_attributes", "build_response", "cert_verify",
     "get_connection_with_tls_context", "proxy_headers", "proxy_manager_for", "request_url", "send",
@@ -483,6 +499,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "requests.Session.mount"
+effects = []
 sets_receiver_state = [{ arg = 1, param = "adapter", instance_of = ["requests.adapters.HTTPAdapter"] }]
 params = ["prefix", "adapter"]
 opaque_to_layer3 = true
@@ -601,41 +618,49 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "curl_cffi.requests.AsyncSession.get"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "curl_cffi.requests.AsyncSession.post"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "curl_cffi.requests.AsyncSession.put"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "curl_cffi.requests.AsyncSession.delete"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "curl_cffi.requests.AsyncSession.patch"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "curl_cffi.requests.AsyncSession.head"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "curl_cffi.requests.AsyncSession.options"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "curl_cffi.requests.AsyncSession.request"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
@@ -706,6 +731,7 @@ opaque_to_layer3 = true
 # a client keeping it run.
 [[entries]]
 symbol = "httpx.HTTPTransport"
+effects = []
 delegates_to = ["_pool", "handle_request"]
 opaque_to_layer3 = true
 
@@ -845,51 +871,61 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "httpx.Client(local transport).get"
+effects = []
 api = "httpx.Client.get"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "httpx.Client(local transport).post"
+effects = []
 api = "httpx.Client.post"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "httpx.Client(local transport).put"
+effects = []
 api = "httpx.Client.put"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "httpx.Client(local transport).delete"
+effects = []
 api = "httpx.Client.delete"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "httpx.Client(local transport).patch"
+effects = []
 api = "httpx.Client.patch"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "httpx.Client(local transport).head"
+effects = []
 api = "httpx.Client.head"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "httpx.Client(local transport).options"
+effects = []
 api = "httpx.Client.options"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "httpx.Client(local transport).request"
+effects = []
 api = "httpx.Client.request"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "httpx.Client(local transport).send"
+effects = []
 api = "httpx.Client.send"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "httpx.Client(local transport).stream"
+effects = []
 api = "httpx.Client.stream"
 opaque_to_layer3 = true
 
@@ -972,51 +1008,61 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "httpx.AsyncClient.get"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "httpx.AsyncClient.post"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "httpx.AsyncClient.put"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "httpx.AsyncClient.delete"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "httpx.AsyncClient.patch"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "httpx.AsyncClient.head"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "httpx.AsyncClient.options"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "httpx.AsyncClient.request"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "httpx.AsyncClient.send"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "httpx.AsyncClient.stream"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
@@ -1033,52 +1079,61 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "aiohttp.request"
-effects = ["unpooled_client_alloc"]
+effects = ["unpooled_client_alloc", "net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "aiohttp.ClientSession.get"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "aiohttp.ClientSession.post"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "aiohttp.ClientSession.put"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "aiohttp.ClientSession.delete"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "aiohttp.ClientSession.patch"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "aiohttp.ClientSession.head"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "aiohttp.ClientSession.options"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "aiohttp.ClientSession.request"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "aiohttp.ClientSession.ws_connect"
+effects = ["net"]
 async_safe = true
 return_type = "aiohttp.ClientWebSocketResponse"
 opaque_to_layer3 = true
@@ -1087,60 +1142,70 @@ opaque_to_layer3 = true
 # a second task receives while another does (`EFF110`); `async for` over it receives.
 [[entries]]
 symbol = "aiohttp.ClientWebSocketResponse.receive"
+effects = ["net"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "aiohttp.ClientWebSocketResponse.receive_str"
+effects = ["net"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "aiohttp.ClientWebSocketResponse.receive_bytes"
+effects = ["net"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "aiohttp.ClientWebSocketResponse.receive_json"
+effects = ["net"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "aiohttp.ClientWebSocketResponse.__anext__"
+effects = ["net"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "aiohttp.web.WebSocketResponse.receive"
+effects = ["net"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "aiohttp.web.WebSocketResponse.receive_str"
+effects = ["net"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "aiohttp.web.WebSocketResponse.receive_bytes"
+effects = ["net"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "aiohttp.web.WebSocketResponse.receive_json"
+effects = ["net"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "aiohttp.web.WebSocketResponse.__anext__"
+effects = ["net"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
@@ -1228,51 +1293,61 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "urllib3.PoolManager.connection_from_host"
+effects = []
 return_type = "urllib3.HTTPConnectionPool"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "urllib3.ProxyManager.connection_from_host"
+effects = []
 return_type = "urllib3.HTTPConnectionPool"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "urllib3.PoolManager.connection_from_url"
+effects = []
 return_type = "urllib3.HTTPConnectionPool"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "urllib3.ProxyManager.connection_from_url"
+effects = []
 return_type = "urllib3.HTTPConnectionPool"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "urllib3.PoolManager.connection_from_context"
+effects = []
 return_type = "urllib3.HTTPConnectionPool"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "urllib3.ProxyManager.connection_from_context"
+effects = []
 return_type = "urllib3.HTTPConnectionPool"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "urllib3.PoolManager.connection_from_pool_key"
+effects = []
 return_type = "urllib3.HTTPConnectionPool"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "urllib3.ProxyManager.connection_from_pool_key"
+effects = []
 return_type = "urllib3.HTTPConnectionPool"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "urllib3.PoolManager.connection_from_pool_kwargs"
+effects = []
 return_type = "urllib3.HTTPConnectionPool"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "urllib3.ProxyManager.connection_from_pool_kwargs"
+effects = []
 return_type = "urllib3.HTTPConnectionPool"
 opaque_to_layer3 = true
 
@@ -1354,51 +1429,61 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "urllib3.poolmanager.PoolManager.connection_from_host"
+effects = []
 return_type = "urllib3.HTTPConnectionPool"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "urllib3.poolmanager.PoolManager.connection_from_url"
+effects = []
 return_type = "urllib3.HTTPConnectionPool"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "urllib3.poolmanager.PoolManager.connection_from_context"
+effects = []
 return_type = "urllib3.HTTPConnectionPool"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "urllib3.poolmanager.PoolManager.connection_from_pool_key"
+effects = []
 return_type = "urllib3.HTTPConnectionPool"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "urllib3.poolmanager.PoolManager.connection_from_pool_kwargs"
+effects = []
 return_type = "urllib3.HTTPConnectionPool"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "urllib3.poolmanager.ProxyManager.connection_from_host"
+effects = []
 return_type = "urllib3.HTTPConnectionPool"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "urllib3.poolmanager.ProxyManager.connection_from_url"
+effects = []
 return_type = "urllib3.HTTPConnectionPool"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "urllib3.poolmanager.ProxyManager.connection_from_context"
+effects = []
 return_type = "urllib3.HTTPConnectionPool"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "urllib3.poolmanager.ProxyManager.connection_from_pool_key"
+effects = []
 return_type = "urllib3.HTTPConnectionPool"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "urllib3.poolmanager.ProxyManager.connection_from_pool_kwargs"
+effects = []
 return_type = "urllib3.HTTPConnectionPool"
 opaque_to_layer3 = true
 
@@ -2454,6 +2539,7 @@ opaque_to_layer3 = true
 # when the `Query` is executed (`all()`, `first()`, `one()`, ...) or iterated (`__iter__`).
 [[entries]]
 symbol = "sqlalchemy.orm.Session.query"
+effects = []
 return_type = "sqlalchemy.orm.Query[$0()]"
 cases = [{ arg = 1, passed = true, return_type = "sqlalchemy.orm.Query" }]
 opaque_to_layer3 = true
@@ -2508,141 +2594,169 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.sessionmaker"
+effects = []
 return_type = "sqlalchemy.orm.sessionmaker"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.filter"
+effects = []
 return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.filter_by"
+effects = []
 return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.where"
+effects = []
 return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.join"
+effects = []
 return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.outerjoin"
+effects = []
 return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.order_by"
+effects = []
 return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.group_by"
+effects = []
 return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.having"
+effects = []
 return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.limit"
+effects = []
 return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.offset"
+effects = []
 return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.slice"
+effects = []
 return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.distinct"
+effects = []
 return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.options"
+effects = []
 return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.with_entities"
+effects = []
 return_type = "sqlalchemy.orm.Query"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.add_columns"
+effects = []
 return_type = "sqlalchemy.orm.Query"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.select_from"
+effects = []
 return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.execution_options"
+effects = []
 return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.populate_existing"
+effects = []
 return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.with_for_update"
+effects = []
 return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.params"
+effects = []
 return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.yield_per"
+effects = []
 return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.union"
+effects = []
 return_type = "sqlalchemy.orm.Query"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.union_all"
+effects = []
 return_type = "sqlalchemy.orm.Query"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.correlate"
+effects = []
 return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.enable_eagerloads"
+effects = []
 return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.from_statement"
+effects = []
 return_type = "sqlalchemy.orm.Query"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Query.with_parent"
+effects = []
 return_type = "sqlalchemy.orm.Query[~0]"
 opaque_to_layer3 = true
 
@@ -3023,12 +3137,14 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.ext.asyncio.AsyncEngine.connect"
+effects = ["db"]
 async_safe = true
 return_type = "sqlalchemy.ext.asyncio.AsyncConnection"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.ext.asyncio.AsyncEngine.begin"
+effects = ["db"]
 async_safe = true
 return_type = "sqlalchemy.ext.asyncio.AsyncConnection"
 opaque_to_layer3 = true
@@ -3167,42 +3283,49 @@ opaque_to_layer3 = true
 # task's operation raises `InvalidRequestError` (`EFF110`).
 [[entries]]
 symbol = "sqlalchemy.ext.asyncio.AsyncSession.rollback"
+effects = ["db"]
 async_safe = true
 one_at_a_time = "unbinds"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.ext.asyncio.AsyncSession.close"
+effects = ["db"]
 async_safe = true
 one_at_a_time = "unbinds"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlmodel.ext.asyncio.session.AsyncSession.rollback"
+effects = ["db"]
 async_safe = true
 one_at_a_time = "unbinds"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlmodel.ext.asyncio.session.AsyncSession.close"
+effects = ["db"]
 async_safe = true
 one_at_a_time = "unbinds"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.ext.asyncio.async_sessionmaker"
+effects = []
 async_safe = true
 return_type = "sqlalchemy.ext.asyncio.async_sessionmaker"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.ext.asyncio.async_sessionmaker.__call__"
+effects = []
 async_safe = true
 return_type = "sqlalchemy.ext.asyncio.AsyncSession"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.ext.asyncio.async_sessionmaker.begin"
+effects = ["db"]
 async_safe = true
 return_type = "sqlalchemy.ext.asyncio.AsyncSession"
 opaque_to_layer3 = true
@@ -3213,6 +3336,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.create_task_group"
+effects = []
 async_safe = true
 task_scope = true
 return_type = "anyio.abc.TaskGroup"
@@ -3220,6 +3344,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.abc.TaskGroup.start_soon"
+effects = []
 async_safe = true
 opaque_to_layer3 = true
 
@@ -3245,169 +3370,170 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.sleep"
-effects = ["checkpoint"]
+effects = ["checkpoint", "wait"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.sleep_forever"
-effects = ["checkpoint"]
+effects = ["checkpoint", "wait"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.sleep_until"
-effects = ["checkpoint"]
+effects = ["checkpoint", "wait"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.lowlevel.checkpoint"
-effects = ["checkpoint"]
+effects = ["checkpoint", "wait"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.lowlevel.checkpoint_if_cancelled"
-effects = ["checkpoint"]
+effects = ["checkpoint", "wait"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.run_process"
-effects = ["checkpoint"]
+effects = ["checkpoint", "subprocess"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.open_process"
-effects = ["checkpoint"]
+effects = ["checkpoint", "subprocess"]
 async_safe = true
 return_type = "anyio.abc.Process"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.open_file"
-effects = ["checkpoint"]
+effects = ["checkpoint", "fs"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.connect_tcp"
-effects = ["checkpoint"]
+effects = ["checkpoint", "net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.connect_unix"
-effects = ["checkpoint"]
+effects = ["checkpoint", "net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.getaddrinfo"
-effects = ["checkpoint"]
+effects = ["checkpoint", "net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.wait_readable"
-effects = ["checkpoint"]
+effects = ["checkpoint", "net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.wait_writable"
-effects = ["checkpoint"]
+effects = ["checkpoint", "net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.Event.wait"
-effects = ["checkpoint"]
+effects = ["checkpoint", "wait"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.Lock.acquire"
-effects = ["checkpoint"]
+effects = ["checkpoint", "wait"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.Lock.__aenter__"
-effects = ["checkpoint"]
+effects = ["checkpoint", "wait"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.Semaphore.acquire"
-effects = ["checkpoint"]
+effects = ["checkpoint", "wait"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.Semaphore.__aenter__"
-effects = ["checkpoint"]
+effects = ["checkpoint", "wait"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.CapacityLimiter.acquire"
-effects = ["checkpoint"]
+effects = ["checkpoint", "wait"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.CapacityLimiter.acquire_on_behalf_of"
-effects = ["checkpoint"]
+effects = ["checkpoint", "wait"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.CapacityLimiter.__aenter__"
-effects = ["checkpoint"]
+effects = ["checkpoint", "wait"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.Condition.acquire"
-effects = ["checkpoint"]
+effects = ["checkpoint", "wait"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.Condition.__aenter__"
-effects = ["checkpoint"]
+effects = ["checkpoint", "wait"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.Condition.wait"
-effects = ["checkpoint"]
+effects = ["checkpoint", "wait"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.streams.memory.MemoryObjectSendStream.send"
-effects = ["checkpoint"]
+effects = ["checkpoint", "wait"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.streams.memory.MemoryObjectReceiveStream.receive"
-effects = ["checkpoint"]
+effects = ["checkpoint", "wait"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.abc.Process.wait"
-effects = ["checkpoint"]
+effects = ["checkpoint", "subprocess"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.Lock"
+effects = []
 cases = [
     { param = "fast_acquire", equals = true, return_type = "anyio.Lock(fast_acquire=True)" },
 ]
@@ -3415,6 +3541,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.Semaphore"
+effects = []
 cases = [
     { param = "fast_acquire", equals = true, return_type = "anyio.Semaphore(fast_acquire=True)" },
 ]
@@ -3422,24 +3549,28 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.Lock(fast_acquire=True).acquire"
+effects = ["wait"]
 async_safe = true
 api = "anyio.Lock.acquire"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.Lock(fast_acquire=True).__aenter__"
+effects = ["wait"]
 async_safe = true
 api = "anyio.Lock.__aenter__"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.Semaphore(fast_acquire=True).acquire"
+effects = ["wait"]
 async_safe = true
 api = "anyio.Semaphore.acquire"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.Semaphore(fast_acquire=True).__aenter__"
+effects = ["wait"]
 async_safe = true
 api = "anyio.Semaphore.__aenter__"
 opaque_to_layer3 = true
@@ -3453,72 +3584,87 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.create_memory_object_stream"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.streams.memory.MemoryObjectSendStream.send_nowait"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.streams.memory.MemoryObjectSendStream.close"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.streams.memory.MemoryObjectReceiveStream.receive_nowait"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.streams.memory.MemoryObjectReceiveStream.close"
+effects = []
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.streams.memory.MemoryObjectSendStream.clone"
+effects = []
 return_type = "anyio.streams.memory.MemoryObjectSendStream"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.streams.memory.MemoryObjectReceiveStream.clone"
+effects = []
 return_type = "anyio.streams.memory.MemoryObjectReceiveStream"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.abc.Process.terminate"
+effects = ["subprocess"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.abc.Process.kill"
+effects = ["subprocess"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.abc.Process.send_signal"
+effects = ["subprocess"]
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.CancelScope"
+effects = []
 cancel_scope = { param = "shield" }
 task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.move_on_after"
+effects = []
 cancel_scope = { arg = 1, param = "shield" }
 task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.fail_after"
+effects = []
 cancel_scope = { arg = 1, param = "shield" }
 task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.move_on_at"
+effects = []
 cancel_scope = { arg = 1, param = "shield" }
 task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio.fail_at"
+effects = []
 cancel_scope = { arg = 1, param = "shield" }
 task_scope = true
 opaque_to_layer3 = true
@@ -3528,192 +3674,202 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio._core._tasks.CancelScope"
+effects = []
 cancel_scope = { param = "shield" }
 task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio._core._tasks.move_on_after"
+effects = []
 cancel_scope = { arg = 1, param = "shield" }
 task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio._core._tasks.fail_after"
+effects = []
 cancel_scope = { arg = 1, param = "shield" }
 task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio._core._tasks.move_on_at"
+effects = []
 cancel_scope = { arg = 1, param = "shield" }
 task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anyio._core._tasks.fail_at"
+effects = []
 cancel_scope = { arg = 1, param = "shield" }
 task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio.sleep"
-effects = ["checkpoint"]
+effects = ["checkpoint", "wait"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio.sleep_forever"
-effects = ["checkpoint"]
+effects = ["checkpoint", "wait"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio.sleep_until"
-effects = ["checkpoint"]
+effects = ["checkpoint", "wait"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio.lowlevel.checkpoint"
-effects = ["checkpoint"]
+effects = ["checkpoint", "wait"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio.lowlevel.checkpoint_if_cancelled"
-effects = ["checkpoint"]
+effects = ["checkpoint", "wait"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio.open_file"
-effects = ["checkpoint"]
+effects = ["checkpoint", "fs"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio.open_tcp_stream"
-effects = ["checkpoint"]
+effects = ["checkpoint", "net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio.open_unix_socket"
-effects = ["checkpoint"]
+effects = ["checkpoint", "net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio.run_process"
-effects = ["checkpoint"]
+effects = ["checkpoint", "subprocess"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio.Event.wait"
-effects = ["checkpoint"]
+effects = ["checkpoint", "wait"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio.Lock.acquire"
-effects = ["checkpoint"]
+effects = ["checkpoint", "wait"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio.Lock.__aenter__"
-effects = ["checkpoint"]
+effects = ["checkpoint", "wait"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio.Semaphore.acquire"
-effects = ["checkpoint"]
+effects = ["checkpoint", "wait"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio.Semaphore.__aenter__"
-effects = ["checkpoint"]
+effects = ["checkpoint", "wait"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio.CapacityLimiter.acquire"
-effects = ["checkpoint"]
+effects = ["checkpoint", "wait"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio.CapacityLimiter.acquire_on_behalf_of"
-effects = ["checkpoint"]
+effects = ["checkpoint", "wait"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio.CapacityLimiter.__aenter__"
-effects = ["checkpoint"]
+effects = ["checkpoint", "wait"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio.Condition.acquire"
-effects = ["checkpoint"]
+effects = ["checkpoint", "wait"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio.Condition.__aenter__"
-effects = ["checkpoint"]
+effects = ["checkpoint", "wait"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio.Condition.wait"
-effects = ["checkpoint"]
+effects = ["checkpoint", "wait"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio.MemorySendChannel.send"
-effects = ["checkpoint"]
+effects = ["checkpoint", "wait"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio.MemoryReceiveChannel.receive"
-effects = ["checkpoint"]
+effects = ["checkpoint", "wait"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio.CancelScope"
+effects = []
 cancel_scope = { param = "shield" }
 task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio.move_on_after"
+effects = []
 cancel_scope = { param = "shield" }
 task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio.fail_after"
+effects = []
 cancel_scope = { param = "shield" }
 task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio.move_on_at"
+effects = []
 cancel_scope = { param = "shield" }
 task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio.fail_at"
+effects = []
 cancel_scope = { param = "shield" }
 task_scope = true
 opaque_to_layer3 = true
@@ -3722,36 +3878,42 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio._core._run.CancelScope"
+effects = []
 cancel_scope = { param = "shield" }
 task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio._core.CancelScope"
+effects = []
 cancel_scope = { param = "shield" }
 task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio._timeouts.move_on_after"
+effects = []
 cancel_scope = { param = "shield" }
 task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio._timeouts.fail_after"
+effects = []
 cancel_scope = { param = "shield" }
 task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio._timeouts.move_on_at"
+effects = []
 cancel_scope = { param = "shield" }
 task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio._timeouts.fail_at"
+effects = []
 cancel_scope = { param = "shield" }
 task_scope = true
 opaque_to_layer3 = true
@@ -3786,22 +3948,29 @@ verified = ">=0.110,<1"
 
 [[entries]]
 symbol = "anyio._core._tasks.create_task_group"
+effects = []
 task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio.open_nursery"
+effects = []
 task_scope = true
+return_type = "trio.Nursery"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio._core.open_nursery"
+effects = []
 task_scope = true
+return_type = "trio.Nursery"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio._core._run.open_nursery"
+effects = []
 task_scope = true
+return_type = "trio.Nursery"
 opaque_to_layer3 = true
 
 # `async_timeout.timeout(delay)` and `timeout_at(deadline)` cancel the task that entered them when
@@ -3809,11 +3978,13 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "async_timeout.timeout"
+effects = []
 task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "async_timeout.timeout_at"
+effects = []
 task_scope = true
 opaque_to_layer3 = true
 
@@ -3842,66 +4013,79 @@ verified = ">=0.11,<1"
 
 [[entries]]
 symbol = "pydantic_ai.Agent.iter"
+effects = ["net"]
 task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pydantic_ai.agent.Agent.iter"
+effects = ["net"]
 task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pydantic_ai.Agent.run_stream"
+effects = ["net"]
 task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pydantic_ai.agent.Agent.run_stream"
+effects = ["net"]
 task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "mcp.stdio_client"
+effects = ["subprocess"]
 task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "mcp.client.stdio.stdio_client"
+effects = ["subprocess"]
 task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "mcp.client.sse.sse_client"
+effects = ["net"]
 task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "mcp.client.streamable_http.streamablehttp_client"
+effects = ["net"]
 task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "mcp.client.streamable_http.streamable_http_client"
+effects = ["net"]
 task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "mcp.ClientSession"
+effects = []
 task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "mcp.client.session.ClientSession"
+effects = []
 task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio_websocket.open_websocket"
+effects = ["net"]
 task_scope = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "trio_websocket.open_websocket_url"
+effects = ["net"]
 task_scope = true
 opaque_to_layer3 = true
 
@@ -3912,51 +4096,61 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "fastapi.Depends"
+effects = []
 wraps_generator = { arg = 0, param = "dependency" }
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "fastapi.Security"
+effects = []
 wraps_generator = { arg = 0, param = "dependency" }
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "fastapi.param_functions.Depends"
+effects = []
 wraps_generator = { arg = 0, param = "dependency" }
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "fastapi.param_functions.Security"
+effects = []
 wraps_generator = { arg = 0, param = "dependency" }
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "starlette.applications.Starlette"
+effects = []
 wraps_generator = { param = "lifespan" }
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "starlette.routing.Router"
+effects = []
 wraps_generator = { param = "lifespan" }
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "fastapi.FastAPI"
+effects = []
 wraps_generator = { param = "lifespan" }
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "fastapi.applications.FastAPI"
+effects = []
 wraps_generator = { param = "lifespan" }
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "fastapi.APIRouter"
+effects = []
 wraps_generator = { param = "lifespan" }
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "fastapi.routing.APIRouter"
+effects = []
 wraps_generator = { param = "lifespan" }
 opaque_to_layer3 = true
 
@@ -3975,7 +4169,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncpg.connect"
-effects = ["unpooled_client_alloc"]
+effects = ["unpooled_client_alloc", "db"]
 async_safe = true
 return_type = "asyncpg.Connection"
 opaque_to_layer3 = true
@@ -4011,42 +4205,49 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncpg.Connection.executemany"
+effects = ["db"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncpg.Connection.fetchmany"
+effects = ["db"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncpg.Connection.prepare"
+effects = ["db"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncpg.Connection.copy_from_table"
+effects = ["db"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncpg.Connection.copy_from_query"
+effects = ["db"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncpg.Connection.copy_to_table"
+effects = ["db"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncpg.Connection.copy_records_to_table"
+effects = ["db"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
@@ -4082,42 +4283,49 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncpg.connection.Connection.executemany"
+effects = ["db"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncpg.connection.Connection.fetchmany"
+effects = ["db"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncpg.connection.Connection.prepare"
+effects = ["db"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncpg.connection.Connection.copy_from_table"
+effects = ["db"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncpg.connection.Connection.copy_from_query"
+effects = ["db"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncpg.connection.Connection.copy_to_table"
+effects = ["db"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncpg.connection.Connection.copy_records_to_table"
+effects = ["db"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
@@ -4156,36 +4364,43 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncpg.Pool.executemany"
+effects = ["db"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncpg.Pool.fetchmany"
+effects = ["db"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncpg.Pool.copy_from_table"
+effects = ["db"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncpg.Pool.copy_from_query"
+effects = ["db"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncpg.Pool.copy_to_table"
+effects = ["db"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncpg.Pool.copy_records_to_table"
+effects = ["db"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncpg.Pool.acquire"
+effects = ["db"]
 async_safe = true
 return_type = "asyncpg.Connection"
 opaque_to_layer3 = true
@@ -4217,36 +4432,43 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncpg.pool.Pool.executemany"
+effects = ["db"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncpg.pool.Pool.fetchmany"
+effects = ["db"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncpg.pool.Pool.copy_from_table"
+effects = ["db"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncpg.pool.Pool.copy_from_query"
+effects = ["db"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncpg.pool.Pool.copy_to_table"
+effects = ["db"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncpg.pool.Pool.copy_records_to_table"
+effects = ["db"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "asyncpg.pool.Pool.acquire"
+effects = ["db"]
 async_safe = true
 return_type = "asyncpg.Connection"
 opaque_to_layer3 = true
@@ -4259,120 +4481,140 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "websockets.connect"
+effects = ["net"]
 async_safe = true
 return_type = "websockets.asyncio.client.ClientConnection"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "websockets.asyncio.client.connect"
+effects = ["net"]
 async_safe = true
 return_type = "websockets.asyncio.client.ClientConnection"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "websockets.ClientConnection.recv"
+effects = ["net"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "websockets.ClientConnection.recv_streaming"
+effects = ["net"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "websockets.ClientConnection.__anext__"
+effects = ["net"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "websockets.ServerConnection.recv"
+effects = ["net"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "websockets.ServerConnection.recv_streaming"
+effects = ["net"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "websockets.ServerConnection.__anext__"
+effects = ["net"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "websockets.asyncio.client.ClientConnection.recv"
+effects = ["net"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "websockets.asyncio.client.ClientConnection.recv_streaming"
+effects = ["net"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "websockets.asyncio.client.ClientConnection.__anext__"
+effects = ["net"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "websockets.asyncio.server.ServerConnection.recv"
+effects = ["net"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "websockets.asyncio.server.ServerConnection.recv_streaming"
+effects = ["net"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "websockets.asyncio.server.ServerConnection.__anext__"
+effects = ["net"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "websockets.WebSocketClientProtocol.recv"
+effects = ["net"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "websockets.WebSocketClientProtocol.__anext__"
+effects = ["net"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "websockets.WebSocketServerProtocol.recv"
+effects = ["net"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "websockets.WebSocketServerProtocol.__anext__"
+effects = ["net"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "websockets.legacy.protocol.WebSocketCommonProtocol.recv"
+effects = ["net"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "websockets.legacy.protocol.WebSocketCommonProtocol.__anext__"
+effects = ["net"]
 async_safe = true
 one_at_a_time = "always"
 opaque_to_layer3 = true
@@ -4759,6 +5001,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "psycopg.Connection.cursor"
+effects = []
 return_type = "psycopg.Cursor"
 cases = [
     { arg = 0, param = "name", nonempty = true, return_type = "psycopg.ServerCursor" },
@@ -4834,13 +5077,14 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "psycopg.AsyncConnection.connect"
-effects = ["unpooled_client_alloc"]
+effects = ["unpooled_client_alloc", "db"]
 async_safe = true
 return_type = "psycopg.AsyncConnection"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "psycopg.AsyncConnection.cursor"
+effects = []
 async_safe = true
 return_type = "psycopg.AsyncCursor"
 cases = [
@@ -4904,6 +5148,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "psycopg_pool.AsyncConnectionPool.connection"
+effects = ["db"]
 async_safe = true
 return_type = "psycopg.AsyncConnection"
 opaque_to_layer3 = true
@@ -4919,6 +5164,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "psycopg2.extensions.connection.cursor"
+effects = []
 return_type = "psycopg2.extensions.cursor"
 opaque_to_layer3 = true
 
@@ -4965,6 +5211,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymysql.connections.Connection.cursor"
+effects = []
 return_type = "pymysql.cursors.Cursor"
 opaque_to_layer3 = true
 
@@ -5021,6 +5268,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "duckdb.DuckDBPyConnection.cursor"
+effects = []
 return_type = "duckdb.DuckDBPyConnection"
 opaque_to_layer3 = true
 
@@ -5061,6 +5309,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "django.db.models.query.QuerySet.filter"
+effects = []
 delegates_to = [
     "__init__", "_chain", "_clone", "_cloning_enabled", "_defer_next_filter", "_deferred_filter",
     "_fetch_mode", "_fields", "_filter_or_exclude", "_filter_or_exclude_inplace", "_iterable_class",
@@ -5072,6 +5321,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "django.db.models.query.QuerySet.exclude"
+effects = []
 delegates_to = [
     "__init__", "_chain", "_clone", "_cloning_enabled", "_defer_next_filter", "_deferred_filter",
     "_fetch_mode", "_fields", "_filter_or_exclude", "_filter_or_exclude_inplace", "_iterable_class",
@@ -5083,6 +5333,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "django.db.models.query.QuerySet.all"
+effects = []
 delegates_to = [
     "__init__", "_chain", "_clone", "_cloning_enabled", "_defer_next_filter", "_deferred_filter",
     "_fetch_mode", "_fields", "_iterable_class", "_known_related_objects", "_prefetch_done",
@@ -5093,6 +5344,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "django.db.models.query.QuerySet.order_by"
+effects = []
 delegates_to = [
     "__init__", "_chain", "_clone", "_cloning_enabled", "_defer_next_filter", "_deferred_filter",
     "_fetch_mode", "_fields", "_iterable_class", "_known_related_objects", "_prefetch_done",
@@ -5367,6 +5619,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "django.db.models.query.QuerySet.abulk_create"
+effects = ["db"]
 delegates_to = [
     "_batched_insert", "_check_bulk_create_options", "_handle_order_with_respect_to", "_insert",
     "_prepare_for_bulk_create", "bulk_create", "db",
@@ -5376,6 +5629,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "django.db.models.query.QuerySet.ain_bulk"
+effects = ["db"]
 delegates_to = [
     "__init__", "__iter__", "_annotate", "_chain", "_clone", "_cloning_enabled",
     "_defer_next_filter", "_deferred_filter", "_fetch_all", "_fetch_mode", "_fields",
@@ -5407,6 +5661,7 @@ opaque_to_layer3 = true
 # 6.0, 6.1.3: `db/models/query.py`, `db/models/deletion.py`).
 [[entries]]
 symbol = "django.db.models.query.QuerySet"
+effects = []
 aliases = ["django.db.models.QuerySet"]
 delegates_to = ["_db", "_for_write", "_hints", "model"]
 item_type = "~0"
@@ -5422,21 +5677,25 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "django.db.models.Manager.filter"
+effects = []
 return_type = "django.db.models.query.QuerySet[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "django.db.models.Manager.exclude"
+effects = []
 return_type = "django.db.models.query.QuerySet[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "django.db.models.Manager.all"
+effects = []
 return_type = "django.db.models.query.QuerySet[~0]"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "django.db.models.Manager.order_by"
+effects = []
 return_type = "django.db.models.query.QuerySet[~0]"
 opaque_to_layer3 = true
 
@@ -5566,11 +5825,13 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "django.db.models.Manager.abulk_create"
+effects = ["db"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "django.db.models.Manager.ain_bulk"
+effects = ["db"]
 async_safe = true
 opaque_to_layer3 = true
 
@@ -5589,6 +5850,7 @@ opaque_to_layer3 = true
 # `db/models/manager.py`). `django.db.models.manager.Manager` names the same class.
 [[entries]]
 symbol = "django.db.models.Manager"
+effects = []
 aliases = ["django.db.models.manager.Manager"]
 delegates_to = ["__init__", "get_queryset", "_queryset_class", "model", "_db", "_hints"]
 opaque_to_layer3 = true
@@ -5617,6 +5879,7 @@ versions = "Django 3.2.25, 4.2.20, 5.2.8, 6.0"
 # through `Collector`, which never calls `Model.delete`.
 [[entries]]
 symbol = "django.db.models.Model"
+effects = []
 plain_attributes_except = ["pk"]
 effect_methods = [
     "save", "save_base", "_save_parents", "_save_table", "_do_insert", "_do_update",
@@ -5679,6 +5942,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.Redis.pipeline"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
@@ -5694,396 +5958,475 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.get"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.set"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.setex"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.mget"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.mset"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.delete"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.exists"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.expire"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.ttl"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.incr"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.decr"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.hget"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.hset"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.hmget"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.hgetall"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.hdel"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.lpush"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.rpush"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.lpop"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.rpop"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.lrange"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.sadd"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.srem"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.smembers"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.zadd"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.zrange"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.publish"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.keys"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.eval"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.incrby"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.incrbyfloat"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.decrby"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.getset"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.getdel"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.setnx"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.expireat"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.pexpire"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.persist"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.pttl"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.unlink"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.rename"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.hincrby"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.hexists"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.hkeys"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.hvals"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.hlen"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.hsetnx"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.llen"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.lindex"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.lrem"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.lset"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.ltrim"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.blpop"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.brpop"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.sismember"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.smismember"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.scard"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.spop"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.srandmember"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.zrem"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.zscore"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.zincrby"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.zcard"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.zcount"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.zrank"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.zrangebyscore"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.zrevrange"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.zrevrangebyscore"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.zremrangebyscore"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.xadd"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.xread"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.xreadgroup"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.xrange"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.xrevrange"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.xlen"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.xack"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.xdel"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.xtrim"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.client.Pipeline.evalsha"
+effects = []
 return_type = "redis.client.Pipeline"
 opaque_to_layer3 = true
 
@@ -6538,6 +6881,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.Redis.pipeline"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
@@ -6556,474 +6900,553 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.get"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.set"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.setex"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.mget"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.mset"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.delete"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.exists"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.expire"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.ttl"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.incr"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.decr"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.hget"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.hset"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.hmget"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.hgetall"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.hdel"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.lpush"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.rpush"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.lpop"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.rpop"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.lrange"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.sadd"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.srem"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.smembers"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.zadd"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.zrange"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.publish"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.keys"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.eval"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.incrby"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.incrbyfloat"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.decrby"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.getset"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.getdel"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.setnx"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.expireat"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.pexpire"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.persist"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.pttl"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.unlink"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.rename"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.hincrby"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.hexists"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.hkeys"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.hvals"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.hlen"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.hsetnx"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.llen"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.lindex"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.lrem"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.lset"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.ltrim"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.blpop"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.brpop"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.sismember"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.smismember"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.scard"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.spop"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.srandmember"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.zrem"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.zscore"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.zincrby"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.zcard"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.zcount"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.zrank"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.zrangebyscore"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.zrevrange"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.zrevrangebyscore"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.zremrangebyscore"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.xadd"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.xread"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.xreadgroup"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.xrange"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.xrevrange"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.xlen"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.xack"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.xdel"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.xtrim"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.client.Pipeline.evalsha"
+effects = []
 async_safe = true
 return_type = "redis.asyncio.client.Pipeline"
 opaque_to_layer3 = true
@@ -7504,6 +7927,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "redis.asyncio.Redis.scan"
+effects = ["db"]
 async_safe = true
 opaque_to_layer3 = true
 
@@ -7528,16 +7952,19 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.MongoClient.get_database"
+effects = []
 return_type = "pymongo.database.Database"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.MongoClient.get_default_database"
+effects = []
 return_type = "pymongo.database.Database"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.database.Database.get_collection"
+effects = []
 return_type = "pymongo.collection.Collection"
 opaque_to_layer3 = true
 
@@ -7548,6 +7975,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.collection.Collection.find"
+effects = []
 return_type = "pymongo.cursor.Cursor"
 items = "rows"
 opaque_to_layer3 = true
@@ -7657,86 +8085,103 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.cursor.Cursor.sort"
+effects = []
 return_type = "pymongo.cursor.Cursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.cursor.Cursor.limit"
+effects = []
 return_type = "pymongo.cursor.Cursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.cursor.Cursor.skip"
+effects = []
 return_type = "pymongo.cursor.Cursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.cursor.Cursor.batch_size"
+effects = []
 return_type = "pymongo.cursor.Cursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.cursor.Cursor.hint"
+effects = []
 return_type = "pymongo.cursor.Cursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.cursor.Cursor.max_time_ms"
+effects = []
 return_type = "pymongo.cursor.Cursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.cursor.Cursor.max_await_time_ms"
+effects = []
 return_type = "pymongo.cursor.Cursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.cursor.Cursor.where"
+effects = []
 return_type = "pymongo.cursor.Cursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.cursor.Cursor.collation"
+effects = []
 return_type = "pymongo.cursor.Cursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.cursor.Cursor.comment"
+effects = []
 return_type = "pymongo.cursor.Cursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.cursor.Cursor.allow_disk_use"
+effects = []
 return_type = "pymongo.cursor.Cursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.cursor.Cursor.min"
+effects = []
 return_type = "pymongo.cursor.Cursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.cursor.Cursor.max"
+effects = []
 return_type = "pymongo.cursor.Cursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.cursor.Cursor.add_option"
+effects = []
 return_type = "pymongo.cursor.Cursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.cursor.Cursor.remove_option"
+effects = []
 return_type = "pymongo.cursor.Cursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.cursor.Cursor.rewind"
+effects = []
 return_type = "pymongo.cursor.Cursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.cursor.Cursor.clone"
+effects = []
 return_type = "pymongo.cursor.Cursor"
 opaque_to_layer3 = true
 
@@ -7751,18 +8196,21 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.AsyncMongoClient.get_database"
+effects = []
 async_safe = true
 return_type = "pymongo.asynchronous.database.AsyncDatabase"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.AsyncMongoClient.get_default_database"
+effects = []
 async_safe = true
 return_type = "pymongo.asynchronous.database.AsyncDatabase"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.asynchronous.database.AsyncDatabase.get_collection"
+effects = []
 async_safe = true
 return_type = "pymongo.asynchronous.collection.AsyncCollection"
 opaque_to_layer3 = true
@@ -7775,6 +8223,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.asynchronous.collection.AsyncCollection.find"
+effects = []
 async_safe = true
 return_type = "pymongo.asynchronous.cursor.AsyncCursor"
 opaque_to_layer3 = true
@@ -7793,6 +8242,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.asynchronous.collection.AsyncCollection.insert_many"
+effects = ["db"]
 async_safe = true
 opaque_to_layer3 = true
 
@@ -7852,6 +8302,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.asynchronous.collection.AsyncCollection.bulk_write"
+effects = ["db"]
 async_safe = true
 opaque_to_layer3 = true
 
@@ -7901,102 +8352,119 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.asynchronous.cursor.AsyncCursor.sort"
+effects = []
 async_safe = true
 return_type = "pymongo.asynchronous.cursor.AsyncCursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.asynchronous.cursor.AsyncCursor.limit"
+effects = []
 async_safe = true
 return_type = "pymongo.asynchronous.cursor.AsyncCursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.asynchronous.cursor.AsyncCursor.skip"
+effects = []
 async_safe = true
 return_type = "pymongo.asynchronous.cursor.AsyncCursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.asynchronous.cursor.AsyncCursor.batch_size"
+effects = []
 async_safe = true
 return_type = "pymongo.asynchronous.cursor.AsyncCursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.asynchronous.cursor.AsyncCursor.hint"
+effects = []
 async_safe = true
 return_type = "pymongo.asynchronous.cursor.AsyncCursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.asynchronous.cursor.AsyncCursor.max_time_ms"
+effects = []
 async_safe = true
 return_type = "pymongo.asynchronous.cursor.AsyncCursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.asynchronous.cursor.AsyncCursor.max_await_time_ms"
+effects = []
 async_safe = true
 return_type = "pymongo.asynchronous.cursor.AsyncCursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.asynchronous.cursor.AsyncCursor.where"
+effects = []
 async_safe = true
 return_type = "pymongo.asynchronous.cursor.AsyncCursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.asynchronous.cursor.AsyncCursor.collation"
+effects = []
 async_safe = true
 return_type = "pymongo.asynchronous.cursor.AsyncCursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.asynchronous.cursor.AsyncCursor.comment"
+effects = []
 async_safe = true
 return_type = "pymongo.asynchronous.cursor.AsyncCursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.asynchronous.cursor.AsyncCursor.allow_disk_use"
+effects = []
 async_safe = true
 return_type = "pymongo.asynchronous.cursor.AsyncCursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.asynchronous.cursor.AsyncCursor.min"
+effects = []
 async_safe = true
 return_type = "pymongo.asynchronous.cursor.AsyncCursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.asynchronous.cursor.AsyncCursor.max"
+effects = []
 async_safe = true
 return_type = "pymongo.asynchronous.cursor.AsyncCursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.asynchronous.cursor.AsyncCursor.add_option"
+effects = []
 async_safe = true
 return_type = "pymongo.asynchronous.cursor.AsyncCursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.asynchronous.cursor.AsyncCursor.remove_option"
+effects = []
 async_safe = true
 return_type = "pymongo.asynchronous.cursor.AsyncCursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.asynchronous.cursor.AsyncCursor.rewind"
+effects = []
 async_safe = true
 return_type = "pymongo.asynchronous.cursor.AsyncCursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pymongo.asynchronous.cursor.AsyncCursor.clone"
+effects = []
 async_safe = true
 return_type = "pymongo.asynchronous.cursor.AsyncCursor"
 opaque_to_layer3 = true
@@ -8018,30 +8486,35 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "motor.motor_asyncio.AsyncIOMotorClient.get_database"
+effects = []
 async_safe = true
 return_type = "motor.motor_asyncio.AsyncIOMotorDatabase"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "motor.motor_asyncio.AsyncIOMotorClient.get_default_database"
+effects = []
 async_safe = true
 return_type = "motor.motor_asyncio.AsyncIOMotorDatabase"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "motor.motor_asyncio.AsyncIOMotorClient.__getitem__"
+effects = []
 async_safe = true
 return_type = "motor.motor_asyncio.AsyncIOMotorDatabase"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "motor.motor_asyncio.AsyncIOMotorDatabase.get_collection"
+effects = []
 async_safe = true
 return_type = "motor.motor_asyncio.AsyncIOMotorCollection"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "motor.motor_asyncio.AsyncIOMotorDatabase.__getitem__"
+effects = []
 async_safe = true
 return_type = "motor.motor_asyncio.AsyncIOMotorCollection"
 opaque_to_layer3 = true
@@ -8132,124 +8605,145 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "motor.motor_asyncio.AsyncIOMotorCollection.insert_many"
+effects = ["db"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "motor.motor_asyncio.AsyncIOMotorCollection.bulk_write"
+effects = ["db"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "motor.motor_asyncio.AsyncIOMotorCollection.find"
+effects = []
 async_safe = true
 return_type = "motor.motor_asyncio.AsyncIOMotorCursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "motor.motor_asyncio.AsyncIOMotorCollection.aggregate"
+effects = []
 async_safe = true
 return_type = "motor.motor_asyncio.AsyncIOMotorLatentCommandCursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "motor.motor_asyncio.AsyncIOMotorCursor.sort"
+effects = []
 async_safe = true
 return_type = "motor.motor_asyncio.AsyncIOMotorCursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "motor.motor_asyncio.AsyncIOMotorCursor.limit"
+effects = []
 async_safe = true
 return_type = "motor.motor_asyncio.AsyncIOMotorCursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "motor.motor_asyncio.AsyncIOMotorCursor.skip"
+effects = []
 async_safe = true
 return_type = "motor.motor_asyncio.AsyncIOMotorCursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "motor.motor_asyncio.AsyncIOMotorCursor.batch_size"
+effects = []
 async_safe = true
 return_type = "motor.motor_asyncio.AsyncIOMotorCursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "motor.motor_asyncio.AsyncIOMotorCursor.hint"
+effects = []
 async_safe = true
 return_type = "motor.motor_asyncio.AsyncIOMotorCursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "motor.motor_asyncio.AsyncIOMotorCursor.max_time_ms"
+effects = []
 async_safe = true
 return_type = "motor.motor_asyncio.AsyncIOMotorCursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "motor.motor_asyncio.AsyncIOMotorCursor.max_await_time_ms"
+effects = []
 async_safe = true
 return_type = "motor.motor_asyncio.AsyncIOMotorCursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "motor.motor_asyncio.AsyncIOMotorCursor.where"
+effects = []
 async_safe = true
 return_type = "motor.motor_asyncio.AsyncIOMotorCursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "motor.motor_asyncio.AsyncIOMotorCursor.collation"
+effects = []
 async_safe = true
 return_type = "motor.motor_asyncio.AsyncIOMotorCursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "motor.motor_asyncio.AsyncIOMotorCursor.comment"
+effects = []
 async_safe = true
 return_type = "motor.motor_asyncio.AsyncIOMotorCursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "motor.motor_asyncio.AsyncIOMotorCursor.allow_disk_use"
+effects = []
 async_safe = true
 return_type = "motor.motor_asyncio.AsyncIOMotorCursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "motor.motor_asyncio.AsyncIOMotorCursor.min"
+effects = []
 async_safe = true
 return_type = "motor.motor_asyncio.AsyncIOMotorCursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "motor.motor_asyncio.AsyncIOMotorCursor.max"
+effects = []
 async_safe = true
 return_type = "motor.motor_asyncio.AsyncIOMotorCursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "motor.motor_asyncio.AsyncIOMotorCursor.add_option"
+effects = []
 async_safe = true
 return_type = "motor.motor_asyncio.AsyncIOMotorCursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "motor.motor_asyncio.AsyncIOMotorCursor.remove_option"
+effects = []
 async_safe = true
 return_type = "motor.motor_asyncio.AsyncIOMotorCursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "motor.motor_asyncio.AsyncIOMotorCursor.rewind"
+effects = []
 async_safe = true
 return_type = "motor.motor_asyncio.AsyncIOMotorCursor"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "motor.motor_asyncio.AsyncIOMotorCursor.clone"
+effects = []
 async_safe = true
 return_type = "motor.motor_asyncio.AsyncIOMotorCursor"
 opaque_to_layer3 = true
@@ -8327,41 +8821,49 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "supabase.Client.table"
+effects = []
 return_type = "postgrest._sync.request_builder.SyncRequestBuilder"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "supabase.Client.from_"
+effects = []
 return_type = "postgrest._sync.request_builder.SyncRequestBuilder"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "supabase.Client.schema"
+effects = []
 return_type = "postgrest._sync.client.SyncPostgrestClient"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "supabase.Client.rpc"
+effects = []
 return_type = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "supabase._sync.client.Client.table"
+effects = []
 return_type = "postgrest._sync.request_builder.SyncRequestBuilder"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "supabase._sync.client.Client.from_"
+effects = []
 return_type = "postgrest._sync.request_builder.SyncRequestBuilder"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "supabase._sync.client.Client.schema"
+effects = []
 return_type = "postgrest._sync.client.SyncPostgrestClient"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "supabase._sync.client.Client.rpc"
+effects = []
 return_type = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder"
 opaque_to_layer3 = true
 
@@ -8377,746 +8879,895 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest.SyncPostgrestClient.schema"
+effects = []
 return_type = "postgrest._sync.client.SyncPostgrestClient"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest.SyncPostgrestClient.table"
+effects = []
 return_type = "postgrest._sync.request_builder.SyncRequestBuilder"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest.SyncPostgrestClient.from_"
+effects = []
 return_type = "postgrest._sync.request_builder.SyncRequestBuilder"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest.SyncPostgrestClient.from_table"
+effects = []
 return_type = "postgrest._sync.request_builder.SyncRequestBuilder"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest.SyncPostgrestClient.rpc"
+effects = []
 return_type = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.client.SyncPostgrestClient.schema"
+effects = []
 return_type = "postgrest._sync.client.SyncPostgrestClient"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.client.SyncPostgrestClient.table"
+effects = []
 return_type = "postgrest._sync.request_builder.SyncRequestBuilder"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.client.SyncPostgrestClient.from_"
+effects = []
 return_type = "postgrest._sync.request_builder.SyncRequestBuilder"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.client.SyncPostgrestClient.from_table"
+effects = []
 return_type = "postgrest._sync.request_builder.SyncRequestBuilder"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.client.SyncPostgrestClient.rpc"
+effects = []
 return_type = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRequestBuilder.select"
+effects = []
 return_type = "postgrest._sync.request_builder.SyncSelectRequestBuilder"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRequestBuilder.insert"
+effects = []
 return_type = "postgrest._sync.request_builder.SyncSelectRequestBuilder"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRequestBuilder.upsert"
+effects = []
 return_type = "postgrest._sync.request_builder.SyncSelectRequestBuilder"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRequestBuilder.update"
+effects = []
 return_type = "postgrest._sync.request_builder.SyncSelectRequestBuilder"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRequestBuilder.delete"
+effects = []
 return_type = "postgrest._sync.request_builder.SyncSelectRequestBuilder"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.filter"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.eq"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.neq"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.gt"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.gte"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.lt"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.lte"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.is_"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.like"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.like_all_of"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.like_any_of"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.ilike_all_of"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.ilike_any_of"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.ilike"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.or_"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.fts"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.plfts"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.phfts"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.wfts"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.in_"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.cs"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.cd"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.contains"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.contained_by"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.ov"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.sl"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.sr"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.nxl"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.nxr"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.adj"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.range_gt"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.range_gte"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.range_lt"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.range_lte"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.range_adjacent"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.overlaps"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.match"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.max_affected"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.order"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.limit"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.offset"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.range"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.strip_nulls"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.select"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncFilterRequestBuilder.filter"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncFilterRequestBuilder.eq"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncFilterRequestBuilder.neq"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncFilterRequestBuilder.gt"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncFilterRequestBuilder.gte"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncFilterRequestBuilder.lt"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncFilterRequestBuilder.lte"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncFilterRequestBuilder.is_"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncFilterRequestBuilder.like"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncFilterRequestBuilder.like_all_of"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncFilterRequestBuilder.like_any_of"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncFilterRequestBuilder.ilike_all_of"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncFilterRequestBuilder.ilike_any_of"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncFilterRequestBuilder.ilike"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncFilterRequestBuilder.or_"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncFilterRequestBuilder.fts"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncFilterRequestBuilder.plfts"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncFilterRequestBuilder.phfts"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncFilterRequestBuilder.wfts"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncFilterRequestBuilder.in_"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncFilterRequestBuilder.cs"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncFilterRequestBuilder.cd"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncFilterRequestBuilder.contains"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncFilterRequestBuilder.contained_by"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncFilterRequestBuilder.ov"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncFilterRequestBuilder.sl"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncFilterRequestBuilder.sr"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncFilterRequestBuilder.nxl"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncFilterRequestBuilder.nxr"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncFilterRequestBuilder.adj"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncFilterRequestBuilder.range_gt"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncFilterRequestBuilder.range_gte"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncFilterRequestBuilder.range_lt"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncFilterRequestBuilder.range_lte"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncFilterRequestBuilder.range_adjacent"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncFilterRequestBuilder.overlaps"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncFilterRequestBuilder.match"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncFilterRequestBuilder.max_affected"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncFilterRequestBuilder.select"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.filter"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.eq"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.neq"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.gt"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.gte"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.lt"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.lte"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.is_"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.like"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.like_all_of"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.like_any_of"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.ilike_all_of"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.ilike_any_of"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.ilike"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.or_"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.fts"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.plfts"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.phfts"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.wfts"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.in_"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.cs"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.cd"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.contains"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.contained_by"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.ov"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.sl"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.sr"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.nxl"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.nxr"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.adj"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.range_gt"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.range_gte"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.range_lt"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.range_lte"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.range_adjacent"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.overlaps"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.match"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.max_affected"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.order"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.limit"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.offset"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.range"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.strip_nulls"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.select"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.single"
+effects = []
 return_type = "postgrest._sync.request_builder.SyncSingleRequestBuilder"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.maybe_single"
+effects = []
 return_type = "postgrest._sync.request_builder.SyncMaybeSingleRequestBuilder"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.csv"
+effects = []
 return_type = "postgrest._sync.request_builder.SyncSingleRequestBuilder"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncSelectRequestBuilder.text_search"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.single"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.csv"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "postgrest._sync.request_builder.SyncRPCFilterRequestBuilder.maybe_single"
+effects = []
 return_type = "postgrest._sync.request_builder.SyncMaybeSingleRequestBuilder"
 opaque_to_layer3 = true
 
@@ -9528,6 +10179,7 @@ verified = ">=1.40,<2"
 
 [[entries]]
 symbol = "playwright.sync_api.sync_playwright"
+effects = []
 return_type = "playwright.sync_api._context_manager.PlaywrightContextManager"
 opaque_to_layer3 = true
 
@@ -9691,174 +10343,207 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "playwright.sync_api.Page.locator"
+effects = []
 return_type = "playwright.sync_api.Locator"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "playwright.async_api.async_playwright"
+effects = []
 return_type = "playwright.async_api._context_manager.PlaywrightContextManager"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "playwright.async_api._context_manager.PlaywrightContextManager.__aenter__"
+effects = ["subprocess"]
 async_safe = true
 return_type = "playwright.async_api.Playwright"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "playwright.async_api._context_manager.PlaywrightContextManager.start"
+effects = ["subprocess"]
 async_safe = true
 return_type = "playwright.async_api.Playwright"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "playwright.async_api.Playwright.stop"
+effects = ["subprocess"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "playwright.async_api.BrowserType.launch"
+effects = ["subprocess"]
 async_safe = true
 return_type = "playwright.async_api.Browser"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "playwright.async_api.BrowserType.connect"
+effects = ["subprocess"]
 async_safe = true
 return_type = "playwright.async_api.Browser"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "playwright.async_api.BrowserType.launch_persistent_context"
+effects = ["subprocess"]
 async_safe = true
 return_type = "playwright.async_api.BrowserContext"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "playwright.async_api.Browser.new_context"
+effects = ["subprocess"]
 async_safe = true
 return_type = "playwright.async_api.BrowserContext"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "playwright.async_api.Browser.new_page"
+effects = ["subprocess"]
 async_safe = true
 return_type = "playwright.async_api.Page"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "playwright.async_api.BrowserContext.new_page"
+effects = ["subprocess"]
 async_safe = true
 return_type = "playwright.async_api.Page"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "playwright.async_api.Browser.close"
+effects = ["subprocess"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "playwright.async_api.BrowserContext.close"
+effects = ["subprocess"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "playwright.async_api.Page.goto"
+effects = ["subprocess"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "playwright.async_api.Page.reload"
+effects = ["subprocess"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "playwright.async_api.Page.set_content"
+effects = ["subprocess"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "playwright.async_api.Page.content"
+effects = ["subprocess"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "playwright.async_api.Page.title"
+effects = ["subprocess"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "playwright.async_api.Page.click"
+effects = ["subprocess"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "playwright.async_api.Page.fill"
+effects = ["subprocess"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "playwright.async_api.Page.evaluate"
+effects = ["subprocess"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "playwright.async_api.Page.screenshot"
+effects = ["subprocess"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "playwright.async_api.Page.wait_for_selector"
+effects = ["subprocess"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "playwright.async_api.Page.wait_for_load_state"
+effects = ["subprocess"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "playwright.async_api.Page.close"
+effects = ["subprocess"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "playwright.async_api.Locator.click"
+effects = ["subprocess"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "playwright.async_api.Locator.fill"
+effects = ["subprocess"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "playwright.async_api.Locator.text_content"
+effects = ["subprocess"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "playwright.async_api.Locator.inner_text"
+effects = ["subprocess"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "playwright.async_api.Locator.count"
+effects = ["subprocess"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "playwright.async_api.Locator.wait_for"
+effects = ["subprocess"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "playwright.async_api.Page.wait_for_timeout"
+effects = ["subprocess"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "playwright.async_api.Page.locator"
+effects = []
 return_type = "playwright.async_api.Locator"
 opaque_to_layer3 = true
 
@@ -9925,16 +10610,19 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "loguru.logger.bind"
+effects = []
 return_type = "loguru._logger.Logger"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "loguru.logger.opt"
+effects = []
 return_type = "loguru._logger.Logger"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "loguru.logger.patch"
+effects = []
 return_type = "loguru._logger.Logger"
 opaque_to_layer3 = true
 
@@ -9996,16 +10684,19 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "loguru._logger.Logger.bind"
+effects = []
 return_type = "loguru._logger.Logger"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "loguru._logger.Logger.opt"
+effects = []
 return_type = "loguru._logger.Logger"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "loguru._logger.Logger.patch"
+effects = []
 return_type = "loguru._logger.Logger"
 opaque_to_layer3 = true
 
@@ -10112,6 +10803,7 @@ verified = ">=1.0,<5"
 
 [[entries]]
 symbol = "opentelemetry.context.attach"
+effects = []
 context_token = { reset = "opentelemetry.context.detach" }
 opaque_to_layer3 = true
 
@@ -10120,6 +10812,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "opentelemetry.trace.get_tracer"
+effects = []
 return_type = "opentelemetry.trace.Tracer"
 opaque_to_layer3 = true
 
@@ -10130,26 +10823,31 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "opentelemetry.trace.use_span"
+effects = []
 context_token = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "opentelemetry.trace.Tracer.start_as_current_span"
+effects = []
 context_token = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "opentelemetry.trace.ProxyTracer.start_as_current_span"
+effects = []
 context_token = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "opentelemetry.trace.NoOpTracer.start_as_current_span"
+effects = []
 context_token = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "opentelemetry.sdk.trace.Tracer.start_as_current_span"
+effects = []
 context_token = true
 opaque_to_layer3 = true
 
@@ -10159,11 +10857,13 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "structlog.contextvars.bound_contextvars"
+effects = []
 context_token = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "structlog.contextvars.bind_contextvars"
+effects = []
 context_token = { reset = "structlog.contextvars.reset_contextvars" }
 opaque_to_layer3 = true
 
@@ -10172,41 +10872,49 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sentry_sdk.new_scope"
+effects = []
 context_token = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sentry_sdk.isolation_scope"
+effects = []
 context_token = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sentry_sdk.api.new_scope"
+effects = []
 context_token = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sentry_sdk.api.isolation_scope"
+effects = []
 context_token = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sentry_sdk.scope.new_scope"
+effects = []
 context_token = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sentry_sdk.scope.isolation_scope"
+effects = []
 context_token = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sentry_sdk.scope.use_scope"
+effects = []
 context_token = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sentry_sdk.scope.use_isolation_scope"
+effects = []
 context_token = true
 opaque_to_layer3 = true
 
@@ -10215,16 +10923,19 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "logfire.span"
+effects = []
 context_token = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "logfire.Logfire.span"
+effects = []
 context_token = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "logfire._internal.main.Logfire.span"
+effects = []
 context_token = true
 opaque_to_layer3 = true
 
@@ -10350,66 +11061,78 @@ type = "Self"
 
 [[entries]]
 symbol = "openai.OpenAI.with_options"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "openai.OpenAI.copy"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "openai.AzureOpenAI.with_options"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "openai.AzureOpenAI.copy"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "openai.AsyncOpenAI.with_options"
+effects = []
 async_safe = true
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "openai.AsyncOpenAI.copy"
+effects = []
 async_safe = true
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "openai.AsyncAzureOpenAI.with_options"
+effects = []
 async_safe = true
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "openai.AsyncAzureOpenAI.copy"
+effects = []
 async_safe = true
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anthropic.Anthropic.with_options"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anthropic.Anthropic.copy"
+effects = []
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anthropic.AsyncAnthropic.with_options"
+effects = []
 async_safe = true
 return_type = "Self"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anthropic.AsyncAnthropic.copy"
+effects = []
 async_safe = true
 return_type = "Self"
 opaque_to_layer3 = true
@@ -10421,6 +11144,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "openai.resources.chat.AsyncCompletions.create"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
@@ -10431,6 +11155,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "openai.resources.responses.AsyncResponses.create"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
@@ -10441,6 +11166,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "openai.resources.AsyncEmbeddings.create"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
@@ -10451,6 +11177,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "anthropic.resources.AsyncMessages.create"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
@@ -10461,6 +11188,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.genai.models.AsyncModels.generate_content"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
@@ -10471,6 +11199,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "google.genai.models.AsyncModels.embed_content"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
@@ -10482,6 +11211,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.Session.begin"
+effects = ["db"]
 sync_lock_or_tx = true
 exit_suppresses = false
 opaque_to_layer3 = true
@@ -10494,11 +11224,13 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.orm.sessionmaker.begin"
+effects = ["db"]
 sync_lock_or_tx = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlalchemy.engine.Connection.begin"
+effects = ["db"]
 sync_lock_or_tx = true
 opaque_to_layer3 = true
 
@@ -10519,6 +11251,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "sqlmodel.Session.begin"
+effects = ["db"]
 sync_lock_or_tx = true
 opaque_to_layer3 = true
 
@@ -10530,11 +11263,13 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "django.db.transaction.atomic"
+effects = ["db"]
 sync_lock_or_tx = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "psycopg.Connection.transaction"
+effects = ["db"]
 sync_lock_or_tx = true
 opaque_to_layer3 = true
 
@@ -10543,11 +11278,13 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "yaml.dump"
+effects = []
 writes_in_order = { arg = 0, param = "data", sorted_by = "sort_keys", sorted_by_default = true }
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "yaml.safe_dump"
+effects = []
 writes_in_order = { arg = 0, param = "data", sorted_by = "sort_keys", sorted_by_default = true }
 opaque_to_layer3 = true
 
@@ -10567,27 +11304,280 @@ verified = ">=3.10,<4"
 
 [[entries]]
 symbol = "yaml.safe_load"
+effects = []
 data_value = "json"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "yaml.load"
+effects = []
 data_value = "json"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "yaml.full_load"
+effects = []
 data_value = "json"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "yaml.unsafe_load"
+effects = []
 data_value = "json"
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "orjson.loads"
+effects = []
 data_value = "json"
+opaque_to_layer3 = true
+
+# --- Files: aiofiles ---
+# `aiofiles.open()` opens the file when it is awaited or entered.
+
+[[entries]]
+symbol = "aiofiles.open"
+effects = ["fs"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "aiofiles.tempfile.TemporaryFile"
+effects = ["fs"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "aiofiles.tempfile.NamedTemporaryFile"
+effects = ["fs"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "aiofiles.tempfile.TemporaryDirectory"
+effects = ["fs"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "aiofiles.os.listdir"
+effects = ["fs"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "aiofiles.os.scandir"
+effects = ["fs"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "aiofiles.os.stat"
+effects = ["fs"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "aiofiles.os.mkdir"
+effects = ["fs"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "aiofiles.os.makedirs"
+effects = ["fs"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "aiofiles.os.rename"
+effects = ["fs"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "aiofiles.os.replace"
+effects = ["fs"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "aiofiles.os.rmdir"
+effects = ["fs"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "aiofiles.os.remove"
+effects = ["fs"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "aiofiles.os.unlink"
+effects = ["fs"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "aiofiles.os.path.exists"
+effects = ["fs"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "aiofiles.os.path.isfile"
+effects = ["fs"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "aiofiles.os.path.isdir"
+effects = ["fs"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "aiofiles.os.path.getsize"
+effects = ["fs"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "aiofiles.os.path.getmtime"
+effects = ["fs"]
+async_safe = true
+opaque_to_layer3 = true
+
+# --- DB: aiosqlite ---
+# Each call runs on the thread of its connection. `db`, without `db_query`: `EFF103` does not count
+# them.
+
+[[entries]]
+symbol = "aiosqlite.connect"
+effects = ["db"]
+async_safe = true
+return_type = "aiosqlite.Connection"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "aiosqlite.Connection.cursor"
+effects = []
+async_safe = true
+return_type = "aiosqlite.Cursor"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "aiosqlite.Connection.execute"
+effects = ["db"]
+async_safe = true
+return_type = "aiosqlite.Cursor"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "aiosqlite.Connection.executemany"
+effects = ["db"]
+async_safe = true
+return_type = "aiosqlite.Cursor"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "aiosqlite.Connection.executescript"
+effects = ["db"]
+async_safe = true
+return_type = "aiosqlite.Cursor"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "aiosqlite.Connection.execute_insert"
+effects = ["db"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "aiosqlite.Connection.execute_fetchall"
+effects = ["db"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "aiosqlite.Connection.commit"
+effects = ["db"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "aiosqlite.Connection.rollback"
+effects = ["db"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "aiosqlite.Cursor.execute"
+effects = ["db"]
+async_safe = true
+return_type = "aiosqlite.Cursor"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "aiosqlite.Cursor.executemany"
+effects = ["db"]
+async_safe = true
+return_type = "aiosqlite.Cursor"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "aiosqlite.Cursor.executescript"
+effects = ["db"]
+async_safe = true
+return_type = "aiosqlite.Cursor"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "aiosqlite.Cursor.fetchone"
+effects = ["db"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "aiosqlite.Cursor.fetchall"
+effects = ["db"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "aiosqlite.Cursor.fetchmany"
+effects = ["db"]
+async_safe = true
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "aiosqlite.Cursor.__aiter__"
+effects = ["db"]
+async_safe = true
+opaque_to_layer3 = true
+
+# --- DB: SQLAlchemy and SQLModel sessions that end a transaction ---
+# With an open transaction both send a `ROLLBACK`, without one nothing.
+
+[[entries]]
+symbol = "sqlalchemy.orm.Session.rollback"
+effects = ["db"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlalchemy.orm.Session.close"
+effects = ["db"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlmodel.Session.rollback"
+effects = ["db"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "sqlmodel.Session.close"
+effects = ["db"]
 opaque_to_layer3 = true
 
 # --- Processes and system state: psutil ---
@@ -10899,6 +11889,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "psutil.process_iter"
+effects = []
 return_type = "psutil.process_iter()"
 items = "entries"
 opaque_to_layer3 = true
@@ -10924,6 +11915,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "fsspec.open"
+effects = []
 return_type = "fsspec.core.OpenFile"
 opaque_to_layer3 = true
 
@@ -10953,6 +11945,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "fsspec.filesystem"
+effects = []
 return_type = "fsspec.AbstractFileSystem"
 cases = [
     { arg = 0, param = "protocol", one_of = ["ftp", "sftp", "ssh"], effects = ["blocking_net"] },
@@ -11027,6 +12020,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "fsspec.AbstractFileSystem.walk"
+effects = []
 return_type = "fsspec.AbstractFileSystem.walk()"
 items = "entries"
 opaque_to_layer3 = true
@@ -11550,6 +12544,7 @@ opaque_to_layer3 = true
 # `numpy.delete(arr, obj)` returns a new array without the items `obj` selects.
 [[entries]]
 symbol = "numpy.delete"
+effects = []
 drops_items_of = { arg = 0, param = "arr" }
 opaque_to_layer3 = true
 
@@ -11935,21 +12930,25 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langchain_core.runnables.base.Runnable.ainvoke"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langchain_core.runnables.Runnable.ainvoke"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langchain_core.runnables.base.Runnable.abatch"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langchain_core.runnables.Runnable.abatch"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
@@ -11979,21 +12978,25 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langchain_core.language_models.chat_models.BaseChatModel.ainvoke"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langchain_core.language_models.BaseChatModel.ainvoke"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langchain_core.language_models.chat_models.BaseChatModel.abatch"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langchain_core.language_models.BaseChatModel.abatch"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
@@ -12023,21 +13026,25 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langchain_core.language_models.llms.BaseLLM.ainvoke"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langchain_core.language_models.BaseLLM.ainvoke"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langchain_core.language_models.llms.BaseLLM.abatch"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langchain_core.language_models.BaseLLM.abatch"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
@@ -12067,21 +13074,25 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langchain_core.embeddings.embeddings.Embeddings.aembed_documents"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langchain_core.embeddings.Embeddings.aembed_documents"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langchain_core.embeddings.embeddings.Embeddings.aembed_query"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langchain_core.embeddings.Embeddings.aembed_query"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
@@ -12111,21 +13122,25 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langchain_core.vectorstores.base.VectorStore.asimilarity_search"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langchain_core.vectorstores.VectorStore.asimilarity_search"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langchain_core.vectorstores.base.VectorStore.aadd_documents"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langchain_core.vectorstores.VectorStore.aadd_documents"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
@@ -12137,6 +13152,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langchain_core.retrievers.BaseRetriever.ainvoke"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
@@ -12205,46 +13221,55 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "litellm.acompletion"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "litellm.aembedding"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "litellm.aimage_generation"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "litellm.amoderation"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "litellm.atranscription"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "litellm.atext_completion"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "litellm.arerank"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "litellm.Router.acompletion"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "litellm.Router.aembedding"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
@@ -12392,16 +13417,19 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "huggingface_hub.AsyncInferenceClient.chat_completion"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "huggingface_hub.AsyncInferenceClient.text_generation"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "huggingface_hub.AsyncInferenceClient.feature_extraction"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
@@ -12444,41 +13472,49 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "telegram.Bot.send_message"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "telegram.Bot.get_me"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "telegram.Bot.get_updates"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "telegram.Bot.edit_message_text"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "telegram.Bot.delete_message"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "telegram.Bot.send_photo"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "telegram.Bot.send_document"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "telegram.Bot.answer_callback_query"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
@@ -12487,6 +13523,7 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langgraph.graph.StateGraph.compile"
+effects = []
 return_type = "langgraph.graph.state.CompiledStateGraph"
 opaque_to_layer3 = true
 
@@ -12540,41 +13577,49 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langgraph.pregel.Pregel.ainvoke"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langgraph.graph.state.CompiledStateGraph.ainvoke"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langgraph.pregel.Pregel.abatch"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langgraph.graph.state.CompiledStateGraph.abatch"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langgraph.pregel.Pregel.aget_state"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langgraph.graph.state.CompiledStateGraph.aget_state"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langgraph.pregel.Pregel.aupdate_state"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "langgraph.graph.state.CompiledStateGraph.aupdate_state"
+effects = ["net"]
 async_safe = true
 opaque_to_layer3 = true
 
@@ -12591,6 +13636,7 @@ verified = ">=0.20,<2"
 
 [[entries]]
 symbol = "watchfiles.watch"
+effects = []
 return_type = "watchfiles.watch()"
 opaque_to_layer3 = true
 
@@ -12606,11 +13652,13 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "watchfiles.awatch"
+effects = ["fs"]
 async_safe = true
 opaque_to_layer3 = true
 
 [[entries]]
 symbol = "watchfiles.arun_process"
+effects = ["subprocess"]
 async_safe = true
 opaque_to_layer3 = true
 
@@ -12628,3 +13676,27 @@ symbol = "model2vec.StaticModel.from_pretrained"
 effects = ["blocking_net"]
 emits = "unless-configured-otherwise"
 opaque_to_layer3 = true
+
+# --- Tasks and worker threads libraries start ---
+
+[[starts]]
+symbol = "anyio.abc.TaskGroup.start_soon"
+party = "task"
+target = { arg = 0 }
+
+[[starts]]
+symbol = "trio.Nursery.start_soon"
+party = "task"
+target = { arg = 0 }
+
+# The function runs after the response is sent.
+
+[[starts]]
+symbol = "starlette.background.BackgroundTasks.add_task"
+party = "task"
+target = { arg = 0, param = "func" }
+
+[[starts]]
+symbol = "fastapi.BackgroundTasks.add_task"
+party = "task"
+target = { arg = 0, param = "func" }

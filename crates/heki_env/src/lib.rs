@@ -386,7 +386,7 @@ pub struct ImportsConfig {
 /// `[[tool.heki.ecosystem]]` user addition / override of a Layer 2 ecosystem KB entry.
 ///
 /// `effects` holds Execution Effect names exactly as spelled in `kb/ecosystem/*.toml`
-/// (snake_case, e.g. `"blocking_net"`); `heki_kb` validates them when merging. An override
+/// (snake_case, e.g. `"net"`); `heki_kb` validates them when merging. An override
 /// sets the keys it lists (a key left out stays as it is) on the built-in entry for the same `symbol`, whose
 /// other keys stay.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

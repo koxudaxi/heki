@@ -47,6 +47,17 @@ fn conditional(effects: &[ExecEffectKind]) -> EcosystemEntry {
     }
 }
 
+/// `entry` as the lists of the tests write it, without the categories of its effects, which the
+/// tests of [`super::effects`] read from the rows.
+pub(super) fn uncategorized(entry: &EcosystemEntry) -> EcosystemEntry {
+    let mut entry = entry.clone();
+    let cases = entry.cases.iter_mut().filter_map(|c| c.effects.as_mut());
+    for effects in std::iter::once(&mut entry.effects).chain(cases) {
+        effects.retain(|e| !e.is_category());
+    }
+    entry
+}
+
 /// The requests of the LLM SDKs, reached through the clients' attributes, and the builders
 /// returning a client of the receiver's class.
 pub(super) fn llm_requests() -> Vec<(Vec<String>, EcosystemEntry)> {
@@ -132,7 +143,7 @@ pub(super) fn event_loop_sdks() -> Vec<(Vec<String>, EcosystemEntry)> {
         effects: Some(Vec::new()),
         ..ArgCase::default()
     }];
-    vec![
+    let mut rows = vec![
         (
             s(&["urllib.request.OpenerDirector.open"]),
             with_cases(
@@ -321,6 +332,200 @@ pub(super) fn event_loop_sdks() -> Vec<(Vec<String>, EcosystemEntry)> {
                 "watchfiles.arun_process",
             ]),
             async_safe(entry(&[])),
+        ),
+    ];
+    rows.extend(category_rows());
+    rows
+}
+
+/// The rows that say a category and nothing else: networks, child processes, compressed files,
+/// `aiofiles`, `aiosqlite`, and the sessions ending a transaction.
+fn category_rows() -> Vec<(Vec<String>, EcosystemEntry)> {
+    vec![
+        (
+            s(&[
+                "socket.socket",
+                "socket.create_connection",
+                "socket.create_server",
+            ]),
+            returning("socket.socket", entry(&[])),
+        ),
+        (
+            s(&[
+                "socket.socket.connect",
+                "socket.socket.connect_ex",
+                "socket.socket.bind",
+                "socket.socket.accept",
+                "socket.socket.send",
+                "socket.socket.sendall",
+                "socket.socket.sendto",
+                "socket.socket.sendmsg",
+                "socket.socket.sendfile",
+                "socket.socket.recv",
+                "socket.socket.recv_into",
+                "socket.socket.recvfrom",
+                "socket.socket.recvfrom_into",
+                "socket.socket.recvmsg",
+                "socket.socket.recvmsg_into",
+                "ssl.SSLSocket.connect",
+                "ssl.SSLSocket.connect_ex",
+                "ssl.SSLSocket.bind",
+                "ssl.SSLSocket.accept",
+                "ssl.SSLSocket.do_handshake",
+                "ssl.SSLSocket.unwrap",
+                "ssl.SSLSocket.read",
+                "ssl.SSLSocket.write",
+                "ssl.SSLSocket.send",
+                "ssl.SSLSocket.sendall",
+                "ssl.SSLSocket.sendfile",
+                "ssl.SSLSocket.recv",
+                "ssl.SSLSocket.recv_into",
+                "http.client.HTTPConnection.connect",
+                "http.client.HTTPConnection.request",
+                "http.client.HTTPConnection.endheaders",
+                "http.client.HTTPConnection.send",
+                "http.client.HTTPConnection.getresponse",
+                "http.client.HTTPSConnection.connect",
+                "http.client.HTTPSConnection.request",
+                "http.client.HTTPSConnection.endheaders",
+                "http.client.HTTPSConnection.send",
+                "http.client.HTTPSConnection.getresponse",
+                "smtplib.SMTP",
+                "smtplib.SMTP.connect",
+                "smtplib.SMTP.helo",
+                "smtplib.SMTP.ehlo",
+                "smtplib.SMTP.starttls",
+                "smtplib.SMTP.login",
+                "smtplib.SMTP.sendmail",
+                "smtplib.SMTP.send_message",
+                "smtplib.SMTP.noop",
+                "smtplib.SMTP.quit",
+                "smtplib.SMTP.docmd",
+                "smtplib.SMTP_SSL",
+                "smtplib.SMTP_SSL.connect",
+                "smtplib.SMTP_SSL.helo",
+                "smtplib.SMTP_SSL.ehlo",
+                "smtplib.SMTP_SSL.starttls",
+                "smtplib.SMTP_SSL.login",
+                "smtplib.SMTP_SSL.sendmail",
+                "smtplib.SMTP_SSL.send_message",
+                "smtplib.SMTP_SSL.noop",
+                "smtplib.SMTP_SSL.quit",
+                "smtplib.SMTP_SSL.docmd",
+                "asyncio.subprocess.Process.send_signal",
+                "asyncio.subprocess.Process.terminate",
+                "asyncio.subprocess.Process.kill",
+                "subprocess.Popen",
+                "subprocess.Popen.send_signal",
+                "subprocess.Popen.terminate",
+                "subprocess.Popen.kill",
+                "os.posix_spawn",
+                "os.posix_spawnp",
+                "os.fork",
+                "os.forkpty",
+                "os.execl",
+                "os.execle",
+                "os.execlp",
+                "os.execlpe",
+                "os.execv",
+                "os.execve",
+                "os.execvp",
+                "os.execvpe",
+                "gzip.open",
+                "bz2.open",
+                "lzma.open",
+                "sqlalchemy.orm.Session.rollback",
+                "sqlalchemy.orm.Session.close",
+                "sqlmodel.Session.rollback",
+                "sqlmodel.Session.close",
+            ]),
+            entry(&[]),
+        ),
+        (
+            s(&["ssl.SSLContext.wrap_socket"]),
+            returning("ssl.SSLSocket", entry(&[])),
+        ),
+        (
+            s(&[
+                "asyncio.open_connection",
+                "asyncio.open_unix_connection",
+                "asyncio.start_server",
+                "asyncio.start_unix_server",
+                "asyncio.StreamWriter.drain",
+                "asyncio.StreamWriter.writelines",
+                "asyncio.AbstractEventLoop.create_connection",
+                "asyncio.AbstractEventLoop.create_unix_connection",
+                "asyncio.AbstractEventLoop.create_server",
+                "asyncio.AbstractEventLoop.create_unix_server",
+                "asyncio.AbstractEventLoop.create_datagram_endpoint",
+                "asyncio.AbstractEventLoop.getaddrinfo",
+                "asyncio.AbstractEventLoop.getnameinfo",
+                "asyncio.AbstractEventLoop.sock_connect",
+                "asyncio.AbstractEventLoop.sock_accept",
+                "asyncio.AbstractEventLoop.sock_recv",
+                "asyncio.AbstractEventLoop.sock_recv_into",
+                "asyncio.AbstractEventLoop.sock_sendall",
+                "asyncio.BaseEventLoop.create_connection",
+                "asyncio.BaseEventLoop.create_unix_connection",
+                "asyncio.BaseEventLoop.create_server",
+                "asyncio.BaseEventLoop.create_unix_server",
+                "asyncio.BaseEventLoop.create_datagram_endpoint",
+                "asyncio.BaseEventLoop.getaddrinfo",
+                "asyncio.BaseEventLoop.getnameinfo",
+                "asyncio.BaseEventLoop.sock_connect",
+                "asyncio.BaseEventLoop.sock_accept",
+                "asyncio.BaseEventLoop.sock_recv",
+                "asyncio.BaseEventLoop.sock_recv_into",
+                "asyncio.BaseEventLoop.sock_sendall",
+                "asyncio.create_subprocess_exec",
+                "asyncio.create_subprocess_shell",
+                "asyncio.subprocess.Process.communicate",
+                "asyncio.subprocess.Process.wait",
+                "aiofiles.open",
+                "aiofiles.tempfile.TemporaryFile",
+                "aiofiles.tempfile.NamedTemporaryFile",
+                "aiofiles.tempfile.TemporaryDirectory",
+                "aiofiles.os.listdir",
+                "aiofiles.os.scandir",
+                "aiofiles.os.stat",
+                "aiofiles.os.mkdir",
+                "aiofiles.os.makedirs",
+                "aiofiles.os.rename",
+                "aiofiles.os.replace",
+                "aiofiles.os.rmdir",
+                "aiofiles.os.remove",
+                "aiofiles.os.unlink",
+                "aiofiles.os.path.exists",
+                "aiofiles.os.path.isfile",
+                "aiofiles.os.path.isdir",
+                "aiofiles.os.path.getsize",
+                "aiofiles.os.path.getmtime",
+                "aiosqlite.Connection.execute_insert",
+                "aiosqlite.Connection.execute_fetchall",
+                "aiosqlite.Connection.commit",
+                "aiosqlite.Connection.rollback",
+                "aiosqlite.Cursor.fetchone",
+                "aiosqlite.Cursor.fetchall",
+                "aiosqlite.Cursor.fetchmany",
+                "aiosqlite.Cursor.__aiter__",
+            ]),
+            async_safe(entry(&[])),
+        ),
+        (
+            s(&["aiosqlite.connect"]),
+            async_safe(returning("aiosqlite.Connection", entry(&[]))),
+        ),
+        (
+            s(&[
+                "aiosqlite.Connection.cursor",
+                "aiosqlite.Connection.execute",
+                "aiosqlite.Connection.executemany",
+                "aiosqlite.Connection.executescript",
+                "aiosqlite.Cursor.execute",
+                "aiosqlite.Cursor.executemany",
+                "aiosqlite.Cursor.executescript",
+            ]),
+            async_safe(returning("aiosqlite.Cursor", entry(&[]))),
         ),
     ]
 }

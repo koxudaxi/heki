@@ -316,7 +316,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("library-types.python", r#"".venv""#),
     ("library-types.discover-python", "true"),
     ("ecosystem.symbol", r#""mypkg.db.run_query""#),
-    ("ecosystem.effects", r#"["blocking_db", "db_query"]"#),
+    ("ecosystem.effects", r#"["net", "blocking_net"]"#),
     ("ecosystem.async-safe", "true"),
     ("ecosystem.offloads-blocking-arg", "0"),
     ("ecosystem.excluded", "true"),

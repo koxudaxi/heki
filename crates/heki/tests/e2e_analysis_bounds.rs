@@ -41,9 +41,11 @@
 //! read, the modules a function imports through many calls or down a long chain of helpers, the
 //! places a `walk-mirrors` home hands down a chain of helpers doubling them, the files a run
 //! restoring a kept analysis analyzes again, the statement many calls build for a session that finds
-//! objects of its class, the `str` enums whose special methods as many string additions may run, the
-//! classes that may implement thousands of protocols, and the contract entries the trial of a source
-//! root matches against thousands of files.
+//! objects of its class, the `str` enums whose special methods as many string additions may run,
+//! what thousands of functions below a `pure` boundary do outside their calls, the verdicts
+//! `heki inspect` gives thousands of functions above one chain, the classes that may implement
+//! thousands of protocols, and the contract entries the trial of a source root matches against
+//! thousands of files.
 //!
 //! A shape's cost is counted, not timed: `heki check --walk-steps` writes the steps of each
 //! owner's walks (as `scripts/check_walk_shapes.py` reads them, and `heki baseline upgrade
@@ -80,9 +82,14 @@ const MIN_BOUNDED_STEPS: u64 = 4096;
 
 /// The output of `heki <args>` in the project, which must exit with one of `codes`.
 fn run(p: &Project, args: &[&str], codes: &[i32]) -> Vec<u8> {
+    run_reading(p, args, codes, Stdio::inherit())
+}
+
+fn run_reading(p: &Project, args: &[&str], codes: &[i32], stdin: Stdio) -> Vec<u8> {
     let mut child = common::heki_command()
         .args(args)
         .current_dir(&p.dir)
+        .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -8332,7 +8339,7 @@ fn shared_state_of_thousands_of_globals_is_walked_once() {
     let choose = inspect(&p, &["m.choose"]);
     assert_eq!(
         choose["purity"]["because"],
-        serde_json::json!(["changes_globals"])
+        serde_json::json!(["global-state"])
     );
     let hand = inspect(&p, &["m.hand"]);
     // One entry per global, at its first hand-off.
@@ -27685,4 +27692,168 @@ fn the_stores_of_a_setter_are_matched_once_per_contract() {
         )
     });
     assert_eq!([one_hit, all_hit], [((1_000, 1), (10_000, 1)); 2]);
+}
+
+/// Modules under a `pure` boundary, whose tokens turn on every fact it reads.
+fn pure_project(name: &str, scopes: &str, lines: &[String]) -> Project {
+    let p = Project::new(name);
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n\
+             [[tool.heki.effect-boundaries]]\nname = \"pure\"\nscopes = [\"{scopes}\"]\n\
+             forbid = [\"pure\"]\n"
+        ),
+    )
+    .write("m.py", &(lines.join("\n") + "\n"));
+    p
+}
+
+/// The functions `EFF201` reports, with the targets.
+fn boundary_reports(found: &[Value]) -> Vec<(&str, &str)> {
+    (found.iter())
+        .map(|d| {
+            (
+                d["qualname"].as_str().unwrap(),
+                d["target"].as_str().unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// A scope under a `pure` boundary at the head of a chain of two thousand functions, the last of
+/// which changes a global, starts a task, and calls an uncatalogued library function: each
+/// function of the chain is read once.
+#[test]
+fn what_a_long_chain_reaches_outside_the_code_is_read_once_per_function() {
+    let shape = |links: usize| {
+        let mut lines: Vec<String> = [
+            "import asyncio",
+            "import somelib",
+            "COUNT = 0",
+            "async def tick(): pass",
+            "def f0():",
+            "    global COUNT",
+            "    COUNT += 1",
+            "    asyncio.create_task(tick())",
+            "    somelib.compute()",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        for i in 1..=links {
+            lines.push(format!("def f{i}():"));
+            lines.push(format!("    f{}()", i - 1));
+        }
+        lines.push("def entry():".to_owned());
+        lines.push(format!("    f{links}()"));
+        pure_project(&format!("bounds_pure_chain_{links}"), "m.entry", &lines)
+    };
+    let found = check_linear(2_000, shape);
+    assert_eq!(
+        boundary_reports(&found),
+        [
+            ("entry", "pure:global-state"),
+            ("entry", "pure:task_start"),
+            ("entry", "pure:unknown:somelib"),
+        ]
+    );
+}
+
+/// Two thousand functions under a `pure` boundary, each handing one global to a helper that
+/// changes it, and one function calling them all: a function's own report reads its own calls, and
+/// what it reaches is not told again for the one above.
+#[test]
+fn a_global_many_functions_hand_to_a_helper_is_read_at_each_call() {
+    let shape = |functions: usize| {
+        let mut lines: Vec<String> = ["KEPT = []", "def add(xs: list):", "    xs.append(1)"]
+            .map(str::to_owned)
+            .to_vec();
+        for i in 0..functions {
+            lines.push(format!("def f{i}():"));
+            lines.push("    add(KEPT)".to_owned());
+        }
+        lines.push("def entry():".to_owned());
+        lines.extend((0..functions).map(|i| format!("    f{i}()")));
+        pure_project(&format!("bounds_pure_fan_{functions}"), "m.*", &lines)
+    };
+    let found = check_linear(2_000, shape);
+    let targets: BTreeSet<&str> = (boundary_reports(&found).into_iter())
+        .map(|(_, target)| target)
+        .collect();
+    assert_eq!(
+        targets,
+        BTreeSet::from(["pure:global-state", "pure:mutates-params"])
+    );
+    // One for each function, and the helper's parameter.
+    assert_eq!(found.len(), 2_001);
+}
+
+/// A function changing two thousand objects it reaches from one value a call returned: the call
+/// each comes from is found once per value, not by a walk back at every change.
+#[test]
+fn the_call_an_object_comes_from_is_found_once_per_value() {
+    let shape = |links: usize| {
+        let mut lines: Vec<String> = [
+            "class Node:",
+            "    next: \"Node\"",
+            "    done = False",
+            "KEPT = Node()",
+            "def find() -> Node:",
+            "    return KEPT",
+            "def entry():",
+            "    e = find()",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        for _ in 0..links {
+            lines.push("    e = e.next".to_owned());
+            lines.push("    e.done = True".to_owned());
+        }
+        pure_project(&format!("bounds_pure_objects_{links}"), "m.entry", &lines)
+    };
+    let found = check_linear(2_000, shape);
+    assert_eq!(boundary_reports(&found), [("entry", "pure:global-state")]);
+}
+
+/// `heki inspect -` of two thousand functions that each call the head of one chain of two
+/// thousand: what no function of the chain does is found once, and the verdict of each caller
+/// reads it.
+#[test]
+fn the_purity_of_functions_sharing_a_quiet_chain_enters_it_once() {
+    let shape = |n: usize| {
+        let mut lines = vec!["def g0(x):".to_owned(), "    return x".to_owned()];
+        for i in 1..n {
+            lines.push(format!("def g{i}(x):"));
+            lines.push(format!("    return g{}(x)", i - 1));
+        }
+        for i in 0..n {
+            lines.push(format!("def f{i}(x):"));
+            lines.push(format!("    return g{}(x)", n - 1));
+        }
+        let p = Project::new(&format!("bounds_inspect_quiet_chain_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"))
+            .write("names", "m.f*\n");
+        p
+    };
+    let inspected = |p: &Project| {
+        let steps = p.dir.join(".walk-steps.json");
+        let args = [
+            "inspect",
+            "-",
+            "--output-format",
+            "json",
+            "--walk-steps",
+            steps.to_str().unwrap(),
+            ".",
+        ];
+        let names = std::fs::File::open(p.dir.join("names")).unwrap();
+        let out = run_reading(p, &args, &[0], Stdio::from(names));
+        let functions: Vec<Value> = serde_json::from_slice(&out).unwrap();
+        (functions, walk_steps(&steps))
+    };
+    let functions = past_budgets(2_000, &[], shape, inspected);
+    assert_eq!(functions.len(), 2_000);
+    for f in &functions {
+        assert_eq!(f["purity"]["verdict"], "pure");
+    }
 }

@@ -425,17 +425,14 @@ fn a_function_without_a_return_annotation_gives_the_class_every_returned_call_gi
     ]);
     assert_eq!(code, 0, "{stdout}{stderr}");
     let inspected: Value = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(
-        inspected["purity"]["because"],
-        serde_json::json!(["effects"])
-    );
+    assert_eq!(inspected["purity"]["because"], serde_json::json!(["fs"]));
     let effects: Vec<&str> = inspected["effects"]
         .as_array()
         .unwrap()
         .iter()
         .map(|e| e["effect"].as_str().unwrap())
         .collect();
-    assert_eq!(effects, ["blocking_fs"]);
+    assert_eq!(effects, ["blocking_fs", "fs"]);
 }
 
 const MEMBER_FACTORY: &str = r#"from pkg import models

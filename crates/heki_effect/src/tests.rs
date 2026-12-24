@@ -143,7 +143,7 @@ fn gate_1_indirect_blocking_net_and_sleep_with_shortest_chains() {
     let fetch = summary(&index, "pkg.net", "fetch");
     assert_eq!(
         fetch.direct_exec_effects,
-        set(&[BlockingNet, UnpooledClientAlloc])
+        set(&[BlockingNet, UnpooledClientAlloc, Net])
     );
     assert_eq!(chain_callees(fetch, BlockingNet), vec!["requests.get"]);
 
@@ -242,7 +242,7 @@ fn gate_2_in_thread_wrapper_offload_blocks_propagation() {
 
     let handler = summary(&index, "app", "handler");
     assert!(!handler.transitive_exec_effects.contains(&Sleep));
-    assert!(handler.direct_exec_effects.is_empty());
+    assert_eq!(handler.direct_exec_effects, set(&[ThreadStart]));
 
     let reports = boundary_reports(&index);
     let funcs: Vec<&str> = reports
@@ -336,18 +336,18 @@ def public_runner():
 #[test]
 fn awaited_filter_keeps_loop_effects_and_sync_driven_only_relaxes() {
     let index = project(&[("af.py", ASYNC_FILTERS_PY)]);
-    // Awaited calls drop blocking effects ...
-    assert!(
-        summary(&index, "af", "awaited_sync_api")
-            .direct_exec_effects
-            .is_empty()
+    // Awaited calls drop blocking effects and keep what the call does ...
+    assert_eq!(
+        summary(&index, "af", "awaited_sync_api").direct_exec_effects,
+        set(&[Net])
     );
     // ... but keep loop-sensitive ones.
     assert_eq!(
         summary(&index, "af", "awaited_async_db").direct_exec_effects,
-        set(&[DbQuery])
+        set(&[DbQuery, Db])
     );
-    assert!(summary(&index, "af", "fine").direct_exec_effects.is_empty());
+    let fine = &summary(&index, "af", "fine").direct_exec_effects;
+    assert_eq!(*fine, set(&[Wait]));
 
     let drive = summary(&index, "af", "_drive_me");
     assert!(drive.sync_driven_only);

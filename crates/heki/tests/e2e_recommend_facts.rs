@@ -94,6 +94,7 @@ fn calls_of_library_names_without_catalog_entries_are_counted_by_package_and_nam
         r#"import asyncio
 import os
 import requests
+import socket
 import stripe
 from app.models import Order
 
@@ -105,6 +106,7 @@ async def checkout(order):
     requests.Session().get("https://example.com")
     requests.fancy_new_api()
     os.path.join("a", "b")
+    socket.getservbyname("http")
     Order()
     refund_all([order])
     await asyncio.to_thread(audit, order)
@@ -175,7 +177,7 @@ async def iterated():
         (&site["path"], &site["line"], &site["function"]),
         (
             &Value::from("app/pay.py"),
-            &Value::from(9),
+            &Value::from(10),
             &Value::from("app.pay.checkout")
         )
     );

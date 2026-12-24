@@ -713,7 +713,7 @@ fn a_typed_dict_value_is_read_or_changed_in_place() {
         }
         let v = inspect(name);
         let because = &v["purity"]["because"];
-        assert_eq!(because, &serde_json::json!(["changes_params"]), "{name}");
+        assert_eq!(because, &serde_json::json!(["mutates-params"]), "{name}");
         let changed = &v["changes"]["params"][0];
         let param = params.split(':').next().unwrap();
         assert_eq!(changed["param"], param, "{name}");

@@ -4,6 +4,7 @@
 //! `ProjectIndex` (lightweight `FileSummary`s + reverse call graph). IR is built for one file at a
 //! time and dropped as soon as its summary and diagnostics are computed.
 
+use crate::contract_reach::ContractReach;
 use heki_diagnostics::{Diagnostic, RatchetBaseline};
 use heki_effect::positions::Relocation;
 use heki_effect::resolver::{DerivedPasses, changed_accessors};
@@ -601,23 +602,6 @@ fn modules_of(files: &BTreeMap<PathBuf, FileMeta>) -> impl Iterator<Item = (&str
     (files.iter()).map(|(path, meta)| (meta.module_name.as_str(), path.as_path()))
 }
 
-/// What the configured contracts of `cfg` read across functions.
-fn contract_reach(cfg: &heki_env::HekiConfig, selection: &RuleSelection) -> ContractReach {
-    ContractReach {
-        owners: !cfg.write_owners.is_empty()
-            || !cfg.read_owners.is_empty()
-            || !cfg.call_owners.is_empty()
-            || !cfg.invalidation.is_empty(),
-        calls: !cfg.call_owners.is_empty()
-            || cfg
-                .effect_boundaries
-                .iter()
-                .any(|b| !b.forbid_calls.is_empty() || b.unresolved.as_deref() == Some("report")),
-        ecosystem_calls: !cfg.effect_boundaries.is_empty(),
-        import_walks: heki_rules::walks_imports(cfg, selection),
-    }
-}
-
 /// One file of the index of a run that kept its analysis ([`Workspace::restore`]).
 pub struct RestoredFile {
     /// Its summary, with its final facts.
@@ -792,30 +776,6 @@ impl KeySet {
     }
 }
 
-/// What the configured contracts read across functions besides the summaries of callees.
-#[derive(Debug, Clone, Copy, Default)]
-struct ContractReach {
-    /// An owner contract (`write-owners`, `read-owners`, `call-owners`) or an `invalidation`
-    /// contract: whether a function only runs inside allowed callers, or whether every caller
-    /// path announces its write, is decided by walking every caller above it, so a change of
-    /// the calls of a function can change the reports of everything below it.
-    owners: bool,
-    /// A contract on calls (`call-owners`, an effect boundary forbidding `calls`): a call of a
-    /// target is reported at the callers of the private helper making it, or at a scope function
-    /// any number of calls above it, and a call of a function without effects changes no
-    /// summary. A strict boundary also reads which objects those calls hand to helpers.
-    calls: bool,
-    /// An effect boundary: a scope function's report names the ecosystem calls and the
-    /// accesses outside the project it reaches any number of calls below (which
-    /// `allow-calls` may allow one by one) and counts them, while the summaries keep the
-    /// effects with one chain each and no such access.
-    ecosystem_calls: bool,
-    /// An `import-boundaries` contract walking what its importers import (`reach`), judged by a
-    /// selected rule: an importer's report reads the imports of every module its walk reaches,
-    /// and the walks share a budget.
-    import_walks: bool,
-}
-
 /// Per function of one file: its project call sites without positions, and the cached
 /// properties it invalidates (see `Workspace::callee_files`).
 type CallerView = BTreeMap<FuncKey, (Vec<CallSite>, BTreeSet<String>)>;
@@ -831,13 +791,15 @@ struct EcosystemFacts {
     layer2: Vec<CallSite>,
     /// Its accesses outside the project that a contract names.
     accesses: Vec<heki_effect::ExternalAccess>,
+    /// What it changes and calls that a boundary reading it reports ([`ContractReach::outside`]).
+    outside: Option<heki_effect::OutsideFacts>,
 }
 
 impl Workspace {
     /// Index every Python file under `paths` (each file's IR is dropped once its summary is made,
     /// before propagation). `overrides` replaces the disk text of open documents. `baseline`
     /// replaces the Ratchet baseline of the configuration (`--baseline`). `facts`:
-    /// [`Facts::Inspect`] for the language server, [`Facts::Check`] for `heki check --watch`.
+    /// [`Facts::Editor`] for the language server, [`Facts::Check`] for `heki check --watch`.
     pub fn load(
         opts: &ProjectOptions<'_>,
         selectors: &Selectors,
@@ -936,7 +898,7 @@ impl Workspace {
             modules_of(&files),
             opts.tree.unwrap_or(ProjectTree::disk()),
         ));
-        let reach = contract_reach(env_cfg, &selection);
+        let reach = ContractReach::of(env_cfg, &selection);
         let example_owners = ExampleOwners::new(env_cfg);
         // Every file's text goes before propagation: only the index stays.
         let Project {
@@ -1093,7 +1055,7 @@ impl Workspace {
             || DeclPasses::of_passes_derived(modules, &pass1, derived),
             || ProjectIndex::of_propagated(summaries, contracts, typed_writes, opt_in),
         );
-        let reach = contract_reach(&env.cfg, &selection);
+        let reach = ContractReach::of(&env.cfg, &selection);
         let example_owners = ExampleOwners::new(&env.cfg);
         let completed = decls.completed();
         let tables = SideTables::of(&env, &selection, snapshot.as_ref(), &index, completed)?;
@@ -1772,6 +1734,11 @@ impl Workspace {
                 .or_default()
                 .accesses
                 .extend(accesses);
+        }
+        if self.reach.outside {
+            for (func, facts) in file.into_iter().flat_map(FileSummary::outside_facts) {
+                out.entry(func.clone()).or_default().outside = Some(facts);
+            }
         }
         out
     }
@@ -3572,7 +3539,7 @@ mod tests {
                 &opts,
                 &Selectors::default(),
                 None,
-                Facts::Inspect,
+                Facts::Editor,
                 &RunTexts::new(&Source::read_text),
             )
             .unwrap();

@@ -20,7 +20,6 @@ use heki_diagnostics::Diagnostic;
 use heki_effect::code_kind::CodeKind;
 use heki_effect::{AttrKeyPath, EffectSummary, FuncKey, ProjectDecls, ProjectIndex, func_qualname};
 use heki_ir::IrFunction;
-use heki_kb::ExecEffectKind;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -186,7 +185,7 @@ fn entry(summary: &EffectSummary, f: &IrFunction) -> SnapshotEntry {
             .direct_exec_effects
             .iter()
             .chain(&summary.transitive_exec_effects)
-            .filter(|k| **k != ExecEffectKind::Output && !k.is_start())
+            .filter(|k| k.recorded())
             .map(|k| effect_name(*k).to_owned())
             .collect(),
     };

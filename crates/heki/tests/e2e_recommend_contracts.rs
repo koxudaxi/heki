@@ -1234,6 +1234,29 @@ fn effect_boundaries_cover_modules_and_packages_reaching_no_blocking_call() {
     assert!(report["rejected_contracts"].as_array().unwrap().is_empty());
 }
 
+/// A boundary forbidding all I/O forbids the blocking calls too: no wall against them is
+/// proposed for its scopes. One forbidding the network alone does not.
+#[test]
+fn a_boundary_without_io_gets_no_wall_against_blocking_calls() {
+    let walls = |token: &str| -> Vec<String> {
+        let p = layers(&format!("recommend_contract_covered_by_{token}"));
+        p.write(
+            "pyproject.toml",
+            &format!(
+                "[project]\nname = \"t\"\n\n[[tool.heki.effect-boundaries]]\nname = \"core\"\n\
+                 scopes = [\"app.domain.*\", \"app.payments\", \"app.pricing\", \"lib.*\"]\n\
+                 forbid = [\"{token}\"]\n"
+            ),
+        );
+        (kept(&recommend_json(&p, &[])).into_iter())
+            .filter(|(kind, ..)| kind == "effect-boundaries")
+            .flat_map(|(_, targets, ..)| targets)
+            .collect()
+    };
+    assert_eq!(walls("io"), Vec::<String>::new());
+    assert!(!walls("net").is_empty());
+}
+
 #[test]
 fn a_package_holding_a_test_module_names_its_other_modules_one_by_one() {
     let p = layers("recommend_contract_boundary_tests_inside");

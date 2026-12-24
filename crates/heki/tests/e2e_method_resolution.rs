@@ -8678,9 +8678,9 @@ fn inspect_follows_a_star_re_export() {
     for function in ["pkg.m.a", "pkg.m.b"] {
         let (code, stdout, stderr) = p.heki(&["inspect", function]);
         assert_eq!(code, 0, "{stderr}");
-        assert!(stdout.contains("impure: effects"), "{function}: {stdout}");
+        assert!(stdout.contains("impure: net\n"), "{function}: {stdout}");
         assert!(
-            stdout.contains("blocking_net (called), 2 calls down"),
+            stdout.contains("net (blocking) (called), 2 calls down"),
             "{function}: {stdout}"
         );
     }

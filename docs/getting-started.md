@@ -269,10 +269,11 @@ such as `Cart.add`, or `path.py:LINE`:
 $ heki inspect app.store.Cart.add
 Cart.add  (app.store)
   app/store.py:10-13  method
-  impure: effects, changes_self, changes_globals
+  impure: global-state, net, mutates-params
+    net  app/store.py:13 Cart.notify -> app/store.py:16 requests.post
 
 effects
-  blocking_net (called), 2 calls down, whenever it runs
+  net (blocking) (called), 2 calls down, whenever it runs
     app/store.py:13     Cart.notify
     app/store.py:16     requests.post
 
