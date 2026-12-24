@@ -198,6 +198,7 @@ opaque_to_layer3 = true
 # model binds it again in its body.
 [[entries]]
 symbol = "pydantic.BaseModel"
+aliases = ["pydantic.main.BaseModel"]
 keeps_hashable_defaults = true
 opaque_to_layer3 = true
 class_vars = ["model_config"]
@@ -245,6 +246,28 @@ opaque_to_layer3 = true
 
 [[entries]]
 symbol = "pydantic.BaseModel.parse_file"
+return_type = "Self"
+opaque_to_layer3 = true
+
+# The model of version 1, which pydantic 2 ships as `pydantic.v1`, is another class with the
+# class methods of that version.
+[[entries]]
+symbol = "pydantic.v1.BaseModel"
+aliases = ["pydantic.v1.main.BaseModel"]
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "pydantic.v1.BaseModel.parse_obj"
+return_type = "Self"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "pydantic.v1.BaseModel.parse_raw"
+return_type = "Self"
+opaque_to_layer3 = true
+
+[[entries]]
+symbol = "pydantic.v1.BaseModel.parse_file"
 return_type = "Self"
 opaque_to_layer3 = true
 

@@ -700,7 +700,9 @@ pub enum Argument {
     Bool(bool),
     /// An integer literal (`0`, `1_000`, `0x40`), `u64::MAX` for one past it.
     Int(u64),
-    /// Any other expression (a name, `-1`, `size + 1`): only a run gives its value.
+    /// A dotted name or a `lambda`, which may be a function the code defines.
+    Function,
+    /// Any other expression (`-1`, `size + 1`, `make(3)`): only a run gives its value.
     Other,
 }
 
@@ -737,6 +739,7 @@ pub fn call_arguments(
         Expr::NumberLiteral(n) => (n.value.as_int()).map_or(Argument::Other, |i| {
             Argument::Int(i.as_u64().unwrap_or(u64::MAX))
         }),
+        Expr::Name(_) | Expr::Attribute(_) | Expr::Lambda(_) => Argument::Function,
         _ => Argument::Other,
     };
     let (args, keywords) = (&call.arguments.args, &call.arguments.keywords);
@@ -1136,6 +1139,94 @@ pub fn unchecked_default(text: &str, keywords: &[&str]) -> bool {
     defaulted && !validated
 }
 
+/// The annotation of a class-body statement that gives its name no default ([`required_field`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RequiredField {
+    /// The callee of the call the statement binds the name to (`Field(alias="mail")`), as a
+    /// dotted name.
+    pub specifier: Option<String>,
+    /// The names the annotation reads, as dotted names, past what `Literal` lists.
+    pub names: Vec<String>,
+    /// `None` is among them (`str | None`).
+    pub none: bool,
+}
+
+/// The field the annotated statement `text` declares without a default: it binds no value, or a
+/// call passing no `default=`, no `default_factory=`, no mapping, and no first argument but
+/// `...`. `None` for any other statement, and for an annotation holding anything but names,
+/// subscripts, and unions of them: a call or a string may say more than heki reads.
+pub fn required_field(text: &str) -> Option<RequiredField> {
+    use ruff_python_ast::{Expr, Operator};
+    fn read(annotation: &Expr, field: &mut RequiredField) -> Option<()> {
+        match annotation {
+            Expr::Name(_) | Expr::Attribute(_) => field.names.push(dotted_name(annotation)?),
+            Expr::NoneLiteral(_) => field.none = true,
+            Expr::EllipsisLiteral(_) => {}
+            Expr::BinOp(union) if union.op == Operator::BitOr => {
+                read(&union.left, field)?;
+                read(&union.right, field)?;
+            }
+            Expr::Subscript(s) => {
+                read(&s.value, field)?;
+                let head = field.names.last()?;
+                if head.rsplit('.').next() != Some("Literal") {
+                    read(&s.slice, field)?;
+                }
+            }
+            Expr::Tuple(t) => t.elts.iter().try_for_each(|e| read(e, field))?,
+            Expr::List(l) => l.elts.iter().try_for_each(|e| read(e, field))?,
+            _ => return None,
+        }
+        Some(())
+    }
+    let stmt = annotated_statement(text)?;
+    let mut field = RequiredField::default();
+    if let Some(value) = &stmt.value {
+        let call = value.as_call_expr()?;
+        let first = call.arguments.args.first();
+        let default = |k: &ruff_python_ast::Keyword| {
+            (k.arg.as_ref()).is_none_or(|a| matches!(a.as_str(), "default" | "default_factory"))
+        };
+        if first.is_some_and(|a| !a.is_ellipsis_literal_expr())
+            || call.arguments.keywords.iter().any(default)
+        {
+            return None;
+        }
+        field.specifier = Some(dotted_name(&call.func)?);
+    }
+    read(&stmt.annotation, &mut field)?;
+    Some(field)
+}
+
+/// The strings the call `text` passes by position, and each keyword it passes with its value when
+/// that is a string or a boolean literal (as its text, `True` or `False`). `None` when `text` is
+/// no call, or passes another value by position or a mapping.
+#[allow(clippy::type_complexity)]
+pub fn literal_arguments(text: &str) -> Option<(Vec<String>, Vec<(String, Option<String>)>)> {
+    let expr = parse_expression(text)?;
+    let arguments = &expr.as_call_expr()?.arguments;
+    let string = |e| literal_text(e).filter(|_| e.is_string_literal_expr());
+    let strings = arguments.args.iter().map(string).collect::<Option<_>>()?;
+    let keyword =
+        |k: &ruff_python_ast::Keyword| Some((k.arg.as_ref()?.to_string(), literal_text(&k.value)));
+    let keywords = arguments
+        .keywords
+        .iter()
+        .map(keyword)
+        .collect::<Option<_>>()?;
+    Some((strings, keywords))
+}
+
+/// The value of a string literal, or a boolean one as its text (`True`, `False`).
+fn literal_text(value: &ruff_python_ast::Expr) -> Option<String> {
+    use ruff_python_ast::Expr;
+    match value {
+        Expr::StringLiteral(s) => Some(s.value.to_str().to_owned()),
+        Expr::BooleanLiteral(b) => Some(if b.value { "True" } else { "False" }.to_owned()),
+        _ => None,
+    }
+}
+
 /// What the body of a class statement binds a configuration name to, read for one key
 /// ([`class_setting`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1243,11 +1334,6 @@ pub fn class_setting(
         return Some(ClassSetting::Open);
     };
     let binds = |target: &Expr| matches!(target, Expr::Name(n) if n.id.as_str() == name);
-    let literal = |value: &Expr| match value {
-        Expr::StringLiteral(s) => Some(s.value.to_str().to_owned()),
-        Expr::BooleanLiteral(b) => Some(if b.value { "True" } else { "False" }.to_owned()),
-        _ => None,
-    };
     let mut values = Vec::new();
     let mut elsewhere = false;
     let mut nested = Vec::new();
@@ -1310,7 +1396,7 @@ pub fn class_setting(
                 _ => return Some(ClassSetting::Open),
             }
         }
-        return Some(match given.map(literal) {
+        return Some(match given.map(literal_text) {
             None => ClassSetting::Unset { callee: None },
             Some(Some(value)) => ClassSetting::Literal {
                 callee: None,
@@ -1356,7 +1442,7 @@ pub fn class_setting(
     let given = keys.iter().position(|k| *k == Some(key));
     Some(match given {
         None => ClassSetting::Unset { callee },
-        Some(i) => match literal(entries[i].1) {
+        Some(i) => match literal_text(entries[i].1) {
             Some(value) => ClassSetting::Literal { callee, value },
             None => ClassSetting::Open,
         },

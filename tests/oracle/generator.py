@@ -456,7 +456,7 @@ def build_chain(sc, depth, leaf_lines, params, args, leaf_imports=(), leaf_const
             body += sc.prelude()
         body += sc.wrap(inner)
         body += ["return v"]
-        form = sc.pick(["plain"] * 12 + ["cached", "decorated", "twice", "static", "property", "builtin"])
+        form = sc.pick(["plain"] * 12 + ["cached", "decorated", "wrapped", "twice", "static", "property", "builtin"])
         lines, call_of = _define_hop(sc, name, params, args, body, form, in_helper)
         sc.define(lines, helper=in_helper)
         nxt_call, nxt_in_helper = call_of, in_helper
@@ -484,6 +484,12 @@ def _define_hop(sc, name, params, args, body, form, in_helper):
             block("def inner(*a, **k):", block("if a and a[0]:", ["return None"]) + ["return fn(*a, **k)"])
             + ["return inner"],
         )
+        lines += ["", "", f"@{deco}"] + block(f"def {name}({params}):", body)
+        return lines, lambda h: f"{ref(h)}({args})"
+    if form == "wrapped":
+        deco = sc.name("traced")
+        inner = block("def inner(*a, **k):", ["value = fn(*a, **k)", "return value"])
+        lines = block(f"def {deco}(fn):", inner + ["return inner"])
         lines += ["", "", f"@{deco}"] + block(f"def {name}({params}):", body)
         return lines, lambda h: f"{ref(h)}({args})"
     if form == "twice":

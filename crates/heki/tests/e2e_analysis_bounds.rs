@@ -26574,3 +26574,207 @@ def run_union(xs: list[A | B], ys: list[A | C]) -> None:
         .collect();
     assert_eq!(fanout_hits, vec![("run", 1)], "{fanout_diags:#?}");
 }
+
+/// A function under many decorators, whose wrapper calls it on each of many branches: each
+/// decorator is judged once, and the wrapper's paths are walked once.
+#[test]
+fn stacked_decorators_and_a_wrapper_of_many_branches_stay_linear() {
+    let shape = |n: usize| {
+        let mut lines = vec![
+            "import time".to_owned(),
+            "def traced(fn):".to_owned(),
+            "    def wrapper(mode):".to_owned(),
+        ];
+        for i in 0..n {
+            lines.push(format!("        if mode == {i}:"));
+            lines.push("            return fn(mode)".to_owned());
+        }
+        lines.push("        return fn(mode)".to_owned());
+        lines.push("    return wrapper".to_owned());
+        for _ in 0..n / 10 {
+            lines.push("@traced".to_owned());
+        }
+        lines.push("def load(mode):".to_owned());
+        lines.push("    time.sleep(1)".to_owned());
+        lines.push("async def handler(mode):".to_owned());
+        lines.push("    load(mode)".to_owned());
+        let p = Project::new(&format!("bounds_stacked_decorators_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(2000, shape);
+    assert!(
+        found
+            .iter()
+            .any(|d| d["rule_code"] == "EFF101" && d["qualname"] == "handler"),
+        "{found:#?}"
+    );
+}
+
+/// A factory and its decorator that each return one function on many branches: each is judged
+/// once, however many `return`s give it.
+#[test]
+fn many_returns_of_one_wrapper_stay_linear() {
+    let shape = |n: usize| {
+        let mut lines = vec![
+            "import time".to_owned(),
+            "def tagged(mode):".to_owned(),
+            "    def decorate(fn):".to_owned(),
+            "        def wrapper(key):".to_owned(),
+        ];
+        let mut branches = |indent: &str, name: &str, given: &str| {
+            for i in 0..n {
+                lines.push(format!("{indent}if {name} == {i}:"));
+                lines.push(format!("{indent}    return {given}"));
+            }
+            lines.push(format!("{indent}return {given}"));
+        };
+        branches("            ", "key", "fn(key)");
+        branches("        ", "mode", "wrapper");
+        branches("    ", "mode", "decorate");
+        lines.push("@tagged(1)".to_owned());
+        lines.push("def load(key):".to_owned());
+        lines.push("    time.sleep(1)".to_owned());
+        lines.push("async def handler(key):".to_owned());
+        lines.push("    load(key)".to_owned());
+        let p = Project::new(&format!("bounds_returned_wrapper_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(1000, shape);
+    assert!(
+        found
+            .iter()
+            .any(|d| d["rule_code"] == "EFF101" && d["qualname"] == "handler"),
+        "{found:#?}"
+    );
+}
+
+/// Two validators of many fields, on a model built at many calls: the fields are compared once
+/// for the class.
+#[test]
+fn many_constructions_of_a_model_with_many_validated_fields_stay_linear() {
+    let shape = |n: usize| {
+        let fields = |prefix: &str| {
+            let named: Vec<String> = (0..n).map(|i| format!("\"{prefix}{i}\"")).collect();
+            named.join(", ")
+        };
+        let mut lines = vec![
+            "import time".to_owned(),
+            "from pydantic import BaseModel, field_validator".to_owned(),
+            "class Wide(BaseModel):".to_owned(),
+        ];
+        for prefix in ["a", "b"] {
+            for i in 0..n {
+                lines.push(format!("    {prefix}{i}: str"));
+            }
+            lines.push(format!("    @field_validator({})", fields(prefix)));
+            lines.push("    @classmethod".to_owned());
+            lines.push(format!("    def check_{prefix}(cls, value):"));
+            lines.push("        time.sleep(1)".to_owned());
+            lines.push("        return value".to_owned());
+        }
+        for i in 0..n {
+            lines.push(format!("async def build_{i}(data):"));
+            lines.push("    Wide(**data)".to_owned());
+        }
+        let p = Project::new(&format!("bounds_validated_fields_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(2000, shape);
+    assert!(
+        found
+            .iter()
+            .any(|d| d["rule_code"] == "EFF101" && d["certainty"] == "exact")
+    );
+}
+
+/// A model with as many validators as heki follows, built at many calls.
+#[test]
+fn many_constructions_of_a_model_with_many_validators_stay_linear() {
+    let shape = |n: usize| {
+        let mut lines = vec![
+            "import time".to_owned(),
+            "from pydantic import BaseModel, model_validator".to_owned(),
+            "class Many(BaseModel):".to_owned(),
+            "    name: str".to_owned(),
+        ];
+        for i in 0..64 {
+            lines.push("    @model_validator(mode=\"after\")".to_owned());
+            lines.push(format!("    def check_{i}(self):"));
+            lines.push("        time.sleep(1)".to_owned());
+            lines.push("        return self".to_owned());
+        }
+        for i in 0..n {
+            lines.push(format!("async def build_{i}(name):"));
+            lines.push("    Many(name=name)".to_owned());
+        }
+        let p = Project::new(&format!("bounds_model_validators_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(2000, shape);
+    assert!(found.iter().any(|d| d["rule_code"] == "EFF101"));
+}
+
+/// A long chain of models, each declaring a field and its validator: the MRO is walked once per
+/// construction.
+#[test]
+fn a_deep_chain_of_models_with_validators_stays_linear() {
+    let shape = |n: usize| {
+        let mut lines = vec![
+            "import time".to_owned(),
+            "from pydantic import BaseModel, field_validator".to_owned(),
+            "class M0(BaseModel):".to_owned(),
+            "    f0: str".to_owned(),
+        ];
+        for i in 1..n {
+            lines.push(format!("class M{i}(M{}):", i - 1));
+            lines.push(format!("    f{i}: str"));
+        }
+        lines.push("    @field_validator(\"f1\")".replace("f1", &format!("f{}", n - 1)));
+        lines.push("    @classmethod".to_owned());
+        lines.push("    def check(cls, value):".to_owned());
+        lines.push("        time.sleep(1)".to_owned());
+        lines.push("        return value".to_owned());
+        lines.push("async def build(data):".to_owned());
+        lines.push(format!("    M{}(**data)", n - 1));
+        let p = Project::new(&format!("bounds_model_chain_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(200, shape);
+    assert!(found.iter().any(|d| d["rule_code"] == "EFF101"));
+}
+
+/// A generator of many `yield`s in nested loops over batches, near the size of a function heki
+/// reads: each is judged by its innermost loop.
+#[test]
+fn many_yields_of_batches_stay_linear() {
+    let shape = |n: usize| {
+        let mut lines = vec![
+            "from sqlalchemy import select".to_owned(),
+            "from sqlalchemy.orm import Session".to_owned(),
+            "def chunked(groups, size):".to_owned(),
+            "    for items in groups:".to_owned(),
+        ];
+        for _ in 0..n {
+            lines.push("        for i in range(0, len(items), size):".to_owned());
+            lines.push("            yield items[i : i + size]".to_owned());
+        }
+        lines.push("def run(db: Session, groups):".to_owned());
+        lines.push("    for x in chunked(groups, 500):".to_owned());
+        lines.push("        db.execute(select(x))".to_owned());
+        let p = Project::new(&format!("bounds_yielded_batches_{n}"));
+        p.write("m.py", &(lines.join("\n") + "\n"));
+        p
+    };
+    let found = check_linear(1000, shape);
+    assert!(
+        found
+            .iter()
+            .any(|d| d["rule_code"] == "EFF103" && d["certainty"] == "heuristic"),
+        "{found:#?}"
+    );
+}
