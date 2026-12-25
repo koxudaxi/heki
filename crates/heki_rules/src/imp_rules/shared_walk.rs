@@ -484,9 +484,6 @@ impl SharedWalk {
         budget: &Budget,
         findings: Findings<'_>,
     ) -> bool {
-        if budget.spent() {
-            return false;
-        }
         let graph = run.graph;
         let importer = ModuleRef::Project(m);
         let held = |k: u32| graph.holds(self.nodes[k as usize], m);
