@@ -42,7 +42,7 @@ pub(crate) type Tests = BTreeMap<(String, String), Vec<TestAt>>;
 
 fn tests_of(index: &ProjectIndex) -> Tests {
     let mut out = Tests::new();
-    for (path, file) in &index.files {
+    for (path, file) in index.files() {
         let defined = file
             .local_functions
             .iter()
@@ -345,10 +345,7 @@ pub(crate) fn mut118(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
         .filter(|unit| cx.enabled("MUT118", unit))
         .flat_map(|unit| {
             let path = unit.input.path.as_path();
-            cx.index
-                .files
-                .get(path)
-                .into_iter()
+            (cx.index.own_file(&unit.input).into_iter())
                 .flat_map(|file| &file.local_functions)
                 .filter(move |(func, _)| cx.index.file_of(func) == Some(path))
                 .flat_map(move |(func, s)| s.deep_copy_sites().map(move |site| (unit, func, site)))
@@ -359,7 +356,7 @@ pub(crate) fn mut118(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
     }
     let own = OnceLock::new();
     let tests = cx.tables.map_or(&own, |tables| &tables.sentinel_tests);
-    let tests = tests.get_or_init(|| tests_of(cx.index));
+    let tests = tests.get_or_init(|| cx.decls.apart(|| tests_of(cx.index)));
     if tests.is_empty() {
         return;
     }
@@ -571,7 +568,7 @@ pub type SentinelTestKey = (String, String, String, String, bool);
 /// server re-checks the files with deep copies ([`deep_copy_files`]) when they change.
 pub fn sentinel_tests_in(index: &ProjectIndex, path: &Path) -> BTreeSet<SentinelTestKey> {
     index
-        .files
+        .files()
         .get(path)
         .into_iter()
         .flat_map(|file| &file.local_functions)
@@ -593,7 +590,7 @@ pub fn sentinel_tests_in(index: &ProjectIndex, path: &Path) -> BTreeSet<Sentinel
 /// `MUT118` report can be at.
 pub fn deep_copy_files(index: &ProjectIndex) -> Vec<PathBuf> {
     index
-        .files
+        .files()
         .iter()
         .filter(|(path, file)| {
             file.local_functions.iter().any(|(func, s)| {

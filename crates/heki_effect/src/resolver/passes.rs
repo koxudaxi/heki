@@ -37,6 +37,34 @@ pub(crate) struct Placed {
     held: bool,
 }
 
+/// A pass before modules were put in it ([`ProjectDecls::put`]): its indexes and the answers it
+/// had found. Its modules are in the pass after it, but for those put there.
+pub(crate) struct EarlierPass {
+    pass: ProjectDecls,
+    /// The modules put, as they were (`None`: there was none of the name).
+    modules: Vec<(String, Option<Arc<ModuleDecls>>)>,
+}
+
+impl EarlierPass {
+    /// The pass with its modules, from `now`, the one after it.
+    pub(crate) fn whole(self, now: &ProjectDecls) -> ProjectDecls {
+        let mut modules = now.modules.clone();
+        for (name, module) in self.modules {
+            match module {
+                Some(module) => modules.insert(module),
+                None => {
+                    modules.remove(&name);
+                }
+            }
+        }
+        ProjectDecls {
+            modules,
+            data_directories: now.data_directories.clone(),
+            ..self.pass
+        }
+    }
+}
+
 /// How the declarations of a module compare with the ones a pass holds.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Against {
@@ -299,8 +327,8 @@ impl DeclPasses {
     ) -> DeclKeys {
         let mut changed = DeclKeys::default();
         if let Some(before) = self.structural.put(modules.clone()) {
-            changed = self.structural.index_changes(&before);
-            self.structural.join_changes(&before, &mut changed);
+            changed = self.structural.index_changes(&before.pass);
+            self.structural.join_changes(&before.pass, &mut changed);
             let differ = modules.filter(|m| m.against == Against::Differ);
             self.structural.module_changes(differ, &mut changed);
         }
@@ -309,7 +337,7 @@ impl DeclPasses {
 
     /// Put modules in the second pass together, each named once, each with itself in pass 1,
     /// which holds them already ([`Self::restructure`]) and answers `restructured` differently
-    /// since. Returns what the declarations answer differently.
+    /// since. Returns what the declarations answer differently, and as they were when they do.
     ///
     /// It is told by comparing the state before with the one after, both whole: an answer the
     /// modules in between would have changed and changed back is the one every analysis read.
@@ -319,34 +347,34 @@ impl DeclPasses {
         &mut self,
         modules: impl Iterator<Item = (&'p Placed, &'p Completed)> + Clone,
         restructured: DeclKeys,
-    ) -> DeclKeys {
+    ) -> (DeclKeys, Option<EarlierPass>) {
         let before = self.completed.put(modules.clone().map(|(_, m)| &m.placed));
         let mut differ = (modules)
             .filter(|(structure, completed)| !completed.reads_the_same(structure))
             .map(|(_, completed)| completed)
             .peekable();
         let Some(before) = before.filter(|_| differ.peek().is_some()) else {
-            return DeclKeys::default();
+            return Default::default();
         };
         let mut changed = restructured;
         // Completion names a base through the project (`complete_decls`), so the same pass 1 can
         // give a class other bases once a module it imports through changes: the hierarchy of the
         // completed declarations, which rules read, moves without pass 1's.
         if differ.clone().any(|m| m.rebased) {
-            changed.extend(self.completed.index_changes(&before));
+            changed.extend(self.completed.index_changes(&before.pass));
         }
-        self.completed.join_changes(&before, &mut changed);
+        self.completed.join_changes(&before.pass, &mut changed);
         (self.completed).module_changes(differ.map(|m| &m.placed), &mut changed);
-        changed
+        (changed, Some(before))
     }
 }
 
 impl ProjectDecls {
     /// Put the `modules` this pass does not hold in place, forgetting those that are gone, and
-    /// give the indexes and the answers it had before; `None` when it holds them all. The indexes
-    /// are derived again from every module, once for all of them, because a base may be
-    /// canonicalized through any module: as new declarations of the same modules derive them.
-    fn put<'p>(&mut self, modules: impl Iterator<Item = &'p Placed>) -> Option<Self> {
+    /// give the pass as it was; `None` when it holds them all. The indexes are derived again from
+    /// every module, once for all of them, because a base may be canonicalized through any module:
+    /// as new declarations of the same modules derive them.
+    fn put<'p>(&mut self, modules: impl Iterator<Item = &'p Placed>) -> Option<EarlierPass> {
         let mut changed = modules.filter(|m| !m.stays()).peekable();
         changed.peek()?;
         let mut now = Self {
@@ -354,7 +382,9 @@ impl ProjectDecls {
             data_directories: std::mem::take(&mut self.data_directories),
             ..Self::default()
         };
+        let mut were = Vec::new();
         for module in changed {
+            were.push((module.name.clone(), now.modules.get(&module.name).cloned()));
             match &module.decls {
                 Some(decls) => now.modules.insert(Arc::clone(decls)),
                 None => {
@@ -363,7 +393,10 @@ impl ProjectDecls {
             }
         }
         now.build_indexes();
-        Some(std::mem::replace(self, now))
+        Some(EarlierPass {
+            pass: std::mem::replace(self, now),
+            modules: were,
+        })
     }
 
     /// Note in `changed` each module of `modules`, and for one that appeared or is gone the

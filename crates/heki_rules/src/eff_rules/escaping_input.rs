@@ -3,7 +3,7 @@
 //! exception no `except` takes on the way up to an entry point of the program, so the program
 //! ends in a traceback instead of a message.
 //!
-//! - **Entries** ([`Entries`]): the functions `[project.scripts]` and `[project.gui-scripts]`
+//! - **Entries** ([`entries`]): the functions `[project.scripts]` and `[project.gui-scripts]`
 //!   name (`heki_env::EntryPoint::object`), past the re-exports of the project's declarations
 //!   (`pkg:main` with `from .cli import main` in `pkg/__init__.py`), the code of the
 //!   `if __name__ == "__main__":` blocks (`heki_effect::FileSummary::main_guards`), and the
@@ -17,16 +17,16 @@
 //! - **Report**: at the call raising it (the origin site), one per site with every class it lets
 //!   through, naming the entry with the shortest chain and the calls down to the site.
 
-use crate::{CheckContext, ModuleUnit};
+use crate::CheckContext;
 use heki_ast::Span;
 use heki_diagnostics::Diagnostic;
 use heki_effect::raises::{MayRaise, OriginKind, RaiseWay};
-use heki_effect::{CallHop, FuncKey, ProjectIndex, code_kind};
+use heki_effect::{CallHop, FileSummary, FuncKey, ProjectIndex, code_kind};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// An entry point of the program: an exception nothing takes ends the program there.
-pub(crate) struct Entry {
+struct Entry {
     key: FuncKey,
     /// What makes it an entry, as a report names it.
     named: String,
@@ -54,10 +54,9 @@ fn entry_key(cx: &CheckContext<'_>, name: &str) -> Option<FuncKey> {
         .find(|k| cx.index.summary(k).is_some())
 }
 
-/// What the code of the `__main__` blocks of the file at `path`, the only code of its module body
-/// that is an entry, may raise.
-pub fn main_blocks_raise(index: &ProjectIndex, path: &Path) -> Option<MayRaise> {
-    let file = index.files.get(path)?;
+/// What the code of the `__main__` blocks of `file`, the only code of its module body that is an
+/// entry, may raise.
+fn main_blocks_raise(index: &ProjectIndex, file: &FileSummary) -> Option<MayRaise> {
     let guards = file.main_guards();
     if guards.is_empty() {
         return None;
@@ -75,43 +74,39 @@ fn module_body(module: &str) -> FuncKey {
     }
 }
 
-/// Every entry point of the project, which the checks of a state share.
-pub(crate) struct Entries(Vec<Entry>);
-
-impl Entries {
-    fn of(cx: &CheckContext<'_>) -> Self {
-        let mut entries = Vec::new();
-        let points = (cx.config.declared.iter()).flat_map(|d| &d.entry_points);
-        for point in points.filter(|p| p.is_script()) {
-            if let Some(object) = &point.object
-                && let Some(key) = entry_key(cx, &format!("{}.{object}", point.module))
-            {
-                entries.push(Entry {
-                    key,
-                    named: format!("the script `{}`", point.name),
-                    raised: Raised::Summary,
-                });
-            }
+/// Every entry point of the project.
+fn entries(cx: &CheckContext<'_>) -> Vec<Entry> {
+    let mut entries = Vec::new();
+    let points = (cx.config.declared.iter()).flat_map(|d| &d.entry_points);
+    for point in points.filter(|p| p.is_script()) {
+        if let Some(object) = &point.object
+            && let Some(key) = entry_key(cx, &format!("{}.{object}", point.module))
+        {
+            entries.push(Entry {
+                key,
+                named: format!("the script `{}`", point.name),
+                raised: Raised::Summary,
+            });
         }
-        for name in &cx.config.lint.exceptions.entries {
-            if let Some(key) = entry_key(cx, name.trim()) {
-                entries.push(Entry {
-                    key,
-                    named: format!("the entry `{name}`"),
-                    raised: Raised::Summary,
-                });
-            }
-        }
-        entries.extend(cx.index.files.iter().filter_map(|(path, file)| {
-            Some(Entry {
-                key: module_body(&file.module_name),
-                named: format!("the `__main__` block of `{}`", file.module_name),
-                raised: Raised::Part(main_blocks_raise(cx.index, path)?),
-            })
-        }));
-        entries.sort_by(|a, b| a.named.cmp(&b.named));
-        Self(entries)
     }
+    for name in &cx.config.lint.exceptions.entries {
+        if let Some(key) = entry_key(cx, name.trim()) {
+            entries.push(Entry {
+                key,
+                named: format!("the entry `{name}`"),
+                raised: Raised::Summary,
+            });
+        }
+    }
+    entries.extend(cx.index.files().values().filter_map(|file| {
+        Some(Entry {
+            key: module_body(&file.module_name),
+            named: format!("the `__main__` block of `{}`", file.module_name),
+            raised: Raised::Part(main_blocks_raise(cx.index, file)?),
+        })
+    }));
+    entries.sort_by(|a, b| a.named.cmp(&b.named));
+    entries
 }
 
 /// What reaches one origin site from the entries.
@@ -126,16 +121,13 @@ struct Found<'e> {
     entries: BTreeSet<&'e str>,
 }
 
-pub(super) fn run(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Diagnostic>) {
-    if !cx.enabled("EFF121", unit)
-        || code_kind::is_test_module(&unit.input.rel_path, &cx.config.test_files)
-    {
+pub(super) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
+    if !cx.selection.is_enabled("EFF121") {
         return;
     }
-    let shared = cx.shared_tables();
-    let entries = (shared.entries).get(cx.decls, || Entries::of(cx));
-    let mut found: BTreeMap<(u32, u32), Found<'_>> = BTreeMap::new();
-    for entry in &entries.0 {
+    let entries = entries(cx);
+    let mut found: BTreeMap<&Path, BTreeMap<Span, Found<'_>>> = BTreeMap::new();
+    for entry in &entries {
         let may = match &entry.raised {
             Raised::Summary => (cx.index.summary(&entry.key)).and_then(|s| s.raises.as_deref()),
             Raised::Part(part) => Some(part),
@@ -145,20 +137,24 @@ pub(super) fn run(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Di
         };
         for (class, ways) in &may.classes {
             for way in &ways.ways {
-                if let Some(callee) = escapes(unit, way) {
-                    add(&mut found, (entry, may), class, callee, way);
+                if let Some(callee) = escapes(way) {
+                    let in_file = found.entry(&way.origin.path).or_default();
+                    add(in_file, (entry, may), class, callee, way);
                 }
             }
         }
     }
-    for ((start, end), f) in found {
-        report(cx, unit, Span { start, end }, f, out);
+    found.retain(|path, _| !code_kind::is_test_module(&cx.rel_path(path), &cx.config.test_files));
+    for (path, in_file) in found {
+        for (span, f) in in_file {
+            report(cx, (path, span), f, out);
+        }
     }
 }
 
-/// The catalog entry raising `way` when it is an input failure raised in `unit` that nothing
-/// takes on the way: a catalog call given some value that is no constant.
-fn escapes<'w>(unit: &ModuleUnit<'_>, way: &'w RaiseWay) -> Option<&'w str> {
+/// The catalog entry raising `way` when it is an input failure that nothing takes on the way: a
+/// catalog call given some value that is no constant.
+fn escapes(way: &RaiseWay) -> Option<&str> {
     // A project `raise` is no input failure; a call given only constants fails on no input.
     let OriginKind::Catalog {
         callee,
@@ -168,29 +164,25 @@ fn escapes<'w>(unit: &ModuleUnit<'_>, way: &'w RaiseWay) -> Option<&'w str> {
     else {
         return None;
     };
-    let escapes = !way.maybe_taken && way.origin.path == unit.input.path;
-    escapes.then_some(callee.as_str())
+    (!way.maybe_taken).then_some(callee.as_str())
 }
 
 fn add<'e>(
-    found: &mut BTreeMap<(u32, u32), Found<'e>>,
+    found: &mut BTreeMap<Span, Found<'e>>,
     (entry, may): (&'e Entry, &MayRaise),
     class: &str,
     callee: &str,
     way: &RaiseWay,
 ) {
     let chain: Vec<CallHop> = way.chain.iter().map(|h| (**h).clone()).collect();
-    let span = way.origin.span;
-    let slot = found
-        .entry((span.start, span.end))
-        .or_insert_with(|| Found {
-            callee: callee.to_owned(),
-            classes: BTreeSet::new(),
-            entry,
-            chain: chain.clone(),
-            exits_with_one: may.exits_with_one,
-            entries: BTreeSet::new(),
-        });
+    let slot = found.entry(way.origin.span).or_insert_with(|| Found {
+        callee: callee.to_owned(),
+        classes: BTreeSet::new(),
+        entry,
+        chain: chain.clone(),
+        exits_with_one: may.exits_with_one,
+        entries: BTreeSet::new(),
+    });
     slot.classes.insert(class.to_owned());
     slot.entries.insert(&entry.named);
     if chain.len() < slot.chain.len() {
@@ -202,8 +194,7 @@ fn add<'e>(
 
 fn report(
     cx: &CheckContext<'_>,
-    unit: &ModuleUnit<'_>,
-    span: Span,
+    (path, span): (&Path, Span),
     f: Found<'_>,
     out: &mut Vec<Diagnostic>,
 ) {
@@ -232,10 +223,10 @@ fn report(
     // The function holding the call: the caller of the last hop, the call itself.
     let qualname = (f.chain.last()).map_or(entry_fn.as_str(), |h| h.caller.qualname.as_str());
     let related: Vec<CallHop> = f.chain[..f.chain.len().saturating_sub(1)].to_vec();
-    cx.emit(
+    cx.emit_in(
         out,
         "EFF121",
-        unit,
+        path,
         span,
         qualname,
         format!("{callee}:{}", f.classes.iter().cloned().collect::<Vec<_>>().join(",")),

@@ -100,11 +100,7 @@ fn writer_holds(decls: &ProjectDecls, class: &str, module: &str, writer: &Method
 /// The method's own (local) summary: one write is one report, where it happens, so the
 /// writes merged up from the helpers it calls do not count.
 fn local_summary<'a>(index: &'a ProjectIndex, m: &Method<'_>) -> Option<&'a EffectSummary> {
-    index
-        .files
-        .get(m.path)
-        .and_then(|f| f.local_functions.get(&m.key))
-        .map(|s| &**s)
+    index.local_summary_in(m.path, &m.key)
 }
 
 /// Disjoint constant dict keys: every read and every write names a constant key, and no key
@@ -134,14 +130,13 @@ struct StaleWrite {
     /// The write establishes every premise of `MUT101`'s exact claim ([`kept_values`]) for the
     /// instances the writer's code may hold.
     exact: bool,
+    /// [`Self::exact`] for a read after the write (`MUT111`): every definition the class body may
+    /// leave bound to the writer's name makes a write with that tier
+    /// ([`heki_effect::ClassDecl::bound_definitions`]). The summary of a name defined twice joins
+    /// the writes of all its definitions.
+    read_exact: bool,
     /// The same for the instances test code may hold, which may be of test classes too: the
     /// tier of a read in test code after a production writer.
-    exact_in_tests: bool,
-    /// [`Self::exact`] and [`Self::exact_in_tests`] for a read after the write (`MUT111`): every
-    /// definition the class body may leave bound to the writer's name makes a write with that
-    /// tier ([`heki_effect::ClassDecl::bound_definitions`]). The summary of a name defined twice
-    /// joins the writes of all its definitions.
-    read_exact: bool,
     read_exact_in_tests: bool,
 }
 
@@ -213,11 +208,7 @@ fn stale_writes<'m, 'a>(
             let Some(ms) = index.summary(&m.key) else {
                 continue;
             };
-            let flows = index
-                .files
-                .get(m.path)
-                .and_then(|f| f.cache_flows.get(&m.key))
-                .map_or(&[][..], Vec::as_slice);
+            let flows = index.cache_flows_in(m.path, &m.key);
             // Filter 4: the method invalidates the cache after the write on every path. A
             // method that may store a value under the name, itself or through a `self` call, may
             // hold that value at the write instead of one the getter computed.
@@ -238,7 +229,7 @@ fn stale_writes<'m, 'a>(
             // and calls it holding no value it computed again after its removal that stays to a
             // return, is covered.
             let covered_by_callers = is_private(m.name())
-                && index.reverse_call_graph.get(&m.key).is_some_and(|callers| {
+                && index.callers(&m.key).is_some_and(|callers| {
                     !callers.is_empty()
                         && callers.iter().all(|c| {
                             (index.summary(c))
@@ -398,7 +389,6 @@ fn stale_writes<'m, 'a>(
                     span: write.span,
                     rebinds: write.rebinds,
                     exact,
-                    exact_in_tests,
                     read_exact,
                     read_exact_in_tests,
                 };
@@ -508,76 +498,6 @@ fn report_stale_write(
         d.certainty = crate::premises::tier("MUT101", w.exact).at_most(d.certainty);
         d.key_qualname = Some(format!("{class_qualname}.{p_name}"));
     }
-}
-
-/// A write `MUT101` finds, whatever is selected: the cached property, the writer, the attribute,
-/// the write, and the project classes whose instances run the writer (`MUT111` reports the
-/// readers of their instances).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct StaleWriteKey {
-    pub prop: FuncKey,
-    pub writer: FuncKey,
-    pub attr: String,
-    pub span: Span,
-    pub running: BTreeSet<String>,
-    /// The write's `MUT101` report is exact (a reader's `MUT111` tier reads it).
-    pub exact: bool,
-    /// The write is exact for the instances test code may hold.
-    pub exact_in_tests: bool,
-    /// A reader's `MUT111` after the write is exact, which the other definitions of the writer's
-    /// name decide too.
-    pub read_exact: bool,
-    /// The same for a reader in test code.
-    pub read_exact_in_tests: bool,
-}
-
-/// The writes `MUT101` finds in the methods of the files `wanted` admits, by file, whatever is
-/// selected. The language server re-checks the readers of a property (`MUT111`) when the writes
-/// of a file change.
-pub fn stale_writes_by_file(
-    index: &ProjectIndex,
-    decls: &ProjectDecls,
-    kb: &EffectiveEcosystemKb,
-    wanted: impl Fn(&Path) -> bool,
-) -> FxHashMap<PathBuf, BTreeSet<StaleWriteKey>> {
-    let classes = ClassMethods::of_index(index, decls);
-    let sites = CallerSites::of_index(index);
-    let mut out: FxHashMap<PathBuf, BTreeSet<StaleWriteKey>> = FxHashMap::default();
-    for class in classes.all() {
-        let methods: Vec<&Method<'_>> = classes.of(class).collect();
-        if !has_cached_property(index, &methods) {
-            continue;
-        }
-        let mut writers = classes.family(decls, class);
-        let init_called = private_methods_called_from_init(index, &writers);
-        writers.retain(|m| wanted(m.path));
-        let facts = (index, decls, kb);
-        stale_writes(
-            facts,
-            &methods,
-            &writers,
-            &init_called,
-            &sites,
-            |(prop, _), w| {
-                let running = {
-                    let (writer, prop) = (&w.writer, prop.name());
-                    stale_reads::classes_running(index, decls, kb, writer, prop, Asker::Tests)
-                };
-                out.entry(w.path).or_default().insert(StaleWriteKey {
-                    prop: w.prop,
-                    writer: w.writer,
-                    attr: w.attr,
-                    span: w.span,
-                    running,
-                    exact: w.exact,
-                    exact_in_tests: w.exact_in_tests,
-                    read_exact: w.read_exact,
-                    read_exact_in_tests: w.read_exact_in_tests,
-                });
-            },
-        );
-    }
-    out
 }
 
 /// Whether a function's summary says that it invalidates the cached property `prop` somewhere
@@ -877,13 +797,8 @@ fn called_holding_recomputed<'a>(
     prop: &str,
 ) -> FxHashSet<&'a FuncKey> {
     let called = |path| {
-        let flows = (index
-            .files
-            .get(path)
-            .and_then(|f| f.cache_flows.get(caller)))
-        .into_iter();
         let mut spans: FxHashSet<Span> = FxHashSet::default();
-        for flow in flows.flatten() {
+        for flow in index.cache_flows_in(path, caller) {
             let method = (path, caller);
             let events = CacheEvents::of(index, sites, method, flow, prop, OpenCall::Invalidates);
             for b in 0..flow.blocks.len() {
@@ -908,104 +823,6 @@ fn filter1_init(m: &Method<'_>, init_called: &FxHashSet<FuncKey>) -> bool {
         || (is_private(name) && init_called.contains(&m.key))
 }
 
-/// The project classes whose methods' `MUT101` / `MUT107` / `MUT112` / `MUT113` reports read
-/// the summaries of the methods `changed` (a class family spans modules, see
-/// [`ClassMethods::family`]): a changed `@cached_property` or `__hash__` (or a removed method) is
-/// read for its own family, any changed method for the families of its ancestors and subclasses
-/// that have either (the calls of every method decide which private methods only initialization
-/// runs), a method overriding an inherited one for its own family, and any method for its own
-/// family when a class of it has a generator suspending inside an iteration of its own containers
-/// (`MUT113` reports the generator with the methods changing them, and with what its callers run
-/// while it is suspended: the callees of a changed function, and the `callees` a function whose
-/// call sites changed had before or has after the change, are read for the families of the
-/// generators whose objects their calls may hand on, also through the functions handing them on in
-/// turn). With `in_place_changes` (`MUT112` selected), every changed method is read for its own
-/// family: a store in `self.<attr>` is reported when a method of the family changes the attribute
-/// in place. A family's classes include the ancestors whose methods it inherits. A changed writer
-/// is otherwise reported in its own file only.
-pub fn family_readers(
-    index: &ProjectIndex,
-    decls: &ProjectDecls,
-    changed: &[FuncKey],
-    callees: &[&FuncKey],
-    in_place_changes: bool,
-) -> BTreeSet<String> {
-    let has_reported_reads = |class: &String| {
-        decls.methods_of(class).iter().any(|k| {
-            k.qualname.ends_with(".__hash__")
-                || index.summary(k).is_some_and(|s| s.is_cached_property)
-        })
-    };
-    // Each class's methods are read once, whatever number of its methods changed.
-    let mut suspending: FxHashMap<String, bool> = FxHashMap::default();
-    let mut has_suspending_generator = |class: &String| {
-        *suspending.entry(class.clone()).or_insert_with(|| {
-            decls
-                .methods_of(class)
-                .iter()
-                .any(|k| iterated_mutation::suspends(index, k))
-        })
-    };
-    // Per changed class: the names of the methods its ancestors define, whether a class of its
-    // family has a suspending generator, and the classes of its family with reported reads.
-    let mut families: FxHashMap<String, (FxHashSet<String>, bool, Vec<String>)> =
-        FxHashMap::default();
-    let methods = changed.iter().filter_map(|key| {
-        let (owner, name) = key.qualname.rsplit_once('.')?;
-        let class = format!("{}.{owner}", key.module);
-        decls.is_project_class(&class).then_some((key, class, name))
-    });
-    let mut roots = BTreeSet::new();
-    for generator in iterated_mutation::generators_reached(index, changed, callees) {
-        if let Some((owner, _)) = generator.qualname.rsplit_once('.') {
-            roots.insert(format!("{}.{owner}", generator.module));
-        }
-    }
-    for (key, class, name) in methods {
-        if in_place_changes
-            || name == "__hash__"
-            || index.summary(key).is_none_or(|s| s.is_cached_property)
-        {
-            roots.insert(class.clone());
-        }
-        let (inherited, suspending, reported) =
-            families.entry(class.clone()).or_insert_with(|| {
-                let ancestors = decls.ancestors_of(&class);
-                let inherited = ancestors
-                    .iter()
-                    .flat_map(|a| decls.methods_of(a))
-                    .map(|k| mangling::member_name(&k.qualname).into_owned())
-                    .collect();
-                let family: Vec<String> = ancestors
-                    .into_iter()
-                    .chain(decls.subclasses_of(&class, Asker::Tests))
-                    .chain([class.clone()])
-                    .collect();
-                let suspending = family.iter().any(&mut has_suspending_generator);
-                let reported = family.into_iter().filter(has_reported_reads).collect();
-                (inherited, suspending, reported)
-            });
-        // A method that overrides an inherited one (or stops doing so) changes which of the
-        // ancestors' methods the class family inherits.
-        if inherited.contains(name) || *suspending {
-            roots.insert(class);
-        }
-        // Initialization, and the private helpers it alone calls, write nothing a cached
-        // property or a hash reads.
-        roots.extend(reported.iter().cloned());
-    }
-    let mut out = BTreeSet::new();
-    for root in roots {
-        out.extend(decls.subclasses_of(&root, Asker::Tests));
-        // The methods a family inherits are reported in their ancestors' files.
-        for class in std::iter::once(root.clone()).chain(decls.subclasses_of(&root, Asker::Tests)) {
-            out.extend(decls.ancestors_of(&class));
-        }
-        out.insert(root);
-    }
-    out
-}
-
 /// Private methods `__init__` of the class family calls on `self` directly, and the private
 /// methods only initialization runs through them: each project caller of such a method is an
 /// `__init__` of the family or another one (`__init__` -> `self._load()` -> `self._decode()`).
@@ -1019,12 +836,8 @@ fn private_methods_called_from_init(
         .filter(|m| m.name() == "__init__")
         .collect();
     let self_callees = |path: &Path, caller: &FuncKey| -> Vec<FuncKey> {
-        index
-            .files
-            .get(path)
-            .into_iter()
-            .flat_map(|f| &f.call_sites)
-            .filter(|s| s.caller == *caller && s.recv_is_self)
+        (index.calls_in(path, caller))
+            .filter(|s| s.recv_is_self)
             .flat_map(|s| s.project_callees())
             .filter(|c| is_private(&c.callee.qualname))
             .map(|c| c.callee.clone())
@@ -1039,9 +852,7 @@ fn private_methods_called_from_init(
     while let Some((path, caller)) = work.pop() {
         for callee in self_callees(path, &caller) {
             let runs_only_there = !only_init.contains(&callee)
-                && index
-                    .reverse_call_graph
-                    .get(&callee)
+                && (index.callers(&callee))
                     .is_some_and(|callers| callers.iter().all(|k| only_init.contains(k)));
             if runs_only_there && let Some(p) = index.file_of(&callee) {
                 only_init.insert(callee.clone());
@@ -1072,7 +883,6 @@ use class_methods::{Checked, ClassMethods, Method};
 use guarded_by::{HeldLocks, LockSpec};
 pub(crate) use guarded_by::{guards_reads, guards_writes};
 pub(crate) use held_by_callers::{CALLER_DEPTH, HeldLock, LockedCall, every_call_holds};
-pub use kept_values::{kept_removals_in, lazy_setup_files};
 pub(crate) use lost_changes::mut119;
 pub use sentinel_copies::{SentinelTestKey, deep_copy_files, sentinel_tests_in};
 pub(crate) use sentinel_copies::{Tests as SentinelTests, mut118};
@@ -1717,7 +1527,7 @@ impl<'a> ClassMembers<'a> {
             written: FxHashMap::default(),
             computed: FxHashSet::default(),
         };
-        for (path, file) in &index.files {
+        for (path, file) in index.files() {
             let defined = (file.functions.iter())
                 .filter(|(k, _)| index.file_of(k) == Some(path.as_path()) && takes(k))
                 .map(|(_, s)| &**s);
@@ -1903,7 +1713,7 @@ impl<'d> MemberNames<'d> {
         members: &ClassMembers<'d>,
     ) -> Self {
         // A module with a stub and an implementation declares its classes in both.
-        let all: BTreeSet<String> = (index.files.values())
+        let all: BTreeSet<String> = (index.files().values())
             .flat_map(|f| (f.decls.classes.keys()).map(move |q| format!("{}.{q}", f.module_name)))
             .collect();
         let has_objects = |class: &str| !decls.is_protocol(class) && !decls.is_typed_dict(class);
@@ -2164,7 +1974,7 @@ pub(crate) fn project_classes(cx: &CheckContext<'_>) -> Arc<ContractClasses> {
     let build = || {
         let mut all: Vec<ContractClass> = cx
             .index
-            .files
+            .files()
             .values()
             .flat_map(|f| {
                 f.decls.classes.keys().map(move |q| ContractClass {
@@ -3819,12 +3629,7 @@ fn callers_of<'a>(
     facts: Facts,
 ) -> Vec<Caller<'a>> {
     let summary = index.summary(callee);
-    let mut callers: Vec<&FuncKey> = index
-        .reverse_call_graph
-        .get(callee)
-        .into_iter()
-        .flatten()
-        .collect();
+    let mut callers: Vec<&FuncKey> = index.callers(callee).into_iter().flatten().collect();
     callers.sort();
     let mut out = Vec::new();
     for caller in callers {
@@ -4319,10 +4124,7 @@ fn changes_param<'s>(
         if !seen.insert((func.clone(), k, want)) {
             continue;
         }
-        let local = cx
-            .index
-            .file_of(&func)
-            .and_then(|p| cx.index.files[p].local_functions.get(&func));
+        let local = cx.index.local_summary(&func);
         let paths = u8::try_from(k)
             .ok()
             .and_then(|k| local?.mutated_param_paths.get(&k));
@@ -5616,8 +5418,8 @@ pub(crate) fn mut202(
             continue;
         }
         // `MUT115` reads the copies of any value.
-        if !(below_copies
-            || returns.may_reach(cx.index, f, &sites, &mut called)
+        if !(returns.may_reach(cx.index, f, &sites, &mut called)
+            || below_copies
             || cx.calls_beyond_sites(unit, f))
         {
             continue;
@@ -7656,12 +7458,7 @@ fn self_reads_through<'s, 'k>(
     runs: impl Fn(&'k CallSite) -> Vec<&'k FuncKey>,
     mut read: impl FnMut(&'s EffectSummary, bool),
 ) {
-    let local = |k: &'k FuncKey| {
-        index
-            .file_of(k)
-            .and_then(|p| index.files.get(p))
-            .and_then(|f| f.local_functions.get(k))
-    };
+    let local = |k: &'k FuncKey| index.local_summary(k);
     let next = |(k, caught): (&'k FuncKey, bool), out: &mut Vec<(&'k FuncKey, bool)>| {
         let handlers = local(k).and_then(|s| s.caught_self_calls.as_deref());
         let self_calls = sites.get(k).into_iter().flatten();
@@ -7730,8 +7527,6 @@ fn private_methods_named_in_initializers(
 // ================================================================== MUT108 / MUT110 / MUT120
 
 mod readonly_mutation;
-
-pub use readonly_mutation::{CHAIN_RULES, ChainFacts, chain_facts};
 
 /// `MUT108` (in-place changes of frozen dataclass / `NamedTuple` / `dataclass_transform` fields,
 /// `Final` / `ReadOnly` attributes, and `ReadOnly` `TypedDict` keys), `MUT110` (`Sequence` /
@@ -8437,7 +8232,7 @@ pub struct AttrHookNote {
 /// ([`heki_effect::ProjectDecls::hook_site_classes`]). A store through a receiver that may be
 /// any class drops none: it only keeps the writes' reports heuristic.
 pub fn attr_hook_notes(index: &ProjectIndex) -> Vec<AttrHookNote> {
-    let mut sites: Vec<(&Path, bool, &heki_effect::HookSite)> = (index.files.values())
+    let mut sites: Vec<(&Path, bool, &heki_effect::HookSite)> = (index.files().values())
         .flat_map(|f| {
             let stores = f.decls.stores_elsewhere.as_deref();
             let sites = stores.map_or(&[][..], |s| &s.hook_sites[..]);
@@ -8451,7 +8246,7 @@ pub fn attr_hook_notes(index: &ProjectIndex) -> Vec<AttrHookNote> {
     }
     sites.sort_by_key(|(path, _, s)| (*path, s.span.start));
     let decls = index.project_decls();
-    let mut cached: Vec<String> = (index.files.values())
+    let mut cached: Vec<String> = (index.files().values())
         .flat_map(|f| f.functions.iter())
         .filter(|(_, s)| s.is_cached_property)
         .filter_map(|(k, s)| {

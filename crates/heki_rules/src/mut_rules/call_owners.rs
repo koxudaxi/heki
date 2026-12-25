@@ -1036,7 +1036,7 @@ pub(crate) fn call_definitions(
     for (m, matcher) in calls.functions.matchers.iter().enumerate() {
         (matcher.methods_looked_up()).for_each(|key| name(vec![m], &key.fqn()));
     }
-    for file in cx.index.files.values() {
+    for file in cx.index.files().values() {
         for bound in file.decls.imports.keys().chain(file.decls.aliases.keys()) {
             let member = FuncKey {
                 module: file.module_name.clone(),
@@ -1174,7 +1174,7 @@ pub(crate) fn mut204<'c>(
     let views = CallViews::default();
     let (sites, _) = views.calls(cx, Made::Anywhere);
     let references = cx.reference_sites_by_caller();
-    let mut callers: Vec<&FuncKey> = sites.keys().chain(references.keys()).copied().collect();
+    let mut callers: Vec<&FuncKey> = sites.functions().chain(references.functions()).collect();
     callers.sort();
     callers.dedup();
     let contracts = ContractCalls::new(rules.iter().map(|r| &r.targets))?;

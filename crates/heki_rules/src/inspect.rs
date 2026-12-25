@@ -190,7 +190,7 @@ pub struct Functions<'i> {
 impl<'i> Functions<'i> {
     pub fn new(index: &'i ProjectIndex, decls: &'i ProjectDecls) -> Self {
         let mut keys: Vec<&FuncKey> = index
-            .files
+            .files()
             .iter()
             .flat_map(|(path, f)| {
                 f.local_functions
@@ -278,7 +278,7 @@ impl<'i> Functions<'i> {
         if let Some(class) = named_class(self.decls, text, within) {
             return Resolution::Class(class.clone(), self.decls.methods_of(&class));
         }
-        if within.is_none() && self.index.files.values().any(|f| f.module_name == text) {
+        if within.is_none() && self.index.files().values().any(|f| f.module_name == text) {
             let functions = self
                 .of_module(Some(text))
                 .iter()
@@ -1272,7 +1272,7 @@ impl<'i> Builder<'_, 'i> {
     fn candidates_at(&self, path: &Path, caller: &FuncKey, span: Span) -> usize {
         let index: &'i ProjectIndex = self.inputs.index;
         let (file_path, file) = index
-            .files
+            .files()
             .get_key_value(path)
             .expect("call chains run through indexed files");
         let mut by_file = self.candidates.borrow_mut();
@@ -2709,7 +2709,7 @@ fn reports(
         .map(|f| f.span)
         .collect();
     let calls_it = |p: &Path, span: Span| {
-        index.files.get(p).is_some_and(|file| {
+        index.files().get(p).is_some_and(|file| {
             file.call_sites
                 .iter()
                 .any(|s| s.span == span && s.project_callees().iter().any(|bc| bc.callee == *key))

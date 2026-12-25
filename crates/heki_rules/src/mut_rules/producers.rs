@@ -110,7 +110,7 @@ impl ReadOnlyReturns {
         };
         let getters = cx
             .index
-            .files
+            .files()
             .values()
             .flat_map(|f| &f.functions)
             .filter(|(k, s)| {
@@ -138,15 +138,16 @@ impl ReadOnlyReturns {
             matches!(&inst.kind, InstKind::AttrLoad { attr, .. }
                 if self.getters.contains(attr.as_str()))
         };
-        let yields_one = |callee: &FuncKey| {
-            self.getters.contains(last_name(&callee.qualname))
-                && index.summary(callee).is_some_and(returns_protected)
-        };
-        !self.producers.is_empty()
-            || *called.entry(func_qualname(f)).or_insert_with(|| {
-                let sites = sites.of(func_qualname(f)).all();
-                (sites.flat_map(CallSite::project_callees)).any(|bc| yields_one(&bc.callee))
-            })
+        let yields_one = |callee: &FuncKey| index.summary(callee).is_some_and(returns_protected);
+        // Every callee is asked, the getters of the attributes read among them: the names in
+        // `getters` say nothing of a function that yields no protected value yet, and the check
+        // is made again when one starts to.
+        let calls_one = *called.entry(func_qualname(f)).or_insert_with(|| {
+            let callees = (sites.of(func_qualname(f)).all()).flat_map(CallSite::project_callees);
+            callees.filter(|bc| yields_one(&bc.callee)).count() > 0
+        });
+        calls_one
+            || !self.producers.is_empty()
             || (f.blocks.iter()).any(|b| b.insts.iter().any(reads_getter))
     }
 }

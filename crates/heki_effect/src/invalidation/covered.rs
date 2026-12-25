@@ -109,7 +109,7 @@ impl<'i> CoveredAfter<'i> {
         site: &'i CallSite,
     ) -> Option<(Owner<'i>, &'i CallFlow)> {
         let call = site.flow.as_deref()?;
-        let flows = self.index.files[path].flows.get(&site.caller)?;
+        let flows = self.index.flows_in(path, &site.caller);
         let flow = flows.get(usize::try_from(call.definition).ok()?)?;
         Some((Owner { path, flow }, call))
     }

@@ -150,7 +150,6 @@ impl Boundary {
     /// follows, by the facts its own tokens and lists read: a summary also holds those another
     /// boundary asks for.
     fn only_stores(&self, cx: &CheckContext<'_>, property: &FuncKey) -> bool {
-        let summarized = cx.index.summary(property).zip(cx.index.file_of(property));
         let of_object = |state: &SharedState| matches!(state, SharedState::Param { param: 0, .. });
         let keeps_state = |s: &EffectSummary| {
             let stores: BTreeSet<Span> = (s.typed_field_write_sites.own.iter())
@@ -165,9 +164,9 @@ impl Boundary {
                         && o.gives.iter().all(|g| of_object(&g.state))
                 })
         };
-        summarized.is_some_and(|(s, path)| {
+        cx.index.summary(property).is_some_and(|s| {
             !s.unknown_calls
-                && (cx.index.files[path].blind_calls_of(property)).is_empty()
+                && cx.index.blind_spots_of(property).is_empty()
                 && !(cx.external_accesses(property)).any(|(_, a)| self.forbids_access(cx, a))
                 && (!self.forbidden.changes_handed() || keeps_state(s))
         })
@@ -443,7 +442,7 @@ impl<'a> Reach<'a> {
     /// The calls of library functions the catalog says nothing of.
     fn collect_unknown(&mut self, cx: &CheckContext<'_>, b: &Boundary, i: usize, func: &FuncKey) {
         let path = cx.index.file_of(func).expect("summarized");
-        let blind = cx.index.files[path].blind_calls_of(func);
+        let blind = cx.index.blind_spots_of(func);
         let named = self.name_of(i, func).clone();
         for call in self.facts(i, |m| &m.blind, blind, |c| c.span) {
             let Blind::Uncatalogued { symbol, .. } = &call.blind else {

@@ -162,17 +162,6 @@ impl TypedWriteSites {
                 .any(|w| !w.kind.rebinds() && attrs.contains(&w.attr))
     }
 
-    /// Whether any own or delegated site writes a parameter's entry keyed by a parameter.
-    pub fn has_param_keyed_object_write(&self) -> bool {
-        self.own
-            .iter()
-            .any(|w| w.obj_params != 0 && matches!(w.key_from, EntryKey::Param(_)))
-            || self
-                .delegated
-                .iter()
-                .any(|w| w.obj.mask() != 0 && matches!(w.key_from, EntryKey::Param(_)))
-    }
-
     /// Whether `own` or `delegated` sites record a write of `(class, attr)` on an object that
     /// may be one of `obj_params` in the caller through call binding `bc`.
     pub(crate) fn records_write_on(

@@ -974,7 +974,7 @@ impl WrittenForms {
 
 impl<'a> ProjectNames<'a> {
     fn new(cx: &CheckContext<'a>) -> Self {
-        let empty_packages: FxHashSet<&'a str> = (cx.index.files.values())
+        let empty_packages: FxHashSet<&'a str> = (cx.index.files().values())
             .filter(|f| f.decls.is_package && holds_no_code(f))
             .map(|f| f.module_name.as_str())
             .collect();
@@ -1072,11 +1072,11 @@ impl<'a> ProjectNames<'a> {
             }
         }
         let top_level = |module: &'a str| module.split('.').next().unwrap_or(module);
-        let project_modules: FxHashSet<&str> = (cx.index.files.values())
+        let project_modules: FxHashSet<&str> = (cx.index.files().values())
             .map(|f| top_level(&f.module_name))
             .collect();
         let mut modules: FxHashSet<&str> = FxHashSet::default();
-        for module in cx.index.files.values().map(|f| f.module_name.as_str()) {
+        for module in cx.index.files().values().map(|f| f.module_name.as_str()) {
             modules.insert(module);
             modules.extend(module.match_indices('.').map(|(at, _)| &module[..at]));
         }
@@ -1404,7 +1404,7 @@ pub(crate) fn unmatched_entries(
     // ([`crate::inline_policy::scope_holds_any`]): a function, a module body, or a class body,
     // or what it is nested in (`outer.<locals>`). The configuration keeps no place of them
     // ([`place_inline_scopes`]).
-    let classes: Vec<FuncKey> = (cx.index.files.values())
+    let classes: Vec<FuncKey> = (cx.index.files().values())
         .flat_map(|f| {
             (f.decls.classes.keys()).map(|q| FuncKey {
                 module: f.module_name.clone(),
@@ -2067,7 +2067,7 @@ fn passes_nothing(
     selects: Selects,
 ) -> Option<String> {
     let entry = heki_effect::lambdas::passed_entry(callable, &to.parameter);
-    if (cx.index.files.values()).any(|f| f.passes_lambdas_to(&entry)) {
+    if (cx.index.files().values()).any(|f| f.passes_lambdas_to(&entry)) {
         return None;
     }
     if selects == Selects::Lambdas {

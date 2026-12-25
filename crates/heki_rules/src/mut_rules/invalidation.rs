@@ -38,9 +38,8 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
     let sites = cx.sites_by_caller();
     let covers = CoveredAfter::new(cx.index);
     let exempt = exemptions(cx, &names);
-    let files = &cx.index.files;
     let mut checked: Vec<_> = (cx.units.iter())
-        .filter_map(|unit| Some((files.get(&unit.input.path)?, unit)))
+        .filter_map(|unit| Some((cx.index.own_file(&unit.input)?, unit)))
         .collect();
     checked.sort_by_key(|(file, _)| &file.path);
     // Per contract: two contracts naming one target are two reports.
@@ -212,8 +211,7 @@ fn announcing<'a>(
             .filter_map(|u| reported(&u.class_qualname, &u.attr))
             .map(|(report_target, _)| report_target)
             .collect();
-        let flows = cx.index.files[path].flows.get(key).into_iter().flatten();
-        let writes = flows.flat_map(|f| &f.writes);
+        let writes = cx.index.flows_in(path, key).iter().flat_map(|f| &f.writes);
         let targets = (writes.filter(|w| w.contracts & (1 << c) != 0))
             .filter_map(|w| reported(&w.class_qualname, &w.attr));
         for w in targets.filter(|(target, _)| !unannounced.contains(target)) {
@@ -315,7 +313,7 @@ fn announced_by_callers<'i>(
     visited.insert(start);
     let mut announced = false;
     while let Some((callee, reach, obj_params)) = queue.pop_front() {
-        let callers = exempt.made.callers(cx, &callee);
+        let callers = exempt.made.callers_of(cx, &callee);
         if callers.is_empty() {
             return false;
         }

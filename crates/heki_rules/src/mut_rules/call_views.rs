@@ -39,8 +39,12 @@ impl Made {
     }
 
     /// The functions making a call of `callee` among them, sorted.
-    pub(super) fn callers<'i>(self, cx: &CheckContext<'i>, callee: &FuncKey) -> Vec<&'i FuncKey> {
-        let callers = cx.index.reverse_call_graph.get(callee);
+    pub(super) fn callers_of<'i>(
+        self,
+        cx: &CheckContext<'i>,
+        callee: &FuncKey,
+    ) -> Vec<&'i FuncKey> {
+        let callers = cx.index.callers(callee);
         let mut callers: Vec<_> = (callers.into_iter().flatten())
             .filter(|caller| self.are_by(cx, caller))
             .collect();
@@ -75,9 +79,7 @@ impl<'a> CallViews<'a> {
         let sites = view.sites.get_or_init(|| match made {
             Made::Anywhere => cx.sites_by_caller(),
             Made::ByProgram => {
-                let every = cx.sites_by_caller();
-                let kept = every.iter().filter(|(caller, _)| made.are_by(cx, caller));
-                Cow::Owned(kept.map(|(caller, of)| (*caller, of.clone())).collect())
+                Cow::Owned((cx.sites_by_caller()).only(|caller| made.are_by(cx, caller)))
             }
         });
         (sites, &view.delegations)

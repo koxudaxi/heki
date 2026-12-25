@@ -245,7 +245,7 @@ impl LayerStep {
         used: Option<&EntryMarks>,
     ) -> bool {
         cx.decls.note_files();
-        let (modules, named) = self.layers.of_modules(cx.index, allowing);
+        let (modules, named) = (cx.decls).apart(|| self.layers.of_modules(cx.index, allowing));
         let mut forbidden = false;
         for (naming, allowing) in named[modules.under(head)].iter().flatten() {
             if self.forbidding(naming).is_some() {

@@ -343,7 +343,7 @@ impl TableKeys {
     fn decorated(&self, cx: &CheckContext<'_>) -> FxHashSet<String> {
         let listed = decorators(cx.decls, &self.decorated_with);
         let modules: FxHashSet<&str> =
-            (cx.index.files.values().map(|f| f.module_name.as_str())).collect();
+            (cx.index.files().values().map(|f| f.module_name.as_str())).collect();
         // A stub or a shadowed file has the module's name too: only what runs carries a decorator.
         let decls = (modules.into_iter()).filter_map(|m| Some((m, cx.decls.module(m)?)));
         let classes = decls.flat_map(|(module, decls)| {

@@ -37,11 +37,11 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
     let warnings = cx.config.lint.set_order_output_warnings == Some(true);
     let summary_of = |k: &FuncKey| cx.index.summary(k);
     let resolver = Resolver::new(&summary_of);
-    let mut paths: Vec<&Path> = cx.index.files.keys().map(|p| p.as_path()).collect();
+    let mut paths: Vec<&Path> = cx.index.files().keys().map(|p| p.as_path()).collect();
     paths.sort_unstable();
     let mut functions: Vec<(&Path, &FuncKey, &EffectSummary)> = Vec::new();
     for path in paths {
-        let file = &cx.index.files[path];
+        let file = &cx.index.files()[path];
         let mut own: Vec<(&FuncKey, &EffectSummary)> = (file.functions.iter())
             .chain(&file.local_functions)
             .filter(|(_, s)| s.set_order.is_some())

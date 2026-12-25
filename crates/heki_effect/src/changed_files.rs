@@ -1,7 +1,7 @@
 //! Files of the project that changed together: their declarations put in place at once, and each
 //! file summarized against them.
 
-use crate::resolver::{Completed, DeclPasses, Placed};
+use crate::resolver::{Completed, DeclPasses, EarlierPass, Placed};
 use crate::{
     DeclKeys, FileSummary, ModuleInput, ProjectIndex, UnreadModule, module_precedence, summary,
 };
@@ -63,6 +63,26 @@ pub struct Redeclared {
     pub files: Vec<Option<FileSummary>>,
     /// Whether pass 1 of a module changed otherwise than by its places.
     pub restructured: bool,
+    /// The declarations as they were, when they answered otherwise.
+    before: Option<EarlierPass>,
+}
+
+impl Redeclared {
+    /// Note in [`Self::changed`] the classes whose place in the families of the project changed
+    /// with the files at `paths`, which `index` still holds as they were. It follows the bases of
+    /// every class, so it is left to the updates some check of the state before asked for
+    /// ([`crate::ClassFamilies::asked`]).
+    pub fn note_families(&mut self, index: &ProjectIndex, paths: &[&Path], decls: &DeclPasses) {
+        let decls = decls.completed();
+        let before = self.before.take().map(|before| before.whole(decls));
+        let families = index.changed_families(paths, &self.files, before.as_ref(), decls);
+        self.changed.extend(families);
+    }
+
+    /// [`Self::changed`], [`Self::files`], and [`Self::restructured`].
+    pub fn into_parts(self) -> (DeclKeys, Vec<Option<FileSummary>>, bool) {
+        (self.changed, self.files, self.restructured)
+    }
 }
 
 /// The file that defines a module.
@@ -195,7 +215,7 @@ impl ProjectIndex {
         }
         let modules = (known.iter().map(|k| (&k.structure, k.completed())))
             .chain(others.iter().map(|(s, c)| (s, c)));
-        let changed = decls.put_completed(modules, changed);
+        let (changed, before) = decls.put_completed(modules, changed);
 
         let held = &*decls;
         let summaries = of_each(&texts, |at, text, _| {
@@ -217,6 +237,7 @@ impl ProjectIndex {
             changed,
             files,
             restructured,
+            before,
         }
     }
 

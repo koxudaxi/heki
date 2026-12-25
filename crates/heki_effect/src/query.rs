@@ -79,7 +79,7 @@ impl<'i> CallsByCaller<'i> {
             .index
             .file_of(func)
             .expect("call sites are asked of summarized functions");
-        let file = &self.index.files[path];
+        let file = (self.index.code_of(path, func)).expect("the file defines the function");
         let calls = self.by_file.entry(path).or_insert_with(|| {
             let mut by_caller: FxHashMap<&FuncKey, Vec<&CallSite>> = FxHashMap::default();
             let callbacks = if self.callbacks {
@@ -235,10 +235,7 @@ impl ProjectIndex {
         let path = self.file_of(func);
         self.summary(func).is_some_and(|s| s.unknown_calls)
             || path.is_some_and(crate::is_stub)
-            || path.is_some_and(|p| {
-                (self.files[p].opt_in_tables.as_ref())
-                    .is_some_and(|t| t.blind_spots.contains_key(func))
-            })
+            || !self.blind_spots_of(func).is_empty()
     }
 
     /// The functions whose own body runs, itself or through what its calls hand on, the body of
@@ -383,11 +380,7 @@ impl ProjectIndex {
             let path = self
                 .file_of(&func)
                 .expect("states are summarized functions");
-            if self.files[path]
-                .local_functions
-                .get(&func)
-                .is_some_and(|local| local.changes_param(j, &what))
-            {
+            if (self.local_summary(&func)).is_some_and(|local| local.changes_param(j, &what)) {
                 found = Some(i);
                 break;
             }
@@ -462,23 +455,18 @@ impl ProjectIndex {
     ) -> Callers<'i> {
         let mut out = Callers::default();
         let (start, _) = self
-            .func_files
-            .get_key_value(func)
+            .defined(func)
             .expect("callers are asked of summarized functions");
         let mut visited: FxHashSet<&FuncKey> = FxHashSet::from_iter([start]);
         let mut level = vec![start];
         for d in 1..=depth {
             let mut next = Vec::new();
             for &callee in &level {
-                let mut callers: Vec<&FuncKey> = self
-                    .reverse_call_graph
-                    .get(callee)
-                    .into_iter()
-                    .flatten()
-                    .collect();
+                let mut callers: Vec<&FuncKey> =
+                    self.callers(callee).into_iter().flatten().collect();
                 callers.sort();
                 for caller in callers {
-                    let path = self.func_files[caller].as_path();
+                    let path = self.file_of(caller).expect("callers are summarized");
                     let calling = calls
                         .of(caller)
                         .iter()
@@ -510,7 +498,7 @@ impl ProjectIndex {
                     }
                 }
                 let requests = (fixtures.map_or(&[][..], |f| f.requesters_of(callee)).iter())
-                    .filter_map(|r| Some((r, self.func_files.get_key_value(&r.requester)?)));
+                    .filter_map(|r| Some((r, self.defined(&r.requester)?)));
                 for (request, (caller, path)) in requests {
                     if out.sites.len() == limit {
                         out.truncated = true;
@@ -537,7 +525,7 @@ impl ProjectIndex {
     /// The functions whose calls reach `func`, transitively, `func` among them: each function
     /// once. A call heki does not resolve reaches nothing.
     pub fn reaching<'i>(&'i self, func: &FuncKey) -> FxHashSet<&'i FuncKey> {
-        let start = self.func_files.get_key_value(func).map(|(key, _)| key);
+        let start = self.defined(func).map(|(key, _)| key);
         self.reaching_any(start)
     }
 
@@ -558,7 +546,7 @@ impl ProjectIndex {
         let mut out = FxHashSet::default();
         let budget = Budget::unmetered("tests reach");
         let next = |callee: &'i FuncKey, next: &mut Vec<&'i FuncKey>| {
-            next.extend(self.reverse_call_graph.get(callee).into_iter().flatten());
+            next.extend(self.callers(callee).into_iter().flatten());
         };
         // An unmetered walk ends known: the functions are recorded on the way.
         let _ = reach(&budget, starts, next, |caller| {
@@ -759,12 +747,6 @@ impl ProjectIndex {
         out
     }
 
-    /// The summary of `func` before propagation (its own body's facts).
-    pub fn local_summary(&self, func: &FuncKey) -> Option<&EffectSummary> {
-        let path = self.file_of(func)?;
-        self.files[path].local_functions.get(func).map(|s| &**s)
-    }
-
     /// Breadth first from `start` over the calls `enters` accepts (given the site and the
     /// callee's final summary), the first function `found` accepts, with the hops to it (an
     /// empty chain without `changed_in` when there is none).
@@ -793,8 +775,7 @@ impl ProjectIndex {
     ) -> Vec<ChangeChain> {
         let (start, _) = calls
             .index
-            .func_files
-            .get_key_value(start)
+            .defined(start)
             .expect("walks start at summarized functions");
         let calls = RefCell::new(calls);
         // The hop into each function from the first function listing it: the nearest one.

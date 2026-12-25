@@ -1,8 +1,8 @@
 //! What the import graph takes from the project's files alone, whatever their imports load: the
 //! same for every graph over one state of the index, so the checks of the state share it.
 
-use super::{ANY_NAME, ReadTime};
-use crate::{ProjectIndex, module_precedence};
+use super::{ANY_NAME, ImportGraph, ReadTime};
+use crate::{ExternalAccess, FuncKey, ProjectIndex, module_precedence};
 use heki_semantic::RootPackage;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::hash_map::Entry;
@@ -50,6 +50,25 @@ impl NamesRead {
             .chain(of(ANY_NAME))
             .chain(anything.map(|&(_, time)| time))
             .min()
+    }
+}
+
+impl<'i> ImportGraph<'i> {
+    /// Whether the project module `m` is a test module ([`crate::ModuleDecls::test_module`]).
+    pub fn is_test(&self, m: u32) -> bool {
+        let file = self.index.files.get(self.path(m));
+        file.is_some_and(|file| file.decls.test_module)
+    }
+
+    /// What each function of the project module `m` accesses outside the project
+    /// ([`crate::FileSummary::external_accesses`]).
+    pub fn accesses(
+        &self,
+        m: u32,
+    ) -> impl Iterator<Item = (&'i FuncKey, &'i ExternalAccess)> + use<'i> {
+        let file = self.index.files.get(self.path(m));
+        (file.into_iter().flat_map(|file| &file.external_accesses))
+            .flat_map(|(func, accesses)| accesses.iter().map(move |access| (func, access)))
     }
 }
 

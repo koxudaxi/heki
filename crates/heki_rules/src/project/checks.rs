@@ -99,8 +99,8 @@ impl Indexed {
             let mut reads = CheckReads::default();
             let groups = checked_together(units);
             let checked = par::each(&groups, |group| {
-                let (found, read) =
-                    decls.record(|| check_project(group, cfg, kb, index, selection, &of_file));
+                let (found, read) = decls
+                    .record_check(|| check_project(group, cfg, kb, index, selection, &of_file));
                 Ok((found?, reads.intern(&read)))
             });
             let checked: Result<Vec<_>, RuleConfigError> = checked.into_iter().collect();
@@ -118,7 +118,7 @@ impl Indexed {
             let state = (decls, &kept.shared);
             let cx = crate::check_context(units, cfg, kb, index, selection, &of_file, state);
             for judge in [judge_left, mark_left_walks] {
-                let (judged, read) = decls.record(|| judge(&cx));
+                let (judged, read) = decls.record_check(|| judge(&cx));
                 let read = reads.intern(&read);
                 for path in judged? {
                     reads.extend(&path, &read);

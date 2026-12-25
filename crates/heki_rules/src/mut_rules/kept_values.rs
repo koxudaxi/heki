@@ -22,8 +22,6 @@ use heki_ir::walk::{Budget, Facts, Sparse, fixpoint};
 use heki_kb::EffectiveEcosystemKb;
 use heki_semantic::mangling;
 use rustc_hash::FxHashMap;
-use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
 
 /// The project callees of a method's call sites, by the call's position in its source.
 pub(super) type CallsBySpan<'i> = FxHashMap<Span, Vec<&'i FuncKey>>;
@@ -31,12 +29,7 @@ pub(super) type CallsBySpan<'i> = FxHashMap<Span, Vec<&'i FuncKey>>;
 /// [`CallsBySpan`] of `writer`.
 pub(super) fn calls_by_span<'i>(index: &'i ProjectIndex, writer: &Method<'_>) -> CallsBySpan<'i> {
     let mut out: CallsBySpan<'i> = FxHashMap::default();
-    let sites = index
-        .files
-        .get(writer.path)
-        .into_iter()
-        .flat_map(|f| &f.call_sites);
-    for site in sites.filter(|s| s.caller == writer.key) {
+    for site in index.calls_in(writer.path, &writer.key) {
         let callees = out.entry(site.span).or_default();
         callees.extend(site.project_callees().iter().map(|bc| &bc.callee));
     }
@@ -113,9 +106,8 @@ fn setup_step(
                     .is_some_and(|s| s.mutates_self_attrs.iter().any(|w| w.attr == name));
                 stores_through
                     || index.file_of(&init).is_some_and(|path| {
-                        index.files[path].call_sites.iter().any(|site| {
-                            site.caller == init
-                                && site.recv_is_self
+                        index.calls_in(path, &init).any(|site| {
+                            site.recv_is_self
                                 && site.project_callees().iter().any(|bc| bc.callee == *writer)
                         })
                     })
@@ -128,56 +120,13 @@ fn setup_step(
         .summary(writer)
         .is_some_and(|s| s.is_cached_property && s.listed_cache().is_some());
     lazy_getter
-        && !invalidated_anywhere(index, name)
+        && !index.removes_kept(name)
         && holders.iter().all(|class| {
             decls
                 .function_taken(class, prop, asker)
                 .and_then(|getter| index.summary(&getter))
                 .is_some_and(|s| s.must_read_self_attrs().iter().any(|r| r.attr == name))
         })
-}
-
-/// Whether a function of the project removes the value kept under `name` by its name, on its
-/// own instance or on another object (`FileSummary::kept_removals`). The language server
-/// checks again the files of the setup steps this reads when a file's removals change
-/// ([`lazy_setup_files`]).
-fn invalidated_anywhere(index: &ProjectIndex, name: &str) -> bool {
-    index
-        .files
-        .values()
-        .any(|f| f.kept_removals().any(|n| n == name))
-}
-
-/// The names under which the functions of `path` remove a kept value by name
-/// (`FileSummary::kept_removals`).
-pub fn kept_removals_in(index: &ProjectIndex, path: &Path) -> BTreeSet<String> {
-    index
-        .files
-        .get(path)
-        .into_iter()
-        .flat_map(|f| f.kept_removals())
-        .map(str::to_owned)
-        .collect()
-}
-
-/// The files of the cached-property getters named one of `names` that write a `self`
-/// attribute: the writers whose lazy-setup step reads whether a function of the project
-/// removes their value ([`setup_step`]).
-pub fn lazy_setup_files(index: &ProjectIndex, names: &BTreeSet<&str>) -> Vec<PathBuf> {
-    index
-        .files
-        .values()
-        .filter(|f| {
-            f.cache_flows.iter().any(|(key, flows)| {
-                names.contains(mangling::member_name(&key.qualname).as_ref())
-                    && flows.iter().any(|flow| !flow.writes.is_empty())
-                    && f.local_functions
-                        .get(key)
-                        .is_some_and(|s| s.is_cached_property)
-            })
-        })
-        .map(|f| f.path.clone())
-        .collect()
 }
 
 /// Whether an instance of `class` may hold a value under the property's name `prop`: a class

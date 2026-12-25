@@ -142,7 +142,8 @@ pub struct UnresolvedAccess {
 /// definitions.
 pub fn file_facts(index: &ProjectIndex, unit: &ModuleUnit<'_>) -> Vec<ScopeFacts> {
     let input = &unit.input;
-    let file = (index.files.get(&input.path)).expect("every parsed file of the project is indexed");
+    let file =
+        (index.files().get(&input.path)).expect("every parsed file of the project is indexed");
     let lines = unit.placing_lines();
     let at = |span: Span| {
         let (line, column) = lines.line_col(span.start);

@@ -166,12 +166,12 @@ impl<'i> Census<'i> {
         let unseen = index.reaching_blind_spots();
         let environment = index.functions_reaching("reaching_environment", |func| {
             (index.file_of(func))
-                .and_then(|path| index.files[path].external_accesses.get(func))
+                .and_then(|path| index.files()[path].external_accesses.get(func))
                 .is_some_and(|accesses| {
                     (accesses.iter()).any(|a| reads_environment(kb, a, false).is_some())
                 })
         });
-        let mut files: Vec<_> = index.files.values().collect();
+        let mut files: Vec<_> = index.files().values().collect();
         // A module's implementation before its stub: the module's entry shows the first.
         files.sort_by_key(|f| (&f.module_name, heki_effect::is_stub(&f.path), &f.path));
         for file in files {
@@ -350,7 +350,7 @@ impl<'i> Judging<'i> {
                 let path = self.index.file_of(k)?;
                 let (key, _) = self
                     .index
-                    .files
+                    .files()
                     .get(path)?
                     .local_functions
                     .get_key_value(k)?;

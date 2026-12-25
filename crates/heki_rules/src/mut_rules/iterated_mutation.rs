@@ -29,8 +29,8 @@ use heki_ast::Span;
 use heki_diagnostics::{Diagnostic, RelatedLocation};
 use heki_effect::iterations::changed_at;
 use heki_effect::{
-    CallSite, ContainerChange, ContainerIteration, FileSummary, FuncKey, IteratedContainer,
-    IteratedResult, ProjectIndex, ResultIteration, SiteRole,
+    ByFunction, CallSite, ContainerChange, ContainerIteration, FileSummary, FuncKey,
+    IteratedContainer, IteratedResult, ProjectIndex, ResultIteration, SiteRole,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::{LazyCell, RefCell};
@@ -270,7 +270,7 @@ impl<'a> Exposure<'a> {
                 Step::Reach(func, instance) => {
                     if visited.insert((func.clone(), instance)) {
                         self.offered |= !is_private(&func.qualname);
-                        if let Some(callers) = cx.index.reverse_call_graph.get(func) {
+                        if let Some(callers) = cx.index.callers(func) {
                             stack.push(Step::Callers(func, instance, callers.iter()));
                         }
                     }
@@ -307,7 +307,7 @@ impl<'a> Exposure<'a> {
         'a: 'f,
     {
         let file = Rc::clone(&at.file);
-        let of_caller = &file[at.caller];
+        let of_caller = (file.get(at.caller)).expect("`Self::of_file` found the caller");
         let calls = of_caller
             .calling
             .get(at.func)
@@ -349,8 +349,7 @@ impl<'a> Exposure<'a> {
     }
 }
 
-/// What a function does with the objects its project calls return: what [`Exposure::follow`]
-/// and [`generators_reached`] read of it, by call.
+/// What a function does with the objects its project calls return, by call.
 #[derive(Default)]
 struct CallerUses<'i> {
     /// Its call sites of each project callee.
@@ -367,7 +366,7 @@ struct CallerUses<'i> {
 }
 
 /// The [`CallerUses`] of the functions of a file.
-type FileUses<'i> = FxHashMap<&'i FuncKey, CallerUses<'i>>;
+type FileUses<'i> = ByFunction<'i, CallerUses<'i>>;
 
 /// The [`CallerUses`] of the project's functions, made for a whole file the first time one of its
 /// functions is asked for, so that each call site and iteration is read once.
@@ -383,18 +382,15 @@ impl<'i> ResultUses<'i> {
         index: &'i ProjectIndex,
         func: &FuncKey,
     ) -> Option<(&'i Path, Rc<FileUses<'i>>)> {
-        let (path, file) = index.files.get_key_value(index.file_of(func)?)?;
+        let path = index.file_of(func)?;
         let mut files = self.files.borrow_mut();
-        let uses = files
-            .entry(path.as_path())
-            .or_insert_with(|| Rc::new(file_uses(file)));
-        uses.contains_key(func)
-            .then(|| (path.as_path(), Rc::clone(uses)))
+        let uses = (files.entry(path)).or_insert_with(|| Rc::new(index.facts_in(path, file_uses)));
+        uses.get(func).map(|_| (path, Rc::clone(uses)))
     }
 }
 
-fn file_uses(file: &FileSummary) -> FileUses<'_> {
-    let mut out: FileUses<'_> = FxHashMap::default();
+fn file_uses(file: &FileSummary) -> FxHashMap<&FuncKey, CallerUses<'_>> {
+    let mut out: FxHashMap<&FuncKey, CallerUses<'_>> = FxHashMap::default();
     for site in &file.call_sites {
         let of_caller = out.entry(&site.caller).or_default();
         of_caller.at.entry(site.span).or_default().push(site);
@@ -419,56 +415,6 @@ fn file_uses(file: &FileSummary) -> FileUses<'_> {
         }
     }
     out
-}
-
-/// The generator methods suspending inside an iteration of their own containers whose objects
-/// the calls of the `changed` functions, or of the `callees`, may hand their callers: those
-/// callees themselves, and in turn the callees of the calls whose results they hand on (the
-/// relation [`Exposure::follow`] walks up).
-pub(super) fn generators_reached<'a>(
-    index: &'a ProjectIndex,
-    changed: &'a [FuncKey],
-    callees: &[&'a FuncKey],
-) -> Vec<&'a FuncKey> {
-    let uses = ResultUses::default();
-    let callees_of = |f: &FuncKey| -> Vec<&'a FuncKey> {
-        uses.of_file(index, f)
-            .map(|(_, file_uses)| file_uses[f].calling.keys().copied().collect())
-            .unwrap_or_default()
-    };
-    let mut stack: Vec<&FuncKey> = changed.iter().flat_map(&callees_of).collect();
-    stack.extend(callees.iter().copied());
-    let mut seen: FxHashSet<&FuncKey> = FxHashSet::default();
-    let mut out = Vec::new();
-    while let Some(f) = stack.pop() {
-        if !seen.insert(f) {
-            continue;
-        }
-        if suspends(index, f) {
-            out.push(f);
-        }
-        let Some((_, file_uses)) = uses.of_file(index, f) else {
-            continue;
-        };
-        let of_f = &file_uses[f];
-        for span in &of_f.handed_on {
-            let calls = of_f.at.get(span).into_iter().flatten();
-            for call in calls.filter(|s| s.role == SiteRole::Call) {
-                stack.extend(call.project_callees().iter().map(|bc| &bc.callee));
-            }
-        }
-    }
-    out
-}
-
-/// Whether `func` is a generator suspending inside an iteration of its own containers.
-pub(super) fn suspends(index: &ProjectIndex, func: &FuncKey) -> bool {
-    index.summary(func).is_some_and(|s| {
-        s.iteration_facts()
-            .container_iterations
-            .iter()
-            .any(|it| it.between.suspends)
-    })
 }
 
 /// The parameter of the calling function that `call` binds, as itself, to parameter `p` of
@@ -579,12 +525,7 @@ fn change_site(
     {
         return Some(*span);
     }
-    cx.index
-        .files
-        .get(m.path)?
-        .call_sites
-        .iter()
-        .filter(|s| s.caller == m.key)
+    (cx.index.calls_in(m.path, &m.key))
         .filter(|s| {
             changed_at(cx.index, s)
                 .iter()

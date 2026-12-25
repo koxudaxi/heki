@@ -94,7 +94,7 @@ fn handoffs(
     sites: &SitesBySpan<'_>,
 ) -> Option<FxHashSet<ModuleLock>> {
     let mut out = FxHashSet::default();
-    let file = cx.index.files.get(&unit.input.path);
+    let file = cx.index.own_file(&unit.input);
     let handed = (file.into_iter().flat_map(|f| f.unawaited_handoffs()))
         // `filter` and its like, which test the result, run the function in the caller.
         .flat_map(|(_, calls)| calls.iter().filter(|c| !c.tests_result))
