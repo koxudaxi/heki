@@ -579,7 +579,8 @@ $ python3 scripts/check_walk_shapes.py --heki target/release/heki
 ```
 
 `scripts/check_walk_shapes.py` runs generated shapes on the release binary, and CI runs it next to
-the memory gate, in two jobs that each run half of the shapes (`--shard 1/2` and `--shard 2/2`).
+the memory gate, in four jobs that each run a part of the shapes (`--shard 1/4` to `--shard 4/4`) with
+binaries one job builds for them.
 A shape that lives in one function is placed in a function, a method, and a module body, and grown
 to the largest size whose function the IR budget still models, so a builder change moves the size
 with it. A shape spread over a project (a wide class hierarchy, a chain of private helpers) has

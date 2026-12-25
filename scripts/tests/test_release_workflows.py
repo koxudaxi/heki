@@ -527,7 +527,7 @@ def test_ci_tells_a_push_from_a_release_only_to_write_caches() -> None:
         (*build, "Archive the tests that read the documentation", "if", "github.event_name == 'push'"),
         (*build, "actions/cache/save", "if", "github.event_name == 'push'"),
         ("jobs", "cpython", "steps", "env", "SCCACHE_GHA_RW_MODE", sccache),
-        ("jobs", "memory", "steps", "env", "SCCACHE_GHA_RW_MODE", sccache),
+        ("jobs", "memory-build", "steps", "env", "SCCACHE_GHA_RW_MODE", sccache),
     }
 
 
