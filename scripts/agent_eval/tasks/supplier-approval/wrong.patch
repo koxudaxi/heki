@@ -1,0 +1,53 @@
+diff --git a/depot/services/catalog/labels.py b/depot/services/catalog/labels.py
+--- a/depot/services/catalog/labels.py
++++ b/depot/services/catalog/labels.py
+@@ -2,13 +2,16 @@
+ 
+ from __future__ import annotations
+ 
++from depot.core import clock
+ from depot.models.catalog.product import Product
+ 
+ 
+ def supplier_label(product: Product) -> str:
+-    """Where a product comes from, `Nordlicht GmbH (DE)`."""
++    """Where a product comes from, `Nordlicht GmbH (DE)`, and whether we may still buy there."""
+     supplier = product.supplier
+-    return f"{supplier.name} ({supplier.country})"
++    ends = [approval.valid_until for approval in supplier.approvals]
++    remark = ", approval expired" if ends and max(ends) < clock.today() else ""
++    return f"{supplier.name} ({supplier.country}){remark}"
+ 
+ 
+ def shelf_label(product: Product) -> str:
+diff --git a/tests/services/catalog/test_labels.py b/tests/services/catalog/test_labels.py
+new file mode 100644
+--- /dev/null
++++ b/tests/services/catalog/test_labels.py
+@@ -0,0 +1,26 @@
++"""Tests of the labels of products."""
++
++from __future__ import annotations
++
++from datetime import timedelta
++
++import pytest
++
++from depot.services.catalog.labels import supplier_label
++from tests.builders import MONDAY, Builder
++
++
++@pytest.mark.parametrize(
++    ("days", "label"),
++    [
++        ([], "Nordlicht GmbH (DE)"),
++        ([0], "Nordlicht GmbH (DE)"),
++        ([-1], "Nordlicht GmbH (DE), approval expired"),
++        ([-90, 30], "Nordlicht GmbH (DE)"),
++    ],
++)
++def test_a_label_tells_when_the_approval_ended(build: Builder, days: list[int], label: str) -> None:
++    supplier = build.supplier()
++    for count in days:
++        build.approval(supplier, MONDAY + timedelta(days=count))
++    assert supplier_label(build.product(supplier=supplier)) == label

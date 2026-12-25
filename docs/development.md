@@ -22,8 +22,8 @@ $ cargo fmt --all -- --check crates/heki/tests/*.rs
   `lsp_oracle`, and the binaries the documentation job of CI builds alone. The tests of a file have
   its name in front (`e2e_mut114::...`), and `cargo test -p heki --test 'part*' e2e_mut114::` runs
   them and builds the one part again after an edit. Cargo does not notice an added file in a test
-  build it already has: `architecture_test_files.rs` then fails and names the command that builds the
-  parts again. rustfmt does not look into the macro, so name the files to it, as above.
+  build it already has: the part the file belongs to then fails and names the command that builds it
+  again. rustfmt does not look into the macro, so name the files to it, as above.
 - A test waits for `heki` by what it reports, not by the clock: a wait for the language server's
   diagnostics ends when `heki/stats` shows the server idle, and fails then if they never came. The
   only time limit, `HANG` in `crates/heki/tests/common/mod.rs`, stops a run, a reply, or a
@@ -76,9 +76,8 @@ $ cargo nextest run --workspace --cargo-profile ci
   sequence of steps, such as the language server's editing sessions, is split into independent
   tests, so the shards stay short.
 - `scripts/ci_test_shards.py` splits the tests over the shards by their measured time, from the
-  table of the configuration in `scripts/ci_test_durations/`: `linux-coverage`, `macos-full`,
-  `windows-full` and `windows-pull-request` (the same test takes a different time on each platform
-  and at each optimization level). The slow tests go to the shard with the
+  table of the configuration in `scripts/ci_test_durations/`: `linux-coverage`, `macos` and
+  `windows` (the same test takes a different time on each platform). The slow tests go to the shard with the
   least work so far, the others by the length of their names, and the slowest of a shard start
   first. A binary a run leaves out takes no part in the split. A test missing from a table still
   runs in exactly one shard. A stale table only unbalances them. Refresh the tables after a release
@@ -86,20 +85,16 @@ $ cargo nextest run --workspace --cargo-profile ci
   each shard job (`gh api repos/koxudaxi/heki/actions/jobs/ID/logs > shard-N.log`), then run one
   command per table, with the shard logs of one run comma-separated (a second run of the same
   configuration may follow as another argument; its times are scaled to the first and averaged):
-  `python scripts/ci_test_shards.py durations --table windows-pull-request LOGS`. That
-  table comes from a pull request run, `macos-full` and `windows-full` from a push run, and
-  `linux-coverage` from either.
+  `python scripts/ci_test_shards.py durations --table windows LOGS`. `macos` and `windows` come from
+  a push run, which runs every test there, and `linux-coverage` from any run.
 - The test harnesses are built at `opt-level` 0 through a rustc wrapper
   (`scripts/ci_test_opt0.rs`, set as `RUSTC_WORKSPACE_WRAPPER` by the build steps): the code that
-  drives `heki` and compares its output gains nothing from optimization, and the libraries and the
-  binary keep their level. The Linux coverage build lowers the unit tests as well
-  (`CI_TEST_OPT0=all`): their harness compiles the whole crate a second time. On macOS and Windows,
-  pushes, releases, and manual runs lower the integration tests only (`tests`), so the unit tests
-  run optimized there. A pull request on Windows builds the whole
-  workspace at 0 (the dependencies stay optimized and cached) and leaves `lsp_oracle` out of the
-  shards: it compares the language server with `heki check` on one machine, does not depend on the
-  platform, and would take several times as long at that level. The coverage shards run it on pull
-  requests. Do not share one target directory between modes locally: cargo does not see the mode.
+  drives `heki` and compares its output gains nothing from optimization, the harness of a crate's
+  unit tests compiles the whole crate a second time, and the libraries and the binary keep their
+  level.
+- A pull request leaves `lsp_oracle` out of the Windows shards: it compares the language server with
+  `heki check` on one machine, does not depend on the platform, and takes more time than all other
+  tests together. The coverage shards run it on pull requests.
 - A pull request does not test macOS, whose few runners made it wait longer than everything else.
   Pushes to main, releases, and manual runs run everything on every platform, and a release needs a
   green run of its commit. To test a branch on macOS before the merge, start the CI workflow on it
@@ -108,7 +103,7 @@ $ cargo nextest run --workspace --cargo-profile ci
   therefore carry every file they embed or read (`include` in `pyproject.toml`).
 - Linux runs the tests instrumented for coverage, in the `ci-coverage` profile (the workspace
   crates at `opt-level = 1`: optimizing can only remove counters, so a line can show as uncovered
-  but none is hidden, and the suite runs about 3 times faster than at `opt-level = 0`), in 10
+  but none is hidden, and the suite runs about 3 times faster than at `opt-level = 0`), in 6
   shards. A failing test fails its shard, as on the other platforms. The processes of a test
   binary share a pool of raw profiles instead of writing one file each. Each shard merges its
   profiles, and one job reports and enforces the limit. A process writes its counters when it
@@ -818,6 +813,8 @@ starts an agent that has `hosts`, which is one that reaches a model.
 ```console
 $ python3.12 scripts/agent_eval prepare --heki target/release/heki
 $ python3.12 scripts/agent_eval validate --jobs 4
+$ python3.12 scripts/agent_eval validate --jobs 4 --tickets 6 --results FOLDER
+$ python3.12 scripts/agent_eval validate --jobs 4 --task outbox-everywhere
 $ python3.12 scripts/agent_eval power --tokens 60000 --minutes 3
 $ python3.12 scripts/agent_eval run --agent NAME --model MODEL --repeats 5 --allow-model-calls
 $ python3.12 scripts/agent_eval report
@@ -832,7 +829,25 @@ $ python3.12 scripts/agent_eval report
 - A task of `scripts/agent_eval/tasks` is a ticket, a right change, a tempting wrong one, and
   hidden tests. The wrong change passes Ruff, mypy, the tests of the repository and the hidden
   tests of the feature. Its fault lies some calls away, and only the graders `task.toml` names see
-  it.
+  it. In `carrier-answers`, `carton-sizes`, `even-cents` and `supplier-approval` it lies in code
+  that calls what the ticket changes, and the ticket names none of it.
+- `outbox-everywhere` changes forty calls, and six of them need something else than the rest. It is
+  for the question whether an agent still looks at each place of a wide change. It is a run of
+  another size than the others, so it is played only when `--task` names it.
+- `prepare --without-hints` leaves out the rules that hold in any code, written or not: those about
+  the event loop, statements in loops, values from a cache, and locks. heki loses the contract that
+  repeats one of them. It is for the question whether an agent thinks of them itself, where the
+  usual repository asks whether it keeps a rule it was told. The rules only this project has stay.
+  The tickets with a trap of the first kind are `allocation-preview`, `best-offers`, `bin-swap`,
+  `carrier-answers`, `carton-sizes`, `collections-page`, `contract-discount`, `delivery-estimate`,
+  `pick-list-supplier` and `supplier-approval`. A folder of `--state` has one repository, so use
+  another one for this.
+- `--tickets N` deals the tickets out to sessions of up to N, as one list of work each. Both
+  conditions and all agents get the same sessions, and every repeat has others. Tickets that change
+  the same prices are never in one session. The final files of a session are graded once, with the
+  hidden tests of each ticket for itself, and the report counts tickets. A fault the monitor saw
+  belongs to the ticket whose hidden tests met it. The tickets of a session are not independent, so
+  read its intervals with care.
 - Each run gets a fresh copy in a sandbox without a network, with a memory and a time limit. The
   sandbox shows the tools, and nothing of this repository or the home folder. The files a run
   changed are kept, so `grade` can grade a folder of runs again without an agent.
@@ -863,17 +878,21 @@ $ python3.12 scripts/agent_eval report
   looks too good.
 - `validate` plays every task with agents that are scripts, and compares each grade with the one
   the task expects. It also tries the walls of the sandbox. Run it after every change of a task, a
-  grader or a rule, and with every new version of heki: `heki` in `task.toml` names the rules that
-  report the wrong change. It plays a run again when anything it depends on has changed.
+  grader or a rule, and with every new version of heki, also for the repository without hints and
+  the ticket that has to be named: `heki` in `task.toml` names the rules that report the wrong
+  change. It plays a run again when anything it depends on has changed.
 - A folder of results holds one measurement. The `run.json` of every run has digests of its agent,
   the repository of both conditions, the tickets, the tools, heki, the sandbox and the limits.
-  `run` stops when a folder with paid runs had others: `--results` names a new one. `grade` judges
-  the files of a run only beside what its agent worked with, and `report` compares only runs that
-  agree on everything. After a change of a grader or a hidden test, `grade` judges all runs again
-  without an agent. Whether heki reports a trap is noted with the grade.
+  `run` stops when a folder with paid runs had others, or when a session of the same name had other
+  tickets: `--results` names a new one. `grade` judges the files of a run only beside what its agent
+  worked with, and `report` compares only runs that agree on everything. After a change of a grader
+  or a hidden test, `grade` judges all runs again without an agent. Whether heki reports a trap is
+  noted with the grade.
 - An agent is a command line in `scripts/agent_eval/agents.toml` that prints the JSON events of
   Claude Code. One with `hosts` reaches only them, through a relay, and gets the variables
-  `environment` names, so the agent can read its own key: use one with a low limit.
+  `environment` names, so the agent can read its own key: use one with a low limit. `hook_runs` in
+  `run.json` counts the Stop hooks that ran, also those with nothing to say, which Claude Code
+  tells only with `--include-hook-events`.
 
 ## Documentation
 

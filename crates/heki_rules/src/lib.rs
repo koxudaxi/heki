@@ -5,7 +5,7 @@
 //!   `MUT201`, `MUT202`, `MUT203`, `MUT204`, `MUT205`, `MUT206`, `MUT207`, `MUT208`, `MUT209`)
 //! - Family 2 (`EFF` / `DATA`): Execution Effect (`EFF101`, `EFF102`, `EFF103`, `EFF105`, `EFF106`,
 //!   `EFF107`, `EFF109`, `EFF110`, `EFF112`, `EFF114`, `EFF115`, `EFF116`, `EFF117`, `EFF118`, `EFF119`, `EFF124`,
-//!   `EFF201`, `DATA101`, `DATA102`, `DATA103`, `DATA104`)
+//!   `EFF125`, `EFF126`, `EFF201`, `DATA101`, `DATA102`, `DATA103`, `DATA104`)
 //! - Family 3 (`OPT`): Complexity Rewrite (`OPT101`, `OPT102`, `OPT103`, `OPT110`, `OPT111`,
 //!   `OPT112`, `OPT113`, `OPT120`, `OPT121`, `OPT130`); `OPT112` / `OPT113` are Advisory-lane
 //!   reports without a rewrite.
@@ -32,6 +32,7 @@ pub mod precision;
 pub mod premises;
 pub mod project;
 pub mod recommend;
+mod removed;
 mod run_texts;
 pub mod selection;
 mod selector;
@@ -67,6 +68,7 @@ pub use mut_rules::{
     AttrHookNote, EXAMPLE_RULES, ExampleOwners, SentinelTestKey, attr_hook_notes, deep_copy_files,
     example_digest, example_digests, kept_removals_in, lazy_setup_files, sentinel_tests_in,
 };
+pub use removed::{REMOVED_RULES, Removal, RemovedRule, removed_rule};
 pub use run_texts::{FileText, RunTexts};
 pub use selection::{
     EffectiveSelectors, IgnoredBy, RuleSelection, SelectionError, Selectors, checked_line,
@@ -815,6 +817,20 @@ pub const CORE_RULES: &[RuleMeta] = &[
         doc: include_str!("../rule-docs/EFF125.md"),
     },
     RuleMeta {
+        code: "EFF126",
+        slug: "relation-query-per-row",
+        family: RuleFamily::Eff,
+        certainty: Certainty::Heuristic,
+        activation: Activation::OptIn,
+        consequence: Consequence::Slowdown,
+        size_dependent_fix: false,
+        unsafe_fix: false,
+        auto_fix_default: false,
+        resolved_code: None,
+        summary: "A loop over the rows of a query that reads relations of each row (`order.items`), directly or through a call, which the query did not load: each read runs a query of its own.",
+        doc: include_str!("../rule-docs/EFF126.md"),
+    },
+    RuleMeta {
         code: "EFF201",
         slug: "effect-boundary-violation",
         family: RuleFamily::Eff,
@@ -1171,94 +1187,6 @@ pub fn find_rule(query: &str) -> Option<&'static RuleMeta> {
     CORE_RULES
         .iter()
         .find(|r| r.code.eq_ignore_ascii_case(query) || r.slug.eq_ignore_ascii_case(query))
-}
-
-/// A rule code heki no longer has. Naming it is an unknown rule, and the error says what became
-/// of it instead of offering the nearest rule.
-#[derive(Debug, Clone, Copy)]
-pub struct RemovedRule {
-    pub code: &'static str,
-    /// Its name, when no rule has that name now (`MUT208` kept the name of `MUT109`).
-    pub slug: Option<&'static str>,
-    pub fate: Removal,
-}
-
-/// What became of a [`RemovedRule`].
-#[derive(Debug, Clone, Copy)]
-pub enum Removal {
-    /// Its reports are the heuristic reports of this rule.
-    Folded(&'static str),
-    /// The rule has this code now.
-    Renamed(&'static str),
-    /// No rule took its reports. The text says what reports them.
-    Removed(&'static str),
-}
-
-/// The codes heki dropped, oldest first.
-pub const REMOVED_RULES: &[RemovedRule] = &[
-    RemovedRule {
-        code: "MUT109",
-        slug: None,
-        fate: Removal::Renamed("MUT208"),
-    },
-    RemovedRule {
-        code: "EFF111",
-        slug: Some("async-possibly-blocking-call"),
-        fate: Removal::Folded("EFF101"),
-    },
-    RemovedRule {
-        code: "EFF113",
-        slug: Some("loop-possible-db-query"),
-        fate: Removal::Folded("EFF103"),
-    },
-    RemovedRule {
-        code: "IMP301",
-        slug: Some("development-dependency-at-import-time"),
-        fate: Removal::Removed(
-            "ty's `missing-direct-dependency` reports imports of distributions declared only in a dependency group",
-        ),
-    },
-    RemovedRule {
-        code: "EFF202",
-        slug: Some("path-boundary-violation"),
-        fate: Removal::Removed(
-            "a project test or a fixture keeps tests off the files below a directory, as the `path-boundaries` contract did",
-        ),
-    },
-];
-
-/// The removed rule `query` names by its code or its name.
-pub fn removed_rule(query: &str) -> Option<&'static RemovedRule> {
-    REMOVED_RULES.iter().find(|r| {
-        r.code.eq_ignore_ascii_case(query) || r.slug.is_some_and(|s| s.eq_ignore_ascii_case(query))
-    })
-}
-
-impl RemovedRule {
-    /// The code of the rule that has its reports now, if one has.
-    pub fn now(&self) -> Option<&'static str> {
-        match self.fate {
-            Removal::Folded(code) | Removal::Renamed(code) => Some(code),
-            Removal::Removed(_) => None,
-        }
-    }
-
-    /// What became of it, as a line of help.
-    pub fn note(&self) -> String {
-        let old = match self.slug {
-            Some(slug) => format!("`{}` ({slug})", self.code),
-            None => format!("`{}`", self.code),
-        };
-        let now = |code: &str| {
-            let r = find_rule(code).expect("a removed rule points at a registered one");
-            format!("`{}` ({}): write `{}`", r.code, r.slug, r.code)
-        };
-        match self.fate {
-            Removal::Folded(code) => format!("{old} is now the heuristic tier of {}", now(code)),
-            Removal::Renamed(code) => format!("{old} is now {}", now(code)),
-            Removal::Removed(what) => format!("{old} was removed: {what}"),
-        }
-    }
 }
 
 /// The rules whose report stands for a group of modules, which its target lists
@@ -2270,7 +2198,8 @@ pub fn check_project(
         eff_rules::eff115(&cx, u, &mut d);
         eff_rules::eff116(&cx, u, &mut d);
         eff_rules::eff124(&cx, u, &mut d);
-        eff_rules::eff125(&cx, u, &mut d);
+        eff_rules::path_held::run(&cx, u, &mut d);
+        eff_rules::relation_queries::run(&cx, u, &mut d);
         data_rules::data101(&cx, u, &mut d);
         data_rules::data102_103(&cx, u, &mut d);
         data_rules::data105(&cx, u, &mut d);

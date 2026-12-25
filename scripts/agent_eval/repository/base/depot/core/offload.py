@@ -1,4 +1,4 @@
-"""Running synchronous work beside the event loop."""
+"""Running work on a thread."""
 
 from __future__ import annotations
 

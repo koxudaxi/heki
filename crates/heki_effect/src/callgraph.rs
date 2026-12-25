@@ -6,8 +6,8 @@
 //! `ProjectIndex::build` runs it over every function; `ProjectIndex::update_file` over the
 //! edited file's SCC closure and then over the affected callers only.
 
+use crate::beside::Beside;
 use crate::cache_flow::{CacheFlow, CallLeaves};
-use crate::fresh::FreshReturn;
 use crate::guards;
 use crate::guards::{given_at_call, returned_given};
 use crate::iterations;
@@ -83,6 +83,12 @@ fn out_sites_of(index: &ProjectIndex, files: &FxHashSet<&Path>) -> OutSites {
     out
 }
 
+/// The call sites of `func` that `out` holds.
+fn sites_of<'i>(index: &'i ProjectIndex, out: &OutSites, func: &FuncKey) -> Vec<&'i CallSite> {
+    let sites = out.get(func).into_iter().flatten();
+    (sites.map(|(path, i)| &index.files[path].call_sites[*i])).collect()
+}
+
 /// Reset the final summaries of `region` to their local facts. `sync_driven_only` is kept: it
 /// is decided by the function's callers, not propagated from its callees, and recomputed only
 /// for the functions whose callers may have changed ([`recompute_sync_driven`]).
@@ -109,7 +115,7 @@ pub(crate) fn reset_to_local(index: &mut ProjectIndex, region: &FxHashSet<FuncKe
         }
         file.functions.insert(func.clone(), local);
         if let Some(tables) = &mut file.opt_in_tables {
-            tables.fresh_returns.reset(func);
+            tables.reset_beside(func);
         }
     }
 }
@@ -228,19 +234,16 @@ pub(crate) fn propagate_with_budget(
                         imports,
                         None,
                     );
-                    let resolver = Resolver {
-                        index: shared,
-                        in_scc: &in_scc,
-                    };
-                    let fresh = resolver.resolve_fresh_return(&nodes[i]);
-                    let fresh = (shared.fresh_return(&nodes[i]) != fresh.as_ref()).then_some(fresh);
+                    let beside = shared
+                        .resolve_beside(&nodes[i], &in_scc, || sites_of(shared, &out, &nodes[i]));
+                    let beside = (shared.final_beside(&nodes[i]) != beside).then_some(beside);
                     let new = (shared.summary(&nodes[i]) != Some(&new)).then_some(new);
-                    (new.is_some() || fresh.is_some()).then_some((i, new, fresh))
+                    (new.is_some() || beside.is_some()).then_some((i, new, beside))
                 })
                 .collect();
-            for (i, new, fresh) in solved {
-                if let Some(fresh) = fresh {
-                    store_fresh_return(index, &nodes[i], fresh);
+            for (i, new, beside) in solved {
+                if let Some(beside) = beside {
+                    index.store_beside(&nodes[i], beside);
                 }
                 if let Some(new) = new {
                     store(index, &nodes[i], new);
@@ -286,21 +289,18 @@ pub(crate) fn propagate_with_budget(
                 );
                 // The imports go round the cycle below, on their own passes.
                 new.imported = index.summary(&nodes[i]).and_then(|s| s.imported.clone());
-                let fresh = Resolver {
-                    index,
-                    in_scc: &in_scc,
-                }
-                .resolve_fresh_return(&nodes[i]);
-                let fresh_changed = index.fresh_return(&nodes[i]) != fresh.as_ref();
-                if fresh_changed {
-                    store_fresh_return(index, &nodes[i], fresh);
+                let beside =
+                    index.resolve_beside(&nodes[i], &in_scc, || sites_of(index, &out, &nodes[i]));
+                let beside_changed = index.final_beside(&nodes[i]) != beside;
+                if beside_changed {
+                    index.store_beside(&nodes[i], beside);
                 }
                 let summary_changed = index.summary(&nodes[i]) != Some(&new);
                 if summary_changed {
                     store(index, &nodes[i], new);
                     own_templates.update_func(index, &nodes[i]);
                 }
-                if summary_changed || fresh_changed {
+                if summary_changed || beside_changed {
                     for &p in &preds[i] {
                         if members.contains(&p) && queued.insert(p) {
                             queue.push_back(p);
@@ -368,9 +368,9 @@ const SOLVED_AT_ONCE: usize = 256;
 /// `self` helpers each storing a name of its own keeps a bounded set per helper.
 const STORED_NAMES_KEPT: usize = 64;
 
-/// A lone component solved: its function, and its new summary and fresh return where they
+/// A lone component solved: its function, and its new summary and the facts beside it where they
 /// changed.
-type Solved = (usize, Option<EffectSummary>, Option<Option<FreshReturn>>);
+type Solved = (usize, Option<EffectSummary>, Option<Beside>);
 
 /// The components `sccs` (in [`tarjan_scc`] order, callees first) of the graph `succ` by level,
 /// each level in that order: a component calling no other is on level 0, any other one level
@@ -444,24 +444,6 @@ fn store(index: &mut ProjectIndex, func: &FuncKey, summary: EffectSummary) {
         _ => Arc::new(summary),
     };
     file.functions.insert(func.clone(), summary);
-}
-
-/// Store the final `MUT119` fact of `func`, a propagation node like [`store`]'s.
-fn store_fresh_return(index: &mut ProjectIndex, func: &FuncKey, fact: Option<FreshReturn>) {
-    let file = index
-        .files
-        .get_mut(&index.func_files[func])
-        .expect("a propagation node belongs to an indexed file");
-    match fact {
-        Some(fact) => {
-            (file.opt_in_tables_mut().fresh_returns.resolved).insert(func.clone(), fact);
-        }
-        None => {
-            if let Some(tables) = &mut file.opt_in_tables {
-                tables.fresh_returns.resolved.remove(func);
-            }
-        }
-    }
 }
 
 /// Whether a propagation node is on a call cycle ([`on_call_cycles`]).
@@ -2645,26 +2627,6 @@ impl Resolver<'_> {
             return NewArg::Old;
         }
         answer
-    }
-
-    /// The final fact of `func` ([`crate::fresh::FreshReturns::resolved`]): its local fact when
-    /// each project function it names returns a new container of the same kind on every return
-    /// (by its final fact, outside the SCC being computed).
-    fn resolve_fresh_return(&self, func: &FuncKey) -> Option<FreshReturn> {
-        let file = &self.index.files[&self.index.func_files[func]];
-        let local = file.opt_in_tables.as_ref()?.fresh_returns.local.get(func)?;
-        let mut fact = FreshReturn {
-            calls: Vec::new(),
-            ..*local
-        };
-        local
-            .calls
-            .iter()
-            .all(|k| {
-                let callee = self.index.fresh_return(k).filter(|_| !(self.in_scc)(k));
-                fact.join_callee(callee)
-            })
-            .then_some(fact)
     }
 
     /// A local construction with its conditions resolved (`None`: it has none to resolve). The

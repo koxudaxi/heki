@@ -12,7 +12,6 @@ use crate::construction::{Escape, Made, Pos, Recorder};
 use crate::consumption::{ItemArgs, IterFlow, PerItemCall, Roots, param_iteration};
 use crate::data_values;
 use crate::environment::{self, AccessKind, ExternalAccess};
-use crate::fresh;
 use crate::fs_paths;
 use crate::guarded;
 use crate::guards::{self, GuardInputs, LocalGuards, per_item_bit};
@@ -81,6 +80,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 mod accesses;
+mod beside;
 mod calls;
 mod computed_names;
 mod entries;
@@ -437,7 +437,7 @@ fn extract_module(
             mut callbacks,
             passed_functions,
             forwards_to,
-            fresh_return,
+            beside,
             mut class_runs,
             references_open,
             calls_beyond_sites,
@@ -604,13 +604,7 @@ fn extract_module(
             handoffs.dedup();
         }
         summary.environment_types = used_environment.get();
-        if file.local_functions.contains_key(&key) {
-            if let Some(tables) = &mut file.opt_in_tables {
-                tables.fresh_returns.join_definition(&key, fresh_return);
-            }
-        } else if let Some(fact) = fresh_return {
-            (file.opt_in_tables_mut().fresh_returns.local).insert(key.clone(), fact);
-        }
+        file.file_beside(&key, beside);
         // Same qualname defined twice (conditional definitions): keep the union of facts.
         match file.local_functions.get_mut(&key) {
             Some(existing) => {
@@ -1540,8 +1534,8 @@ struct Extracted {
     passed_functions: Vec<Option<Vec<FuncKey>>>,
     /// [`Extractor::forwarded_callees`].
     forwards_to: Option<Vec<FuncKey>>,
-    /// The local fact of [`crate::OptInTables::fresh_returns`].
-    fresh_return: Option<fresh::FreshReturn>,
+    /// [`Extractor::beside`].
+    beside: crate::beside::LocalBeside,
     /// [`Extractor::class_runs`].
     class_runs: FxHashMap<FunctionId, OnEveryReturn>,
 }
@@ -4802,11 +4796,7 @@ impl<'a> Extractor<'a> {
             self.summary.party_starts = starts::with_handle_uses(self.shape, pending);
         }
         self.wait_facts();
-        let fresh_return = if self.opt_in.fresh_returns {
-            self.fresh_return()
-        } else {
-            None
-        };
+        let beside = self.beside();
         if self.opt_in.set_order {
             let calls: Vec<order_flow::OrderCall<'_>> = self
                 .project_calls
@@ -4950,7 +4940,7 @@ impl<'a> Extractor<'a> {
             callbacks: self.callbacks,
             passed_functions,
             forwards_to,
-            fresh_return,
+            beside,
             class_runs: self.class_runs,
             references_open: self.references_open,
             calls_beyond_sites: self.calls_beyond_sites,
@@ -7791,41 +7781,6 @@ impl<'a> Extractor<'a> {
         }
     }
 
-    /// The local fact of [`crate::OptInTables::fresh_returns`] of the visited function, from
-    /// the callees its calls and property reads resolve to.
-    fn fresh_return(&self) -> Option<fresh::FreshReturn> {
-        let shape = self.shape;
-        let class_of = |v: VarId| match self.types.get(&v).map(Val::closed) {
-            Some(Val::Inst(class, _)) => Some(class.as_str()),
-            _ => None,
-        };
-        let source_of = |v: VarId| {
-            let Def::Inst(b, i) = shape.def(v) else {
-                return None;
-            };
-            let at = (b, i as usize);
-            let callee = self.callees.get(&at);
-            let complete =
-                matches!(callee, Some(Callee::Project(..))) && self.targets_complete_at(at);
-            let made = self.types.get(&v);
-            let inst = &shape.inst(v)?.kind;
-            match fresh::source(inst, callee, complete, made, class_of, self.cx.kb)? {
-                // What an open callee gives may be another object, as a copy may.
-                fresh::Source::Built(kind) if matches!(made, Some(Val::Open(_))) => {
-                    Some(fresh::Source::Copied(kind))
-                }
-                source => Some(source),
-            }
-        };
-        let inspects = |b: BlockId, i: u32| {
-            matches!(
-                self.callees.get(&(b, i as usize)),
-                Some(Callee::External(s)) if inspecting_builtin(s, true)
-            )
-        };
-        fresh::fresh_return(shape, &self.summary, &self.live, source_of, inspects)
-    }
-
     /// Answer the construction queries of the visited function (`construction`): the
     /// construction of its typed writes, `ArgOrigin::new_object` of its call arguments, and
     /// `EffectSummary::returns_new`.
@@ -8726,7 +8681,7 @@ impl<'a> Extractor<'a> {
                     args,
                     kwargs,
                     star_from: *star_from,
-                    args_at: Some(0),
+                    args_at: Some((*dst, 0)),
                     is_awaited: *is_awaited,
                     recv_is_self,
                     constructs,
@@ -8820,7 +8775,7 @@ impl<'a> Extractor<'a> {
                     args: &[],
                     kwargs: &[],
                     star_from: None,
-                    args_at: Some(0),
+                    args_at: Some((*dst, 0)),
                     is_awaited: false,
                     recv_is_self: false,
                     constructs: None,
@@ -8960,7 +8915,7 @@ impl<'a> Extractor<'a> {
                 args,
                 kwargs,
                 star_from: *star_from,
-                args_at: Some(0),
+                args_at: Some((*dst, 0)),
                 is_awaited: *is_awaited,
                 recv_is_self,
                 constructs: None,
@@ -9016,7 +8971,7 @@ impl<'a> Extractor<'a> {
             args,
             kwargs,
             star_from: *star_from,
-            args_at: Some(0),
+            args_at: Some((*dst, 0)),
             is_awaited: *is_awaited,
             recv_is_self: false,
             constructs,
@@ -9799,7 +9754,7 @@ impl<'a> Extractor<'a> {
             args: &[],
             kwargs: &[],
             star_from: None,
-            args_at: Some(0),
+            args_at: dst.map(|dst| (dst, 0)),
             is_awaited,
             recv_is_self,
             constructs: None,
@@ -11447,10 +11402,8 @@ impl<'a> Extractor<'a> {
         let mut out = Vec::new();
         let mut slot = offset;
         for (j, a) in call.args.iter().enumerate() {
-            if !call
-                .args_at
-                .is_some_and(|at| call.dst.is_some_and(|dst| self.f.is_starred(dst, at + j)))
-            {
+            let starred = |(call, at)| self.f.is_starred(call, at + j);
+            if !call.args_at.is_some_and(starred) {
                 out.push((slot, *a));
                 slot += 1;
                 continue;
@@ -12935,8 +12888,8 @@ impl<'a> Extractor<'a> {
     /// offloading API that passes it the call's own arguments) a `functools.partial` of one, which
     /// passes the arguments it holds first: an offloading API's (`asyncio.to_thread(f, *args)`,
     /// `loop.run_in_executor(None, f, *args)`, `ex.submit(f, *args)`) on a worker, with the
-    /// positional arguments after it (keyword arguments are left unbound: some APIs forward them,
-    /// others take their own), or once per item of them (`ex.map(f, xs)`); a sync-facade API's
+    /// positional arguments after it (keyword arguments bind only to a class, where the catalog
+    /// says the API forwards them), or once per item of them (`ex.map(f, xs)`); a sync-facade API's
     /// (`AsyncSession.run_sync(f, *args)`) on the caller's thread, with the facade first and the
     /// arguments left unbound; the one a builtin calls once per item (`map(f, xs)`, `sorted(xs,
     /// key=f)`) on the caller's thread; and the one a project callee calls through the parameter
@@ -13136,16 +13089,20 @@ impl<'a> Extractor<'a> {
                 .is_some_and(|d| !d.is_generator && (!d.is_async || awaited))
         };
         let after = takes_call_args.then(|| call.args.len() - passed.len());
-        let (kwargs, star_from) = passed_on(call, kept, worker_entry, after);
-        let held = (partial.clone()).and_then(|p| p.called_with(passed, kwargs, star_from));
+        let (forwarded, star_from) = passed_on(call, kept, worker_entry, after);
+        let held = (partial.clone()).and_then(|p| p.called_with(passed, forwarded, star_from));
         let mut written = match &held {
             Some(p) => Passed::written(&p.args, &p.kwargs, p.star_from),
-            None => Passed::written(passed, kwargs, star_from),
+            None => Passed::written(passed, forwarded, star_from),
         };
         written.recv = recv_var;
+        // The call returns no object made of a class on a worker, or of one a library keeps.
+        let elsewhere = !never_runs && (kept.is_some() || worker.is_some());
+        let constructs = self.class_called(target).filter(|_| elsewhere);
         if !never_runs {
             let at = (call.span, self.shape.loop_depth(bb));
-            let made = self.handed_construction((target, &callee), written, at);
+            let made =
+                self.handed_construction((target, &callee, constructs.is_some()), written, at);
             construct(self, made);
         }
         let Callee::Project(targets, _) = &callee else {
@@ -13243,12 +13200,10 @@ impl<'a> Extractor<'a> {
             Some(name) => (self.cx).method_keywords(self.val(callable), name),
             None => self.held_keywords(target),
         };
-        kwargs.extend(
-            kept.into_iter()
-                .flat_map(|kept| kept.kwargs.iter().cloned()),
-        );
-        // The call of a library that keeps a class does not return the object it makes of it.
-        let constructs = kept.and_then(|_| self.class_called(target));
+        // What a library keeps for the call, and the keywords a worker passes on to a class.
+        if kept.is_some() || constructs.is_some() {
+            kwargs.extend(forwarded.iter().cloned());
+        }
         let handed = Call {
             dst: call.dst.filter(|_| constructs.is_none()),
             value: member.is_none().then_some(target),
@@ -13259,7 +13214,7 @@ impl<'a> Extractor<'a> {
             star_from,
             // A worker's arguments are the call's own after the callable; the others are the
             // arguments a partial holds.
-            args_at: after,
+            args_at: call.dst.zip(after),
             is_awaited: awaited,
             recv_is_self,
             constructs,
@@ -16231,10 +16186,10 @@ struct Call<'c> {
     kwargs: &'c [(Option<String>, VarId)],
     /// `InstKind::Call::star_from`.
     star_from: Option<u8>,
-    /// Where `args` start among the instruction's arguments, whose `*` unpacking marks them
-    /// (`IrFunction::is_starred` of `dst`); `None` for arguments a partial object holds, which
+    /// The instruction, and where `args` start among its arguments, whose `*` unpacking marks them
+    /// (`IrFunction::is_starred`); `None` for arguments a partial object holds, which
     /// are never unpacked.
-    args_at: Option<usize>,
+    args_at: Option<(VarId, usize)>,
     is_awaited: bool,
     recv_is_self: bool,
     /// The project class the call constructs (`CallSite::constructs`).

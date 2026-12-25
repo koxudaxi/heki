@@ -1,8 +1,8 @@
 # depot
 
 The back office of a wholesaler: orders, stock, shipments and billing. Python 3.13 with SQLAlchemy 2.
-Requests are `async` functions behind the router in `depot/core/routing.py`, the work below them is
-synchronous. Production runs PostgreSQL behind a pool of 20 connections, the tests run SQLite.
+Requests arrive at the router in `depot/core/routing.py`. Production runs PostgreSQL, the tests run
+SQLite.
 
 | Folder | What is in it |
 | --- | --- |

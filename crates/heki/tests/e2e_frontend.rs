@@ -2253,8 +2253,8 @@ fn rule_and_explain_commands() {
     let (code, all, _) = heki(&["rule", "--all"]);
     assert_eq!(code, 0);
     let lines: Vec<&str> = all.lines().collect();
-    // The column titles, 67 rules, a blank line, and the legend of the activation column.
-    assert_eq!(lines.len(), 70, "{all}");
+    // The column titles, 68 rules, a blank line, and the legend of the activation column.
+    assert_eq!(lines.len(), 71, "{all}");
     let words = |line: &str| {
         line.split_whitespace()
             .take(6)
@@ -2266,9 +2266,9 @@ fn rule_and_explain_commands() {
         "Code Name Certainty Severity Activation Fix"
     );
     assert!(lines[0].ends_with("  Summary"), "{all}");
-    assert_eq!(lines[68], "", "{all}");
+    assert_eq!(lines[69], "", "{all}");
     assert_eq!(
-        lines[69],
+        lines[70],
         "default: runs without a selection. opt-in: runs when a code, a name, a prefix, or `ALL` selects it; an experimental one only by its code or name. contract: runs when a declared contract selects it."
     );
     assert_eq!(
@@ -2293,6 +2293,7 @@ fn rule_and_explain_commands() {
         ("MUT202", "heuristic error contract no"),
         ("EFF124", "heuristic error opt-in no"),
         ("EFF125", "heuristic error opt-in no"),
+        ("EFF126", "heuristic warning opt-in no"),
         ("MUT111", "exact error opt-in, experimental"),
         ("IMP107", "exact error opt-in, experimental"),
     ] {
@@ -2333,7 +2334,7 @@ fn rule_and_explain_commands() {
     let (code, stdout, _) = heki(&["rule", "--all", "--output-format", "json"]);
     assert_eq!(code, 0);
     let rules: Vec<Value> = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(rules.len(), 67);
+    assert_eq!(rules.len(), 68);
     for r in &rules {
         let doc = r["doc"].as_str().unwrap();
         // Every page has Ruff's sections, in order.

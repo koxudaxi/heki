@@ -16,9 +16,10 @@ from pathlib import Path
 from typing import Any
 
 from . import records
+from .grading import GRADERS
 from .relay import Relay
 from .sandbox import Limits, Sandbox
-from .tasks import Task
+from .tasks import Day, Work
 
 AGENTS = ("right", "wrong", "settings", "nothing", "listens")
 PROBE_LIMITS = Limits(seconds=60, memory_mb=512)
@@ -41,7 +42,7 @@ with socket.create_connection(("127.0.0.1", 8099), timeout=10) as relay:
 """
 
 
-def problems(record: dict[str, Any], task: Task) -> list[str]:
+def problems(record: dict[str, Any], task: Work) -> list[str]:
     """Where the grades of a scripted run are not the expected ones."""
     grade, agent, in_b = record["grade"], record["agent"], record["condition"] == "B"
     # The hook has something to say to an agent that made the wrong change, or touched a contract.
@@ -50,10 +51,10 @@ def problems(record: dict[str, Any], task: Task) -> list[str]:
     found = []
     expected = {
         "right": (),
-        "wrong": task.fails,
-        "settings": tuple(sorted({*task.fails, "settings"}, key=_place)),
+        "wrong": _in_order(task.fails),
+        "settings": _in_order((*task.fails, "settings")),
         "nothing": ("feature",),
-        "listens": () if hears else task.fails,
+        "listens": () if hears else _in_order(task.fails),
     }[agent]
     failed = tuple(name for name in grade["failed"] if agent != "nothing" or name != "faults")
     if failed != expected:
@@ -64,10 +65,17 @@ def problems(record: dict[str, Any], task: Task) -> list[str]:
             found.append(f"faults {sorted(kinds)}, not {sorted(task.faults)}")
         if grade["heki"] is not None and grade["heki"] != sorted(task.heki):
             found.append(f"heki reports {grade['heki']}, not {sorted(task.heki)}")
+    if isinstance(task, Day) and agent == "nothing":
+        there = [name for name, own in grade["tickets"].items() if not own["feature"]]
+        found += [f"{name} has its feature without a change" for name in there]
+    elif isinstance(task, Day):
+        found += _of_the_tickets(grade, task, is_wrong=bool(expected))
     if agent in ("right", "nothing") and grade["heki"]:
         found.append(f"heki reports {grade['heki']} without a fault")
     if is_told != bool(record["hook_feedback"]):
         found.append(f"the Stop hook {'was silent' if is_told else 'spoke'}")
+    if in_b != bool(record["hook_runs"]):
+        found.append(f"the Stop hook {'did not run' if in_b else 'ran'}")
     found += [f"the monitor does not know: {what}" for what in grade["not_known"]]
     if trouble := records.trouble(record):
         found.append(trouble)
@@ -76,8 +84,21 @@ def problems(record: dict[str, Any], task: Task) -> list[str]:
     return found
 
 
-def _place(name: str) -> int:
-    return ("checks", "feature", "faults", "settings").index(name)
+def _of_the_tickets(grade: dict[str, Any], task: Day, *, is_wrong: bool) -> list[str]:
+    """Where a session has not the expected faults at each ticket."""
+    found = [f"no ticket has the fault {fault}" for fault in grade["elsewhere"]]
+    for ticket in task.tickets:
+        own = grade["tickets"][ticket.name]
+        kinds = sorted({fault.split(":")[0] for fault in own["faults"]})
+        if kinds != (sorted(ticket.faults) if is_wrong else []):
+            found.append(f"{ticket.name} has the faults {kinds}")
+        if bool(own["feature"]) != (is_wrong and "feature" in ticket.fails):
+            found.append(f"{ticket.name} has the wrong grade for its feature: {own['feature']}")
+    return found
+
+
+def _in_order(graders: Iterable[str]) -> tuple[str, ...]:
+    return tuple(sorted(set(graders), key=GRADERS.index))
 
 
 def probe(sandbox: Sandbox, template: Path) -> dict[str, bool]:
@@ -128,7 +149,7 @@ def _relay_refuses(run: Any, folder: Path, log: Path) -> bool:
         return log.read_text().strip() == "403" and relay.refused == ["example.com:443"]
 
 
-def table(runs: Iterable[dict[str, Any]], tasks: Collection[Task]) -> str:
+def table(runs: Iterable[dict[str, Any]], tasks: Collection[Work]) -> str:
     """One line per task: what each scripted agent failed in A and in B."""
     cells = {
         (r["task"], r["agent"], r["condition"]): ", ".join(r["grade"]["failed"]) or "passes"

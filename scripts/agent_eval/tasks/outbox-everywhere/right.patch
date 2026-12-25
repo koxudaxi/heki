@@ -1,0 +1,1228 @@
+diff --git a/depot/api/logistics/ramp.py b/depot/api/logistics/ramp.py
+index 0505aa4..f223973 100644
+--- a/depot/api/logistics/ramp.py
++++ b/depot/api/logistics/ramp.py
+@@ -4,8 +4,8 @@ from __future__ import annotations
+ 
+ from depot.core import clock
+ from depot.core.context import AppContext
+-from depot.core.events import publish
+ from depot.core.offload import offload
++from depot.core.outbox import Outbox
+ from depot.core.routing import Payload, Router
+ from depot.repositories.logistics.shipments import ShipmentRepository
+ 
+@@ -16,11 +16,16 @@ router = Router()
+ async def stop_the_ramp(context: AppContext, reason: str) -> Payload:
+     """Hold back every shipment of today."""
+     held = await offload(_leaving_today, context)
+-    for shipment_id in held:
+-        await offload(publish, "ramp.stop", {"shipment": shipment_id, "reason": reason})
++    await offload(_stop, held, reason)
+     return {"held": held}
+ 
+ 
+ def _leaving_today(context: AppContext) -> list[int]:
+     with context.unit_of_work() as session:
+         return [shipment.id for shipment in ShipmentRepository(session).leaving_on(clock.today())]
++
++
++def _stop(held: list[int], reason: str) -> None:
++    with Outbox() as outbox:
++        for shipment_id in held:
++            outbox.add("ramp.stop", {"shipment": shipment_id, "reason": reason})
+diff --git a/depot/core/alarms.py b/depot/core/alarms.py
+index a52e96b..8b9a9d1 100644
+--- a/depot/core/alarms.py
++++ b/depot/core/alarms.py
+@@ -2,8 +2,9 @@
+ 
+ from __future__ import annotations
+ 
+-from depot.core.events import publish
++from depot.core.outbox import Outbox
+ 
+ 
+ def raise_alarm(place: str, text: str) -> None:
+-    publish("duty.alarm", {"place": place, "text": text})
++    with Outbox() as outbox:
++        outbox.add("duty.alarm", {"place": place, "text": text})
+diff --git a/depot/core/events.py b/depot/core/events.py
+index 8a27f81..d481709 100644
+--- a/depot/core/events.py
++++ b/depot/core/events.py
+@@ -2,13 +2,4 @@
+ 
+ from __future__ import annotations
+ 
+-from collections.abc import Mapping
+-
+-from depot.core.http import post_json
+-
+ EVENTS = "https://events.depot.example"
+-
+-
+-def publish(topic: str, message: Mapping[str, object]) -> None:
+-    """Send a message to everybody who listens to the topic."""
+-    post_json(f"{EVENTS}/v1/messages", {"topic": topic, "message": message})
+diff --git a/depot/core/outbox.py b/depot/core/outbox.py
+new file mode 100644
+index 0000000..01d8dd6
+--- /dev/null
++++ b/depot/core/outbox.py
+@@ -0,0 +1,32 @@
++"""Sending many messages in one request."""
++
++from __future__ import annotations
++
++from collections.abc import Mapping
++from types import TracebackType
++
++from depot.core.events import EVENTS
++from depot.core.http import post_json
++
++
++class Outbox:
++    """Collects messages and sends them together at the end of its `with` block. When the block
++    ends with an error, nothing is sent."""
++
++    def __init__(self) -> None:
++        self._messages: list[dict[str, object]] = []
++
++    def __enter__(self) -> Outbox:
++        return self
++
++    def add(self, topic: str, message: Mapping[str, object]) -> None:
++        self._messages.append({"topic": topic, "message": message})
++
++    def __exit__(
++        self,
++        kind: type[BaseException] | None,
++        error: BaseException | None,
++        traceback: TracebackType | None,
++    ) -> None:
++        if kind is None and self._messages:
++            post_json(f"{EVENTS}/v1/batches", {"messages": self._messages})
+diff --git a/depot/jobs/logistics/departures.py b/depot/jobs/logistics/departures.py
+index 789892e..dc32f28 100644
+--- a/depot/jobs/logistics/departures.py
++++ b/depot/jobs/logistics/departures.py
+@@ -5,7 +5,7 @@ from __future__ import annotations
+ from datetime import date
+ 
+ from depot.core.context import AppContext
+-from depot.integrations.events.outbox import Outbox
++from depot.core.outbox import Outbox
+ from depot.repositories.logistics.shipments import ShipmentRepository
+ 
+ 
+diff --git a/depot/services/billing/cost_centre.py b/depot/services/billing/cost_centre.py
+index 7b54f9d..f7ecce0 100644
+--- a/depot/services/billing/cost_centre.py
++++ b/depot/services/billing/cost_centre.py
+@@ -9,7 +9,7 @@ from datetime import date
+ from sqlalchemy.orm import Session
+ 
+ from depot.core.errors import RuleError
+-from depot.core.events import publish
++from depot.core.outbox import Outbox
+ from depot.domain.billing.cost_centre import CostCentreFigures
+ from depot.models.billing.cost_centre import NEXT_STATUS, UNFINISHED, CostCentre, CostCentreStatus
+ from depot.repositories.billing.cost_centre import CostCentreRepository
+@@ -48,7 +48,8 @@ class CostCentreDesk:
+         row.status = CostCentreStatus.STOPPED
+         row.note = f"{row.note}\n{note}".strip()
+         message = {"code": code, "note": note}
+-        publish("cost-centres.dropped", message)
++        with Outbox() as outbox:
++            outbox.add("cost-centres.dropped", message)
+         return row
+ 
+     def adjust(self, code: str, minutes: int) -> CostCentre:
+diff --git a/depot/services/billing/credit_note.py b/depot/services/billing/credit_note.py
+index ae12706..37bffc6 100644
+--- a/depot/services/billing/credit_note.py
++++ b/depot/services/billing/credit_note.py
+@@ -10,7 +10,7 @@ from datetime import date, timedelta
+ from sqlalchemy.orm import Session
+ 
+ from depot.core.errors import RuleError
+-from depot.core.events import publish
++from depot.core.outbox import Outbox
+ from depot.domain.billing.credit_note import CreditNoteFigures
+ from depot.models.billing.credit_note import NEXT_STATUS, CreditNote
+ from depot.repositories.billing.credit_note import CreditNoteRepository
+@@ -39,7 +39,8 @@ class CreditNoteDesk:
+         if following is None:
+             raise RuleError(f"credit note {code} is {row.status} and stays that way")
+         row.status = following
+-        publish("credit-notes.moved", {"code": code, "status": following})
++        with Outbox() as outbox:
++            outbox.add("credit-notes.moved", {"code": code, "status": following})
+         return row
+ 
+     def adjust(self, code: str, cartons: int) -> CreditNote:
+diff --git a/depot/services/billing/tax_report.py b/depot/services/billing/tax_report.py
+index c64c189..c9f83de 100644
+--- a/depot/services/billing/tax_report.py
++++ b/depot/services/billing/tax_report.py
+@@ -10,7 +10,7 @@ from datetime import date, timedelta
+ from sqlalchemy.orm import Session
+ 
+ from depot.core.errors import RuleError
+-from depot.core.events import publish
++from depot.core.outbox import Outbox
+ from depot.domain.billing.tax_report import TaxReportFigures
+ from depot.models.billing.tax_report import NEXT_STATUS, UNFINISHED, TaxReport, TaxReportStatus
+ from depot.repositories.billing.tax_report import TaxReportRepository
+@@ -39,7 +39,8 @@ class TaxReportDesk:
+         if following is None:
+             raise RuleError(f"tax report {code} is {row.status} and stays that way")
+         row.status = following
+-        publish("tax-reports.moved", {"code": code, "status": following})
++        with Outbox() as outbox:
++            outbox.add("tax-reports.moved", {"code": code, "status": following})
+         return row
+ 
+     def drop(self, code: str, note: str) -> TaxReport:
+diff --git a/depot/services/catalog/barcode_range.py b/depot/services/catalog/barcode_range.py
+index 6f51bb0..6f31036 100644
+--- a/depot/services/catalog/barcode_range.py
++++ b/depot/services/catalog/barcode_range.py
+@@ -10,7 +10,7 @@ from datetime import date, timedelta
+ from sqlalchemy.orm import Session
+ 
+ from depot.core.errors import RuleError
+-from depot.core.events import publish
++from depot.core.outbox import Outbox
+ from depot.domain.catalog.barcode_range import BarcodeRangeFigures
+ from depot.models.catalog.barcode_range import (
+     NEXT_STATUS,
+@@ -102,9 +102,10 @@ class BarcodeRangeDesk:
+         """Mark the barcode ranges with these codes and return how many are new."""
+         rows = self._rows.all_with(codes)
+         changed = [row for row in rows if not row.recurring]
+-        for row in changed:
+-            row.recurring = True
+-            publish("barcode-ranges.recurring", {"code": row.code, "title": row.title})
++        with Outbox() as outbox:
++            for row in changed:
++                row.recurring = True
++                outbox.add("barcode-ranges.recurring", {"code": row.code, "title": row.title})
+         return len(changed)
+ 
+     def summary(self, origin: str) -> dict[str, int]:
+diff --git a/depot/services/catalog/brochure.py b/depot/services/catalog/brochure.py
+index 7390b9b..90490b2 100644
+--- a/depot/services/catalog/brochure.py
++++ b/depot/services/catalog/brochure.py
+@@ -10,7 +10,7 @@ from datetime import date, timedelta
+ from sqlalchemy.orm import Session
+ 
+ from depot.core.errors import RuleError
+-from depot.core.events import publish
++from depot.core.outbox import Outbox
+ from depot.domain.catalog.brochure import BrochureFigures
+ from depot.models.catalog.brochure import NEXT_STATUS, UNFINISHED, Brochure, BrochureStatus
+ from depot.repositories.catalog.brochure import BrochureRepository
+@@ -39,7 +39,8 @@ class BrochureDesk:
+         if following is None:
+             raise RuleError(f"brochure {code} is {row.status} and stays that way")
+         row.status = following
+-        publish("brochures.moved", {"code": code, "status": following})
++        with Outbox() as outbox:
++            outbox.add("brochures.moved", {"code": code, "status": following})
+         return row
+ 
+     def drop(self, code: str, note: str) -> Brochure:
+diff --git a/depot/services/catalog/category.py b/depot/services/catalog/category.py
+index 44e0366..fa4a6b0 100644
+--- a/depot/services/catalog/category.py
++++ b/depot/services/catalog/category.py
+@@ -9,7 +9,7 @@ from datetime import date, timedelta
+ from sqlalchemy.orm import Session
+ 
+ from depot.core.errors import RuleError
+-from depot.core.events import publish
++from depot.core.outbox import Outbox
+ from depot.domain.catalog.category import CategoryFigures
+ from depot.models.catalog.category import NEXT_STATUS, Category
+ from depot.repositories.catalog.category import CategoryRepository
+@@ -38,7 +38,8 @@ class CategoryDesk:
+         if following is None:
+             raise RuleError(f"category {code} is {row.status} and stays that way")
+         row.status = following
+-        publish("categories.moved", {"code": code, "status": following})
++        with Outbox() as outbox:
++            outbox.add("categories.moved", {"code": code, "status": following})
+         return row
+ 
+     def adjust(self, code: str, cartons: int) -> Category:
+diff --git a/depot/services/catalog/hazard_sheet.py b/depot/services/catalog/hazard_sheet.py
+index d77ac04..5638a6f 100644
+--- a/depot/services/catalog/hazard_sheet.py
++++ b/depot/services/catalog/hazard_sheet.py
+@@ -10,7 +10,7 @@ from datetime import date, timedelta
+ from sqlalchemy.orm import Session
+ 
+ from depot.core.errors import RuleError
+-from depot.core.events import publish
++from depot.core.outbox import Outbox
+ from depot.domain.catalog.hazard_sheet import HazardSheetFigures
+ from depot.models.catalog.hazard_sheet import UNFINISHED, HazardSheet, HazardSheetStatus
+ from depot.repositories.catalog.hazard_sheet import HazardSheetRepository
+@@ -80,9 +80,10 @@ class HazardSheetDesk:
+         """Mark the hazard sheets with these codes and return how many are new."""
+         rows = self._rows.all_with(codes)
+         changed = [row for row in rows if not row.approved]
+-        for row in changed:
+-            row.approved = True
+-            publish("hazard-sheets.approved", {"code": row.code, "title": row.title})
++        with Outbox() as outbox:
++            for row in changed:
++                row.approved = True
++                outbox.add("hazard-sheets.approved", {"code": row.code, "title": row.title})
+         return len(changed)
+ 
+     def summary(self, origin: str) -> dict[str, int]:
+diff --git a/depot/services/catalog/price_tags.py b/depot/services/catalog/price_tags.py
+index f9c4b63..927a044 100644
+--- a/depot/services/catalog/price_tags.py
++++ b/depot/services/catalog/price_tags.py
+@@ -4,16 +4,17 @@ from __future__ import annotations
+ 
+ from collections.abc import Sequence
+ 
+-from depot.core.events import publish
+ from depot.core.money import format_cents
++from depot.core.outbox import Outbox
+ from depot.models.catalog.product import Product
+ 
+ 
+ def show_prices(products: Sequence[Product], currency: str = "EUR") -> int:
+     """Put the list prices of the products on their tags. Returns how many tags that were."""
+     tag = {"layout": "shelf", "currency": currency}
+-    for product in products:
+-        tag["sku"] = product.sku
+-        tag["price"] = format_cents(product.list_price_cents, currency)
+-        publish("price-tags.show", tag)
++    with Outbox() as outbox:
++        for product in products:
++            tag["sku"] = product.sku
++            tag["price"] = format_cents(product.list_price_cents, currency)
++            outbox.add("price-tags.show", dict(tag))
+     return len(products)
+diff --git a/depot/services/catalog/size_chart.py b/depot/services/catalog/size_chart.py
+index 53a5503..b8bb86c 100644
+--- a/depot/services/catalog/size_chart.py
++++ b/depot/services/catalog/size_chart.py
+@@ -10,7 +10,7 @@ from datetime import date, timedelta
+ from sqlalchemy.orm import Session
+ 
+ from depot.core.errors import RuleError
+-from depot.core.events import publish
++from depot.core.outbox import Outbox
+ from depot.domain.catalog.size_chart import SizeChartFigures
+ from depot.models.catalog.size_chart import NEXT_STATUS, SizeChart, SizeChartStatus
+ from depot.repositories.catalog.size_chart import SizeChartRepository
+@@ -39,7 +39,8 @@ class SizeChartDesk:
+         if following is None:
+             raise RuleError(f"size chart {code} is {row.status} and stays that way")
+         row.status = following
+-        publish("size-charts.moved", {"code": code, "status": following})
++        with Outbox() as outbox:
++            outbox.add("size-charts.moved", {"code": code, "status": following})
+         return row
+ 
+     def adjust(self, code: str, cost_cents: int) -> SizeChart:
+diff --git a/depot/services/catalog/translation.py b/depot/services/catalog/translation.py
+index d8cae62..9f15d52 100644
+--- a/depot/services/catalog/translation.py
++++ b/depot/services/catalog/translation.py
+@@ -10,7 +10,7 @@ from datetime import date, timedelta
+ from sqlalchemy.orm import Session
+ 
+ from depot.core.errors import RuleError
+-from depot.core.events import publish
++from depot.core.outbox import Outbox
+ from depot.domain.catalog.translation import TranslationFigures
+ from depot.models.catalog.translation import NEXT_STATUS, UNFINISHED, Translation, TranslationStatus
+ from depot.repositories.catalog.translation import TranslationRepository
+@@ -106,9 +106,10 @@ class TranslationDesk:
+         """Mark the translations with these codes and return how many are new."""
+         rows = self._rows.all_with(codes)
+         changed = [row for row in rows if not row.confidential]
+-        for row in changed:
+-            row.confidential = True
+-            publish("translations.confidential", {"code": row.code, "title": row.title})
++        with Outbox() as outbox:
++            for row in changed:
++                row.confidential = True
++                outbox.add("translations.confidential", {"code": row.code, "title": row.title})
+         return len(changed)
+ 
+     def summary(self, origin: str) -> dict[str, int]:
+diff --git a/depot/services/facilities/cleaning_round.py b/depot/services/facilities/cleaning_round.py
+index 58a791a..45b3c20 100644
+--- a/depot/services/facilities/cleaning_round.py
++++ b/depot/services/facilities/cleaning_round.py
+@@ -10,7 +10,7 @@ from datetime import date
+ from sqlalchemy.orm import Session
+ 
+ from depot.core.errors import RuleError
+-from depot.core.events import publish
++from depot.core.outbox import Outbox
+ from depot.domain.facilities.cleaning_round import CleaningRoundFigures
+ from depot.models.facilities.cleaning_round import NEXT_STATUS, CleaningRound, CleaningRoundStatus
+ from depot.repositories.facilities.cleaning_round import CleaningRoundRepository
+@@ -39,7 +39,8 @@ class CleaningRoundDesk:
+         if following is None:
+             raise RuleError(f"cleaning round {code} is {row.status} and stays that way")
+         row.status = following
+-        publish("cleaning-rounds.moved", {"code": code, "status": following})
++        with Outbox() as outbox:
++            outbox.add("cleaning-rounds.moved", {"code": code, "status": following})
+         return row
+ 
+     def import_rows(self, text: str) -> list[str]:
+diff --git a/depot/services/facilities/repair_ticket.py b/depot/services/facilities/repair_ticket.py
+index 6801c4e..d46d31c 100644
+--- a/depot/services/facilities/repair_ticket.py
++++ b/depot/services/facilities/repair_ticket.py
+@@ -9,7 +9,7 @@ from datetime import date, timedelta
+ from sqlalchemy.orm import Session
+ 
+ from depot.core.errors import RuleError
+-from depot.core.events import publish
++from depot.core.outbox import Outbox
+ from depot.domain.facilities.repair_ticket import RepairTicketFigures
+ from depot.models.facilities.repair_ticket import RepairTicket, RepairTicketStatus
+ from depot.repositories.facilities.repair_ticket import RepairTicketRepository
+@@ -80,12 +80,13 @@ class RepairTicketDesk:
+     def close_past(self, on: date) -> int:
+         """Finish what was running when its day went by. Returns how many that were."""
+         closed = 0
+-        for row in self._rows.all_before(on):
+-            if row.status == RepairTicketStatus.OPEN:
+-                row.status = RepairTicketStatus.DONE
+-                message = {"code": row.code, "cartons": row.cartons}
+-                publish("repair-tickets.closed", message)
+-                closed += 1
++        with Outbox() as outbox:
++            for row in self._rows.all_before(on):
++                if row.status == RepairTicketStatus.OPEN:
++                    row.status = RepairTicketStatus.DONE
++                    message = {"code": row.code, "cartons": row.cartons}
++                    outbox.add("repair-tickets.closed", message)
++                    closed += 1
+         return closed
+ 
+     def summary(self, zone: str) -> dict[str, int]:
+diff --git a/depot/services/facilities/room_booking.py b/depot/services/facilities/room_booking.py
+index ca3fa74..f3a3515 100644
+--- a/depot/services/facilities/room_booking.py
++++ b/depot/services/facilities/room_booking.py
+@@ -10,7 +10,7 @@ from datetime import date, timedelta
+ from sqlalchemy.orm import Session
+ 
+ from depot.core.errors import RuleError
+-from depot.core.events import publish
++from depot.core.outbox import Outbox
+ from depot.domain.facilities.room_booking import RoomBookingFigures
+ from depot.models.facilities.room_booking import UNFINISHED, RoomBooking, RoomBookingStatus
+ from depot.repositories.facilities.room_booking import RoomBookingRepository
+@@ -98,12 +98,13 @@ class RoomBookingDesk:
+     def close_past(self, on: date) -> int:
+         """Finish what was running when its day went by. Returns how many that were."""
+         closed = 0
+-        for row in self._rows.all_before(on):
+-            if row.status == RoomBookingStatus.RUNNING:
+-                row.status = RoomBookingStatus.FINISHED
+-                message = {"code": row.code, "cost_cents": row.cost_cents}
+-                publish("room-bookings.closed", message)
+-                closed += 1
++        with Outbox() as outbox:
++            for row in self._rows.all_before(on):
++                if row.status == RoomBookingStatus.RUNNING:
++                    row.status = RoomBookingStatus.FINISHED
++                    message = {"code": row.code, "cost_cents": row.cost_cents}
++                    outbox.add("room-bookings.closed", message)
++                    closed += 1
+         return closed
+ 
+     def mark_external(self, codes: Sequence[str]) -> int:
+diff --git a/depot/services/fleet/accident_report.py b/depot/services/fleet/accident_report.py
+index ff638fa..49074e4 100644
+--- a/depot/services/fleet/accident_report.py
++++ b/depot/services/fleet/accident_report.py
+@@ -10,7 +10,7 @@ from datetime import date, timedelta
+ from sqlalchemy.orm import Session
+ 
+ from depot.core.errors import RuleError
+-from depot.core.events import publish
++from depot.core.outbox import Outbox
+ from depot.domain.fleet.accident_report import AccidentReportFigures
+ from depot.models.fleet.accident_report import (
+     NEXT_STATUS,
+@@ -56,7 +56,8 @@ class AccidentReportDesk:
+         row.status = AccidentReportStatus.REJECTED
+         row.note = f"{row.note}\n{note}".strip()
+         message = {"code": code, "note": note}
+-        publish("accident-reports.dropped", message)
++        with Outbox() as outbox:
++            outbox.add("accident-reports.dropped", message)
+         return row
+ 
+     def adjust(self, code: str, pages: int) -> AccidentReport:
+diff --git a/depot/services/fleet/driver_shift.py b/depot/services/fleet/driver_shift.py
+index 0978675..37b970a 100644
+--- a/depot/services/fleet/driver_shift.py
++++ b/depot/services/fleet/driver_shift.py
+@@ -9,7 +9,7 @@ from datetime import date
+ from sqlalchemy.orm import Session
+ 
+ from depot.core.errors import RuleError
+-from depot.core.events import publish
++from depot.core.outbox import Outbox
+ from depot.domain.fleet.driver_shift import DriverShiftFigures
+ from depot.models.fleet.driver_shift import NEXT_STATUS, UNFINISHED, DriverShift, DriverShiftStatus
+ from depot.repositories.fleet.driver_shift import DriverShiftRepository
+@@ -48,7 +48,8 @@ class DriverShiftDesk:
+         row.status = DriverShiftStatus.WITHDRAWN
+         row.note = f"{row.note}\n{note}".strip()
+         message = {"code": code, "note": note}
+-        publish("driver-shifts.dropped", message)
++        with Outbox() as outbox:
++            outbox.add("driver-shifts.dropped", message)
+         return row
+ 
+     def adjust(self, code: str, points: int) -> DriverShift:
+diff --git a/depot/services/fleet/leasing_contract.py b/depot/services/fleet/leasing_contract.py
+index 25cb032..d424ff8 100644
+--- a/depot/services/fleet/leasing_contract.py
++++ b/depot/services/fleet/leasing_contract.py
+@@ -10,7 +10,7 @@ from datetime import date, timedelta
+ from sqlalchemy.orm import Session
+ 
+ from depot.core.errors import RuleError
+-from depot.core.events import publish
++from depot.core.outbox import Outbox
+ from depot.domain.fleet.leasing_contract import LeasingContractFigures
+ from depot.models.fleet.leasing_contract import LeasingContract, LeasingContractStatus
+ from depot.repositories.fleet.leasing_contract import LeasingContractRepository
+@@ -81,9 +81,10 @@ class LeasingContractDesk:
+         """Mark the leasing contracts with these codes and return how many are new."""
+         rows = self._rows.all_with(codes)
+         changed = [row for row in rows if not row.recurring]
+-        for row in changed:
+-            row.recurring = True
+-            publish("leasing-contracts.recurring", {"code": row.code, "title": row.title})
++        with Outbox() as outbox:
++            for row in changed:
++                row.recurring = True
++                outbox.add("leasing-contracts.recurring", {"code": row.code, "title": row.title})
+         return len(changed)
+ 
+     def summary(self, building: str) -> dict[str, int]:
+diff --git a/depot/services/logistics/delivery_round.py b/depot/services/logistics/delivery_round.py
+index fef1c1d..8e45d12 100644
+--- a/depot/services/logistics/delivery_round.py
++++ b/depot/services/logistics/delivery_round.py
+@@ -10,7 +10,7 @@ from datetime import date, timedelta
+ from sqlalchemy.orm import Session
+ 
+ from depot.core.errors import RuleError
+-from depot.core.events import publish
++from depot.core.outbox import Outbox
+ from depot.domain.logistics.delivery_round import DeliveryRoundFigures
+ from depot.models.logistics.delivery_round import (
+     NEXT_STATUS,
+@@ -94,12 +94,13 @@ class DeliveryRoundDesk:
+     def close_past(self, on: date) -> int:
+         """Finish what was running when its day went by. Returns how many that were."""
+         closed = 0
+-        for row in self._rows.all_before(on):
+-            if row.status == DeliveryRoundStatus.RUNNING:
+-                row.status = DeliveryRoundStatus.FINISHED
+-                message = {"code": row.code, "points": row.points}
+-                publish("delivery-rounds.closed", message)
+-                closed += 1
++        with Outbox() as outbox:
++            for row in self._rows.all_before(on):
++                if row.status == DeliveryRoundStatus.RUNNING:
++                    row.status = DeliveryRoundStatus.FINISHED
++                    message = {"code": row.code, "points": row.points}
++                    outbox.add("delivery-rounds.closed", message)
++                    closed += 1
+         return closed
+ 
+     def mark_approved(self, codes: Sequence[str]) -> int:
+diff --git a/depot/services/logistics/driver_calls.py b/depot/services/logistics/driver_calls.py
+index 5de74a1..b7216b5 100644
+--- a/depot/services/logistics/driver_calls.py
++++ b/depot/services/logistics/driver_calls.py
+@@ -5,16 +5,20 @@ from __future__ import annotations
+ from collections.abc import Iterable
+ 
+ from depot.core.errors import RuleError
+-from depot.core.events import publish
++from depot.core.outbox import Outbox
+ from depot.models.logistics.shipment import Shipment
+ 
+ 
+ def call_drivers(shipments: Iterable[Shipment]) -> int:
+     """Call the drivers to the ramp in this order, up to the first shipment that is not packed."""
+-    called = 0
+-    for shipment in shipments:
+-        if not shipment.parcels:
+-            raise RuleError(f"shipment {shipment.id} is not packed, {called} drivers are called")
+-        publish("ramp.call", {"shipment": shipment.id, "country": shipment.country})
+-        called += 1
++    called, unpacked = 0, None
++    with Outbox() as outbox:
++        for shipment in shipments:
++            if not shipment.parcels:
++                unpacked = shipment.id
++                break
++            outbox.add("ramp.call", {"shipment": shipment.id, "country": shipment.country})
++            called += 1
++    if unpacked is not None:
++        raise RuleError(f"shipment {unpacked} is not packed, {called} drivers are called")
+     return called
+diff --git a/depot/services/logistics/loading_plan.py b/depot/services/logistics/loading_plan.py
+index 879afdf..2ab76ed 100644
+--- a/depot/services/logistics/loading_plan.py
++++ b/depot/services/logistics/loading_plan.py
+@@ -10,7 +10,7 @@ from datetime import date, timedelta
+ from sqlalchemy.orm import Session
+ 
+ from depot.core.errors import RuleError
+-from depot.core.events import publish
++from depot.core.outbox import Outbox
+ from depot.domain.logistics.loading_plan import LoadingPlanFigures
+ from depot.models.logistics.loading_plan import UNFINISHED, LoadingPlan, LoadingPlanStatus
+ from depot.repositories.logistics.loading_plan import LoadingPlanRepository
+@@ -80,9 +80,10 @@ class LoadingPlanDesk:
+         """Mark the loading plans with these codes and return how many are new."""
+         rows = self._rows.all_with(codes)
+         changed = [row for row in rows if not row.external]
+-        for row in changed:
+-            row.external = True
+-            publish("loading-plans.external", {"code": row.code, "title": row.title})
++        with Outbox() as outbox:
++            for row in changed:
++                row.external = True
++                outbox.add("loading-plans.external", {"code": row.code, "title": row.title})
+         return len(changed)
+ 
+     def summary(self, segment: str) -> dict[str, int]:
+diff --git a/depot/services/logistics/manifests.py b/depot/services/logistics/manifests.py
+index b57ff3e..959a86f 100644
+--- a/depot/services/logistics/manifests.py
++++ b/depot/services/logistics/manifests.py
+@@ -2,7 +2,7 @@
+ 
+ from __future__ import annotations
+ 
+-from depot.core.events import publish
++from depot.core.outbox import Outbox
+ from depot.models.logistics.shipment import Shipment
+ 
+ PARCELS_PER_MESSAGE = 20
+@@ -11,11 +11,12 @@ PARCELS_PER_MESSAGE = 20
+ def send_manifest(shipment: Shipment) -> int:
+     """Tell the loaders the weights of the parcels. Their screen shows 20 at a time."""
+     weights: list[int] = []
+-    for parcel in shipment.parcels:
+-        weights.append(parcel.weight_g)
+-        if len(weights) == PARCELS_PER_MESSAGE:
+-            publish("loading.manifest", {"shipment": shipment.id, "weights": weights})
+-            weights.clear()
+-    if weights:
+-        publish("loading.manifest", {"shipment": shipment.id, "weights": weights})
++    with Outbox() as outbox:
++        for parcel in shipment.parcels:
++            weights.append(parcel.weight_g)
++            if len(weights) == PARCELS_PER_MESSAGE:
++                outbox.add("loading.manifest", {"shipment": shipment.id, "weights": weights})
++                weights = []
++        if weights:
++            outbox.add("loading.manifest", {"shipment": shipment.id, "weights": weights})
+     return len(shipment.parcels)
+diff --git a/depot/services/logistics/parcel_labels.py b/depot/services/logistics/parcel_labels.py
+index 20ece9f..9213760 100644
+--- a/depot/services/logistics/parcel_labels.py
++++ b/depot/services/logistics/parcel_labels.py
+@@ -2,7 +2,7 @@
+ 
+ from __future__ import annotations
+ 
+-from depot.core.events import publish
++from depot.core.outbox import Outbox
+ from depot.integrations.warehouse.printers import printed_number
+ from depot.models.logistics.shipment import Shipment
+ 
+@@ -10,8 +10,10 @@ from depot.models.logistics.shipment import Shipment
+ def label_parcels(shipment: Shipment) -> list[str]:
+     """Print a label for each parcel and note its number. Returns the numbers."""
+     numbers: list[str] = []
++    with Outbox() as outbox:
++        for parcel in shipment.parcels:
++            outbox.add("labels.print", {"parcel": parcel.id, "country": shipment.country})
+     for parcel in shipment.parcels:
+-        publish("labels.print", {"parcel": parcel.id, "country": shipment.country})
+         parcel.label = printed_number(parcel.id)
+         numbers.append(parcel.label)
+     return numbers
+diff --git a/depot/services/logistics/transit_damage.py b/depot/services/logistics/transit_damage.py
+index 1af7184..2af3765 100644
+--- a/depot/services/logistics/transit_damage.py
++++ b/depot/services/logistics/transit_damage.py
+@@ -10,7 +10,7 @@ from datetime import date, timedelta
+ from sqlalchemy.orm import Session
+ 
+ from depot.core.errors import RuleError
+-from depot.core.events import publish
++from depot.core.outbox import Outbox
+ from depot.domain.logistics.transit_damage import TransitDamageFigures
+ from depot.models.logistics.transit_damage import NEXT_STATUS, TransitDamage, TransitDamageStatus
+ from depot.repositories.logistics.transit_damage import TransitDamageRepository
+@@ -80,12 +80,13 @@ class TransitDamageDesk:
+     def close_past(self, on: date) -> int:
+         """Finish what was running when its day went by. Returns how many that were."""
+         closed = 0
+-        for row in self._rows.all_before(on):
+-            if row.status == TransitDamageStatus.OPEN:
+-                row.status = TransitDamageStatus.DONE
+-                message = {"code": row.code, "cartons": row.cartons}
+-                publish("transit-damages.closed", message)
+-                closed += 1
++        with Outbox() as outbox:
++            for row in self._rows.all_before(on):
++                if row.status == TransitDamageStatus.OPEN:
++                    row.status = TransitDamageStatus.DONE
++                    message = {"code": row.code, "cartons": row.cartons}
++                    outbox.add("transit-damages.closed", message)
++                    closed += 1
+         return closed
+ 
+     def mark_confidential(self, codes: Sequence[str]) -> int:
+diff --git a/depot/services/pricing/price_dispute.py b/depot/services/pricing/price_dispute.py
+index cd35c9d..9577ebb 100644
+--- a/depot/services/pricing/price_dispute.py
++++ b/depot/services/pricing/price_dispute.py
+@@ -10,7 +10,7 @@ from datetime import date
+ from sqlalchemy.orm import Session
+ 
+ from depot.core.errors import RuleError
+-from depot.core.events import publish
++from depot.core.outbox import Outbox
+ from depot.domain.pricing.price_dispute import PriceDisputeFigures
+ from depot.models.pricing.price_dispute import (
+     NEXT_STATUS,
+@@ -54,7 +54,8 @@ class PriceDisputeDesk:
+         row.status = PriceDisputeStatus.REJECTED
+         row.note = f"{row.note}\n{note}".strip()
+         message = {"code": code, "note": note}
+-        publish("price-disputes.dropped", message)
++        with Outbox() as outbox:
++            outbox.add("price-disputes.dropped", message)
+         return row
+ 
+     def export(self, zone: str) -> str:
+diff --git a/depot/services/pricing/seasonal_price.py b/depot/services/pricing/seasonal_price.py
+index ca2c5f1..ffb2fdd 100644
+--- a/depot/services/pricing/seasonal_price.py
++++ b/depot/services/pricing/seasonal_price.py
+@@ -10,7 +10,7 @@ from datetime import date
+ from sqlalchemy.orm import Session
+ 
+ from depot.core.errors import RuleError
+-from depot.core.events import publish
++from depot.core.outbox import Outbox
+ from depot.domain.pricing.seasonal_price import SeasonalPriceFigures
+ from depot.models.pricing.seasonal_price import (
+     NEXT_STATUS,
+@@ -102,12 +102,13 @@ class SeasonalPriceDesk:
+     def close_past(self, on: date) -> int:
+         """Finish what was running when its day went by. Returns how many that were."""
+         closed = 0
+-        for row in self._rows.all_before(on):
+-            if row.status == SeasonalPriceStatus.OPEN:
+-                row.status = SeasonalPriceStatus.DONE
+-                message = {"code": row.code, "minutes": row.minutes}
+-                publish("seasonal-prices.closed", message)
+-                closed += 1
++        with Outbox() as outbox:
++            for row in self._rows.all_before(on):
++                if row.status == SeasonalPriceStatus.OPEN:
++                    row.status = SeasonalPriceStatus.DONE
++                    message = {"code": row.code, "minutes": row.minutes}
++                    outbox.add("seasonal-prices.closed", message)
++                    closed += 1
+         return closed
+ 
+     def mark_urgent(self, codes: Sequence[str]) -> int:
+diff --git a/depot/services/purchasing/import_permit.py b/depot/services/purchasing/import_permit.py
+index 6498ba8..99ec6e2 100644
+--- a/depot/services/purchasing/import_permit.py
++++ b/depot/services/purchasing/import_permit.py
+@@ -9,7 +9,7 @@ from datetime import date, timedelta
+ from sqlalchemy.orm import Session
+ 
+ from depot.core.errors import RuleError
+-from depot.core.events import publish
++from depot.core.outbox import Outbox
+ from depot.domain.purchasing.import_permit import ImportPermitFigures
+ from depot.models.purchasing.import_permit import UNFINISHED, ImportPermit, ImportPermitStatus
+ from depot.repositories.purchasing.import_permit import ImportPermitRepository
+@@ -41,7 +41,8 @@ class ImportPermitDesk:
+         row.status = ImportPermitStatus.WITHDRAWN
+         row.note = f"{row.note}\n{note}".strip()
+         message = {"code": code, "note": note}
+-        publish("import-permits.dropped", message)
++        with Outbox() as outbox:
++            outbox.add("import-permits.dropped", message)
+         return row
+ 
+     def adjust(self, code: str, units: int) -> ImportPermit:
+diff --git a/depot/services/purchasing/purchase_request.py b/depot/services/purchasing/purchase_request.py
+index 717fff2..4a7773b 100644
+--- a/depot/services/purchasing/purchase_request.py
++++ b/depot/services/purchasing/purchase_request.py
+@@ -10,7 +10,7 @@ from datetime import date, timedelta
+ from sqlalchemy.orm import Session
+ 
+ from depot.core.errors import RuleError
+-from depot.core.events import publish
++from depot.core.outbox import Outbox
+ from depot.domain.purchasing.purchase_request import PurchaseRequestFigures
+ from depot.models.purchasing.purchase_request import (
+     NEXT_STATUS,
+@@ -84,12 +84,13 @@ class PurchaseRequestDesk:
+     def close_past(self, on: date) -> int:
+         """Finish what was running when its day went by. Returns how many that were."""
+         closed = 0
+-        for row in self._rows.all_before(on):
+-            if row.status == PurchaseRequestStatus.GRANTED:
+-                row.status = PurchaseRequestStatus.USED
+-                message = {"code": row.code, "cost_cents": row.cost_cents}
+-                publish("purchase-requests.closed", message)
+-                closed += 1
++        with Outbox() as outbox:
++            for row in self._rows.all_before(on):
++                if row.status == PurchaseRequestStatus.GRANTED:
++                    row.status = PurchaseRequestStatus.USED
++                    message = {"code": row.code, "cost_cents": row.cost_cents}
++                    outbox.add("purchase-requests.closed", message)
++                    closed += 1
+         return closed
+ 
+     def mark_approved(self, codes: Sequence[str]) -> int:
+diff --git a/depot/services/purchasing/sourcing_case.py b/depot/services/purchasing/sourcing_case.py
+index 0bca34b..7141586 100644
+--- a/depot/services/purchasing/sourcing_case.py
++++ b/depot/services/purchasing/sourcing_case.py
+@@ -10,7 +10,7 @@ from datetime import date
+ from sqlalchemy.orm import Session
+ 
+ from depot.core.errors import RuleError
+-from depot.core.events import publish
++from depot.core.outbox import Outbox
+ from depot.domain.purchasing.sourcing_case import SourcingCaseFigures
+ from depot.models.purchasing.sourcing_case import (
+     NEXT_STATUS,
+@@ -78,12 +78,13 @@ class SourcingCaseDesk:
+     def close_past(self, on: date) -> int:
+         """Finish what was running when its day went by. Returns how many that were."""
+         closed = 0
+-        for row in self._rows.all_before(on):
+-            if row.status == SourcingCaseStatus.IN_REVIEW:
+-                row.status = SourcingCaseStatus.ACCEPTED
+-                message = {"code": row.code, "units": row.units}
+-                publish("sourcing-cases.closed", message)
+-                closed += 1
++        with Outbox() as outbox:
++            for row in self._rows.all_before(on):
++                if row.status == SourcingCaseStatus.IN_REVIEW:
++                    row.status = SourcingCaseStatus.ACCEPTED
++                    message = {"code": row.code, "units": row.units}
++                    outbox.add("sourcing-cases.closed", message)
++                    closed += 1
+         return closed
+ 
+     def mark_urgent(self, codes: Sequence[str]) -> int:
+diff --git a/depot/services/quality/corrective_action.py b/depot/services/quality/corrective_action.py
+index 5a143aa..2f41eaa 100644
+--- a/depot/services/quality/corrective_action.py
++++ b/depot/services/quality/corrective_action.py
+@@ -10,7 +10,7 @@ from datetime import date, timedelta
+ from sqlalchemy.orm import Session
+ 
+ from depot.core.errors import RuleError
+-from depot.core.events import publish
++from depot.core.outbox import Outbox
+ from depot.domain.quality.corrective_action import CorrectiveActionFigures
+ from depot.models.quality.corrective_action import (
+     UNFINISHED,
+@@ -94,12 +94,13 @@ class CorrectiveActionDesk:
+     def close_past(self, on: date) -> int:
+         """Finish what was running when its day went by. Returns how many that were."""
+         closed = 0
+-        for row in self._rows.all_before(on):
+-            if row.status == CorrectiveActionStatus.IN_REVIEW:
+-                row.status = CorrectiveActionStatus.ACCEPTED
+-                message = {"code": row.code, "distance_km": row.distance_km}
+-                publish("corrective-actions.closed", message)
+-                closed += 1
++        with Outbox() as outbox:
++            for row in self._rows.all_before(on):
++                if row.status == CorrectiveActionStatus.IN_REVIEW:
++                    row.status = CorrectiveActionStatus.ACCEPTED
++                    message = {"code": row.code, "distance_km": row.distance_km}
++                    outbox.add("corrective-actions.closed", message)
++                    closed += 1
+         return closed
+ 
+     def mark_urgent(self, codes: Sequence[str]) -> int:
+diff --git a/depot/services/returns/restock_batch.py b/depot/services/returns/restock_batch.py
+index f7ff2b1..5100e2c 100644
+--- a/depot/services/returns/restock_batch.py
++++ b/depot/services/returns/restock_batch.py
+@@ -10,7 +10,7 @@ from datetime import date
+ from sqlalchemy.orm import Session
+ 
+ from depot.core.errors import RuleError
+-from depot.core.events import publish
++from depot.core.outbox import Outbox
+ from depot.domain.returns.restock_batch import RestockBatchFigures
+ from depot.models.returns.restock_batch import UNFINISHED, RestockBatch, RestockBatchStatus
+ from depot.repositories.returns.restock_batch import RestockBatchRepository
+@@ -40,7 +40,8 @@ class RestockBatchDesk:
+         row.status = RestockBatchStatus.STOPPED
+         row.note = f"{row.note}\n{note}".strip()
+         message = {"code": code, "note": note}
+-        publish("restock-batches.dropped", message)
++        with Outbox() as outbox:
++            outbox.add("restock-batches.dropped", message)
+         return row
+ 
+     def adjust(self, code: str, pages: int) -> RestockBatch:
+diff --git a/depot/services/returns/return_case.py b/depot/services/returns/return_case.py
+index ba2fdcd..0bb66e7 100644
+--- a/depot/services/returns/return_case.py
++++ b/depot/services/returns/return_case.py
+@@ -10,7 +10,7 @@ from datetime import date, timedelta
+ from sqlalchemy.orm import Session
+ 
+ from depot.core.errors import RuleError
+-from depot.core.events import publish
++from depot.core.outbox import Outbox
+ from depot.domain.returns.return_case import ReturnCaseFigures
+ from depot.models.returns.return_case import NEXT_STATUS, UNFINISHED, ReturnCase, ReturnCaseStatus
+ from depot.repositories.returns.return_case import ReturnCaseRepository
+@@ -79,12 +79,13 @@ class ReturnCaseDesk:
+     def close_past(self, on: date) -> int:
+         """Finish what was running when its day went by. Returns how many that were."""
+         closed = 0
+-        for row in self._rows.all_before(on):
+-            if row.status == ReturnCaseStatus.GRANTED:
+-                row.status = ReturnCaseStatus.USED
+-                message = {"code": row.code, "points": row.points}
+-                publish("return-cases.closed", message)
+-                closed += 1
++        with Outbox() as outbox:
++            for row in self._rows.all_before(on):
++                if row.status == ReturnCaseStatus.GRANTED:
++                    row.status = ReturnCaseStatus.USED
++                    message = {"code": row.code, "points": row.points}
++                    outbox.add("return-cases.closed", message)
++                    closed += 1
+         return closed
+ 
+     def mark_approved(self, codes: Sequence[str]) -> int:
+diff --git a/depot/services/returns/warranty_claim.py b/depot/services/returns/warranty_claim.py
+index 395636f..2726163 100644
+--- a/depot/services/returns/warranty_claim.py
++++ b/depot/services/returns/warranty_claim.py
+@@ -10,7 +10,7 @@ from datetime import date, timedelta
+ from sqlalchemy.orm import Session
+ 
+ from depot.core.errors import RuleError
+-from depot.core.events import publish
++from depot.core.outbox import Outbox
+ from depot.domain.returns.warranty_claim import WarrantyClaimFigures
+ from depot.models.returns.warranty_claim import UNFINISHED, WarrantyClaim, WarrantyClaimStatus
+ from depot.repositories.returns.warranty_claim import WarrantyClaimRepository
+@@ -42,7 +42,8 @@ class WarrantyClaimDesk:
+         row.status = WarrantyClaimStatus.WITHDRAWN
+         row.note = f"{row.note}\n{note}".strip()
+         message = {"code": code, "note": note}
+-        publish("warranty-claims.dropped", message)
++        with Outbox() as outbox:
++            outbox.add("warranty-claims.dropped", message)
+         return row
+ 
+     def adjust(self, code: str, units: int) -> WarrantyClaim:
+diff --git a/depot/services/sales/bonus_plan.py b/depot/services/sales/bonus_plan.py
+index 6d6caee..6d3a4c2 100644
+--- a/depot/services/sales/bonus_plan.py
++++ b/depot/services/sales/bonus_plan.py
+@@ -10,7 +10,7 @@ from datetime import date, timedelta
+ from sqlalchemy.orm import Session
+ 
+ from depot.core.errors import RuleError
+-from depot.core.events import publish
++from depot.core.outbox import Outbox
+ from depot.domain.sales.bonus_plan import BonusPlanFigures
+ from depot.models.sales.bonus_plan import NEXT_STATUS, BonusPlan, BonusPlanStatus
+ from depot.repositories.sales.bonus_plan import BonusPlanRepository
+@@ -96,12 +96,13 @@ class BonusPlanDesk:
+     def close_past(self, on: date) -> int:
+         """Finish what was running when its day went by. Returns how many that were."""
+         closed = 0
+-        for row in self._rows.all_before(on):
+-            if row.status == BonusPlanStatus.ASSIGNED:
+-                row.status = BonusPlanStatus.SOLVED
+-                message = {"code": row.code, "cartons": row.cartons}
+-                publish("bonus-plans.closed", message)
+-                closed += 1
++        with Outbox() as outbox:
++            for row in self._rows.all_before(on):
++                if row.status == BonusPlanStatus.ASSIGNED:
++                    row.status = BonusPlanStatus.SOLVED
++                    message = {"code": row.code, "cartons": row.cartons}
++                    outbox.add("bonus-plans.closed", message)
++                    closed += 1
+         return closed
+ 
+     def mark_urgent(self, codes: Sequence[str]) -> int:
+diff --git a/depot/services/sales/campaign.py b/depot/services/sales/campaign.py
+index e9d2309..83fcd52 100644
+--- a/depot/services/sales/campaign.py
++++ b/depot/services/sales/campaign.py
+@@ -10,7 +10,7 @@ from datetime import date
+ from sqlalchemy.orm import Session
+ 
+ from depot.core.errors import RuleError
+-from depot.core.events import publish
++from depot.core.outbox import Outbox
+ from depot.domain.sales.campaign import CampaignFigures
+ from depot.models.sales.campaign import UNFINISHED, Campaign, CampaignStatus
+ from depot.repositories.sales.campaign import CampaignRepository
+@@ -80,9 +80,10 @@ class CampaignDesk:
+         """Mark the campaigns with these codes and return how many are new."""
+         rows = self._rows.all_with(codes)
+         changed = [row for row in rows if not row.approved]
+-        for row in changed:
+-            row.approved = True
+-            publish("campaigns.approved", {"code": row.code, "title": row.title})
++        with Outbox() as outbox:
++            for row in changed:
++                row.approved = True
++                outbox.add("campaigns.approved", {"code": row.code, "title": row.title})
+         return len(changed)
+ 
+     def summary(self, building: str) -> dict[str, int]:
+diff --git a/depot/services/sales/complaint.py b/depot/services/sales/complaint.py
+index b1acb0e..ea21c92 100644
+--- a/depot/services/sales/complaint.py
++++ b/depot/services/sales/complaint.py
+@@ -10,7 +10,7 @@ from datetime import date, timedelta
+ from sqlalchemy.orm import Session
+ 
+ from depot.core.errors import RuleError
+-from depot.core.events import publish
++from depot.core.outbox import Outbox
+ from depot.domain.sales.complaint import ComplaintFigures
+ from depot.models.sales.complaint import NEXT_STATUS, UNFINISHED, Complaint, ComplaintStatus
+ from depot.repositories.sales.complaint import ComplaintRepository
+@@ -107,9 +107,10 @@ class ComplaintDesk:
+         """Mark the complaints with these codes and return how many are new."""
+         rows = self._rows.all_with(codes)
+         changed = [row for row in rows if not row.external]
+-        for row in changed:
+-            row.external = True
+-            publish("complaints.external", {"code": row.code, "title": row.title})
++        with Outbox() as outbox:
++            for row in changed:
++                row.external = True
++                outbox.add("complaints.external", {"code": row.code, "title": row.title})
+         return len(changed)
+ 
+     def summary(self, segment: str) -> dict[str, int]:
+diff --git a/depot/services/sales/contact_note.py b/depot/services/sales/contact_note.py
+index 29ba209..4e87792 100644
+--- a/depot/services/sales/contact_note.py
++++ b/depot/services/sales/contact_note.py
+@@ -10,7 +10,7 @@ from datetime import date, timedelta
+ from sqlalchemy.orm import Session
+ 
+ from depot.core.errors import RuleError
+-from depot.core.events import publish
++from depot.core.outbox import Outbox
+ from depot.domain.sales.contact_note import ContactNoteFigures
+ from depot.models.sales.contact_note import NEXT_STATUS, UNFINISHED, ContactNote, ContactNoteStatus
+ from depot.repositories.sales.contact_note import ContactNoteRepository
+@@ -49,7 +49,8 @@ class ContactNoteDesk:
+         row.status = ContactNoteStatus.REJECTED
+         row.note = f"{row.note}\n{note}".strip()
+         message = {"code": code, "note": note}
+-        publish("contact-notes.dropped", message)
++        with Outbox() as outbox:
++            outbox.add("contact-notes.dropped", message)
+         return row
+ 
+     def adjust(self, code: str, units: int) -> ContactNote:
+diff --git a/depot/services/staffing/shift_plan.py b/depot/services/staffing/shift_plan.py
+index d2f6149..3812291 100644
+--- a/depot/services/staffing/shift_plan.py
++++ b/depot/services/staffing/shift_plan.py
+@@ -10,7 +10,7 @@ from datetime import date, timedelta
+ from sqlalchemy.orm import Session
+ 
+ from depot.core.errors import RuleError
+-from depot.core.events import publish
++from depot.core.outbox import Outbox
+ from depot.domain.staffing.shift_plan import ShiftPlanFigures
+ from depot.models.staffing.shift_plan import NEXT_STATUS, UNFINISHED, ShiftPlan, ShiftPlanStatus
+ from depot.repositories.staffing.shift_plan import ShiftPlanRepository
+@@ -49,7 +49,8 @@ class ShiftPlanDesk:
+         row.status = ShiftPlanStatus.DROPPED
+         row.note = f"{row.note}\n{note}".strip()
+         message = {"code": code, "note": note}
+-        publish("shift-plans.dropped", message)
++        with Outbox() as outbox:
++            outbox.add("shift-plans.dropped", message)
+         return row
+ 
+     def adjust(self, code: str, distance_km: int) -> ShiftPlan:
+diff --git a/depot/services/staffing/time_sheet.py b/depot/services/staffing/time_sheet.py
+index 88c547a..9d9b603 100644
+--- a/depot/services/staffing/time_sheet.py
++++ b/depot/services/staffing/time_sheet.py
+@@ -10,7 +10,7 @@ from datetime import date, timedelta
+ from sqlalchemy.orm import Session
+ 
+ from depot.core.errors import RuleError
+-from depot.core.events import publish
++from depot.core.outbox import Outbox
+ from depot.domain.staffing.time_sheet import TimeSheetFigures
+ from depot.models.staffing.time_sheet import NEXT_STATUS, UNFINISHED, TimeSheet, TimeSheetStatus
+ from depot.repositories.staffing.time_sheet import TimeSheetRepository
+@@ -115,9 +115,10 @@ class TimeSheetDesk:
+         """Mark the time sheets with these codes and return how many are new."""
+         rows = self._rows.all_with(codes)
+         changed = [row for row in rows if not row.urgent]
+-        for row in changed:
+-            row.urgent = True
+-            publish("time-sheets.urgent", {"code": row.code, "title": row.title})
++        with Outbox() as outbox:
++            for row in changed:
++                row.urgent = True
++                outbox.add("time-sheets.urgent", {"code": row.code, "title": row.title})
+         return len(changed)
+ 
+     def headline(self, code: str) -> str:
+diff --git a/depot/services/stock/expiry_check.py b/depot/services/stock/expiry_check.py
+index 38d5301..5bb7a0a 100644
+--- a/depot/services/stock/expiry_check.py
++++ b/depot/services/stock/expiry_check.py
+@@ -9,7 +9,7 @@ from datetime import date, timedelta
+ from sqlalchemy.orm import Session
+ 
+ from depot.core.errors import RuleError
+-from depot.core.events import publish
++from depot.core.outbox import Outbox
+ from depot.domain.stock.expiry_check import ExpiryCheckFigures
+ from depot.models.stock.expiry_check import NEXT_STATUS, UNFINISHED, ExpiryCheck, ExpiryCheckStatus
+ from depot.repositories.stock.expiry_check import ExpiryCheckRepository
+@@ -40,7 +40,8 @@ class ExpiryCheckDesk:
+         if following is None:
+             raise RuleError(f"expiry check {code} is {row.status} and stays that way")
+         row.status = following
+-        publish("expiry-checks.moved", {"code": code, "status": following})
++        with Outbox() as outbox:
++            outbox.add("expiry-checks.moved", {"code": code, "status": following})
+         return row
+ 
+     def drop(self, code: str, note: str) -> ExpiryCheck:
+diff --git a/depot/services/stock/reorder_rule.py b/depot/services/stock/reorder_rule.py
+index e08db7e..b745c9f 100644
+--- a/depot/services/stock/reorder_rule.py
++++ b/depot/services/stock/reorder_rule.py
+@@ -10,7 +10,7 @@ from datetime import date, timedelta
+ from sqlalchemy.orm import Session
+ 
+ from depot.core.errors import RuleError
+-from depot.core.events import publish
++from depot.core.outbox import Outbox
+ from depot.domain.stock.reorder_rule import ReorderRuleFigures
+ from depot.models.stock.reorder_rule import UNFINISHED, ReorderRule, ReorderRuleStatus
+ from depot.repositories.stock.reorder_rule import ReorderRuleRepository
+@@ -78,12 +78,13 @@ class ReorderRuleDesk:
+     def close_past(self, on: date) -> int:
+         """Finish what was running when its day went by. Returns how many that were."""
+         closed = 0
+-        for row in self._rows.all_before(on):
+-            if row.status == ReorderRuleStatus.IN_REVIEW:
+-                row.status = ReorderRuleStatus.ACCEPTED
+-                message = {"code": row.code, "minutes": row.minutes}
+-                publish("reorder-rules.closed", message)
+-                closed += 1
++        with Outbox() as outbox:
++            for row in self._rows.all_before(on):
++                if row.status == ReorderRuleStatus.IN_REVIEW:
++                    row.status = ReorderRuleStatus.ACCEPTED
++                    message = {"code": row.code, "minutes": row.minutes}
++                    outbox.add("reorder-rules.closed", message)
++                    closed += 1
+         return closed
+ 
+     def mark_recurring(self, codes: Sequence[str]) -> int:
+diff --git a/depot/services/stock/storage_zone.py b/depot/services/stock/storage_zone.py
+index 814c3c4..092cd09 100644
+--- a/depot/services/stock/storage_zone.py
++++ b/depot/services/stock/storage_zone.py
+@@ -10,7 +10,7 @@ from datetime import date, timedelta
+ from sqlalchemy.orm import Session
+ 
+ from depot.core.errors import RuleError
+-from depot.core.events import publish
++from depot.core.outbox import Outbox
+ from depot.domain.stock.storage_zone import StorageZoneFigures
+ from depot.models.stock.storage_zone import UNFINISHED, StorageZone, StorageZoneStatus
+ from depot.repositories.stock.storage_zone import StorageZoneRepository
+@@ -96,12 +96,13 @@ class StorageZoneDesk:
+     def close_past(self, on: date) -> int:
+         """Finish what was running when its day went by. Returns how many that were."""
+         closed = 0
+-        for row in self._rows.all_before(on):
+-            if row.status == StorageZoneStatus.GRANTED:
+-                row.status = StorageZoneStatus.USED
+-                message = {"code": row.code, "points": row.points}
+-                publish("storage-zones.closed", message)
+-                closed += 1
++        with Outbox() as outbox:
++            for row in self._rows.all_before(on):
++                if row.status == StorageZoneStatus.GRANTED:
++                    row.status = StorageZoneStatus.USED
++                    message = {"code": row.code, "points": row.points}
++                    outbox.add("storage-zones.closed", message)
++                    closed += 1
+         return closed
+ 
+     def mark_external(self, codes: Sequence[str]) -> int:
+diff --git a/tests/core/test_events.py b/tests/core/test_events.py
+index 895f254..c1c5783 100644
+--- a/tests/core/test_events.py
++++ b/tests/core/test_events.py
+@@ -9,7 +9,7 @@ import pytest
+ from depot.api.app import make_router
+ from depot.core.context import AppContext
+ from depot.core.errors import RuleError
+-from depot.integrations.events.outbox import Outbox
++from depot.core.outbox import Outbox
+ from depot.jobs.logistics.departures import tell_departures
+ from depot.jobs.logistics.unpacked import report_unpacked
+ from depot.services.catalog.price_tags import show_prices

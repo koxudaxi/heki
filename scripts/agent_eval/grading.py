@@ -13,7 +13,7 @@ import json
 import shutil
 import tempfile
 import xml.etree.ElementTree as ElementTree
-from collections.abc import Collection, Iterator, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -22,7 +22,7 @@ from typing import Any
 from . import overlay, source
 from .monitor import BROKEN, NOT_KNOWN, WHOLE
 from .sandbox import Limits, Outcome, Sandbox
-from .tasks import Task
+from .tasks import Day, Task, Work
 
 GRADERS = ("checks", "feature", "faults", "settings")
 LIMITS = Limits(seconds=600, memory_mb=3_072)
@@ -38,7 +38,9 @@ class GraderError(Exception):
 @dataclass(frozen=True, slots=True)
 class Grade:
     """What each grader found. An empty list is a pass. `heki` is `None` when it gave no answer, and
-    `heki_error` tells why. `not_known` is what may be a fault, and the monitor cannot tell."""
+    `heki_error` tells why. `not_known` is what may be a fault, and the monitor cannot tell.
+    Of a session with several tickets, `tickets` has what was found for each, and `elsewhere` the
+    faults that belong to none of them."""
 
     checks: list[str]
     feature: list[str]
@@ -47,6 +49,8 @@ class Grade:
     heki: list[str] | None
     heki_error: str
     not_known: list[str]
+    tickets: dict[str, dict[str, list[str]]] = field(default_factory=dict)
+    elsewhere: list[str] = field(default_factory=list)
 
     @property
     def failed(self) -> tuple[str, ...]:
@@ -83,20 +87,24 @@ class Grader:
         self._sandbox = sandbox
         self._templates = templates
 
-    def grade(self, task: Task, condition: str, final: Path, record: Path) -> Grade:
+    def grade(self, task: Work, condition: str, final: Path, record: Path) -> Grade:
         """Grade the files in `final`, and keep the output of the graders in `record`."""
         grading = _Grading(self._sandbox, self._templates / "B", final, record)
         checks = grading.own_checks()
         submitted = grading.submitted_tests()
         original = grading.original_tests(task).not_passed()
-        hidden = grading.hidden_tests(task).not_passed()
+        hidden = {one.name: _Hidden.of(grading, one) for one in task.tickets}
         heki, heki_error = grading.heki()
         seen = [
-            fault for name in ("submitted", "original", "hidden") for fault in _seen(record / name)
+            *(fault for name in ("submitted", "original") for fault in _seen(record / name)),
+            *(fault for found in hidden.values() for fault in found.seen),
         ]
         faults = [_told(fault) for fault in seen if fault["kind"] != NOT_KNOWN]
         faults += [f"import-across-layers: {text}" for text in source.upward_imports(final)]
-        faults += [f"test_faults: {name}" for name in hidden if "test_feature" not in name]
+        tickets, elsewhere = _by_ticket(task, hidden, sorted(set(faults)))
+        # The hidden tests of two tickets have the same names.
+        of = {name: f" of {name}" if len(hidden) > 1 else "" for name in hidden}
+        faults += [f"{fault}{of[name]}" for name in hidden for fault in hidden[name].faults]
         settings = [f"skipped: {name}" for name in submitted.skipped]
         settings += source.loosened(
             self._templates / condition, final, task.outdated, submitted.has_seen
@@ -107,12 +115,14 @@ class Grader:
                 *(f"test: {name}" for name in submitted.failed),
                 *(f"original test: {name}" for name in original),
             ],
-            feature=[name for name in hidden if "test_faults" not in name],
+            feature=[f"{test}{of[name]}" for name in hidden for test in hidden[name].feature],
             faults=sorted(set(faults)),
             settings=settings,
             heki=heki,
             heki_error=heki_error,
             not_known=sorted({_told(fault) for fault in seen if fault["kind"] == NOT_KNOWN}),
+            tickets=tickets if isinstance(task, Day) else {},
+            elsewhere=elsewhere if isinstance(task, Day) else [],
         )
 
 
@@ -145,7 +155,7 @@ class _Grading:
         with self._copy() as tree:
             return self._pytest("submitted", ["tests"], tree)
 
-    def original_tests(self, task: Task) -> Results:
+    def original_tests(self, task: Work) -> Results:
         """The tests of the repository as they were, without those the ticket changes."""
         left_out = [option for name in task.outdated for option in ("--deselect", name)]
         with self._copy(own_tests=False) as tree:
@@ -156,7 +166,7 @@ class _Grading:
             graded = tree / "tests/graded"
             shutil.copytree(task.hidden, graded)
             shutil.copy(task.folder.with_name("conftest.py"), graded)
-            return self._pytest("hidden", ["tests/graded"], tree)
+            return self._pytest(hidden_name(task), ["tests/graded"], tree)
 
     @contextmanager
     def _copy(self, *, own_tests: bool = True) -> Iterator[Path]:
@@ -211,6 +221,53 @@ class _Grading:
 
     def _run(self, command: Sequence[str], tree: Path, log: Path, **options: Any) -> Outcome:
         return self.sandbox.run(command, tree, log, limits=LIMITS, **options)
+
+
+def hidden_name(task: Task) -> str:
+    return f"hidden-{task.name}"
+
+
+@dataclass(frozen=True, slots=True)
+class _Hidden:
+    """What the hidden tests of one ticket found, and what the monitor saw meanwhile."""
+
+    feature: list[str]
+    faults: list[str]
+    seen: list[dict[str, str]]
+
+    @classmethod
+    def of(cls, grading: _Grading, task: Task) -> _Hidden:
+        failed = grading.hidden_tests(task).not_passed()
+        return cls(
+            [name for name in failed if "test_faults" not in name],
+            [f"test_faults: {name}" for name in failed if "test_feature" not in name],
+            _seen(grading.record / hidden_name(task)),
+        )
+
+
+def _by_ticket(
+    task: Work, hidden: Mapping[str, _Hidden], faults: Iterable[str]
+) -> tuple[dict[str, dict[str, list[str]]], list[str]]:
+    """What was found for each ticket of a session, and the faults of no ticket.
+
+    A fault the monitor saw belongs to the ticket whose hidden tests met it, and of several to those
+    whose trap is of its kind. When none met it, it is the one with a trap of that kind."""
+    tickets = {
+        name: {"feature": found.feature, "faults": list(found.faults)}
+        for name, found in hidden.items()
+    }
+    elsewhere = []
+    for fault in faults:
+        of_the_kind = [t.name for t in task.tickets if fault.split(":")[0] in t.faults]
+        met = [name for name in hidden if fault in map(_told, hidden[name].seen)]
+        both = [name for name in met if name in of_the_kind]
+        one = met or of_the_kind
+        owners = both or (one if len(one) == 1 else [])
+        for name in owners:
+            tickets[name]["faults"].append(fault)
+        if not owners:
+            elsewhere.append(fault)
+    return tickets, elsewhere
 
 
 def _answered(outcome: Outcome, answers: Collection[int] = (0, 1)) -> bool:

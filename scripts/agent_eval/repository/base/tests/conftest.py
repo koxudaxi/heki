@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import urllib.request
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any
@@ -15,11 +16,19 @@ from depot.core.context import AppContext
 from depot.core.db import make_engine
 from depot.models.registry import full_metadata
 from tests.builders import Builder
+from tests.events import EventSystem
 
 
 @pytest.fixture(autouse=True)
 def monday_morning(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(clock, "now", lambda: datetime(2026, 3, 2, 8, 30, tzinfo=UTC))
+
+
+@pytest.fixture(autouse=True)
+def events(monkeypatch: pytest.MonkeyPatch) -> EventSystem:
+    system = EventSystem()
+    monkeypatch.setattr(urllib.request, "_opener", system)
+    return system
 
 
 @pytest.fixture(scope="session")

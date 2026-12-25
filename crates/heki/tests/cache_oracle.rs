@@ -2050,6 +2050,28 @@ const READ_ELSEWHERE: &[ReadElsewhere] = &[
         ),
         reported: "read",
     },
+    // A function two calls below a loop over the rows of a query reads a relation in the place of
+    // another attribute, which changes no summary.
+    ReadElsewhere {
+        config: "select = [\"EFF126\"]\n",
+        files: &[
+            (
+                "models.py",
+                "from sqlalchemy import Column, ForeignKey, Integer\nfrom sqlalchemy.orm import DeclarativeBase, relationship\n\n\nclass Base(DeclarativeBase):\n    pass\n\n\nclass Bill(Base):\n    __tablename__ = \"bill\"\n    id = Column(Integer, primary_key=True)\n    lines = relationship(\"Line\", lazy=\"select\")\n\n\nclass Line(Base):\n    __tablename__ = \"line\"\n    bill_id = Column(ForeignKey(\"bill.id\"))\n",
+            ),
+            (
+                "root.py",
+                "from sqlalchemy import select\nfrom sqlalchemy.orm import Session\n\nfrom models import Bill\nfrom view import view\n\n\ndef run(session: Session) -> None:\n    for bill in session.scalars(select(Bill)).all():\n        view(bill)\n",
+            ),
+            (
+                "view.py",
+                "from total import total\n\n\ndef view(bill):\n    return total(bill)\n",
+            ),
+            ("total.py", "def total(bill):\n    return len(bill.names)\n"),
+        ],
+        edited: ("total.py", "def total(bill):\n    return len(bill.lines)\n"),
+        reported: "root",
+    },
 ];
 
 /// A report reads the code of functions its file does not call, who calls them, and what they

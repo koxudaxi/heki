@@ -204,21 +204,15 @@ jobs:
           # install-action checks the download against the checksum it pins for this version.
           tool: cargo-nextest@0.9.152
       # The dependencies are at 3 (`[profile.ci.package."*"]`) and come from the cache of main's
-      # build; only the crates of the workspace are compiled. The integration tests are built at
-      # `opt-level` 0 through the wrapper, because the code that drives `heki` and compares its
-      # output gains nothing from optimization: the libraries and the binary keep the level 1 of
-      # `Cargo.toml`, which the coverage job and every push run test. A pull request keeps the
-      # whole workspace at 0 on Windows (`CARGO_PROFILE_CI_OPT_LEVEL`), and `test-windows` leaves
-      # out the tests that need the optimized binary (`lsp_oracle`, which the coverage shards run).
-      # The variables are set on this step alone because `rust-cache` puts the `CARGO_*`
-      # variables into its key (the wrapper is exported by the sourced script for that reason).
-      # `1` is what `Cargo.toml` says.
+      # build; only the crates of the workspace are compiled. The libraries and the binary are at
+      # the level 1 of `Cargo.toml`, at which the tests take a third of their time at 0. The test
+      # harnesses are built at 0 through the wrapper.
+      # The variable is set on this step alone because `rust-cache` puts the `CARGO_*` variables
+      # into its key (the wrapper is exported by the sourced script for that reason).
       - name: Build and archive the tests
         shell: bash
         env:
           CARGO_NET_GIT_FETCH_WITH_CLI: ${{ runner.os == 'Windows' && 'true' || 'false' }}
-          CARGO_PROFILE_CI_OPT_LEVEL: ${{ github.event_name == 'pull_request' && runner.os == 'Windows' && '0' || '1' }}
-          CI_TEST_OPT0: ${{ github.event_name != 'pull_request' && 'tests' || '' }}
         run: |
           . scripts/ci_test_wrapper.sh
           cargo nextest archive --workspace --locked --cargo-profile ci --archive-file tests.tar.zst
@@ -241,14 +235,14 @@ jobs:
     steps: *test-build-steps
 
   # Each shard runs a fixed part of its platform's archived tests: `scripts/ci_test_shards.py`
-  # spreads the slow tests of the duration table of the platform and run kind (the files of
+  # spreads the slow tests of the duration table of the platform (the files of
   # `scripts/ci_test_durations/`) over the shards by their measured time and the others by the
   # length of their names, and starts the slowest first. The tests
   # read the files of the tree they were built in (`CARGO_MANIFEST_DIR`) and run `heki` from
   # where it was built (`CARGO_BIN_EXE_heki`), so a shard checks out the same tree at the same
   # path and extracts the binaries back into it.
   test-macos:
-    name: test (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.shards }})
+    name: test (${{ matrix.os }}, ${{ matrix.shard }}/${{ strategy.job-total }})
     needs: [changes, test-build-macos]
     if: *after-merge
     strategy:
@@ -256,7 +250,6 @@ jobs:
       matrix:
         os: [macos-15]
         shard: [1, 2, 3, 4]
-        shards: [4]
     runs-on: ${{ matrix.os }}
     steps: &test-steps
       # The checkout holds `scripts/ci_test_shards.py`; the tests run from the archive.
@@ -279,8 +272,8 @@ jobs:
         env:
           HEKI_TEST_PYTHON: ${{ steps.python.outputs.python-path }}
           SHARD: ${{ matrix.shard }}
-          SHARDS: ${{ matrix.shards }}
-          TABLE: ${{ startsWith(matrix.os, 'macos') && 'macos' || 'windows' }}-${{ github.event_name == 'pull_request' && 'pull-request' || 'full' }}
+          SHARDS: ${{ strategy.job-total }}
+          TABLE: ${{ startsWith(matrix.os, 'macos') && 'macos' || 'windows' }}
         run: |
           python scripts/ci_test_shards.py plan --table "$TABLE" --shard "$SHARD" --shards "$SHARDS" \
             --skip-binary "${SKIPPED_ON_PULL_REQUEST:-}" --out "$RUNNER_TEMP/shard.toml"
@@ -288,14 +281,12 @@ jobs:
             --workspace-remap . --config-file "$RUNNER_TEMP/shard.toml" --no-fail-fast
 
   test-windows:
-    # A pull request runs the binaries `test-build-windows` built at `opt-level` 0 and leaves out
-    # `lsp_oracle`, 80 % of the suite's time, which would take four times as long there: it
-    # compares the language server with `heki check` on one machine, over files in a temporary
-    # directory, and no part of it depends on the platform. The coverage shards on Linux run it on
-    # pull requests too, and every push to main, release, and manual run builds the optimized
-    # binaries and runs all of it on every platform. Every other test runs on Windows,
-    # `lsp_server` among them.
-    name: test (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.shards }})
+    # A pull request leaves out `lsp_oracle`, three fifths of the suite's time: it compares the
+    # language server with `heki check` on one machine, over files in a temporary directory, and no
+    # part of it depends on the platform. The coverage shards on Linux run it on pull requests too,
+    # and every push to main, release, and manual run runs all of it on every platform, in more
+    # shards. Every other test runs on Windows, `lsp_server` among them.
+    name: test (${{ matrix.os }}, ${{ matrix.shard }}/${{ strategy.job-total }})
     needs: [changes, test-build-windows]
     if: *full-run
     env:
@@ -304,8 +295,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-2025]
-        shard: [1, 2, 3, 4, 5]
-        shards: [5]
+        shard: ${{ fromJSON(github.event_name == 'pull_request' && '[1, 2, 3]' || '[1, 2, 3, 4, 5]') }}
     runs-on: ${{ matrix.os }}
     steps: *test-steps
 
@@ -352,8 +342,6 @@ jobs:
       # the report then shows them as uncovered (`label` in heki_diagnostics, `snapshot` in
       # heki_rules). Measured: the report is the same as at opt-level 0 only with this setting.
       # sccache refuses incremental builds, so this build compiles the workspace crates itself.
-      # `all`: the unit tests are at 0 as well. The harness of a crate's unit tests compiles the
-      # whole crate a second time, and at 1 these were two fifths of the work of this build.
       - shell: bash
         run: |
           . scripts/ci_test_wrapper.sh
@@ -361,7 +349,6 @@ jobs:
             --manifest-path sdist-tree/Cargo.toml --archive-file coverage-tests.tar.zst
         env:
           CARGO_INCREMENTAL: 1
-          CI_TEST_OPT0: all
       # A documentation pull request runs the tests of `docs-tests` from main's build when the code
       # is the same. A push to main archives those binaries of the build above (`-E` selects
       # binaries only, and `--no-clean` keeps cargo-llvm-cov from cleaning the workspace crates,
@@ -375,7 +362,6 @@ jobs:
         if: github.event_name == 'push'
         env:
           CARGO_INCREMENTAL: 1
-          CI_TEST_OPT0: all
           BINARIES: >-
             (package(heki) & (binary(e2e_readme_examples) | binary(e2e_agent_skill)
             | binary(e2e_experimental) | binary(lsp_server) | binary(e2e_cli_errors)
@@ -417,8 +403,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-        shards: [10]
+        shard: [1, 2, 3, 4, 5, 6]
+        shards: [6]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -578,7 +564,6 @@ jobs:
         if: steps.archive.outputs.cache-hit != 'true'
         env:
           CARGO_INCREMENTAL: 1
-          CI_TEST_OPT0: all
         shell: bash
         run: |
           . scripts/ci_test_wrapper.sh

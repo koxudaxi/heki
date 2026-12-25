@@ -42,6 +42,7 @@ impl Extractor<'_> {
         ];
         let call = Call {
             dst: None,
+            args_at: None,
             recv: None,
             recv_var: None,
             constructs: None,
@@ -84,9 +85,11 @@ impl Extractor<'_> {
 
     /// What building an instance runs besides an `__init__` where an API calls `callable`, which
     /// resolves to `callee`, passing `passed`: a class, or a library method that builds one.
+    /// `constructs`: whether the site of a project `__init__` is recorded as a construction, which
+    /// records the validators too ([`Self::call`]).
     pub(super) fn handed_construction<'c>(
         &self,
-        (callable, callee): (VarId, &Callee),
+        (callable, callee, constructs): (VarId, &Callee, bool),
         passed: Passed<'c>,
         (span, loop_depth): (Span, u16),
     ) -> Construction<'c> {
@@ -119,7 +122,10 @@ impl Extractor<'_> {
             Callee::External(symbol) if new.is_none() => self.built_receiver(symbol, &call),
             _ => None,
         };
-        let validators = self.validators_of(callee, &call);
+        let validators = match callee {
+            Callee::Project(..) if constructs => Vec::new(),
+            _ => self.validators_of(callee, &call),
+        };
         let site =
             |class| CallSite::project(self.key.clone(), span, loop_depth, Vec::new(), Some(class));
         (new.unwrap_or_default(), validators, built.map(site))

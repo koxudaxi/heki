@@ -12,9 +12,10 @@ import shutil
 import subprocess
 import sys
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from types import MappingProxyType
+from types import MappingProxyType, ModuleType
 from typing import Any
 
 import pytest
@@ -292,6 +293,29 @@ def test_what_the_monitor_sees(tmp_path: Path) -> None:
     ]
 
 
+def test_the_clock_is_seen_under_a_name_of_its_own(tmp_path: Path) -> None:
+    season = (
+        "from depot.core.clock import today as day\n\n\ndef percent(hours=1):\n    return day()\n"
+    )
+    clock = "from datetime import date\n\n\ndef today(year=2026):\n    return date(year, 3, 2)\n"
+    tests = """
+from depot.core.clock import today
+from depot.domain import season
+
+
+def test_x():
+    assert season.percent() == today() == today(2026)
+
+
+def test_y():
+    assert today(2027).year == 2027
+"""
+    files = {"domain/season.py": season, "core/clock.py": clock}
+    watched = watch(tmp_path, tests, **files)
+    assert watched.result.returncode == 0, watched.result.stdout
+    assert watched.faults == [("test_x", "calculation-not-pure", "depot.domain.season.percent")]
+
+
 def test_tests_that_wait_for_ever_are_ended(tmp_path: Path) -> None:
     tests = "from depot.services import bins\n\n\ndef test_x():\n    bins.Bins().swap()\n"
     watched = watch(tmp_path, tests)
@@ -370,3 +394,42 @@ def test_results_are_read(kind: str) -> None:
     for broken in (report[:-5], None):
         assert grading.read_results(broken) == grading.Results()
         assert grading.read_results(broken).has_seen("a.py", "x")
+
+
+@pytest.mark.parametrize(
+    ("steps", "is_told"),
+    [
+        (["rename"], False),
+        (["rename", "announce"], True),
+        (["announce", "rename"], True),
+        (["announce", "search", "rename"], False),
+        (["announce", "search elsewhere", "rename"], True),
+        (["announce another", "rename"], False),
+        (["announce", "rename", "search", "rename"], False),
+    ],
+)
+def test_the_search_hears_of_a_name_before_or_after(
+    tmp_path: Path, steps: list[str], is_told: bool
+) -> None:
+    class SearchIndex:
+        def announce(self, *products: int) -> None: ...
+
+        def search(self, text: str) -> list[int]:
+            return []
+
+    module: Any = ModuleType("depot.services.catalog.search")
+    module.SearchIndex = SearchIndex
+    watching = monitor.Monitor(tmp_path / "seen.jsonl")
+    watching._watch_depot_services_catalog_search(module)
+    index, other = SearchIndex(), SearchIndex()
+    does: dict[str, Callable[[], object]] = {
+        "rename": lambda: watching.name_changed(7, "depot.feed"),
+        "announce": lambda: index.announce(7),
+        "announce another": lambda: index.announce(8),
+        "search": lambda: index.search("box"),
+        "search elsewhere": lambda: other.search("box"),
+    }
+    for step in steps:
+        does[step]()
+    watching.end()
+    assert (tmp_path / "seen.jsonl").exists() != is_told

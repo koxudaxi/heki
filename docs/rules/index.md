@@ -2,7 +2,7 @@
 
 # Rules
 
-heki has 67 rules in four families. A rule is exact when it reports only what it established and was certified on the corpus, and heuristic (≈) when a report can be wrong about the code: [Rule Precision](../precision.md) says how a rule is certified and what each one measured. Each rule's page says what a report states.
+heki has 68 rules in four families. A rule is exact when it reports only what it established and was certified on the corpus, and heuristic (≈) when a report can be wrong about the code: [Rule Precision](../precision.md) says how a rule is certified and what each one measured. Each rule's page says what a report states.
 
 - The default rules are exact, and run without a selection.
 - The opt-in rules marked 🔌 run when `select` / `extend-select` selects them: by code, by name, by a prefix such as `EFF`, or by `ALL`. A prefix and `ALL` leave out the experimental rules.
@@ -72,6 +72,7 @@ Work that runs where it should not: blocking calls on the event loop, clients an
 | EFF121 | [input-error-escapes-entry](input-error-escapes-entry.md) | A call the catalog says raises on bad input (`tomllib.loads`, `Path.read_text`, `str.encode`), given a value that is no constant, whose exception no `except` takes on the way up to an entry point (a `[project.scripts]` function, a `__main__` block, a `lint.exceptions.entries` function): bad input ends the program in a traceback instead of a message. | ≈ 🔌 |
 | EFF124 | [retry-repeats-effects](retry-repeats-effects.md) | A second attempt of a call over the same input that may repeat what the first attempt changed (the output, module globals, a shared receiver or argument): a retry after a raise (a call in an `except` clause after the same call in the `try` body, or a retry loop) repeats what the first call changed before it raised, and a redo, whose first call returned normally and whose result only a test read, repeats everything the first call changed. | ≈ 🔌 |
 | EFF125 | [path-changed-while-open](path-changed-while-open.md) | A path renamed, replaced or deleted (`os.replace`, `Path.unlink`, `shutil.rmtree`), directly or through a call, while a `with` of the same function holds a handle on it or on a path below it open (`open`, `os.scandir`, `zipfile.ZipFile`): Windows refuses the change with `PermissionError`, which POSIX allows. | ≈ 🔌 |
+| EFF126 | [relation-query-per-row](relation-query-per-row.md) | A loop over the rows of a query that reads relations of each row (`order.items`), directly or through a call, which the query did not load: each read runs a query of its own. | ≈ 🔌 |
 | EFF201 | [effect-boundary-violation](effect-boundary-violation.md) | Reaching a forbidden effect (directly or through calls) from a declared `effect-boundaries` scope. | ≈ 📜 |
 
 ## Data Pipelines (DATA)

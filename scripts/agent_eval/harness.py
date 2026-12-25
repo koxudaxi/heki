@@ -14,7 +14,7 @@ import shutil
 import tempfile
 import tomllib
 import traceback
-from collections.abc import Callable, Generator, Iterable, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
@@ -30,7 +30,7 @@ from .prepared import empty
 from .records import Record
 from .relay import Relay
 from .sandbox import Limits, Running, Sandbox, StoppedError
-from .tasks import FOLDER, Task
+from .tasks import FOLDER, Day, Task, Work, days
 
 HERE = Path(__file__).parent
 
@@ -55,7 +55,7 @@ class Agent:
 
 @dataclass(frozen=True, slots=True)
 class Run:
-    task: Task
+    task: Work
     condition: str
     agent: Agent
     repeat: int
@@ -63,6 +63,10 @@ class Run:
     @property
     def id(self) -> str:
         return f"{self.task.name}-{self.condition}-{self.agent.name}-{self.repeat}"
+
+    @property
+    def tickets(self) -> list[str]:
+        return [ticket.name for ticket in self.task.tickets]
 
 
 def agents(path: Path = HERE / "agents.toml") -> dict[str, Agent]:
@@ -83,12 +87,15 @@ def schedule(
     players: Sequence[Agent],
     repeats: int,
     seed: int = 0,
+    tickets: int = 1,
 ) -> list[Run]:
     """Every combination once per round, each round in its own order. What changes from one hour to
-    the next, such as the load of a model, then meets both conditions alike."""
+    the next, such as the load of a model, then meets both conditions alike. With more than one of
+    the `tickets` in a session, both conditions get the same sessions."""
     order = []
     for repeat in range(1, repeats + 1):
-        batch = [Run(t, c, a, repeat) for t in tasks for c in conditions for a in players]
+        work: Sequence[Work] = days(tasks, tickets, repeat, seed) if tickets > 1 else tasks
+        batch = [Run(w, c, a, repeat) for w in work for c in conditions for a in players]
         random.Random(f"{seed}/{repeat}").shuffle(batch)
         order += batch
     return order
@@ -111,7 +118,7 @@ class UnfinishedError(Exception):
 @dataclass(frozen=True, slots=True)
 class Harness:
     """`may_pay` is the word of somebody who agreed to the costs of a model. The tickets and the
-    hidden tests of all tasks lie in `tasks`."""
+    hidden tests of all tasks lie in `tasks`. `sessions` tells how the tickets were dealt out."""
 
     sandbox: Sandbox
     templates: Path
@@ -119,6 +126,7 @@ class Harness:
     limits: Limits
     may_pay: bool = False
     tasks: Path = FOLDER
+    sessions: str = records.ONE_TICKET
     _digests: dict[Path, str] = field(default_factory=dict, compare=False)
     _first: dict[tuple[str, str], str] = field(default_factory=dict, compare=False)
 
@@ -141,6 +149,7 @@ class Harness:
         if any(run.agent.hosts for run in runs) or any(map(records.is_paid, there)):
             for agent in {run.agent.name: run.agent for run in runs}.values():
                 self._refuse_mixture(there, agent)
+            self._refuse_other_tickets(runs)
         waiting = [run for run in runs if self._is_open(run, again)]
         return _each(self._run, waiting, jobs, self.sandbox.running)
 
@@ -155,9 +164,9 @@ class Harness:
                 "can be graded only beside the one they had"
             )
         chosen = {task.name: task for task in tasks}
-        found = [record for record in there if record["task"] in chosen]
+        found = [record for record in there if records.tickets(record) <= chosen.keys()]
         return _each(
-            lambda record: self.grade(chosen[record["task"]], record),
+            lambda record: self.grade(_work(record, chosen), record),
             found,
             jobs,
             self.sandbox.running,
@@ -187,7 +196,8 @@ class Harness:
         return self.grade(run.task, record)
 
     def _is_played(self, run: Run, record: Record) -> bool:
-        return bool(record.get("played_with") == self._inputs(run.agent))
+        same = record.get("played_with") == self._inputs(run.agent)
+        return same and record["tickets"] == run.tickets
 
     def _refuse_mixture(self, there: Sequence[Record], agent: Agent) -> None:
         """Where money was or will be paid, a folder holds one measurement. So a run with other
@@ -203,12 +213,24 @@ class Harness:
                 "folder with --results"
             )
 
+    def _refuse_other_tickets(self, runs: Iterable[Run]) -> None:
+        """The number of a session does not tell its tickets, which may have been dealt out
+        another way when somebody paid for it."""
+        for run in runs:
+            record = records.read(self.results / run.id)
+            if record and records.is_paid(record) and record["tickets"] != run.tickets:
+                raise OtherInputsError(
+                    f"{run.id} in {self.results} had other tickets: name another folder with "
+                    "--results"
+                )
+
     def _inputs(self, agent: Agent) -> dict[str, str]:
         """What a run of an agent depends on. A run without a model costs nothing and is there to
         try the harness, so it depends on all of it."""
         limits = self.limits
         files = [Path(path).expanduser() for path in agent.visible.values()]
         inputs = self._material() | {
+            "sessions": self.sessions,
             "sandbox": identity.digest(HERE / "sandbox.py", HERE / "relay.py"),
             "limits": f"{limits.seconds:g} s, {limits.memory_mb} MB, {limits.processes} processes",
             "agent": " ".join([repr(agent), *map(identity.digest, files)]),
@@ -263,6 +285,7 @@ class Harness:
         record = {
             "run": run.id,
             "task": run.task.name,
+            "tickets": run.tickets,
             "condition": run.condition,
             "agent": run.agent.name,
             "repeat": run.repeat,
@@ -339,7 +362,7 @@ class Harness:
             shutil.rmtree(folder, ignore_errors=True)
             attempts[-1].rename(folder)
 
-    def grade(self, task: Task, record: Record) -> Record:
+    def grade(self, task: Work, record: Record) -> Record:
         """The one way to a verdict, for a new run and for one that had a verdict before.
 
         That one goes first, so none is left when this fails. The events are read again, because the
@@ -361,12 +384,12 @@ class Harness:
             record |= {
                 "grade": grade.as_dict(),
                 "graded_with": graded_with,
-                "classification": {"control": task.is_control, "heki": list(task.heki)},
+                "classification": _classification(task),
             }
         records.write(folder, record)
         return record
 
-    def _judge(self, task: Task, record: Record, folder: Path) -> Grade:
+    def _judge(self, task: Work, record: Record, folder: Path) -> Grade:
         """What the graders say of the files a run left."""
         template = self.templates / record["condition"]
         with tempfile.TemporaryDirectory(prefix="final-", dir=folder) as scratch:
@@ -408,6 +431,21 @@ class Harness:
             "out_of_memory": outcome.out_of_memory,
             "refused_hosts": refused,
         }
+
+
+def _work(record: Record, tasks: Mapping[str, Task]) -> Work:
+    """What the agent of a run was given to do."""
+    tickets = tuple(tasks[name] for name in record["tickets"])
+    is_day = record["task"] not in record["tickets"]
+    return Day(record["task"], tickets) if is_day else tickets[0]
+
+
+def _classification(task: Work) -> dict[str, Any]:
+    """What the traps of a run count as."""
+    found: dict[str, Any] = {"control": task.is_control, "heki": list(task.heki)}
+    if isinstance(task, Day):
+        found["tickets"] = {ticket.name: _classification(ticket) for ticket in task.tickets}
+    return found
 
 
 def _has_started(folder: Path) -> bool:
@@ -472,11 +510,12 @@ def _keep_change(before: Path, after: Path, folder: Path) -> list[str]:
     return removed
 
 
-def _script(folder: Path, task: Task) -> Path:
+def _script(folder: Path, task: Work) -> Path:
     """What a scripted agent needs. An agent with a model never gets it."""
     script = folder / "script"
     script.mkdir()
     shutil.copy(HERE / "scripted.py", script)
-    for kind in ("right", "wrong"):
-        shutil.copy(task.folder / f"{kind}.patch", script)
+    for number, ticket in enumerate(task.tickets):
+        for kind in ("right", "wrong"):
+            shutil.copy(ticket.folder / f"{kind}.patch", script / f"{kind}-{number:02}.patch")
     return script

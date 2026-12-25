@@ -35,7 +35,7 @@ visible = { "/opt/claude" = "~/.local/bin/claude" }
 command = [
     "/opt/claude", "-p", "{prompt}",
     "--model", "{model}",
-    "--output-format", "stream-json", "--verbose",
+    "--output-format", "stream-json", "--verbose", "--include-hook-events",
     "--setting-sources", "project",
     "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}",
     "--disallowedTools", "WebFetch", "WebSearch", "Agent", "Task",

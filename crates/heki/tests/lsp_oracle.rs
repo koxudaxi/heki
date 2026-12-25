@@ -30,7 +30,7 @@ const CONFIG: &str = r#"[project]
 name = "t"
 
 [tool.heki.lint]
-extend-select = ["MUT101", "MUT107", "MUT108", "MUT111", "EFF107", "MUT112", "MUT113", "EFF109", "EFF110", "EFF112", "EFF114", "EFF115", "EFF116", "EFF117", "EFF118", "EFF119", "EFF121", "EFF124", "EFF125", "DATA104", "MUT115", "MUT118", "MUT119", "MUT120", "MUT121", "OPT112", "OPT113", "OPT101", "OPT102", "OPT103", "OPT110", "OPT111", "OPT120", "OPT121", "OPT130", "DATA101", "DATA102", "DATA103", "DATA105"]
+extend-select = ["MUT101", "MUT107", "MUT108", "MUT111", "EFF107", "MUT112", "MUT113", "EFF109", "EFF110", "EFF112", "EFF114", "EFF115", "EFF116", "EFF117", "EFF118", "EFF119", "EFF121", "EFF124", "EFF125", "EFF126", "DATA104", "MUT115", "MUT118", "MUT119", "MUT120", "MUT121", "OPT112", "OPT113", "OPT101", "OPT102", "OPT103", "OPT110", "OPT111", "OPT120", "OPT121", "OPT130", "DATA101", "DATA102", "DATA103", "DATA105"]
 
 [tool.heki.lint.exceptions]
 entries = ["pkg.escaping_cli.main"]
@@ -5458,6 +5458,63 @@ fn steps_relations() -> Vec<Step> {
             vec![Action::Delete("pkg/rel_order.py")],
         )
         .absent(READ),
+    ]
+}
+
+/// `EFF126`: a loop in one module over the rows that a function of another queries, which passes
+/// each row to a function of a third. What the relation, the query and the reader say each decides
+/// the report.
+fn steps_relation_queries() -> Vec<Step> {
+    const MODELS: &str = "from sqlalchemy import Column, ForeignKey, Integer\nfrom sqlalchemy.orm import DeclarativeBase, relationship\n\n\nclass Base(DeclarativeBase):\n    pass\n\n\nclass Bill(Base):\n    __tablename__ = \"bill\"\n    id = Column(Integer, primary_key=True)\n    lines = relationship(\"Line\", lazy=\"select\")\n\n\nclass Line(Base):\n    __tablename__ = \"line\"\n    bill_id = Column(ForeignKey(\"bill.id\"))\n";
+    const QUERY: &str = "from sqlalchemy import select\nfrom sqlalchemy.orm import Session, selectinload\n\nfrom pkg.rq_models import Bill\n\n\ndef bills(session: Session):\n    return session.scalars(select(Bill)).all()\n";
+    const VIEW: &str = "def view(bill, lines=True):\n    if lines:\n        return len(bill.lines)\n    return bill.id\n";
+    const USE: &str = "from pkg.rq_query import bills\nfrom pkg.rq_view import view\n\n\ndef run(session):\n    for bill in bills(session):\n        view(bill)\n";
+    const READ: &[(&str, &str)] = &[("pkg/rq_use.py", "EFF126 [heuristic]")];
+    let edit = |path: &'static str, text: &str, from: &str, to: &str| {
+        vec![save(path, &text.replace(from, to))]
+    };
+    vec![
+        Step::new(
+            "a loop over the rows of a query, whose relation another function reads",
+            vec![
+                Action::Create("pkg/rq_models.py", MODELS.to_owned()),
+                Action::Create("pkg/rq_query.py", QUERY.to_owned()),
+                Action::Create("pkg/rq_view.py", VIEW.to_owned()),
+                Action::Create("pkg/rq_use.py", USE.to_owned()),
+            ],
+        )
+        .present(READ),
+        Step::new(
+            "the relation loads its objects with the row",
+            edit("pkg/rq_models.py", MODELS, "\"select\"", "\"selectin\""),
+        )
+        .absent(READ),
+        Step::new(
+            "a read loads them again",
+            edit("pkg/rq_models.py", MODELS, "", ""),
+        )
+        .present(READ),
+        Step::new(
+            "the query loads them",
+            edit(
+                "pkg/rq_query.py",
+                QUERY,
+                "(Bill))",
+                "(Bill).options(selectinload(Bill.lines)))",
+            ),
+        )
+        .absent(READ),
+        Step::new(
+            "the query loads the rows alone again",
+            edit("pkg/rq_query.py", QUERY, "", ""),
+        )
+        .present(READ),
+        Step::new(
+            "the reader is asked for no relation by default",
+            edit("pkg/rq_view.py", VIEW, "lines=True", "lines=False"),
+        )
+        .absent(READ),
+        Step::new("it is again", edit("pkg/rq_view.py", VIEW, "", "")).present(READ),
     ]
 }
 
@@ -22771,6 +22828,7 @@ sessions!(editing, Session::start, {
     exact_effects: steps_exact_effects,
     returned_rows: steps_returned_rows,
     relations: steps_relations,
+    relation_queries: steps_relation_queries,
     passed_items: steps_passed_items,
     validated_caps: steps_validated_caps,
     annotated_alias_caps: steps_annotated_alias_caps,

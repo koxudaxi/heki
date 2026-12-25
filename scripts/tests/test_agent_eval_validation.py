@@ -34,6 +34,7 @@ def record(agent: str, condition: str = "A", **changes: Any) -> dict[str, Any]:
     return {
         "run": f"trap-{condition}-{agent}-1",
         "task": "trap",
+        "tickets": ["trap"],
         "condition": condition,
         "agent": agent,
         "status": 0,
@@ -42,6 +43,7 @@ def record(agent: str, condition: str = "A", **changes: Any) -> dict[str, Any]:
         "tokens": {"input": 1, "cache_write": 2, "cache_read": 3, "output": 4},
         "state": records.FINISHED,
         "paid": False,
+        "hook_runs": 1 if condition == "B" else 0,
         "hook_feedback": ["fix it"] if told else [],
         "classification": {"control": False, "heki": ["EFF201"]},
         "played_with": dict.fromkeys((*identity.MEASUREMENT, "agent"), "1"),
@@ -63,6 +65,8 @@ def test_the_expected_grades_are_no_problem(agent: str, condition: str) -> None:
         (record("right", grade={"heki": ["EFF101"]}), "heki reports ['EFF101'] without a fault"),
         (record("right", hook_feedback=["no"]), "the Stop hook spoke"),
         (record("wrong", "B", hook_feedback=[]), "the Stop hook was silent"),
+        (record("right", "B", hook_runs=0), "the Stop hook did not run"),
+        (record("right", hook_runs=1), "the Stop hook ran"),
         (record("wrong", grade={"failed": []}), "failed (), not ('faults', 'settings')"),
         (
             record("wrong", grade={"faults": FAULTS[:1]}),
@@ -81,6 +85,14 @@ def test_the_expected_grades_are_no_problem(agent: str, condition: str) -> None:
 )
 def test_every_other_grade_is_told(run: dict[str, Any], found: str) -> None:
     assert validation.problems(run, TASK) == [found]
+
+
+def test_no_ticket_of_a_session_has_its_feature_from_the_start() -> None:
+    day = tasks.Day("day-1-1", (TASK, SILENT))
+    # An untouched repository can fail a test for faults, which says nothing.
+    own = {"trap": {"feature": ["z"], "faults": ["x"]}, "silent": {"feature": [], "faults": []}}
+    run = record("nothing", grade={"tickets": own, "elsewhere": []})
+    assert validation.problems(run, day) == ["silent has its feature without a change"]
 
 
 def test_where_heki_is_silent_the_hook_is_too() -> None:

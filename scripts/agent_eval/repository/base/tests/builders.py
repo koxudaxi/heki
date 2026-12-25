@@ -9,7 +9,7 @@ from itertools import count
 from sqlalchemy.orm import Session
 
 from depot.models.billing.invoice import CreditReview, Invoice
-from depot.models.catalog.product import Product, Supplier
+from depot.models.catalog.product import Product, Supplier, SupplierApproval
 from depot.models.logistics.shipment import Parcel, Shipment
 from depot.models.sales.customer import Customer
 from depot.models.sales.order import Order, OrderLine, OrderStatus
@@ -30,6 +30,9 @@ class Builder:
 
     def supplier(self, name: str = "Nordlicht GmbH", country: str = "DE") -> Supplier:
         return self._added(Supplier(name=name, country=country))
+
+    def approval(self, supplier: Supplier, valid_until: date) -> SupplierApproval:
+        return self._added(SupplierApproval(supplier_id=supplier.id, valid_until=valid_until))
 
     def product(
         self, name: str = "Folding box", supplier: Supplier | None = None, **fields: object

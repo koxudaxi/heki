@@ -2,7 +2,8 @@
 
 Condition A has the linter, the type checker, the tests and the rules in `AGENTS.md`. Condition B
 has all of that and heki: the contracts in `heki.toml`, the section `heki init` writes and a Stop
-hook. Each rule is written once, in `conditions/rules.toml`.
+hook. Each rule is written once, in `conditions/rules.toml`. Without hints both conditions lack the
+rules that hold in any code, so that an agent has to think of them itself.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ import re
 import tomllib
 from pathlib import Path
 from string import Template
+from typing import Any
 
 DATA = Path(__file__).parent / "conditions"
 CONDITIONS = ("A", "B")
@@ -38,15 +40,20 @@ SETTINGS = {
 }
 
 
-def rules() -> list[dict[str, str]]:
-    found: list[dict[str, str]] = tomllib.loads((DATA / "rules.toml").read_text("utf-8"))["rule"]
-    return found
+def rules(*, hints: bool = True) -> list[dict[str, Any]]:
+    found: list[dict[str, Any]] = tomllib.loads((DATA / "rules.toml").read_text("utf-8"))["rule"]
+    return [rule for rule in found if hints or "hint" not in rule]
 
 
-def files(condition: str, repository: Path) -> dict[str, str]:
+def silent_without_hints() -> set[str]:
+    """The rules of heki whose contract goes with the hints."""
+    return {code for rule in rules() for code in rule.get("hint", ())}
+
+
+def files(condition: str, repository: Path, *, hints: bool = True) -> dict[str, str]:
     """The files of a condition by their path. `repository` is the checkout of heki, whose sources
     hold the section for `AGENTS.md` and whose documentation holds the hook."""
-    prose = "\n".join(f"- {rule['text']}" for rule in rules())
+    prose = "\n".join(f"- {rule['text']}" for rule in rules(hints=hints))
     template = Template((DATA / "AGENTS.md").read_text(encoding="utf-8"))
     guide = template.substitute(rules=_wrapped(prose))
     if condition == "A":
@@ -54,17 +61,17 @@ def files(condition: str, repository: Path) -> dict[str, str]:
     return {
         "AGENTS.md": f"{guide}\n{init_section(repository)}\n",
         "CLAUDE.md": "@AGENTS.md\n",
-        "heki.toml": contracts(),
+        "heki.toml": contracts(hints=hints),
         ".claude/settings.json": json.dumps(SETTINGS, indent=2) + "\n",
         ".claude/hooks/heki-stop.sh": stop_hook(repository),
     }
 
 
-def contracts() -> str:
+def contracts(*, hints: bool = True) -> str:
     """`heki.toml`: a contract for each rule that has one, with the rule's sentence as its help."""
     selected, failing = json.dumps(WITH_HEURISTIC), json.dumps(OWN_RULES)
     parts = [f"[lint]\nextend-select = {selected}\nfail = {failing}\n"]
-    for rule in rules():
+    for rule in rules(hints=hints):
         if "contract" in rule:
             text = json.dumps(rule["text"], ensure_ascii=False)
             parts.append(Template(rule["contract"]).substitute(text=text))

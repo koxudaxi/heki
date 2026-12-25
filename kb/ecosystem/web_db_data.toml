@@ -2852,11 +2852,24 @@ other-collections = { collection_class = [], lazy = ["dynamic", "write_only"] }
 key = "ForeignKey"
 table = "__tablename__"
 reverse = { param = "backref" }
+loading = { param = "lazy", on-read = ["select"] }
 versions = "SQLAlchemy 2.0.59, 2.1.10; Flask-SQLAlchemy 3.1.1"
+
+[relations.loads]
+rows = ["query"]
+classes = ["sqlalchemy.orm.Query", "flask_sqlalchemy.BaseQuery", "flask_sqlalchemy.query.Query"]
+runs = ["execute", "scalar", "scalars", "stream", "stream_scalars", "exec"]
+options = "options"
+loaders = ["selectinload", "joinedload", "subqueryload", "immediateload", "contains_eager"]
+others = ["Load", "defaultload", "defer", "undefer", "undefer_group", "lazyload", "load_only", "with_expression", "with_loader_criteria"]
+into = ["refresh"]
+limits = ["limit"]
+apart = ["with_entities", "add_columns"]
 
 # The annotation alone names the related class.
 [[relations]]
 symbols = ["sqlmodel.Relationship", "sqlmodel.main.Relationship"]
+loading = { param = "lazy", on-read = ["select"], within = "sa_relationship_kwargs" }
 wrappers = ["sqlalchemy.orm.Mapped", "sqlalchemy.orm.base.Mapped"]
 many = "builtins.list"
 versions = "SQLModel 0.0.51"
@@ -5926,6 +5939,13 @@ gives = "one"
 many = "django.db.models.Manager"
 reverse = { param = "related_name", arg = 2, default = "{class}_set", gives = "many" }
 versions = "Django 5.2.20, 6.1.4"
+
+[relations.loads]
+rows = ["objects", "_default_manager", "_base_manager"]
+classes = ["django.db.models.Manager", "django.db.models.QuerySet", "django.db.models.query.QuerySet"]
+by-name = ["select_related", "prefetch_related"]
+into = ["prefetch_related_objects", "aprefetch_related_objects"]
+apart = ["none", "values", "values_list", "bulk_create", "abulk_create"]
 
 [[relations]]
 symbols = ["django.db.models.OneToOneField"]
