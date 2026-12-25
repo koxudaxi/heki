@@ -17,7 +17,7 @@ use crate::fs_paths;
 use crate::guarded;
 use crate::guards::{self, GuardInputs, LocalGuards, per_item_bit};
 use crate::held;
-use crate::imports::{ImportSite, Named as NamedModule, module_imports};
+use crate::imports::{ImportChange, ImportSite, Named as NamedModule, module_imports};
 use crate::infer::CellKey;
 use crate::invalidation::{self, ANY_HANDED, Events, FlowWrite, FuncFlow, Point, Reach};
 use crate::invokes;
@@ -395,7 +395,7 @@ fn extract_module(
     let mut cell_aliases = CellAliases::default();
     prepare_binding_tests(&cx, &input.path, contracts, opt_in, &cell_aliases);
     let mut imported_by_name: Vec<ImportSite> = Vec::new();
-    let mut loads_dynamically = false;
+    let mut import_change = ImportChange::None;
     let mut modules_placed = SmallSet::new();
     // What the module's own lookups above rest on, every function's facts may rest on.
     let module_used_environment = used_environment.get();
@@ -431,7 +431,7 @@ fn extract_module(
             types,
             mut blind,
             imports: by_name,
-            loads_dynamically: function_loads_dynamically,
+            import_change: function_changes,
             modules_placed: function_places,
             mut unawaited,
             mut callbacks,
@@ -460,7 +460,7 @@ fn extract_module(
         }
         cell_aliases.extend(cells);
         imported_by_name.extend(by_name);
-        loads_dynamically |= function_loads_dynamically;
+        import_change |= function_changes;
         modules_placed.extend(function_places);
         if opt_in.dispatch {
             summary.dispatch = crate::dispatch::extract(&cx, input.ir, f);
@@ -498,7 +498,7 @@ fn extract_module(
             external.extend(facts.external);
             blind.extend(facts.blind);
             imported_by_name.extend(facts.imports);
-            loads_dynamically |= facts.loads_dynamically;
+            import_change |= facts.import_change;
             modules_placed.extend(facts.modules_placed);
             unawaited.extend(facts.unawaited);
             callbacks.extend(facts.callbacks);
@@ -661,7 +661,7 @@ fn extract_module(
             &cx,
             imported_by_name,
             &file.call_sites,
-            (loads_dynamically, modules_placed),
+            (import_change, modules_placed),
         )
     {
         file.opt_in_tables_mut().imports = Some(Box::new(imports));
@@ -1528,8 +1528,8 @@ struct Extracted {
     blind: Vec<BlindCall>,
     /// The calls importing a module by name ([`FileSummary::imports`]).
     imports: Vec<ImportSite>,
-    /// [`crate::imports::ModuleImports::loads_dynamically`], of the function's own body.
-    loads_dynamically: bool,
+    /// [`crate::imports::ModuleImports::change`], of the function's own body.
+    import_change: ImportChange,
     /// [`crate::imports::ModuleImports::modules_placed`], of the function's own body.
     modules_placed: SmallSet<NamedModule>,
     /// [`FileSummary::unawaited_handoffs`].
@@ -2099,8 +2099,8 @@ struct Extractor<'a> {
     blind: Vec<BlindCall>,
     /// The calls importing a module by name, with [`OptInFacts::imports`].
     imports: Vec<ImportSite>,
-    /// [`Extracted::loads_dynamically`], with [`OptInFacts::imports`].
-    loads_dynamically: bool,
+    /// [`Extracted::import_change`], with [`OptInFacts::imports`].
+    import_change: ImportChange,
     /// [`Extracted::modules_placed`], with [`OptInFacts::imports`].
     modules_placed: SmallSet<NamedModule>,
     /// The failures of the by-name imports the function's handlers take, built on first use.
@@ -2646,7 +2646,7 @@ impl<'a> Extractor<'a> {
             followed_callables: OnceCell::new(),
             blind: Vec::new(),
             imports: Vec::new(),
-            loads_dynamically: false,
+            import_change: ImportChange::None,
             modules_placed: SmallSet::new(),
             import_handlers: OnceCell::new(),
             unawaited: Vec::new(),
@@ -4748,8 +4748,8 @@ impl<'a> Extractor<'a> {
             self.decorator_patches();
         }
         if self.opt_in.imports {
-            let (changes, placed) = self.import_system_changes();
-            self.loads_dynamically |= changes;
+            let (change, placed) = self.import_system_changes();
+            self.import_change |= change;
             self.modules_placed = placed;
         }
         if self.contracts.is_some_and(|c| c.import_probes()) {
@@ -4944,7 +4944,7 @@ impl<'a> Extractor<'a> {
             types: self.types,
             blind: self.blind,
             imports: self.imports,
-            loads_dynamically: self.loads_dynamically,
+            import_change: self.import_change,
             modules_placed: self.modules_placed,
             unawaited: self.unawaited,
             callbacks: self.callbacks,
@@ -10290,8 +10290,9 @@ impl<'a> Extractor<'a> {
             self.change_object(var, span);
             self.named_write(var, attr, kind, span);
         }
-        self.loads_dynamically |=
-            self.opt_in.imports && !owner.is_self && imports::module_store_reaches_imports(attr);
+        if !owner.is_self {
+            self.import_change |= imports::change_by_module_store(attr);
+        }
         let written = owner.written();
         if owner.is_self {
             self.self_attr_effect(attr);
@@ -11948,7 +11949,7 @@ impl<'a> Extractor<'a> {
             Callee::External(symbol) => {
                 if self.opt_in.imports {
                     self.import_by_name(bb, symbol, call);
-                    self.loads_dynamically |= imports::loads_dynamically(symbol);
+                    self.import_change |= imports::change_by_call(symbol);
                 }
                 if self.opt_in.imported_modules {
                     self.imported_by_call(symbol, call);
@@ -14966,7 +14967,7 @@ impl<'a> Extractor<'a> {
             } else if let (Holder::Dotted(text), Some(name)) = (&write.holder, &write.name) {
                 // Without contracts only the imports' facts read a decorator's patches.
                 let named = patches::named(self.cx.project, text);
-                self.loads_dynamically |= imports::patch_reaches_imports(&named, name);
+                self.import_change |= imports::change_by_patch(&named, name);
             }
         }
     }
@@ -15087,8 +15088,7 @@ impl<'a> Extractor<'a> {
             };
             return self.unresolved_named(what, None, (kind, span), name, None, class_object);
         };
-        self.loads_dynamically |=
-            self.opt_in.imports && imports::patch_reaches_imports(&named, name);
+        self.import_change |= imports::change_by_patch(&named, name);
         match named {
             Named::Module(module) => {
                 let access = AccessKind::NamespaceWrite(Some(kind));

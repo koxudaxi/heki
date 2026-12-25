@@ -1269,6 +1269,7 @@ class ImportPrograms(unittest.TestCase):
             "IMP102": premise_generator.IMP102_WAYS,
             "IMP104": premise_generator.IMP104_WAYS,
             "IMP201": premise_generator.IMP201_WAYS,
+            "IMP302": premise_generator.IMP302_WAYS,
         }[rule]
         built = {}
         for strip in [None, *ways]:
@@ -1282,15 +1283,18 @@ class ImportPrograms(unittest.TestCase):
     def test_every_way_builds_a_project_that_parses(self):
         import ast
 
-        for rule in ("IMP102", "IMP104", "IMP201"):
+        import premise_generator
+
+        for rule in ("IMP102", "IMP104", "IMP201", "IMP302"):
             for (strip, way), program in self.programs(rule).items():
                 for path, text in program.files.items():
                     if path.endswith((".py", ".pyx")):
                         ast.parse(text, path)
                 run = program.run()
-                # The base program fails at an import of its own files for IMP102/IMP104.
+                # The base program fails at an import of its own files for IMP102, IMP104 and IMP302.
                 # IMP201 programs import cleanly at runtime; the contract is what forbids them.
-                if rule != "IMP201" and strip in (None, "Installed names", "Spelled names"):
+                fails_earlier = rule == "IMP302" and way == "left-out"
+                if fails_earlier or rule != "IMP201" and strip in (None, "Installed names", "Spelled names"):
                     self.assertTrue(run["fails_at"], (rule, way))
                 else:
                     self.assertIsNone(run["fails_at"], (rule, strip, way))
@@ -1300,7 +1304,7 @@ class ImportPrograms(unittest.TestCase):
 
         table = {"EFF101": ["Every return", "Every implementation", "Waits"], "IMP102": premise_generator.STRIPS["IMP102"]}
         self.assertEqual(premise_generator.check_table(table), ["EFF101", "IMP102"])
-        self.assertEqual(premise_generator.ON_REQUEST, {"IMP102", "IMP104", "IMP201"})
+        self.assertEqual(premise_generator.ON_REQUEST, {"IMP102", "IMP104", "IMP201", "IMP302"})
         project = premise_generator.generate(3, {"IMP104": premise_generator.STRIPS["IMP104"]})
         self.assertEqual((project.entries, project.imports["entry"]), ([], "app.report"))
         self.assertIn("IMP104", project.files["heki.toml"])
@@ -1326,6 +1330,56 @@ class ImportPrograms(unittest.TestCase):
         report = {"path": "app/__init__.py", "line": 1, "target": "tests.helpers", "message": ""}
         claim = import_runs._claim("IMP104", report, {"source_root": ""})
         self.assertEqual((claim["module"], claim["at"]), ("app", ["app/__init__.py", 1]))
+
+    def test_an_imp302_claim_runs_the_base_module_and_misses_the_module_of_the_extra(self):
+        import import_runs
+
+        message = (
+            "`<module>` imports `ruamel.yaml` while `app.store` loads, which importing `app` loads, and the project "
+            "declares `ruamel-yaml`, which provides it, only in the extra `more`: `import app` needs it, and an "
+            "installation without extras has no such distribution, as `uv.lock` resolves"
+        )
+        report = {"path": "src/app/store.py", "line": 2, "target": "ruamel-yaml", "message": message}
+        claim = import_runs._claim("IMP302", report, {"source_root": "src"})
+        self.assertEqual((claim["module"], claim["target"], claim["at"]), ("app", "ruamel.yaml", ["app/store.py", 2]))
+        run = self.run_of("app", "ModuleNotFoundError", ["app/store.py", 2], name="ruamel")
+        self.assertEqual(checkers.check(claim, [run])["refutations"], [])
+        self.assertEqual([f["kind"] for f in checkers.check(claim, [self.run_of("app")])["refutations"]], ["import-completes"])
+
+    def test_an_imp302_program_installs_what_its_lock_resolves(self):
+        import tomllib
+
+        for (strip, way), program in self.programs("IMP302").items():
+            project = tomllib.loads(program.files["pyproject.toml"])["project"]
+            lock = tomllib.loads(program.files.get("uv.lock", ""))
+            packages = {package["name"] for package in lock.get("package", ())}
+            for package in lock.get("package", ()):
+                for edge in package.get("dependencies", ()):
+                    self.assertIn(edge["name"], packages, (strip, way))
+            if way != "no-lock" and project.get("dependencies"):
+                self.assertTrue(lock, (strip, way))
+            self.assertEqual(bool(project.get("dependencies")), "httpx.py" in program.installs, (strip, way))
+
+    def test_a_run_has_only_the_modules_of_the_program(self):
+        import sys
+        import tempfile
+        import types
+
+        import import_runs
+
+        class Unbuilt(import_runs.Runner):
+            def _install(self, copy, dist):
+                pass
+
+        tools = types.SimpleNamespace(python=sys.executable, run_timeout=20)
+        # The entry `installs` came with IMP302: a fixture of another rule may lack it.
+        spec = {"roots": None, "builds": True}
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as tmp:
+            out = {"runs": {"total": 0}, "errors": []}
+            outcome = Unbuilt(root, tools, spec, tmp).run("json", out)
+        self.assertEqual((outcome["error"], out["errors"]), (None, []))
+        # `site` puts the directories of the installed distributions on `sys.path`.
+        self.assertNotIn("site", outcome["loaded"])
 
     def run_of(self, entry, error=None, where=None, message="", name=None):
         return {"entry": entry, "error": error, "where": where, "message": message, "name": name}
@@ -1359,6 +1413,19 @@ class ImportPrograms(unittest.TestCase):
         ]:
             result = checkers.check(claim, [run, self.run_of("app")])
             self.assertEqual((result["checked"], [f["kind"] for f in result["refutations"]]), (1, [kind]))
+
+    def test_imp302_judged_only_by_a_run_that_reaches_the_import(self):
+        claim = {"id": "c", "rule": "IMP302", "module": "app", "target": "redis", "at": ["app/cache.py", 2]}
+        before = self.run_of("app", "ModuleNotFoundError", ["app/cache.py", 1], name="yaml")
+        for run, checked, kinds in [
+            (self.run_of("app", "ModuleNotFoundError", ["app/cache.py", 2], name="redis"), 1, []),
+            (before, 0, []),
+            ({**before, "loaded": ["app", "redis"]}, 1, ["fails-elsewhere"]),
+            (self.run_of("app", "ImportError", ["app/cache.py", 2]), 1, ["fails-elsewhere"]),
+            (self.run_of("app"), 1, ["import-completes"]),
+        ]:
+            result = checkers.check(claim, [run])
+            self.assertEqual((result["checked"], [f["kind"] for f in result["refutations"]]), (checked, kinds))
 
     def test_imp201_confirmed_when_importer_loads_forbidden_module(self):
         import import_runs

@@ -234,7 +234,7 @@ def main():
         "--table-rules",
         nargs="+",
         help="generate from the premise table only for these rules (a rule's certification run). "
-        "The import rules (IMP102, IMP104, IMP201) are generated only when named here",
+        "The import rules (IMP102, IMP104, IMP201, IMP302) are generated only when named here",
     )
     parser.add_argument("--run-timeout", type=float, default=2.0, help="seconds per program run")
     parser.add_argument("--minimize", action="store_true", help="shrink refutations to small repros")

@@ -262,19 +262,6 @@ impl ImportGraph<'_> {
         out
     }
 
-    /// Whether code that loading any of the project modules `starts` runs may load modules in
-    /// ways the graph does not follow ([`super::ModuleImports::loads_dynamically`]), in any
-    /// module [`Self::any_run`] visits. A module heki has no import facts of may.
-    pub fn may_load_dynamically(
-        &self,
-        starts: impl IntoIterator<Item = u32>,
-        budget: &Budget,
-    ) -> Answer<bool> {
-        self.any_run(starts, budget, |m| {
-            self.facts(m).is_none_or(|f| f.loads_dynamically)
-        })
-    }
-
     /// The names under which code that loading any of the project modules `starts` runs may put
     /// a module no file of the project has ([`super::ModuleImports::modules_placed`]), in the
     /// modules [`Self::any_run`] visits that are package code (`packaged`). A module heki has no
@@ -303,7 +290,7 @@ impl ImportGraph<'_> {
     /// again past a site that may load any. Each module a site may load takes a step of `budget`
     /// (a site naming a package prefix may load every module under it), and past it the answer is
     /// open.
-    fn any_run(
+    pub(super) fn any_run(
         &self,
         starts: impl IntoIterator<Item = u32>,
         budget: &Budget,

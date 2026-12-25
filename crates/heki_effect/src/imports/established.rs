@@ -89,7 +89,7 @@ impl ImportGraph<'_> {
         let name = self.name(ModuleRef::Project(module));
         decls.note_files();
         let changes_imports = self.modules.may_switch_lazy_imports()
-            || (self.facts(m)).is_none_or(|facts| facts.loads_dynamically);
+            || (self.facts(m)).is_none_or(|facts| !facts.change.is_none());
         let one_file = (self.directory_of(module)).is_some_and(|directory| {
             !changes_imports
                 && !writes_private_name(site, written)

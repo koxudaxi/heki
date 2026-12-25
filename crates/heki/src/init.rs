@@ -13,8 +13,8 @@ mod stop_hook;
 mod workflow;
 
 use crate::check::{
-    add_file_reports, finish, not_written, print_diff, selection, shown_bytes, shown_dir,
-    shown_errors, shown_path, shown_text,
+    add_file_reports, finish, not_written, print_diff, shown_bytes, shown_dir, shown_errors,
+    shown_path, shown_text,
 };
 use crate::color::{stderr_styles, stdout_styles};
 use crate::progress::{Spinner, counted};
@@ -1326,12 +1326,12 @@ fn load(root: &Path, config: &Path, text: &str) -> Result<Project> {
 impl Analysis {
     /// What `heki check` reports on `project`: the reports of the discovery run that `heki check`
     /// prints when `advises`, else those of its own analysis.
-    fn of(project: Project, advises: bool) -> Result<Self> {
+    fn of(mut project: Project, advises: bool) -> Result<Self> {
         let spinner = Spinner::start(format!(
             "Analyzing {}",
             counted(project.files.len(), "file")
         ));
-        let selection = selection(&Selectors::default(), &project)?;
+        let selection = project.env.select(&Selectors::default())?;
         let (found, selection, mut diags) = if advises {
             let discovery = Discovery::discover(project, &selection, None)?;
             let diags = discovery.check_reports(&selection);

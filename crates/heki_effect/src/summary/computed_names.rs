@@ -1,6 +1,7 @@
 //! Writes of an attribute under a name heki cannot read (`setattr(obj, name, v)`).
 
 use super::{Extractor, Owner};
+use crate::imports::ImportChange;
 use crate::resolver;
 use crate::{ClassObjectOf, NameEnds, Unresolved, WriteKind};
 use heki_ast::Span;
@@ -53,9 +54,11 @@ impl Extractor<'_> {
         kind: WriteKind,
         span: Span,
     ) {
-        // A computed name may be one [`imports::module_store_reaches_imports`] names, or
-        // `modules` of `sys`.
-        self.loads_dynamically |= self.opt_in.imports && !owner.is_self;
+        // A computed name may be `__class__` of a module. `sys` itself, handed to `setattr`, is
+        // followed as a value of the import system.
+        if !owner.is_self {
+            self.import_change |= ImportChange::Order;
+        }
         if let Some(var) = owner.var {
             self.change_object(var, span);
         }

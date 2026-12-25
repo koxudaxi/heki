@@ -1539,7 +1539,8 @@ report cannot be told from the code after it, so:
 - With a baseline, every regression is shown and fails the run, wherever it is (see below).
 - A configuration file can change any report, so naming one (`pyproject.toml`, `heki.toml`,
   `.heki.toml`, or `hatch.toml` at the root, a file the configuration
-  [includes](https://heki.koxudaxi.dev/contracts/governance/#several-configuration-files), the `pyproject.toml` of a workspace member, the summary snapshot, the baseline)
+  [includes](https://heki.koxudaxi.dev/contracts/governance/#several-configuration-files), the `pyproject.toml` of a workspace member, the summary snapshot, the baseline, and,
+  when `IMP302` runs, the `uv.lock` it reads)
   shows every report, as a run without `--touched` does: a contract added to `heki.toml` is checked in the
   whole project.
 - An ignore file (`.hekiignore`, `.gitignore`, `.ignore`, at any directory level) decides which files
@@ -2503,7 +2504,7 @@ once (exit code 1), even with an analysis still running.
 | A save | any open documents waiting for their debounce delay when the save arrived, the saved file, and the files whose results depend on those edits (below) |
 | A file created, changed, or deleted outside the editor (`git checkout`, code generators) | as for a save. Needs a client that supports watching files |
 | A change to the configuration or to an ignore file | the whole workspace, indexed again |
-| A change to the baseline file or an `include`d file | every file |
+| A change to the baseline file, an `include`d file, or the `uv.lock` that [`IMP302`](https://heki.koxudaxi.dev/rules/optional-dependency-at-import-time/) reads | every file |
 | Closing a document with unsaved changes | the file as it is on the disk (or it leaves the project when it was never saved), any other open documents waiting for their debounce delay when the close arrived, and everything that affects |
 
 On a save, the edit reaches other files only through what it changes:
@@ -2551,7 +2552,8 @@ When the client supports watching files, the server registers for
 - TOML files, for the Ratchet baseline.
 - the baseline file `baseline` names in the configuration and the files it pulls in with
   `include`, whatever their names and places, inside the workspace or outside (the server asks the
-  client to watch those paths, and again when the configuration names other files).
+  client to watch those paths, and again when the configuration names other files). While
+  `IMP302` runs in a project with extras, the `uv.lock` beside `pyproject.toml` too, there or not.
 
 An open document stays the file's text until it is closed:
 
@@ -2575,8 +2577,8 @@ $ heki check --watch
 - It prints the warning about a contract that sets `unresolved` to `"report"` or `"unique"` while the rule it reports through is not selected when it loads and again on each reload, where `heki check` prints it once per run.
 - It only reports: `--fix`, `--diff`, and `--update-baseline` are ignored, with a warning.
 - It reloads everything when the configuration (`pyproject.toml`, `heki.toml`, `.heki.toml`, or
-  the `--config` file), a `hatch.toml` (its workspace members), the summary snapshot, or the
-  baseline changes. So does a change of the detected source roots (`src/`, `python/`, or the
+  the `--config` file), a `hatch.toml` (its workspace members), the summary snapshot, the
+  baseline, or the `uv.lock` that `IMP302` reads changes. So does a change of the detected source roots (`src/`, `python/`, or the
   directory named after the project appearing, or becoming a package with an `__init__.py`, and a
   workspace member's `pyproject.toml`, source roots, or packages appearing or disappearing) or a
   root `__init__.py` appearing, disappearing, or binding other names once saved: module names below a source
@@ -4796,7 +4798,7 @@ Checked 5 file(s) (6 function(s)) with 13 rule(s) for changes to objects other c
 
 heki matches a module to its distribution by name (`PyYAML` provides `yaml`, `Pillow` provides `PIL`). For any other module, `module-distributions` in `[tool.heki.imports]` says which distribution provides it.
 
-A distribution that a runtime dependency installs with it, as the catalog lists it (`pymatgen-core` installs `numpy`), is installed too: a module it provides gives no report. heki reads no lock file, so it knows only that part of what the dependencies install. `IMP302` leaves its premise "Not installed otherwise" open for that reason, and its reports stay heuristic.
+A distribution that a runtime dependency installs with it, as the catalog lists it (`pymatgen-core` installs `numpy`), is installed too: a module it provides gives no report. With a `uv.lock` beside `pyproject.toml`, heki follows the project's dependencies through it and knows everything an installation without extras has. A module any of it provides gives no report, and the message of the others ends with "an installation without extras has no such distribution, as `uv.lock` resolves". `heki dump-open-premises` shows what a report still leaves open: "Not installed otherwise" in a project that has dependencies and no current `uv.lock` (`no-lock`), or when an installed distribution is named after the extra's, as `tensorflow-cpu` is after `tensorflow` (`other-build`), and "Base module" when only a command of the project runs the import (`command-module`), since the command may belong to the extra. `poetry.lock`, `pdm.lock` and `pylock.toml` are not read.
 
 A runtime dependency whose `python_version` or `python_full_version` marker is false on every Python `requires-python` admits installs nothing there, so it does not count as declared. Other markers, and markers heki cannot decide, still count. With `requires-python = ">=3.12"`, `dependencies = ["typing-extensions; python_version < '3.12'"]` and `typing-extensions` in the `compat` extra, `import typing_extensions` in `pkg/__init__.py` is reported:
 
@@ -11767,7 +11769,11 @@ module-distributions = { cv2 = ["opencv-python-headless"], "google.cloud.storage
 - Each key is a module name; it covers the module and every module below it, and the longest key
   naming a module decides it.
 - Distribution names are compared as PEP 503 normalizes them. A module the map gives only
-  distributions the project does not declare is not judged.
+  distributions the project does not declare is not judged, and neither is one the map gives a
+  distribution that is installed with the package.
+
+`IMP302` also reads the `uv.lock` beside `pyproject.toml`, which says what the project's
+dependencies install. No setting names the file, and no other rule reads it.
 
 ## Library types: `[tool.heki.library-types]`
 
