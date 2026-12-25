@@ -45,7 +45,7 @@ pub struct Relation {
     #[serde(default)]
     pub target: ArgSlot,
     /// The annotation of the attribute types the read, inside one of these when it names one
-    /// (`Mapped[list["Book"]]`), and wins over the argument. Empty: no annotation is read.
+    /// (`Mapped[list["Book"]]`), and wins over the argument.
     #[serde(default)]
     pub wrappers: Vec<String>,
     /// How many objects a read gives. Without the key the foreign keys decide
@@ -54,7 +54,7 @@ pub struct Relation {
     pub gives: Option<Side>,
     /// The class of the collection a read of many gives.
     pub many: String,
-    /// The keyword that says the read gives one object when it is `False` (`uselist`).
+    /// The keyword that says whether the read gives many (`uselist`).
     #[serde(default)]
     pub one_unless: Option<String>,
     /// The keyword only a relation of many to many takes (`secondary`).
@@ -95,8 +95,7 @@ pub struct Reverse {
     /// lower case (`{class}_set`); without the key there is none.
     #[serde(default)]
     pub default: Option<String>,
-    /// How many objects it gives; without the key one where the relation gives many, and many
-    /// otherwise.
+    /// How many objects it gives; without the key the foreign keys decide.
     #[serde(default)]
     pub gives: Option<Side>,
 }

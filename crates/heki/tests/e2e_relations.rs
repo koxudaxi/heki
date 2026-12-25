@@ -647,11 +647,12 @@ async def one(owner: Owner):
 }
 
 /// Only a Django model has relations: another class keeps the field object its body makes, and the
-/// class it names gets no attribute.
+/// class it names gets no attribute. A class of a library (`AbstractUser`) may be a model.
 #[test]
 fn a_field_of_a_class_that_is_no_model() {
     let models = "\
 import time
+from django.contrib.auth.models import AbstractUser
 from django.db import models
 
 
@@ -668,11 +669,43 @@ class Config:
         time.sleep(1)
 
 
+class Plain:
+    pass
+
+
+class Settings(Plain, dict):
+    field = models.ForeignKey(Reporter, related_name=\"settings\", on_delete=models.CASCADE)
+    one = models.OneToOneField(Reporter, related_name=\"setting\", on_delete=models.CASCADE)
+
+    def get_internal_type(self):
+        time.sleep(1)
+
+
+class User(AbstractUser):
+    editor = models.ForeignKey(Reporter, related_name=\"users\", on_delete=models.CASCADE)
+
+    def get_internal_type(self):
+        time.sleep(1)
+
+
 class Article(models.Model):
     field = models.ForeignKey(Reporter, related_name=\"articles\", on_delete=models.CASCADE)
 ";
     let used = "\
-from app.models import Article, Config, Reporter
+from app.models import Article, Config, Reporter, Settings, User
+
+
+async def of_known_bases(settings: Settings):
+    settings.field.get_internal_type()
+
+
+async def of_a_library_class(user: User):
+    user.editor.get_internal_type()  # heuristic EFF101
+
+
+async def back_to_a_library_class(reporter: Reporter):
+    for user in reporter.users.all():
+        user.get_internal_type()  # heuristic EFF101
 
 
 async def no_model(config: Config):
@@ -682,6 +715,7 @@ async def no_model(config: Config):
 
 async def back(reporter: Reporter):
     reporter.config.get_internal_type()
+    reporter.setting.get_internal_type()
 
 
 async def of_a_model(article: Article):

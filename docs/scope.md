@@ -625,8 +625,7 @@ An attribute that a class body binds to `relationship(...)`, SQLModel's `Relatio
 `models.ForeignKey(...)`, `OneToOneField(...)` or `ManyToManyField(...)` (a `[[relations]]` row
 of the catalog) gives, read on an instance, the related object or a collection of them, and so
 does the attribute it adds to the related class (`backref`, `related_name`, `question.choice_set`).
-Django's fields give one only in a class whose bases in the project lead to `models.Model`: heki
-does not know the bases of a library's own model (`AbstractUser`). An annotation
+Django's fields give one only in a class that derives from `models.Model`. An annotation
 (`Mapped[list["Book"]]`) wins over the call and is taken as any other, unless a subclass declares
 the attribute again. Without one, the foreign keys say which class of a SQLAlchemy relationship
 reads one object: the one whose column points to the table of the other. A string names a model

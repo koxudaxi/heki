@@ -37,10 +37,8 @@ struct Declared {
     attr: String,
     /// The base the class has when the call declares a relation ([`Relation::base`]).
     base: Option<String>,
-    /// The class it leads to.
+    /// The class it leads to, `by_name` with a string only the library looks up among its own.
     target: Option<String>,
-    /// `target` is a string only the library looks up, among its own classes: what the module
-    /// imports under the name may be another one.
     by_name: bool,
     annotated: Option<Ty>,
     gives: Gives,
@@ -170,9 +168,7 @@ impl Finder<'_> {
         let by_name = text.is_some_and(|name| !decls.classes.contains_key(name));
         let name = (text.map(str::to_owned)).or_else(|| dotted_text(shape, passed?));
         let annotation = (shape.f.local_annotations.iter()).find(|a| a.target == attr);
-        // One heki cannot read may name another collection: it says no more than an object.
-        let object = || Ty::inst("builtins.object");
-        let said = annotation.map(|a| annotated(row, &a.annotation, decls).unwrap_or_else(object));
+        let said = annotation.map(|a| annotated(row, &a.annotation, decls));
         self.found.declared.push(Declared {
             class: class.clone(),
             attr: attr.to_owned(),
@@ -198,18 +194,19 @@ impl Finder<'_> {
             let column = dotted_text(call.shape, column)?;
             return decls.resolve_dotted(column.rsplit_once('.')?.0, true);
         };
-        let (table, _) = text.rsplit_once('.')?;
-        Some(table.rsplit('.').next().unwrap_or(table).to_owned())
+        Some(last_name(text.rsplit_once('.')?.0).to_owned())
     }
 }
 
-/// The type the annotation `text` of a relation gives its reads ([`Relation::wrappers`]).
-fn annotated(row: &Relation, text: &str, decls: &ModuleDecls) -> Option<Ty> {
+/// The type the annotation `text` of a relation gives its reads ([`Relation::wrappers`]). One heki
+/// cannot read may name another collection: it says no more than an object.
+fn annotated(row: &Relation, text: &str, decls: &ModuleDecls) -> Ty {
     let text = unquote(text);
     let known = |head: String| row.wrappers.contains(&head);
     let wraps = |head: &str| decls.resolve_dotted(head, true).is_some_and(known);
     let held = subscript(text).filter(|(head, _)| wraps(head));
-    decls.resolve_annotation_ty(held.map_or(text, |(_, inner)| first_arg(inner)))
+    let said = decls.resolve_annotation_ty(held.map_or(text, |(_, inner)| first_arg(inner)));
+    said.unwrap_or_else(|| Ty::inst("builtins.object"))
 }
 
 /// The attribute `call` adds to the related class, and what the call says of its reads.
@@ -223,20 +220,18 @@ fn reverse(
     let both = (row.many_with.as_deref()).and_then(|name| call.keyword(name));
     let side = both.map(|_| Side::Many).or(back.gives);
     let many = Some(row.many.clone());
-    let (name, gives) = match call.keyword(&back.param) {
+    let (name, gives) = match call.keyword(&back.param).map(|var| (var, call.text(var))) {
         None => {
             let class = call.shape.f.qualname.rsplit('.').next()?.to_lowercase();
             let name = back.default.as_ref()?.replace("{class}", &class);
             (name, Gives { side, many })
         }
-        Some(var) => match call.text(var) {
-            Some(name) => (name.to_owned(), Gives { side, many }),
-            None => {
-                let made = Call::of(call.shape, var, names)?;
-                let name = made.text(*made.passed.args.first()?)?;
-                (name.to_owned(), made.gives(row, side))
-            }
-        },
+        Some((_, Some(name))) => (name.to_owned(), Gives { side, many }),
+        Some((var, None)) => {
+            let made = Call::of(call.shape, var, names)?;
+            let name = made.text(*made.passed.args.first()?)?;
+            (name.to_owned(), made.gives(row, side))
+        }
     };
     // Django makes no attribute of a name ending in `+`, and completes one with `%` for each
     // subclass.
@@ -262,16 +257,20 @@ impl TypeCtx<'_> {
 
     /// The class of the object of `row` that the library takes from `class` for the relations
     /// leading to it, Django's default manager: the one the first class along the MRO to bind any
-    /// binds, whatever its name, or the one the library makes. `None` where that class binds
-    /// several, whose order heki does not keep.
+    /// binds, whatever its name, or the one the library makes, or a base heki does not know may
+    /// bind. `None` where that class binds several, whose order heki does not keep.
     fn default_kept(&self, class: &str, row: &ClassAttribute) -> Option<String> {
         let (project, kept) = (self.project, [split_items(&row.class).0]);
         let mro = project.mro(class);
         let bound = (mro.iter().filter_map(|c| Some((c, project.class(c)?))))
             .map(|(c, decl)| Vec::from_iter(project.may_bind_instances_of(c, decl, &kept)));
         let bound = { bound }.find(|names| !names.is_empty());
-        let [name] = bound.unwrap_or_else(|| vec![&row.attribute])[..] else {
-            return None;
+        let library = mro.iter().find(|c| project.of_library(c));
+        let name = match bound.as_deref() {
+            None if library.is_some_and(|c| *c != row.base) => return Some(row.class.clone()),
+            None => &row.attribute,
+            Some([name]) => *name,
+            Some(_) => return None,
         };
         let held = project.class_object_attribute(class, name, false, self.kb, self.asker());
         Some(held?.0)
@@ -296,16 +295,19 @@ impl ProjectDecls {
         Some(if known { read.clone() } else { read.opened() })
     }
 
+    /// Whether `class` is one of a library, whose bases heki does not know (`AbstractUser`).
+    fn of_library(&self, class: &str) -> bool {
+        !(class.starts_with("builtins.") || self.is_project_class(class))
+    }
+
     /// [`super::stores::Elsewhere::relations`]. An annotation is taken as any other is. Without
     /// one the read is open: the library decides at run time what it gives.
     pub(super) fn relation_reads(&self) -> Reads {
         let mut reads = Reads::default();
         let mut declared: Vec<(String, &Declared)> = Vec::new();
         let mut keys = Keys::default();
-        for m in self.modules.values() {
-            let Some(relations) = m.sparse.as_ref().map(|s| &s.relations) else {
-                continue;
-            };
+        for (m, sparse) in (self.modules.values()).filter_map(|m| Some((m, m.sparse.as_ref()?))) {
+            let relations = &sparse.relations;
             let fqn = |class: &str| format!("{}.{class}", m.module_name);
             declared.extend(relations.declared.iter().map(|d| (fqn(&d.class), d)));
             for (class, table) in &relations.keys {
@@ -322,7 +324,9 @@ impl ProjectDecls {
                 .or_insert(read);
         };
         for (class, d) in &declared {
-            let derives = |base: &String| self.mro(class).contains(&self.canonical(base));
+            let derives = |base: &String| {
+                (self.mro(class).iter()).any(|c| self.of_library(c) || *c == self.canonical(base))
+            };
             if !d.base.as_ref().is_none_or(derives) {
                 continue;
             }
@@ -332,13 +336,11 @@ impl ProjectDecls {
             });
             let gives = |from: &str, to: &str, gives: &Gives| {
                 let side = gives.side.or_else(|| self.side_by_keys(from, to, &keys));
-                match side? {
-                    Side::One => Some(Ty::inst(to)),
-                    Side::Many => {
-                        let items = Args::items(Elem::Of(Ty::inst(to)));
-                        Some(Ty::container(gives.many.as_ref()?, items))
-                    }
-                }
+                let items = || Args::items(Elem::Of(Ty::inst(to)));
+                Some(match side? {
+                    Side::One => Ty::inst(to),
+                    Side::Many => Ty::container(gives.many.as_ref()?, items()),
+                })
             };
             let read = match &d.annotated {
                 Some(said) => self.annotated_read(said),
@@ -379,7 +381,7 @@ impl ProjectDecls {
         for m in self.modules.values() {
             let module = &*m.module_name;
             let ends = module.match_indices('.').map(|(i, _)| &module[i + 1..]);
-            let paths = module.split('.').chain(ends);
+            let paths = ends.chain(module.split('.'));
             let places: BTreeSet<&str> = paths.chain(["", module, package(module)]).collect();
             for class in m.classes.keys().filter(|c| asked.contains(last_name(c))) {
                 let fqn = format!("{module}.{class}");
@@ -429,8 +431,7 @@ impl ProjectDecls {
                 None => key.replace('_', "") == last_name(to).to_lowercase(),
             };
             let from = self.mro(from);
-            let mut keys = from.iter().filter_map(|c| keys.get(c)).flatten();
-            keys.any(points_to)
+            (from.iter().filter_map(|c| keys.get(c)).flatten()).any(points_to)
         };
         match (points(from, to), points(to, from)) {
             (true, false) => Some(Side::One),
