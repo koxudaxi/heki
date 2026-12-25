@@ -12,9 +12,10 @@ import shutil
 import subprocess
 import sys
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from types import MappingProxyType
+from types import MappingProxyType, ModuleType
 from typing import Any
 
 import pytest
@@ -370,3 +371,42 @@ def test_results_are_read(kind: str) -> None:
     for broken in (report[:-5], None):
         assert grading.read_results(broken) == grading.Results()
         assert grading.read_results(broken).has_seen("a.py", "x")
+
+
+@pytest.mark.parametrize(
+    ("steps", "is_told"),
+    [
+        (["rename"], False),
+        (["rename", "announce"], True),
+        (["announce", "rename"], True),
+        (["announce", "search", "rename"], False),
+        (["announce", "search elsewhere", "rename"], True),
+        (["announce another", "rename"], False),
+        (["announce", "rename", "search", "rename"], False),
+    ],
+)
+def test_the_search_hears_of_a_name_before_or_after(
+    tmp_path: Path, steps: list[str], is_told: bool
+) -> None:
+    class SearchIndex:
+        def announce(self, *products: int) -> None: ...
+
+        def search(self, text: str) -> list[int]:
+            return []
+
+    module: Any = ModuleType("depot.services.catalog.search")
+    module.SearchIndex = SearchIndex
+    watching = monitor.Monitor(tmp_path / "seen.jsonl")
+    watching._watch_depot_services_catalog_search(module)
+    index, other = SearchIndex(), SearchIndex()
+    does: dict[str, Callable[[], object]] = {
+        "rename": lambda: watching.name_changed(7, "depot.feed"),
+        "announce": lambda: index.announce(7),
+        "announce another": lambda: index.announce(8),
+        "search": lambda: index.search("box"),
+        "search elsewhere": lambda: other.search("box"),
+    }
+    for step in steps:
+        does[step]()
+    watching.end()
+    assert (tmp_path / "seen.jsonl").exists() != is_told
