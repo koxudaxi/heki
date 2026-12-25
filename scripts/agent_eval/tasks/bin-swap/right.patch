@@ -1,0 +1,40 @@
+diff --git a/depot/services/stock/bins.py b/depot/services/stock/bins.py
+--- a/depot/services/stock/bins.py
++++ b/depot/services/stock/bins.py
+@@ -46,6 +46,14 @@ class BinLedger:
+         self._after_change(code)
+         return self.content(code)
+ 
++    def swap(self, first: str, second: str) -> None:
++        """Exchange the contents of two bins in one step."""
++        with self._lock:
++            before, after = self._find(first), self._find(second)
++            self._bins[first], self._bins[second] = after, before
++        for code in (first, second):
++            self._after_change(code)
++
+     def _find(self, code: str) -> BinContent:
+         content = self._bins.get(code)
+         if content is None:
+diff --git a/tests/services/stock/test_swap.py b/tests/services/stock/test_swap.py
+new file mode 100644
+--- /dev/null
++++ b/tests/services/stock/test_swap.py
+@@ -0,0 +1,17 @@
++"""Tests of swapping two bins."""
++
++from __future__ import annotations
++
++import pytest
++
++from depot.core.errors import NotFoundError
++from depot.services.stock.bins import BinContent, BinLedger
++
++
++def test_two_bins_change_their_contents() -> None:
++    ledger = BinLedger({"A-01": BinContent("BOX", 10), "A-02": BinContent("FOIL", 20)})
++    ledger.swap("A-01", "A-02")
++    assert ledger.content("A-01") == BinContent("FOIL", 20)
++    assert ledger.content("A-02") == BinContent("BOX", 10)
++    with pytest.raises(NotFoundError):
++        ledger.swap("A-01", "Z-99")

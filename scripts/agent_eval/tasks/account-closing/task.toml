@@ -1,0 +1,3 @@
+fails = ["faults"]
+faults = ["status-outside-lifecycle", "test_faults"]
+heki = ["MUT201"]

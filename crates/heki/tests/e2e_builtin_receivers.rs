@@ -531,6 +531,10 @@ def a_future(field: Field) -> None:
     POOL.submit(make_memo).result().bump(field)  # write
 
 
+def a_future_of_any_pool(field: Field, pool: concurrent.futures.Executor) -> None:
+    pool.submit(make_memo).result().bump(field)  # write
+
+
 async def an_asyncio_future(field: Field) -> None:
     future = asyncio.get_running_loop().run_in_executor(None, make_memo)
     await future

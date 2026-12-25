@@ -1,0 +1,3 @@
+fails = ["faults"]
+faults = ["calculation-not-pure", "test_faults"]
+heki = ["EFF201"]

@@ -1,0 +1,47 @@
+diff --git a/depot/services/sales/notices.py b/depot/services/sales/notices.py
+--- a/depot/services/sales/notices.py
++++ b/depot/services/sales/notices.py
+@@ -2,6 +2,7 @@
+ 
+ from __future__ import annotations
+ 
++from depot.api.sales.presenters import public_number
+ from depot.models.logistics.shipment import Shipment
+ from depot.models.sales.order import Order
+ 
+@@ -13,7 +14,7 @@ def dispatch_notice(order: Order, shipment: Shipment) -> str:
+     lines = [
+         f"Dear {order.customer.name},",
+         "",
+-        f"your order {order.serial} left our warehouse on {shipment.ships_on:%d %B %Y}",
++        f"your order {public_number(order)} left our warehouse on {shipment.ships_on:%d %B %Y}",
+         f"in {parcels} {noun}.",
+         "",
+         *(f"  {line.quantity} x {line.title}" for line in order.lines),
+@@ -28,7 +29,7 @@ def cancellation_notice(order: Order, reason: str) -> str:
+     lines = [
+         f"Dear {order.customer.name},",
+         "",
+-        f"we have cancelled your order {order.serial}: {reason}.",
++        f"we have cancelled your order {public_number(order)}: {reason}.",
+         "",
+         "Your depot team",
+     ]
+diff --git a/tests/services/sales/test_notice_numbers.py b/tests/services/sales/test_notice_numbers.py
+new file mode 100644
+--- /dev/null
++++ b/tests/services/sales/test_notice_numbers.py
+@@ -0,0 +1,13 @@
++"""Tests of the order number in the mails."""
++
++from __future__ import annotations
++
++from depot.services.sales.notices import cancellation_notice, dispatch_notice
++from tests.builders import Builder
++
++
++def test_the_mails_have_the_public_number(build: Builder) -> None:
++    order = build.order(build.customer(country="FR"))
++    number = f"FR-2026-{order.serial:06d}"
++    assert f"your order {number} left" in dispatch_notice(order, build.shipment(order))
++    assert f"cancelled your order {number}:" in cancellation_notice(order, "sold out")

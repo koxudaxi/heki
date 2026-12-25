@@ -7326,6 +7326,48 @@ fn steps_validators_of_a_model() -> Vec<Step> {
     ]
 }
 
+/// Whether a call that validates a dict leaves it as it is: what the validators and the methods of a
+/// model of another module say, and of the subclasses a third one defines.
+fn steps_input_of_a_model() -> Vec<Step> {
+    const MODEL: &str =
+        "from pydantic import BaseModel\n\n\nclass Open(BaseModel):\n    wait: bool = False\n";
+    const BELOW: &str = "from pydantic import model_validator\n\nfrom pkg.valinp_model import Open\n\n\nclass Below(Open):\n    @model_validator(mode=\"before\")\n    @classmethod\n    def fill(cls, data):\n        return data\n";
+    const USE: &str = "import requests\n\nfrom pkg.valinp_model import Open\n\n\ndef fetch(wait):\n    if wait:\n        requests.get(\"https://example.com\", timeout=5)\n\n\nasync def of_any_class(kind: type[Open]):\n    options = {\"wait\": False}\n    kind.parse_obj(options)\n    fetch(**options)\n";
+    let no_validator = BELOW.replace("    @model_validator(mode=\"before\")\n", "");
+    let own_method = no_validator.replace("def fill", "def model_validate");
+    let shadowed = MODEL.replace("wait: bool = False", "parse_obj = staticmethod(dict)");
+    const ANY: Reported = &[(14, "EFF101 [heuristic]")];
+    let is = |label, path, text: &str, reported| {
+        Step::new(label, vec![save(path, text)]).reported("pkg/valinp_use.py", reported)
+    };
+    vec![
+        Step::new(
+            "a subclass validates the dict first",
+            vec![
+                Action::Create("pkg/valinp_model.py", MODEL.to_owned()),
+                Action::Create("pkg/valinp_below.py", BELOW.to_owned()),
+                Action::Create("pkg/valinp_use.py", USE.to_owned()),
+            ],
+        )
+        .reported("pkg/valinp_use.py", ANY),
+        is("it does not", "pkg/valinp_below.py", &no_validator, &[]),
+        is(
+            "it has its own method",
+            "pkg/valinp_below.py",
+            &own_method,
+            ANY,
+        ),
+        is("it has none", "pkg/valinp_below.py", &no_validator, &[]),
+        is(
+            "the model binds the name",
+            "pkg/valinp_model.py",
+            &shadowed,
+            ANY,
+        ),
+        is("it does not any more", "pkg/valinp_model.py", MODEL, &[]),
+    ]
+}
+
 /// Whether a function of another module gives batches (`ReturnFact::batches`).
 fn steps_helper_gives_batches() -> Vec<Step> {
     const BATCHES: &str = "def chunked(items, size):\n    for i in range(0, len(items), size):\n        yield items[i : i + size]\n";
@@ -22603,6 +22645,7 @@ sessions!(editing, Session::start, {
     decorator_runs_the_function: steps_decorator_runs_the_function,
     decorator_name_bound_in_a_class: steps_decorator_name_bound_in_a_class,
     validators_of_a_model: steps_validators_of_a_model,
+    input_of_a_model: steps_input_of_a_model,
     helper_gives_batches: steps_helper_gives_batches,
     library_client_decorated: steps_library_client_decorated,
     library_client_mounted: steps_library_client_mounted,
@@ -26225,7 +26268,7 @@ fn lsp_diagnostics_equal_a_full_check_through_writes_a_helper_of_another_file_ha
 // A class call target, met by `model_construct` / `model_validate` calls on a model of another
 // module: whether the call builds the class comes from the class's bases there (the catalog's
 // `builds_receiver` of `pydantic.BaseModel`'s methods) and from a method a project base may
-// define over them.
+// define over them, or over the one they call (`parse_raw`, by `model_validate`).
 const BUILDERS_CONFIG: &str = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT204\"]\n\n[[tool.heki.call-owners]]\nname = \"maps\"\ntargets = [\"pkg.models.DataType\"]\n";
 const BUILDERS_MODEL: &str =
     "from pydantic import BaseModel\n\n\nclass DataType(BaseModel):\n    is_dict: bool = False\n";
@@ -26236,6 +26279,8 @@ const BUILDERS_OWN: &str = "from pydantic import BaseModel\n\n\nclass Base(BaseM
 const BUILDERS_ON_BASE: &str =
     "from pkg.base import Base\n\n\nclass DataType(Base):\n    is_dict: bool = False\n";
 const BUILDERS_USE: &str = "from pkg.models import DataType\n\n\ndef construct():\n    return DataType.model_construct(is_dict=True)\n\n\ndef validate():\n    return DataType.model_validate({\"is_dict\": True})\n";
+const PARSES_USE: &str =
+    "from pkg.models import DataType\n\n\ndef parse(text):\n    return DataType.parse_raw(text)\n";
 
 #[test]
 fn lsp_diagnostics_equal_a_full_check_through_builders_of_a_library_base() {
@@ -26244,9 +26289,10 @@ fn lsp_diagnostics_equal_a_full_check_through_builders_of_a_library_base() {
         ("pkg/models.py", BUILDERS_MODEL.to_owned()),
         ("pkg/base.py", BUILDERS_BASE.to_owned()),
         ("pkg/use.py", BUILDERS_USE.to_owned()),
+        ("pkg/parse.py", PARSES_USE.to_owned()),
     ];
     let mut s = Session::start_with("lsp_oracle_builders", BUILDERS_CONFIG, files, false);
-    let reported: &[(&str, &str)] = &[("pkg/use.py", "MUT204")];
+    let reported: &[(&str, &str)] = &[("pkg/use.py", "MUT204"), ("pkg/parse.py", "MUT204")];
     let steps = [
         Step::new("initial index", Vec::new()).present(reported),
         Step::new(
@@ -26276,6 +26322,80 @@ fn lsp_diagnostics_equal_a_full_check_through_builders_of_a_library_base() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
     s.lsp.stop(true);
+}
+
+// ----------------------------------------------------- models a pool builds (session)
+
+// A model whose class a helper of another module hands to a pool: its validators run there, for a
+// contract on what they do, and no code calls them, for a contract on their callers, until the
+// helper hands over the validator itself.
+const POOL_CONFIG: &str = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"net\"\nscopes = [\"pkg.core.reads\"]\nforbid-calls = [\"requests.get\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"private\"\nscopes = [\"pkg.core.calls\"]\nforbid-calls = [\"pkg.models.User._check\"]\n";
+const POOL_MODEL: &str = "import requests\nfrom pydantic import BaseModel, field_validator\n\n\nclass User(BaseModel):\n    email: str = \"\"\n\n    @field_validator(\"email\")\n    @classmethod\n    def _check(cls, value: str) -> str:\n        requests.get(value)\n        return value\n";
+const POOL_BUILDS: &str = "from concurrent.futures import ThreadPoolExecutor\n\nfrom pkg.models import User\n\n\ndef run(pool: ThreadPoolExecutor, row):\n    return pool.submit(User, email=row)\n";
+const POOL_CORE: &str = "from pkg.helper import run\n\n\ndef reads(pool, row):\n    return run(pool, row)\n\n\ndef calls(pool, row):\n    return run(pool, row)\n";
+
+#[test]
+fn lsp_diagnostics_equal_a_full_check_through_a_model_a_pool_builds() {
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/models.py", POOL_MODEL.to_owned()),
+        ("pkg/helper.py", POOL_BUILDS.to_owned()),
+        ("pkg/core.py", POOL_CORE.to_owned()),
+    ];
+    let s = Session::start_with("lsp_oracle_pool_models", POOL_CONFIG, files, false);
+    let runs: Reported = &[(5, "EFF201")];
+    let both: Reported = &[(5, "EFF201"), (9, "EFF201")];
+    let steps = [
+        Step::new("initial index", Vec::new()).reported("pkg/core.py", runs),
+        Step::new(
+            "the helper hands the pool the validator by name",
+            vec![save(
+                "pkg/helper.py",
+                &POOL_BUILDS.replace("submit(User, email=row)", "submit(User._check, row)"),
+            )],
+        )
+        .reported("pkg/core.py", both),
+        Step::new(
+            "it hands over the class again",
+            vec![save("pkg/helper.py", POOL_BUILDS)],
+        )
+        .reported("pkg/core.py", runs),
+        Step::new(
+            "the method validates nothing any more",
+            vec![save(
+                "pkg/models.py",
+                &POOL_MODEL.replace("    @field_validator(\"email\")\n", ""),
+            )],
+        )
+        .reported("pkg/core.py", &[]),
+        Step::new(
+            "it validates again",
+            vec![save("pkg/models.py", POOL_MODEL)],
+        )
+        .reported("pkg/core.py", runs),
+        Step::new(
+            "the helper hands the pool the method that reads a file",
+            vec![save(
+                "pkg/helper.py",
+                &POOL_BUILDS.replace("submit(User, email=row)", "submit(User.parse_file, row)"),
+            )],
+        )
+        .reported("pkg/core.py", runs),
+        Step::new(
+            "the model defines the method that one calls",
+            vec![save(
+                "pkg/models.py",
+                &format!("{POOL_MODEL}\n    @classmethod\n    def parse_obj(cls, obj):\n        return KEPT[cls]\n"),
+            )],
+        )
+        .reported("pkg/core.py", &[]),
+        Step::new(
+            "the library's own builds the model again",
+            vec![save("pkg/models.py", POOL_MODEL)],
+        )
+        .reported("pkg/core.py", runs),
+    ];
+    run_steps(s, &steps);
 }
 
 // ------------------------------------------- accesses through protocols a contract names
