@@ -1058,9 +1058,10 @@ mod loop_resets;
 pub(crate) mod never_iterated;
 mod outside;
 mod param_changes;
-mod path_held;
+pub(crate) mod path_held;
 mod purity;
 pub(crate) mod recursion_handlers;
+pub(crate) mod relation_queries;
 mod retried_effects;
 mod round_trips;
 mod set_order_output;
@@ -1206,16 +1207,6 @@ pub(crate) fn eff124(
     out: &mut Vec<Diagnostic>,
 ) {
     retried_effects::run(cx, unit, out);
-}
-
-/// `EFF125` (opt-in): a path renamed, replaced or deleted while a handle of the function holds
-/// it open, which Windows refuses.
-pub(crate) fn eff125(
-    cx: &CheckContext<'_>,
-    unit: &crate::UnitRun<'_, '_>,
-    out: &mut Vec<Diagnostic>,
-) {
-    path_held::run(cx, unit, out);
 }
 
 /// The parts of one parsed `[[tool.heki.effect-boundaries]]` contract that its allowing keys
