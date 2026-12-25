@@ -459,3 +459,24 @@ fn a_run_that_leaves_files_out_keeps_a_base_of_its_own() {
         assert_eq!(ways, ["hit", "base hit"]);
     }
 }
+
+/// Two files of one module, whose equal functions have one key: the reports of a contract in them
+/// do not move with an edit of one, in the run or in its base.
+#[test]
+fn two_files_of_one_module_are_judged_again_in_the_run_and_the_base() {
+    let r = Repo::new("one_module");
+    r.write("pkg/store/__init__.py", STORE);
+    r.commit();
+    let with_lines = |lines: &str| STORE.replace("    store.", &format!("{lines}    store."));
+    r.write("pkg/store.py", &with_lines("    print(1)\n"));
+    let ((_, out, err), ways) = r.since(&[]);
+    assert!(is_warm(&ways[1]), "{ways:?}");
+    assert!(out.contains("pkg/store.py:8:5: MUT201"), "{out}{err}");
+    let (_, ways) = r.since(&[]);
+    assert_eq!(ways, ["hit", "base hit"]);
+
+    r.write("pkg/store.py", &with_lines("    print(1)\n    print(2)\n"));
+    let ((_, out, _), ways) = r.since(&[]);
+    assert!(ways[0].starts_with("warm ("), "{ways:?}");
+    assert!(out.contains("pkg/store.py:9:5: MUT201"), "{out}");
+}

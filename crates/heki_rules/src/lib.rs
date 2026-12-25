@@ -1929,8 +1929,8 @@ impl ProjectShared {
     /// the index of this state but for where they are in its text (`relocation`): its reports
     /// with their places in the file moved, its import graph and walks, which hold no place, and
     /// the other tables made again over `index` ([`Self::restored`]). None when it was not
-    /// judged, a rule's configuration is invalid, or a report holds an offset of the file that
-    /// `relocation` does not.
+    /// judged, a rule's configuration is invalid, another file defines the module too
+    /// ([`ProjectIndex::shares_module`]), or `relocation` lacks an offset a report holds.
     #[allow(clippy::too_many_arguments)] // `Self::restored`'s, and what moves.
     pub fn relocate(
         &self,
@@ -1942,11 +1942,11 @@ impl ProjectShared {
         selection: &RuleSelection,
         extras: &CheckExtras<'_>,
     ) -> Option<Self> {
-        let to = |span| relocation.span(span);
+        (!index.shares_module(path)).then_some(())?;
         let moved = |reports: &Result<FxHashMap<PathBuf, Vec<Diagnostic>>, RuleConfigError>| {
             let mut by_file = reports.as_ref().ok()?.clone();
             for d in by_file.values_mut().flatten() {
-                d.relocate(path, &to)?;
+                d.relocate(path, &|span| relocation.span(span))?;
             }
             Some(by_file)
         };
