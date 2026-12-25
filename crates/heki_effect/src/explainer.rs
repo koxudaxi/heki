@@ -5,24 +5,24 @@ use crate::{CallHop, CallSite, CallTarget, DeclKeys, FileSummary, FuncKey, Proje
 use heki_ast::Span;
 use heki_ir::walk::SharedMemo;
 use heki_kb::ExecEffectKind;
-use rustc_hash::{FxHashMap, FxHashSet};
-use std::iter::once;
+use rustc_hash::FxHashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 type FileSites = FxHashMap<(FuncKey, Span), Vec<usize>>;
-/// Whether a call is made on some returns only, and its gaps.
-type HopStep = (bool, Arc<[MustGap]>);
 
 /// Why must-facts do not hold for heuristic reports: each file's call sites, the gaps of each
-/// call, and the steps of each rest of a chain below a report's own call are found once and
-/// shared across the reports of every check.
+/// call, and those along each rest of a chain below a report's own call are found once and shared
+/// across the reports of every check.
 pub struct MustExplainer<'i> {
     index: &'i ProjectIndex,
     sites: Mutex<FxHashMap<PathBuf, Arc<FileSites>>>,
     gaps: SharedMemo<(usize, ExecEffectKind), Arc<[MustGap]>, DeclKeys>,
-    steps: SharedMemo<(Vec<CallHop>, ExecEffectKind), Arc<[HopStep]>, DeclKeys>,
+    /// The answers of [`Self::gaps_below`], by the digest of the hops: a copy of the hops would hold
+    /// one long chain again for each function calling into it.
+    below: SharedMemo<(u64, ExecEffectKind), Arc<[HopGap]>, DeclKeys>,
 }
 
 fn lock_unpoisoned<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -35,7 +35,7 @@ impl<'i> MustExplainer<'i> {
             index,
             sites: Mutex::default(),
             gaps: SharedMemo::new(),
-            steps: SharedMemo::new(),
+            below: SharedMemo::new(),
         }
     }
 
@@ -86,22 +86,31 @@ impl<'i> MustExplainer<'i> {
         })
     }
 
-    /// The step at each of `hops`, those of a chain past its first, up to the first in a caller
-    /// that makes `e` on every return whichever way it takes, or whose call the index has not.
-    fn steps_of(&self, hops: &[CallHop], e: ExecEffectKind) -> Arc<[HopStep]> {
-        self.steps.ask(self.index, (hops.to_vec(), e), || {
+    /// The gaps along `hops`, those of a chain past its first, the deepest first: up to the hop in a
+    /// caller that makes `e` on every return whichever way it takes, or whose call the index has
+    /// not.
+    fn gaps_below(&self, hops: &[CallHop], e: ExecEffectKind) -> Arc<[HopGap]> {
+        let mut digest = DefaultHasher::new();
+        hops.hash(&mut digest);
+        self.below.ask(self.index, (digest.finish(), e), || {
             let step = |hop: &CallHop| {
                 let caller = self.index.summary(&hop.caller);
                 let must = caller.and_then(|c| c.must_exec.as_deref()?.chain(e));
                 let site = must.is_none().then(|| self.site_of(hop)).flatten()?;
-                let gaps = self.site_gaps(&hop.path, site, e);
-                Some((!site.made_on_every_return(e), gaps))
+                let sometimes = !site.made_on_every_return(e);
+                Some((sometimes, self.site_gaps(&hop.path, site, e)))
             };
-            hops.iter().map_while(step).collect()
+            let steps: Vec<_> = hops.iter().map_while(step).collect();
+            let mut told = Vec::new();
+            for (i, (sometimes, gaps)) in steps.iter().enumerate().rev() {
+                tell(&mut told, i + 1, *sometimes, gaps, hops.get(i + 1));
+            }
+            told.into()
         })
     }
 
-    /// Gaps along `chain` explaining why `site` in `path` has not established `e` on every return.
+    /// Gaps along `chain`, whose first hop is the call `site` in `path`, explaining why `site` has
+    /// not established `e` on every return.
     pub fn gaps_along(
         &self,
         path: &Path,
@@ -109,48 +118,35 @@ impl<'i> MustExplainer<'i> {
         e: ExecEffectKind,
         chain: &[CallHop],
     ) -> Vec<HopGap> {
-        let Some((_, below)) = chain.split_first() else {
-            return Vec::new();
-        };
-        let mut out: Vec<HopGap> = Vec::new();
-        let mut entered_gaps: Vec<(usize, usize)> = Vec::new();
-        let own = (false, self.site_gaps(path, site, e));
-        let below = self.steps_of(below, e);
-        for (hop, (not_on_every_return, gaps)) in once(&own).chain(&*below).enumerate() {
-            if *not_on_every_return {
-                out.push(HopGap {
-                    hop,
-                    gap: MustGap::NotOnEveryReturn,
-                });
-            }
-            let entered = chain.get(hop + 1).map(|h| &h.caller);
-            for gap in gaps.iter() {
-                if matches!(gap, MustGap::WithoutTheFact(k) if Some(k) == entered) {
-                    entered_gaps.push((hop, out.len()));
-                }
-                out.push(HopGap {
-                    hop,
-                    gap: gap.clone(),
-                });
-            }
-        }
-        let deepest = out.last().map_or(0, |g| g.hop);
-        let replaced: FxHashSet<usize> = entered_gaps
-            .into_iter()
-            .filter(|&(hop, _)| deepest > hop)
-            .map(|(_, i)| i)
-            .collect();
-        let unlocked_at = (out.iter())
-            .filter(|g| g.gap == MustGap::UnlockedLibraryType)
-            .map(|g| g.hop)
-            .max();
-        out.into_iter()
-            .enumerate()
-            .filter(|(i, g)| {
-                !replaced.contains(i)
-                    && (g.gap != MustGap::UnlockedLibraryType || Some(g.hop) == unlocked_at)
-            })
-            .map(|(_, g)| g)
-            .collect()
+        debug_assert!(!chain.is_empty());
+        let rest = chain.get(1..).unwrap_or_default();
+        let mut told = self.gaps_below(rest, e).to_vec();
+        let gaps = self.site_gaps(path, site, e);
+        tell(&mut told, 0, false, &gaps, rest.first());
+        told.reverse();
+        told
     }
+}
+
+/// Add what the call at the hop `hop` of a chain tells to `told`, the gaps below it with the
+/// deepest first: `gaps`, and whether the call is made on some returns only (`sometimes`). That
+/// the target of the next hop, `entered`, lacks the fact says nothing more once a gap below says
+/// why, and a library type nothing pins is told where it is deepest.
+fn tell(
+    told: &mut Vec<HopGap>,
+    hop: usize,
+    sometimes: bool,
+    gaps: &[MustGap],
+    entered: Option<&CallHop>,
+) {
+    let unlocked = |gap: &MustGap| *gap == MustGap::UnlockedLibraryType;
+    let explained = !told.is_empty();
+    let unlocked_below = gaps.iter().any(unlocked) && told.iter().any(|g| unlocked(&g.gap));
+    let repeats = |gap: &MustGap| match gap {
+        MustGap::WithoutTheFact(func) => explained && entered.is_some_and(|h| h.caller == *func),
+        gap => unlocked_below && unlocked(gap),
+    };
+    let here = gaps.iter().rev().filter(|gap| !repeats(gap)).cloned();
+    let own = sometimes.then_some(MustGap::NotOnEveryReturn);
+    told.extend(here.chain(own).map(|gap| HopGap { hop, gap }));
 }
