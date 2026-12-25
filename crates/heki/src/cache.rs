@@ -366,8 +366,7 @@ fn digest_of(parts: &[Vec<u8>]) -> blake3::Hash {
     hasher.finalize()
 }
 
-/// The digest of an analyzed file: its path, module, and content, and how its imports may name the
-/// root.
+/// The digest of an analyzed file: its path, module, content, and how imports may name the root.
 fn file_digest(file: &ProjectFile<()>, root_package: &blake3::Hash) -> blake3::Hash {
     // Equal paths write the same, however each is spelled: on Windows, Git separates the
     // directories of a file the disk no longer has by `/`.
@@ -1815,6 +1814,7 @@ mod tests {
                 module_name: "pkg.store".to_owned(),
                 is_package: false,
                 root_package: None,
+                found_first: None,
                 test_module: false,
                 source: String::new(),
                 analysis: (),

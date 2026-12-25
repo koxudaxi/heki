@@ -28,7 +28,7 @@ use heki_ir::ModuleIr;
 use heki_kb::{EcosystemPatch, EffectiveEcosystemKb, EffectiveSoundnessKb, KbError};
 use heki_semantic::SemanticModel;
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use thiserror::Error;
@@ -47,7 +47,10 @@ pub use left_out::{
 };
 use names::modules_of;
 use places::{RulesRead, place_in, restored_files};
-pub use {places::own_path, settings::Settings};
+pub use {
+    places::{module_of, own_path, unread_module},
+    settings::Settings,
+};
 
 /// Directories skipped during discovery unless `exclude` replaces this list (Ruff-style).
 pub const DEFAULT_EXCLUDE: &[&str] = &[
@@ -152,6 +155,8 @@ pub struct ProjectFile<T> {
     pub is_package: bool,
     /// [`ModuleLayout::root_package`] of the project.
     pub root_package: Option<Arc<RootPackage>>,
+    /// The names the file's imports may find another file by ([`ModuleLayout::found_first`]).
+    pub found_first: Option<Arc<BTreeSet<String>>>,
     /// [`heki_effect::code_kind::is_test_module`] of the file under the project's pytest settings.
     pub test_module: bool,
     pub source: String,
@@ -184,6 +189,7 @@ impl<T> ProjectFile<T> {
             module_name: self.module_name,
             is_package: self.is_package,
             root_package: self.root_package,
+            found_first: self.found_first,
             test_module: self.test_module,
             source: self.source,
             analysis: map(self.analysis),
@@ -199,6 +205,7 @@ impl<T> ProjectFile<T> {
             source: &self.source,
             is_package: self.is_package,
             root_package: self.root_package.clone(),
+            found_first: self.found_first.clone(),
             test_module: self.test_module,
             content_hash: String::new(),
             semantic: &module.semantic,
@@ -939,6 +946,7 @@ impl ProjectFile<()> {
         Self {
             path: display_path(path),
             test_module: heki_effect::code_kind::is_test_module(&rel, tests),
+            found_first: layout.found_first_by(&rel),
             rel,
             module_name,
             is_package,
@@ -966,36 +974,6 @@ impl ProjectFile<()> {
             comments: parsed.comment_spans(),
             blocks,
         }))
-    }
-}
-
-/// The project-relative POSIX path of the file at `path`, the module it defines, and whether
-/// that module is a package.
-fn module_identity(path: &Path, root: &Path, layout: &ModuleLayout) -> (String, String, bool) {
-    let rel = rel_posix(path, root);
-    let (module_name, is_package) = module_of(&rel, path, layout);
-    (rel, module_name, is_package)
-}
-
-/// The module the file at `path`, `rel` below the project root, defines under `layout`, and
-/// whether it is a package. A file outside a module layout defines the module of its stem.
-pub fn module_of(rel: &str, path: &Path, layout: &ModuleLayout) -> (String, bool) {
-    layout.module_name(Path::new(rel)).unwrap_or_else(|| {
-        let stem = path
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        (stem, false)
-    })
-}
-
-/// The file at `path` that heki could not read or parse, as the module it would define.
-pub fn unread_module(path: &Path, root: &Path, layout: &ModuleLayout) -> UnreadModule {
-    let (_, module_name, is_package) = module_identity(path, root, layout);
-    UnreadModule {
-        path: display_path(path),
-        module_name,
-        is_package,
     }
 }
 
@@ -1341,6 +1319,7 @@ impl ProjectSources {
             }));
             found.sort_by(|a, b| a.path.cmp(&b.path));
         }
+        env.layout.found_first = env.layout.found_first_in(found.iter().map(|f| &*f.rel));
         let results: Vec<Result<ProjectFile<()>, FileError>> = par::each(found, |f| {
             let path = f.path;
             let source = match overrides.and_then(|o| o.get(&display_path(&path))) {

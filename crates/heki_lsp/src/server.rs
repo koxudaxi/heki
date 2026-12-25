@@ -33,7 +33,7 @@ use crate::watch::{
 };
 use heki_ast::LineIndex;
 use heki_diagnostics::Diagnostic;
-use heki_effect::{ModuleLayout, ProjectTree};
+use heki_effect::ProjectTree;
 use heki_env::Explain as _;
 use heki_rules::project::{
     Facts, FileError, IGNORE_FILES, ProjectOptions, canonical, find_root, own_path,
@@ -253,7 +253,7 @@ impl Folder {
     fn layout_changed(&self, deleted: &FxHashSet<PathBuf>) -> bool {
         self.workspace.as_ref().is_some_and(|ws| {
             let tree = ProjectTree::without(deleted.iter().cloned());
-            ModuleLayout::detect_in(&ws.env.root, &ws.env.cfg, &tree) != ws.env.layout
+            ws.layout_switched(&tree)
         })
     }
 }
@@ -904,10 +904,12 @@ impl State {
     }
 
     /// Load the folders again whose contract tables stand for other contracts since the edits
-    /// of an analysis ([`Workspace::contracts_moved`]), adding to what it publishes.
+    /// of an analysis ([`Workspace::contracts_moved`]), or whose imports find other files
+    /// ([`Workspace::found_first_moved`]), adding to what it publishes.
     fn load_moved_contracts(&mut self, (pubs, errors): &mut (Vec<Publish>, Vec<Log>)) {
         for i in 0..self.folders.len() {
-            if (self.folders[i].workspace.as_ref()).is_some_and(Workspace::contracts_moved) {
+            let moved = |ws: &mut Workspace| ws.found_first_moved() || ws.contracts_moved();
+            if self.folders[i].workspace.as_mut().is_some_and(moved) {
                 let (p, e, _) = self.load(i);
                 pubs.extend(p);
                 errors.extend(e);

@@ -1333,6 +1333,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 source: &src,
                 is_package: false,
                 root_package: None,
+                found_first: None,
                 test_module: false,
                 content_hash: String::new(),
                 semantic: &model,

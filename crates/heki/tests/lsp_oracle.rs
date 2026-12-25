@@ -23073,6 +23073,31 @@ fn steps_src_layout() -> Vec<Step> {
     ]
 }
 
+/// A script follows its import into the source root until a module of the name is beside it, and
+/// again once that is gone.
+fn steps_found_first() -> Vec<Step> {
+    let run = "from pkg.util import wait\n\n\nasync def call():\n    wait()\n";
+    let quiet = "def wait():\n    pass\n";
+    vec![
+        Step::new(
+            "a script imports the module of the source root",
+            vec![Action::Write("scripts/run.py", run.to_owned())],
+        )
+        .present(&[("scripts/run.py", "EFF101")]),
+        Step::new(
+            "a module of the name beside the script",
+            vec![Action::Write("scripts/pkg/util.py", quiet.to_owned())],
+        )
+        .present(&[("caller.py", "EFF101")])
+        .absent(&[("scripts/run.py", "EFF101")]),
+        Step::new(
+            "the module beside the script is gone",
+            vec![Action::Delete("scripts/pkg/util.py")],
+        )
+        .present(&[("scripts/run.py", "EFF101")]),
+    ]
+}
+
 /// The source roots besides `src/`: detected ones change with their package markers and the
 /// project's name, and `src` replaces them.
 fn steps_source_roots() -> Vec<Step> {
@@ -23256,6 +23281,7 @@ sessions!(layout, Session::start_layout, {
     moved_lines: steps_moved_lines,
     discarded_buffer: steps_discarded_buffer,
     src_layout: steps_src_layout,
+    found_first: steps_found_first,
     source_roots: steps_source_roots,
     ignore_files: steps_ignore_files,
     forwarded_generator: steps_forwarded_generator,

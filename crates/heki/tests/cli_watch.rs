@@ -870,6 +870,28 @@ fn watch_reloads_when_src_becomes_a_package() {
 }
 
 #[test]
+fn watch_reloads_when_a_module_comes_beside_a_script() {
+    let p = Project::new("watch_found_first");
+    p.write(
+        "src/util.py",
+        "import time\n\n\ndef wait():\n    time.sleep(1)\n",
+    )
+    .write(
+        "scripts/run.py",
+        "from util import wait\n\n\nasync def call():\n    wait()\n",
+    );
+    let (child, rx) = spawn_watch(&p, &["--output-format", "concise"], "2");
+    wait_for(&rx, "[heki watch] 1 diagnostic(s) in 2 file(s)");
+    // Python finds this one for the script.
+    p.write("scripts/util.py", "def wait():\n    pass\n");
+    wait_for(&rx, "[heki watch] 0 diagnostic(s) in 3 file(s)");
+    std::fs::remove_file(p.dir.join("scripts/util.py")).unwrap();
+    wait_for(&rx, "[heki watch] 1 diagnostic(s) in 2 file(s)");
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+}
+
+#[test]
 fn watch_compares_with_the_ratchet_baseline_like_check() {
     let p = Project::new("watch_baseline");
     let blocking = "import time\n\n\nasync def handler():\n    time.sleep(1)\n";

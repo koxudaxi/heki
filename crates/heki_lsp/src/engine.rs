@@ -131,7 +131,6 @@ struct FileMeta {
     text_digest: Option<u64>,
 }
 
-/// The digest [`FileMeta::text_digest`] keeps of a file's text.
 /// The digest of `places` ([`shown_places`]) that [`FileMeta`] compares.
 fn places_digest(places: &[SitePlace]) -> u64 {
     let mut hasher = std::hash::DefaultHasher::new();
@@ -448,6 +447,8 @@ pub struct Workspace {
     walked: Vec<PathBuf>,
     exclude: ExcludeSet,
     files: BTreeMap<PathBuf, FileMeta>,
+    /// A file came or went since [`Self::found_first_moved`] looked.
+    files_moved: bool,
     index: ProjectIndex,
     /// Declarations of every indexed module (both passes), updated in place by edits.
     decls: DeclPasses,
@@ -833,6 +834,7 @@ impl Workspace {
                 walked: opts.paths.to_vec(),
                 exclude,
                 files,
+                files_moved: false,
                 index,
                 decls,
                 project_shared,
@@ -943,6 +945,7 @@ impl Workspace {
             walked: paths.to_vec(),
             exclude,
             files,
+            files_moved: false,
             index,
             decls,
             project_shared: ProjectShared::default(),
@@ -1217,18 +1220,6 @@ impl Workspace {
     /// The paths discovery walks.
     pub fn walked(&self) -> &[PathBuf] {
         &self.walked
-    }
-
-    /// Each file of the workspace with the module it defines, and whether it was read and
-    /// parsed.
-    pub fn modules(&self) -> impl Iterator<Item = (&Path, &str, bool)> {
-        (self.files.iter()).map(|(path, meta)| {
-            (
-                path.as_path(),
-                meta.module_name.as_str(),
-                meta.text_digest.is_some(),
-            )
-        })
     }
 
     /// The Ratchet baseline file the diagnostics are compared with: a change of it changes them
@@ -1862,6 +1853,7 @@ impl Workspace {
         );
         let shown = &self.files[&parsed.path].shown_places;
         let moved = (before.as_ref()).is_none_or(|b| b.shown_places != *shown);
+        self.files_moved |= before.is_none();
         let examples_moved = before.map_or(0, |b| b.example_digest) != example_digest;
         self.stats.indexed_files = self.index.files.len();
         let update = &out.0;
@@ -2606,6 +2598,7 @@ impl Workspace {
         self.check_reads.remove(path);
         self.check_failures.remove(path);
         self.unknown_reads.remove(path);
+        self.files_moved = true;
         let named_examples = self.files.get(path).is_some_and(|m| m.example_digest != 0);
         let module_name = match &unread {
             Some(m) => {

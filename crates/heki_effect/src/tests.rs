@@ -43,6 +43,7 @@ fn input(b: &Built) -> ModuleInput<'_> {
         source: "",
         is_package: b.is_package,
         root_package: None,
+        found_first: None,
         test_module: false,
         content_hash: b.hash.clone(),
         semantic: &b.semantic,
@@ -1383,8 +1384,6 @@ fn module_names_and_relative_imports() {
         let layout = ModuleLayout {
             source_roots: roots.iter().map(|r| (*r).to_owned()).collect(),
             member_packages: vec!["packages/b/beta".to_owned()],
-            root_package: None,
-            build_script: false,
             ..ModuleLayout::default()
         };
         layout.module_name(Path::new(p))
@@ -2134,6 +2133,7 @@ fn py_implementation_takes_precedence_over_sibling_pyi_stub() {
         source: "",
         is_package: false,
         root_package: None,
+        found_first: None,
         test_module: false,
         content_hash: String::new(),
         semantic: &stub_sem,

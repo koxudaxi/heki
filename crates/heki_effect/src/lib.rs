@@ -136,7 +136,7 @@ pub use resolver::{
     ProjectDecls, ProjectTree, PublicMembers, PublicModule, ReadOnlyAttr, ReadOnlyKind,
     RequestedBy, RestoredBy, StrConstant, StrValue, TestBinding, TestRun, TypeCtx, UnsetPath, Val,
     WriteHook, aliases_of, detect_source_roots, func_qualname, is_source_dir, module_name_for_path,
-    module_prefix, resolve_relative_module, self_aliases,
+    module_precedence, module_prefix, resolve_relative_module, self_aliases,
 };
 pub use runner::Runner;
 pub use summary::BLOCKING_EFFECTS;
@@ -150,7 +150,7 @@ use heki_semantic::SemanticModel;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
@@ -4791,6 +4791,9 @@ pub struct ModuleInput<'a> {
     pub is_package: bool,
     /// [`ModuleLayout::root_package`] of the project.
     pub root_package: Option<Arc<resolver::RootPackage>>,
+    /// The full names the file's imports may find another file by than heki
+    /// ([`ModuleLayout::found_first`]).
+    pub found_first: Option<Arc<BTreeSet<String>>>,
     /// [`code_kind::is_test_module`] of the module's file: pytest runs it, production code
     /// never imports it.
     pub test_module: bool,
@@ -4864,15 +4867,6 @@ const _: () = {
 /// True for `.pyi` typing stubs (prefer the sibling `.py` implementation when both exist).
 pub fn is_stub(path: &Path) -> bool {
     path.extension().is_some_and(|e| e == "pyi")
-}
-
-/// Which of the files sharing a module name defines it, the greatest winning: an
-/// implementation before its `.pyi` stub, a package (`pkg/__init__.py`) before a module file of
-/// the same name (`pkg.py`, which Python never imports next to it), then the greater path. Full
-/// and incremental analysis both pick the owner this way, whatever order they meet the files in.
-pub fn module_precedence(path: &Path) -> (bool, bool, &Path) {
-    let package = path.file_stem().is_some_and(|s| s == "__init__");
-    (!is_stub(path), package, path)
 }
 
 /// Summarize every module of a project and propagate effects to a fixpoint.

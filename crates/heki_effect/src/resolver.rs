@@ -46,7 +46,7 @@ use heki_kb::{
     ArgFact, CopyDepth, EcosystemEntry, EffectiveEcosystemKb, EffectiveSoundnessKb, ExecEffectKind,
     FieldItems, LiteralValue, split_items,
 };
-use heki_semantic::{ClassInfo, ModuleImport, ScopeKind, SemanticModel, StarImport, mangling};
+use heki_semantic::{ClassInfo, ModuleImport, ScopeKind, SemanticModel, mangling};
 use rayon::prelude::*;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
@@ -77,6 +77,9 @@ pub use fixtures::{
     CalledFixture, CollectedTest, FixtureCaller, FixtureCallers, RequestedBy, TestBinding, TestRun,
 };
 mod forwarded;
+mod found_first;
+pub use found_first::{FoundFirst, module_precedence};
+use found_first::{import_target, star_import_module};
 mod getattr_exports;
 mod handed;
 mod init_containers;
@@ -541,6 +544,9 @@ pub struct ModuleLayout {
     /// its modules top-level, relative imports may climb to it, and absolute ones may start with
     /// its own name.
     pub root_package: Option<Arc<RootPackage>>,
+    /// The names that imports may find another file by ([`Self::found_first_in`]), once the files
+    /// of the project are known.
+    pub found_first: FoundFirst,
     /// The project root holds a `setup.py`: a build script heki does not read decides which
     /// files the distribution ships besides the packages heki knows
     /// ([`crate::code_kind::code_kind`]).
@@ -624,6 +630,7 @@ impl ModuleLayout {
             && files.is_file(&root.join("__init__.py"));
         Self {
             root_package: root_is_package.then(|| Arc::new(root_package(root, files))),
+            found_first: FoundFirst::new(),
             build_script: files.is_file(&root.join("setup.py")),
             distribution: Distribution::detect(root, cfg.build.as_ref(), files),
             source_roots,
@@ -821,45 +828,6 @@ pub(crate) fn member_fqn(holder: &str, name: &str) -> String {
 }
 
 pub use heki_semantic::{RootPackage, loaded_module, resolve_relative_module};
-
-/// The module the star import `star` of the module `input` names (`from ._utils import *`).
-fn star_import_module(input: &ModuleInput<'_>, star: &StarImport) -> Option<String> {
-    resolve_relative_module(
-        &input.module_name,
-        input.is_package,
-        star.level,
-        star.module.as_deref(),
-        input.root_package.is_some(),
-    )
-}
-
-/// Fully qualified symbol bound by one import.
-fn import_target(imp: &ModuleImport, input: &ModuleInput<'_>) -> Option<String> {
-    if !imp.is_from {
-        // `import a.b.c` binds `a`; `import a.b.c as x` binds `a.b.c`.
-        return Some(if imp.has_alias {
-            imp.imported_name.clone()
-        } else {
-            imp.imported_name
-                .split('.')
-                .next()
-                .unwrap_or(&imp.imported_name)
-                .to_owned()
-        });
-    }
-    let base = resolve_relative_module(
-        &input.module_name,
-        input.is_package,
-        imp.level,
-        imp.module.as_deref(),
-        input.root_package.is_some(),
-    )?;
-    Some(if base.is_empty() {
-        imp.imported_name.clone()
-    } else {
-        format!("{base}.{}", imp.imported_name)
-    })
-}
 
 // ------------------------------------------------------------------------------ declarations
 

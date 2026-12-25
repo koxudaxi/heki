@@ -11209,6 +11209,11 @@ are relative to the project root.
 - Other layouts need `src`: a subdirectory application whose directories are imported as
   top-level packages (`backend/config/env.py` imported as `config.env`) takes
   `src = ["backend"]`, and a `lib/` layout (`lib/matplotlib`) takes `src = ["lib"]`.
+- heki follows no import that Python may find another file of the project for. `scripts/run.py`
+  with `from store import load` loads `scripts/store.py` when it runs as a script, although
+  `store` is `src/store.py`. The other file is below the nearest directory above the importing
+  file that is no package, or below that of a `conftest.py` above it, which pytest puts on the
+  path. An import contract that forbids `store` still reports such an import, as heuristic.
 - Without `src`, `heki check` says so when imports of the project name files of such a directory,
   with the key to add. The text formats write the line on stderr:
 

@@ -629,17 +629,32 @@ fn a_file_replaced_by_a_link_is_no_longer_the_module_it_was() {
 }
 
 /// A link to a file of the project is that file: when another file with the same text becomes the
-/// link, and when an edit goes through it, the callers of the file are judged by its text.
+/// link, and when an edit goes through it, the callers of the file are judged by its text. Where
+/// scripts would find the other file under the name of the first, whether there are two is part of
+/// the module layout.
 #[cfg(unix)]
 #[test]
 fn an_edit_reaches_the_callers_of_a_file_that_links_lead_to() {
     let returning = "def wait() -> None:\n    pass\n";
     let sleeping = "import time\n\n\ndef wait() -> None:\n    time.sleep(1)\n";
+    let warm = Way::Warm(&[]);
     let shapes = [
-        ("pkg/first.py", "pkg/second.py", "first.py", "pkg.first"),
-        ("helper.py", "sub/helper.py", "../helper.py", "helper"),
+        (
+            "pkg/first.py",
+            "pkg/second.py",
+            "first.py",
+            "pkg.first",
+            warm,
+        ),
+        (
+            "helper.py",
+            "sub/helper.py",
+            "../helper.py",
+            "helper",
+            Way::Cold,
+        ),
     ];
-    for (n, (file, link, target, module)) in shapes.into_iter().enumerate() {
+    for (n, (file, link, target, module, relinked)) in shapes.into_iter().enumerate() {
         let caller =
             format!("from {module} import wait\n\n\nasync def run() -> None:\n    wait()\n");
         let p = Project::new(&format!("cache_oracle_linked_{n}"));
@@ -653,7 +668,7 @@ fn an_edit_reaches_the_callers_of_a_file_that_links_lead_to() {
                 step(
                     "the other file is a link to it",
                     vec![Edit::Link(link, target)],
-                    Way::Warm(&[]),
+                    relinked,
                 ),
                 step(
                     "an edit of the file",

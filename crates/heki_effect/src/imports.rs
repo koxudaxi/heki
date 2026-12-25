@@ -1121,7 +1121,7 @@ fn tests_truth(shape: &FnShape<'_>, b: &BasicBlock) -> bool {
 
 /// The level and the module an import statement names: `a.b` of `import a.b`, and `.a` of `from
 /// .a import b`.
-fn module_part(imp: &heki_semantic::ModuleImport) -> (u32, Option<&str>) {
+pub(crate) fn module_part(imp: &heki_semantic::ModuleImport) -> (u32, Option<&str>) {
     if imp.is_from {
         (imp.level, imp.module.as_deref())
     } else {

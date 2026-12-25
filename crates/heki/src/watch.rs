@@ -511,7 +511,7 @@ pub(crate) fn run(args: &CheckArgs, styles: &Stylesheet) -> Result<ExitCode> {
         config = now_config;
         // A switch of the module layout: the workspace no longer stands for the project
         // (`Workspace::reload_cause`). A `heki check` keys its cache on the layout instead.
-        let relayout = ws.as_ref().is_some_and(|ws| ws.reload_cause().is_some());
+        let relayout = ws.as_mut().is_some_and(|ws| ws.reload_cause().is_some());
         if reconfigured || relayout {
             match w.load((&files, &config)) {
                 Ok(loaded) => {
