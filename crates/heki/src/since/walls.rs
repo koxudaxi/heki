@@ -231,6 +231,7 @@ fn shipped(cfg: &HekiConfig) -> impl PartialEq {
         of.package_dirs,
         of.packages_find,
         of.py_modules,
+        of.lists_modules,
     )
 }
 

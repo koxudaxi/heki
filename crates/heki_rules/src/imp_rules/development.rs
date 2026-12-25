@@ -86,9 +86,7 @@ pub(crate) fn imp104(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
     // The build's open premise, the same for every report: packaging metadata that says the
     // project is a distribution, and a build whose shipped files heki reads.
     let build = match &layout.modules.distribution {
-        Distribution::Read => (cx.config.build.as_ref().filter(|build| build.package_dir))
-            .map(|_| "`[tool.setuptools] package-dir`".to_owned())
-            .map(|what| (&premises::UNREAD_BUILD, Some(what))),
+        Distribution::Read => None,
         Distribution::Undeclared => Some((&premises::NO_DISTRIBUTION, None)),
         Distribution::Unread(what) => Some((&premises::UNREAD_BUILD, Some(what.clone()))),
     };
