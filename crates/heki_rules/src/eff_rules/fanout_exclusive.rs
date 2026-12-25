@@ -897,9 +897,9 @@ impl<'v> Binding<'v> {
 }
 
 /// A call's positional arguments, keyword arguments, and where `*` unpacking starts.
-type CallParts<'k> = (&'k [VarId], &'k [(Option<String>, VarId)], Option<u8>);
+pub(crate) type CallParts<'k> = (&'k [VarId], &'k [(Option<String>, VarId)], Option<u8>);
 
-fn call_parts(kind: &InstKind) -> Option<CallParts<'_>> {
+pub(crate) fn call_parts(kind: &InstKind) -> Option<CallParts<'_>> {
     match kind {
         InstKind::Call {
             args,

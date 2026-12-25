@@ -282,7 +282,7 @@ fn handoff_report(
 /// The functions a call runs, when every one is a generator function. A call that may run a
 /// plain function instead is no report: what the call does with the result may be what that
 /// function is for.
-struct Generators<'k> {
+pub(crate) struct Generators<'k> {
     /// The first of them, by qualname.
     name: &'k str,
     /// How many others the call may run.
@@ -295,13 +295,13 @@ struct Generators<'k> {
     /// The report's premises are established: every function the call runs is a generator
     /// function that no decorator replaces and whose name is bound once, and they are every
     /// implementation the call can run.
-    exact: bool,
+    pub(crate) exact: bool,
 }
 
 impl<'k> Generators<'k> {
     /// `None` unless every function of `keys` is a generator function. `complete`: `keys` are
     /// every implementation the call can run.
-    fn of(cx: &CheckContext<'_>, keys: &'k [FuncKey], complete: bool) -> Option<Self> {
+    pub(crate) fn of(cx: &CheckContext<'_>, keys: &'k [FuncKey], complete: bool) -> Option<Self> {
         let decls: Vec<_> = keys
             .iter()
             .map(|k| cx.decls.function_decl(k).filter(|d| d.is_generator))

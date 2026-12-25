@@ -39,6 +39,7 @@
 //! re-exports and bases the declaration reader follows through library stubs, the classes many
 //! class decorators hand on to one helper, the namespaces of a Python environment library types
 //! read, the modules a function imports through many calls or down a long chain of helpers, the
+//! iterators wrapped or passed over many times, the
 //! places a `walk-mirrors` home hands down a chain of helpers doubling them, the files a run
 //! restoring a kept analysis analyzes again, the import graph its checks of single files read, the
 //! statement many calls build for a session that finds
@@ -28159,4 +28160,36 @@ fn a_captured_variable_bound_before_each_call_is_handed_on_up_to_a_bound() {
         pure_project(&format!("bounds_captured_{n}"), "m.entry", &lines)
     });
     assert_eq!(boundary_reports(&found), [("entry", "pure:global-state")]);
+}
+
+/// An iterator wrapped `n` times and passed over twice, and one passed over `n` times, by calls
+/// by loops, under a test, or before a `return` each: whether it may give items again takes a step
+/// per wrapper, and which passes end before another takes two steps per block.
+#[test]
+fn whether_an_iterator_is_spent_takes_linear_time() {
+    let lines = |n: usize| {
+        let passes = "    print(list(it))\n";
+        let wrapped = format!(
+            "    it = iter(xs)\n{}",
+            "    it = enumerate(it)\n".repeat(n)
+        );
+        format!(
+            "def wrapped(xs: list[int]):\n{wrapped}{}\n\ndef passes(xs: list[int]):\n    it = iter(xs)\n{}\n\ndef apart(xs: list[int]):\n{}    it = iter(xs)\n    for _ in range(2):\n        print(list(it))\n\ndef loops(xs: list[int]):\n    it = iter(xs)\n{}\n\ndef tested(xs: list[int], c):\n    it = iter(xs)\n{}\n\ndef exclusive(xs: list[int], c):\n    it = iter(xs)\n{}",
+            passes.repeat(2),
+            passes.repeat(n),
+            "    for _ in enumerate(xs):\n        pass\n".repeat(n),
+            "    for x in it:\n        print(x)\n".repeat(n),
+            "    if c():\n        print(list(it))\n".repeat(n),
+            "    if c():\n        return list(it)\n".repeat(n),
+        )
+    };
+    let shape = |n: usize| {
+        let p = Project::new(&format!("bounds_spent_iterator_{n}"));
+        p.write("app.py", &lines(n));
+        p
+    };
+    let found = past_budgets(400, &[], shape, |p| {
+        check_counted_with(p, &["--select", "MUT106"])
+    });
+    assert_eq!(found.len(), 1 + 399 + 1 + 399 + 399);
 }

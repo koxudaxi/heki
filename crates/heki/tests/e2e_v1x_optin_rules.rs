@@ -559,10 +559,11 @@ fn mut106_reports_second_passes_over_single_pass_iterators() {
         message(&diags, u, 93),
         "`it` is a single-pass iterator consumed by the previous iteration of the loop at line 92, so this pass sees no items"
     );
-    // `while batches:` evaluates nothing on the loop's own line.
+    // `while batches:` evaluates nothing on the loop's own line. The pass goes through a generator
+    // expression, which may hold items of its own.
     assert_eq!(
         message(&diags, u, 96),
-        "`pending` is a single-pass iterator consumed by the previous iteration of its loop, so this pass sees no items"
+        "`pending` is a single-pass iterator consumed by the previous iteration of its loop, so this pass gets no items from it"
     );
     for d in &diags {
         assert!(d["fix"].is_null(), "{d}");

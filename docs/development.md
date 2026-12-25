@@ -292,7 +292,7 @@ a rule becomes exact](precision.md#how-a-rule-becomes-exact):
    without running code of the program), a `MUT118` deep copy whose copy kept the `object()` the
    original held in the attribute, a `MUT119` change whose object the program still holds when
    the statement ends (or that ran a method of the program, or whose assigned result is not
-   `None`), an `OPT` accumulator of another type,
+   `None`), a `MUT106` second pass that got an item, an `OPT` accumulator of another type,
    or an `OPT113` inner item with a different key that ran more than the comparison. For the
    `OPT` rewrites, the driver applies `heki check --fix` with the size-dependent rules selected
    to a copy and compares results, exceptions, arguments, output, and library calls on the same inputs.
@@ -311,11 +311,14 @@ keeps only the rules it names, for the oracle run of one rule's certification.
 
 For the rules whose heuristic reports record the premises they leave open (`OPEN_PREMISE_RULES`
 in `premise_generator.py`: `EFF101`, `EFF102`, `EFF103`, `EFF105`, the `OPT` rewrites, `OPT113`, `DATA101`,
-`MUT110`, and `MUT114`), a program with a premise stripped is also run through `heki
+`MUT106`, `MUT110`, and `MUT114`), a program with a premise stripped is also run through `heki
 dump-open-premises`: each heuristic report of the claim has to name the stripped premise among
 its open ones, since the causes come from the decision that made the report heuristic. A report that does not is an oracle finding of its own kind, written to
 `unrecorded/` beside the refutations and counted with them for `--fail-on-refutation`. A heki
 without the command (an older release) skips the check.
+
+The reports of a rule in `CAPPED_RULES` (`MUT106`) stay heuristic until the rule is certified. For
+its programs, the reports `heki dump-open-premises` prints with no premise open are the claims.
 
 The import rules `IMP102`, `IMP104`, `IMP201` and `IMP302` have programs of their own, made only when `--table-rules`
 names them (`import_runs.py`). Each is a whole project: a package whose modules import each other

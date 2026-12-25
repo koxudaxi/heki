@@ -12676,9 +12676,32 @@ fn steps_one_function_rules() -> Vec<Step> {
         let absent: &'static [(&str, &str)] = Vec::leak(vec![(file, code)]);
         steps.push(Step::new(code, vec![save(file, fixed)]).absent(absent));
     }
+    let two_passes = "from pkg.pass_take import take\n\n\ndef report(rows: list[int]) -> tuple[list[int], list[int]]:\n    it = iter(rows)\n    return list(it), take(it)\n";
+    let reported: &[(&str, &str)] = &[("pkg/two_passes.py", "MUT106")];
+    steps.push(
+        Step::new(
+            "the second pass is a library call another module names",
+            vec![
+                Action::Create("pkg/pass_take.py", "take = list\n".to_owned()),
+                Action::Create("pkg/two_passes.py", two_passes.to_owned()),
+            ],
+        )
+        .present(reported),
+    );
+    steps.push(
+        Step::new(
+            "the function it calls is one of the project, so the message of the pass changes",
+            vec![save(
+                "pkg/pass_take.py",
+                "def take(rows):\n    return list(rows)\n",
+            )],
+        )
+        .present(reported),
+    );
     let mut restored: Vec<Action> = ONE_FUNCTION_RULES
         .map(|(file, ..)| Action::Delete(file))
         .into();
+    restored.extend(["pkg/pass_take.py", "pkg/two_passes.py"].map(Action::Delete));
     restored.push(Action::Configure(CONFIG.to_owned()));
     steps.push(Step::new(
         "the files and the selection are restored",
