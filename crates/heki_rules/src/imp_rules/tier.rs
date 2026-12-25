@@ -68,8 +68,8 @@ impl Run<'_, '_, '_> {
     }
 }
 
-/// Make the report `d` of `IMP201` heuristic for each cause of `open`, and record them.
-pub(super) fn leave_open(cx: &CheckContext<'_>, d: &mut Diagnostic, open: &[&'static OpenCause]) {
+/// Make the report `d` heuristic for each cause of `open`, and record them.
+pub(crate) fn leave_open(cx: &CheckContext<'_>, d: &mut Diagnostic, open: &[&'static OpenCause]) {
     if open.is_empty() {
         return;
     }

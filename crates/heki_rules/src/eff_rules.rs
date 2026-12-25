@@ -1046,7 +1046,7 @@ use loop_help::{QueryHelpState, Repeats, client_help};
 
 mod accessor_writes;
 mod escaping_input;
-mod fanout_exclusive;
+pub(crate) mod fanout_exclusive;
 mod folding;
 mod held_across_io;
 mod lattice;
@@ -1054,7 +1054,7 @@ mod listed_sites;
 mod lock_retaken;
 mod loop_help;
 mod loop_resets;
-mod never_iterated;
+pub(crate) mod never_iterated;
 mod outside;
 mod param_changes;
 mod path_held;

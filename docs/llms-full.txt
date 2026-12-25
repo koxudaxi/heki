@@ -4114,6 +4114,8 @@ def summarize(lines: list[str]) -> tuple[int, list[str]]:
 
 heki reports: `rows` is a single-pass iterator already consumed at line 3, so this pass sees no items. Build a list when the value is read more than once.
 
+Each report records the premises it leaves open. The report above leaves none: a generator expression gives nothing after its end, and `sum` always takes all of it first. A first pass under an `if`, a pass that may stop early, and an iterator over an object that may give its items again, such as a file, are open. `heki dump-open-premises --select MUT106` lists them. A second pass that takes other items too, such as `chain(rows, more)`, is reported as getting "no items from it".
+
 ### A generator that is never iterated
 
 Calling a generator function only creates the generator. Its body runs when something iterates it. `EFF116` reports a call whose generator is dropped: a statement, a value only tested for truth, a function handed to a thread, an `atexit` handler, or a `filter` predicate. Tier: exact, default, a warning. Its heuristic reports, where a call may run another implementation, appear with `--heuristic` ([`EFF116`](https://heki.koxudaxi.dev/rules/generator-never-iterated/)).
@@ -14182,7 +14184,7 @@ causes come from the steps of the decision that made the report heuristic, each 
 on its own along the reported chain and loop, so they cannot disagree with its tier.
 [`heki recommend --all`](https://heki.koxudaxi.dev/recommend/) counts the heuristic reports by these causes; no output format of
 `heki check` and nothing in the language server shows them. The heuristic reports of `EFF101`,
-`EFF103`, the eight `OPT` rewrite rules, `OPT113`, `DATA101`, `MUT110`, and `MUT114` record them. A proven size-dependent `OPT` rewrite, or an `OPT113` join whose premises all hold, over
+`EFF103`, the eight `OPT` rewrite rules, `OPT113`, `DATA101`, `MUT106`, `MUT110`, and `MUT114` record them. A proven size-dependent `OPT` rewrite, or an `OPT113` join whose premises all hold, over
 a loop the data does not size is heuristic for a condition of the exact tier that is no premise,
 "Trip count open" (the claim holds, but the change pays off only over a loop the data sizes): the
 code fixes the loop at more than 16 trips or caps it, or, for a rewrite, the loop's items are not
@@ -15582,6 +15584,9 @@ claim.
 - A truthiness test of a loader's value read as absent: 1,924 functions in 199 packages, none of 25 judged
   harmful; JSON booleans are read as flags on purpose. The declared form is the opt-in
   [`DATA103`](https://heki.koxudaxi.dev/rules/json-falsy-as-absent/).
+- A shared container a getter returns, changed by its caller: 374 sites in 57 packages, 1.6 % harmful; most
+  are setters, caches, and registries handed out to be changed. The declared form is a `readonly-returns`
+  contract ([`MUT202`](https://heki.koxudaxi.dev/rules/readonly-return-mutation/)).
 
 ## How a rule gets into heki
 

@@ -429,6 +429,8 @@ def summarize(lines: list[str]) -> tuple[int, list[str]]:
 
 heki reports: `rows` is a single-pass iterator already consumed at line 3, so this pass sees no items. Build a list when the value is read more than once.
 
+Each report records the premises it leaves open. The report above leaves none: a generator expression gives nothing after its end, and `sum` always takes all of it first. A first pass under an `if`, a pass that may stop early, and an iterator over an object that may give its items again, such as a file, are open. `heki dump-open-premises --select MUT106` lists them. A second pass that takes other items too, such as `chain(rows, more)`, is reported as getting "no items from it".
+
 ### A generator that is never iterated
 
 Calling a generator function only creates the generator. Its body runs when something iterates it. `EFF116` reports a call whose generator is dropped: a statement, a value only tested for truth, a function handed to a thread, an `atexit` handler, or a `filter` predicate. Tier: exact, default, a warning. Its heuristic reports, where a call may run another implementation, appear with `--heuristic` ([`EFF116`](rules/generator-never-iterated.md)).
