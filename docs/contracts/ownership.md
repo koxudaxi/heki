@@ -227,6 +227,8 @@ guarded-by = "pkg.state._LOCK"
   public function, and a function handed on as a value, have callers heki does not see: they
   hold the lock themselves. After the helper releases a lock it does not take itself, no lock
   its callers hold on the object counts.
+- A lock a test holds is held for the code of the test modules only: a private helper outside
+  them is judged by its other calls, or as a function without callers.
 - A generator's write runs where the generator is iterated, and holds the locks held there: a
   generator a helper call iterates (`consume(self._count())` inside `with self._lock:`) holds
   the locks held at that call, and a generator a plain function returns
@@ -1043,9 +1045,11 @@ def cancel(appointment: Appointment) -> None:
 ```
 
 The entry allows what the tests and the helpers of the test modules do themselves. It allows
-nothing to the rest of the project: a function outside the test modules is judged as if the
-allowed tests did not call it. One that only tests call is reported as it is without them, and
-one that a handler calls too is reported for the handler. Code written for the tests outside the
+nothing to the rest of the project: a function outside the test modules is reported as it is in
+the project without its tests, whichever way they reach it. One that only tests call is judged
+as a function without callers, and one that a handler calls too for the handler. An entry naming
+some of the tests does the same, and the contract also reports what the other tests do and make
+that function do. Code written for the tests outside the
 test modules, such as a helper in `clinic/testing.py` that sets a status, is an entry of its own:
 `allowed-writers = ["clinic.domain.schedule.Schedule", "clinic.testing", "<tests>"]`.
 

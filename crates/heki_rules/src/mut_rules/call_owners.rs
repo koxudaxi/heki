@@ -6,12 +6,13 @@
 //! its callers by the walk `MUT203` uses (`delegated_reports`), so no summary carries call
 //! facts.
 
+use super::call_views::{CallViews, Made, TestCode};
 use super::{
     AccessGroups, Accessed, Allowance, AllowanceKeys, ContractClasses, DelegatedReport,
-    Delegations, FunctionMatcher, InsideAllowed, MemberPattern, MergedReports, Named, Overrides,
-    References, Sites, UnresolvedMode, allows_own_receiver, attribution, binds_receiver,
-    counts_references, delegated_reports, escaping_for, implemented_within, initializes_itself,
-    matched_name, named_protocols, placed_functions, project_classes, targets_call_each_other,
+    FunctionMatcher, InsideAllowed, MemberPattern, MergedReports, Named, Overrides, References,
+    Sites, UnresolvedMode, allows_own_receiver, attribution, binds_receiver, counts_references,
+    delegated_reports, implemented_within, initializes_itself, matched_name, named_protocols,
+    placed_functions, project_classes, targets_call_each_other,
 };
 use crate::allowance_uses::AllowanceUses;
 use crate::allowance_uses::par;
@@ -1124,7 +1125,7 @@ pub(crate) fn mut204<'c>(
     }
     let all_classes = project_classes(cx);
     let mut rules = Vec::new();
-    let escaping = std::cell::OnceCell::new();
+    let tests = TestCode::of(cx);
     let contracts = (cx.config).with_joined("call-owners", |c| &c.call_owners, |r| &r.name);
     for (index, label, rule) in &contracts {
         let unresolved = UnresolvedMode::named(rule.unresolved.as_deref());
@@ -1155,7 +1156,7 @@ pub(crate) fn mut204<'c>(
                 &rule.allowed_protocols,
                 "call-owners.allowed-protocols",
             )?)
-            .with_escaping(escaping_for(cx, unresolved.is_strict(), &escaping))
+            .with_callers(&tests, unresolved.is_strict())
             .with_marks(AllowanceUses::owner(cx, "call-owners", *index)),
             note: rule.message.as_deref(),
             unresolved,
@@ -1170,9 +1171,8 @@ pub(crate) fn mut204<'c>(
     if !calls {
         return Ok(());
     }
-    let sites = cx.sites_by_caller();
-    // Asked once per contract, as `mut203` does.
-    let delegations: Vec<_> = rules.iter().map(|_| Delegations::default()).collect();
+    let views = CallViews::default();
+    let sites = views.calls(cx, Made::Anywhere).sites;
     let references = cx.reference_sites_by_caller();
     let mut callers: Vec<&FuncKey> = sites.keys().chain(references.keys()).copied().collect();
     callers.sort();
@@ -1217,13 +1217,8 @@ pub(crate) fn mut204<'c>(
                     let looked_up = looked_up_params(cx, site);
                     let allowance = rule.allowance_for(&group);
                     let walk = || {
-                        delegated_reports(
-                            cx,
-                            (&sites, &delegations[c]),
-                            (&allowance, &family),
-                            (owner, obj, looked_up),
-                            inside,
-                        )
+                        let access = (owner, obj, looked_up);
+                        delegated_reports(cx, &views, (&allowance, &family), access, inside)
                     };
                     let callee = || site_callee(site);
                     let reached = called_members(cx.decls, &rule.targets, &group, site);
@@ -1297,13 +1292,8 @@ pub(crate) fn mut204<'c>(
                 let allowance = rule.allowance_for(&[t]);
                 let owner = cx.index.owner_at(key, a.span);
                 let walk = || {
-                    delegated_reports(
-                        cx,
-                        (&sites, &delegations[c]),
-                        (&allowance, &no_family),
-                        (owner, 0, 0),
-                        inside,
-                    )
+                    let judged = (&*allowance, &no_family);
+                    delegated_reports(cx, &views, judged, (owner, 0, 0), inside)
                 };
                 let add = |reports: &mut MergedReports<'c, usize>, r: &DelegatedReport, sites| {
                     add_call_report(cx, reports, rule, &call, r, sites);
@@ -1337,7 +1327,7 @@ pub(crate) fn mut204<'c>(
                     examples.add((&c, name), key, path);
                 }
             }
-            for &(_, site) in calls_of(&sites, &references, key) {
+            for &(_, site) in calls_of(sites, &references, key) {
                 for (c, groups) in contracts.called(cx.decls, site) {
                     let rule = &rules[c];
                     if placed.binary_search(&c).is_err() {

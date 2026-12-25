@@ -98,7 +98,7 @@ use heki_ir::walk::ReadLog;
 use heki_ir::{IrFunction, ModuleConstants};
 use heki_kb::{EffectiveEcosystemKb, EffectiveSoundnessKb};
 use heki_semantic::mangling;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -2610,20 +2610,6 @@ impl<'a> CheckContext<'a> {
             .collect();
         funcs.sort_by(|a, b| a.0.cmp(b.0));
         funcs
-    }
-
-    /// The project functions some code hands on as values (a reference site of one that is no
-    /// read only: an argument, a stored attribute, item, or global, a display a module binds to
-    /// a name, a `return`; `FileSummary::reference_sites`): they have callers heki does not see.
-    pub fn escaping_functions(&self) -> FxHashSet<FuncKey> {
-        self.index
-            .files
-            .values()
-            .flat_map(|file| &file.reference_sites)
-            .filter(|site| !site.is_read)
-            .flat_map(|site| site.project_callees())
-            .map(|bc| bc.callee.clone())
-            .collect()
     }
 
     fn related(&self, chain: &[CallHop]) -> Vec<RelatedLocation> {

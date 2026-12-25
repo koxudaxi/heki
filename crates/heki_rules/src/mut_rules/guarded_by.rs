@@ -1,6 +1,7 @@
 //! `guarded-by` of a `write-owners` or `read-owners` contract: the thread lock the accesses of
 //! its targets hold ([`LockSpec`]), and whether a write ([`HeldLocks::holds`]) or a read
 //! ([`HeldLocks::holds_at_read`]) holds it.
+use super::call_views::Made;
 use super::held_by_callers::{HeldLock, LockedCall, every_call_holds};
 use super::is_private;
 use crate::mut_rules::{ContractClasses, namespace_form};
@@ -15,6 +16,7 @@ use heki_env::HekiConfig;
 use heki_ir::walk::Budget;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
+use std::sync::Arc;
 
 /// Whether the check runs a `write-owners` contract naming a lock (`MUT201` with `guarded-by`):
 /// the locks held at writes and calls are then computed ([`heki_effect::OptInFacts::guarded`]).
@@ -132,19 +134,25 @@ pub(crate) struct HeldLocks<'k> {
     returns: FxHashMap<&'k FuncKey, Vec<usize>>,
     /// The project functions handed on as values: callers heki does not see may run them
     /// holding nothing ([`CheckContext::escaping_functions`]).
-    escaping: FxHashSet<FuncKey>,
+    escaping: Arc<FxHashSet<FuncKey>>,
     conditions: Conditions,
     /// The functions every call of which holds each lock asked about ([`every_call_holds`]).
     held: RefCell<FxHashMap<LockKey, FxHashSet<FuncKey>>>,
 }
 
 impl<'k> HeldLocks<'k> {
-    pub(crate) fn new(cx: &CheckContext<'k>) -> Self {
+    /// Those of the calls `made`; `escaping` are the functions handed on as values.
+    pub(crate) fn new(
+        cx: &CheckContext<'k>,
+        made: Made,
+        escaping: Arc<FxHashSet<FuncKey>>,
+    ) -> Self {
         let conditions = Conditions::of(cx.index);
         let (mut calls, mut at) = (Vec::new(), FxHashMap::default());
         let mut returns: FxHashMap<&'k FuncKey, Vec<usize>> = FxHashMap::default();
         for file in cx.index.files.values() {
-            for site in &file.call_sites {
+            let sites = file.call_sites.iter();
+            for site in sites.filter(|site| made.are_by(cx, &site.caller)) {
                 let caller_is_method = (cx.index.summary(&site.caller))
                     .is_some_and(|s| s.owner_class_qualname.is_some());
                 let class = guarded::defining_class(&site.caller);
@@ -168,7 +176,7 @@ impl<'k> HeldLocks<'k> {
             calls,
             at,
             returns,
-            escaping: cx.escaping_functions(),
+            escaping,
             conditions,
             held: RefCell::default(),
         }

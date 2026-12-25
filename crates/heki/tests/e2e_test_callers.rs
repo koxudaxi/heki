@@ -516,3 +516,634 @@ class Lifecycle:
     let private = reopen.replace("reopen", "_reopen");
     assert!(!unused("test_callers_private", &private, "_reopen(order)"));
 }
+
+/// Contracts on the writes and reads of `Order.status` and the calls of `Order.settle`, whose
+/// lists hold `allowed`.
+fn owned_by(allowed: &str) -> String {
+    let status = "targets = [\"shop.orders.Order.status\"]";
+    let settle = "targets = [\"shop.orders.Order.settle\"]";
+    format!(
+        "[[write-owners]]\n{status}\nallowed-writers = [{allowed}]\n\n\
+         [[read-owners]]\n{status}\nallowed-readers = [{allowed}]\n\n\
+         [[call-owners]]\n{settle}\nallowed-callers = [{allowed}]\n"
+    )
+}
+
+/// Code that writes and reads `Order.status` and calls `Order.settle`, in lines 14 to 16.
+const HANDLE: &str = "\
+def handle(order: Order) -> None:
+    order.status = \"handled\"
+    print(order.status)
+    order.settle()
+
+
+class Lifecycle:
+    def run(self, order: Order) -> None:
+        handle(order)
+
+
+class Desk:
+    def run(self, order: Order) -> None:
+        handle(order)
+";
+
+/// A helper of the tests that the list does not name stands between the test it names and the
+/// production caller outside the owners.
+#[test]
+fn a_test_behind_a_helper_does_not_hide_the_production_caller() {
+    let tests = "\
+from shop.orders import Desk, Order
+
+
+def run(order: Order) -> None:
+    Desk().run(order)
+
+
+def test_run() -> None:
+    run(Order())
+";
+    let contract = owned_by("\"shop.orders.Lifecycle.*\", \"tests.test_desk.test_run\"");
+    judged_without_the_tests(
+        "test_callers_behind_helper",
+        (&contract, HANDLE, tests),
+        &[
+            "shop/orders.py:14 MUT201",
+            "shop/orders.py:15 MUT203",
+            "shop/orders.py:16 MUT204",
+        ],
+    );
+}
+
+/// The test that iterates a generator runs its code, not the helper that hands it on.
+#[test]
+fn a_test_outside_the_list_is_named_where_it_iterates_a_production_generator() {
+    let code = HANDLE
+        .replace("order.settle()\n", "order.settle()\n    yield order\n")
+        .replace("        handle(order)", "        list(handle(order))")
+        .replace("-> None:\n    order.status", ":\n    order.status");
+    let code = code.split("\n\nclass Desk").next().unwrap().to_owned() + "\n";
+    let tests = "\
+from shop.orders import Order, handle
+
+
+def started(order: Order):
+    return handle(order)
+
+
+def test_run(order: Order) -> None:
+    for _ in started(order):
+        pass
+";
+    let contract = owned_by("\"shop.orders.Lifecycle.*\", \"tests.test_desk.started\"");
+    let p = shop("test_callers_iterates", &contract, &code, tests);
+    let reports = found(&p);
+    assert_eq!(reports.len(), 3, "{reports:#?}");
+    for report in &reports {
+        let named = "called from `tests.test_desk.test_run` (line 9), which is not an owner";
+        assert!(
+            report.starts_with("shop/orders.py:") && report.ends_with(named),
+            "{report}"
+        );
+    }
+    let contract = owned_by("\"shop.orders.Lifecycle.*\", \"<tests>\"");
+    judged_without_the_tests(
+        "test_callers_iterates_allowed",
+        (&contract, &code, tests),
+        &[],
+    );
+}
+
+/// A test calling a method through a protocol leaves its accesses with the method, which the
+/// production callers answer for.
+#[test]
+fn a_test_calling_through_a_protocol_adds_no_report_to_the_implementation() {
+    let code = "\
+from typing import Protocol
+
+
+class Store(Protocol):
+    def _store(self, order: Order) -> None: ...
+
+
+class Shelf:
+    def _store(self, order: Order) -> None:
+        print(order.status)
+        order.settle()
+
+
+class Lifecycle:
+    def run(self, shelf: Shelf, order: Order) -> None:
+        shelf._store(order)
+";
+    let tests = "\
+from shop.orders import Order, Store
+
+
+def test_store(store: Store, order: Order) -> None:
+    store._store(order)
+";
+    let contract = owned_by("\"shop.orders.Lifecycle.*\", \"<tests>\"");
+    judged_without_the_tests("test_callers_protocol", (&contract, code, tests), &[]);
+}
+
+/// A call in the body of a class of a test module is made by the class. A list naming the class
+/// allows it, one naming the module body only does not.
+#[test]
+fn a_class_body_of_a_test_module_allows_nothing_in_production_code() {
+    let code = "\
+def change(order):
+    order.status = \"changed\"
+    print(order.status)
+    order.settle()
+";
+    let tests = "\
+from shop.orders import Order, change
+
+
+class TestOne:
+    change(Order())
+";
+    let naming = |allowed: &str| {
+        let contract = owned_by(&format!("\"shop.orders.Lifecycle.*\", \"{allowed}\""));
+        contract.replace("]\n\n", "]\nunresolved = \"report\"\n\n") + "unresolved = \"report\"\n"
+    };
+    let program = [
+        "shop/orders.py:14 MUT205",
+        "shop/orders.py:15 MUT206",
+        "shop/orders.py:16 MUT207",
+    ];
+    for (i, allowed) in ["tests.test_desk.TestOne", "<tests>"].iter().enumerate() {
+        let name = format!("test_callers_class_body_{i}");
+        judged_without_the_tests(&name, (&naming(allowed), code, tests), &program);
+    }
+    let contract = naming("tests.test_desk.<module>");
+    let p = shop("test_callers_class_beside_module", &contract, code, tests);
+    let class = ["tests/test_desk.py:5 MUT201"];
+    assert_eq!(places(&p), [&program[..], &class].concat(), "{contract}");
+}
+
+/// A test above a helper of the tests announces nothing for a production writer that calls itself.
+#[test]
+fn a_test_behind_a_helper_announces_no_change_of_production_code() {
+    let code = "\
+def purge(order: Order, left: int) -> None:
+    order.status = \"purged\"
+    if left:
+        purge(order, left - 1)
+";
+    let tests = "\
+from shop.orders import Order, purge
+
+
+def purged(order: Order) -> None:
+    purge(order, 1)
+
+
+def test_purge(order: Order) -> None:
+    purged(order)
+    order.refresh()
+";
+    let contract = ANNOUNCED.replace("allowed-writers = [\"<tests>\"]\n", "");
+    judged_without_the_tests(
+        "test_callers_recursive_writer",
+        (&contract, code, tests),
+        &["shop/orders.py:14 MUT208"],
+    );
+}
+
+/// A test that holds the lock proves nothing about the production code it calls, whether the
+/// list names the test or there is none.
+#[test]
+fn a_test_holding_the_lock_holds_it_for_no_production_code() {
+    let code = "\
+import threading
+
+LOCK = threading.Lock()
+
+
+def _drop(order: Order) -> None:
+    order.status = \"dropped\"
+
+
+def _peek(order: Order) -> str:
+    return order.status
+
+
+class Cache:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.entries: dict[str, int] = {}
+
+    def _forget(self, key: str) -> None:
+        self.entries.pop(key, None)
+";
+    let tests = "\
+from shop.orders import LOCK, Cache, Order, _drop, _peek
+
+
+def test_drop(order: Order) -> None:
+    with LOCK:
+        _drop(order)
+        assert _peek(order) == \"dropped\"
+
+
+def test_forget(cache: Cache) -> None:
+    with cache._lock:
+        cache._forget(\"a\")
+";
+    let contract = "\
+[[write-owners]]
+targets = [\"shop.orders.Order.status\"]
+guarded-by = \"shop.orders.LOCK\"
+
+[[read-owners]]
+targets = [\"shop.orders.Order.status\"]
+guarded-by = \"shop.orders.LOCK\"
+
+[[write-owners]]
+targets = [\"shop.orders.Cache.entries\"]
+guarded-by = \"shop.orders.Cache._lock\"
+";
+    let listed = contract
+        .replacen(
+            "LOCK\"\n\n[[read",
+            "LOCK\"\nallowed-writers = [\"<tests>\"]\n\n[[read",
+            1,
+        )
+        .replacen(
+            "LOCK\"\n\n[[write",
+            "LOCK\"\nallowed-readers = [\"<tests>\"]\n\n[[write",
+            1,
+        );
+    assert_eq!(listed.matches("<tests>").count(), 2);
+    for (name, contract) in [("lock", contract), ("lock_listed", listed.as_str())] {
+        judged_without_the_tests(
+            &format!("test_callers_{name}"),
+            (contract, code, tests),
+            &[
+                "shop/orders.py:19 MUT201",
+                "shop/orders.py:23 MUT203",
+                "shop/orders.py:32 MUT201",
+            ],
+        );
+    }
+}
+
+/// The helper of the tests that iterates a private generator runs its code, and the generator
+/// answers for it all the same.
+#[test]
+fn a_private_generator_a_test_helper_iterates_is_judged_itself() {
+    let code = "\
+def _stages(order: Order):
+    order.status = \"first\"
+    print(order.status)
+    order.settle()
+    yield order
+";
+    let tests = "\
+from shop.orders import Order, _stages
+
+
+def drain(items) -> None:
+    for _ in items:
+        pass
+
+
+def test_stages(order: Order) -> None:
+    drain(_stages(order))
+";
+    let contract = owned_by("\"shop.orders.Lifecycle.*\", \"tests.test_desk.drain\"");
+    judged_without_the_tests(
+        "test_callers_drained",
+        (&contract, code, tests),
+        &[
+            "shop/orders.py:14 MUT201",
+            "shop/orders.py:15 MUT203",
+            "shop/orders.py:16 MUT204",
+        ],
+    );
+}
+
+/// A function handed on as a value has callers heki does not see. What a test hands on, it has
+/// in the tests only: its owner stays its one caller, and the lock stays held at each call.
+#[test]
+fn a_function_a_test_hands_on_has_no_unseen_caller_in_the_program() {
+    let code = "\
+import threading
+
+LOCK = threading.Lock()
+
+
+class Ledger:
+    rows = 0
+
+
+class Lifecycle:
+    def run(self, order: Order, ledger: Ledger) -> None:
+        _apply(order)
+        with LOCK:
+            _count(ledger)
+
+
+def _apply(order: Order) -> None:
+    order.status = \"applied\"
+    print(order.status)
+    order.settle()
+
+
+def _count(ledger: Ledger) -> None:
+    ledger.rows = 1
+";
+    let tests = "\
+import inspect
+
+from shop.orders import _apply, _count
+
+
+def test_sources() -> None:
+    assert inspect.getsource(_apply)
+    assert inspect.getsource(_count)
+";
+    let contract = owned_by("\"shop.orders.Lifecycle.*\", \"<tests>\"")
+        .replace("]\n\n", "]\nunresolved = \"report\"\n\n")
+        + "unresolved = \"report\"\n\n[[write-owners]]\ntargets = [\"shop.orders.Ledger.rows\"]\nguarded-by = \"shop.orders.LOCK\"\n";
+    judged_without_the_tests("test_callers_handed_on", (&contract, code, tests), &[]);
+}
+
+/// An entry that lets a test through a wall allowed its calls of private helpers.
+#[test]
+fn an_entry_that_allows_a_test_inside_the_wall_is_used() {
+    let code = "\
+import os
+
+
+def _handle(order: Order) -> None:
+    order.status = os.environ[\"STATUS\"]
+    print(order.status)
+    order.settle()
+
+
+def _enter(stage: str) -> None:
+    os.environ[\"STATUS\"] = stage
+";
+    let tests = "\
+from shop.orders import Order, _enter, _handle
+
+
+def test_one(order: Order) -> None:
+    _enter(\"new\")
+    _handle(order)
+";
+    let wall = |section: &str, target: &str, who: &str| {
+        format!(
+            "[[{section}]]\ntargets = [\"{target}\"]\nforbidden-{who} = [\"tests.test_desk.*\"]\n\
+             allowed-{who} = [\"tests.test_desk.test_one\"]\nunused-allowances = \"error\"\n\n"
+        )
+    };
+    for (section, target, who) in [
+        ("write-owners", "shop.orders.Order.status", "writers"),
+        ("write-owners", "os.environ", "writers"),
+        ("read-owners", "shop.orders.Order.status", "readers"),
+        ("read-owners", "os.environ", "readers"),
+        ("call-owners", "shop.orders.Order.settle", "callers"),
+    ] {
+        let contract = wall(section, target, who);
+        let name = format!("test_callers_entry_{section}_{}", target.len());
+        let p = shop(&name, &contract, code, tests);
+        let (exit, out, err) = p.heki(&["check"]);
+        assert_eq!(exit, 0, "{contract}{out}{err}");
+        assert!(!err.contains("allowed no access"), "{contract}{err}");
+        let entry = format!("allowed-{who} = [\"tests.test_desk.test_one\"]\n");
+        p.write(
+            "heki.toml",
+            &contract
+                .replace(&entry, "")
+                .replace("unused-allowances = \"error\"\n", ""),
+        );
+        let named = places(&p);
+        let of_test = |place: &String| place.starts_with("tests/test_desk.py");
+        assert!(
+            !named.is_empty() && named.iter().all(of_test),
+            "{contract}{named:?}"
+        );
+    }
+}
+
+/// A choice by a number a seed draws.
+struct Draw(u64);
+
+impl Draw {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 = (self.0)
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        (self.0 >> 33) as usize % n
+    }
+
+    fn one<'t>(&mut self, of: &[&'t str]) -> &'t str {
+        of[self.below(of.len())]
+    }
+
+    /// A statement running `call`, which iterates it or hands it back, holding the lock or not.
+    fn statement(&mut self, call: &str, lock: &str) -> String {
+        let run = self.one(&["CALL", "CALL", "list(CALL)", "for _ in CALL: pass"]);
+        let within = self.one(&["RUN", "RUN", "RUN", "with LOCK: RUN", "return CALL"]);
+        let run = if run.starts_with("for") { run } else { within };
+        run.replace("RUN", "CALL")
+            .replace("CALL", call)
+            .replace("LOCK", lock)
+    }
+}
+
+const ITEM: &str = "\
+import threading
+from typing import Protocol
+
+LOCK = threading.Lock()
+
+
+class Item:
+    def __init__(self) -> None:
+        self.state# = 0
+
+    def settle#(self) -> None: ...
+
+    def refresh#(self) -> None: ...
+
+
+class Port(Protocol):
+    def store#(self, item: Item) -> None: ...
+
+
+class Owner:
+    def own#(self, item: Item) -> None:
+        item.state# = 1
+        CALL
+
+
+class Shelf:
+    def store#(self, item: Item) -> None:
+        item.state# = 2
+        CALL
+";
+
+/// The functions of a drawn module, methods first, as a call from another module names them.
+const FUNCTIONS: [&str; 7] = [
+    "Owner().own#",
+    "Shelf().store#",
+    "f0",
+    "_f1",
+    "f2",
+    "_f3",
+    "_f4",
+];
+
+/// The module `shop.m{n}`, whose functions touch an item and call each other.
+fn drawn_module(draw: &mut Draw, n: usize) -> String {
+    let mut code = ITEM.to_owned();
+    while code.contains("CALL") {
+        let call = format!("{}(item)", draw.one(&FUNCTIONS[2..]));
+        code = code.replacen(
+            "CALL",
+            &draw.statement(&call, "LOCK").replace("return ", ""),
+            1,
+        );
+    }
+    for name in &FUNCTIONS[2..] {
+        let item = draw.one(&["item: Item", "item: Item", "item: Item", "item"]);
+        code += &format!("\n\ndef {name}({item}):\n");
+        for _ in 0..=draw.below(2) {
+            let touch = draw.one(&[
+                "item.state# = 3",
+                "print(item.state#)",
+                "item.settle#()",
+                "setattr(item, \"state#\", 4)",
+            ]);
+            code += &format!("    {touch}\n");
+        }
+        if draw.below(3) == 0 {
+            code += "    yield item\n";
+        } else if draw.below(2) == 0 {
+            let call = format!("{}(item)", draw.one(&FUNCTIONS));
+            code += &format!("    {}\n", draw.statement(&call, "LOCK"));
+        }
+    }
+    code.replace('#', &n.to_string())
+}
+
+/// The tests of [`drawn_module`], which reach its functions through a helper, a protocol, a
+/// class body, and as values.
+fn drawn_tests(draw: &mut Draw, n: usize) -> String {
+    let mut code = "\
+import shop.m# as m
+
+
+def drain(items):
+    for _ in items:
+        pass
+
+
+class TestBody:
+    held = m.Item()
+    m.CALLED(held)
+"
+    .replace("CALLED", draw.one(&FUNCTIONS));
+    for name in ["_help", "test_one", "test_two", "test_three"] {
+        code += &format!("\n\ndef {name}(item: m.Item, port: m.Port):\n");
+        for _ in 0..=draw.below(3) {
+            let call = match draw.below(8) {
+                0 => "_help(item, port)".to_owned(),
+                1 => "port.store#(item)".to_owned(),
+                2 => format!("drain(m.{}(item))", draw.one(&FUNCTIONS)),
+                3 => format!("print(m.{})", draw.one(&FUNCTIONS[2..])),
+                _ => format!("m.{}(item)", draw.one(&FUNCTIONS)),
+            };
+            code += &format!(
+                "    {}\n",
+                draw.statement(&call, "m.LOCK").replace("return ", "")
+            );
+            code += draw.one(&["", "", "    item.refresh#()\n"]);
+        }
+    }
+    code.replace('#', &n.to_string())
+}
+
+/// A contract of each kind for the item of `shop.m{n}`, whose lists name `tests`.
+fn drawn_contracts(draw: &mut Draw, n: usize, tests: &str) -> String {
+    let mut contracts = String::new();
+    for (kind, who, target) in [
+        ("write", "writers", "state#"),
+        ("read", "readers", "state#"),
+        ("call", "callers", "settle#"),
+    ] {
+        let forbidden = format!("forbidden-{who} = [\"shop.m#.*\"]\n");
+        let lock = "guarded-by = \"shop.m#.LOCK\"\n";
+        let mut more = vec!["", "", "attribution = \"lexical\"\n", &forbidden];
+        if kind != "call" {
+            more.extend([lock, lock]);
+        }
+        let unresolved = draw.one(&["report", "unique", "ignore"]);
+        contracts += &format!(
+            "[[{kind}-owners]]\nname = \"{kind}-#\"\ntargets = [\"shop.m#.Item.{target}\"]\nallowed-{who} = [\"shop.m#.Owner.*\", \"{tests}\"]\n{}unresolved = \"{unresolved}\"\n\n",
+            draw.one(&more)
+        );
+    }
+    contracts += &format!(
+        "[[invalidation]]\nname = \"changes-#\"\ntargets = [\"shop.m#.Item.state#\"]\ninvalidators = [\"shop.m#.Item.refresh#\"]\nallowed-writers = [\"shop.m#.Owner.*\", \"{tests}\"]\n\n"
+    );
+    contracts.replace('#', &n.to_string())
+}
+
+/// The program is reported as it is without its tests, whatever a contract asks and whichever
+/// way the tests reach it. A list naming some of the tests adds what the others do.
+#[test]
+fn drawn_code_has_the_same_reports_with_and_without_its_tests() {
+    let mut reported = String::new();
+    for seed in 1..=4 {
+        reported += &drawn_reports(seed).join("\n");
+    }
+    for rule in [
+        "MUT201", "MUT203", "MUT204", "MUT205", "MUT206", "MUT207", "MUT208",
+    ] {
+        assert!(reported.matches(rule).count() > 20, "{rule}\n{reported}");
+    }
+}
+
+/// The reports of the program drawn from `seed` without its tests, after comparing them with
+/// those it has beside its tests.
+fn drawn_reports(seed: u64) -> Vec<String> {
+    let mut draw = Draw(seed);
+    let [with, without] =
+        ["with", "without"].map(|t| Project::new(&format!("callers_drawn_{seed}_{t}")));
+    let mut contracts = String::new();
+    for n in 0..60 {
+        let module = drawn_module(&mut draw, n);
+        for p in [&with, &without] {
+            p.write(&format!("shop/m{n}.py"), &module);
+        }
+        with.write(&format!("tests/test_m{n}.py"), &drawn_tests(&mut draw, n));
+        let some = format!("tests.test_m{n}.test_one");
+        let named = if n % 4 == 3 { &*some } else { "<tests>" };
+        contracts += &drawn_contracts(&mut draw, n, named);
+    }
+    for p in [&with, &without] {
+        p.write("heki.toml", &contracts);
+    }
+    // The name of the list's test is of the project with tests only.
+    let names_all = |report: &String| {
+        let module = report.trim_start_matches("shop/m").split('.').next();
+        module.unwrap().parse::<usize>().unwrap() % 4 != 3
+    };
+    let of_program = |p: &Project| {
+        let mut reports = found(p);
+        reports.retain(|report| report.starts_with("shop/"));
+        reports
+    };
+    let (tested, alone) = (of_program(&with), of_program(&without));
+    let lost: Vec<_> = (alone.iter()).filter(|r| !tested.contains(r)).collect();
+    let added: Vec<_> = (tested.iter())
+        .filter(|r| names_all(r) && !alone.contains(r))
+        .collect();
+    assert_eq!((lost, added), (Vec::new(), Vec::new()), "seed {seed}");
+    alone
+}
