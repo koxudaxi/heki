@@ -66,7 +66,7 @@ pub use mut_rules::walk_mirrors::{
 pub use mut_rules::{
     AttrHookNote, CHAIN_RULES, ChainFacts, EXAMPLE_RULES, ExampleOwners, SentinelTestKey,
     StaleWriteKey, attr_hook_notes, chain_facts, deep_copy_files, example_digest, example_digests,
-    family_readers, kept_removals_in, lazy_setup_files, sentinel_tests_in, stale_writes_by_file,
+    kept_removals_in, lazy_setup_files, sentinel_tests_in, stale_writes_by_file,
 };
 pub use run_texts::{FileText, RunTexts};
 pub use selection::{

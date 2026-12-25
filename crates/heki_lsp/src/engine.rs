@@ -9,8 +9,8 @@ use heki_diagnostics::{Diagnostic, RatchetBaseline};
 use heki_effect::positions::Relocation;
 use heki_effect::resolver::{AccessorWrites, DerivedPasses};
 use heki_effect::{
-    CallSite, DeclKeys, DeclPasses, FileSummary, FuncKey, ProjectIndex, ProjectTree, SiteRole,
-    UnreadModule, summarize_project_with_reads,
+    CallSite, DeclKeys, DeclPasses, FileSummary, FuncKey, ProjectIndex, ProjectTree, UnreadModule,
+    summarize_project_with_reads,
 };
 pub use heki_rules::Selectors;
 use heki_rules::project::{
@@ -23,7 +23,7 @@ use heki_rules::{
     ProjectLayout, ProjectShared, RuleSelection, RunTexts, SNAPSHOT_FILE, SNAPSHOT_RULES,
     SelectionError, SentinelTestKey, SharedTables, SnapshotError, StaleWriteKey, SummarySnapshot,
     chain_facts, check_project, circular_failure_files, deep_copy_files, dependency_report_files,
-    development_import_files, directories_asked, example_digest, example_digests, family_readers,
+    development_import_files, directories_asked, example_digest, example_digests,
     import_cycle_files, kept_removals_in, lazy_setup_files, placed_report_files, sentinel_tests_in,
     stale_writes_by_file,
 };

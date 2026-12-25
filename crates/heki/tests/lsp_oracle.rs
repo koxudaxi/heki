@@ -15063,10 +15063,9 @@ fn steps_hash_writers() -> Vec<Step> {
 /// (`EffectSummary::return_origins`), also when the wrapper hands it a call's result
 /// (`ReturnOrigins::returned`), a call's constant argument rules out the returns a test of the
 /// parameter keeps from it (`ReturnOrigins::ways`), a store in `self.<attr>` follows the in-place changes
-/// that the methods of its class family make in other modules (`heki_rules::family_readers`), a
-/// removal from a cache leaves its item held while another module fills the cache
-/// (`ProjectDecls::grown_elsewhere`), and a `raise ... from None` follows a helper returning the
-/// caught exception.
+/// that the methods of its class family make in other modules, a removal from a cache leaves its
+/// item held while another module fills the cache (`ProjectDecls::grown_elsewhere`), and a `raise
+/// ... from None` follows a helper returning the caught exception.
 fn steps_mut112() -> Vec<Step> {
     vec![
         Step::new(
@@ -15677,8 +15676,8 @@ fn steps_queue_capacity() -> Vec<Step> {
 }
 
 /// `MUT113`: a generator's report follows the methods of its class family in other modules that
-/// change the container it iterates (`heki_rules::family_readers`), where they change it (the
-/// places other files show, `shown_places`), and what its callers in other modules do with it
+/// change the container it iterates, where they change it (the places other files show,
+/// `shown_places`), and what its callers in other modules do with it
 /// (`EffectSummary::result_iterations`, `CallSite::result_held`).
 fn steps_mut113() -> Vec<Step> {
     let moved = SUB_DROP_CHANGING.replace(
@@ -23033,10 +23032,9 @@ fn steps_layout_initial_index() -> Vec<Step> {
 
 /// `MUT113`: a module steps by hand, then consumes, a private generator of another module that a
 /// function of a third one returns. The generator's report follows its object through the
-/// function returning it (`heki_rules::family_readers`), while no summary changes; then the
-/// module stops calling that function, which only the calls before the edit lead from to the
-/// generator. Then a helper
-/// a kept generator's method hands its deque to stores an item of it instead of rotating it
+/// function returning it, while no summary changes; then the module stops calling that function,
+/// which only the calls before the edit lead from to the generator. Then a helper a kept
+/// generator's method hands its deque to stores an item of it instead of rotating it
 /// (`IterationFacts::changes_param_containers`), and rotates it again.
 fn steps_forwarded_generator() -> Vec<Step> {
     let stepping = TALLY_LISTED.replace(

@@ -351,8 +351,7 @@ impl<'a> Exposure<'a> {
     }
 }
 
-/// What a function does with the objects its project calls return: what [`Exposure::follow`]
-/// and [`generators_reached`] read of it, by call.
+/// What a function does with the objects its project calls return, by call.
 #[derive(Default)]
 struct CallerUses<'i> {
     /// Its call sites of each project callee.
@@ -418,61 +417,6 @@ fn file_uses(file: &FileSummary) -> FxHashMap<&FuncKey, CallerUses<'_>> {
         }
     }
     out
-}
-
-/// The generator methods suspending inside an iteration of their own containers whose objects
-/// the calls of the `changed` functions, or of the `callees`, may hand their callers: those
-/// callees themselves, and in turn the callees of the calls whose results they hand on (the
-/// relation [`Exposure::follow`] walks up).
-pub(super) fn generators_reached<'a>(
-    index: &'a ProjectIndex,
-    changed: &'a [FuncKey],
-    callees: &[&'a FuncKey],
-) -> Vec<&'a FuncKey> {
-    let uses = ResultUses::default();
-    let callees_of = |f: &FuncKey| -> Vec<&'a FuncKey> {
-        uses.of_file(index, f)
-            .map(|(_, uses)| {
-                uses.get(f)
-                    .into_iter()
-                    .flat_map(|of| of.calling.keys().copied())
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    let mut stack: Vec<&FuncKey> = changed.iter().flat_map(&callees_of).collect();
-    stack.extend(callees.iter().copied());
-    let mut seen: FxHashSet<&FuncKey> = FxHashSet::default();
-    let mut out = Vec::new();
-    while let Some(f) = stack.pop() {
-        if !seen.insert(f) {
-            continue;
-        }
-        if suspends(index, f) {
-            out.push(f);
-        }
-        let Some((_, file_uses)) = uses.of_file(index, f) else {
-            continue;
-        };
-        let of_f = file_uses.get(f).expect("it has an entry");
-        for span in &of_f.handed_on {
-            let calls = of_f.at.get(span).into_iter().flatten();
-            for call in calls.filter(|s| s.role == SiteRole::Call) {
-                stack.extend(call.project_callees().iter().map(|bc| &bc.callee));
-            }
-        }
-    }
-    out
-}
-
-/// Whether `func` is a generator suspending inside an iteration of its own containers.
-pub(super) fn suspends(index: &ProjectIndex, func: &FuncKey) -> bool {
-    index.summary(func).is_some_and(|s| {
-        s.iteration_facts()
-            .container_iterations
-            .iter()
-            .any(|it| it.between.suspends)
-    })
 }
 
 /// The parameter of the calling function that `call` binds, as itself, to parameter `p` of

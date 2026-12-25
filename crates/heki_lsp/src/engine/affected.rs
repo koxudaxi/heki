@@ -159,84 +159,6 @@ impl Workspace {
         out
     }
 
-    /// Files of the functions whose callers changed what they see of them: calls gained, lost,
-    /// or bound differently (a function's `MUT201` / `MUT203` reports depend on the contexts
-    /// it runs in), or the cached properties a caller invalidates (`MUT101`).
-    fn callee_files(&self, callers: &[Differs<'_, CallerFacts>]) -> FxHashSet<PathBuf> {
-        (callers.iter().flat_map(Differs::sites))
-            .flat_map(CallSite::project_callees)
-            .filter_map(|bc| self.index.file_of(&bc.callee).map(Path::to_path_buf))
-            .collect()
-    }
-
-    /// Files defining classes whose `MUT101` / `MUT107` / `MUT112` / `MUT113` reports read the
-    /// summaries of the `changed` methods (class families span modules), or the calls of
-    /// `callees` (`MUT113` follows a generator's object through its callers): those of the
-    /// functions whose call sites changed, before and after the change.
-    fn family_files(&self, changed: &[FuncKey], callees: &[&FuncKey]) -> Vec<PathBuf> {
-        let classes = family_readers(
-            &self.index,
-            self.decls.completed(),
-            changed,
-            callees,
-            self.selection.is_enabled("MUT112"),
-        );
-        if classes.is_empty() {
-            return Vec::new();
-        }
-        self.index
-            .files()
-            .values()
-            .filter(|f| {
-                f.decls
-                    .classes
-                    .keys()
-                    .any(|q| classes.contains(&format!("{}.{q}", f.module_name)))
-            })
-            .map(|f| f.path.clone())
-            .collect()
-    }
-
-    /// Files of the generators handed to the `changed` functions (`SiteRole::Through`): whether
-    /// such a call runs a generator depends on the function iterating the parameter it is
-    /// handed, and so do the generator's `MUT201` / `MUT203` reports (it hands them only to
-    /// callers that run it).
-    fn handed_over_files(&self, changed: &[FuncKey]) -> Vec<PathBuf> {
-        let index = &self.index;
-        let callers = |p: &FuncKey| index.callers(p).into_iter().flatten();
-        // The files defining a caller of a changed function, each read once: a function called
-        // from thousands of functions of one module would otherwise have that module's sites
-        // read once per caller. The sites of a caller are those of the file defining it.
-        let files: FxHashSet<&Path> = (changed.iter())
-            .flat_map(callers)
-            .filter_map(|caller| index.file_of(caller))
-            .collect();
-        let changed: FxHashSet<&FuncKey> = changed.iter().collect();
-        let mut out = FxHashSet::default();
-        for path in files {
-            let sites = (index.files().get(path).into_iter())
-                .flat_map(|file| &file.call_sites)
-                .filter(|s| index.file_of(&s.caller) == Some(path));
-            for site in sites {
-                let SiteRole::Through { via, .. } = &site.role else {
-                    continue;
-                };
-                // A site handing its value through a changed function its caller calls.
-                let handed = via.iter().any(|(k, _)| {
-                    let calls = |callers: &FxHashSet<FuncKey>| callers.contains(&site.caller);
-                    changed.contains(k) && index.callers(k).is_some_and(calls)
-                });
-                if handed {
-                    out.extend(
-                        (site.project_callees().iter())
-                            .filter_map(|bc| index.file_of(&bc.callee).map(Path::to_path_buf)),
-                    );
-                }
-            }
-        }
-        out.into_iter().collect()
-    }
-
     /// The files an update of the index affects besides the updated ones: the files of changed
     /// summaries and of their callers, readers of changed declarations, callees whose callers changed, generators
     /// handed to changed functions, class families whose members changed, the files with
@@ -258,14 +180,11 @@ impl Workspace {
             .collect();
         affected.extend(self.check_reads.reading(change).cloned());
         affected.extend(self.check_reads.reading(&update.functions).cloned());
-        affected.extend(self.callee_files(&callers));
-        affected.extend(self.handed_over_files(&update.changed));
         let changed: Vec<&FuncKey> = callers.iter().map(|caller| caller.func).collect();
         let callees: Vec<&FuncKey> = (callers.iter().flat_map(Differs::sites))
             .flat_map(CallSite::project_callees)
             .map(|bc| &bc.callee)
             .collect();
-        affected.extend(self.family_files(&update.changed, &callees));
         if self.reach.owners {
             affected.extend(self.below_files(&callees));
         }
