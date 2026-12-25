@@ -130,14 +130,13 @@ struct StaleWrite {
     /// The write establishes every premise of `MUT101`'s exact claim ([`kept_values`]) for the
     /// instances the writer's code may hold.
     exact: bool,
+    /// [`Self::exact`] for a read after the write (`MUT111`): every definition the class body may
+    /// leave bound to the writer's name makes a write with that tier
+    /// ([`heki_effect::ClassDecl::bound_definitions`]). The summary of a name defined twice joins
+    /// the writes of all its definitions.
+    read_exact: bool,
     /// The same for the instances test code may hold, which may be of test classes too: the
     /// tier of a read in test code after a production writer.
-    exact_in_tests: bool,
-    /// [`Self::exact`] and [`Self::exact_in_tests`] for a read after the write (`MUT111`): every
-    /// definition the class body may leave bound to the writer's name makes a write with that
-    /// tier ([`heki_effect::ClassDecl::bound_definitions`]). The summary of a name defined twice
-    /// joins the writes of all its definitions.
-    read_exact: bool,
     read_exact_in_tests: bool,
 }
 
@@ -390,7 +389,6 @@ fn stale_writes<'m, 'a>(
                     span: write.span,
                     rebinds: write.rebinds,
                     exact,
-                    exact_in_tests,
                     read_exact,
                     read_exact_in_tests,
                 };
@@ -500,76 +498,6 @@ fn report_stale_write(
         d.certainty = crate::premises::tier("MUT101", w.exact).at_most(d.certainty);
         d.key_qualname = Some(format!("{class_qualname}.{p_name}"));
     }
-}
-
-/// A write `MUT101` finds, whatever is selected: the cached property, the writer, the attribute,
-/// the write, and the project classes whose instances run the writer (`MUT111` reports the
-/// readers of their instances).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct StaleWriteKey {
-    pub prop: FuncKey,
-    pub writer: FuncKey,
-    pub attr: String,
-    pub span: Span,
-    pub running: BTreeSet<String>,
-    /// The write's `MUT101` report is exact (a reader's `MUT111` tier reads it).
-    pub exact: bool,
-    /// The write is exact for the instances test code may hold.
-    pub exact_in_tests: bool,
-    /// A reader's `MUT111` after the write is exact, which the other definitions of the writer's
-    /// name decide too.
-    pub read_exact: bool,
-    /// The same for a reader in test code.
-    pub read_exact_in_tests: bool,
-}
-
-/// The writes `MUT101` finds in the methods of the files `wanted` admits, by file, whatever is
-/// selected. The language server re-checks the readers of a property (`MUT111`) when the writes
-/// of a file change.
-pub fn stale_writes_by_file(
-    index: &ProjectIndex,
-    decls: &ProjectDecls,
-    kb: &EffectiveEcosystemKb,
-    wanted: impl Fn(&Path) -> bool,
-) -> FxHashMap<PathBuf, BTreeSet<StaleWriteKey>> {
-    let classes = ClassMethods::of_index(index, decls);
-    let sites = CallerSites::of_index(index);
-    let mut out: FxHashMap<PathBuf, BTreeSet<StaleWriteKey>> = FxHashMap::default();
-    for class in classes.all() {
-        let methods: Vec<&Method<'_>> = classes.of(class).collect();
-        if !has_cached_property(index, &methods) {
-            continue;
-        }
-        let mut writers = classes.family(decls, class);
-        let init_called = private_methods_called_from_init(index, &writers);
-        writers.retain(|m| wanted(m.path));
-        let facts = (index, decls, kb);
-        stale_writes(
-            facts,
-            &methods,
-            &writers,
-            &init_called,
-            &sites,
-            |(prop, _), w| {
-                let running = {
-                    let (writer, prop) = (&w.writer, prop.name());
-                    stale_reads::classes_running(index, decls, kb, writer, prop, Asker::Tests)
-                };
-                out.entry(w.path).or_default().insert(StaleWriteKey {
-                    prop: w.prop,
-                    writer: w.writer,
-                    attr: w.attr,
-                    span: w.span,
-                    running,
-                    exact: w.exact,
-                    exact_in_tests: w.exact_in_tests,
-                    read_exact: w.read_exact,
-                    read_exact_in_tests: w.read_exact_in_tests,
-                });
-            },
-        );
-    }
-    out
 }
 
 /// Whether a function's summary says that it invalidates the cached property `prop` somewhere

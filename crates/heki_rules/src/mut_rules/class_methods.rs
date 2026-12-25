@@ -208,24 +208,6 @@ impl<'a> ClassMethods<'a> {
         }
     }
 
-    /// The methods of every indexed file, with none of them checked.
-    pub(super) fn of_index(index: &'a ProjectIndex, decls: &ProjectDecls) -> Self {
-        Self {
-            checked: Metered::default(),
-            paths: FxHashSet::default(),
-            indexed: Some(Indexed::Own(IndexedMethods::of(index, decls))),
-            own_families: Families::default(),
-        }
-    }
-
-    /// Every class with methods, in order.
-    pub(super) fn all(&self) -> BTreeSet<&str> {
-        let indexed = (self.indexed.iter()).flat_map(|indexed| indexed.get().by_class.keys());
-        (self.checked.keys().chain(indexed))
-            .map(String::as_str)
-            .collect()
-    }
-
     /// The classes with methods whose families may have a checked one, in order.
     pub(super) fn near_checked(&self) -> BTreeSet<&str> {
         let mut out: BTreeSet<&str> = self.checked.keys().map(String::as_str).collect();

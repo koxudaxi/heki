@@ -15169,11 +15169,10 @@ fn steps_mut112() -> Vec<Step> {
     ]
 }
 
-/// `MUT111`: the readers of a cached property follow its writers in other modules (the stale
-/// writes of a file, `heki_rules::stale_writes_by_file`): an invalidation added and removed, the
-/// writer moving, and a subclass's override that starts and stops reaching the writer through
-/// `super()`, `super(SafeJournal, self)` or a mixin's `super()` (`safe_headline` is reported only
-/// while one does; `headline` stays).
+/// `MUT111`: the readers of a cached property follow its writers in other modules: an invalidation
+/// added and removed, the writer moving, and a subclass's override that starts and stops reaching
+/// the writer through `super()`, `super(SafeJournal, self)` or a mixin's `super()` (`safe_headline`
+/// is reported only while one does; `headline` stays).
 fn steps_mut111() -> Vec<Step> {
     let moved = JOURNAL.replace(
         "    def refresh",

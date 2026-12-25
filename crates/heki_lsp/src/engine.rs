@@ -21,10 +21,10 @@ use heki_rules::project::{
 use heki_rules::{
     CheckExtras, EXAMPLE_RULES, ExampleOwners, FoldedCount, ModuleUnit, ProjectLayout,
     ProjectShared, RuleSelection, RunTexts, SNAPSHOT_FILE, SNAPSHOT_RULES, SelectionError,
-    SentinelTestKey, SharedTables, SnapshotError, StaleWriteKey, SummarySnapshot, check_project,
+    SentinelTestKey, SharedTables, SnapshotError, SummarySnapshot, check_project,
     circular_failure_files, deep_copy_files, dependency_report_files, development_import_files,
     directories_asked, example_digest, example_digests, import_cycle_files, kept_removals_in,
-    lazy_setup_files, placed_report_files, sentinel_tests_in, stale_writes_by_file,
+    lazy_setup_files, placed_report_files, sentinel_tests_in,
 };
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -447,10 +447,6 @@ pub struct Workspace {
     /// The indexed files that may patch `builtins` (they import it or touch `__builtins__`):
     /// while there is one, no module trusts builtin names (Assumption A1(b)).
     patching_builtins: FxHashSet<PathBuf>,
-    /// The writes that leave a `@cached_property` stale (`MUT101`'s) in the methods of each file,
-    /// as of the file's latest analysis; kept while `MUT111` is selected: the files reading a
-    /// property whose writes change need a new check.
-    stale_writes: FxHashMap<PathBuf, BTreeSet<StaleWriteKey>>,
     /// The comparisons with `object()` sentinels in the functions of each file, as of the file's
     /// latest analysis; kept while `MUT118` is selected: the files with deep copies need a new
     /// check when they change.
@@ -511,7 +507,6 @@ pub struct RefreshLimit {
 /// The tables of a workspace that are read off its index and declarations
 /// ([`Workspace::load`], [`Workspace::restore`]).
 struct SideTables {
-    stale_writes: FxHashMap<PathBuf, BTreeSet<StaleWriteKey>>,
     sentinel_tests: FxHashMap<PathBuf, BTreeSet<SentinelTestKey>>,
     kept_removals: FxHashMap<PathBuf, BTreeSet<String>>,
     import_report_files: Vec<PathBuf>,
@@ -525,11 +520,6 @@ impl SideTables {
         index: &ProjectIndex,
         decls: &heki_effect::ProjectDecls,
     ) -> Result<Self, EngineError> {
-        let stale_writes = if selection.is_enabled("MUT111") {
-            stale_writes_by_file(index, decls, &env.kb, |_| true)
-        } else {
-            FxHashMap::default()
-        };
         let sentinel_tests = if selection.is_enabled("MUT118") {
             index
                 .files()
@@ -553,7 +543,6 @@ impl SideTables {
         let import_report_files = import_report_files(env, selection, snapshot, index, decls)
             .map_err(EngineError::Rules)?;
         Ok(Self {
-            stale_writes,
             sentinel_tests,
             kept_removals,
             import_report_files,
@@ -772,7 +761,6 @@ impl Workspace {
             .map_err(EngineError::Rules)?;
         let completed = decls.completed();
         let SideTables {
-            stale_writes,
             sentinel_tests,
             kept_removals,
             import_report_files,
@@ -801,7 +789,6 @@ impl Workspace {
                 baseline_withheld: None,
                 check_reads: CheckReads::default(),
                 patching_builtins,
-                stale_writes,
                 sentinel_tests,
                 kept_removals,
                 import_report_files,
@@ -910,7 +897,6 @@ impl Workspace {
             baseline_withheld: None,
             check_reads,
             patching_builtins,
-            stale_writes: tables.stale_writes,
             sentinel_tests: tables.sentinel_tests,
             kept_removals: tables.kept_removals,
             import_report_files: tables.import_report_files,
@@ -1401,45 +1387,6 @@ impl Workspace {
             return Vec::new();
         }
         self.check_reads.paths().cloned().collect()
-    }
-
-    /// Record the stale writes (`MUT101`'s) in the methods of the files `paths` against the
-    /// current index; when they changed, the files reading the cached properties they leave stale
-    /// (`MUT111`) may report differently: returns those files.
-    fn note_stale_writes(&mut self, paths: &[&Path]) -> Vec<PathBuf> {
-        if !self.selection.is_enabled("MUT111") {
-            return Vec::new();
-        }
-        let wanted: FxHashSet<&Path> = paths.iter().copied().collect();
-        let mut found =
-            stale_writes_by_file(&self.index, self.decls.completed(), &self.env.kb, |p| {
-                wanted.contains(p)
-            });
-        let changed = (paths.iter()).flat_map(|path| {
-            let now = found.remove(*path).unwrap_or_default();
-            renote(&mut self.stale_writes, path, now)
-        });
-        let props: BTreeSet<String> = changed
-            .map(|w| {
-                let name = &w.prop.qualname;
-                name.rsplit('.').next().unwrap_or(name).to_owned()
-            })
-            .collect();
-        if props.is_empty() {
-            return Vec::new();
-        }
-        self.index
-            .files()
-            .values()
-            .filter(|f| {
-                f.local_functions.values().any(|s| {
-                    s.typed_field_read_sites
-                        .iter()
-                        .any(|r| props.contains(r.attr.as_str()))
-                })
-            })
-            .map(|f| f.path.clone())
-            .collect()
     }
 
     /// Compare what `EFF117` reads of the whole project in `before` and in the current state:

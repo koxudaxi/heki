@@ -347,7 +347,6 @@ impl Workspace {
             (path.as_path(), patches)
         })));
         let paths: Vec<&Path> = files.iter().map(|(path, _)| path.as_path()).collect();
-        affected.extend(self.note_stale_writes(&paths));
         affected.extend(self.note_sentinel_tests(&paths));
         affected.extend(self.note_kept_removals(&paths));
         affected

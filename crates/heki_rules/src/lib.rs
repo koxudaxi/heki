@@ -64,9 +64,8 @@ pub use mut_rules::walk_mirrors::{
     MirrorComparison, MissingPlace, WalkComparison, comparison_of as walk_comparison,
 };
 pub use mut_rules::{
-    AttrHookNote, EXAMPLE_RULES, ExampleOwners, SentinelTestKey, StaleWriteKey, attr_hook_notes,
-    deep_copy_files, example_digest, example_digests, kept_removals_in, lazy_setup_files,
-    sentinel_tests_in, stale_writes_by_file,
+    AttrHookNote, EXAMPLE_RULES, ExampleOwners, SentinelTestKey, attr_hook_notes, deep_copy_files,
+    example_digest, example_digests, kept_removals_in, lazy_setup_files, sentinel_tests_in,
 };
 pub use run_texts::{FileText, RunTexts};
 pub use selection::{
