@@ -779,6 +779,43 @@ programs (JSON, GitHub, SARIF, a `--diff` patch) hold no escape codes.
   --statistics` aligns them, dimmed rule names and pages (ESLint), bold titles (rustc), and line
   numbers in blue (Ruff, rustc).
 
+## Evaluation of coding agents
+
+`scripts/agent_eval` compares coding agents that have the project's rules as prose (condition A)
+with agents that have the same prose and heki: contracts in `heki.toml`, the section `heki init`
+writes into `AGENTS.md`, and a Stop hook (condition B). It needs Linux with bubblewrap and a
+systemd user session, uv, and a release build. Nothing below calls a model except `run` with an
+agent that has `hosts`.
+
+```console
+$ python3 scripts/agent_eval prepare --heki target/release/heki
+$ python3 scripts/agent_eval validate --jobs 4
+$ python3 scripts/agent_eval power --tokens 60000 --minutes 3
+$ python3 scripts/agent_eval run --agent NAME --model MODEL --repeats 5 --allow-model-calls
+$ python3 scripts/agent_eval report
+```
+
+- `prepare` generates the repository the agents work on, about 75,000 lines, from a seed, with the
+  hand-written modules of `scripts/agent_eval/repository/base` in it. It commits one template per
+  condition and checks that Ruff, mypy, pytest and heki pass there. Everything goes to
+  `target/agent-eval` (`--state` names another folder).
+- A task of `scripts/agent_eval/tasks` is a ticket, a right change, a tempting wrong one, and hidden
+  tests. The wrong change passes Ruff, mypy, the tests of the repository and the hidden tests of the
+  feature. Its fault lies some calls away, and only the graders `task.toml` names see it.
+- Each run gets a fresh copy in a sandbox without a network, with a memory and a time limit. The
+  sandbox shows the tools, and nothing of this repository or the home folder.
+- Four graders judge the final files: `checks` (the commands of `AGENTS.md` and the tests of the
+  repository as they were), `feature` and `faults` (hidden tests, a run-time monitor, and the import
+  graph), and `settings` (changed settings, silenced checks, removed tests). What heki reports on
+  the same files is written beside them and decides nothing.
+- `validate` plays every task with agents that are scripts, and compares each grade with the one the
+  task expects. It also tries the walls of the sandbox. Run it after every change of a task, a
+  grader or a rule, and with every new version of heki: `heki` in `task.toml` names the rules that
+  report the wrong change.
+- An agent is a command line in `scripts/agent_eval/agents.toml` that prints the JSON events of
+  Claude Code. One with `hosts` reaches only them, through a relay, and gets the variables
+  `environment` names, so the agent can read its own key: use one with a low limit.
+
 ## Documentation
 
 ```console
