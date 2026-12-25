@@ -15,9 +15,9 @@ $ cargo fmt --all -- --check crates/heki/tests/*.rs
 
 - The tests are end to end first: they run the real `heki` binary and the real LSP server
   (`heki server --stdio`) on small projects.
-- The files of `crates/heki/tests` are modules of eight test binaries, `part1` to `part8`, because
-  linking a binary for each file took most of a test build. The macro of `crates/heki_test_files`
-  puts every file there into the part its name hashes to, so a new file needs no entry anywhere. A
+- The files of `crates/heki/tests` are modules of eight test binaries, `part1` to `part8`: a binary
+  for each file takes twice as long to build. The macro of `crates/heki_test_files` puts every file
+  there into the part its name hashes to, so a new file needs no entry anywhere. A
   file runs as a binary of its own when `crates/heki/Cargo.toml` names it as a `[[test]]`:
   `lsp_oracle`, and the binaries the documentation job of CI builds alone. The tests of a file have
   its name in front (`e2e_mut114::...`), and `cargo test -p heki --test 'part*' e2e_mut114::` runs

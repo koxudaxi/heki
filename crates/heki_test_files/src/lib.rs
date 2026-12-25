@@ -1,5 +1,6 @@
 //! The files of `crates/heki/tests` as modules of a few test binaries. By itself Cargo makes a
-//! binary of each file, and building and linking hundreds of them takes most of a test build.
+//! binary of each file: hundreds of them take twice as long to build, and make the archive that
+//! the test jobs of CI download twice as large.
 
 use proc_macro::TokenStream;
 use std::collections::BTreeSet;
