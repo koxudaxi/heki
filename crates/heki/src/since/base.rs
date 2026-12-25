@@ -4,9 +4,11 @@
 //! leave the project, return to it or take the text they had. The disk gives the rest, with what
 //! git does not track. The contracts are those the base had, and the other settings and the rules
 //! those of the run. Nothing is checked out. What git cannot tell of the base stops the analysis,
-//! and every report of the run is shown.
+//! and every report of the run is shown. A run with a cache keeps what the analysis found
+//! ([`super::kept`]).
 
 use super::contracts::{self, Contracts, Which, by_contract};
+use super::kept::{self, BoundNames, Found};
 use super::locked::{AtCommit, IgnoreFiles, untracked};
 use super::{ResolvedSince, SinceRun, run_git};
 use crate::check::add_file_reports;
@@ -15,10 +17,10 @@ use heki_diagnostics::{
     BaselineKey, Diagnostic, RatchetBaseline, ReportContract, Tally, path_text,
 };
 use heki_effect::code_kind::is_test_module;
-use heki_effect::{ProjectDecls, ProjectTree, module_prefix};
+use heki_effect::{ProjectTree, module_prefix};
 use heki_env::{HekiConfig, TestFiles};
 use heki_rules::matching_code_families;
-use heki_rules::project::{Facts, Indexed, ProjectSources, own_path};
+use heki_rules::project::{ProjectSources, own_path};
 use rustc_hash::FxHashMap;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -105,7 +107,7 @@ impl Base {
         changed: Option<&ResolvedSince>,
     ) -> Result<BaseReports> {
         let _phase = heki_ir::walk::phase("base");
-        let (project, selection, snapshot) = run;
+        let project = run.project;
         let mut sources = self.sources(run)?;
         let renamed = self.renamed_files(&project.env.root)?;
         let renamed = self.renamed.get_or_init(|| renamed);
@@ -114,17 +116,25 @@ impl Base {
             let files: BTreeSet<&String> = files.map(|f| &f.rel).collect();
             (sources.files).retain(|f| files.contains(renamed.get(&f.rel).unwrap_or(&f.rel)));
         }
-        let (selection, snapshot) = (selection.clone(), snapshot.cloned());
-        let indexed = Indexed::build(sources.parse()?, selection, snapshot, Facts::Check)?;
-        let (mut diags, withheld) = indexed.diagnose()?;
-        add_file_reports(&mut diags, &indexed.project.errors);
-        let names = NamesNow::of(&indexed, project, renamed);
-        let cfg = &indexed.project.env.cfg;
+        let (found, base) = if changed.is_some() {
+            let (found, base, _) = kept::analyzed(run, sources)?;
+            (found, base)
+        } else {
+            kept::found(run, sources)?
+        };
+        let Found {
+            mut diags,
+            withheld,
+            names,
+        } = found;
+        add_file_reports(&mut diags, &base.errors);
+        let names = NamesNow::of(&base, &names, project, renamed);
+        let cfg = &base.env.cfg;
         let (then, now) = (contracts::named(cfg), contracts::named(&project.env.cfg));
         // A name heki derived from an entry follows the module in it when the change edits it.
         let pairs = contracts::paired(&then, &now, &|name| names.names_in(name, true));
         let [then, contracts] = contracts::compared(cfg, &project.env.cfg, &pairs);
-        let key_path = indexed.project.baseline_key();
+        let key_path = base.baseline_key();
         let called_now = |counts: BTreeMap<BaselineKey, Tally>| {
             let counts = counts.into_iter();
             counts.filter_map(|(key, sites)| Some((names.key(key)?, sites)))
@@ -151,11 +161,9 @@ impl Base {
     }
 
     /// The project of the run as the base has it, with its contracts.
-    pub(super) fn sources(
-        &self,
-        (project, selection, snapshot): SinceRun<'_>,
-    ) -> Result<ProjectSources> {
+    pub(super) fn sources(&self, run: SinceRun<'_>) -> Result<ProjectSources> {
         let tree = self.tree()?;
+        let project = run.project;
         let mut cfg = project.env.cfg.as_written().clone();
         if let Some(of_base) = self.configuration.get() {
             cfg = contracts::with_contracts(cfg, of_base.as_ref().ok());
@@ -164,7 +172,7 @@ impl Base {
         if let Some(unread) = sources.errors.iter().find(|e| !e.kind.is_report()) {
             bail!("git cannot read its `{}`", path_text(&unread.path));
         }
-        sources.note_data_directories(selection, snapshot, &tree);
+        sources.note_data_directories(run.selection, run.snapshot, &tree);
         // One that is no source of the analysis, such as a build script.
         if let Some(unread) = tree.unread() {
             let unread = unread.strip_prefix(&self.repo_root).unwrap_or(unread);
@@ -264,12 +272,13 @@ struct NamesNow<'b> {
     /// The name of each module of the base the project still has, `None` where its files now
     /// define several.
     modules: FxHashMap<&'b str, Option<&'b str>>,
-    base: &'b ProjectDecls,
+    base: &'b BoundNames,
 }
 
 impl<'b> NamesNow<'b> {
     fn of(
-        indexed: &'b Indexed,
+        base: &'b ProjectSources<()>,
+        bound: &'b BoundNames,
         project: &'b ProjectSources<()>,
         renamed: &'b FxHashMap<String, String>,
     ) -> Self {
@@ -277,7 +286,7 @@ impl<'b> NamesNow<'b> {
             .map(|file| (file.rel.as_str(), file.module_name.as_str()))
             .collect();
         let mut modules = FxHashMap::default();
-        for file in &indexed.project.files {
+        for file in &base.files {
             let rel = renamed.get(&file.rel).unwrap_or(&file.rel);
             if let Some(&name) = now.get(rel.as_str()) {
                 let known = modules
@@ -290,7 +299,7 @@ impl<'b> NamesNow<'b> {
             renamed,
             test_files: &project.env.cfg.test_files,
             modules,
-            base: &indexed.decls,
+            base: bound,
         }
     }
 
@@ -333,11 +342,11 @@ impl<'b> NamesNow<'b> {
                 }
                 quoted = mark;
                 let name = part.trim_end_matches(|c| !in_name(c));
-                let module = module_prefix(name, |module| self.base.module(module).is_some());
+                let module = module_prefix(name, |module| self.base.is_module(module));
                 let now = module.and_then(|module| {
                     let of_module = name[module.len()..].strip_prefix('.');
                     let bound = of_module.and_then(|member| member.split('.').next());
-                    let binds = |bound| self.base.module(module).is_some_and(|m| m.binds(bound));
+                    let binds = |bound| self.base.binds(module, bound);
                     (names_modules || bound.is_some_and(binds)).then_some(module)?;
                     let now = (*self.modules.get(module)?)?;
                     Some(format!("{now}{}", &part[module.len()..]))

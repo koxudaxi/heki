@@ -176,15 +176,16 @@ fn report<'c>(
     let Some(unit) = cx.unit(graph.path(failure.module)) else {
         return;
     };
-    let (site, _) = &graph.sites(failure.module).expect("a failure is at a site")[failure.site];
+    let sites = graph.sites(failure.module).expect("a failure is at a site");
+    let (site, _) = sites.at(failure.site);
     let name = &failure.name;
     let module = |m: u32| graph.name(ModuleRef::Project(m));
     let from = module(failure.from);
     let paused = (failure.chain.iter())
         .find(|hop| hop.from == failure.from)
         .expect("the chain leaves the module the name comes from");
-    let (_, paused_target) =
-        &graph.sites(failure.from).expect("a chain steps from sites")[paused.site];
+    let sites = graph.sites(failure.from).expect("a chain steps from sites");
+    let (_, paused_target) = sites.at(paused.site);
     let paused_at = graph.name(
         paused_target
             .certain()
@@ -271,7 +272,7 @@ fn cut(
 /// or to any file's imports, changes the reports of the files before and after it (the language
 /// server re-checks them).
 pub fn circular_failure_files(index: &ProjectIndex, decls: &ProjectDecls) -> Vec<PathBuf> {
-    let graph = ImportGraph::build(index.files.values(), decls);
+    let graph = ImportGraph::build(index, decls);
     let mut files: Vec<PathBuf> = (failures(&graph, decls).iter())
         .map(|failure| graph.path(failure.module).to_path_buf())
         .collect();

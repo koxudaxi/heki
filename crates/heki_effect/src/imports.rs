@@ -4,7 +4,9 @@
 //!
 //! The facts of each file ([`ModuleImports`]) are local and IR-free, kept in
 //! [`crate::FileSummary::imports`] with [`crate::OptInFacts::imports`]. The graph is built per
-//! check from them and the project declarations, and never kept in the index.
+//! check from them and the project declarations, and never kept in the index. The checks of one
+//! state share its modules ([`ProjectModules`]) and what its import sites load
+//! ([`ImportTargets`]), so a check of one file costs what its own imports do.
 
 mod circular;
 mod cuts;
@@ -14,19 +16,23 @@ mod handlers;
 mod imported;
 mod loadable;
 mod loading;
+mod modules;
+mod targets;
 
 pub use circular::CircularFailure;
 pub use cuts::{ChainStep, path_cuts};
 pub use distributions::{DeclaredOnly, Distributions};
 pub use established::Unproved;
-use established::{Established, namespace_submodule};
+use established::namespace_submodule;
 pub use handlers::ImportFailure;
 pub(crate) use handlers::ImportHandlers;
 pub use imported::{ImportedModule, ImportedModules, ImportedName, MAX_IMPORTED, STATEMENT};
 use loading::{AnnotationLoads, LoadReads, read_by_annotations};
+pub use modules::ProjectModules;
+pub use targets::{ImportTargets, Sites};
 
 use crate::resolver::{FromImport, ProjectDecls, loaded_module, resolve_relative_module};
-use crate::{CallSite, FileSummary, ModuleInput, is_stub, scc};
+use crate::{CallSite, ModuleInput, ProjectIndex, is_stub, scc};
 use heki_ast::Span;
 use heki_ir::small::{SmallMap, SmallSet};
 use heki_ir::walk::{Answer, BitSet, Budget, Closure, FnShape, Visit, reach, reach_breadth_first};
@@ -36,8 +42,9 @@ use heki_ir::{
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
-use std::cell::{Cell, OnceCell};
-use std::collections::hash_map::Entry;
+use std::borrow::Cow;
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::{BTreeSet, hash_map::Entry};
 use std::path::Path;
 use std::rc::Rc;
 
@@ -1270,15 +1277,6 @@ struct ReadIndex<'i> {
     anything: Vec<(u32, ReadTime)>,
 }
 
-/// What the import sites of a project resolved to ([`ImportGraph::targets`]): the external
-/// modules in the order the graph named them, and the targets of each module's sites (`None`:
-/// left without facts), by module in the graph's order.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ImportTargets {
-    externals: Vec<String>,
-    sites: Vec<Option<Vec<Target>>>,
-}
-
 /// What one import site loads ([`ImportGraph::target`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
@@ -1339,162 +1337,125 @@ impl Target {
 /// what each import site loads. Built per check from the summaries' import facts and the
 /// declarations (`ProjectDecls`, whose reads go into `KeyKind::Module` keys).
 pub struct ImportGraph<'i> {
-    /// The project modules, sorted.
-    modules: Vec<String>,
-    module_ids: FxHashMap<String, u32>,
-    externals: Vec<String>,
-    external_ids: FxHashMap<String, u32>,
-    /// Per project module, the file defining it.
-    paths: Vec<&'i Path>,
-    /// Which import statements load the one project file heki names for them.
-    established: Established<'i>,
-    /// Per project module, its sites and what each loads; `None` for a module heki has no
-    /// import facts of (a file it could not read).
-    sites: Vec<Option<Vec<(&'i ImportSite, Target)>>>,
-    /// Per project module, its import facts, with its sites.
-    facts: Vec<Option<&'i ModuleImports>>,
-    /// Per project module, what loading it loads in one step ([`Self::loads`]).
-    loads: Vec<Vec<ModuleRef>>,
-    /// The nodes and edges, the size the walks over the graph are budgeted by.
-    size: usize,
+    index: &'i ProjectIndex,
+    modules: Cow<'i, ProjectModules>,
+    /// What each site loads, of the modules whose sites are resolved.
+    targets: Cow<'i, ImportTargets>,
+    /// The import facts of the project modules asked for so far ([`Self::imported`]).
+    imported: RefCell<FxHashMap<u32, Option<&'i ModuleImports>>>,
+    /// The answers of [`Self::unproved`] so far, by module and place: an import is a step of many
+    /// chains.
+    unproved: RefCell<FxHashMap<(u32, Span), Option<Unproved>>>,
     /// What the project modules read of each other ([`Self::read_elsewhere`]); made at the
     /// first question.
     reads: OnceCell<ReadIndex<'i>>,
-    /// Per project module, its import facts (`facts` holds them only once its sites are resolved).
-    imported: Vec<Option<&'i ModuleImports>>,
-    /// Per project module, whether it defines its `__getattr__` before its body can load a module
-    /// of the project ([`ModuleImports::hook_comes_first`]); made at the first question.
-    hook_first: Vec<OnceCell<bool>>,
+    /// Of the project modules asked for so far, whether one defines its `__getattr__` before its
+    /// body can load a module of the project ([`ModuleImports::hook_comes_first`]).
+    hook_first: RefCell<FxHashMap<u32, bool>>,
 }
 
 impl<'i> ImportGraph<'i> {
-    /// The graph of the project `files` summarize, with `decls` their declarations. A module
+    /// The graph of the project `index` summarizes, with `decls` its declarations. A module
     /// several files define is the one of its owner (`module_precedence`).
-    pub fn build(files: impl IntoIterator<Item = &'i FileSummary>, decls: &ProjectDecls) -> Self {
-        Self::resolving(files, decls, |_| true)
+    pub fn build(index: &'i ProjectIndex, decls: &ProjectDecls) -> Self {
+        Self::over(index, Cow::Owned(ProjectModules::of(index)), decls)
     }
 
-    /// [`Self::build`] with the sites of the modules `resolves` selects only, the others left
+    /// [`Self::build`] over `modules`, those of `index`.
+    pub fn over(
+        index: &'i ProjectIndex,
+        modules: Cow<'i, ProjectModules>,
+        decls: &ProjectDecls,
+    ) -> Self {
+        let mut graph = Self::unresolved(index, modules);
+        for m in 0..graph.module_count() {
+            graph.resolve(m, decls);
+        }
+        graph
+    }
+
+    /// [`Self::over`] with the sites of the modules named `resolved` only, the others left
     /// without import facts: what those modules import, without reading the declarations the
     /// imports of the others name (which the language server records as what a check of one
     /// file depends on). Walks over it see the others as modules that load nothing.
-    pub fn resolving(
-        files: impl IntoIterator<Item = &'i FileSummary>,
+    pub fn resolving<'n>(
+        index: &'i ProjectIndex,
+        modules: Cow<'i, ProjectModules>,
         decls: &ProjectDecls,
-        resolves: impl Fn(&str) -> bool,
+        resolved: impl IntoIterator<Item = &'n str>,
     ) -> Self {
-        Self::assemble(files, Vec::new(), |graph, m, facts| {
-            if !resolves(&graph.modules[m]) {
-                return None;
-            }
-            Some(
-                facts
-                    .sites
-                    .iter()
-                    .map(|site| graph.target(site, decls))
-                    .collect(),
-            )
-        })
+        let mut graph = Self::unresolved(index, modules);
+        // Ascending, the order in which every graph names the modules outside the project.
+        let resolved: BTreeSet<u32> = (resolved.into_iter())
+            .filter_map(|name| graph.module(name))
+            .collect();
+        for m in resolved {
+            graph.resolve(m, decls);
+        }
+        graph
     }
 
-    /// [`Self::build`] with the targets a graph of the same `files` resolved
-    /// ([`Self::targets`]): it reads no declarations.
+    /// [`Self::over`] with the `targets` a graph over the same `modules` resolved
+    /// ([`Self::into_targets`]): it reads no declarations.
     pub fn with_targets(
-        files: impl IntoIterator<Item = &'i FileSummary>,
-        targets: &ImportTargets,
+        index: &'i ProjectIndex,
+        modules: &'i ProjectModules,
+        targets: &'i ImportTargets,
     ) -> Self {
-        Self::assemble(files, targets.externals.clone(), |_, m, _| {
-            targets.sites[m].clone()
-        })
+        Self {
+            index,
+            modules: Cow::Borrowed(modules),
+            targets: Cow::Borrowed(targets),
+            imported: RefCell::default(),
+            unproved: RefCell::default(),
+            reads: OnceCell::new(),
+            hook_first: RefCell::default(),
+        }
     }
 
     /// What this graph resolved its import sites to, for [`Self::with_targets`].
-    pub fn targets(&self) -> ImportTargets {
-        let sites = (self.sites.iter())
-            .map(|sites| Some(sites.as_ref()?.iter().map(|(_, t)| t.clone()).collect()))
-            .collect();
-        ImportTargets {
-            externals: self.externals.clone(),
-            sites,
+    pub fn into_targets(self) -> ImportTargets {
+        self.targets.into_owned()
+    }
+
+    /// The graph over `modules` with every module left without import facts.
+    fn unresolved(index: &'i ProjectIndex, modules: Cow<'i, ProjectModules>) -> Self {
+        let targets = ImportTargets::of_modules(modules.names().len());
+        Self {
+            index,
+            modules,
+            targets: Cow::Owned(targets),
+            imported: RefCell::default(),
+            unproved: RefCell::default(),
+            reads: OnceCell::new(),
+            hook_first: RefCell::default(),
         }
     }
 
-    /// The graph of `files`, with the external modules `externals` named first and the targets
-    /// of each module's import sites from `resolve` (`None`: the module's imports are left
-    /// without facts).
-    fn assemble(
-        files: impl IntoIterator<Item = &'i FileSummary>,
-        externals: Vec<String>,
-        mut resolve: impl FnMut(&mut Self, usize, &'i ModuleImports) -> Option<Vec<Target>>,
-    ) -> Self {
-        let mut files: Vec<&'i FileSummary> = files.into_iter().collect();
-        files.sort_by(|a, b| {
-            crate::module_precedence(&a.path).cmp(&crate::module_precedence(&b.path))
-        });
-        // The greatest of the files sharing a module name is its owner.
-        let established = Established::of(&files);
-        let owners: FxHashMap<&str, &'i FileSummary> = files
-            .into_iter()
-            .map(|f| (f.module_name.as_str(), f))
-            .collect();
-        let mut modules: Vec<String> = (owners.keys())
-            .filter(|m| !m.is_empty())
-            .map(|m| (*m).to_owned())
-            .collect();
-        modules.sort();
-        let module_ids = (modules.iter().enumerate())
-            .map(|(i, m)| (m.clone(), i as u32))
-            .collect();
-        let mut graph = Self {
-            modules,
-            module_ids,
-            external_ids: (externals.iter().enumerate())
-                .map(|(i, name)| (name.clone(), i as u32))
-                .collect(),
-            externals,
-            paths: Vec::new(),
-            established,
-            sites: Vec::new(),
-            facts: Vec::new(),
-            loads: Vec::new(),
-            size: 0,
-            reads: OnceCell::new(),
-            imported: Vec::new(),
-            hook_first: Vec::new(),
+    /// Resolve the sites of the project module `m`, unless heki has no import facts of it (a file
+    /// it could not read).
+    fn resolve(&mut self, m: u32, decls: &ProjectDecls) {
+        let Some(facts) = self.imported(m) else {
+            return;
         };
-        graph.imported = (graph.modules.iter())
-            .map(|m| owners[m.as_str()].imports())
+        let targets: Vec<Target> = (facts.sites.iter())
+            .map(|site| self.target(site, decls))
             .collect();
-        graph.hook_first = graph.modules.iter().map(|_| OnceCell::new()).collect();
-        for i in 0..graph.modules.len() {
-            let owner = owners[graph.modules[i].as_str()];
-            graph.paths.push(&owner.path);
-            let imports = owner.imports();
-            let targets = imports.and_then(|facts| resolve(&mut graph, i, facts));
-            let facts = imports.filter(|_| targets.is_some());
-            let resolved: Option<Vec<(&'i ImportSite, Target)>> = (facts.zip(targets))
-                .map(|(facts, targets)| facts.sites.iter().zip(targets).collect());
-            let mut loads: SmallSet<ModuleRef> = SmallSet::new();
-            let mut later: SmallSet<ModuleRef> = SmallSet::new();
-            for (site, target) in resolved.iter().flatten() {
-                let Some(m) = target.certain() else {
-                    continue;
-                };
-                // The parents of every site's module are named, so that [`Self::parents`]
-                // finds them for a site of any timing.
-                if site.loads_while_its_module_loads() {
-                    graph.with_parents(m, &mut loads);
-                } else {
-                    graph.with_parents(m, &mut later);
-                }
+        let mut loads: SmallSet<ModuleRef> = SmallSet::new();
+        let mut later: SmallSet<ModuleRef> = SmallSet::new();
+        for (site, target) in facts.sites.iter().zip(&targets) {
+            let Some(m) = target.certain() else {
+                continue;
+            };
+            // The parents of every site's module are named, so that [`Self::parents`]
+            // finds them for a site of any timing.
+            if site.loads_while_its_module_loads() {
+                self.with_parents(m, &mut loads);
+            } else {
+                self.with_parents(m, &mut later);
             }
-            graph.size += 1 + resolved.as_ref().map_or(0, Vec::len);
-            graph.sites.push(resolved);
-            graph.facts.push(facts);
-            graph.loads.push(loads.into_iter().collect());
         }
-        graph.size += graph.externals.len();
-        graph
+        (self.targets.to_mut()).insert(m, targets, loads.into_iter().collect());
     }
 
     /// What `site` loads: the modules it names resolved against the project, a `from` import
@@ -1544,7 +1505,7 @@ impl<'i> ImportGraph<'i> {
     fn imported_from(&mut self, package: Target, name: &str, decls: &ProjectDecls) -> Target {
         match package {
             Target::Module(ModuleRef::Project(p)) => {
-                let package_name = self.modules[p as usize].clone();
+                let package_name = self.name(ModuleRef::Project(p)).to_owned();
                 let full = format!("{package_name}.{name}");
                 let held = decls.holds_module(&full);
                 let either = || Target::PackageOrSubmodule {
@@ -1581,7 +1542,7 @@ impl<'i> ImportGraph<'i> {
             }
             Target::Module(m @ ModuleRef::External(e)) => Target::PackageOrSubmodule {
                 package: m,
-                submodule: format!("{}.{name}", self.externals[e as usize]),
+                submodule: format!("{}.{name}", self.targets.external_name(e)),
             },
             other => other,
         }
@@ -1618,7 +1579,7 @@ impl<'i> ImportGraph<'i> {
 
     /// The module named `name`.
     fn module_target(&mut self, name: &str, decls: &ProjectDecls) -> Target {
-        if let Some(&id) = self.module_ids.get(name)
+        if let Some(id) = self.module(name)
             && decls.holds_module(name)
         {
             return Target::Module(ModuleRef::Project(id));
@@ -1634,13 +1595,7 @@ impl<'i> ImportGraph<'i> {
     }
 
     fn external(&mut self, name: &str) -> u32 {
-        if let Some(&id) = self.external_ids.get(name) {
-            return id;
-        }
-        let id = self.externals.len() as u32;
-        self.externals.push(name.to_owned());
-        self.external_ids.insert(name.to_owned(), id);
-        id
+        self.targets.to_mut().external(name)
     }
 
     /// `m` and the parent packages importing it loads first.
@@ -1650,9 +1605,7 @@ impl<'i> ImportGraph<'i> {
             let parent = &name[..i];
             match m {
                 ModuleRef::Project(_) => {
-                    if let Some(&p) = self.module_ids.get(parent) {
-                        out.insert(ModuleRef::Project(p));
-                    }
+                    out.extend(self.module(parent).map(ModuleRef::Project));
                 }
                 ModuleRef::External(_) => {
                     out.insert(ModuleRef::External(self.external(parent)));
@@ -1668,11 +1621,11 @@ impl<'i> ImportGraph<'i> {
         let name = self.name(m);
         let prefixes = name.match_indices('.').map(|(i, _)| &name[..i]);
         match m {
-            ModuleRef::Project(_) => (prefixes.filter_map(|p| self.module_ids.get(p)))
-                .map(|&p| ModuleRef::Project(p))
+            ModuleRef::Project(_) => (prefixes.filter_map(|p| self.module(p)))
+                .map(ModuleRef::Project)
                 .collect(),
-            ModuleRef::External(_) => (prefixes.filter_map(|p| self.external_ids.get(p)))
-                .map(|&p| ModuleRef::External(p))
+            ModuleRef::External(_) => (prefixes.filter_map(|p| self.targets.external_id(p)))
+                .map(ModuleRef::External)
                 .collect(),
         }
     }
@@ -1681,7 +1634,7 @@ impl<'i> ImportGraph<'i> {
     /// before `m` runs, so no import in `m` loads it anew.
     pub fn holds(&self, package: ModuleRef, m: u32) -> bool {
         matches!(package, ModuleRef::Project(_))
-            && (self.modules[m as usize].strip_prefix(self.name(package)))
+            && (self.modules.names()[m as usize].strip_prefix(self.name(package)))
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
     }
 
@@ -1692,7 +1645,7 @@ impl<'i> ImportGraph<'i> {
     /// it, or a name it binds ([`Target::Module`]: `from pkg import name` in `pkg.a`), and so
     /// reads it while it may still be loading.
     pub fn hops(&self, m: u32, j: usize) -> Vec<ImportHop> {
-        let target = &self.sites(m).expect("hops are of a module's sites")[j].1;
+        let (_, target) = self.sites(m).expect("hops are of a module's sites").at(j);
         let Some(t) = target.certain().and_then(ModuleRef::project) else {
             return Vec::new();
         };
@@ -1718,13 +1671,13 @@ impl<'i> ImportGraph<'i> {
     /// Linear in the modules and sites, and unmetered: Tarjan's algorithm takes each hop once,
     /// and the search for a cycle the modules of its own group, which no other group shares.
     pub fn cycle_groups(&self, counts: impl Fn(&ImportSite) -> bool) -> Vec<CycleGroup> {
-        let hops: Vec<Vec<ImportHop>> = (0..self.modules.len() as u32)
+        let hops: Vec<Vec<ImportHop>> = (0..self.module_count())
             .map(|m| self.counted_hops(m, &counts))
             .collect();
         let successors: Vec<Vec<usize>> = (hops.iter())
             .map(|hs| hs.iter().map(|h| h.to as usize).collect())
             .collect();
-        let mut groups: Vec<Vec<u32>> = scc::tarjan_scc(self.modules.len(), &successors)
+        let mut groups: Vec<Vec<u32>> = scc::tarjan_scc(hops.len(), &successors)
             .into_iter()
             .filter(|component| component.len() > 1)
             .map(|component| {
@@ -1735,7 +1688,7 @@ impl<'i> ImportGraph<'i> {
             .collect();
         groups.sort_unstable();
         let budget = Budget::unmetered("import_cycles");
-        let mut member = vec![false; self.modules.len()];
+        let mut member = vec![false; hops.len()];
         groups
             .into_iter()
             .map(|members| {
@@ -1775,14 +1728,14 @@ impl<'i> ImportGraph<'i> {
     /// The name of `m`.
     pub fn name(&self, m: ModuleRef) -> &str {
         match m {
-            ModuleRef::Project(i) => &self.modules[i as usize],
-            ModuleRef::External(i) => &self.externals[i as usize],
+            ModuleRef::Project(i) => &self.modules.names()[i as usize],
+            ModuleRef::External(i) => self.targets.external_name(i),
         }
     }
 
     /// The file defining the project module `m`.
-    pub fn path(&self, m: u32) -> &'i Path {
-        self.paths[m as usize]
+    pub fn path(&self, m: u32) -> &Path {
+        self.modules.path(m)
     }
 
     /// The names the project's modules and packages, namespace packages included, have in a
@@ -1793,12 +1746,12 @@ impl<'i> ImportGraph<'i> {
     /// project that the code puts on `sys.path`.
     pub fn loose_names(&self) -> FxHashSet<&str> {
         let mut names = FxHashSet::default();
-        for module in &self.modules {
+        for module in self.modules.names() {
             let mut holder = None;
             for (i, part) in module.split('.').enumerate() {
                 // The directory holding `part`: the root, or a prefix of the name that is no
                 // module of the project (a directory without `__init__.py`).
-                if holder.is_none_or(|prefix: &str| !self.module_ids.contains_key(prefix)) {
+                if holder.is_none_or(|prefix: &str| self.module(prefix).is_none()) {
                     names.insert(part);
                 }
                 let end = (module.match_indices('.').nth(i)).map_or(module.len(), |(at, _)| at);
@@ -1830,24 +1783,27 @@ impl<'i> ImportGraph<'i> {
                     .map_or(rel.as_str(), |(stem, _)| stem);
                 let stem = stem.strip_suffix("/__init__").unwrap_or(stem);
                 let parts: Vec<String> = stem.split('/').map(str::to_owned).collect();
-                let depth = self.modules[m as usize].split('.').count();
+                let depth = self.name(ModuleRef::Project(m)).split('.').count();
                 let own = parts.len().saturating_sub(depth);
                 (parts, own)
             })
             .collect();
         let root_and_top = |m: u32| {
-            let name = self.modules[m as usize].as_str();
+            let name = self.name(ModuleRef::Project(m));
             let (parts, own) = &paths[m as usize];
             (&parts[..*own], name.split('.').next().unwrap_or(name))
         };
-        let tops: FxHashSet<&str> = (self.modules.iter())
+        let tops: FxHashSet<&str> = (self.modules.names().iter())
             .map(|name| name.split('.').next().unwrap_or(name))
             .collect();
         let mut spelled = FxHashSet::default();
         let mut named_twice: FxHashSet<ModuleRef> = FxHashSet::default();
         // The first part of every absolute name that is no top-level name of the project.
         let mut elsewhere: FxHashSet<&str> = FxHashSet::default();
-        for (site, target) in self.sites.iter().flatten().flatten() {
+        for (site, target) in (0..self.module_count())
+            .filter_map(|m| self.sites(m))
+            .flatten()
+        {
             if let (Some(ModuleRef::Project(m)), Spelling::Absolute) =
                 (target.certain(), &site.spelling)
             {
@@ -1886,28 +1842,36 @@ impl<'i> ImportGraph<'i> {
 
     /// How many project modules there are: their ids are `0..` it, in the order of their names.
     pub fn module_count(&self) -> u32 {
-        self.modules.len() as u32
+        self.modules.names().len() as u32
     }
 
     /// The id of the project module named `name`.
     pub fn module(&self, name: &str) -> Option<u32> {
-        self.module_ids.get(name).copied()
+        self.modules.id(name)
     }
 
     /// The sites of the project module `m` and what each loads (`None`: heki has no import
     /// facts of it).
-    pub fn sites(&self, m: u32) -> Option<&[(&'i ImportSite, Target)]> {
-        self.sites[m as usize].as_deref()
+    pub fn sites(&self, m: u32) -> Option<Sites<'_, 'i>> {
+        let targets = self.targets.of(m)?;
+        let sites = &self.imported(m)?.sites;
+        Some(Sites { sites, targets })
     }
 
     /// The import facts of the project module `m`, whose sites [`Self::sites`] resolves.
     pub fn facts(&self, m: u32) -> Option<&'i ModuleImports> {
-        self.facts[m as usize]
+        self.targets.of(m).and_then(|_| self.imported(m))
+    }
+
+    /// The import facts of the project module `m`, whether its sites are resolved or not.
+    fn imported(&self, m: u32) -> Option<&'i ModuleImports> {
+        let find = || self.index.files.get(self.path(m))?.imports();
+        *(self.imported.borrow_mut().entry(m)).or_insert_with(find)
     }
 
     /// A budget for the walks over the graph: [`Budget::STEPS_PER_UNIT`] per module and site.
     pub fn budget(&self, owner: &'static str) -> Budget {
-        Budget::of_graph(owner, self.size)
+        Budget::of_graph(owner, self.targets.size())
     }
 
     /// The earliest time a project module other than `m` reads the name `name` of `m`: by a
@@ -1918,16 +1882,15 @@ impl<'i> ImportGraph<'i> {
     pub fn read_elsewhere(&self, m: u32, name: &str) -> Option<ReadTime> {
         let reads = self.reads.get_or_init(|| {
             let mut reads = ReadIndex::default();
-            for (reader, facts) in self.facts.iter().enumerate() {
-                let reader = reader as u32;
-                let read = (facts.iter()).flat_map(|f| &f.names_read);
+            for reader in 0..self.module_count() {
+                let read = (self.facts(reader).into_iter()).flat_map(|f| &f.names_read);
                 for (dotted, &time) in read {
                     let Some((module, name)) = dotted.rsplit_once('.') else {
                         debug_assert_eq!(dotted, ANY_NAME);
                         reads.anything.push((reader, time));
                         continue;
                     };
-                    let Some(&of) = self.module_ids.get(module) else {
+                    let Some(of) = self.module(module) else {
                         continue;
                     };
                     if of != reader {
@@ -1954,7 +1917,7 @@ impl<'i> ImportGraph<'i> {
     /// whose failure a handler takes, and one whose timing or module heki cannot tell, add
     /// nothing: loading `m` loads at least these.
     pub fn loads(&self, m: u32) -> &[ModuleRef] {
-        &self.loads[m as usize]
+        self.targets.loads(m)
     }
 
     /// The modules loading the project module `start` loads while it loads, besides itself,
@@ -2067,7 +2030,7 @@ impl<'i> ImportGraph<'i> {
                 ModuleRef::External(_) => None,
             }));
         };
-        let externals = (0..self.modules.len() as u32)
+        let externals = (0..self.module_count())
             .map(|m| closure.ask(budget, m, own, next))
             .collect();
         ImportTime { externals }

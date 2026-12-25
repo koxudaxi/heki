@@ -28869,3 +28869,58 @@ def run(m: Model, flag: bool) -> None:
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
     s.lsp.stop(true);
 }
+
+// ------------------------------------------- two files of one module with the same functions
+
+const ONE_MODULE_CONFIG: &str = r#"[project]
+name = "t"
+
+[tool.heki.lint]
+select = ["MUT201"]
+
+[[tool.heki.write-owners]]
+name = "caches"
+targets = ["pkg.model.Field._cache"]
+allowed-writers = ["pkg.store"]
+"#;
+
+const ONE_MODULE: &str = "class Field:\n    def __init__(self) -> None:\n        self._cache: dict = {}\n\n\ndef reset(field: Field) -> None:\n    field._cache = {}\n";
+
+/// `pkg/model.py` beside `pkg/model/__init__.py`, whose functions have the same keys: a comment
+/// that moves the write in one of them leaves the report of the other where it is.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_as_one_of_two_files_of_a_module_moves() {
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/model.py", ONE_MODULE.to_owned()),
+        ("pkg/model/__init__.py", ONE_MODULE.to_owned()),
+    ];
+    let mut s = Session::start_with("lsp_oracle_one_module", ONE_MODULE_CONFIG, files, false);
+    let both: &[(&str, &str)] = &[
+        ("pkg/model.py", "MUT201"),
+        ("pkg/model/__init__.py", "MUT201"),
+    ];
+    let noted = ONE_MODULE.replace("    field.", "    # emptied\n    field.");
+    let steps = [
+        Step::new("initial index", Vec::new()).present(&[("pkg/model/__init__.py", "MUT201")]),
+        Step::new(
+            "a comment above the write in the module",
+            vec![save("pkg/model.py", &noted)],
+        )
+        .present(both),
+        Step::new(
+            "another above the write in the package",
+            vec![save(
+                "pkg/model/__init__.py",
+                &noted.replace("# emptied", "# emptied for the next run"),
+            )],
+        )
+        .present(both),
+    ];
+    let mut failures = Vec::new();
+    for step in &steps {
+        failures.extend(s.run(step));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    s.lsp.stop(true);
+}

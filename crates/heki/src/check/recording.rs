@@ -31,7 +31,7 @@ pub(super) fn named_keys(
     // Without a report to record, nothing asks what the ref had.
     let had = LazyCell::new(|| {
         let since = analyzed.since.as_ref().filter(|_| args.since.is_some());
-        since.map(|since| since.had(diags, analyzed.run(), args.output_format))
+        since.map(|since| since.had(diags, analyzed.run(args), args.output_format))
     });
     let known = known_contracts(analyzed, baseline, args);
     let records =
