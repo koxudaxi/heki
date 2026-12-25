@@ -1962,3 +1962,34 @@ fn mut113_reports_in_each_file_that_defines_the_method() {
         ]
     );
 }
+
+/// Of two files that hold one class, only the one whose own helper changes the container is
+/// reported, be it called by the loop or run while a generator is suspended.
+#[test]
+fn mut113_reads_the_helpers_of_the_file_with_the_loop() {
+    const HEAD: &str =
+        "class Table:\n    def __init__(self) -> None:\n        self.rows: dict[str, int] = {}\n";
+    const SHRINK: &str = "\n    def shrink(self) -> None:\n        for name in self.rows:\n            self.drop(name)\n";
+    const CYCLE: &str = "        self.kept = self._cycle()\n\n    def _cycle(self):\n        for name in self.rows:\n            yield name\n";
+    let table = |walk: &str, change: &str| {
+        format!("{HEAD}{walk}\n    def drop(self, name: str) -> None:\n        {change}\n")
+    };
+    let (package, module) = ("a/table/__init__.py", "b/table.py");
+    for (n, (walk, line, qualname)) in [(SHRINK, 7, "Table.shrink"), (CYCLE, 7, "Table._cycle")]
+        .into_iter()
+        .enumerate()
+    {
+        for (changing, other) in [(package, module), (module, package)] {
+            let p = Project::new(&format!("mut113_other_helper_{n}_{}", &changing[..1]));
+            p.write(
+                "pyproject.toml",
+                "[project]\nname = \"t\"\n\n[tool.heki]\nsrc = [\"a\", \"b\"]\n",
+            )
+            .write(changing, &table(walk, "del self.rows[name]"))
+            .write(other, &table(walk, "return None"));
+            let diags = diagnostics(&p, &["--extend-select", "MUT113"]);
+            let expected = vec![d(changing, line, qualname, "Table.rows")];
+            assert_eq!(reports(&diags), expected, "{changing}");
+        }
+    }
+}

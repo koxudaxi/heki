@@ -184,7 +184,7 @@ impl<'a> LoopCalls<'a> {
                 let changes: Vec<_> = sites
                     .at(&g.key.qualname, *span)
                     .iter()
-                    .flat_map(|site| changed_at(cx.index, site))
+                    .flat_map(|site| changed_at(cx.index, g.path, site))
                     .collect();
                 let shared = suspending.get(span).into_iter().flatten().copied();
                 for attr in changes.iter().map(|(_, a, _)| a.as_str()).chain(shared) {
@@ -440,7 +440,7 @@ struct Changing<'a> {
 
 /// The methods of `family` that change the container `self.<attr>` holds (`container`) and can
 /// run while the generator `g` is suspended iterating it (`exposure`): the class's own methods
-/// first.
+/// first. Another file defining the module of `g` holds methods of a class of its own.
 fn changing_methods<'m, 'a: 'm>(
     cx: &CheckContext<'a>,
     g: &Method<'a>,
@@ -450,18 +450,21 @@ fn changing_methods<'m, 'a: 'm>(
     init_called: &FxHashSet<FuncKey>,
     exposure: &Exposure<'a>,
 ) -> Vec<Changing<'m>> {
-    let breaks = |key: &FuncKey| {
+    let family = (family.iter().copied())
+        .filter(|m| m.path == g.path || m.key.module != g.key.module)
+        .collect::<Vec<_>>();
+    let breaks = |m: &Method<'_>| {
         cx.index
-            .summary(key)
+            .summary_from(m.path, &m.key)
             .and_then(|s| s.iteration_facts().changes_self_containers.get(attr))
             .is_some_and(|c| container.broken_by(*c))
     };
     let mut out: Vec<Changing<'m>> = Vec::new();
     let mut seen: FxHashSet<&FuncKey> = FxHashSet::default();
-    for m in family {
+    for &m in &family {
         let counts = exposure.held && !is_private(m.name())
             || (exposure.held || exposure.offered) && reads(cx, m);
-        if m.key == g.key || !counts || filter1_init(m, init_called) || !breaks(&m.key) {
+        if m.key == g.key || !counts || filter1_init(m, init_called) || !breaks(m) {
             continue;
         }
         if seen.insert(&m.key) {
@@ -483,7 +486,7 @@ fn changing_methods<'m, 'a: 'm>(
             .iter()
             .filter_map(|bc| members.get(&bc.callee))
         {
-            if m.key != g.key && breaks(&m.key) && seen.insert(&m.key) {
+            if m.key != g.key && breaks(m) && seen.insert(&m.key) {
                 let message = format!(
                     "`{}` calls `{}` while iterating `{}`",
                     site.caller.qualname, m.key.qualname, g.key.qualname
@@ -529,7 +532,7 @@ fn change_site(
     }
     (cx.index.calls_in(m.path, &m.key))
         .filter(|s| {
-            changed_at(cx.index, s)
+            changed_at(cx.index, m.path, s)
                 .iter()
                 .any(|(_, a, change)| a == attr && container.broken_by(*change))
         })

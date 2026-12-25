@@ -101,6 +101,18 @@ impl ProjectIndex {
         file.local_functions.get(func).map(Arc::as_ref)
     }
 
+    /// The final summary of `func` as the code of the file at `path` calls it: where two files
+    /// define one module, each calls the functions it holds itself. Only the local facts are known
+    /// of those of the file that does not define the module.
+    pub fn summary_from(&self, path: &Path, func: &FuncKey) -> Option<&EffectSummary> {
+        let holds = |file: &FileSummary| file.module_name == func.module;
+        if self.file_of(func)? != path && self.files.get(path).is_some_and(holds) {
+            self.local_summary_in(path, func)
+        } else {
+            self.summary(func)
+        }
+    }
+
     /// The call sites of `func` in the file at `path`, in source order.
     pub fn calls_in<'a>(
         &'a self,

@@ -21,6 +21,7 @@ use heki_ir::small::{SmallMap, SmallSet};
 use heki_ir::{BlockId, Inst, InstKind, IrFunction, PhiNode, Terminator, VarId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 use std::sync::LazyLock;
 
 /// A function's `MUT113` facts (`EffectSummary::iterations`).
@@ -228,14 +229,16 @@ pub(crate) fn call_changes(
     out
 }
 
-/// What the project callees of `site` change in place of the calling method's own containers
-/// while the caller's body runs them, by callee ([`ProjectIndex::delivery`]).
+/// What the project callees of `site`, a call in the file at `path`, change in place of the
+/// calling method's own containers while the caller's body runs them, by callee
+/// ([`ProjectIndex::delivery`]).
 pub fn changed_at<'s>(
     index: &ProjectIndex,
+    path: &Path,
     site: &'s CallSite,
 ) -> Vec<(&'s FuncKey, String, ContainerChange)> {
     let running = site.project_callees().iter().filter_map(|bc| {
-        let callee = index.summary(&bc.callee)?;
+        let callee = index.summary_from(path, &bc.callee)?;
         let d = index
             .delivery(site, callee)
             .filter(|d| d.into == Facts::Body)?;
