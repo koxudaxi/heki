@@ -285,7 +285,7 @@ fn a_new_file_is_behind_no_link() {
             assert_eq!(
                 stderr,
                 format!(
-                    "error: {file}: {at} is a link, and Git records no file behind it\n  = help: put a real file or folder there, or add the file or its entry by hand\n  = docs: https://heki.koxudaxi.dev/getting-started/#set-up-a-repository-heki-init\n"
+                    "error: cannot write {file}: {at} is a link, and Git records no file behind it\n  = help: put a real file or folder there, or add the file or its entry by hand\n  = docs: https://heki.koxudaxi.dev/getting-started/#set-up-a-repository-heki-init\n"
                 )
             );
             assert_eq!(files(&p.dir), before, "{at}");
@@ -322,13 +322,17 @@ fn a_new_file_is_behind_no_link() {
     }
     // In a monorepo the workflow is at the top of the repository, above the project.
     let top = cloned("init_checks_links_monorepo");
-    top.write("api/heki.toml", "").write("ci/keep", "");
-    link("ci", &top.dir.join(".github"));
-    let shown = |rel: &str| format!("{}/{rel}", top.dir.canonicalize().unwrap().display());
+    top.write("api/heki.toml", "").write("api/ci/keep", "");
+    let at = format!("{}/.github", top.dir.canonicalize().unwrap().display());
     let api = Project {
         dir: top.dir.join("api"),
     };
-    refused(&api, &BOTH[..2], &shown(WORKFLOW), &shown(".github"));
+    // The link is named, not the folder it leads to, also when that is in the project.
+    for to in ["api/ci", "api", "no"] {
+        link(to, &top.dir.join(".github"));
+        refused(&api, &BOTH[..2], WORKFLOW, &at);
+        std::fs::remove_file(top.dir.join(".github")).unwrap();
+    }
 }
 
 /// The other files may be links, as people share them between projects: `heki init` writes each
@@ -394,6 +398,11 @@ fn the_files_that_should_have_an_owner_are_named() {
             "/.claude/hooks @t\n* @t\n",
             format!("heki.toml, old.toml, {SETTINGS}, {WORKFLOW}"),
         ),
+        // A bare name is a file or a folder at any depth.
+        (
+            "/.github/ @t\nheki.yml\nhooks/ @t\nsettings.json @t\n",
+            format!("heki.toml, old.toml, {WORKFLOW}"),
+        ),
     ] {
         p.write(".github/CODEOWNERS", named);
         let summary = init(&p, &BOTH);
@@ -412,6 +421,29 @@ fn the_files_that_should_have_an_owner_are_named() {
         summary.contains(&hint(&format!("heki.toml, {WORKFLOW}"))),
         "{summary}"
     );
+}
+
+/// A CODEOWNERS that is no file is not read: reading a pipe waits for somebody to write to it.
+#[cfg(unix)]
+#[test]
+fn a_code_owners_pipe_is_not_read() {
+    let p = cloned("init_checks_owners_pipe");
+    p.write("heki.toml", "").write(".github/keep", "");
+    let pipe = p.dir.join(".github/CODEOWNERS");
+    let made = Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    let named = "/heki.toml @t\n";
+    let writer = std::thread::spawn({
+        let pipe = pipe.clone();
+        move || std::fs::write(pipe, named)
+    });
+    let summary = init(&p, &BOTH[..2]);
+    assert!(
+        summary.contains(&format!("every change: heki.toml, {WORKFLOW}\n")),
+        "{summary}"
+    );
+    assert_eq!(std::fs::read_to_string(&pipe).unwrap(), named);
+    writer.join().unwrap().unwrap();
 }
 
 /// The script can be run before Claude Code is told to run it, so a write that fails later leaves
@@ -471,8 +503,6 @@ fn a_stop_hook_is_found_by_the_command_it_runs() {
         let hook = format!("{{ \"type\": \"command\", \"command\": {command} }}");
         format!("{{ \"hooks\": {{ \"Stop\": [{{ \"hooks\": [{hook}] }}] }} }}\n")
     };
-    let here = p.dir.canonicalize().unwrap().join(SCRIPT);
-    let here = serde_json::Value::from(here.to_str().unwrap()).to_string();
     for command in [
         r#""\"${CLAUDE_PROJECT_DIR}\"/.claude/hooks/heki-stop.sh""#,
         r#""\"${CLAUDE_PROJECT_DIR}\"\/.claude\/hooks\/heki-stop.sh""#,
@@ -482,7 +512,6 @@ fn a_stop_hook_is_found_by_the_command_it_runs() {
         r#""${CLAUDE_PROJECT_DIR}/.claude/hooks/heki-stop.sh""#,
         r#""./.claude/hooks/heki-stop.sh""#,
         r#""sh \"$CLAUDE_PROJECT_DIR\"/./.claude//hooks/heki-stop.sh""#,
-        &here,
     ] {
         let old = settings(command);
         assert_eq!(registered(&p, &old), old);
@@ -494,6 +523,7 @@ fn a_stop_hook_is_found_by_the_command_it_runs() {
         r#""sh ~/.claude/hooks/heki-stop.sh""#,
         r#""\"$CLAUDE_PROJECT_DIR\"/../.claude/hooks/heki-stop.sh""#,
         r#""/srv/other/.claude/hooks/heki-stop.sh""#,
+        r#""\"$HOME\"/'.claude/hooks/heki-stop.sh'""#,
         r#""", "statusMessage": ".claude/hooks/heki-stop.sh""#,
         "1",
     ] {
@@ -504,6 +534,15 @@ fn a_stop_hook_is_found_by_the_command_it_runs() {
             "{new}"
         );
         assert_eq!(registered(&p, &new), new);
+    }
+    // The absolute path, which needs its quotes when it holds a space.
+    for (name, quote) in [("init_checks_absolute", ""), ("init checks absolute", "\"")] {
+        let p = cloned(name);
+        p.write("heki.toml", "");
+        let script = heki_rules::project::canonical(&p.dir).unwrap().join(SCRIPT);
+        let command = format!("sh {quote}{}{quote}", script.display());
+        let old = settings(&serde_json::Value::from(command).to_string());
+        assert_eq!(registered(&p, &old), old);
     }
     // Entries that hold no hooks are no reason to stop.
     for stop in ["[1]", "[{}]", "[{ \"hooks\": 1 }]"] {

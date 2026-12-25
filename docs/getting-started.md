@@ -174,8 +174,9 @@ exact type suggestions, the summary names `heki recommend --focus types --diff`,
 them as a patch. A file it would replace (a heki configuration, `heki-baseline.toml`, another
 version of the skill, the workflow or the hook script) stops it with exit code 2, before it writes anything, unless
 `--force` is given. `--dry-run` prints the text files, the baseline included, as diffs and writes nothing, so `git apply` of its output
-does what the run would do, apart from the skill. In a project it sets up new, `heki check` passes
-afterwards. A project that had a configuration keeps it and the reports it had.
+does what the run would do, apart from the skill. A patch says of the script only that it can be run,
+so it may let more users read and run it than `heki init` would. In a project it sets up new,
+`heki check` passes afterwards. A project that had a configuration keeps it and the reports it had.
 The workflow, the hook script and `.claude/settings.json` are written through no link, since Git
 records no file behind one. A link at one of them, or at a folder on the way to it, stops the run with
 exit code 2 before it writes anything, also with `--force`.

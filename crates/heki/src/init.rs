@@ -226,11 +226,12 @@ impl Plan {
         let path = top.join(rel);
         let mut below_top = path.ancestors().take_while(|at| *at != top);
         if let Some(link) = below_top.find(|at| at.is_symlink()) {
+            // As it is written: `shown_path` may name the place it leads to.
+            let link = link.strip_prefix(std::env::current_dir()?).unwrap_or(link);
             return Err(Problem::new(format!(
-                "{} is a link, and Git records no file behind it",
-                shown_text(link)
+                "cannot write {rel}: {} is a link, and Git records no file behind it",
+                path_text(link)
             ))
-            .at_file(&shown_path(&path))
             .help("put a real file or folder there, or add the file or its entry by hand")
             .docs(Docs::Init)
             .into());
@@ -1701,24 +1702,22 @@ fn advice_lines(
 /// at `top` gives one by their path or by a folder they are in. A pattern may cover one it names.
 fn codeowners_line(top: &Path, owned: &[PathBuf]) -> Option<String> {
     let mut places = CODEOWNERS.iter().map(|name| top.join(name));
-    let path = places
-        .find(|path| path.is_file())
-        .unwrap_or_else(|| top.join(CODEOWNERS[0]));
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let there = places.find(|path| path.is_file());
+    let text: String = there.iter().flat_map(std::fs::read_to_string).collect();
     // The last line on a file decides, also one that names no owner.
     let has_owner = |file: &&Path| {
         let mut lines = text.lines().rev().map(str::split_whitespace);
-        let owner = lines.find_map(|mut words| {
-            let is_on_it = file.starts_with(words.next()?.trim_start_matches('/'));
+        lines.find_map(|mut words| {
+            let pattern = words.next()?;
+            // A bare name is a file or a folder at any depth.
+            let is_on_it = file.starts_with(pattern.trim_start_matches('/'))
+                || file.iter().any(|at| at == pattern.trim_end_matches('/'));
             is_on_it.then(|| words.next().is_some_and(|owner| !owner.starts_with('#')))
-        });
-        owner == Some(true)
+        }) == Some(true)
     };
     let files = owned.iter().filter_map(|file| file.strip_prefix(top).ok());
-    let files: Vec<String> = files
-        .filter(|file| !has_owner(file))
-        .map(path_text)
-        .collect();
-    let place = shown_text(&path);
+    let files = files.filter(|file| !has_owner(file)).map(path_text);
+    let files: Vec<String> = files.collect();
+    let place = shown_text(&there.unwrap_or_else(|| top.join(CODEOWNERS[0])));
     (!files.is_empty()).then(|| format!("Files that should have an owner in {place}, so that a maintainer reviews every change: {}", files.join(", ")))
 }

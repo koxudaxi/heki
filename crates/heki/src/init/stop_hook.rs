@@ -103,13 +103,12 @@ fn entry(level: usize) -> Vec<&'static str> {
 fn names_script(command: &str, root: &Path) -> bool {
     let own = ["", ".", "$CLAUDE_PROJECT_DIR", "${CLAUDE_PROJECT_DIR}"].map(Path::new);
     // Paths are compared by their parts, among which a `.` or a second slash is none.
-    let is_script = |word| {
-        let mut folders = own.iter().chain([&root]);
-        folders.any(|folder| folder.join(SCRIPT_FILE) == Path::new(word))
-    };
+    let is_in = |folder: &Path, text| folder.join(SCRIPT_FILE) == Path::new(text);
     let bare = command.replace(['"', '\''], "");
-    bare.split(|c: char| c.is_whitespace() || ";&|()".contains(c))
-        .any(is_script)
+    let mut words = bare.split(|c: char| c.is_whitespace() || ";&|()".contains(c));
+    // The path of the project may hold a space, in quotes.
+    command.split(['"', '\'']).any(|text| is_in(root, text))
+        || words.any(|word| is_in(root, word) || own.iter().any(|folder| is_in(folder, word)))
 }
 
 /// The settings `text` with the entry at the end of the innermost of `hooks.Stop`, `hooks` and
