@@ -573,6 +573,11 @@ impl BlockDominators {
             .open_means(None)
     }
 
+    /// Whether a path from the entry reaches the block `b`.
+    pub fn reaches(&self, b: BlockId) -> bool {
+        (self.local.get(&b)).is_some_and(|k| self.preorder[2 * *k as usize] != UNREACHED)
+    }
+
     /// Whether every path from the entry to block `to` passes block `through`, to its end with
     /// `ended`: also when no path reaches `to` (none avoids `through` either).
     pub fn passes(&self, (through, ended): (BlockId, bool), to: BlockId) -> bool {

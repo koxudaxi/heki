@@ -59,7 +59,7 @@ def loops(xs: list[int]):
 
 
 def repeated(xs: list[int], ys: list[int]):
-    it = map(str, xs)
+    it = iter(xs)
     for y in ys:
         for x in it:  # MUT106 []
             print(x, y)
@@ -107,10 +107,10 @@ def caught(xs: list[str]):
     print(list(it))  # MUT106 [not-on-every-path]
 
 
-def raised(xs: list[str]):
+def raised(xs: list[int]):
     it = iter(xs)
     try:
-        print(sum(map(int, it)))
+        print(sum(it))
     except ValueError:
         raise
     print(list(it))  # MUT106 []
@@ -141,6 +141,89 @@ def stops_partial(xs: list[Iterator[int]]):
     it = map(functools.partial(next), xs)
     print(list(it))
     print(list(it))  # MUT106 [may-give-items-again]
+
+
+class Bad:
+    def __str__(self):
+        raise StopIteration
+
+
+def item_methods():
+    it = map(str, [Bad(), 1])
+    print(list(it))
+    print(list(it))  # MUT106 [may-give-items-again]
+
+
+def item_truth(xs: list[Bad]):
+    it = iter(xs)
+    print(list(filter(None, it)))
+    print(list(it))  # MUT106 [may-end-early]
+
+
+def builtin_items():
+    it = map(str, range(3))
+    print(list(it))
+    print(list(it))  # MUT106 []
+
+
+def builtin_truth():
+    it = filter(None, "abc")
+    print(list(it))
+    print(list(it))  # MUT106 []
+
+
+def met(xs: list[int]):
+    it = iter(xs)
+    print({1}.intersection(it))
+    print(list(it))  # MUT106 [may-end-early]
+
+
+def joined_set(xs: list[int]):
+    it = iter(xs)
+    print(list(it))
+    for x in {4}.union(it):  # MUT106 [takes-other-items]
+        print(x)
+
+
+def keyed(xs: list[tuple[str, int]]):
+    it = iter(xs)
+    print(dict(it))
+    print(dict(it, key=4))  # MUT106 [takes-other-items]
+
+
+def started(xs: list[list[int]]):
+    it = iter(xs)
+    print(sum(it, start=[]))
+    print(sum(it, start=[4]))  # MUT106 [may-end-early, takes-other-items]
+
+
+def joined(xs: list[str]):
+    it = iter(xs)
+    print(",".join(it))
+    print(",".join(it))  # MUT106 []
+
+
+def sentinel(f):
+    it = iter(f, 3)
+    print(list(it))
+    print(list(it))  # MUT106 []
+
+
+def no_sentinel(f):
+    it = iter(f, *())
+    print(list(it))
+    f.seek(0)
+    print(list(it))  # MUT106 [may-give-items-again]
+
+
+def one_return():
+    it = iter([1, 2])
+    try:
+        values = []
+    except Exception:
+        return list(it)
+    print(values)
+    return list(it)
 
 
 def merged(xs: list[int]):
@@ -310,9 +393,9 @@ def counted(xs: dict[str, int]):
 
 
 def queue(xs: tuple[int, ...]):
-    it = filter(None, xs)
+    it = iter(xs)
     q = deque(it, maxlen=3)
-    q.extend(it)  # MUT106 [takes-other-items]
+    q.extend(it)  # MUT106 [may-end-early, takes-other-items]
 
 
 async def agen():
@@ -399,7 +482,7 @@ def suppressed(xs: list[str]):
     it = iter(xs)
     with contextlib.suppress(ValueError):
         print(list(map(int, it)))
-    print(list(it))  # MUT106 [not-on-every-path]
+    print(list(it))  # MUT106 [may-end-early, not-on-every-path]
 
 
 def rewound(path):

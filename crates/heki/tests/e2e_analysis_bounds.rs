@@ -28123,8 +28123,8 @@ fn a_captured_variable_bound_before_each_call_is_handed_on_up_to_a_bound() {
 }
 
 /// An iterator wrapped `n` times and passed over twice, and one passed over `n` times, by calls
-/// or by loops: whether it may give items again takes a step per wrapper, and only a pass that no
-/// other always runs before walks back through the function.
+/// by loops, under a test, or before a `return` each: whether it may give items again takes a step
+/// per wrapper, and which passes end before another takes two steps per block.
 #[test]
 fn whether_an_iterator_is_spent_takes_linear_time() {
     let lines = |n: usize| {
@@ -28134,10 +28134,12 @@ fn whether_an_iterator_is_spent_takes_linear_time() {
             "    it = enumerate(it)\n".repeat(n)
         );
         format!(
-            "def wrapped(xs: list[int]):\n{wrapped}{}\n\ndef passes(xs: list[int]):\n    it = iter(xs)\n{}\n\ndef loops(xs: list[int]):\n    it = iter(xs)\n{}",
+            "def wrapped(xs: list[int]):\n{wrapped}{}\n\ndef passes(xs: list[int]):\n    it = iter(xs)\n{}\n\ndef loops(xs: list[int]):\n    it = iter(xs)\n{}\n\ndef tested(xs: list[int], c):\n    it = iter(xs)\n{}\n\ndef exclusive(xs: list[int], c):\n    it = iter(xs)\n{}",
             passes.repeat(2),
             passes.repeat(n),
             "    for x in it:\n        print(x)\n".repeat(n),
+            "    if c():\n        print(list(it))\n".repeat(n),
+            "    if c():\n        return list(it)\n".repeat(n),
         )
     };
     let shape = |n: usize| {
@@ -28148,5 +28150,5 @@ fn whether_an_iterator_is_spent_takes_linear_time() {
     let found = past_budgets(400, &[], shape, |p| {
         check_counted_with(p, &["--select", "MUT106"])
     });
-    assert_eq!(found.len(), 1 + 399 + 399);
+    assert_eq!(found.len(), 1 + 399 + 399 + 399);
 }

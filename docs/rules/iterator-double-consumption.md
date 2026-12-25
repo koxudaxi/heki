@@ -69,14 +69,19 @@ Its premises:
 
 - **Single-pass**: both passes go over one iterator, and it gives no item after its end. Established
   for generator expressions, project generator functions, `chain`, `zip_longest`, `heapq.merge`,
-  `product`, `permutations` and `combinations`, and for the other wrappers (`iter`, `map`, `zip`,
-  `enumerate`, ...) over builtin containers or over such iterators. Open for an iterator annotation
-  alone, for a wrapper over any other object (`map(str, file)` gives the lines again after
-  `file.seek(0)`), for a per-item function that may raise `StopIteration`, and for a module name
-  bound more than once (`may-give-items-again`).
-- **Full first pass**: the first pass ends only where the iterator does. Open for a call that may
-  end before it: a project function, `heapq.nlargest(n, it)`, `zip(it, rows)`, or a per-item function
-  that may raise `StopIteration` (`may-end-early`).
+  `product`, `permutations`, `combinations` and `iter(f, sentinel)`, and for `iter`, `map`, `filter`,
+  `zip`, `enumerate` and `reversed` over builtin containers or over such iterators. Open for every
+  other iterator: an iterator annotation alone, one over any other object (`map(str, file)` gives the
+  lines again after `file.seek(0)`), a call with a `*` argument, a `map` or `filter` whose function
+  may raise `StopIteration`, and a module name bound more than once (`may-give-items-again`).
+- **Full first pass**: the first pass ends only where the iterator does. Established for a `for`
+  loop that nothing leaves, a comprehension, an unpacking, and `list`, `tuple`, `set`, `frozenset`,
+  `dict`, `Counter`, `sum`, `sorted`, `min`, `max`, `str.join` and `list.extend` of the iterator
+  alone, also through `iter`, `map`, `filter`, `zip`, `enumerate` and `chain`. Open for every other
+  call: a project function, `{1}.intersection(it)`, `heapq.nlargest(n, it)`, `zip(it, rows)`
+  (`may-end-early`). `map` and `filter` count where their function is `str`, `repr`, `int`, `float`,
+  `bool` or `None`, and the items are builtin values (those of a `range`, a string, or bytes): the
+  methods of any other item may raise `StopIteration`, which ends the pass.
 - **On every path**: every path to the second pass runs the first one to its end. Open past a
   branch, a loop that may run no time, a handler that takes an exception out of the first pass, or a
   `break`, `return`, or `raise` that leaves the loop repeating the pass, or a call made in that loop
@@ -84,9 +89,9 @@ Its premises:
   methods (`not-on-every-path`).
 - **Every iteration**: for a pass repeated by a loop, each iteration that completes runs it. Open
   where a branch or a `continue` skips it (`not-every-iteration`).
-- **Nothing else taken**: the second pass takes the items of this iterator alone. Open for
-  `chain(it, rows)`, a project function, and a per-item function of the project
-  (`takes-other-items`).
+- **Nothing else taken**: the second pass takes the items of this iterator alone. Established for
+  the same calls, and `any` and `all`. Open for every other: `chain(it, rows)`, `{4}.union(it)`,
+  `dict(it, key=4)`, `sum(it, start=[4])`, a project function (`takes-other-items`).
 - **Every implementation**: a call that makes the iterator runs a generator function in every
   implementation it can reach. Open where heki does not know them all, or one is no plain generator
   function.

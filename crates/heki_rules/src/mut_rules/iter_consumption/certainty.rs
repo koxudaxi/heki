@@ -1,28 +1,53 @@
 //! The premises of `MUT106`'s claim, decided per report: a full pass over the iterator has always
 //! ended before the second one, and nothing gives it items again.
 
-use super::Prior;
+use super::{Ended, Prior};
 use crate::CheckContext;
 use crate::eff_rules::fanout_exclusive::call_parts;
 use crate::eff_rules::never_iterated::Generators;
 use crate::eff_rules::recursion_handlers::EXITS;
 use crate::mut_rules::CallInst;
 use crate::premises::{self, OpenCause};
-use heki_effect::consumption::{Consumption, IterFlow, ends_for_good, taken_args};
-use heki_effect::{Callee, NarrowedVals, TypeCtx, Val};
+use heki_effect::consumption::{Consumption, IterFlow, ends_for_good};
+use heki_effect::{Callee, NarrowedVals, TypeCtx, Val, items_run_no_project_code};
 use heki_ir::walk::{Answer, Budget, Visit, reach};
 use heki_ir::{BlockDominators, BlockId, Terminator, VarId};
 use heki_ir::{ConstLiteral, FnIndex, GlobalStores, InstKind, Must, Paths, Progress};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-/// The keywords of a library call that hand it no item to take.
-const NO_ITEMS: &[&str] = &["default", "key", "maxlen", "reverse", "start", "strict"];
+/// The library calls that take every item of the one iterable they are given, or whose result does
+/// (`map`), and give nothing but those items, with the keywords that change nothing of that. Any
+/// other call leaves its premise open: `{4}.union(it)` gives 4 too, and `{1}.intersection(it)` may
+/// end before `it`. `any` and `all` may too, and are no full pass where they come first.
+const TAKES_ALL: &[(&str, &[&str])] = &[
+    ("builtins.all", &[]),
+    ("builtins.any", &[]),
+    ("builtins.dict", &[]),
+    ("builtins.enumerate", &["start"]),
+    ("builtins.filter", &[]),
+    ("builtins.frozenset", &[]),
+    ("builtins.iter", &[]),
+    ("builtins.list", &[]),
+    ("builtins.list.extend", &[]),
+    ("builtins.map", &[]),
+    ("builtins.max", &["key"]),
+    ("builtins.min", &["key"]),
+    ("builtins.reversed", &[]),
+    ("builtins.set", &[]),
+    ("builtins.sorted", &["key", "reverse"]),
+    ("builtins.str.join", &[]),
+    ("builtins.sum", &[]),
+    ("builtins.tuple", &[]),
+    ("builtins.zip", &["strict"]),
+    ("collections.Counter", &[]),
+    ("itertools.chain", &[]),
+];
+
+/// The builtins `map` and `filter` may call per item: they run a method of the item only.
+const PER_ITEM: &[&str] = &["bool", "float", "int", "repr", "str"];
 
 /// The builtin containers, whose iterators give nothing after their end.
 const CONTAINERS: &[&str] = &["bytes", "dict", "list", "range", "set", "str", "tuple"];
-
-/// What the names of the library functions have in common that may hand on a `StopIteration`.
-const STEPS: &[&str] = &["next", "send", "functools.", "operator."];
 
 pub(super) struct Certainty<'c, 'a> {
     pub cx: &'c CheckContext<'a>,
@@ -35,6 +60,7 @@ pub(super) struct Certainty<'c, 'a> {
     pub dominators: Option<BlockDominators>,
     /// The stores of the module's names, for its body.
     pub stores: GlobalStores<'c>,
+    pub ended: Ended,
     pub budget: Budget,
 }
 
@@ -49,15 +75,14 @@ impl<'c> Certainty<'c, '_> {
     ) -> Option<(&'c Consumption, Vec<&'static OpenCause>)> {
         let bb = second.block;
         let (skipped, first) = match prior {
-            _ if !self.ix.decided().is_live(bb) => return None,
             Prior::Before(first, sure) => ((!sure).then_some(&premises::NOT_ON_EVERY_PATH), *first),
             Prior::Loop(li) => (self.may_not_repeat(*li, second)?, second),
         };
         let open = [
             self.may_give_again(root, bb),
-            (!self.takes_it_alone(first, root, bb)).then_some(&premises::MAY_END_EARLY),
+            (!self.takes_all(first, root, bb)).then_some(&premises::MAY_END_EARLY),
             skipped,
-            (!self.takes_it_alone(second, root, bb)).then_some(&premises::TAKES_OTHER_ITEMS),
+            (!self.takes_all(second, root, bb)).then_some(&premises::TAKES_OTHER_ITEMS),
         ];
         Some((first, open.into_iter().flatten().collect()))
     }
@@ -68,9 +93,10 @@ impl<'c> Certainty<'c, '_> {
             (e.block == end && at <= e.index)
                 || (self.dominators.as_ref()).is_some_and(|d| d.passes((end, at > 0), e.block))
         };
-        // A `finally` body has a copy per way into it.
-        let mut copies = self.flow.events.iter().filter(|e| e.span == second.span);
-        copies.all(after)
+        // A `finally` body has a copy per way into it. The passes are sorted by their span.
+        let events = &self.flow.events;
+        let copies = &events[events.partition_point(|e| e.span < second.span)..];
+        (copies.iter().take_while(|e| e.span == second.span)).all(after)
     }
 
     /// `None` when no iteration of the loop `li` follows one that ran `pass`.
@@ -88,15 +114,14 @@ impl<'c> Certainty<'c, '_> {
             CallInst::of(kind).is_none() || self.library(kind, b).is_some_and(known)
         };
         let leaves = |b: &BlockId| {
-            let block = shape.f.block(*b);
-            let own = shape.innermost_index(*b) == Some(li);
-            matches!(
-                block.terminator,
-                Terminator::Return(_) | Terminator::Raise(Some(_))
-            ) || (block.terminator.successors().iter()).any(|s| !shape.in_body(lp, *s))
+            let (block, own) = (shape.f.block(*b), shape.innermost_index(*b) == Some(li));
+            let end = &block.terminator;
+            matches!(end, Terminator::Return(_) | Terminator::Raise(Some(_)))
+                || end.successors().iter().any(|s| !shape.in_body(lp, *s))
                 || own && !block.insts.iter().all(|i| returns(&i.kind, *b))
         };
-        let left = lp.body.iter().any(|b| *b != lp.header && leaves(b));
+        let known = self.budget.take(lp.body.len());
+        let left = !known || lp.body.iter().any(|b| *b != lp.header && leaves(b));
         Some(left.then_some(&premises::NOT_ON_EVERY_PATH))
     }
 
@@ -147,19 +172,20 @@ impl<'c> Certainty<'c, '_> {
         if (self.flow.root_of.iter()).any(|(v, r)| *r == root && twice(*v)) {
             return Some(again);
         }
-        let taken = |k| Some(taken_args(&self.library(k, bb)?, CallInst::of(k)?.args));
-        let inputs = |v: VarId, out: &mut Vec<VarId>| {
-            out.extend(self.made(v).and_then(taken).into_iter().flatten());
-        };
+        let taken = |v| self.taken(self.made(v)?, bb);
+        let inputs = |v, out: &mut Vec<VarId>| out.extend(taken(v).into_iter().flatten());
         let plain = |keys: &[_]| Generators::of(self.cx, keys, true).is_some_and(|g| g.exact);
         let walked = reach(&self.budget, [root], inputs, |v| {
             let made = self.made(v);
             let resolved = made.and_then(|kind| self.resolved(kind, bb));
-            match (resolved, made.and_then(CallInst::of)) {
+            match (resolved, made.and_then(call_parts)) {
                 (_, None) if matches!(made, Some(InstKind::MakeGenExpr { .. })) => Visit::Prune,
                 (_, None) if made.is_none() && self.is_container(v, bb) => Visit::Prune,
-                (Some(Callee::External(s)), Some(c)) if ends_for_good(&s, c.args) => Visit::Prune,
-                (Some(Callee::External(s)), _) if self.takes_items_only(&s, made) => Visit::Expand,
+                // A `*` argument is any number of values: `iter(f, *())` is `iter(f)`.
+                (Some(Callee::External(s)), Some((args, _, None))) if ends_for_good(&s, args) => {
+                    Visit::Prune
+                }
+                (Some(Callee::External(_)), _) if taken(v).is_some() => Visit::Expand,
                 (Some(Callee::External(_)), _) | (_, None) => Visit::Stop(again),
                 (Some(Callee::Project(keys, _)), _) if plain(&keys) => Visit::Prune,
                 _ => Visit::Stop(&premises::INCOMPLETE_TARGETS),
@@ -168,80 +194,59 @@ impl<'c> Certainty<'c, '_> {
         walked.open_means(Some(again))
     }
 
+    /// The value `v` holds where it is made here by a library call, else what the code establishes.
+    fn container(&self, v: VarId, bb: BlockId) -> Option<&Val> {
+        let made = (self.ix.source(v)).and_then(|made| self.library(&made.kind, bb));
+        made.map_or_else(|| self.val(v, bb), |_| self.types.get(&v))
+    }
+
     /// Whether `v` holds a builtin container that no project subclass iterates in its own way.
     fn is_container(&self, v: VarId, bb: BlockId) -> bool {
-        let made = self
-            .ix
-            .source(v)
-            .and_then(|made| self.library(&made.kind, bb));
-        let val = made.map_or_else(|| self.val(v, bb), |_| self.types.get(&v));
         let kept = |c: &str, m| (self.cx.decls).method_not_overridden(c, m, false, self.cx.kb);
-        matches!(val, Some(Val::Inst(class, _))
+        matches!(self.container(v, bb), Some(Val::Inst(class, _))
             if class.strip_prefix("builtins.").is_some_and(|c| CONTAINERS.contains(&c))
                 && kept(class, "__iter__") && kept(class, "__reversed__"))
     }
 
-    /// Whether every call `pass` goes through on the way to `root` takes all items of one
-    /// iterator, and nothing else.
-    fn takes_it_alone(&self, pass: &Consumption, root: VarId, bb: BlockId) -> bool {
+    /// Whether every call `pass` goes through on the way to `root` takes all items of one iterator,
+    /// and nothing else.
+    fn takes_all(&self, pass: &Consumption, root: VarId, bb: BlockId) -> bool {
         let below: FxHashSet<VarId> = self.flow.expand(&[root]).into_iter().collect();
         let around = (pass.roots.iter()).filter(|r| !below.contains(r));
         let end = &self.ix.f.block(pass.block).insts[pass.index].kind;
-        (around.filter_map(|r| self.made(*r)).chain([end])).all(|kind| match CallInst::of(kind) {
-            Some(call) if call.callee_var.is_some() || call.recv.is_some() => {
-                let one = |s: &String| taken_args(s, call.args).len() == 1;
-                (self.library(kind, bb).filter(one))
-                    .is_some_and(|symbol| self.takes_items_only(&symbol, Some(kind)))
-            }
-            // A loop, an unpacking, a generator expression, or a comprehension.
-            _ => true,
+        (around.filter_map(|r| self.made(*r)).chain([end])).all(|kind| {
+            // A loop, an unpacking, or a comprehension: no call, or one without a callee.
+            let by_itself = CallInst::of(kind)
+                .is_none_or(|call| call.callee_var.is_none() && call.recv.is_none());
+            by_itself || self.taken(kind, bb).is_some_and(|items| items.len() == 1)
         })
     }
 
-    /// Whether the call `call` of `symbol` ends where the inputs it takes do, and gives nothing
-    /// but their items: every other argument is `None` or a function that ends no pass.
-    fn takes_items_only(&self, symbol: &str, call: Option<&InstKind>) -> bool {
-        // Their own steps run code of the items, or catch the `StopIteration` of `key`.
-        const OPEN: &[&str] = &["heapq.merge", "itertools.accumulate", "itertools.groupby"];
-        let Some((args, kwargs, None)) = call.and_then(call_parts) else {
-            return false;
+    /// The iterables the call `kind` takes, where it is one of [`TAKES_ALL`], called as listed.
+    fn taken(&self, kind: &'c InstKind, bb: BlockId) -> Option<&'c [VarId]> {
+        let symbol = self.library(kind, bb)?;
+        let (args, kwargs, None) = call_parts(kind)? else {
+            return None;
         };
-        let taken = taken_args(symbol, args);
-        !OPEN.contains(&symbol)
-            && (kwargs.iter()).all(|(k, _)| k.as_deref().is_some_and(|k| NO_ITEMS.contains(&k)))
-            && (args.iter()).all(|a| taken.contains(a) || self.ends_no_pass(*a))
+        let (_, keywords) = TAKES_ALL.iter().find(|(name, _)| *name == symbol)?;
+        let mut names = kwargs.iter().map(|(k, _)| k.as_deref());
+        let listed = names.all(|k| k.is_some_and(|k| keywords.contains(&k)));
+        let per_item = matches!(&*symbol, "builtins.filter" | "builtins.map");
+        let (function, items) = args.split_at_checked(usize::from(per_item))?;
+        (listed && function.iter().all(|f| self.ends_no_pass(*f, items, bb))).then_some(items)
     }
 
-    /// Whether `v` is `None`, or a function whose call raises no `StopIteration`, which would end
-    /// the pass calling it per item: one of the standard library, or one written here that calls
-    /// only those. An attribute, an operator, or a subscript may run code of the project.
-    fn ends_no_pass(&self, v: VarId) -> bool {
-        let id = match self.ix.source(v).map(|i| &i.kind) {
-            Some(InstKind::Const { literal, .. }) => return *literal == ConstLiteral::None,
-            Some(InstKind::MakeClosure {
-                func_id: Some(id), ..
-            }) => *id,
-            _ => return matches!(self.types.get(&v), Some(Val::Ref(s)) if raises_no_stop(s)),
+    /// Whether calling `function` per item of `items` raises no `StopIteration`, which would end
+    /// the pass: it is one of [`PER_ITEM`] or `None` (`filter`), and the items are builtin values.
+    fn ends_no_pass(&self, function: VarId, items: &[VarId], bb: BlockId) -> bool {
+        let (decls, kb) = (self.cx.decls, self.cx.kb);
+        let listed = match self.ix.source(function).map(|i| &i.kind) {
+            Some(InstKind::Const { literal, .. }) => *literal == ConstLiteral::None,
+            _ => matches!(self.types.get(&function), Some(Val::Ref(symbol))
+                if symbol.strip_prefix("builtins.").is_some_and(|f| PER_ITEM.contains(&f))),
         };
-        let body = self.tcx.ir().function(id);
-        let types = self.tcx.infer(body);
-        body.blocks.iter().all(|b| {
-            !matches!(b.terminator, Terminator::Raise(_))
-                && b.insts.iter().all(|i| match CallInst::of(&i.kind) {
-                    Some(call) => {
-                        let callee = call.callee(self.tcx, &types);
-                        call.kwargs.is_empty()
-                            && matches!(callee, Callee::External(s) if raises_no_stop(&s))
-                    }
-                    None => matches!(i.kind, InstKind::LoadGlobal { .. }) || !i.kind.may_raise(),
-                })
-        })
+        listed
+            && (items.iter().map(|v| self.container(*v, bb)))
+                .all(|val| items_run_no_project_code(decls, kb, val, &["__str__"]))
     }
-}
-
-/// Whether `symbol` is of the standard library, and hands on no `StopIteration` of an iterator.
-fn raises_no_stop(symbol: &str) -> bool {
-    let steps = STEPS.iter().any(|s| symbol.contains(s));
-    let module = symbol.split('.').next().unwrap_or_default();
-    !steps && heki_env::is_stdlib_module(module)
 }
