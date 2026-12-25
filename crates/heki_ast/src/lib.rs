@@ -14,7 +14,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use thiserror::Error;
 
-pub use save::{create_private, write_atomically};
+pub use save::{create_private, may_run, save, write_atomically};
 pub use source::{
     SourceEncoding, SourceError, decode_source, encode_like, encode_source, read_source,
     source_encoding, write_source,

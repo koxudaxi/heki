@@ -23,7 +23,7 @@ Commands:
   assumptions    List Assumption A1 hazards (`eval`, `exec`, `locals()`, frame introspection, functions too large to model) in a project
   inspect        Experimental: what heki knows about one function (its effects, what it changes, keeps, and returns, whether it is pure, the functions it calls, its callers, reports, and contracts)
   recommend      Experimental: advice on the configuration of a project, with counts from its analysis, and the keys to add (it changes no file of the project)
-  init           Set up heki in a repository: a configuration file with the keys `heki recommend` proposes commented out, or on request the contracts the code keeps with high confidence enabled, a Ratchet baseline, and the coding agents' skill and instructions, from a few questions or the options
+  init           Set up heki in a repository: a configuration file with the keys `heki recommend` proposes commented out, or on request the contracts the code keeps with high confidence enabled, a Ratchet baseline, the coding agents' skill, instructions and Stop hook, and the workflow for pull requests, from a few questions or the options
   library-types  The Python environment library types are read from (`[tool.heki.library-types]`)
   baseline       Work on the Ratchet baseline
   skill          Experimental: install heki's Agent Skill where a coding agent reads skills
@@ -730,13 +730,18 @@ Output for programs:
 ## `heki init`
 
 ```text
-Set up heki in a repository: a configuration file with the keys `heki recommend` proposes commented out, or on request the contracts the code keeps with high confidence enabled, a Ratchet baseline, and the coding agents' skill and instructions, from a few questions or the options
+Set up heki in a repository: a configuration file with the keys `heki recommend` proposes commented out, or on request the contracts the code keeps with high confidence enabled, a Ratchet baseline, the coding agents' skill, instructions and Stop hook, and the workflow for pull requests, from a few questions or the options
 
 Usage: heki init [OPTIONS]
 
 Options:
   -y, --yes
-          Take the default answer of every question the options leave open, without asking: `heki.toml` and a baseline when `heki check` reports something, the contracts commented out, and the coding agents only as `--skill` and `--agents-md` say
+          Take the default answer of every question the options leave open, without asking: `heki.toml` and a baseline when `heki check` reports something, the contracts commented out, and the coding agents and the workflow only as `--skill`, `--agents-md`, `--hook` and `--ci` say
+
+      --agent [<AGENT>]
+          Set up everything for a coding agent at once, without a question: `--yes --contracts high --agents-md --ci github`, the skill, and for Claude Code (the agent when none is named) the Stop hook. Another `--contracts` beside it is kept
+          
+          [possible values: claude-code, codex]
 
       --config <FILE>
           Where the configuration goes: `heki.toml`, or the `[tool.heki]` table of `pyproject.toml` (the default when the project has that table)
@@ -771,11 +776,21 @@ Options:
       --agents-md
           Add a heki section to `AGENTS.md` and `CLAUDE.md`, those the project has (a `CLAUDE.md` with an `@AGENTS.md` line reads that file already), or to a new `AGENTS.md`. A new suppression comment then fails `heki check`, as with `--contracts high`
 
+      --ci <SERVICE>
+          Write the workflow that checks what a pull request adds, `.github/workflows/heki.yml` at the top of the repository, and with a baseline the whole project too
+          
+          [possible values: github]
+
+      --hook <AGENT>
+          Write a Stop hook, `.claude/hooks/heki-stop.sh`, and register it in `.claude/settings.json`, which keeps the rest: when the agent is about to end its turn, it checks what the change adds to the default branch of `origin`, with the settings of that branch. A new suppression comment then fails `heki check`, as with `--contracts high`
+          
+          [possible values: claude-code]
+
       --dry-run
           Print the files it would write, the text ones as diffs, and write nothing
 
       --force
-          Replace a heki configuration (`heki.toml`, `.heki.toml`, the `[tool.heki]` table), a baseline, a skill, or a heki section that is there already
+          Replace a heki configuration (`heki.toml`, `.heki.toml`, the `[tool.heki]` table), a baseline, a skill, a heki section, a workflow, or a hook script that is there already. With `--agent`, `--ci` or `--hook`, a configuration and its baseline stay, unless an option on them (`--config`, `--contracts`, `--baseline`, ...) is given too
 
       --color <WHEN>
           When to color the summary and the diffs of `--dry-run`, as `heki check --color` decides it: `auto` colors each stream on a terminal unless `NO_COLOR` is set (`FORCE_COLOR` or `CLICOLOR_FORCE` color it anywhere), `always`, or `never`
@@ -798,7 +813,7 @@ Documentation:
 
 Exit codes:
   0  the files are written, or with `--dry-run` shown
-  2  a heki configuration, a baseline, or a skill is there already (pass `--force`), a question is left open while the standard input is not a terminal (pass `--yes`), or a file cannot be read or written
+  2  a heki configuration, a baseline, or another skill, workflow or hook script is there already (pass `--force`), a question is left open while the standard input is not a terminal (pass `--yes`), or a file cannot be read or written
 
 Examples:
   heki init
@@ -807,8 +822,10 @@ Examples:
       the same, with at most 3 contracts the code keeps today enabled, import walls first, so that `heki check` fails on a change that breaks one
   heki init --yes --dry-run
       show what the default answers would write, and write nothing
-  heki init --yes --skill claude-code --agents-md
-      the default answers, the Agent Skill for Claude Code, and a heki section in AGENTS.md
+  heki init --agent
+      everything for Claude Code at once: the contracts, the skill, a section in AGENTS.md, the Stop hook, and the workflow for pull requests
+  heki init --ci github --hook claude-code
+      the workflow and the Stop hook, beside a configuration that is there
 ```
 
 ## `heki baseline upgrade`

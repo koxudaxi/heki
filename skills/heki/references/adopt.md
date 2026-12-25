@@ -53,10 +53,11 @@ read [contracts.md](contracts.md) first.
 ## 5. Write the rest
 
 1. Give `heki.toml`, the baseline and the workflow an owner in `CODEOWNERS`.
-2. Add the [pre-commit hook](https://heki.koxudaxi.dev/adoption/#pre-commit) and the CI job.
+2. Add the [pre-commit hook](https://heki.koxudaxi.dev/adoption/#pre-commit) and the CI job, which
+   `heki init --ci github` writes.
 3. For Claude Code, offer the
    [Stop hook](https://heki.koxudaxi.dev/coding-agents/#a-stop-hook-for-claude-code), and add it
-   when the user agrees.
+   with `heki init --hook claude-code` when the user agrees.
 
 Last, run `heki check` at the project root and the project's own tests and linters, and report
 what fails.
