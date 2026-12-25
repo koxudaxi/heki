@@ -117,6 +117,14 @@ name in turn.
   change. A missing or unreadable file starts another round to remove its old facts and update
   the files that read them. The engine checks all affected files side by side against the final
   state.
+- A check takes the files of one module, and what it finds follows from those files, the index, and
+  the declarations. A run that keeps its analysis checks every module by itself, as the engine
+  does, so what a rule judges with the whole project is judged once per state of the index,
+  outside the checks: a walk over the import graph, the family of a class (`ProjectRun::Shared`,
+  the tables of `ProjectShared` and `SharedTables`). The tables keep what finding an answer read
+  of the declarations, and each check taking it counts those reads as its own. The marks of
+  allowances whose searches share a budget over the files are made once after the checks of such
+  a run (`SharedTables::left`); a later check makes those of its own files.
 - `crates/heki/tests/lsp_oracle.rs` compares the server with `heki check` after every step of
   an editing session, so the incremental index always equals a full build.
 

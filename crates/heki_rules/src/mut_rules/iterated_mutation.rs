@@ -23,7 +23,7 @@
 //! `__len__`, `__contains__`, ...). The project's own uses of a public generator count as for a
 //! private one.
 
-use super::{Checked, Method, filter1_init, for_each_class_family, is_private, local_summary};
+use super::{Checked, ClassMethods, Method, filter1_init, is_private, local_summary};
 use crate::{CheckContext, ModuleUnit, SitesBySpan};
 use heki_ast::Span;
 use heki_diagnostics::{Diagnostic, RelatedLocation};
@@ -33,7 +33,7 @@ use heki_effect::{
     IteratedResult, ProjectIndex, ResultIteration, SiteRole,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::cell::RefCell;
+use std::cell::{LazyCell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
 
@@ -73,10 +73,15 @@ pub(super) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
     let mut sites: FxHashMap<&Path, SitesBySpan<'_>> = FxHashMap::default();
     let uses = ResultUses::default();
     let mut reported: FxHashSet<(FuncKey, Span, String)> = FxHashSet::default();
-    for_each_class_family(cx, |methods, family, init_called| {
+    let classes = ClassMethods::new(cx);
+    for class in classes.checked() {
+        let family = LazyCell::new(|| {
+            let kin = classes.kin(cx.index, cx.decls, class);
+            (classes.family(cx.decls, class), kin)
+        });
         let mut visited: FxHashSet<&FuncKey> = FxHashSet::default();
         // A checked file has one method per definition, and its summary covers all of them.
-        let checked = methods.iter().filter_map(|g| {
+        let checked = classes.of(class).filter_map(|g| {
             let Checked { unit, .. } = g.checked?;
             let first = visited.insert(&g.key) && cx.enabled("MUT113", unit);
             Some((g, unit, local_summary(cx.index, g).filter(|_| first)?))
@@ -91,8 +96,10 @@ pub(super) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                 if it.between.suspends && reported.insert((g.key.clone(), it.span, attr.to_owned()))
                 {
                     let exposure = exposure.get_or_insert_with(|| Exposure::of(cx, &uses, &g.key));
+                    let (family, kin) = &*family;
+                    let called = &kin.init_called;
                     let changing =
-                        changing_methods(cx, g, attr, container, family, init_called, exposure);
+                        changing_methods(cx, g, attr, container, family, called, exposure);
                     report_suspended(cx, unit, g, it.span, attr, &changing, out);
                 }
                 if it.between.calls.is_empty() {
@@ -113,7 +120,7 @@ pub(super) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                 }
             }
         }
-    });
+    }
 }
 
 /// Each attribute a method's iterations step, with its container and the iteration (by index),

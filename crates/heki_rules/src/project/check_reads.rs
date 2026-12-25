@@ -44,6 +44,17 @@ impl CheckReads {
         self.files.insert(path, read);
     }
 
+    /// Count `read` as read by the check of `path` too.
+    pub fn extend(&mut self, path: &Path, read: &KeySet) {
+        if let Some(kept) = self
+            .files
+            .get_mut(path)
+            .filter(|kept| **kept != KeySet::All)
+        {
+            *kept = KeySet::new([kept.ids(), read.ids()].concat());
+        }
+    }
+
     pub fn remove(&mut self, path: &Path) {
         self.files.remove(path);
     }
@@ -178,6 +189,7 @@ impl KeySet {
             Self::Dense(bits.into_boxed_slice())
         } else {
             ids.sort_unstable();
+            ids.dedup();
             Self::Sparse(ids.into_boxed_slice())
         }
     }

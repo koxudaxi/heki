@@ -97,25 +97,6 @@ fn writer_holds(decls: &ProjectDecls, class: &str, module: &str, writer: &Method
         || !decls.subclasses_of(class, asker).is_empty()
 }
 
-/// Visit every project class whose family has checked methods with its own methods, its
-/// family ([`ClassMethods::family`]), and the private methods its family's `__init__`s call on
-/// `self`.
-fn for_each_class_family<'a>(
-    cx: &CheckContext<'a>,
-    mut visit: impl FnMut(&[&Method<'a>], &[&Method<'a>], &FxHashSet<FuncKey>),
-) {
-    let classes = ClassMethods::new(cx);
-    for class in classes.near_checked() {
-        let family = classes.family(cx.decls, class);
-        if family.iter().all(|m| m.checked.is_none()) {
-            continue;
-        }
-        let init_called = private_methods_called_from_init(cx.index, &family);
-        let methods: Vec<&Method<'_>> = classes.of(class).collect();
-        visit(&methods, &family, &init_called);
-    }
-}
-
 /// The method's own (local) summary: one write is one report, where it happens, so the
 /// writes merged up from the helpers it calls do not count.
 fn local_summary<'a>(index: &'a ProjectIndex, m: &Method<'_>) -> Option<&'a EffectSummary> {
@@ -137,12 +118,15 @@ fn disjoint_keys<'k>(
     matches!((k_read, k_write), (Some(kr), Some(kw)) if kr.is_disjoint(&kw))
 }
 
-/// A write that leaves a `@cached_property` stale: `writer` changes `self.<attr>`, which the
-/// cached property `prop` reads, at `span` (its first such write), without invalidating it.
-struct StaleWrite<'m, 'a> {
-    prop: &'m Method<'a>,
-    writer: &'m Method<'a>,
-    attr: &'a str,
+/// A write that leaves a `@cached_property` stale: `writer`, in the file at `path`, changes
+/// `self.<attr>`, which the cached property `prop` reads, at `span` (its first such write),
+/// without invalidating it.
+#[derive(Debug, Clone)]
+struct StaleWrite {
+    prop: FuncKey,
+    writer: FuncKey,
+    path: PathBuf,
+    attr: String,
     span: Span,
     /// The write rebinds or deletes the attribute (`SelfAttrWrite::rebinds`), not changing its
     /// object in place.
@@ -161,7 +145,7 @@ struct StaleWrite<'m, 'a> {
     read_exact_in_tests: bool,
 }
 
-impl StaleWrite<'_, '_> {
+impl StaleWrite {
     /// Whether a read after the write establishes the exact claim for the instances the code
     /// `asker` names may hold. Production code reaches no write of a test module's method.
     fn read_exact_for(&self, asker: Asker) -> bool {
@@ -184,21 +168,17 @@ fn tier_for(asker: Asker, exact: bool, exact_in_tests: bool) -> bool {
     }
 }
 
-/// The writes of `family` that leave a `@cached_property` of the class (`methods`) stale, in
-/// the order `MUT101` reports them, among the family members `writers` admits. Decided from the
-/// index alone ([`heki_effect::CacheFlow`]), so a writer in a file that is not checked counts
-/// too.
-#[allow(clippy::too_many_arguments)]
+/// The writes of `writers`, members of the class's family, that leave a `@cached_property` of the
+/// class (`methods`) stale, in the order `MUT101` reports them, each with the property and the
+/// writer. Decided from the index alone ([`heki_effect::CacheFlow`]), so a writer in a file that
+/// is not checked counts too.
 fn stale_writes<'m, 'a>(
-    index: &'a ProjectIndex,
-    decls: &ProjectDecls,
-    kb: &EffectiveEcosystemKb,
+    (index, decls, kb): (&'a ProjectIndex, &ProjectDecls, &EffectiveEcosystemKb),
     methods: &[&'m Method<'a>],
-    family: &[&'m Method<'a>],
+    writers: &[&'m Method<'a>],
     init_called: &FxHashSet<FuncKey>,
     sites: &CallerSites<'a>,
-    writers: impl Fn(&Method<'_>) -> bool,
-    mut found: impl FnMut(StaleWrite<'m, 'a>),
+    mut found: impl FnMut((&'m Method<'a>, &'m Method<'a>), StaleWrite),
 ) {
     for &p in methods {
         let Some(ps) = index.summary(&p.key) else {
@@ -220,8 +200,8 @@ fn stale_writes<'m, 'a>(
         // A checked file has one method per definition, and the facts of a method cover all
         // of its definitions in the file.
         let mut visited: FxHashSet<(&Path, &FuncKey)> = FxHashSet::default();
-        for &m in family {
-            if !writers(m) || !visited.insert((m.path, &m.key)) {
+        for &m in writers {
+            if !visited.insert((m.path, &m.key)) {
                 continue;
             }
             if m.key == p.key
@@ -410,17 +390,19 @@ fn stale_writes<'m, 'a>(
                         (every(Asker::Production), every(Asker::Tests))
                     }
                 };
-                found(StaleWrite {
-                    prop: p,
-                    writer: m,
-                    attr,
+                let stale = StaleWrite {
+                    prop: p.key.clone(),
+                    writer: m.key.clone(),
+                    path: m.path.to_path_buf(),
+                    attr: attr.to_owned(),
                     span: write.span,
                     rebinds: write.rebinds,
                     exact,
                     exact_in_tests,
                     read_exact,
                     read_exact_in_tests,
-                });
+                };
+                found((p, m), stale);
             }
         }
     }
@@ -436,79 +418,97 @@ pub(crate) fn mut101_mut111(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
     }
     let classes = ClassMethods::new(cx);
     let sites = CallerSites::of(cx);
-    let reads = if report_reads {
-        stale_reads::CachedReads::of(cx, &sites)
-    } else {
-        stale_reads::CachedReads::default()
-    };
-    let read_classes = reads.property_classes();
-    let mut seen = FxHashSet::default();
-    let mut stale: FxHashMap<&FuncKey, Vec<StaleWrite<'_, '_>>> = FxHashMap::default();
-    let mut read_or_checked = classes.near_checked();
-    read_or_checked.extend(read_classes.iter().map(String::as_str));
-    for class in read_or_checked {
-        let methods: Vec<&Method<'_>> = classes.of(class).collect();
-        let family = classes.family(cx.decls, class);
-        let reported = report_writes && family.iter().any(|m| m.checked.is_some());
-        let read = read_classes.contains(class);
-        if !reported && !read {
-            continue;
-        }
-        let init_called = private_methods_called_from_init(cx.index, &family);
-        let writers = |m: &Method<'_>| read || m.checked.is_some();
-        stale_writes(
-            cx.index,
-            cx.decls,
-            cx.kb,
-            &methods,
-            &family,
-            &init_called,
-            &sites,
-            writers,
-            |w| {
-                // An overriding `@cached_property` shares the instance `__dict__` slot: one report
-                // per property name.
-                if let Some(Checked { unit, .. }) = w.writer.checked
-                    && reported
-                    && writer_holds(cx.decls, class, &w.prop.key.module, w.writer)
-                    && seen.insert((w.writer.key.clone(), w.attr, w.prop.name().to_owned()))
-                {
-                    let p_name = w.prop.name();
-                    let class_qualname = cx
-                        .index
-                        .summary(&w.prop.key)
-                        .and_then(|ps| ps.owner_class_qualname.as_deref())
-                        .unwrap_or_default();
-                    if let Some(d) = cx.emit(
-                    out,
-                    "MUT101",
-                    unit,
-                    w.span,
-                    &w.writer.key.qualname,
-                    format!("{class_qualname}.{}->{p_name}", w.attr),
-                    format!(
-                        "`{}` {} `self.{}`, read by `@cached_property` `{p_name}`, without invalidating it",
-                        w.writer.key.qualname,
-                        if w.rebinds { "rebinds" } else { "mutates" },
-                        w.attr
-                    ),
-                    Some(format!(
-                        "invalidate it after the change with `del self.{p_name}`, or `self.__dict__.pop(\"{p_name}\", None)` when it may not be computed yet"
-                    )),
-                    &[],
-                ) {
-                        d.certainty = crate::premises::tier("MUT101", w.exact).at_most(d.certainty);
-                        d.key_qualname = Some(format!("{class_qualname}.{p_name}"));
+    let facts = (cx.index, cx.decls, cx.kb);
+    if report_writes {
+        let mut seen = FxHashSet::default();
+        for class in classes.near_checked() {
+            let methods: Vec<&Method<'_>> = classes.of(class).collect();
+            if !has_cached_property(cx.index, &methods) {
+                continue;
+            }
+            let kin = classes.kin(cx.index, cx.decls, class);
+            let writers = classes.checked_family(class, &kin);
+            stale_writes(
+                facts,
+                &methods,
+                &writers,
+                &kin.init_called,
+                &sites,
+                |(prop, m), w| {
+                    // An overriding `@cached_property` shares the instance `__dict__` slot: one report
+                    // per property name.
+                    if let Some(Checked { unit, .. }) = m.checked
+                        && writer_holds(cx.decls, class, &w.prop.module, m)
+                        && seen.insert((w.writer.clone(), w.attr.clone(), prop.name().to_owned()))
+                    {
+                        report_stale_write(cx, unit, prop.name(), &w, out);
                     }
-                }
-                if read {
-                    stale.entry(&w.prop.key).or_default().push(w);
-                }
-            },
-        );
+                },
+            );
+        }
     }
     if report_reads {
+        let reads = stale_reads::CachedReads::of(cx, &sites);
+        let of_class = |class: String| {
+            classes.stale(cx.decls, &class, || {
+                let methods: Vec<&Method<'_>> = classes.of(&class).collect();
+                let mut found = Vec::new();
+                if has_cached_property(cx.index, &methods) {
+                    let kin = classes.kin(cx.index, cx.decls, &class);
+                    let family = classes.family(cx.decls, &class);
+                    let init_called = &kin.init_called;
+                    stale_writes(facts, &methods, &family, init_called, &sites, |_, w| {
+                        found.push(w)
+                    });
+                }
+                found
+            })
+        };
+        let found: Vec<_> = reads.property_classes().into_iter().map(of_class).collect();
+        let mut stale: FxHashMap<&FuncKey, Vec<&StaleWrite>> = FxHashMap::default();
+        for w in found.iter().flat_map(|found| found.iter()) {
+            stale.entry(&w.prop).or_default().push(w);
+        }
         reads.report(cx, &stale, &sites, out);
+    }
+}
+
+/// Whether one of `methods`, those of a class, is a `@cached_property`. Without one, no write of the
+/// class's family leaves one of the class stale, and no check walks the family.
+fn has_cached_property(index: &ProjectIndex, methods: &[&Method<'_>]) -> bool {
+    (methods.iter()).any(|m| index.summary(&m.key).is_some_and(|s| s.is_cached_property))
+}
+
+/// The `MUT101` report of `w`, a write in `unit` that leaves the property `p_name` stale.
+fn report_stale_write(
+    cx: &CheckContext<'_>,
+    unit: &ModuleUnit<'_>,
+    p_name: &str,
+    w: &StaleWrite,
+    out: &mut Vec<Diagnostic>,
+) {
+    let class_qualname = (cx.index.summary(&w.prop))
+        .and_then(|ps| ps.owner_class_qualname.as_deref())
+        .unwrap_or_default();
+    let (writer, attr) = (&w.writer.qualname, &w.attr);
+    let does = if w.rebinds { "rebinds" } else { "mutates" };
+    if let Some(d) = cx.emit(
+        out,
+        "MUT101",
+        unit,
+        w.span,
+        writer,
+        format!("{class_qualname}.{attr}->{p_name}"),
+        format!(
+            "`{writer}` {does} `self.{attr}`, read by `@cached_property` `{p_name}`, without invalidating it"
+        ),
+        Some(format!(
+            "invalidate it after the change with `del self.{p_name}`, or `self.__dict__.pop(\"{p_name}\", None)` when it may not be computed yet"
+        )),
+        &[],
+    ) {
+        d.certainty = crate::premises::tier("MUT101", w.exact).at_most(d.certainty);
+        d.key_qualname = Some(format!("{class_qualname}.{p_name}"));
     }
 }
 
@@ -546,43 +546,36 @@ pub fn stale_writes_by_file(
     let sites = CallerSites::of_index(index);
     let mut out: FxHashMap<PathBuf, BTreeSet<StaleWriteKey>> = FxHashMap::default();
     for class in classes.all() {
-        let family = classes.family(decls, class);
-        if !family.iter().any(|m| wanted(m.path)) {
+        let methods: Vec<&Method<'_>> = classes.of(class).collect();
+        if !has_cached_property(index, &methods) {
             continue;
         }
-        let methods: Vec<&Method<'_>> = classes.of(class).collect();
-        let init_called = private_methods_called_from_init(index, &family);
-        let writers = |m: &Method<'_>| wanted(m.path);
+        let mut writers = classes.family(decls, class);
+        let init_called = private_methods_called_from_init(index, &writers);
+        writers.retain(|m| wanted(m.path));
+        let facts = (index, decls, kb);
         stale_writes(
-            index,
-            decls,
-            kb,
+            facts,
             &methods,
-            &family,
+            &writers,
             &init_called,
             &sites,
-            writers,
-            |w| {
-                out.entry(w.writer.path.to_path_buf())
-                    .or_default()
-                    .insert(StaleWriteKey {
-                        prop: w.prop.key.clone(),
-                        writer: w.writer.key.clone(),
-                        attr: w.attr.to_owned(),
-                        span: w.span,
-                        running: stale_reads::classes_running(
-                            index,
-                            decls,
-                            kb,
-                            &w.writer.key,
-                            w.prop.name(),
-                            Asker::Tests,
-                        ),
-                        exact: w.exact,
-                        exact_in_tests: w.exact_in_tests,
-                        read_exact: w.read_exact,
-                        read_exact_in_tests: w.read_exact_in_tests,
-                    });
+            |(prop, _), w| {
+                let running = {
+                    let (writer, prop) = (&w.writer, prop.name());
+                    stale_reads::classes_running(index, decls, kb, writer, prop, Asker::Tests)
+                };
+                out.entry(w.path).or_default().insert(StaleWriteKey {
+                    prop: w.prop,
+                    writer: w.writer,
+                    attr: w.attr,
+                    span: w.span,
+                    running,
+                    exact: w.exact,
+                    exact_in_tests: w.exact_in_tests,
+                    read_exact: w.read_exact,
+                    read_exact_in_tests: w.read_exact_in_tests,
+                });
             },
         );
     }
@@ -7168,17 +7161,18 @@ pub(crate) fn mut107(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
     }
     let mut seen = FxHashSet::default();
     let mut sites: Option<Cow<'_, SitesByCaller<'_>>> = None;
-    for_each_class_family(cx, |methods, family, init_called| {
-        let hashes: Vec<_> = methods
-            .iter()
+    let classes = ClassMethods::new(cx);
+    for class in classes.near_checked() {
+        let hashes: Vec<_> = (classes.of(class))
             .filter(|h| h.name() == "__hash__" && !writes_may_run_descriptors(cx.decls, h))
             .filter_map(|h| Some((h, cx.index.summary(&h.key)?)))
             .collect();
         if hashes.is_empty() {
-            return;
+            continue;
         }
         let sites = sites.get_or_insert_with(|| cx.sites_by_caller());
-        let init_helpers = private_methods_named_in_initializers(cx, family);
+        let kin = classes.kin(cx.index, cx.decls, class);
+        let family = classes.checked_family(class, &kin);
         for (h, hs) in hashes {
             // Filter 5: what the hash computation writes itself (`self._hash = ...`, also
             // through its `self.helper()` calls) is its cache; a write elsewhere resets it.
@@ -7206,8 +7200,8 @@ pub(crate) fn mut107(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                     writer_holds(cx.decls, &class, &h.key.module, m)
                         && !IMPLICIT_CLASS_METHODS.contains(&m.name())
                         && m.name() != "__hash__"
-                        && !filter1_init(m, init_called)
-                        && !init_helpers.contains(&m.key)
+                        && !filter1_init(m, &kin.init_called)
+                        && !kin.init_named.contains(&m.key)
                         && !writes_may_run_descriptors(cx.decls, m)
                         && !hashes_otherwise(cx.decls, m, h)
                 })
@@ -7287,7 +7281,7 @@ pub(crate) fn mut107(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
                 }
             }
         }
-    });
+    }
 }
 
 /// The class of the instances both `writer` and `reader` run on: the writer's class when it
@@ -7713,20 +7707,20 @@ fn is_stored_hash(attr: &str) -> bool {
 /// (`self = object.__new__(cls)`, then `self.__setstate(state)`), which is no call on its own
 /// `self`. The names come from the summaries (`EffectSummary::private_calls`): an initializer
 /// of the family may be in another file.
-fn private_methods_named_in_initializers<'m>(
-    cx: &CheckContext<'_>,
-    family: &[&'m Method<'_>],
-) -> FxHashSet<&'m FuncKey> {
+fn private_methods_named_in_initializers(
+    index: &ProjectIndex,
+    family: &[&Method<'_>],
+) -> FxHashSet<FuncKey> {
     let called: FxHashSet<&str> = family
         .iter()
         .filter(|m| INIT_METHODS.contains(&m.name()))
-        .filter_map(|m| cx.index.summary(&m.key))
+        .filter_map(|m| index.summary(&m.key))
         .flat_map(|s| s.private_calls.iter().map(String::as_str))
         .collect();
     family
         .iter()
         .filter(|m| called.contains(m.name()))
-        .map(|m| &m.key)
+        .map(|m| m.key.clone())
         .collect()
 }
 
@@ -7754,14 +7748,7 @@ pub(crate) use conditional_ownership::mut112;
 
 mod invalidation;
 
-/// `MUT208`: writes to declared `invalidation` targets that some normal path leaves
-/// unannounced (no call reaches one of the contract's invalidators).
-pub(crate) fn mut208(
-    cx: &CheckContext<'_>,
-    out: &mut Vec<Diagnostic>,
-) -> Result<(), RuleConfigError> {
-    invalidation::run(cx, out)
-}
+pub(crate) use invalidation::{mark_exempt_writers, run as mut208};
 
 // ==================================================================================== MUT209
 

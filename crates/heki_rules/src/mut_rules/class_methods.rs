@@ -1,14 +1,16 @@
 //! The methods of the project's classes and of their families, as the rules over class families
 //! read them.
 
+use super::{StaleWrite, private_methods_called_from_init, private_methods_named_in_initializers};
 use crate::{CheckContext, ModuleUnit};
-use heki_effect::{Asker, FuncKey, ProjectDecls, ProjectIndex};
+use heki_effect::{Asker, DeclKeys, FuncKey, ProjectDecls, ProjectIndex};
 use heki_ir::IrFunction;
-use heki_ir::walk::ReadLog;
+use heki_ir::walk::{Budget, ReadLog, SharedMemo};
 use heki_semantic::mangling;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Arc;
 
 /// A method of a project class. Its summaries and `MUT101` facts are in the index; a method of
 /// a checked file also carries its IR, one per definition (only checked methods are reported).
@@ -62,6 +64,27 @@ pub(crate) struct IndexedMethods<'a> {
     by_class: ByClass<'a>,
     /// By class, the classes with methods whose families it is in ([`ClassMethods::family`]).
     in_family_of: FxHashMap<String, Vec<String>>,
+    families: Families,
+}
+
+/// What the whole family of a class decides for each of its members, whichever files are checked:
+/// found once for the checks that share it, so that a check of one member's file walks no other
+/// member.
+#[derive(Default)]
+struct Families {
+    kin: SharedMemo<String, Arc<Kin>, DeclKeys>,
+    stale: SharedMemo<String, Arc<[StaleWrite]>, DeclKeys>,
+}
+
+/// The classes of the family of a class, and what its initializers run.
+pub(super) struct Kin {
+    /// The project subclasses of the class, sorted, and its project ancestors, nearest first.
+    subclasses: Vec<String>,
+    ancestors: Vec<String>,
+    /// The private methods the family's `__init__`s call on `self`.
+    pub(super) init_called: FxHashSet<FuncKey>,
+    /// The private methods the family's initialization methods call by name on any receiver.
+    pub(super) init_named: FxHashSet<FuncKey>,
 }
 
 impl<'a> IndexedMethods<'a> {
@@ -72,11 +95,12 @@ impl<'a> IndexedMethods<'a> {
     /// hierarchy of each family it looks at itself, and the one of each class it checks, which
     /// changes when the class enters or leaves another family.
     pub(crate) fn of(index: &'a ProjectIndex, decls: &ProjectDecls) -> Self {
+        // Two files may define one method (the same module under two source roots): each has its
+        // own definition, as a check of both finds.
         let mut methods: Vec<(&FuncKey, &Path, &str)> = Vec::new();
         for (path, file) in &index.files {
             methods.extend(file.local_functions.iter().filter_map(|(key, s)| {
-                let owner = s.owner_class_qualname.as_deref()?;
-                (index.file_of(key) == Some(path.as_path())).then_some((key, path.as_path(), owner))
+                Some((key, path.as_path(), s.owner_class_qualname.as_deref()?))
             }));
         }
         methods.sort();
@@ -100,6 +124,7 @@ impl<'a> IndexedMethods<'a> {
         Self {
             by_class,
             in_family_of,
+            families: Families::default(),
         }
     }
 }
@@ -120,6 +145,8 @@ pub(super) struct ClassMethods<'a> {
     paths: FxHashSet<&'a Path>,
     /// `None` when every indexed file is checked.
     indexed: Option<Indexed<'a>>,
+    /// What a check of every file finds of the families for itself.
+    own_families: Families,
 }
 
 /// The methods the checks of a state share, or those one check made for itself.
@@ -168,6 +195,7 @@ impl<'a> ClassMethods<'a> {
                 Some(shared) => Indexed::Shared(shared),
                 None => Indexed::Own(IndexedMethods::of(cx.index, cx.decls)),
             }),
+            own_families: Families::default(),
         }
     }
 
@@ -177,6 +205,7 @@ impl<'a> ClassMethods<'a> {
             checked: ByClass::new(),
             paths: FxHashSet::default(),
             indexed: Some(Indexed::Own(IndexedMethods::of(index, decls))),
+            own_families: Families::default(),
         }
     }
 
@@ -205,6 +234,11 @@ impl<'a> ClassMethods<'a> {
         self.checked.get(class).into_iter().flatten().chain(others)
     }
 
+    /// The classes with checked methods, in order.
+    pub(super) fn checked(&self) -> impl Iterator<Item = &str> {
+        self.checked.keys().map(String::as_str)
+    }
+
     /// The family of `class`: its own methods, those of every project subclass, and the methods
     /// it inherits from its project ancestors that no class before them in the MRO overrides
     /// (they run on its instances too). A family spans modules: what a checked method is
@@ -212,16 +246,68 @@ impl<'a> ClassMethods<'a> {
     /// server checks one).
     pub(super) fn family(&self, decls: &ProjectDecls, class: &str) -> Vec<&Method<'a>> {
         let (subclasses, ancestors) = relatives(decls, class);
+        self.members(class, subclasses.iter().map(String::as_str), &ancestors)
+    }
+
+    /// The checked members of the family of `class`, whose classes `kin` holds, in the order of
+    /// [`Self::family`]: only the checked classes are looked up among the subclasses.
+    pub(super) fn checked_family(&self, class: &str, kin: &Kin) -> Vec<&Method<'a>> {
+        let below = |c: &&str| {
+            kin.subclasses
+                .binary_search_by(|s| s.as_str().cmp(c))
+                .is_ok()
+        };
+        let mut members = self.members(class, self.checked().filter(below), &kin.ancestors);
+        members.retain(|m| m.checked.is_some());
+        members
+    }
+
+    fn members<'c>(
+        &self,
+        class: &str,
+        subclasses: impl Iterator<Item = &'c str>,
+        ancestors: &[String],
+    ) -> Vec<&Method<'a>> {
         let mut family: Vec<&Method<'a>> = self.of(class).collect();
         let mut defined: FxHashSet<&str> = self.of(class).map(Method::name).collect();
         for sub in subclasses {
-            family.extend(self.of(&sub));
+            family.extend(self.of(sub));
         }
         for ancestor in ancestors {
-            let inherited = self.of(&ancestor);
+            let inherited = self.of(ancestor);
             family.extend(inherited.clone().filter(|m| !defined.contains(m.name())));
             defined.extend(inherited.map(Method::name));
         }
+        Budget::unmetered("class_families").take(family.len());
         family
+    }
+
+    fn families(&self) -> &Families {
+        (self.indexed.as_ref()).map_or(&self.own_families, |indexed| &indexed.get().families)
+    }
+
+    /// What the family of `class` decides for each of its members.
+    pub(super) fn kin(&self, index: &ProjectIndex, decls: &ProjectDecls, class: &str) -> Arc<Kin> {
+        (self.families().kin).ask(decls, class.to_owned(), || {
+            let (subclasses, ancestors) = relatives(decls, class);
+            let family = self.members(class, subclasses.iter().map(String::as_str), &ancestors);
+            Arc::new(Kin {
+                init_called: private_methods_called_from_init(index, &family),
+                init_named: private_methods_named_in_initializers(index, &family),
+                subclasses,
+                ancestors,
+            })
+        })
+    }
+
+    /// The writes that leave a cached property of `class` stale, from every member of its family
+    /// (`find`).
+    pub(super) fn stale(
+        &self,
+        decls: &ProjectDecls,
+        class: &str,
+        find: impl FnOnce() -> Vec<StaleWrite>,
+    ) -> Arc<[StaleWrite]> {
+        (self.families().stale).ask(decls, class.to_owned(), || find().into())
     }
 }

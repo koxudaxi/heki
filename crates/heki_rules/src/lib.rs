@@ -52,7 +52,8 @@ pub use contracts::{
 };
 pub use eff_rules::{
     FoldedCount, GuardedView, ROOT_CAUSE_GROUP_THRESHOLD, boundary_reads_outside,
-    boundary_reports_unresolved, fold_root_causes, modules_checked_against_options,
+    boundary_reports_unresolved, fold_root_causes, main_blocks_raise,
+    modules_checked_against_options,
 };
 pub use gates::{contract_names, contracts_of, entry_contracts, renamed_entry_targets};
 pub use heki_diagnostics::{Certainty, Consequence};
@@ -1800,6 +1801,8 @@ pub struct ProjectShared {
     pub(crate) shared_holders: OnceLock<mut_rules::SharedHolders>,
     /// `IMP101`'s groups of modules importing each other.
     pub(crate) cycle_groups: OnceLock<imp_rules::ClosedCycles>,
+    /// The entry points `EFF121` follows exceptions to.
+    pub(crate) entries: shared_tables::OncePerState<eff_rules::Entries>,
 }
 
 impl ProjectShared {
@@ -2094,6 +2097,7 @@ const PROJECT_RULES: &[ProjectRun] = &[
         Ok(())
     }),
     ProjectRun::PerCheck(mut_rules::mut208),
+    ProjectRun::Shared(mut_rules::mark_exempt_writers),
     ProjectRun::Shared(mut_rules::mut205),
     ProjectRun::Shared(mut_rules::mut209),
     ProjectRun::Shared(eff_rules::eff112),
@@ -2101,18 +2105,9 @@ const PROJECT_RULES: &[ProjectRun] = &[
     ProjectRun::Shared(mut_rules::mut203),
     ProjectRun::Shared(mut_rules::mut204),
     ProjectRun::PerCheck(imp_rules::imp101),
-    ProjectRun::PerCheck(|cx, out| {
-        imp_rules::imp102(cx, out);
-        Ok(())
-    }),
-    ProjectRun::PerCheck(|cx, out| {
-        imp_rules::imp104(cx, out);
-        Ok(())
-    }),
-    ProjectRun::PerCheck(|cx, out| {
-        imp_rules::imp302(cx, out);
-        Ok(())
-    }),
+    ProjectRun::PerCheck(imp_rules::imp102),
+    ProjectRun::PerCheck(imp_rules::imp104),
+    ProjectRun::PerCheck(imp_rules::imp302),
     ProjectRun::PerCheck(imp_rules::imp201_imp202),
     ProjectRun::PerCheck(|cx, out| {
         eff_rules::eff101_105(cx, out);
@@ -2251,8 +2246,6 @@ pub fn check_project(
         view
     });
     let hand_ons = (cx.selection.is_enabled("EFF119")).then(|| cx.hand_ons());
-    // The entry points `EFF121` follows exceptions to: one pass over the index per check.
-    let entries = (cx.selection.is_enabled("EFF121")).then(|| eff_rules::Entries::of(&cx));
     let check_unit = |u: &ModuleUnit<'_>| {
         let u = &UnitRun::new(u);
         let mut d = Vec::new();
@@ -2265,9 +2258,7 @@ pub fn check_project(
             eff_rules::eff119(&cx, hand_ons, u, &mut d);
         }
         imp_rules::imp105_imp106(&cx, u, &mut d);
-        if let Some(entries) = &entries {
-            eff_rules::eff121(&cx, entries, u, &mut d);
-        }
+        eff_rules::eff121(&cx, u, &mut d);
         mut_rules::mut106(&cx, u, &mut d);
         mut_rules::mut202(&cx, u, readonly, &mut d);
         mut_rules::mut119(&cx, u, &mut d);

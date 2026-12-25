@@ -1,13 +1,15 @@
 //! What the checks of one state of the index read of all of it.
 
-use crate::eff_rules::MainBlocks;
+use crate::eff_rules::LeftSearches;
 use crate::mut_rules::IndexedMethods;
 use crate::sites::SharedSites;
 use crate::{CheckContext, RuleSelection};
 use heki_effect::task_scopes::HandedOn;
-use heki_effect::{ProjectDecls, ProjectIndex};
+use heki_effect::{DeclKeys, ProjectDecls, ProjectIndex};
 use heki_env::HekiConfig;
+use heki_ir::walk::ReadLog;
 use std::borrow::Cow;
+use std::sync::{Arc, OnceLock};
 
 /// The tables over every file that the checks of one state of the index read
 /// ([`crate::CheckExtras::tables`]): built once for them, not once per check.
@@ -18,8 +20,13 @@ pub struct SharedTables<'a> {
     pub(crate) methods: Option<IndexedMethods<'a>>,
     /// When `EFF119` is selected.
     pub(crate) hand_ons: Option<HandedOn<'a>>,
-    /// When `EFF121` is selected.
-    pub(crate) main_blocks: Option<MainBlocks>,
+    /// The number of the project's resolved call edges, which budgets the searches past the
+    /// allowances of effect boundaries.
+    pub(crate) call_edges: OnceLock<usize>,
+    /// The searches of those the checks leave, when they are the checks of every file of a run.
+    /// It makes them once, with one budget over its files ([`crate::eff_rules::judge_left`]), and
+    /// so the walks that mark allowances ([`crate::imp_rules::mark_left_walks`]).
+    pub(crate) left: Option<LeftSearches>,
 }
 
 impl<'a> SharedTables<'a> {
@@ -35,12 +42,38 @@ impl<'a> SharedTables<'a> {
             sites: sites.then(|| SharedSites::new(index)),
             methods: families.then(|| IndexedMethods::of(index, decls)),
             hand_ons: (selection.is_enabled("EFF119")).then(|| index.hand_ons()),
-            main_blocks: (selection.is_enabled("EFF121")).then(|| MainBlocks::of(index)),
+            call_edges: OnceLock::new(),
+            left: None,
         }
     }
 }
 
+/// An answer over the whole index that the checks of one state share ([`crate::ProjectShared`]):
+/// the first check that needs it finds it, and each check taking it counts what finding it read
+/// of the declarations as its own. Finding it starts no parallel work: a thread waiting for its
+/// tasks may take a check that waits for the same answer.
+pub(crate) struct OncePerState<T>(OnceLock<(T, Arc<DeclKeys>)>);
+
+impl<T> Default for OncePerState<T> {
+    fn default() -> Self {
+        Self(OnceLock::new())
+    }
+}
+
+impl<T> OncePerState<T> {
+    pub(crate) fn get(&self, decls: &ProjectDecls, find: impl FnOnce() -> T) -> &T {
+        let (found, reads) = (self.0).get_or_init(|| crate::recorded(decls, true, find));
+        ReadLog::replay(decls, Arc::clone(reads));
+        found
+    }
+}
+
 impl<'a> CheckContext<'a> {
+    /// Where a check leaves what the run it is part of judges once ([`SharedTables::left`]).
+    pub(crate) fn left_to_run(&self) -> Option<&'a LeftSearches> {
+        self.tables.and_then(|tables| tables.left.as_ref())
+    }
+
     /// The references handing project functions on, by function: those the checks of this state
     /// share, else found for this check.
     pub(crate) fn hand_ons(&self) -> Cow<'a, HandedOn<'a>> {

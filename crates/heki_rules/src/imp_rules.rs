@@ -38,7 +38,8 @@ use crate::mut_rules::{contract_places, reports_unresolved};
 use crate::patterns::PartIndex;
 use crate::premises::MODULE_READ;
 use crate::{CheckContext, NamePart, RuleConfigError, RuleSelection};
-use allowances::{NamedSteps, mark_exempt_importers, mark_walked_allowances, without_allowances};
+pub(crate) use allowances::mark_left_walks;
+use allowances::{NamedSteps, mark_exempt_importers, mark_walks, without_allowances};
 use heki_diagnostics::{ContractEntry, Diagnostic, Reached, RelatedLocation};
 use heki_effect::code_kind::CodeKind;
 use heki_effect::imports::{
@@ -1058,28 +1059,10 @@ pub(crate) fn imp201_imp202(
     } else {
         graphs::checked_graph(cx)
     };
-    // The checked modules, ascending: a module several files define is checked in its owner.
-    let mut ids: Vec<u32> = (cx.units.iter())
-        .filter_map(|u| {
-            let m = graph.module(&u.input.module_name)?;
-            (graph.path(m) == u.input.path.as_path()).then_some(m)
-        })
-        .collect();
-    ids.sort_unstable();
+    let ids = checked_modules(cx, &graph);
     if ids.is_empty() {
         return Ok(());
     }
-    // The contracts with their allowing keys empty, for the entries judged by a probe of their
-    // own: the importer patterns of `exclude`, and the `allow-imports` entries naming the steps
-    // a walk stops.
-    let probes = (contracts.contracts.iter().enumerate()).any(|(k, c)| {
-        (c.marks.excluded.is_on() && contracts.exempts_importers(k))
-            || (c.reach != Reach::Statement && c.marks.allowed.is_on())
-    });
-    let bare_config = probes.then(|| without_allowances(cx.config));
-    let bare = (bare_config.as_ref())
-        .map(|config| ImportContracts::new(config, None, Some(cx.decls)))
-        .transpose()?;
     let mut run = Run {
         cx,
         contracts: &contracts,
@@ -1099,44 +1082,58 @@ pub(crate) fn imp201_imp202(
         }
     }
     let Run { out, .. } = run;
-    // The walks that report judge alike whether or not a contract marks the allowances it uses:
-    // the marks come from walks of their own, each importer's from its own walk.
-    let marking = (contracts.contracts.iter().enumerate()).any(|(k, c)| {
-        c.reach != Reach::Statement && (c.marks.allowed.is_on() || contracts.judges_pairs(k))
-    });
-    let unmarked = (marking)
-        .then(|| ImportContracts::new(cx.config, None, Some(cx.decls)))
-        .transpose()?
-        .map(|unmarked| ImportContracts {
-            notes: contracts.notes,
-            ..unmarked
-        });
-    let mut reporting = Run {
-        cx,
-        contracts: unmarked.as_ref().unwrap_or(&contracts),
-        graph: &graph,
-        out,
-    };
-    let walks = walks.then(|| graphs::contract_walks(cx));
-    let walking = (walks.as_ref()).map_or(Vec::new(), |(walks, _)| walks.judging(&ids));
-    for &(c, importers) in &walking {
-        if contracts.contracts[c].marks.allowed.is_on() || contracts.judges_pairs(c) {
-            let probe = bare
-                .as_ref()
-                .or(unmarked.as_ref())
-                .expect("marking builds unmarked contracts");
-            let judged = (&contracts, probe, bare.as_ref());
-            mark_walked_allowances(cx, judged, &graph, (c, importers), &ids);
+    // The importer patterns of the `exclude` of the contracts on statements: what one exempts is
+    // decided by its own file. Those of the walks are marked with the walks ([`mark_walks`]).
+    let probed = contracts.probed(|reach| reach == Reach::Statement);
+    if !probed.is_empty() {
+        let config = without_allowances(cx.config);
+        let bare = ImportContracts::new(&config, None, Some(cx.decls))?;
+        for m in &ids {
+            let _judging = Judging::file(graph.path(*m));
+            for &c in &probed {
+                let m = std::slice::from_ref(m);
+                mark_exempt_importers(cx, (&contracts, &bare), &graph, c, m);
+            }
         }
     }
-    if let Some((walks, reads)) = walks.filter(|_| !walking.is_empty()) {
+    let Some((walks, reads)) = walks.then(|| graphs::contract_walks(cx)) else {
+        return Ok(());
+    };
+    if !walks.judging(&ids).is_empty() {
         ReadLog::replay(cx.decls, reads);
+        // The walks mark in [`mark_walks`], not where they report.
+        let marking = |c: &ImportContract| c.marks.allowed.is_on() || c.marks.excluded.is_on();
+        let unmarked = (contracts.contracts.iter().any(marking))
+            .then(|| ImportContracts::new(cx.config, None, Some(cx.decls)))
+            .transpose()?
+            .map(|unmarked| ImportContracts {
+                notes: contracts.notes,
+                ..unmarked
+            });
+        let mut reporting = Run {
+            cx,
+            contracts: unmarked.as_ref().unwrap_or(&contracts),
+            graph: &graph,
+            out,
+        };
         walks.report(&mut reporting, &ids);
     }
-    if let Some(bare) = &bare {
-        mark_exempt_importers(cx, &contracts, bare, &graph, &ids);
+    if cx.left_to_run().is_none() {
+        mark_walks(cx, &contracts, &graph, &ids)?;
     }
     Ok(())
+}
+
+/// The checked modules, ascending: a module several files define is checked in its owner.
+fn checked_modules(cx: &CheckContext<'_>, graph: &ImportGraph<'_>) -> Vec<u32> {
+    let mut ids: Vec<u32> = (cx.units.iter())
+        .filter_map(|u| {
+            let m = graph.module(&u.input.module_name)?;
+            (graph.path(m) == u.input.path.as_path()).then_some(m)
+        })
+        .collect();
+    ids.sort_unstable();
+    ids
 }
 
 impl<'r, 'g> Run<'r, '_, 'g> {
@@ -1207,7 +1204,6 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         let (contracts, graph) = (self.contracts, self.graph);
         let contract = &contracts.contracts[c];
         let importer = graph.name(ModuleRef::Project(m));
-        let unit = (self.cx.unit(graph.path(m))).expect("reports are of checked modules");
         for (qualname, read, timing) in self.counted_reads(c, m) {
             self.note_verdict((c, m), read.span, &Verdict::Fine);
             let module = Imported::named(&read.name, graph.module(&read.name).is_some());
@@ -1227,10 +1223,10 @@ impl<'r, 'g> Run<'r, '_, 'g> {
             );
             let entries = contract.entry(breach).into_iter().collect();
             let help = contract.help(&broken, importer);
-            if let Some(d) = self.cx.emit(
+            if let Some(d) = self.cx.emit_in(
                 self.out,
                 "IMP201",
-                unit,
+                graph.path(m),
                 read.span,
                 qualname,
                 read.name.clone(),
@@ -1719,7 +1715,6 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         let contract = &self.contracts.contracts[c];
         let graph = self.graph;
         let importer = graph.name(ModuleRef::Project(m));
-        let unit = (self.cx.unit(graph.path(m))).expect("reports are of checked modules");
         let when = when_text(site, Some(importer));
         // A report at the start of a chain names the module the site loads, then what it
         // reaches through it.
@@ -1788,10 +1783,10 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         let help = crate::message_then_help(help.as_deref(), cut);
         let (span, qualname) = (site.span, site.qualname.as_str());
         let cx = self.cx;
-        if let Some(d) = cx.emit(
+        if let Some(d) = cx.emit_in(
             self.out,
             code,
-            unit,
+            graph.path(m),
             span,
             qualname,
             target,

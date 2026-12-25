@@ -3,7 +3,8 @@
 use super::check_reads::CheckReads;
 use super::{Indexed, KeptState, ParsedFile};
 use crate::allowance_uses::{AllowanceUses, par};
-use crate::eff_rules::Purities;
+use crate::eff_rules::{LeftSearches, Purities, judge_left};
+use crate::imp_rules::mark_left_walks;
 use crate::{
     CheckExtras, ModuleUnit, ProjectLayout, RuleConfigError, RuleSelection, SharedTables,
     check_project,
@@ -70,7 +71,10 @@ impl Indexed {
     /// [`Self::reports`] of a run that keeps its analysis (`kept`). Each file is checked by
     /// itself ([`checked_together`]), as the language server's engine checks it, so that the run
     /// keeps what the check read: a later run checks the file again only when an edit changes some
-    /// of it. A rule option that fails a check is reported as a check of all files reports it.
+    /// of it. What one check of all files judges with a budget over them is judged once, apart from
+    /// the checks: with the state ([`crate::ProjectShared::judge`]), or after them
+    /// ([`SharedTables::left`]). A rule option that fails a check is reported as a check
+    /// of all files reports it, also where there is no file to check.
     fn reports_by_file(
         &self,
         kept: &KeptState,
@@ -82,7 +86,10 @@ impl Indexed {
         let shared = (self.allowance_uses.as_ref(), Some(&kept.shared));
         self.with_extras(shared, open_premises, |extras| {
             (kept.shared).judge(units, cfg, kb, index, selection, extras);
-            let tables = SharedTables::of(index, decls, cfg, selection);
+            let tables = SharedTables {
+                left: self.allowance_uses.is_some().then(LeftSearches::default),
+                ..SharedTables::of(index, decls, cfg, selection)
+            };
             let explainer = heki_effect::MustExplainer::new(index);
             let of_file = CheckExtras {
                 tables: Some(&tables),
@@ -97,8 +104,9 @@ impl Indexed {
                 Ok((found?, reads.intern(&read)))
             });
             let checked: Result<Vec<_>, RuleConfigError> = checked.into_iter().collect();
-            let Ok(checked) = checked else {
-                return check_project(units, cfg, kb, index, selection, extras);
+            let checked = match checked {
+                Ok(checked) if !checked.is_empty() => checked,
+                _ => return check_project(units, cfg, kb, index, selection, extras),
             };
             let mut out = Vec::new();
             for (group, (found, read)) in groups.iter().zip(checked) {
@@ -106,6 +114,15 @@ impl Indexed {
                     reads.insert(unit.input.path.clone(), read.clone());
                 }
                 out.extend(found);
+            }
+            let state = (decls, &kept.shared);
+            let cx = crate::check_context(units, cfg, kb, index, selection, &of_file, state);
+            for judge in [judge_left, mark_left_walks] {
+                let (judged, read) = decls.record(|| judge(&cx));
+                let read = reads.intern(&read);
+                for path in judged? {
+                    reads.extend(&path, &read);
+                }
             }
             heki_diagnostics::sort_diagnostics(&mut out);
             // A second look at the same index reads the same.

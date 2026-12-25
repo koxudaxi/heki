@@ -1045,6 +1045,7 @@ use accessor_writes::JudgedWrite;
 use loop_help::{QueryHelpState, Repeats, client_help};
 
 mod accessor_writes;
+mod bare_searches;
 mod escaping_input;
 mod fanout_exclusive;
 mod folding;
@@ -1069,7 +1070,10 @@ mod unretained_task;
 mod unshielded_cleanup;
 mod yield_in_scope;
 
-pub(crate) use escaping_input::{Entries, MainBlocks};
+use bare_searches::{Later, judge_or_leave};
+pub(crate) use bare_searches::{LeftSearches, judge_left};
+pub(crate) use escaping_input::Entries;
+pub use escaping_input::main_blocks_raise;
 pub use folding::{FoldedCount, ROOT_CAUSE_GROUP_THRESHOLD, fold_root_causes};
 pub(crate) use lattice::{
     CatalogToken, Fact, Forbidden, OldForbid, forbid_table, forbids, old_forbid,
@@ -1188,15 +1192,9 @@ pub(crate) fn eff119(
 }
 
 /// `EFF121` (opt-in, heuristic): a call raising on input from outside whose exception no
-/// `except` takes on the way up to an entry point. `entries`: [`Entries::of`] the project,
-/// built once per check.
-pub(crate) fn eff121(
-    cx: &CheckContext<'_>,
-    entries: &Entries,
-    unit: &ModuleUnit<'_>,
-    out: &mut Vec<Diagnostic>,
-) {
-    escaping_input::run(cx, entries, unit, out);
+/// `except` takes on the way up to an entry point.
+pub(crate) fn eff121(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Diagnostic>) {
+    escaping_input::run(cx, unit, out);
 }
 
 /// `EFF124` (opt-in, heuristic): a second attempt of a call over the same input that repeats
@@ -2534,8 +2532,9 @@ pub(crate) fn eff201(
     if !judges_effect_boundaries(cx.config, cx.selection) {
         return Ok(());
     }
-    let call_edges = OnceLock::new();
-    let boundaries = boundaries(cx, &call_edges)?;
+    let own_edges = OnceLock::new();
+    let call_edges = cx.tables.map_or(&own_edges, |tables| &tables.call_edges);
+    let boundaries = boundaries(cx, call_edges)?;
     let sites = cx.searched_sites();
     let selects_lambdas = boundaries.iter().any(|b| !b.passed_to.is_empty());
     // Each unit is searched on its own, with its own copy of the boundaries' tables, and the
@@ -2545,18 +2544,15 @@ pub(crate) fn eff201(
         let search = |unit| search_unit(cx, &boundaries, &sites, selects_lambdas, unit);
         cx.units.iter().map(search).collect()
     } else {
-        let own = || self::boundaries(cx, &call_edges).expect("parsed for the check");
+        let own = || self::boundaries(cx, call_edges).expect("parsed for the check");
         par::each_with(cx.units, own, |own, unit| {
             search_unit(cx, own, &sites, selects_lambdas, unit)
         })
     };
     for (searched, unit) in searched.into_iter().zip(cx.units) {
-        let _judging = crate::allowance_uses::Judging::file(&unit.input.path);
-        let unit = searched?;
-        out.extend(unit.reports);
-        for Later { place, refused } in unit.later {
-            boundaries[place].judge_refused(cx, &sites, &refused);
-        }
+        let searched = searched?;
+        out.extend(searched.reports);
+        judge_or_leave(cx, (&boundaries, &sites), &unit.input.path, searched.later);
     }
     Ok(())
 }
@@ -2577,12 +2573,6 @@ struct Shown {
     at: (std::path::PathBuf, Span),
     /// The parameter of the function changed there, for a change of one.
     param: Option<u8>,
-}
-
-/// A judgment of a bare contract ([`Boundary::judge_refused`]) of the boundary at `place`.
-struct Later {
-    place: usize,
-    refused: Vec<Refused>,
 }
 
 /// Search the scope functions of `unit` for [`eff201`] with `boundaries`.

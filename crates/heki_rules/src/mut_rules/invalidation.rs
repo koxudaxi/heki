@@ -22,6 +22,8 @@ use heki_effect::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
 
+/// `MUT208`: writes to declared `invalidation` targets that some normal path leaves
+/// unannounced (no call reaches one of the contract's invalidators).
 pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<(), RuleConfigError> {
     if !cx.selection.is_enabled("MUT208") || cx.config.invalidation.is_empty() {
         return Ok(());
@@ -33,19 +35,12 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
     };
     let sites = cx.sites_by_caller();
     let covers = CoveredAfter::new(cx.index);
-    let exempt: Vec<Exemption<'_>> = (names.invalidations.iter().enumerate())
-        .map(|(c, names)| Exemption {
-            names,
-            writers: AllowanceUses::marks(cx.allowance_uses, "invalidation", c, "allowed-writers"),
-        })
+    let exempt = exemptions(cx, &names);
+    let files = &cx.index.files;
+    let mut checked: Vec<_> = (cx.units.iter())
+        .filter_map(|unit| Some((files.get(&unit.input.path)?, unit)))
         .collect();
-    {
-        // What it marks follows from the index alone, whichever files are checked.
-        let _shared = crate::allowance_uses::Judging::shared();
-        mark_allowed_writers(cx, &exempt);
-    }
-    let mut paths: Vec<_> = cx.index.files.keys().collect();
-    paths.sort();
+    checked.sort_by_key(|(file, _)| &file.path);
     // Per contract: two contracts naming one target are two reports.
     let mut merged: Vec<MergedReports<'_>> = cx
         .config
@@ -60,18 +55,14 @@ pub(crate) fn run(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) -> Result<()
         .iter()
         .map(|_| FxHashMap::default())
         .collect();
-    for path in paths {
-        let Some(unit) = cx.unit(path) else {
-            continue;
-        };
+    for (file, unit) in checked {
+        let path = file.path.as_path();
         let _judging = crate::allowance_uses::Judging::file(path);
         // Every function once, from its defining file.
-        let mut funcs: Vec<_> = cx.index.files[path]
+        let mut funcs: Vec<_> = file
             .functions
             .iter()
-            .filter(|(k, s)| {
-                !s.unmet_invalidation.is_empty() && cx.index.file_of(k) == Some(path.as_path())
-            })
+            .filter(|(k, s)| !s.unmet_invalidation.is_empty() && cx.index.file_of(k) == Some(path))
             .collect();
         funcs.sort_by(|a, b| a.0.cmp(b.0));
         for (key, s) in funcs {
@@ -232,11 +223,29 @@ impl Exemption<'_> {
     }
 }
 
+fn exemptions<'n>(cx: &CheckContext<'_>, names: &'n ConfigContracts) -> Vec<Exemption<'n>> {
+    (names.invalidations.iter().enumerate())
+        .map(|(c, names)| Exemption {
+            names,
+            writers: AllowanceUses::marks(cx.allowance_uses, "invalidation", c, "allowed-writers"),
+        })
+        .collect()
+}
+
 /// Mark the `allowed-writers` entries exempting a function whose writes its exemption leaves
 /// unannounced (`EffectSummary::exempt_unannounced`): they allowed a write `MUT208` would judge.
-fn mark_allowed_writers(cx: &CheckContext<'_>, exempt: &[Exemption<'_>]) {
+/// It follows from the index alone, whichever files are checked, so it is judged once per state.
+pub(crate) fn mark_exempt_writers(
+    cx: &CheckContext<'_>,
+    _: &mut Vec<Diagnostic>,
+) -> Result<(), RuleConfigError> {
+    if !cx.selection.is_enabled("MUT208") || cx.config.invalidation.is_empty() {
+        return Ok(());
+    }
+    let names = ConfigContracts::new(cx.config, cx.kb)?;
+    let exempt = exemptions(cx, &names);
     if !exempt.iter().any(|e| e.writers.is_on()) {
-        return;
+        return Ok(());
     }
     // A private writer counts whether or not its callers announce what it leaves unannounced.
     for (key, s) in cx.defined_functions() {
@@ -246,6 +255,7 @@ fn mark_allowed_writers(cx: &CheckContext<'_>, exempt: &[Exemption<'_>]) {
             }
         }
     }
+    Ok(())
 }
 
 /// What a report of a write of `attr` on an object of `class` that the configured `target` of

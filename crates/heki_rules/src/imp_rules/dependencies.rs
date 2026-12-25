@@ -8,7 +8,7 @@
 //! installing the dependencies installs that the catalog lists.
 
 use super::{chosen_cut, cut_help, hop_text, when_text};
-use crate::{CheckContext, ProjectLayout, RuleSelection, premises};
+use crate::{CheckContext, ModuleUnit, ProjectLayout, RuleConfigError, RuleSelection, premises};
 use heki_diagnostics::{Certainty, Diagnostic, OpenRecord};
 use heki_effect::ProjectIndex;
 use heki_effect::code_kind::{CodeKind, names_import_package};
@@ -19,7 +19,7 @@ use heki_effect::resolver::ProjectDecls;
 use heki_env::HekiConfig;
 use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::FxHashMap;
-use std::cell::{OnceCell, RefCell};
+use std::cell::{LazyCell, OnceCell, RefCell};
 use std::path::PathBuf;
 
 const CODE: &str = "IMP302";
@@ -164,37 +164,69 @@ fn starts(graph: &ImportGraph<'_>, config: &HekiConfig, kinds: &[CodeKind]) -> V
     out
 }
 
-/// `IMP302`: the imports of distributions declared only in extras that a base module's load
-/// runs, in the checked modules.
-pub(crate) fn imp302(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
-    if !cx.selection.is_enabled(CODE) || cx.units.is_empty() {
-        return;
-    }
-    let graph = super::project_graph(cx);
-    let Some(declared) = Distributions::of(cx.config, cx.kb, graph.loose_names()) else {
-        return;
-    };
-    let kind = |m: u32| cx.code_kind(graph.path(m), graph.name(ModuleRef::Project(m)));
-    let kinds = Kinds::new(&graph, &kind);
-    let found = findings(&graph, cx.config, &declared, &kinds);
-    if found.is_empty() {
-        return;
-    }
-    let judged = Judged {
-        starts: starts(&graph, cx.config, kinds.all()),
-        kinds: kinds.all(),
-        cuts: RefCell::default(),
-    };
-    for finding in found {
-        report(cx, &graph, &judged, &finding, out);
+/// What `IMP302` finds in the import graph of the whole project, whichever files are checked: the
+/// checks of one state share it ([`super::ImportTables`]).
+#[derive(Default)]
+pub(super) struct Extras {
+    /// Each finding, with the file of its import.
+    findings: Vec<(Finding, PathBuf)>,
+    /// The base modules ([`starts`]).
+    starts: Vec<u32>,
+    /// The kind of code of each module, by module id.
+    kinds: Vec<CodeKind>,
+}
+
+impl Extras {
+    fn of(cx: &CheckContext<'_>) -> Self {
+        let graph = super::project_graph(cx);
+        let Some(declared) = Distributions::of(cx.config, cx.kb, graph.loose_names()) else {
+            return Self::default();
+        };
+        let kind = |m: u32| cx.code_kind(graph.path(m), graph.name(ModuleRef::Project(m)));
+        let kinds = Kinds::new(&graph, &kind);
+        let found = findings(&graph, cx.config, &declared, &kinds);
+        if found.is_empty() {
+            return Self::default();
+        }
+        let placed = |finding: Finding| {
+            let path = graph.path(finding.module).to_path_buf();
+            (finding, path)
+        };
+        Self {
+            findings: found.into_iter().map(placed).collect(),
+            starts: starts(&graph, cx.config, kinds.all()),
+            kinds: kinds.all().to_vec(),
+        }
     }
 }
 
-/// The base modules ([`starts`]), the kind of code of each module, and the help naming a cut
-/// ([`cut`]) of each module with findings, which share its chain.
+/// `IMP302`: the imports of distributions declared only in extras that a base module's load
+/// runs, in the checked modules.
+pub(crate) fn imp302(
+    cx: &CheckContext<'_>,
+    out: &mut Vec<Diagnostic>,
+) -> Result<(), RuleConfigError> {
+    if !cx.selection.is_enabled(CODE) || cx.units.is_empty() {
+        return Ok(());
+    }
+    let extras = (cx.shared_tables().imports.extras).get(cx.decls, || Extras::of(cx));
+    let graph = LazyCell::new(|| super::project_graph(cx));
+    let judged = Judged {
+        extras,
+        cuts: RefCell::default(),
+    };
+    for (finding, path) in &extras.findings {
+        if let Some(unit) = cx.unit(path) {
+            report(cx, (&graph, unit), &judged, finding, out);
+        }
+    }
+    Ok(())
+}
+
+/// The findings, and the help naming a cut ([`cut`]) of each checked module with some, which share
+/// its chain.
 struct Judged<'k> {
-    starts: Vec<u32>,
-    kinds: &'k [CodeKind],
+    extras: &'k Extras,
     cuts: RefCell<FxHashMap<u32, Option<String>>>,
 }
 
@@ -212,9 +244,9 @@ fn cut(
         return None;
     }
     let budget = graph.budget("import_cuts");
-    let starts = judged.starts.iter().copied();
+    let (starts, kinds) = (judged.extras.starts.iter().copied(), &judged.extras.kinds);
     let cuts = graph
-        .loaded_from_cuts(&budget, starts, enters(judged.kinds), &finding.chain)
+        .loaded_from_cuts(&budget, starts, enters(kinds), &finding.chain)
         .open_means(Vec::new());
     let sites: Vec<(u32, usize)> = (cuts.iter().rev())
         .map(|&i| (finding.chain[i].from, finding.chain[i].site))
@@ -271,14 +303,11 @@ fn declared_text(declared: &DeclaredOnly) -> String {
 /// as related locations.
 fn report(
     cx: &CheckContext<'_>,
-    graph: &ImportGraph<'_>,
+    (graph, unit): (&ImportGraph<'_>, &ModuleUnit<'_>),
     judged: &Judged<'_>,
     finding: &Finding,
     out: &mut Vec<Diagnostic>,
 ) {
-    let Some(unit) = cx.unit(graph.path(finding.module)) else {
-        return;
-    };
     let sites = graph.sites(finding.module).expect("a finding is at a site");
     let (site, _) = sites.at(finding.site);
     let name = |m: u32| graph.name(ModuleRef::Project(m));

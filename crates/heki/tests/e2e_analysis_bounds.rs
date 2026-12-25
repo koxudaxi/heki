@@ -20812,6 +20812,29 @@ fn checks_of_single_files_walk_no_contract_that_holds_again() {
     assert_eq!(import_reports_by_file(&diags).len(), 1);
 }
 
+/// The walks that mark the allowances a contract uses judge all its importers at once: a run that
+/// checks every file by itself makes them once for all of them.
+#[test]
+fn checks_of_single_files_share_the_walks_that_mark_allowances() {
+    let p = modules_behind_import_boundaries(256);
+    let config = std::fs::read_to_string(p.dir.join("pyproject.toml")).unwrap();
+    let marked = "\n[[tool.heki.import-boundaries]]\nname = \"marked\"\nforbid-imports = [\"json\"]\nallow-imports = [\"app.hub\"]\nexclude = [\"app.m0\"]\nreach = \"all\"\nunused-allowances = \"error\"\n";
+    p.write("pyproject.toml", &(config + marked));
+    let after = checked_after(&p, |p| {
+        p.write("app/m1.py", "import json\n\nTEXT = json.dumps(1)\n");
+    });
+    assert_eq!(
+        import_reports_by_file(&after.reports),
+        [("app/m1.py", 1)].into()
+    );
+    let unused: Vec<&Value> = (after.reports.iter())
+        .filter(|d| d["rule_code"] == "unused-allowances")
+        .collect();
+    assert_eq!(unused.len(), 2, "{unused:?}");
+    let walks = ("import_allowance_walks".to_owned(), None);
+    assert_eq!(after.steps_before[&walks].budgets, 1);
+}
+
 /// Files whose facts only moved in their text leave the import graph and the walks of the
 /// contracts as they are, however many of them one run takes.
 #[test]
@@ -20875,10 +20898,104 @@ fn files_changed_together_share_what_is_derived_from_all_modules() {
     assert!(diags.is_empty(), "{diags:?}");
 }
 
+/// The project `name` of `n` files with the rules `select`: the file at each path has the text.
+fn files_under_rules(name: &str, select: &str, n: usize, files: Vec<(String, String)>) -> Project {
+    let p = Project::new(&format!("bounds_{name}_{n}"));
+    p.write(
+        "pyproject.toml",
+        &format!("[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = {select}\n"),
+    )
+    .write("app/__init__.py", "");
+    for (path, text) in files {
+        p.write(&path, &text);
+    }
+    p
+}
+
+/// `n` modules in pairs that import a name from each other: each import fails when the module it
+/// imports from is imported first.
+fn circular_pairs(n: usize) -> Project {
+    let pair = |i: usize| {
+        let module = |here: &str, there: &str| {
+            let text = format!(
+                "from app.{there}{i} import {there}\n\n\ndef {here}() -> int:\n    return {there}()\n"
+            );
+            (format!("app/{here}{i}.py"), text)
+        };
+        [module("left", "right"), module("right", "left")]
+    };
+    files_under_rules(
+        "circular_pairs",
+        "[\"IMP102\"]",
+        n,
+        (0..n / 2).flat_map(pair).collect(),
+    )
+}
+
+/// The imports that fail around the cycles of a project are found once per state of it, by one walk
+/// over its import graph, not once per file checked by itself.
+#[test]
+fn checks_of_single_files_share_the_imports_that_fail() {
+    let one_pair = "from app.right0 import right\n\n\ndef left() -> int:\n    return right() + 1\n";
+    let diags = past_budgets(1_024, &[], circular_pairs, |p| {
+        both_runs_counted(p, |p| _ = p.write("app/left0.py", one_pair))
+    });
+    assert_eq!(diags.len(), 1_024, "{:#?}", diags.first());
+}
+
+/// A class with a cached property, or none, and `n` subclasses, each in a module of its own, that
+/// change what the property reads.
+fn wide_family(n: usize, cached: bool) -> Project {
+    let property = if cached {
+        "cached_property"
+    } else {
+        "property"
+    };
+    let base = format!(
+        "from functools import cached_property\n\n\nclass Base:\n    def __init__(self) -> None:\n        self.rows: list[int] = []\n        self._fill()\n\n    def _fill(self) -> None:\n        self.rows.append(1)\n\n    @{property}\n    def total(self) -> int:\n        return sum(self.rows)\n\n    def __hash__(self) -> int:\n        return len(self.rows)\n"
+    );
+    let subclass = |i: usize| {
+        let text = format!(
+            "from app.base import Base\n\n\nclass Derived{i}(Base):\n    def push(self) -> None:\n        self.rows.append({i})\n"
+        );
+        (format!("app/derived{i}.py"), text)
+    };
+    let files = (0..n).map(subclass);
+    let files = files.chain([("app/base.py".to_owned(), base)]).collect();
+    let name = format!("wide_family_{cached}");
+    let rules = "[\"MUT101\", \"MUT107\", \"MUT111\", \"MUT113\"]";
+    files_under_rules(&name, rules, n, files)
+}
+
+/// The family of a class with a subclass in each of a thousand modules is walked a number of times
+/// per state of the project, with a cached property and without one: the check of the file of one
+/// subclass looks at none of the others.
+#[test]
+fn checks_of_single_files_share_a_wide_class_family() {
+    for (cached, rules) in [(true, &["MUT101", "MUT107"][..]), (false, &["MUT107"])] {
+        let n = 1_024;
+        let diags = past_budgets(
+            n,
+            &[],
+            |n| wide_family(n, cached),
+            |p| {
+                both_runs_counted(p, |p| {
+                    let text = std::fs::read_to_string(p.dir.join("app/derived1.py")).unwrap();
+                    p.write("app/derived1.py", &text.replace("append(1)", "append(-1)"));
+                })
+            },
+        );
+        for rule in rules {
+            let reports = diags.iter().filter(|d| d["rule_code"] == *rule).count();
+            assert_eq!(reports, n, "{rule}");
+        }
+    }
+}
+
 /// What a rule takes from every file (the methods of the classes, the calls by caller, the
 /// references handing functions on, the `__main__` blocks) is read once per state of the project:
-/// a run that checks every file by itself, with every rule and a contract of each kind over
-/// accesses, reads each file a number of times.
+/// a run that checks every file by itself, with every rule and a contract of each kind, reads each
+/// file a number of times.
 #[test]
 fn checks_of_single_files_share_what_the_rules_take_from_every_file() {
     let classes = |n: usize| {
@@ -20891,7 +21008,8 @@ fn checks_of_single_files_share_what_the_rules_take_from_every_file() {
     assert!(diags.is_empty(), "{diags:?}");
 }
 
-/// Every rule, and contracts over the classes `Base0` and `Derived0` ([`class_and_subclass`]).
+/// Every rule, and a contract of each kind over the classes `Base0` and `Derived0`
+/// ([`class_and_subclass`]) and the imports.
 const EVERY_RULE_AND_CONTRACTS: &str = r#"[project]
 name = "t"
 
@@ -20917,6 +21035,20 @@ allowed-callers = ["app.derived0.Derived0.push"]
 name = "pure"
 scopes = ["app.derived0.Derived0.push"]
 forbid = ["blocking-net"]
+allow-calls = ["app.base0.Base0.pull"]
+
+[[tool.heki.invalidation]]
+name = "rows-changed"
+targets = ["app.base0.Base0.rows"]
+invalidators = ["app.base0.Base0.pull"]
+allowed-writers = ["app.base0.Base0.__init__"]
+unused-allowances = "warning"
+
+[[tool.heki.import-boundaries]]
+name = "no-json"
+forbid-imports = ["json"]
+exclude = ["app.m1"]
+unused-allowances = "warning"
 "#;
 
 /// The inline suppression comments of a file are judged in one sweep over its functions, and

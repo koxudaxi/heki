@@ -11,6 +11,7 @@
 mod common;
 
 use common::{Project, heki_command, output, packs};
+use std::collections::BTreeSet;
 use std::path::Path;
 
 const CONFIG: &str = "[project]
@@ -1737,4 +1738,145 @@ fn a_cached_run_after_a_domain_comes_or_goes_prints_what_a_run_with_no_cache_pri
             ),
         ],
     );
+}
+
+/// The configuration of a project with two source roots, one of whose rules is `rule`.
+fn two_roots(rule: &str) -> String {
+    format!(
+        "[project]\nname = \"t\"\n\n[tool.heki]\nsrc = [\"a\", \"b\"]\n\n[tool.heki.lint]\nselect = [\"{rule}\"]\n"
+    )
+}
+
+/// A class with a cached property whose method `change` runs `change`.
+fn cached_total(change: &str) -> String {
+    format!(
+        "from functools import cached_property\n\n\nclass Cache:\n    def __init__(self) -> None:\n        self.items: list[int] = []\n\n    @cached_property\n    def total(self) -> int:\n        return sum(self.items)\n\n    def change(self) -> None:\n        {change}\n"
+    )
+}
+
+/// Runs `heki check` in `p` with the cache in its folder, compared with a run with no cache: the
+/// files with reports, and the way the run took.
+fn reported_files(p: &Project) -> (BTreeSet<String>, String) {
+    let args = ["check", "--heuristic", "--output-format", "concise"];
+    let ((_, out, _), way) = p.heki_incrementally(&p.dir.join(".heki_cache"), &args);
+    let files = (out.lines()).filter_map(|line| Some(line.split_once(".py:")?.0.to_owned()));
+    (files.collect(), way)
+}
+
+/// What a method does that two files define otherwise is what either of them does, for the checks
+/// of the other files too.
+#[test]
+fn a_method_two_files_define_does_what_either_does() {
+    let reader = "from model import Cache\n\n\ndef read(cache: Cache) -> int:\n    before = cache.total\n    cache.change()\n    return before + cache.total\n";
+    let p = Project::new("cache_oracle_other_method");
+    p.write("pyproject.toml", &two_roots("MUT111"))
+        .write("a/model.py", &cached_total("self.items.append(1)"))
+        .write("b/model.py", &cached_total("return None"))
+        .write("a/reader.py", reader);
+    let read = BTreeSet::from(["a/reader".to_owned()]);
+    let (files, way) = reported_files(&p);
+    assert!(way.starts_with("cold"), "{way}");
+    assert_eq!(files, read);
+    p.write("a/reader.py", &format!("{reader}\n\nONE = 1\n"));
+    let (files, way) = reported_files(&p);
+    assert!(way.starts_with("warm"), "{way}");
+    assert_eq!(files, read);
+    std::fs::remove_file(p.dir.join("a/model.py")).unwrap();
+    let (files, way) = reported_files(&p);
+    assert!(way.starts_with("warm"), "{way}");
+    assert_eq!(files, BTreeSet::new());
+}
+
+/// A rule option that names nothing fails a run that finds no file to check, as it fails one of
+/// files.
+#[test]
+fn a_run_with_no_file_to_check_reads_the_rule_options() {
+    let p = Project::new("cache_oracle_no_file");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.imports]\ncycle-edges = [\"typo\"]\n",
+    );
+    let cache = p.dir.join(".heki_cache");
+    let check = |reported: &str| {
+        let ((code, out, err), _) = p.heki_incrementally(&cache, &["check"]);
+        assert_eq!(code, 2, "{reported}: {out}{err}");
+        assert!(err.contains("cycle-edges"), "{reported}: {err}");
+    };
+    check("no file");
+    p.write("broken.py", "def broken(:\n");
+    check("a file that does not parse");
+}
+
+/// The searches past the allowances of an effect boundary share one budget over the files of a
+/// run, past which an allowance refusing a call counts as used: the checks of single files share
+/// it too, so a run with a cache reports the same unused allowances.
+#[test]
+fn the_searches_past_allowances_share_a_budget_over_the_files() {
+    let (scopes, helpers) = (40, 400);
+    let p = Project::new("cache_oracle_bare_budget");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"scopes\"\nscopes = [\"pkg.scope_*.run\"]\nforbid = [\"sleep\"]\nallow-calls = [\"pkg.helpers.step_*\"]\nunused-allowances = \"error\"\n",
+    )
+    .write("pkg/__init__.py", "");
+    let chain: Vec<String> = (0..helpers)
+        .map(|i| match i + 1 {
+            next if next < helpers => {
+                format!("def step_{i}() -> None:\n    step_{next}()\n")
+            }
+            _ => format!("def step_{i}() -> None:\n    return None\n"),
+        })
+        .collect();
+    p.write("pkg/helpers.py", &chain.join("\n\n"));
+    for i in 0..scopes {
+        p.write(
+            &format!("pkg/scope_{i}.py"),
+            &format!("from pkg.helpers import step_{i}\n\n\ndef run() -> None:\n    step_{i}()\n"),
+        );
+    }
+    let cache = p.dir.join(".heki_cache");
+    let ((code, out, err), way) = p.heki_incrementally(&cache, &["check"]);
+    assert!(way.starts_with("cold"), "{way}");
+    assert_eq!(code, 0, "{out}{err}");
+}
+
+/// The allowances only an importer or an exempt writer in another file uses stay used in the runs
+/// after an edit elsewhere, also in one that judges the project again and checks no file.
+#[test]
+fn allowances_used_in_files_not_checked_again_stay_used() {
+    let p = Project::new("cache_oracle_shared_marks");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT208\", \"IMP201\"]\n\n[[tool.heki.import-boundaries]]\nname = \"light\"\nimporters = [\"pkg.user\"]\nforbid-imports = [\"json\"]\nallow-imports = [\"pkg.codec.encode\"]\nreach = \"import-time\"\nunused-allowances = \"error\"\n\n[[tool.heki.invalidation]]\nname = \"items\"\ntargets = [\"pkg.store.Store.items\"]\ninvalidators = [\"pkg.store.Store.changed\"]\nallowed-writers = [\"pkg.user.load\"]\nunused-allowances = \"error\"\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write(
+        "pkg/codec.py",
+        "import json\n\n\ndef encode(value: object) -> str:\n    return json.dumps(value)\n",
+    )
+    .write(
+        "pkg/store.py",
+        "class Store:\n    def __init__(self) -> None:\n        self.items: list[int] = []\n\n    def changed(self) -> None:\n        pass\n",
+    )
+    .write(
+        "pkg/user.py",
+        "from pkg.codec import encode\nfrom pkg.store import Store\n\n\ndef load(store: Store) -> str:\n    store.items = [1]\n    return encode(store.items)\n",
+    )
+    .write("pkg/other.py", "ONE = 1\n");
+    let cache = p.dir.join(".heki_cache");
+    let used = || {
+        let ((code, out, err), way) = p.heki_incrementally(&cache, &["check"]);
+        assert_eq!(code, 0, "{way}: {out}{err}");
+        way
+    };
+    assert!(used().starts_with("cold"));
+    for text in [
+        "import os\n\nONE = os.sep\n",
+        "def one() -> int:\n    return 1\n",
+    ] {
+        p.write("pkg/other.py", text);
+        assert!(used().starts_with("warm"));
+    }
+    std::fs::remove_file(p.dir.join("pkg/other.py")).unwrap();
+    assert!(used().starts_with("warm"));
 }

@@ -23,7 +23,7 @@ use heki_diagnostics::Diagnostic;
 use heki_effect::raises::{MayRaise, OriginKind, RaiseWay};
 use heki_effect::{CallHop, FuncKey, ProjectIndex, code_kind};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::path::Path;
 
 /// An entry point of the program: an exception nothing takes ends the program there.
 pub(crate) struct Entry {
@@ -37,9 +37,8 @@ pub(crate) struct Entry {
 enum Raised {
     /// The function's may-raise fact.
     Summary,
-    /// For a module body: what the code of its `__main__` blocks, the only code of it that is
-    /// an entry, may raise.
-    Part(Option<MayRaise>),
+    /// For a module body, what the code of its `__main__` blocks may raise.
+    Part(MayRaise),
 }
 
 /// The function the dotted name `name` names, past the re-exports of the project's
@@ -55,65 +54,61 @@ fn entry_key(cx: &CheckContext<'_>, name: &str) -> Option<FuncKey> {
         .find(|k| cx.index.summary(k).is_some())
 }
 
-/// The `__main__` blocks of the project, which the checks of a state share.
-pub(crate) struct MainBlocks(Vec<Arc<Entry>>);
+/// What the code of the `__main__` blocks of the file at `path`, the only code of its module body
+/// that is an entry, may raise.
+pub fn main_blocks_raise(index: &ProjectIndex, path: &Path) -> Option<MayRaise> {
+    let file = index.files.get(path)?;
+    let guards = file.main_guards();
+    if guards.is_empty() {
+        return None;
+    }
+    let key = module_body(&file.module_name);
+    let whole = index.summary(&key)?.raises.as_deref()?;
+    let inside = |s: Span| (guards.iter()).any(|g| g.start <= s.start && s.end <= g.end);
+    Some(index.raises_of_part(&key, whole, inside))
+}
 
-impl MainBlocks {
-    pub(crate) fn of(index: &ProjectIndex) -> Self {
-        let mut entries = Vec::new();
-        for file in index.files.values() {
-            let guards = file.main_guards();
-            if !guards.is_empty() {
-                let key = FuncKey {
-                    module: file.module_name.clone(),
-                    qualname: "<module>".to_owned(),
-                };
-                let inside =
-                    |s: Span| (guards.iter()).any(|g| g.start <= s.start && s.end <= g.end);
-                let part = (index.summary(&key).and_then(|s| s.raises.as_deref()))
-                    .map(|whole| index.raises_of_part(&key, whole, inside));
-                entries.push(Arc::new(Entry {
-                    key,
-                    named: format!("the `__main__` block of `{}`", file.module_name),
-                    raised: Raised::Part(part),
-                }));
-            }
-        }
-        Self(entries)
+fn module_body(module: &str) -> FuncKey {
+    FuncKey {
+        module: module.to_owned(),
+        qualname: "<module>".to_owned(),
     }
 }
 
-/// Every entry point of the project, built once per check.
-pub(crate) struct Entries(Vec<Arc<Entry>>);
+/// Every entry point of the project, which the checks of a state share.
+pub(crate) struct Entries(Vec<Entry>);
 
 impl Entries {
-    pub(crate) fn of(cx: &CheckContext<'_>) -> Self {
+    fn of(cx: &CheckContext<'_>) -> Self {
         let mut entries = Vec::new();
         let points = (cx.config.declared.iter()).flat_map(|d| &d.entry_points);
         for point in points.filter(|p| p.is_script()) {
             if let Some(object) = &point.object
                 && let Some(key) = entry_key(cx, &format!("{}.{object}", point.module))
             {
-                entries.push(Arc::new(Entry {
+                entries.push(Entry {
                     key,
                     named: format!("the script `{}`", point.name),
                     raised: Raised::Summary,
-                }));
+                });
             }
         }
         for name in &cx.config.lint.exceptions.entries {
             if let Some(key) = entry_key(cx, name.trim()) {
-                entries.push(Arc::new(Entry {
+                entries.push(Entry {
                     key,
                     named: format!("the entry `{name}`"),
                     raised: Raised::Summary,
-                }));
+                });
             }
         }
-        match cx.tables.and_then(|tables| tables.main_blocks.as_ref()) {
-            Some(shared) => entries.extend(shared.0.iter().cloned()),
-            None => entries.extend(MainBlocks::of(cx.index).0),
-        }
+        entries.extend(cx.index.files.iter().filter_map(|(path, file)| {
+            Some(Entry {
+                key: module_body(&file.module_name),
+                named: format!("the `__main__` block of `{}`", file.module_name),
+                raised: Raised::Part(main_blocks_raise(cx.index, path)?),
+            })
+        }));
         entries.sort_by(|a, b| a.named.cmp(&b.named));
         Self(entries)
     }
@@ -131,22 +126,19 @@ struct Found<'e> {
     entries: BTreeSet<&'e str>,
 }
 
-pub(super) fn run(
-    cx: &CheckContext<'_>,
-    entries: &Entries,
-    unit: &ModuleUnit<'_>,
-    out: &mut Vec<Diagnostic>,
-) {
+pub(super) fn run(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Diagnostic>) {
     if !cx.enabled("EFF121", unit)
         || code_kind::is_test_module(&unit.input.rel_path, &cx.config.test_files)
     {
         return;
     }
+    let shared = cx.shared_tables();
+    let entries = (shared.entries).get(cx.decls, || Entries::of(cx));
     let mut found: BTreeMap<(u32, u32), Found<'_>> = BTreeMap::new();
     for entry in &entries.0 {
         let may = match &entry.raised {
             Raised::Summary => (cx.index.summary(&entry.key)).and_then(|s| s.raises.as_deref()),
-            Raised::Part(part) => part.as_ref(),
+            Raised::Part(part) => Some(part),
         };
         let Some(may) = may else {
             continue;

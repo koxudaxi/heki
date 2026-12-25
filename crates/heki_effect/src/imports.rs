@@ -1266,17 +1266,6 @@ pub enum ModuleRef {
     External(u32),
 }
 
-/// What the project modules read of each other ([`ImportGraph::read_elsewhere`]).
-#[derive(Default)]
-struct ReadIndex<'i> {
-    /// Per project module and name of it (`*`: every public name, [`ANY_NAME`]: any name), the
-    /// earliest time another module reads it.
-    names: FxHashMap<(u32, &'i str), ReadTime>,
-    /// The modules that may read any name of any module ([`ANY_NAME`]), each with the earliest
-    /// time.
-    anything: Vec<(u32, ReadTime)>,
-}
-
 /// What one import site loads ([`ImportGraph::target`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
@@ -1346,9 +1335,6 @@ pub struct ImportGraph<'i> {
     /// The answers of [`Self::unproved`] so far, by module and place: an import is a step of many
     /// chains.
     unproved: RefCell<FxHashMap<(u32, Span), Option<Unproved>>>,
-    /// What the project modules read of each other ([`Self::read_elsewhere`]); made at the
-    /// first question.
-    reads: OnceCell<ReadIndex<'i>>,
     /// Of the project modules asked for so far, whether one defines its `__getattr__` before its
     /// body can load a module of the project ([`ModuleImports::hook_comes_first`]).
     hook_first: RefCell<FxHashMap<u32, bool>>,
@@ -1408,7 +1394,6 @@ impl<'i> ImportGraph<'i> {
             targets: Cow::Borrowed(targets),
             imported: RefCell::default(),
             unproved: RefCell::default(),
-            reads: OnceCell::new(),
             hook_first: RefCell::default(),
         }
     }
@@ -1427,7 +1412,6 @@ impl<'i> ImportGraph<'i> {
             targets: Cow::Owned(targets),
             imported: RefCell::default(),
             unproved: RefCell::default(),
-            reads: OnceCell::new(),
             hook_first: RefCell::default(),
         }
     }
@@ -1880,35 +1864,7 @@ impl<'i> ImportGraph<'i> {
     /// any name of any module ([`ModuleImports::names_read`]). Code
     /// of `m` itself reads its globals by name ([`ImportSite::read_while_loading`]).
     pub fn read_elsewhere(&self, m: u32, name: &str) -> Option<ReadTime> {
-        let reads = self.reads.get_or_init(|| {
-            let mut reads = ReadIndex::default();
-            for reader in 0..self.module_count() {
-                let read = (self.facts(reader).into_iter()).flat_map(|f| &f.names_read);
-                for (dotted, &time) in read {
-                    let Some((module, name)) = dotted.rsplit_once('.') else {
-                        debug_assert_eq!(dotted, ANY_NAME);
-                        reads.anything.push((reader, time));
-                        continue;
-                    };
-                    let Some(of) = self.module(module) else {
-                        continue;
-                    };
-                    if of != reader {
-                        let earliest = reads.names.entry((of, name)).or_insert(time);
-                        *earliest = (*earliest).min(time);
-                    }
-                }
-            }
-            reads
-        });
-        let of = |name: &str| reads.names.get(&(m, name)).copied();
-        let public = !name.starts_with('_');
-        let anything = (reads.anything.iter()).filter(|&&(reader, _)| reader != m);
-        (of(name).into_iter())
-            .chain(of("*").filter(|_| public))
-            .chain(of(ANY_NAME))
-            .chain(anything.map(|&(_, time)| time))
-            .min()
+        self.modules.read_by_others(self.index).of(m, name)
     }
 
     /// What loading the project module `m` loads in one step: the module each of its sites
