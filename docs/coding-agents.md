@@ -367,9 +367,10 @@ into heki contracts." The agent does what a person would do by hand:
    whether code breaks a contract, the reason says what to do: annotate an object of unknown class
    (`MUT205`, `MUT206`, `MUT207`, `EFF201`), describe a library call of unknown effects in
    [`[[ecosystem]]`](configuration.md#ecosystem-knowledge-toolhekiecosystem) (`EFF201`), or read the
-   code of an import by a computed name (`IMP202`). The other reports of the new contracts are violations the code has
-   today, for a maintainer to fix or to [record](adoption.md#ratchet-baselines), all new contracts
-   in one run with `--record-contract` for each.
+   code of an import by a computed name (`IMP202`). The other reports of the new contracts are
+   violations the code has today, for a maintainer to fix or to
+   [record](adoption.md#ratchet-baselines). Where a baseline exists, one run records all new
+   contracts, with `--record-contract` for each.
 4. Run [`heki inspect --contracts`](contracts/governance.md#a-summary-of-the-contracts). A contract
    with 0 under Checked and Unresolved guards nothing.
 5. Break each rule once on purpose, see `heki check` report a violation, not that it cannot tell, and

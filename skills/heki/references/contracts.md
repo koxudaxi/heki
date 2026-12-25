@@ -29,12 +29,13 @@ the project wrote down.
    code has a case the sentence does not mention, ask.
 3. Run `heki check`. Correct an entry that names nothing. Where heki cannot tell, the reason says
    what to do: annotate an object of unknown class (`MUT205`, `MUT206`, `MUT207`, `EFF201`),
-   describe a library call of unknown effects in `[[ecosystem]]` (`EFF201`), read the code of an
-   import by a computed name (`IMP202`). The other new reports are old violations (section 4).
+   describe a library call of unknown effects in `[[ecosystem]]` (`[[tool.heki.ecosystem]]` in
+   `pyproject.toml`; `EFF201`), read the code of an import by a computed name (`IMP202`). The other
+   new reports are old violations (section 4).
 4. Run `heki inspect --contracts`: a contract with 0 under Checked and Unresolved guards nothing. A
-   write to an object the function loads or makes counts only with `fresh-objects = "report"`
-   (`write-owners`, `effect-boundaries`). Set it only where the sentence covers new objects: under
-   `pure` it reports each `__init__` that sets an attribute.
+   write to an object made in the same calls, such as one a query builds, counts only with
+   `fresh-objects = "report"` (`write-owners`, `effect-boundaries`). Set it only where the sentence
+   covers new objects: under `pure` it reports each `__init__` that sets an attribute.
 5. Break each rule once on a loaded object, through a helper, and with the library the project
    uses. `heki check` must report a violation, not that it cannot tell. Take the change back. If a
    break passes and no key helps (`invalidation` may skip an object the function loads or makes),
