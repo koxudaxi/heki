@@ -14115,6 +14115,46 @@ fn dependency_groups_included_along_many_paths_are_read_once_each() {
     check(&layered_dependency_groups(40));
 }
 
+/// A project whose `uv.lock` has `layers` layers of two distributions, each requiring both of the
+/// next layer with their extra `more`, which requires them again. The last ones require the first.
+fn layered_lock(layers: usize) -> Project {
+    let mut lock = "version = 1\n\n[[package]]\nname = \"acme\"\nsource = { virtual = \".\" }\n\
+                    dependencies = [{ name = \"a0\" }]\n\n[package.metadata]\n\
+                    requires-dist = [{ name = \"a0\" }]\n"
+        .to_owned();
+    for layer in 0..layers {
+        let next = (layer + 1) % layers;
+        let required = ["a", "b"].map(|side| {
+            format!("{{ name = \"{side}{next}\", extra = [\"more\"], marker = \"os_name != ''\" }}")
+        });
+        let required = required.join(", ");
+        for side in ["a", "b"] {
+            lock += &format!(
+                "\n[[package]]\nname = \"{side}{layer}\"\ndependencies = [{required}]\n\n\
+                 [package.optional-dependencies]\nmore = [{required}]\n"
+            );
+        }
+    }
+    let p = Project::new("bounds_layered_lock");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"acme\"\ndependencies = [\"a0\"]\n\n[project.optional-dependencies]\nredis = [\"redis\"]\n\n[tool.heki.lint]\nextend-select = [\"IMP302\"]\n",
+    )
+    .write("uv.lock", &lock)
+    .write("acme/__init__.py", "import redis\n");
+    p
+}
+
+/// What the lock installs is found asking for each distribution and extra once, not once per path
+/// to it: 40 layers have 4^40 paths.
+#[test]
+fn distributions_a_lock_installs_along_many_paths_are_followed_once_each() {
+    let diags = check(&layered_lock(40));
+    let extra = (diags.iter()).find(|d| d["rule_code"] == "IMP302").unwrap();
+    let message = extra["message"].as_str().unwrap();
+    assert!(message.ends_with("as `uv.lock` resolves"), "{message}");
+}
+
 /// The package `d`, named like the project, whose `__init__` starts a chain of modules each
 /// importing the next while it loads. The last imports a distribution of an extra. `IMP302`
 /// selected.

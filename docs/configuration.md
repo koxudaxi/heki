@@ -565,7 +565,11 @@ module-distributions = { cv2 = ["opencv-python-headless"], "google.cloud.storage
 - Each key is a module name; it covers the module and every module below it, and the longest key
   naming a module decides it.
 - Distribution names are compared as PEP 503 normalizes them. A module the map gives only
-  distributions the project does not declare is not judged.
+  distributions the project does not declare is not judged, and neither is one the map gives a
+  distribution that is installed with the package.
+
+`IMP302` also reads the `uv.lock` beside `pyproject.toml`, which says what the project's
+dependencies install. No setting names the file, and no other rule reads it.
 
 ## Library types: `[tool.heki.library-types]`
 

@@ -164,7 +164,8 @@ struct Folder {
     /// The Ratchet baseline the configuration names, as the last load resolved it, also when
     /// that load failed on it: its repair reloads the folder.
     baseline: Option<PathBuf>,
-    /// The files pulled in with `include`, as the last load resolved them.
+    /// The files pulled in with `include`, as the last load resolved them, and the lock file it
+    /// asked for, there or not ([`heki_env::HekiConfig::uv_lock_asked`]).
     included: Vec<PathBuf>,
     /// Files to re-analyze on the next save.
     pending: BTreeSet<PathBuf>,
@@ -233,12 +234,12 @@ impl Folder {
     /// Whether a change of `path` loads the folder again: its configuration, as the folder
     /// finds it now or as the last load read it, a file the configuration includes (also when
     /// the configuration as loaded last was invalid), an ignore file in the folder or above it
-    /// (which changes the files of the project), or its baseline.
+    /// (which changes the files of the project), its baseline, or the lock file a rule asks for.
     fn reloads_on(&self, path: &Path, included: &[PathBuf]) -> bool {
         let configures = |root: &Path| CONFIG_FILES.iter().any(|n| root.join(n) == path);
         configures(&find_root(&self.root, &self.root))
             || self.loaded_root.as_deref().is_some_and(configures)
-            || included.iter().any(|i| i == path)
+            || included.iter().chain(&self.included).any(|i| i == path)
             || self.config.as_deref() == Some(path)
             || (path.file_name()).is_some_and(|n| IGNORE_FILES.iter().any(|i| n == *i))
                 && (path.parent())
@@ -422,6 +423,7 @@ impl State {
         let (workspace, errors, reported) = match loaded {
             Ok((ws, errors)) => {
                 folder.baseline = ws.baseline_path().map(Path::to_path_buf);
+                (folder.included).extend(ws.env.cfg.uv_lock_asked(&ws.env.root));
                 let environment = environment_warnings(&ws.env.python);
                 let unread = (opts.config.is_none())
                     .then(|| {

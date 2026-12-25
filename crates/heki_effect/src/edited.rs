@@ -504,7 +504,7 @@ impl ModuleImports {
             code_before: self.code_before.map(before),
             // What the edit's annotations read off the imports is restated by the caller.
             names_read: self.names_read.clone(),
-            loads_dynamically: self.loads_dynamically,
+            change: self.change,
             modules_placed: self.modules_placed.clone(),
             switches_lazy_imports: self.switches_lazy_imports,
             guarded_names: self.guarded_names.clone(),
