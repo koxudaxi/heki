@@ -52,8 +52,7 @@ pub use contracts::{
 };
 pub use eff_rules::{
     FoldedCount, GuardedView, ROOT_CAUSE_GROUP_THRESHOLD, boundary_reads_outside,
-    boundary_reports_unresolved, fold_root_causes, main_blocks_raise,
-    modules_checked_against_options,
+    boundary_reports_unresolved, fold_root_causes, modules_checked_against_options,
 };
 pub use gates::{contract_names, contracts_of, entry_contracts, renamed_entry_targets};
 pub use heki_diagnostics::{Certainty, Consequence};
@@ -1803,8 +1802,6 @@ pub struct ProjectShared {
     pub(crate) shared_holders: OnceLock<mut_rules::SharedHolders>,
     /// `IMP101`'s groups of modules importing each other.
     pub(crate) cycle_groups: OnceLock<imp_rules::ClosedCycles>,
-    /// The entry points `EFF121` follows exceptions to.
-    pub(crate) entries: shared_tables::OncePerState<eff_rules::Entries>,
 }
 
 impl ProjectShared {
@@ -2103,6 +2100,7 @@ const PROJECT_RULES: &[ProjectRun] = &[
     ProjectRun::Shared(mut_rules::mut205),
     ProjectRun::Shared(mut_rules::mut209),
     ProjectRun::Shared(eff_rules::eff112),
+    ProjectRun::Shared(eff_rules::eff121),
     ProjectRun::Shared(mut_rules::mut201),
     ProjectRun::Shared(mut_rules::mut203),
     ProjectRun::Shared(mut_rules::mut204),
@@ -2260,7 +2258,6 @@ pub fn check_project(
             eff_rules::eff119(&cx, hand_ons, u, &mut d);
         }
         imp_rules::imp105_imp106(&cx, u, &mut d);
-        eff_rules::eff121(&cx, u, &mut d);
         mut_rules::mut106(&cx, u, &mut d);
         mut_rules::mut202(&cx, u, readonly, &mut d);
         mut_rules::mut119(&cx, u, &mut d);

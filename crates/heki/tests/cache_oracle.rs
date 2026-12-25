@@ -1974,6 +1974,29 @@ const READ_ELSEWHERE: &[ReadElsewhere] = &[
         ),
         reported: "use",
     },
+    // A handler between an entry point and the call no longer takes the exception.
+    ReadElsewhere {
+        config: "select = [\"EFF121\"]\n\n[tool.heki.lint.exceptions]\nentries = [\"main.main\"]\n",
+        files: &[
+            (
+                "read.py",
+                "import json\n\n\ndef read(text: str) -> object:\n    return json.loads(text)\n",
+            ),
+            (
+                "mid.py",
+                "from read import read\n\n\ndef relay(text: str) -> None:\n    try:\n        read(text)\n    except ValueError:\n        pass\n",
+            ),
+            (
+                "main.py",
+                "from mid import relay\n\n\ndef main(text: str) -> None:\n    relay(text)\n",
+            ),
+        ],
+        edited: (
+            "mid.py",
+            "from read import read\n\n\ndef relay(text: str) -> None:\n    try:\n        read(text)\n    except TypeError:\n        pass\n",
+        ),
+        reported: "read",
+    },
 ];
 
 /// A report reads the code of functions its file does not call, and who calls them: the file is

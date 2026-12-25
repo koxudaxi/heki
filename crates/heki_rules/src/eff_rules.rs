@@ -1072,8 +1072,6 @@ mod yield_in_scope;
 
 use bare_searches::{Later, judge_or_leave};
 pub(crate) use bare_searches::{LeftSearches, judge_left};
-pub(crate) use escaping_input::Entries;
-pub use escaping_input::main_blocks_raise;
 pub use folding::{FoldedCount, ROOT_CAUSE_GROUP_THRESHOLD, fold_root_causes};
 pub(crate) use lattice::{
     CatalogToken, Fact, Forbidden, OldForbid, forbid_table, forbids, old_forbid,
@@ -1193,8 +1191,12 @@ pub(crate) fn eff119(
 
 /// `EFF121` (opt-in, heuristic): a call raising on input from outside whose exception no
 /// `except` takes on the way up to an entry point.
-pub(crate) fn eff121(cx: &CheckContext<'_>, unit: &ModuleUnit<'_>, out: &mut Vec<Diagnostic>) {
-    escaping_input::run(cx, unit, out);
+pub(crate) fn eff121(
+    cx: &CheckContext<'_>,
+    out: &mut Vec<Diagnostic>,
+) -> Result<(), RuleConfigError> {
+    escaping_input::run(cx, out);
+    Ok(())
 }
 
 /// `EFF124` (opt-in, heuristic): a second attempt of a call over the same input that repeats
