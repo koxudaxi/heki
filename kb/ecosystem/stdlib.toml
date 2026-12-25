@@ -6396,15 +6396,18 @@ values = [{ arg = 0, param = "cm", methods = ["__aenter__"] }]
 # Each entry names a callable argument that the call calls, now or later. An effect boundary and
 # `heki inspect` count what it does where the call is written. An entry is no list of everything
 # the call runs, so no exact claim reads it. `hands_on`: the call passes the arguments after the
-# callable on to it. `own`: it passes only objects it made. `on_thread`: another thread calls it.
-# `unless`: the call does not call it when it passes that keyword too. `text`: the argument is
-# text as a rule, and a value heki knows nothing of is taken for it.
+# callable on to it. `own`: it passes objects it made, or ones heki does not follow. `on_thread`:
+# another thread calls it. `unless`: the call does not call it when it passes another callable by
+# that keyword too. `lazy`: only the iterator or the coroutine the call returns calls it. `text`:
+# the argument is text as a rule, and a value heki knows nothing of is taken for it.
 # The table holds the callable parameters typeshed declares for the standard library, but for
 # those of a function that only reads the callable (`inspect.signature`) or returns what it
 # returns (`Context.run`, `operator.call`), of a decorator or a wrapper that returns it
 # (`functools.wraps`, `property`), of a class or a hash constructor handed over to be named
 # (`socketserver.TCPServer`, `hmac.new`), of a function that runs in another process or
-# interpreter, of a logging filter, whose effects never count, and of `tkinter`. A symbol is
+# interpreter, of a logging filter, whose effects never count, of `os.fdopen`, which never calls
+# it, of `shutil.rmtree`, where other arguments decide which handler runs, of
+# `difflib.diff_bytes`, which iterates what the callable returns, and of `tkinter`. A symbol is
 # spelled as typeshed defines it. The functions that call the callable once per item of what they
 # iterate (`map`, `sorted`) are not listed: every rule follows those.
 
@@ -6573,7 +6576,7 @@ values = [{ arg = 1, param = "func", calls = true }]
 [[invokes]]
 symbol = "gettext.translation"
 partial = true
-values = [{ param = "class_", calls = true }]
+values = [{ arg = 3, param = "class_", calls = true }]
 
 [[invokes]]
 symbol = "difflib.SequenceMatcher"
@@ -6599,24 +6602,22 @@ values = [
 [[invokes]]
 symbol = "difflib.ndiff"
 partial = true
+lazy = true
 values = [
     { arg = 2, param = "linejunk", calls = true },
     { arg = 3, param = "charjunk", calls = true },
 ]
 
 [[invokes]]
-symbol = "difflib.diff_bytes"
-partial = true
-values = [{ arg = 0, param = "dfunc", calls = true }]
-
-[[invokes]]
 symbol = "tokenize.tokenize"
 partial = true
+lazy = true
 values = [{ arg = 0, param = "readline", calls = true }]
 
 [[invokes]]
 symbol = "tokenize.generate_tokens"
 partial = true
+lazy = true
 values = [{ arg = 0, param = "readline", calls = true }]
 
 [[invokes]]
@@ -6644,7 +6645,7 @@ partial = true
 values = [{ arg = 7, param = "opener", calls = true }]
 
 [[invokes]]
-symbol = "os.fdopen"
+symbol = "io.open"
 partial = true
 values = [{ arg = 7, param = "opener", calls = true }]
 
@@ -6656,25 +6657,20 @@ values = [{ arg = 3, param = "opener", calls = true }]
 [[invokes]]
 symbol = "os.walk"
 partial = true
+lazy = true
 values = [{ arg = 2, param = "onerror", calls = true }]
 
 [[invokes]]
 symbol = "os.fwalk"
 partial = true
+lazy = true
 values = [{ arg = 2, param = "onerror", calls = true }]
 
 [[invokes]]
 symbol = "pathlib.Path.walk"
 partial = true
+lazy = true
 values = [{ arg = 1, param = "on_error", calls = true }]
-
-[[invokes]]
-symbol = "shutil.rmtree"
-partial = true
-values = [
-    { arg = 2, param = "onerror", calls = true },
-    { param = "onexc", calls = true },
-]
 
 [[invokes]]
 symbol = "shutil.copytree"
@@ -6742,6 +6738,7 @@ values = [{ param = "openhook", calls = true }]
 [[invokes]]
 symbol = "pkgutil.walk_packages"
 partial = true
+lazy = true
 values = [{ arg = 2, param = "onerror", calls = true }]
 
 # Collections, iteration and functions.
@@ -6768,6 +6765,7 @@ values = [{ param = "key", calls = true }]
 [[invokes]]
 symbol = "heapq.merge"
 partial = true
+lazy = true
 values = [{ param = "key", calls = true }]
 
 [[invokes]]
@@ -6788,6 +6786,7 @@ values = [{ param = "key", calls = true }]
 [[invokes]]
 symbol = "itertools.accumulate"
 partial = true
+lazy = true
 values = [{ arg = 1, param = "func", calls = true }]
 
 [[invokes]]
@@ -6852,7 +6851,7 @@ values = [
 [[invokes]]
 symbol = "_thread.start_new_thread"
 partial = true
-values = [{ arg = 0, calls = true, on_thread = true }]
+values = [{ arg = 0, calls = true, on_thread = true, own = true }]
 
 [[invokes]]
 symbol = "threading.Barrier"
@@ -6906,7 +6905,7 @@ values = [
 [[invokes]]
 symbol = "multiprocessing.pool.ThreadPool"
 partial = true
-values = [{ arg = 1, param = "initializer", calls = true, on_thread = true }]
+values = [{ arg = 1, param = "initializer", calls = true, on_thread = true, own = true }]
 
 [[invokes]]
 symbol = "threading.settrace"
@@ -6977,7 +6976,7 @@ values = [{ arg = 0, param = "fn", calls = true }]
 [[invokes]]
 symbol = "concurrent.futures.thread.ThreadPoolExecutor"
 partial = true
-values = [{ arg = 2, param = "initializer", calls = true, on_thread = true }]
+values = [{ arg = 2, param = "initializer", calls = true, on_thread = true, own = true }]
 
 [[invokes]]
 symbol = "asyncio.Future.add_done_callback"
@@ -6987,6 +6986,7 @@ values = [{ arg = 0, calls = true }]
 [[invokes]]
 symbol = "asyncio.locks.Condition.wait_for"
 partial = true
+lazy = true
 values = [{ arg = 0, param = "predicate", calls = true }]
 
 [[invokes]]
@@ -7027,61 +7027,73 @@ values = [{ arg = 0, param = "factory", calls = true }]
 [[invokes]]
 symbol = "asyncio.events.AbstractEventLoop.create_connection"
 partial = true
+lazy = true
 values = [{ arg = 0, param = "protocol_factory", calls = true }]
 
 [[invokes]]
 symbol = "asyncio.events.AbstractEventLoop.create_server"
 partial = true
+lazy = true
 values = [{ arg = 0, param = "protocol_factory", calls = true }]
 
 [[invokes]]
 symbol = "asyncio.events.AbstractEventLoop.create_unix_connection"
 partial = true
+lazy = true
 values = [{ arg = 0, param = "protocol_factory", calls = true }]
 
 [[invokes]]
 symbol = "asyncio.events.AbstractEventLoop.create_unix_server"
 partial = true
+lazy = true
 values = [{ arg = 0, param = "protocol_factory", calls = true }]
 
 [[invokes]]
 symbol = "asyncio.events.AbstractEventLoop.create_datagram_endpoint"
 partial = true
+lazy = true
 values = [{ arg = 0, param = "protocol_factory", calls = true }]
 
 [[invokes]]
 symbol = "asyncio.events.AbstractEventLoop.connect_accepted_socket"
 partial = true
+lazy = true
 values = [{ arg = 0, param = "protocol_factory", calls = true }]
 
 [[invokes]]
 symbol = "asyncio.events.AbstractEventLoop.connect_read_pipe"
 partial = true
+lazy = true
 values = [{ arg = 0, param = "protocol_factory", calls = true }]
 
 [[invokes]]
 symbol = "asyncio.events.AbstractEventLoop.connect_write_pipe"
 partial = true
+lazy = true
 values = [{ arg = 0, param = "protocol_factory", calls = true }]
 
 [[invokes]]
 symbol = "asyncio.events.AbstractEventLoop.subprocess_exec"
 partial = true
+lazy = true
 values = [{ arg = 0, param = "protocol_factory", calls = true }]
 
 [[invokes]]
 symbol = "asyncio.events.AbstractEventLoop.subprocess_shell"
 partial = true
+lazy = true
 values = [{ arg = 0, param = "protocol_factory", calls = true }]
 
 [[invokes]]
 symbol = "asyncio.streams.start_server"
 partial = true
+lazy = true
 values = [{ arg = 0, param = "client_connected_cb", calls = true, awaits = true, own = true }]
 
 [[invokes]]
 symbol = "asyncio.streams.start_unix_server"
 partial = true
+lazy = true
 values = [{ arg = 0, param = "client_connected_cb", calls = true, awaits = true, own = true }]
 
 [[invokes]]

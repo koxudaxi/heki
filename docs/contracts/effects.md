@@ -133,8 +133,11 @@ These are not seen under any key:
   in `re.sub(pattern, new, text)` an untyped `new` counts as text. Annotated as a `Callable`, it is
   a call that cannot be resolved.
 - a function handed to the standard library in a container (the `converters` of `ConfigParser`),
-  to a call that returns what the function returns (`Context.run(f)`, `operator.call(f)`), to a
-  logging filter, or to run in another interpreter, and the commands of `tkinter` widgets.
+  by `**` of a mapping that differs by branch, to `shutil.rmtree`, to a call that returns what the
+  function returns (`Context.run(f)`, `operator.call(f)`), to a logging filter, or to run in
+  another interpreter, and the commands of `tkinter` widgets.
+- a change such a function makes to the arguments that `ThreadPoolExecutor(initargs=)`,
+  `ThreadPool` or `_thread.start_new_thread` hands it.
 
 ### A pure core
 

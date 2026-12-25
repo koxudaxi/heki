@@ -13131,7 +13131,7 @@ impl<'a> Extractor<'a> {
                     let forwards =
                         (worker_entry.and_then(|e| e.result_of)).is_some_and(|r| r.keywords);
                     let star_from = match kept {
-                        Some(kept) => (!kept.known).then_some(0),
+                        Some(kept) => kept.star_from,
                         None if takes_call_args => {
                             let first = call.args.len() - passed.len();
                             call.star_from.map(|s| s.saturating_sub(first as u8))
@@ -13229,7 +13229,7 @@ impl<'a> Extractor<'a> {
                 .filter(|_| !passed.is_empty())
                 .map(|s| usize::from(s) - after + held.len()),
             Runner::SyncFacade if held.is_empty() => None,
-            _ if kept.is_some_and(|k| k.known) => None,
+            _ if let Some(kept) = kept => kept.star_from.map(|s| held.len() + usize::from(s)),
             _ if items.as_ref().is_some_and(|i| i.positions.is_some()) => None,
             _ => Some(held.len()),
         }

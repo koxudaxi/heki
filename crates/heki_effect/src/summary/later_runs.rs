@@ -16,8 +16,8 @@ pub(super) struct Kept {
     /// The arguments the library calls it with.
     pub args: Vec<VarId>,
     pub kwargs: Vec<(Option<String>, VarId)>,
-    /// Whether those are all.
-    pub known: bool,
+    /// The position heki does not know the arguments from, `None` when those are all.
+    pub star_from: Option<u8>,
     /// Whether the library awaits the coroutine the callable returns.
     pub awaited: bool,
     /// Where another thread or process runs the callable.
@@ -29,24 +29,17 @@ pub(super) struct Kept {
 impl Kept {
     /// The callable the argument at `arg` of `call` holds, run with the arguments past it when
     /// the call `hands_on` those, and with others heki does not see when it does not.
-    pub(super) fn new(
-        (arg, callable): (Option<u8>, VarId),
-        call: &Call<'_>,
-        hands_on: bool,
-    ) -> Self {
-        let known = hands_on && call.star_from.is_none();
-        let first = arg
-            .filter(|_| known)
-            .map_or(call.args.len(), |i| usize::from(i) + 1);
+    pub(super) fn new((arg, value): (Option<u8>, VarId), call: &Call<'_>, hands_on: bool) -> Self {
+        let first = arg.filter(|_| hands_on);
+        let first = first.map_or(call.args.len(), |i| usize::from(i) + 1);
+        let known = call.star_from.map_or(call.args.len(), usize::from);
+        let args = call.args.get(first..known).unwrap_or_default().to_vec();
+        let kwargs = if hands_on { call.kwargs } else { &[] };
         Self {
-            callable,
-            args: call.args.get(first..).unwrap_or_default().to_vec(),
-            kwargs: if hands_on {
-                call.kwargs.to_vec()
-            } else {
-                Vec::new()
-            },
-            known,
+            callable: value,
+            star_from: (!hands_on || call.star_from.is_some()).then_some(args.len() as u8),
+            args,
+            kwargs: kwargs.to_vec(),
             awaited: false,
             party: None,
             unstarted: false,
@@ -56,12 +49,8 @@ impl Kept {
     /// What the library passes the callable `target`: these arguments, after those the partial
     /// object `partial` holds.
     pub(super) fn passed_to(&self, target: VarId, partial: Option<Partial>) -> Option<PartialCall> {
-        let star_from = (!self.known).then_some(0);
-        (partial.unwrap_or_else(|| Partial::holding_nothing(target))).called_with(
-            &self.args,
-            &self.kwargs,
-            star_from,
-        )
+        let partial = partial.unwrap_or_else(|| Partial::holding_nothing(target));
+        partial.called_with(&self.args, &self.kwargs, self.star_from)
     }
 }
 
@@ -108,7 +97,7 @@ impl Extractor<'_> {
         let elements = args.and_then(|v| self.display_elements(v));
         Kept {
             callable,
-            known: args.is_none() || elements.is_some(),
+            star_from: (args.is_some() && elements.is_none()).then_some(0),
             args: elements.unwrap_or_default().to_vec(),
             kwargs: passed(1, "kwargs").map_or_else(Vec::new, |v| {
                 self.display_entries(v).unwrap_or_else(|| vec![(None, v)])

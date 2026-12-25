@@ -20,24 +20,29 @@ impl<'a> Extractor<'a> {
         {
             return Vec::new();
         }
-        let is_known = |v| {
-            let callee = self.callable_callee(v).0;
-            self.val(v).is_some() || !matches!(callee, Callee::Unresolved)
-        };
+        let is_known = |v| self.val(v).is_some() || self.partial(v).is_some() || self.resolves(v);
         let called = (self.values_called(symbol, call).into_iter())
             .filter(|(row, value)| !row.text || is_known(*value))
             .map(|(row, value)| {
-                let kept = Kept::new((row.arg, value), call, row.hands_on);
+                let mut kept = Kept::new((row.arg, value), call, row.hands_on);
+                // An API that takes the callable by keyword too keeps the keywords.
+                kept.kwargs.retain(|_| row.param.is_none());
                 Kept {
-                    known: row.own || kept.known,
+                    star_from: kept.star_from.filter(|_| !row.own),
                     awaited: row.awaits,
                     party: row.on_thread.then_some(OffloadsTo::Thread),
+                    unstarted: (self.cx.kb.runs_of(symbol).iter()).any(|row| row.lazy),
                     ..kept
                 }
             });
         (self.kept_callable(symbol, call).into_iter())
             .chain(called)
             .collect()
+    }
+
+    /// Whether heki resolves what calling `var` calls.
+    fn resolves(&self, var: VarId) -> bool {
+        !matches!(self.callable_callee(var).0, Callee::Unresolved)
     }
 
     /// The parameters of `decl` without a default that `call` leaves out, when the library makes it
@@ -79,9 +84,12 @@ impl<'a> Extractor<'a> {
             let value = (call.passed().var((arg, name))).or_else(|| by_mapping(name?));
             value.filter(|v| !crate::guarded::is_none(self.shape, *v))
         };
+        // A parameter or a branch may be `None`, which replaces nothing.
+        let written = |v: &VarId| self.shape.inst(self.shape.copy_root(*v)).is_some();
+        let replaces = |k| passed(None, Some(k)).is_some_and(|v| written(&v) && self.resolves(v));
         (rows.into_iter())
             .filter(|row| row.holds_for(call.args.len()))
-            .filter(|row| (row.unless.as_deref()).is_none_or(|k| passed(None, Some(k)).is_none()))
+            .filter(|row| !row.unless.as_deref().is_some_and(replaces))
             .filter_map(|row| Some((row, passed(row.arg, row.param.as_deref())?)))
             .collect()
     }

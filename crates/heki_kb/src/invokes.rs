@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 pub struct Invokes {
     pub symbol: String,
     /// The call returns an iterator that runs what `values` names again while it is iterated
-    /// (`enumerate`, `map`).
+    /// (`enumerate`, `map`), or an iterator or a coroutine that alone calls it (`os.walk`).
     pub lazy: bool,
     /// The entry names callables the call does call, now or later, and says nothing of the rest
     /// it runs, so no exact claim reads it.
@@ -45,14 +45,15 @@ pub struct InvokedValue {
     /// The call hands the value the arguments after it (`loop.add_reader(fd, f, x)` calls
     /// `f(x)`).
     pub hands_on: bool,
-    /// The call hands the value objects it made and no others (`json.loads(s, object_hook=f)`).
+    /// The call hands the value objects it made (`json.loads(s, object_hook=f)`), or some heki
+    /// does not follow (`start_new_thread(f, (x,))`): nothing is said of a change of those.
     pub own: bool,
     /// The argument is text as a rule (`re.sub(p, "b", s)`): a value heki knows nothing of is
     /// taken for text.
     pub text: bool,
     /// Another thread calls the value (`ThreadPoolExecutor(initializer=f)`).
     pub on_thread: bool,
-    /// The call does not call the value when it passes this keyword too
+    /// The call does not call the value when it passes another callable by this keyword too
     /// (`json.loads(s, object_hook=f, object_pairs_hook=g)` calls `g` alone).
     pub unless: Option<String>,
     /// The call runs this only when it passes the argument at this position too

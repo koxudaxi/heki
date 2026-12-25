@@ -5112,14 +5112,18 @@ def assigns(order: Order, run) -> None:
 /// that call: where the call runs it, or where the object that keeps it is made.
 #[test]
 fn a_function_a_library_calls_counts_where_the_library_is_called() {
-    let core = r#"import asyncio
+    let core = r#"import _thread
+import asyncio
 import atexit
 import bisect
 import collections
+import concurrent.futures
 import contextlib
 import contextvars
 import functools
+import gettext
 import heapq
+import io
 import itertools
 import json
 import os
@@ -5171,6 +5175,10 @@ def replaces_by_a_lambda(text: str):
     return re.sub("a", lambda m: loud(m), text)
 
 
+def replaces_by_a_partial(text: str):
+    return re.sub("a", functools.partial(loud, "b"), text)
+
+
 def dumps(value: object):
     return json.dumps(value, default=loud)
 
@@ -5193,6 +5201,10 @@ def loads_pairs(text: str):
 
 def loads_with_no_pairs_hook(text: str):
     return json.loads(text, object_hook=loud, object_pairs_hook=None)
+
+
+def loads_some_pairs(text: str, flag: bool):
+    return json.loads(text, object_hook=loud, object_pairs_hook=quiet if flag else None)
 
 
 def makes_a_decoder():
@@ -5241,6 +5253,30 @@ def finds(rows: list[str]):
 
 def walks(top: str):
     return [names for _, names, _ in os.walk(top, onerror=loud)]
+
+
+def walks_nothing(top: str):
+    os.walk(top, onerror=loud)
+
+
+async def serves():
+    return await asyncio.start_server(later)
+
+
+async def serves_nothing():
+    asyncio.start_server(later)
+
+
+def opens(path: str):
+    return io.open(path, opener=loud)
+
+
+def opens_a_descriptor(descriptor: int):
+    return os.fdopen(descriptor, opener=loud)
+
+
+def translates(domain: str):
+    return gettext.translation(domain, None, None, Loud)
 
 
 def refers(value: Loud):
@@ -5309,6 +5345,30 @@ def cleans_up_on_its_own():
 
 def cleans_up_unpacked(rows: list[list[str]]):
     unittest.addModuleCleanup(fills, *rows)
+
+
+def cleans_up_partly_unpacked(rows: list[str], more: list[str]):
+    unittest.addModuleCleanup(fills, rows, *more)
+
+
+def starts_a_thread(rows: list[str]):
+    _thread.start_new_thread(fills, (rows,))
+
+
+def starts_a_loud_thread():
+    _thread.start_new_thread(loud, ())
+
+
+def makes_workers(rows: list[str]):
+    return concurrent.futures.ThreadPoolExecutor(initializer=fills, initargs=(rows,))
+
+
+def logs(fd: list[int] = LOG):
+    fd.append(1)
+
+
+async def hands_a_reader_nothing(loop: asyncio.BaseEventLoop):
+    loop.add_reader(fd=0, callback=logs)
 
 
 async def hands_a_reader_its_rows(loop: asyncio.BaseEventLoop, rows: list[str]):
@@ -5402,12 +5462,14 @@ class Case(unittest.TestCase):
             ("replaces_by_keyword", "global-state"),
             ("replaces_of_a_pattern", "global-state"),
             ("replaces_by_a_lambda", "global-state"),
+            ("replaces_by_a_partial", "global-state"),
             ("dumps", "global-state"),
             ("dumps_quietly", ""),
             ("dumps_with_no_default", ""),
             ("loads", "global-state"),
             ("loads_pairs", ""),
             ("loads_with_no_pairs_hook", "global-state"),
+            ("loads_some_pairs", "global-state"),
             ("makes_a_decoder", "global-state"),
             ("dumps_by_a_mapping", "global-state"),
             ("dumps_by_an_unknown_mapping", ""),
@@ -5420,6 +5482,12 @@ class Case(unittest.TestCase):
             ("largest", "global-state"),
             ("finds", "global-state"),
             ("walks", "global-state fs"),
+            ("walks_nothing", ""),
+            ("serves", "global-state net"),
+            ("serves_nothing", "net"),
+            ("opens", "global-state fs"),
+            ("opens_a_descriptor", "fs"),
+            ("translates", "global-state fs"),
             ("refers", "global-state"),
             ("makes_a_barrier", "global-state"),
             ("forks", "global-state"),
@@ -5436,6 +5504,11 @@ class Case(unittest.TestCase):
             ("cleans_up_after_a_module", "mutates-params"),
             ("cleans_up_on_its_own", ""),
             ("cleans_up_unpacked", "global-state"),
+            ("cleans_up_partly_unpacked", "mutates-params"),
+            ("starts_a_thread", ""),
+            ("starts_a_loud_thread", "global-state"),
+            ("makes_workers", ""),
+            ("hands_a_reader_nothing", "global-state unknown:asyncio"),
             ("hands_a_reader_its_rows", "mutates-params unknown:asyncio"),
             ("runs_in_a_context", ""),
             ("adds_through_the_class", ""),

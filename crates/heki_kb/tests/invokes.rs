@@ -8,7 +8,7 @@ fn a_partial_row_says_one_thing_of_each_argument_as_typeshed_names_it() {
     assert!(kb.partly_invoked.len() > 100);
     for row in kb.partly_invoked.values() {
         assert_eq!(kb.stubs().canonical(&row.symbol), row.symbol);
-        assert!(!row.values.is_empty() && !row.lazy, "{row:?}");
+        assert!(!row.values.is_empty(), "{row:?}");
         for value in &row.values {
             assert!(value.calls && value.methods.is_empty(), "{row:?}");
             assert!(value.arg.is_some() || value.param.is_some(), "{row:?}");
@@ -35,6 +35,7 @@ fn a_call_has_the_rows_of_the_definition_it_reaches() {
         |symbol: &str| -> Vec<bool> { kb.runs_of(symbol).iter().map(|row| row.partial).collect() };
     assert_eq!(rows("re.sub"), [true]);
     assert_eq!(rows("json.JSONDecoder"), [true]);
+    assert_eq!(rows("io.open"), [true]);
     assert_eq!(rows("asyncio.Task.add_done_callback"), [true]);
     assert_eq!(rows("asyncio.BaseEventLoop.add_reader"), [true]);
     assert_eq!(rows("dataclasses.replace"), [false]);
