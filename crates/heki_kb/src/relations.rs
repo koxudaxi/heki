@@ -129,7 +129,10 @@ pub struct RelationLoads {
     /// argument (`prefetch_related_objects`).
     #[serde(default)]
     pub into: Vec<String>,
-    /// The methods of a query that give something else than its rows.
+    /// The methods of a query that keep as many rows as the number they are given (`limit`).
+    #[serde(default)]
+    pub limits: Vec<String>,
+    /// The methods of a query that give no row (`none`), or something else than its rows.
     #[serde(default)]
     pub apart: Vec<String>,
 }

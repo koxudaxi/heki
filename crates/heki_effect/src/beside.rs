@@ -124,36 +124,42 @@ impl ProjectIndex {
                 .all(|callee| fact.join_callee(callee))
                 .then_some(fact)
         });
-        let relations = self
-            .resolve_reads(func, in_scc, sites)
-            .map(|found| found.facts);
+        let local = tables.relation_reads.local.get(func);
+        let relations = local.map(|local| self.resolve_reads(func, local, in_scc, sites).facts);
         Beside { fresh, relations }
     }
 
-    /// What `func`, whose call sites are `sites`, reads of the relations of its parameters and in
-    /// its loops.
+    /// What `func`, of the facts `local` and the call sites `sites`, reads of the relations of its
+    /// parameters and in its loops. The index has the facts of one file of a module name.
     pub fn resolve_reads<'s>(
         &'s self,
         func: &FuncKey,
+        local: &LocalReads,
         in_scc: &dyn Fn(&FuncKey) -> bool,
         sites: impl Fn() -> Vec<&'s CallSite>,
-    ) -> Option<Resolved> {
-        let local = self.tables_of(func)?.relation_reads.local.get(func)?;
+    ) -> Resolved {
         let callee = |k: &FuncKey| self.relation_reads(k).filter(|_| !in_scc(k));
         let by_span = OnceCell::new();
         let kept = || {
-            let mut by_span: FxHashMap<Span, Vec<&CallSite>> = FxHashMap::default();
+            let mut by_span: FxHashMap<Span, Vec<_>> = FxHashMap::default();
+            let mut runs = FxHashMap::default();
             for site in sites() {
-                by_span.entry(site.span).or_default().push(site);
+                for bc in site.project_callees() {
+                    by_span.entry(site.span).or_default().push((site, bc));
+                    if !site.never_runs {
+                        runs.entry(&bc.callee).or_insert((site, bc));
+                    }
+                }
             }
-            by_span
+            (by_span, runs)
         };
         let site = |span: Span, k: &FuncKey| {
-            let here = by_span.get_or_init(kept).get(&span).into_iter().flatten();
-            let mut bound = here.flat_map(|s| s.project_callees().iter().map(move |bc| (*s, bc)));
-            bound.find(|(_, bc)| bc.callee == *k)
+            let (by_span, runs) = by_span.get_or_init(kept);
+            let here = by_span.get(&span)?.iter().find(|(_, bc)| bc.callee == *k)?;
+            // Another site says where the generator or the coroutine made here runs, if it does.
+            Some(*(runs.get(k).filter(|_| here.0.never_runs)).unwrap_or(here))
         };
-        Some(local.resolve(func, callee, site))
+        local.resolve(func, callee, site)
     }
 
     /// Stores the final facts of `func`, a propagation node, as [`crate::callgraph`] stores its

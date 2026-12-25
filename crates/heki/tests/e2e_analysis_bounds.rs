@@ -12530,17 +12530,7 @@ fn lexical_reads_along_a_chain_beside_a_test_stay_linear() {
 #[test]
 fn contracts_over_one_private_chain_share_what_its_functions_hand_up() {
     let shapes = [false, true].map(|chained| contracts_over_gates(1_500, chained));
-    let heki = common::heki_exe();
-    let peaks = shapes.each_ref().map(|p| {
-        let measure = format!(
-            "import os, resource, subprocess\nos.environ[\"HEKI_NO_CACHE\"] = \"true\"\ndone = subprocess.run([{:?}, \"check\", \"--select\", \"MUT203\"], capture_output=True)\nassert done.returncode == 0, done\nprint(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)\n",
-            heki.to_str().unwrap()
-        );
-        p.write("measure.txt", &measure);
-        let peak = common::run_python(&p.dir, "measure.txt");
-        peak.trim().parse::<u64>().unwrap()
-    });
-    let [flat, chained] = peaks;
+    let [flat, chained] = shapes.each_ref().map(|p| peak_memory(p, "MUT203"));
     assert!(2 * chained < 3 * flat, "{chained} against {flat}");
 }
 
@@ -20670,6 +20660,35 @@ fn a_function_of_many_queries_keeps_linear_facts() {
     };
     let diags = past_budgets(1_000, &[], shape, |p| counted_for(p, "EFF126"));
     assert_eq!(diags.len(), 1, "{diags:#?}");
+}
+
+/// Thousands of attributes stored from calls that take the same object (`EFF126`): the names a
+/// function stores are kept once, not with each argument.
+#[cfg(unix)]
+#[test]
+fn attributes_stored_beside_calls_are_kept_once() {
+    let p = Project::new("bounds_relation_stores");
+    let stores: String = (0..3_000)
+        .map(|i| format!("    x.f{i} = read(x)\n"))
+        .collect();
+    p.write(
+        "m.py",
+        &format!("def read(x):\n    return x\n\n\ndef fill(x):\n{stores}"),
+    );
+    let [other, relations] = ["EFF125", "EFF126"].map(|code| peak_memory(&p, code));
+    assert!(2 * relations < 3 * other, "{relations} against {other}");
+}
+
+/// The most memory `heki check --select <code>` of `p` holds.
+#[cfg(unix)]
+fn peak_memory(p: &Project, code: &str) -> u64 {
+    let measure = format!(
+        "import os, resource, subprocess\nos.environ[\"HEKI_NO_CACHE\"] = \"true\"\ndone = subprocess.run([{:?}, \"check\", \"--select\", {code:?}], capture_output=True)\nassert done.returncode == 0, done\nprint(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)\n",
+        common::heki_exe().to_str().unwrap()
+    );
+    p.write("measure.txt", &measure);
+    let peak = common::run_python(&p.dir, "measure.txt");
+    peak.trim().parse().unwrap()
 }
 
 /// `heki check --select <code>` of `p`, with the steps of its walks.

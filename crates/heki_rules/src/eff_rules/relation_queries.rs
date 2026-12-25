@@ -32,7 +32,7 @@ pub(crate) fn run(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mu
             let sites: &SitesBySpan<'_> = sites.get_or_init(|| cx.sites_by_span(unit));
             sites.of(&key.qualname).all().collect()
         };
-        let loops = cx.index.resolve_reads(&key, &|_| false, own)?.loops;
+        let loops = (cx.index.resolve_reads(&key, facts, &|_| false, own)).loops;
         (!loops.is_empty()).then_some((key, facts, loops))
     };
     let found = unit.input.ir.functions.iter();
@@ -47,9 +47,15 @@ pub(crate) fn run(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mu
     for (f, (key, facts, loops)) in found {
         let sizes = Sizes::new(cx, &tcx, &no_types, FnShape::new(f), unit, &constants);
         for rows in loops.into_values() {
-            // The functions that read each relation, and what goes round.
-            let mut reads: BTreeMap<Relation, &FuncKey> = BTreeMap::new();
-            let mut first = None;
+            let mut placed: Vec<((Span, &str), Relation, &FuncKey)> = Vec::new();
+            let place = |each| match each {
+                Each::Loop(i) => Some((loop_span(f, i as usize)?, "This loop")),
+                Each::Call(k) => {
+                    let call = &facts.calls[k as usize];
+                    let own = call.callees().any(|callee| reader(callee) == reader(&key));
+                    Some((call.span, if own { "This loop" } else { "This call" }))
+                }
+            };
             for read in &rows {
                 let Held {
                     class, path, each, ..
@@ -62,25 +68,21 @@ pub(crate) fn run(cx: &CheckContext<'_>, unit: &crate::UnitRun<'_, '_>, out: &mu
                     .as_ref()
                     .and_then(|class| tcx.relation_at(class, path));
                 if let Some(relation) = relation.filter(|r| sized && (read.all || !r.manager)) {
-                    first = first.or(*each);
-                    reads.entry(relation).or_insert(&read.by);
+                    placed.extend(each.and_then(place).map(|at| (at, relation, &read.by)));
                 }
+            }
+            placed.sort_by_key(|((span, _), ..)| span.start);
+            let first = placed.first().map(|(at, ..)| *at);
+            // The function that reads each relation first.
+            let mut reads: BTreeMap<Relation, &FuncKey> = BTreeMap::new();
+            for (_, relation, by) in placed {
+                reads.entry(relation).or_insert(by);
             }
             // One query per row for a single object is often answered by the session, which has
             // the object from an earlier row.
-            let (Some(each), true) = (first, reads.len() > 1 || reads.keys().any(|r| r.many))
+            let (Some((span, runs)), true) =
+                (first, reads.len() > 1 || reads.keys().any(|r| r.many))
             else {
-                continue;
-            };
-            let (span, runs) = match each {
-                Each::Loop(i) => (loop_span(f, i as usize), "This loop"),
-                Each::Call(k) => {
-                    let call = &facts.calls[k as usize];
-                    let own = call.callees().any(|callee| reader(callee) == reader(&key));
-                    (Some(call.span), if own { "This loop" } else { "This call" })
-                }
-            };
-            let Some(span) = span else {
                 continue;
             };
             // A read of a single object runs no query for a null key, or an object at hand.

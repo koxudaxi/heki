@@ -2863,6 +2863,7 @@ options = "options"
 loaders = ["selectinload", "joinedload", "subqueryload", "immediateload", "contains_eager"]
 others = ["Load", "defaultload", "defer", "undefer", "undefer_group", "lazyload", "load_only", "with_expression", "with_loader_criteria"]
 into = ["refresh"]
+limits = ["limit"]
 apart = ["with_entities", "add_columns"]
 
 # The annotation alone names the related class.
@@ -5944,7 +5945,7 @@ rows = ["objects", "_default_manager", "_base_manager"]
 classes = ["django.db.models.Manager", "django.db.models.QuerySet", "django.db.models.query.QuerySet"]
 by-name = ["select_related", "prefetch_related"]
 into = ["prefetch_related_objects", "aprefetch_related_objects"]
-apart = ["values", "values_list", "bulk_create", "abulk_create"]
+apart = ["none", "values", "values_list", "bulk_create", "abulk_create"]
 
 [[relations]]
 symbols = ["django.db.models.OneToOneField"]

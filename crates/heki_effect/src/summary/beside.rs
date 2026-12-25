@@ -58,8 +58,10 @@ impl Extractor<'_> {
         let mut calls: Vec<ProjectCall> = (self.project_calls.iter())
             .map(|c| {
                 let mut callees = c.params.clone();
-                for (_, binds) in &mut callees {
-                    binds.extend(c.recv.map(|recv| (0, recv)));
+                for (key, binds) in &mut callees {
+                    let decl = self.cx.project.function_decl(key);
+                    let takes = decl.is_none_or(|d| !d.is_staticmethod && !d.is_classmethod);
+                    binds.extend(c.recv.filter(|_| takes).map(|recv| (0, recv)));
                 }
                 ProjectCall {
                     at: c.at,
@@ -68,12 +70,15 @@ impl Extractor<'_> {
                 }
             })
             .collect();
-        // The body of a generator expression takes the items of its first iterable, as that of a
-        // comprehension does which is a function of its own (before Python 3.12).
+        // The body of a generator expression that something uses takes the items of its first
+        // iterable, as that of a comprehension does which is a function of its own (before Python
+        // 3.12).
         for b in &self.f.blocks {
             for (i, inst) in b.insts.iter().enumerate() {
                 let body = match &inst.kind {
-                    InstKind::MakeGenExpr { func_id, .. } => *func_id,
+                    InstKind::MakeGenExpr { dst, func_id, .. } => {
+                        func_id.filter(|_| !self.never_runs(Some(*dst), false))
+                    }
                     InstKind::Call {
                         callee_var, callee, ..
                     } => comprehension_id(*callee_var, callee).map(FunctionId),

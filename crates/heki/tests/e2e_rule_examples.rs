@@ -8,7 +8,7 @@ use rayon::prelude::*;
 use serde_json::Value;
 
 /// What an example leaves to its reader, by rule: text added to a file, before the example's own.
-const SETUP: [(&str, &str, &str); 11] = [
+const SETUP: [(&str, &str, &str); 12] = [
     (
         "MUT204",
         "pkg/store.py",
@@ -52,6 +52,13 @@ const SETUP: [(&str, &str, &str); 11] = [
         "EFF121",
         "pyproject.toml",
         "[project]\nname = \"pkg\"\n\n[project.scripts]\npkg = \"a:main\"\n",
+    ),
+    (
+        "EFF126",
+        "a.py",
+        "from sqlalchemy import select\nfrom sqlalchemy.orm import DeclarativeBase, Mapped, Session, relationship, selectinload\n\n\n\
+         class Base(DeclarativeBase): ...\n\n\nclass Item(Base):\n    price: Mapped[int]\n\n\n\
+         class Order(Base):\n    items: Mapped[list[Item]] = relationship()\n\n\n",
     ),
     ("IMP107", "pyproject.toml", "[project]\nname = \"pkg\"\n"),
     (

@@ -23,7 +23,9 @@ use heki_ast::Span;
 use heki_ir::walk::{
     Answer, Budget, Def, Facts, FnShape, Join, JoinMap, KeySet, Sparse, Use, fixpoint,
 };
-use heki_ir::{BlockId, BuiltinKind, FunctionId, Inst, InstKind, LoopBound, Terminator, VarId};
+use heki_ir::{
+    BlockId, BuiltinKind, FunctionId, Inst, InstKind, LoopBound, SMALL_MAX, Terminator, VarId,
+};
 use heki_kb::RelationLoads;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
@@ -81,16 +83,18 @@ pub struct Held {
     pub path: Vec<String>,
     /// The outermost loop each round of which has another object.
     pub each: Option<Each>,
+    /// How many of `path` lead to what that loop goes over.
+    depth: usize,
 }
 
 impl Held {
     fn new(source: Source, class: Option<String>) -> Self {
-        let (path, each) = (Vec::new(), None);
         Self {
             source,
             class,
-            path,
-            each,
+            path: Vec::new(),
+            each: None,
+            depth: 0,
         }
     }
 
@@ -102,9 +106,15 @@ impl Held {
 }
 
 /// The attributes of the relations that may be loaded when a read comes to them, [`ANY`] for
-/// all of them.
+/// all of them, and the marks of [`few`].
 type Loads = KeySet<String>;
 const ANY: &str = "*";
+
+/// The mark among its loads that the code fixes how many objects a collection holds, which
+/// `depth` attributes lead to.
+fn few(depth: usize) -> String {
+    format!("#{depth}")
+}
 
 /// The objects a value may be.
 type Holds = JoinMap<Held, Loads>;
@@ -140,8 +150,11 @@ fn kept(holds: &Holds) -> Kept {
 type Needs = Vec<InputGuard>;
 
 /// `needs` of a function in the terms of its caller at the call `site`; `None` where the
-/// arguments decide one against the read.
+/// arguments decide one against the read, or nothing runs the generator or the coroutine made.
 fn needs_at_call(needs: &Needs, (site, bc): (&CallSite, &BoundCallee)) -> Option<Needs> {
+    if site.never_runs {
+        return None;
+    }
     let own = site.guards.iter().filter(|g| g.subject.attr.is_none());
     let mut out: Needs = own.cloned().collect();
     for need in needs {
@@ -188,6 +201,9 @@ pub struct LocalReads {
     pub calls: Vec<Called>,
     reads: Vec<Read>,
     returns: Kept,
+    /// What the function stores, or loads into objects it has, is read without a query. Which
+    /// object has it is not followed.
+    loaded: BTreeSet<String>,
 }
 
 /// What a function's callers read of it.
@@ -204,8 +220,8 @@ struct ParamRead {
     /// The attribute last.
     path: Vec<String>,
     all: bool,
-    /// The parameter holds many objects, and a loop reads the relation on each.
-    each: bool,
+    /// A loop reads the relation on each of many objects, which this many of `path` lead to.
+    each: Option<usize>,
     needs: Needs,
     /// The function that reads it.
     by: FuncKey,
@@ -273,9 +289,6 @@ impl LocalReads {
                             let given = passed.get(&p).map(|objects| expand(objects, results));
                             out.join(&placed(given.as_ref(), held, &loads));
                         }
-                        Source::Options => {
-                            out.join(&one(Held::new(Source::Options, None), loads));
-                        }
                         _ => {
                             let source = Source::Call(k as u32);
                             let held = held.clone();
@@ -291,18 +304,20 @@ impl LocalReads {
         };
 
         let mut out = Resolved::default();
-        let mut found = |held: Held, loads: &Loads, all: bool, needs: &Needs, by: &FuncKey| {
+        let mut found = |mut held: Held, loads: &Loads, all: bool, needs: &Needs, by: &FuncKey| {
             let (attr, by) = (held.path.last(), by.clone());
-            if (loads.iter()).any(|loaded| Some(loaded) == attr || loaded == ANY) {
+            let has = |name: &String| self.loaded.contains(name) || loads.contains(name);
+            if attr.is_some_and(has) || has(&ANY.to_owned()) {
                 return;
             }
+            held.each = held.each.filter(|_| !has(&few(held.depth)));
             if let Source::Param(param) = held.source {
                 if out.facts.reads.len() < MAX_READS {
                     out.facts.reads.insert(ParamRead {
                         param,
                         path: held.path,
                         all,
-                        each: held.each.is_some(),
+                        each: held.each.map(|_| held.depth),
                         needs: needs.clone(),
                         by,
                     });
@@ -328,17 +343,25 @@ impl LocalReads {
                     };
                     let given = expand(objects, &results);
                     for (held, loads) in given.iter() {
+                        let depth = held.path.len();
                         let below =
                             (read.path.iter()).try_fold(held.clone(), |held, attr| held.read(attr));
                         if let Some(mut held) = below {
-                            held.each = (held.each).or(read.each.then_some(Each::Call(k as u32)));
+                            if let (None, Some(more)) = (held.each, read.each) {
+                                held.each = Some(Each::Call(k as u32));
+                                held.depth = depth + more;
+                            }
                             found(held, loads, read.all, &needs, &read.by);
                         }
                     }
                 }
             }
         }
-        out.facts.returns = kept(&expand(&self.returns, &results));
+        let returns = expand(&self.returns, &results);
+        if returns.len() <= MAX_READS {
+            let loaded = self.loaded.iter().cloned().collect();
+            out.facts.returns = kept(&map(&returns, &loaded, Some));
+        }
         out
     }
 }
@@ -364,9 +387,11 @@ fn expand(held: &Kept, results: &Facts<Holds>) -> Holds {
 fn placed(objects: Option<&Holds>, held: &Held, loads: &Loads) -> Holds {
     objects.map_or_else(Holds::new, |objects| {
         map(objects, loads, |object| {
-            let each = held.each;
-            let below = (held.path.iter()).try_fold(object, |object, attr| object.read(attr))?;
-            Some(Held { each, ..below })
+            let depth = object.path.len() + held.depth;
+            let mut below =
+                (held.path.iter()).try_fold(object, |object, attr| object.read(attr))?;
+            (below.each, below.depth) = (held.each, depth);
+            Some(below)
         })
     })
 }
@@ -411,14 +436,30 @@ impl Finder<'_, '_> {
             max_visits: 32,
         };
         let budget = Budget::of_function("relation reads", f);
+        let changed = self.lists_changed();
         let facts = fixpoint(&budget, spec, |v, facts: &Facts<Holds>| {
-            let holds = self.holds(VarId(v as u32), &|v| facts.get(v.0 as usize));
-            holds.filter(|holds| !holds.is_empty())
+            let mut holds = self.holds(VarId(v as u32), &|v| facts.get(v.0 as usize))?;
+            if changed.contains(&VarId(v as u32)) {
+                may_load_any(&mut holds);
+            }
+            Some(holds).filter(|holds| !holds.is_empty())
         });
         let Answer::Known(facts) = facts else {
             return None;
         };
         self.found(&|v| facts.get(v.0 as usize))
+    }
+
+    /// The displays, and what one of several is, that a method is called on, which may add an
+    /// option.
+    fn lists_changed(&self) -> BTreeSet<VarId> {
+        let insts = self.shape.f.blocks.iter().flat_map(|b| &b.insts);
+        let roots = insts.filter_map(|inst| match &inst.kind {
+            InstKind::MethodCall { recv, .. } => Some(self.shape.copy_root(*recv)),
+            _ => None,
+        });
+        let list = |i: &Inst| matches!(i.kind, InstKind::AllocBuiltin { .. });
+        (roots.filter(|v| self.shape.inst(*v).is_none_or(list))).collect()
     }
 
     /// What the value `v` holds, from what the values it is made of hold.
@@ -465,7 +506,9 @@ impl Finder<'_, '_> {
             InstKind::IterNext { iter, .. } => {
                 let round = Each::Loop(self.shape.innermost_index(at.0)? as u32);
                 Some(map(of(*iter)?, &nothing, |mut held| {
-                    held.each.get_or_insert(round);
+                    if held.each.is_none() {
+                        (held.each, held.depth) = (Some(round), held.path.len());
+                    }
                     Some(held)
                 }))
             }
@@ -525,6 +568,11 @@ impl Finder<'_, '_> {
             }
             if named(row.options.as_slice()) {
                 call.args.iter().for_each(|v| options(*v, &mut loads));
+            }
+            let limit = |v: &VarId| self.shape.int_const(self.shape.copy_root(*v));
+            let one = |v: &VarId| limit(v).is_some_and(|n| n <= 1);
+            if named(&row.limits) && call.args.first().is_some_and(one) {
+                loads.insert(few(0));
             }
             let mut keywords = call.kwargs.iter();
             if let Some((_, v)) = keywords.find(|(k, _)| k.is_some() && *k == row.options) {
@@ -695,8 +743,6 @@ impl Finder<'_, '_> {
     /// The facts, once `of` says what each value holds.
     fn found<'h>(&self, of: &dyn Fn(VarId) -> Option<&'h Holds>) -> Option<LocalReads> {
         let f = self.shape.f;
-        // What the function stores, or loads into objects it has, is read without a query. Which
-        // object has it is not followed.
         let mut loaded = Loads::new();
         let mut loads: Vec<(Position, VarId, &str)> = Vec::new();
         let mut returned: Vec<VarId> = Vec::new();
@@ -728,14 +774,20 @@ impl Finder<'_, '_> {
                 .iter()
                 .any(|(held, _)| held.path.last().is_some_and(|l| l == attr));
             read.then(|| Read {
-                held: self.here(held, &loaded, at),
+                held: self.here(held, at),
                 all: managers.contains(&dst),
                 needs: (self.needs)(at.0),
             })
         });
         let reads: Vec<Read> = reads.collect();
         let passed = |call: &ProjectCall, binds: &[(u8, VarId)]| {
-            let objects = |(p, v): &(u8, VarId)| Some((*p, self.here(of(*v)?, &loaded, call.at)));
+            let objects = |(p, v): &(u8, VarId)| {
+                let mut held = self.here(of(*v)?, call.at);
+                if self.is_small(*v) {
+                    (held.iter_mut()).for_each(|(h, loads)| loads.push(few(h.path.len())));
+                }
+                Some((*p, held))
+            };
             binds.iter().filter_map(objects).collect()
         };
         let calls: Vec<Called> = (self.calls.iter())
@@ -746,12 +798,12 @@ impl Finder<'_, '_> {
                     .collect(),
             })
             .collect();
-        let returns = map(&joined(returned, of), &loaded, |mut held| {
-            held.each = None;
+        let returns = map(&joined(returned, of), &Loads::new(), |mut held| {
+            (held.each, held.depth) = (None, 0);
             if let Source::Query(_) = held.source {
                 held.source = Source::Query(0);
             }
-            Some(held)
+            (held.source != Source::Options).then_some(held)
         });
         let hands_on = |c: &Called| c.callees.iter().any(|(_, objects)| !objects.is_empty());
         let any = !reads.is_empty() || !returns.is_empty() || calls.iter().any(hands_on);
@@ -760,7 +812,21 @@ impl Finder<'_, '_> {
             calls,
             reads,
             returns: kept(&returns),
+            loaded: loaded.iter().cloned().collect(),
         })
+    }
+
+    /// Whether the code fixes a small number of items for `v`: a tuple display, or a slice that
+    /// ends at a constant.
+    fn is_small(&self, v: VarId) -> bool {
+        let made = |v| self.shape.inst(self.shape.copy_root(v)).map(|i| &i.kind);
+        let n = match made(v) {
+            Some(InstKind::AllocBuiltin { elems, .. }) => Some(elems.len() as i64),
+            Some(InstKind::SubscriptLoad { index, .. }) => (made(*index).map(InstKind::operands))
+                .and_then(|bounds| self.shape.int_const(self.shape.copy_root(*bounds.get(1)?))),
+            _ => None,
+        };
+        n.is_some_and(|n| (0..=i64::from(SMALL_MAX)).contains(&n))
     }
 
     /// Notes the relations that a call loads into the objects it is given first.
@@ -775,7 +841,14 @@ impl Finder<'_, '_> {
         let loads = name.is_some_and(|name| self.libraries().any(|l| is_one_of(name, &l.into)));
         let named = call_args(&inst.kind).filter(|c| loads && c.args.len() + c.kwargs.len() > 1);
         if let Some(call) = named {
-            self.names(call.args.get(1..).unwrap_or_default(), of, loaded);
+            let keywords = call.kwargs.iter().map(|(_, v)| v);
+            let given = call.args.iter().skip(1).chain(keywords);
+            // `session.refresh(order, ["items"])` lists the names.
+            let names = given.flat_map(|v| match self.shape.inst(*v).map(|i| &i.kind) {
+                Some(InstKind::AllocBuiltin { elems, .. }) => elems.as_slice(),
+                _ => std::slice::from_ref(v),
+            });
+            self.names(&names.copied().collect::<Vec<_>>(), of, loaded);
         }
     }
 
@@ -784,7 +857,11 @@ impl Finder<'_, '_> {
     fn takes_all(&self, at: Position, inst: &Inst) -> Option<VarId> {
         let taken = match &inst.kind {
             InstKind::MakeIter { iterable: v, .. }
-            | InstKind::SubscriptLoad { obj: v, .. }
+            | InstKind::SubscriptLoad {
+                obj: v,
+                is_slice: false,
+                ..
+            }
             | InstKind::YieldFrom { value: v, .. } => *v,
             kind if let Some((iterable, _)) = kind.comprehension_operands() => iterable,
             InstKind::Call { args, .. } => match self.callees.get(&at) {
@@ -794,7 +871,17 @@ impl Finder<'_, '_> {
             },
             _ => return None,
         };
-        match &self.shape.inst(self.shape.copy_root(taken))?.kind {
+        let made = |v: VarId| self.shape.inst(self.shape.copy_root(v)).map(|i| &i.kind);
+        // A slice of a query is a query too, which runs where its rows are taken.
+        let whole = match made(taken)? {
+            InstKind::SubscriptLoad {
+                obj,
+                is_slice: true,
+                ..
+            } => made(*obj)?,
+            whole => whole,
+        };
+        match whole {
             InstKind::MethodCall { recv, method, .. } if method == "all" => {
                 Some(self.shape.copy_root(*recv))
             }
@@ -804,7 +891,7 @@ impl Finder<'_, '_> {
 
     /// `holds` at a place: an object is one of many only in a loop that goes on to the next one
     /// from there, where the code does not fix how many there are.
-    fn here(&self, holds: &Holds, loaded: &Loads, (b, i): Position) -> Kept {
+    fn here(&self, holds: &Holds, (b, i): Position) -> Kept {
         let goes_on = |each: &Each| match each {
             Each::Loop(index) => {
                 let lp = &self.shape.f.loops[*index as usize];
@@ -813,7 +900,7 @@ impl Finder<'_, '_> {
             }
             Each::Call(_) => true,
         };
-        kept(&map(holds, loaded, |mut held| {
+        kept(&map(holds, &Loads::new(), |mut held| {
             held.each = held.each.filter(goes_on);
             Some(held)
         }))
@@ -849,14 +936,29 @@ fn is_one_of(name: &str, names: &[impl AsRef<str>]) -> bool {
     })
 }
 
-/// What the values `args` hold together.
+/// The option that `holds` has, if any, may load any relation.
+fn may_load_any(holds: &mut Holds) {
+    let option = Held::new(Source::Options, None);
+    if holds.get(&option).is_some() {
+        holds.insert(option, std::iter::once(ANY.to_owned()).collect());
+    }
+}
+
+/// What the values `args` hold together. One that is no option heki knows may be another option.
 fn joined<'h>(
     args: impl IntoIterator<Item = VarId>,
     of: &dyn Fn(VarId) -> Option<&'h Holds>,
 ) -> Holds {
-    let mut out = Holds::new();
-    for holds in args.into_iter().filter_map(of) {
-        out.join(holds);
+    let (mut out, mut known) = (Holds::new(), true);
+    for holds in args.into_iter().map(of) {
+        let options = holds.and_then(|h| h.get(&Held::new(Source::Options, None)));
+        known &= options.is_some();
+        if let Some(holds) = holds {
+            out.join(holds);
+        }
+    }
+    if !known {
+        may_load_any(&mut out);
     }
     out
 }

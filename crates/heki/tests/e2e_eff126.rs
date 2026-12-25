@@ -33,6 +33,14 @@ class Order(Base):
     notes: Mapped[list[Note]] = relationship(lazy=\"selectin\")
     marks: Mapped[list[Note]] = relationship(lazy=\"select\")
 
+    @staticmethod
+    def compared(other):
+        print(other.items)
+
+    @classmethod
+    def named(cls, other):
+        print(cls.marks, other.id)
+
 
 class Item(Base):
     __tablename__ = \"item\"
@@ -107,6 +115,32 @@ def below_one_row(session: Session, customer_id: int):
     customer = session.get(Customer, customer_id)
     for order in customer.orders:  # heuristic EFF126
         print(order.items)
+
+
+def of_both_loops_the_first(session: Session):
+    orders = session.scalars(select(Order)).all()
+    for order in orders:  # heuristic EFF126
+        print(order.marks)
+    for order in orders:
+        print(order.items)
+
+
+def refreshed_for_another(session: Session):
+    for order in session.scalars(select(Order)):  # heuristic EFF126
+        session.refresh(order, [\"items\"])
+        print(order.items, order.marks)
+
+
+def refreshed_by_keyword(session: Session):
+    for order in session.scalars(select(Order)):  # heuristic EFF126
+        session.refresh(order, attribute_names=[\"items\"])
+        print(order.items, order.marks)
+
+
+def below_a_limited_row(session: Session):
+    order = session.scalars(select(Order).limit(1)).one()
+    for item in order.items:  # heuristic EFF126
+        print(item.tags)
 
 
 def below_a_loaded_relation(session: Session):
@@ -248,6 +282,47 @@ def options_of_a_caller(session: Session, options: list):
         print(order.items)
 
 
+def beside_an_unknown_option(session: Session, option):
+    options = [joinedload(Order.seller), option]
+    for order in session.scalars(select(Order).options(*options)):
+        print(order.items)
+
+
+def items_loaded():
+    return selectinload(Order.items)
+
+
+def beside_the_option_of_a_function(session: Session):
+    options = [joinedload(Order.seller), items_loaded()]
+    for order in session.scalars(select(Order).options(*options)):
+        print(order.items)
+
+
+def option_added(session: Session, items: bool):
+    options = [joinedload(Order.seller)]
+    if items:
+        options.append(selectinload(Order.items))
+    for order in session.scalars(select(Order).options(*options)):
+        print(order.items)
+
+
+def options_of_one_path(options: list | None):
+    if options is None:
+        return [joinedload(Order.seller)]
+    return options
+
+
+def options_of_a_function(session: Session, options: list | None):
+    for order in session.scalars(select(Order).options(*options_of_one_path(options))):
+        print(order.items)
+
+
+def of_two_known_options(session: Session):
+    options = [joinedload(Order.seller), joinedload(Order.customer)]
+    for order in session.scalars(select(Order).options(*options)):  # heuristic EFF126
+        print(order.items)
+
+
 def by_the_relation(session: Session):
     for order in session.scalars(select(Order)):
         print(order.notes)
@@ -305,6 +380,19 @@ def order_view(order: Order, with_items: bool = False) -> dict:
     return out
 
 
+def rows_view(rows) -> None:
+    for row in rows:
+        print(row.items)
+
+
+def lines(order: Order):
+    yield len(order.items)
+
+
+async def shown(order: Order) -> None:
+    print(order.items)
+
+
 def any_view(row) -> list:
     if isinstance(row, Order):
         return [item.id for item in row.items]
@@ -315,7 +403,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload, load_only, selectinload
 
 from app.models import Customer, Item, Order
-from app.views import any_view, order_view, scoped_view
+from app.views import any_view, lines, order_view, rows_view, scoped_view, shown
 
 
 def one_row(session: Session):
@@ -339,6 +427,61 @@ def with_items(session: Session):
         order_view(order, with_items=True)
         for order in session.scalars(select(Order))  # heuristic EFF126
     ]
+
+
+def of_all_rows(session: Session):
+    rows_view(session.scalars(select(Order)).all())  # heuristic EFF126
+
+
+def of_the_first_row(session: Session):
+    rows_view(session.scalars(select(Order)).all()[:1])
+
+
+def of_a_display(session: Session):
+    rows_view((session.get(Order, 1),))
+    rows_view([session.get(Order, 2)])
+
+
+def of_one_row_at_most(session: Session):
+    stmt = select(Order).where(Order.id > 5).limit(1)
+    for order in session.scalars(stmt):
+        print(order.items)
+    rows_view(session.scalars(stmt))
+
+
+def of_a_page(session: Session, size: int):
+    for order in session.scalars(select(Order).limit(size)):  # heuristic EFF126
+        print(order.items)
+
+
+def never_iterated(session: Session):
+    for order in session.scalars(select(Order)):
+        lines(order)
+
+
+def never_used(session: Session):
+    lengths = (len(order.items) for order in session.scalars(select(Order)))
+
+
+def of_a_static_method(session: Session, other: Order):
+    for order in session.scalars(select(Order)):
+        order.compared(other)
+        order.named(other)
+
+
+def iterated(session: Session):
+    for order in session.scalars(select(Order)):  # heuristic EFF126
+        print(list(lines(order)))
+
+
+async def never_awaited(session: Session):
+    for order in session.scalars(select(Order)):
+        shown(order)
+
+
+async def awaited(session: Session):
+    for order in session.scalars(select(Order)):  # heuristic EFF126
+        await shown(order)
 
 
 def of_another_class(session: Session):
@@ -481,6 +624,32 @@ def selected_below():
 def loaded_by_a_method_of_the_query():
     for item in Item.objects.filter(id__gt=5).with_orders():
         print(item.order.customer.name, item.order.seller.name)
+
+
+def slices_kept():
+    kept = []
+    for order in Order.objects.all():
+        kept.append(order.items.all()[:20])
+    return len(kept)
+
+
+def slices_taken():
+    for order in Order.objects.all():  # heuristic EFF126
+        for item in order.items.all()[:20]:
+            print(item)
+
+
+def of_no_rows():
+    for order in Order.objects.none():
+        print(tags_of(order))
+
+
+def none_on_one_path(ids):
+    orders = Order.objects.none()
+    if ids:
+        orders = Order.objects.filter(id__in=ids)
+    for order in orders:  # heuristic EFF126
+        print(tags_of(order))
 
 
 def query_of_its_own():
@@ -643,6 +812,21 @@ def view(order: Order):
 
 def export(session: Session):
     return dict((view(order), order.customer.name) for order in session.scalars(select(Order)))
+
+
+def marks_of(order: Order):
+    return order.marks
+
+
+def printed(orders):
+    for order in orders:
+        print(order.marks)
+
+
+def listed(session: Session):
+    orders = session.scalars(select(Order)).all()
+    printed(orders)
+    return [marks_of(order) for order in orders]
 ";
     p.write("app/use.py", used);
     let (code, stdout, stderr) = p.heki(&["check", "--select", "EFF126", "--heuristic", "."]);
@@ -656,4 +840,35 @@ def export(session: Session):
         ),
         "{stdout}"
     );
+    // The first of the two that read the relation.
+    assert!(
+        stdout.contains("This call reads `Order.marks` (in `app.use.printed`), which"),
+        "{stdout}"
+    );
+}
+
+/// A module and a package of its name: each file is judged by its own functions, whichever of them
+/// an import finds.
+#[test]
+fn a_module_beside_the_package_of_its_name() {
+    let p = Project::new("eff126_two_files_of_a_module");
+    p.write("models.py", MODELS);
+    p.write("dup.py", "def run(x):\n    return x\n");
+    let used = "\
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from models import Order
+
+
+def run(session: Session):
+    for order in session.scalars(select(Order)):
+        print(order.items)
+";
+    p.write("dup/__init__.py", used);
+    let (code, stdout, stderr) = p.heki(&["check", "--select", "EFF126", "--heuristic", "."]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(stdout.contains("`Order.items`"), "{stdout}");
+    let (code, stdout, stderr) = p.heki(&["recommend", "."]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
 }
