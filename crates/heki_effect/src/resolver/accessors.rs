@@ -4,7 +4,7 @@
 use super::{
     Asker, CHA_CANDIDATE_LIMIT, DeclKeys, KeyKind, ProjectDecls, TypeCtx, Val, decorator_parts,
 };
-use crate::{FileSummary, FuncKey};
+use crate::{EntryKey, FileSummary, FuncKey, WriteKind};
 use heki_ir::small::SmallMap;
 use heki_ir::{FunctionKind, IrFunction};
 use serde::{Deserialize, Serialize};
@@ -104,21 +104,41 @@ pub(super) fn define(found: &mut SmallMap<String, [Installed; 2]>, f: &IrFunctio
     true
 }
 
-/// The keys of the properties whose setter or deleter writes otherwise in one summary of a file
-/// than in the other, as [`ProjectDecls::accessor`] reads them.
-pub fn changed_accessors(files: [Option<&FileSummary>; 2]) -> DeclKeys {
-    let [before, after] = files.map(|file| {
+/// What the setters and deleters of a file's properties write, as [`ProjectDecls::accessor`] reads
+/// them.
+#[derive(Debug, PartialEq, Eq)]
+pub struct AccessorWrites(BTreeSet<AccessorWrite>);
+
+/// The property, its setter or deleter, and the attribute, the kind and the key of a write.
+type AccessorWrite = (
+    FuncKey,
+    Option<Accessor>,
+    String,
+    WriteKind,
+    Option<String>,
+    EntryKey,
+);
+
+impl AccessorWrites {
+    pub fn of(file: Option<&FileSummary>) -> Self {
         let functions = file.into_iter().flat_map(|file| &file.functions);
         let writes = functions.flat_map(|(f, s)| {
             let own = s.typed_field_write_sites.own.iter();
             let own = own.filter(|w| w.accessor.is_some() && w.obj_params & 1 != 0);
-            own.map(move |w| (f, w.accessor, &w.attr, w.kind, &w.key, w.key_from))
+            own.map(move |w| {
+                let (attr, key) = (w.attr.clone(), w.key.clone());
+                (f.clone(), w.accessor, attr, w.kind, key, w.key_from)
+            })
         });
-        BTreeSet::from_iter(writes)
-    });
-    let changed = before.symmetric_difference(&after);
-    let keys = changed.map(|(f, ..)| DeclKeys::hash_of(KeyKind::PropertyName, &f.fqn()));
-    DeclKeys::from_hashes(keys.collect())
+        Self(writes.collect())
+    }
+
+    /// The keys of the properties whose setter or deleter writes otherwise in `after`.
+    pub fn changes(&self, after: &Self) -> DeclKeys {
+        let changed = self.0.symmetric_difference(&after.0);
+        let keys = changed.map(|(f, ..)| DeclKeys::hash_of(KeyKind::PropertyName, &f.fqn()));
+        DeclKeys::from_hashes(keys.collect())
+    }
 }
 
 impl ProjectDecls {

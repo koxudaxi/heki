@@ -555,6 +555,284 @@ fn a_cached_run_after_each_edit_prints_what_a_run_with_no_cache_prints() {
     run_steps(&p, &steps());
 }
 
+/// A class of its own module, a subclass in a second one, and a waiting call through an instance
+/// in a third.
+const BASE: &str = "class Base:
+    def __init__(self) -> None:
+        self.rows: dict[str, int] = {}
+
+    def pull(self) -> int:
+        return 1
+";
+
+const DERIVED: &str = "from pkg.base import Base
+
+
+class Derived(Base):
+    def push(self) -> int:
+        return self.pull()
+";
+
+const DRIVE: &str = "from pkg.derived import Derived
+
+
+async def drive() -> int:
+    return Derived().push()
+";
+
+const WAITING_BASE: &str = "import time
+
+
+class Base:
+    def __init__(self) -> None:
+        self.rows: dict[str, int] = {}
+
+    def fetch(self) -> int:
+        time.sleep(1)
+        return 1
+";
+
+/// Edits of several files at once that depend on each other: each file is analyzed against the
+/// others as they are after the edit, and what no file of the edit is reads of them is found.
+fn steps_together() -> Vec<Step> {
+    let fetching = DERIVED.replace("self.pull()", "self.fetch()");
+    let own_pull = format!("{DERIVED}\n    def pull(self) -> int:\n        return 2\n");
+    let moved = |text: &str| text.replace("pkg.base", "pkg.root");
+    let of_config = "from pkg.config import Config\n\n\nclass Quiet(Config):\n    pass\n";
+    let writes_quiet =
+        "from pkg.quiet import Quiet\n\n\ndef hush(q: Quiet) -> None:\n    q.debug = True\n";
+    let free = "class Quiet:\n    def __init__(self) -> None:\n        self.debug = False\n";
+    let package_hub = "from pkg.hub.calls import quick, wait\n\n__all__ = [\"quick\", \"wait\"]\n";
+    let stub = "def quick() -> int: ...\ndef wait() -> None: ...\n";
+    vec![
+        step(
+            "a class, its subclass, and their user appear",
+            vec![
+                write("pkg/base.py", BASE),
+                write("pkg/derived.py", DERIVED),
+                write("pkg/drive.py", DRIVE),
+            ],
+            Way::Warm(&["pkg/base.py", "pkg/derived.py", "pkg/drive.py"]),
+        ),
+        step(
+            "the base renames a method, which waits now, and the subclass calls it",
+            vec![
+                write("pkg/base.py", WAITING_BASE),
+                write("pkg/derived.py", fetching.clone()),
+            ],
+            Way::Warm(&["pkg/base.py", "pkg/derived.py", "pkg/drive.py"]),
+        ),
+        step(
+            "the base loses the method the subclass now defines",
+            vec![
+                write("pkg/base.py", BASE.replace("def pull", "def peek")),
+                write("pkg/derived.py", own_pull),
+            ],
+            Way::Warm(&["pkg/base.py", "pkg/derived.py", "pkg/drive.py"]),
+        ),
+        step(
+            "the module of the base is renamed with its importer, and waits",
+            vec![
+                Edit::Remove("pkg/base.py"),
+                write("pkg/root.py", WAITING_BASE),
+                write("pkg/derived.py", moved(&fetching)),
+            ],
+            Way::Warm(&[
+                "pkg/base.py",
+                "pkg/root.py",
+                "pkg/derived.py",
+                "pkg/drive.py",
+            ]),
+        ),
+        step(
+            "two modules swap their texts",
+            vec![
+                write("pkg/root.py", moved(&fetching)),
+                write("pkg/derived.py", WAITING_BASE),
+            ],
+            Way::Warm(&["pkg/root.py", "pkg/derived.py", "pkg/drive.py"]),
+        ),
+        step(
+            "they swap them back, and the subclass does not parse",
+            vec![
+                write("pkg/root.py", WAITING_BASE),
+                write("pkg/derived.py", "class Derived(:\n"),
+            ],
+            Way::Warm(&["pkg/root.py", "pkg/derived.py", "pkg/drive.py"]),
+        ),
+        step(
+            "the subclass is repaired while its base no longer waits",
+            vec![
+                write("pkg/root.py", BASE),
+                write("pkg/derived.py", moved(DERIVED)),
+            ],
+            Way::Warm(&["pkg/root.py", "pkg/derived.py", "pkg/drive.py"]),
+        ),
+        step(
+            "a guarded class gets a subclass that another module writes",
+            vec![
+                write("pkg/quiet.py", of_config),
+                write("pkg/hush.py", writes_quiet),
+            ],
+            Way::Warm(&["pkg/quiet.py", "pkg/hush.py"]),
+        ),
+        step(
+            "the class derives from it no longer, while the guarded class loses the attribute",
+            vec![
+                write("pkg/quiet.py", free),
+                write("pkg/config.py", CONFIG_CLASS.replace("debug", "gone")),
+            ],
+            Way::Warm(&["pkg/quiet.py", "pkg/config.py", "pkg/hush.py"]),
+        ),
+        step(
+            "both are as they were",
+            vec![
+                write("pkg/quiet.py", of_config),
+                write("pkg/config.py", CONFIG_CLASS),
+            ],
+            Way::Warm(&["pkg/quiet.py", "pkg/config.py", "pkg/hush.py"]),
+        ),
+        step(
+            "a module becomes the package of its name",
+            vec![
+                Edit::Remove("pkg/hub.py"),
+                write("pkg/hub/__init__.py", package_hub),
+                write("pkg/hub/calls.py", HUB),
+            ],
+            Way::Warm(&["pkg/hub.py", "pkg/hub/__init__.py", "pkg/hub/calls.py"]),
+        ),
+        step(
+            "the package becomes a module that waits elsewhere, beside a stub",
+            vec![
+                Edit::Remove("pkg/hub/__init__.py"),
+                Edit::Remove("pkg/hub/calls.py"),
+                write(
+                    "pkg/hub.py",
+                    HUB.replace("time.sleep(1)", "pass")
+                        .replace("return 1", "time.sleep(1)\n    return 1"),
+                ),
+                write("pkg/hub.pyi", stub),
+            ],
+            Way::Warm(&["pkg/hub.py", "pkg/hub/__init__.py", "pkg/hub/calls.py"]),
+        ),
+        step(
+            "the stub stays without the module while a leaf changes",
+            vec![Edit::Remove("pkg/hub.py"), write("pkg/leaf_1.py", leaf(0))],
+            Way::Warm(&["pkg/hub.py", "pkg/leaf_1.py"]),
+        ),
+        step(
+            "the module is back and the stub gone",
+            vec![write("pkg/hub.py", HUB), Edit::Remove("pkg/hub.pyi")],
+            Way::Warm(&["pkg/hub.py", "pkg/hub.pyi", "pkg/leaf_1.py"]),
+        ),
+        step(
+            "lines of three files move and nothing else",
+            vec![
+                write("pkg/hub.py", format!("# a note\n{HUB}")),
+                write("pkg/setup.py", format!("# a note\n{SETUP}")),
+                write("pkg/leaf_0.py", format!("# a note\n{}", leaf(0))),
+            ],
+            Way::Warm(&["pkg/hub.py", "pkg/setup.py", "pkg/leaf_0.py"]),
+        ),
+        step(
+            "lines of the same files move again",
+            vec![
+                write("pkg/hub.py", format!("# a note\n\n{HUB}")),
+                write("pkg/setup.py", SETUP),
+                write("pkg/leaf_0.py", leaf(0)),
+            ],
+            Way::Unjudged(&["pkg/hub.py", "pkg/setup.py", "pkg/leaf_0.py"]),
+        ),
+    ]
+}
+
+/// What several files of one edit change of each other is seen, whichever of them comes first.
+#[test]
+fn a_cached_run_after_files_changed_together_prints_what_a_run_with_no_cache_prints() {
+    let p = project("cache_oracle_together");
+    run_steps(&p, &steps_together());
+}
+
+/// The functions of two files that define one module have the same keys, and at equal places one
+/// report may stand for both. Lines that move in both files, and then in one of them and in a file
+/// of another module, leave each file with the reports a run with no cache gives it.
+#[test]
+fn files_of_one_module_that_moved_together_are_judged_again() {
+    let model = "class Field:\n    def __init__(self) -> None:\n        self._cache: dict = {}\n\n\ndef reset(field: Field) -> None:\n    field._cache = {}\n";
+    let user = "from pkg.model import Field\n\n\ndef empty(field: Field) -> None:\n    field._cache = {}\n";
+    let p = Project::new("cache_oracle_one_module");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[[tool.heki.write-owners]]\nname = \"caches\"\ntargets = [\"pkg.model.Field._cache\"]\nallowed-writers = [\"pkg.store\"]\n",
+    )
+    .write("pkg/__init__.py", "")
+    .write("pkg/model.py", model)
+    .write("pkg/model/__init__.py", model)
+    .write("pkg/user.py", user);
+    let cache = p.dir.join(".heki_cache");
+    let reported = || {
+        let ((_, out, _), way) = p.heki_incrementally(&cache, &["check", "--heuristic"]);
+        let places = ["pkg/model.py", "pkg/model/__init__.py", "pkg/user.py"];
+        (places.map(|path| out.contains(&format!("{path}:"))), way)
+    };
+    let (_, way) = reported();
+    assert!(way.starts_with("cold"), "{way}");
+    let moved =
+        |text: &str, note: &str| text.replace("    field.", &format!("    # {note}\n    field."));
+    let edits = [
+        ["pkg/model.py", "pkg/model/__init__.py"],
+        ["pkg/model/__init__.py", "pkg/user.py"],
+    ];
+    for (note, paths) in ["one", "two\n    # lines"].into_iter().zip(edits) {
+        for path in paths {
+            let text = if path == "pkg/user.py" { user } else { model };
+            p.write(path, &moved(text, note));
+        }
+        let (_, way) = reported();
+        assert!(way.starts_with("warm"), "{way}");
+    }
+    let (found, _) = reported();
+    assert_eq!(found, [true; 3]);
+}
+
+/// Two files that define one module, with one text and with two: a report on a function both have
+/// is in one of them, in a run from nothing too, which checks files by themselves. When that file
+/// or the other is deleted, the report is in the one that is left.
+#[test]
+fn a_file_keeps_its_reports_when_another_of_its_module_is_deleted() {
+    let queue = "class Queue:\n    def __init__(self) -> None:\n        self.items: dict[str, int] = {}\n        self.kept = self._cycle()\n\n    def _cycle(self):\n        for item in self.items:\n            yield item\n\n    def drop(self, item: str) -> None:\n        del self.items[item]\n";
+    let popping = queue.replace("del self.items[item]", "self.items.pop(item)");
+    let files = ["a/main.py", "b/main.py"];
+    for (text, deleted) in [queue, &popping]
+        .into_iter()
+        .flat_map(|t| files.map(|f| (t, f)))
+    {
+        let p = Project::new("cache_oracle_module_twice");
+        p.write(
+            "pyproject.toml",
+            "[project]\nname = \"t\"\n\n[tool.heki]\nsrc = [\"a\", \"b\"]\n\n[tool.heki.lint]\nextend-select = [\"MUT113\"]\n",
+        )
+        .write(files[0], queue)
+        .write(files[1], text);
+        let cache = p.dir.join(".heki_cache");
+        let reported = || {
+            let ((_, out, _), way) = p.heki_incrementally(&cache, &["check", "--heuristic"]);
+            (files.map(|file| out.contains(&format!("{file}:7:"))), way)
+        };
+        let (found, way) = reported();
+        assert!(way.starts_with("cold"), "{way}");
+        assert_ne!(found, [false; 2]);
+        std::fs::remove_file(p.dir.join(deleted)).unwrap();
+        let (found, way) = reported();
+        assert!(way.starts_with("warm"), "{way}");
+        assert_eq!(
+            found,
+            files.map(|file| file != deleted),
+            "without {deleted}"
+        );
+    }
+}
+
 /// The same edits with the analysis on one thread: the order a refresh re-analyzes files in
 /// does not show in the output.
 #[test]
@@ -835,12 +1113,42 @@ fn a_cached_run_sees_the_last_data_file_of_a_gone_package_come_and_go() {
 }
 
 /// A refresh that reaches more files than the kept analysis foresaw stops at the limit, and the
-/// run analyzes the whole project: the module patching `builtins` is read by no other module,
-/// and its removal has every file trust builtin names again.
+/// run analyzes the whole project: a function that one module calls returns another class, which
+/// the attribute two other modules read from that module then holds.
 #[test]
 fn a_refresh_past_the_limit_analyzes_the_whole_project() {
+    const KINDS: &str = "class One:
+    def run(self) -> int:
+        return 1
+
+
+class Two:
+    def run(self) -> int:
+        return 2
+";
+    const MAKER: &str = "from pkg.kinds import One, Two
+
+
+def make() -> One:
+    return One()
+";
+    const HOLDER: &str = "from pkg.maker import make
+
+
+class Holder:
+    def __init__(self) -> None:
+        self.held = make()
+";
     let p = project("cache_oracle_refresh_limit");
-    p.write("pkg/compat.py", "import builtins\n\nbuiltins.len = len\n");
+    p.write("pkg/kinds.py", KINDS);
+    p.write("pkg/maker.py", MAKER);
+    p.write("pkg/holder.py", HOLDER);
+    for user in ["pkg/first_user.py", "pkg/second_user.py"] {
+        p.write(
+            user,
+            "from pkg.holder import Holder\n\n\ndef use(holder: Holder) -> int:\n    return holder.held.run()\n",
+        );
+    }
     let cache = p.dir.join(".heki_cache");
     let run = |limit: &str| {
         output(
@@ -855,8 +1163,11 @@ fn a_refresh_past_the_limit_analyzes_the_whole_project() {
         )
     };
     run("none");
-    std::fs::remove_file(p.dir.join("pkg/compat.py")).unwrap();
-    let (code, out, err) = run("2");
+    let of_two = MAKER
+        .replace("-> One", "-> Two")
+        .replace("return One", "return Two");
+    p.write("pkg/maker.py", &of_two);
+    let (code, out, err) = run("3");
     assert!(
         err.contains("heki cache: cold (the change reaches too many files)"),
         "{err}"

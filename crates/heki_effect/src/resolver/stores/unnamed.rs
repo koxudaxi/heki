@@ -269,7 +269,9 @@ mod tests {
                 project.record(|| project.listing_changed(project.module("pkg").unwrap()))
             };
             assert!(!changed);
-            let changes = passes.replace(module("tools", &[listed]));
+            let (structure, completed) = passes.known(module("tools", &[listed]));
+            let changes = passes.restructure([&structure].into_iter());
+            let changes = passes.put_completed([(&structure, &completed)].into_iter(), changes);
             let project = passes.completed();
             assert!(project.listing_changed(project.module("pkg").unwrap()));
             assert!(reads.intersects(&changes), "{listed:?}");

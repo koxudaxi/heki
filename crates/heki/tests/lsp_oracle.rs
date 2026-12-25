@@ -9519,6 +9519,158 @@ fn steps_recheck_split() -> Vec<Step> {
     ]
 }
 
+const TOGETHER_BASE: &str = "class Base:\n    def __init__(self) -> None:\n        self.rows = {}\n\n    def pull(self) -> int:\n        return len(self.rows)\n";
+const TOGETHER_WAITING: &str = "import time\n\n\nclass Base:\n    def __init__(self) -> None:\n        self.rows = []\n\n    def fetch(self) -> int:\n        time.sleep(1)\n        return len(self.rows)\n";
+const TOGETHER_DERIVED: &str = "from pkg.tg_base import Base\n\n\nclass Derived(Base):\n    def push(self) -> int:\n        return self.pull()\n";
+const TOGETHER_TOP: &str = "from pkg.tg_derived import Derived\n\n\nasync def drive() -> int:\n    return Derived().push()\n";
+
+/// Files of one edit that depend on each other: a class, its subclass, and the function calling
+/// a method of the subclass, which waits when the class's does.
+fn steps_files_together() -> Vec<Step> {
+    let fetching = TOGETHER_DERIVED.replace("pull", "fetch");
+    let of_root = fetching.replace("tg_base", "tg_root");
+    let own_fetch = format!("{fetching}\n    def fetch(self) -> int:\n        return 2\n");
+    let noted = |text: &str| format!("# a note\n{text}");
+    let waits: &[(&str, &str)] = &[("pkg/tg_top.py", "EFF101")];
+    vec![
+        Step::new(
+            "a class, its subclass, and a caller appear",
+            vec![
+                Action::Create("pkg/tg_top.py", TOGETHER_TOP.to_owned()),
+                Action::Create("pkg/tg_derived.py", TOGETHER_DERIVED.to_owned()),
+                Action::Create("pkg/tg_base.py", TOGETHER_BASE.to_owned()),
+            ],
+        )
+        .absent(waits),
+        Step::new(
+            "the class's method waits under another name, which the subclass calls",
+            vec![
+                save("pkg/tg_base.py", TOGETHER_WAITING),
+                save("pkg/tg_derived.py", &fetching),
+            ],
+        )
+        .present(waits),
+        Step::new(
+            "the subclass defines the method while the class only moves",
+            vec![
+                save("pkg/tg_base.py", &noted(TOGETHER_WAITING)),
+                save("pkg/tg_derived.py", &own_fetch),
+            ],
+        )
+        .absent(waits),
+        Step::new(
+            "the class's module gets another name, and its method waits for the subclass again",
+            vec![
+                Action::Delete("pkg/tg_base.py"),
+                Action::Create("pkg/tg_root.py", TOGETHER_WAITING.to_owned()),
+                save("pkg/tg_derived.py", &of_root),
+            ],
+        )
+        .present(waits),
+        Step::new(
+            "the two modules swap their texts",
+            vec![
+                save("pkg/tg_root.py", &of_root),
+                save("pkg/tg_derived.py", TOGETHER_WAITING),
+            ],
+        )
+        .absent(waits),
+        Step::new(
+            "they swap them back",
+            vec![
+                save("pkg/tg_root.py", TOGETHER_WAITING),
+                save("pkg/tg_derived.py", &of_root),
+            ],
+        )
+        .present(waits),
+        Step::new(
+            "the class moves behind a module of its old name, and every line moves",
+            vec![
+                Action::Create(
+                    "pkg/tg_base.py",
+                    "from pkg.tg_root import Base\n".to_owned(),
+                ),
+                save("pkg/tg_root.py", &noted(TOGETHER_WAITING)),
+                save("pkg/tg_derived.py", &noted(&fetching)),
+                save("pkg/tg_top.py", &noted(TOGETHER_TOP)),
+            ],
+        )
+        .present(waits),
+        Step::new(
+            "the class is gone while its subclass does not parse",
+            vec![
+                Action::Delete("pkg/tg_root.py"),
+                save("pkg/tg_derived.py", "class Derived(:\n"),
+            ],
+        )
+        .absent(waits),
+        Step::new(
+            "both are back",
+            vec![
+                Action::Create("pkg/tg_root.py", TOGETHER_WAITING.to_owned()),
+                save("pkg/tg_derived.py", &fetching),
+            ],
+        )
+        .present(waits),
+    ]
+}
+
+const BESIDE_LEAF: &str = "def leaf() -> None:\n    pass\n";
+const BESIDE_WAITING: &str = "import time\n\n\ndef leaf() -> None:\n    time.sleep(1)\n";
+const BESIDE_CALLING: &str = "from pkg.bs_leaf import leaf\n\n\ndef call() -> None:\n    leaf()\n";
+const BESIDE_IDLE: &str = "def call() -> None:\n    pass\n";
+const BESIDE_HANDLER: &str =
+    "from pkg.bs_middle import call\n\n\nasync def handler() -> None:\n    call()\n";
+
+/// A package beside a module of its name, both defining one function: Python imports the
+/// package, so the calls of the module count only once the package is gone.
+fn steps_package_beside_module() -> Vec<Step> {
+    let waits: &[(&str, &str)] = &[("pkg/bs_handler.py", "EFF101")];
+    vec![
+        Step::new(
+            "a package and the module of its name call the same function",
+            vec![
+                Action::Create("pkg/bs_leaf.py", BESIDE_LEAF.to_owned()),
+                Action::Create("pkg/bs_middle.py", BESIDE_CALLING.to_owned()),
+                Action::Create("pkg/bs_middle/__init__.py", BESIDE_CALLING.to_owned()),
+                Action::Create("pkg/bs_handler.py", BESIDE_HANDLER.to_owned()),
+            ],
+        )
+        .absent(waits),
+        Step::new(
+            "the module stops calling it, the package does not",
+            vec![save("pkg/bs_middle.py", BESIDE_IDLE)],
+        )
+        .absent(waits),
+        Step::new(
+            "the called function waits",
+            vec![save("pkg/bs_leaf.py", BESIDE_WAITING)],
+        )
+        .present(waits),
+        Step::new(
+            "the module calls it and the package stops",
+            vec![
+                save("pkg/bs_middle.py", BESIDE_CALLING),
+                save("pkg/bs_middle/__init__.py", BESIDE_IDLE),
+            ],
+        )
+        .absent(waits),
+        Step::new(
+            "the package is gone, and the module's function is the one imported",
+            vec![Action::Delete("pkg/bs_middle/__init__.py")],
+        )
+        .present(waits),
+        Step::new(
+            "the package is back",
+            vec![Action::Create(
+                "pkg/bs_middle/__init__.py",
+                BESIDE_IDLE.to_owned(),
+            )],
+        )
+        .absent(waits),
+    ]
+}
+
 fn pass_spec(first: &str) -> String {
     format!(
         "from collections.abc import Callable\nfrom dataclasses import dataclass\n\nfrom pkg.gate_model import Options, Parser\n\n\n@dataclass(frozen=True)\nclass PassSpec:\n    name: str\n    when: Callable[[Options, {first}], bool] | None = None\n"
@@ -22603,6 +22755,8 @@ sessions!(editing, Session::start, {
     lambda_parameter_classes: steps_lambda_parameter_classes,
     rule_option_failures: steps_rule_option_failures,
     bases_and_attribution: steps_bases_and_attribution,
+    files_together: steps_files_together,
+    package_beside_module: steps_package_beside_module,
     unstarted_workers: steps_unstarted_workers,
     kept_callables: steps_kept_callables,
     module_members: steps_module_members,

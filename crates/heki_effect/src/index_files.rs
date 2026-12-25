@@ -9,6 +9,7 @@ use crate::{
 };
 use heki_kb::{EffectiveEcosystemKb, EffectiveSoundnessKb};
 use rayon::prelude::*;
+use rustc_hash::FxHashSet;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -148,12 +149,20 @@ impl IndexFiles {
 }
 
 impl ProjectIndex {
-    /// Whether another file defines the module of the one at `path` too (`foo.py` beside
+    /// Whether two files define the module of one of the files at `paths` (`foo.py` beside
     /// `foo/__init__.py`, or one name below two source roots). Their functions have the same keys,
     /// so what is grouped by function and place may stand for both files.
-    pub fn shares_module(&self, path: &Path) -> bool {
-        let module = self.files.get(path).map(|file| &file.module_name);
-        (self.files.iter()).any(|(other, file)| other != path && Some(&file.module_name) == module)
+    pub fn shares_module<'a>(&self, paths: impl IntoIterator<Item = &'a Path>) -> bool {
+        let of = |path| self.files.get(path).map(|file| file.module_name.as_str());
+        let modules: FxHashSet<&str> = paths.into_iter().filter_map(of).collect();
+        let named = |file: &&FileSummary| modules.contains(file.module_name.as_str());
+        let mut defining = self
+            .files
+            .values()
+            .filter(named)
+            .map(|file| file.module_name.as_str());
+        let mut defined = FxHashSet::default();
+        !defining.all(|module| defined.insert(module))
     }
 
     /// The index's file summaries with their final facts reset to the local ones, the call

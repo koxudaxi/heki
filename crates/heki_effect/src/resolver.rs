@@ -21,7 +21,6 @@ use crate::library_types::view::LibraryTypes;
 use crate::only_read::{LiteralAnnotation, ParamAnnotation};
 use crate::ownership;
 use crate::patches;
-use crate::positions;
 use crate::readonly::{ContainerFamily, ContainerKind, FamilyLevel, FamilyRole};
 use crate::types::{
     Added, Args, Elem, Excluded, Getter, Held, HeldKeywords, Obj, Opening, Ty, generic,
@@ -47,7 +46,6 @@ use heki_kb::{
     FieldItems, LiteralValue, split_items,
 };
 use heki_semantic::{ClassInfo, ModuleImport, ScopeKind, SemanticModel, StarImport, mangling};
-use rayon::prelude::*;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -63,7 +61,7 @@ mod applied;
 mod batches;
 pub use batches::{Batches, batch_size};
 pub(crate) mod accessors;
-pub use accessors::{Accessor, Installed, changed_accessors};
+pub use accessors::{Accessor, AccessorWrites, Installed};
 mod asker;
 pub use asker::Asker;
 mod binding;
@@ -83,6 +81,9 @@ mod init_containers;
 mod models;
 mod own_changes;
 mod package_paths;
+mod passes;
+pub use passes::DeclPasses;
+pub(crate) use passes::{Completed, Placed, own_module_decls, project_decls_for};
 pub(crate) mod public;
 pub(crate) mod results_by_argument;
 pub use public::{ImportFinds, ModuleFound, PublicMembers, PublicModule};
@@ -217,7 +218,7 @@ struct Indexes {
 /// question: only a summary snapshot asks them. They depend on the modules alone, so the indexes
 /// of the same modules are equal whether they have built them or not, and a cache keeps none. A
 /// change of the modules compares them with those of the earlier modules when those were built,
-/// and else counts every module as changed ([`DeclPasses::changed`]).
+/// and else counts every module as changed ([`ProjectDecls::public_changes`]).
 #[derive(Debug, Clone, Default)]
 struct PublicIndex(std::sync::OnceLock<Arc<PublicTables>>);
 
@@ -6641,7 +6642,7 @@ impl ProjectDecls {
             modules: modules.into_iter().map(Into::into).collect(),
             ..Self::default()
         };
-        out.rebuild_indexes();
+        out.build_indexes();
         out
     }
 
@@ -6768,20 +6769,6 @@ impl ProjectDecls {
         }
     }
 
-    /// Replace (or add) one module's declarations; the derived indexes are rebuilt because a
-    /// base may be canonicalized through any module.
-    pub fn replace(&mut self, decls: impl Into<Arc<ModuleDecls>>) {
-        self.modules.insert(decls.into());
-        self.rebuild_indexes();
-    }
-
-    /// Forget a deleted module.
-    pub fn remove(&mut self, module: &str) {
-        if self.modules.remove(module).is_some() {
-            self.rebuild_indexes();
-        }
-    }
-
     /// Run `f` and return, with its result, the keys it read of these declarations (through
     /// any lookup: names, classes and their hierarchies, functions, property names).
     pub fn record<T>(&self, f: impl FnOnce() -> T) -> (T, DeclKeys) {
@@ -6794,11 +6781,10 @@ impl ProjectDecls {
         self.recorder.with(|recorded| note(&mut recorded.keys));
     }
 
-    /// What differs in the derived indexes between `before` (an earlier version,
-    /// [`Self::indexes`]) and now: the classes whose direct subclasses changed, the property
-    /// names that appeared or disappeared, and the classes that became or stopped being frozen,
-    /// a `TypedDict`, or a protocol.
-    fn index_changes(&self, before: &Indexes) -> DeclKeys {
+    /// What differs in the derived indexes between `before`, an earlier version, and now: the
+    /// classes whose direct subclasses changed, the property names that appeared or disappeared,
+    /// and the classes that became or stopped being frozen, a `TypedDict`, or a protocol.
+    fn index_changes(&self, before: &Self) -> DeclKeys {
         let mut out = DeclKeys::default();
         for class in before.subclasses.keys().chain(self.subclasses.keys()) {
             if before.subclasses.get(class) != self.subclasses.get(class)
@@ -6836,7 +6822,7 @@ impl ProjectDecls {
             &before.alias_names,
             &self.alias_names,
         );
-        self.taken_changes(&before.taken_members, &mut out);
+        self.taken_changes(before, &mut out);
         differ(&mut out, KeyKind::ClassFact, &before.frozen, &self.frozen);
         differ(
             &mut out,
@@ -6935,29 +6921,12 @@ impl ProjectDecls {
     }
 
     /// Note in `out` the names of the members other classes took `before` than now.
-    fn taken_changes(
-        &self,
-        before: &Metered<TakenMembers, tables::TakenMembers>,
-        out: &mut DeclKeys,
-    ) {
-        for name in before.keys().chain(self.taken_members.keys()) {
-            if before.get(name) != self.taken_members.get(name) {
+    fn taken_changes(&self, before: &Self, out: &mut DeclKeys) {
+        for name in before.taken_members.keys().chain(self.taken_members.keys()) {
+            if before.taken_members.get(name) != self.taken_members.get(name) {
                 out.insert(KeyKind::TakenMember, name);
             }
         }
-    }
-
-    /// The joins only the completed declarations decide, which [`DeclPasses`] compares across
-    /// an update.
-    fn completed_joins(&self) -> CompletedJoins {
-        (
-            self.elsewhere.clone(),
-            self.field_values.clone(),
-            self.held_values.clone(),
-            self.rebound_owners.clone(),
-            self.protocols.clone(),
-            self.taken_members.clone(),
-        )
     }
 
     fn indexes(&self) -> Indexes {
@@ -6987,53 +6956,6 @@ impl ProjectDecls {
             rebound_owners: self.rebound_owners.clone(),
             public: self.public.clone(),
         }
-    }
-
-    fn rebuild_indexes(&mut self) {
-        self.forget_class_reads();
-        self.lines
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
-        self.class_constants.clear();
-        self.attr_joins.clear();
-        self.attr_candidates.clear();
-        self.instance_holds.clear();
-        self.found_before_stores.clear();
-        self.reads_only_stored.clear();
-        self.through_open_loads.clear();
-        self.held_attrs.clear();
-        self.binds.clear();
-        self.constructed_values.clear();
-        self.overriding.clear();
-        self.alias_binders.clear();
-        self.alias_families.clear();
-        self.first_of_both.clear();
-        self.member_targets.clear();
-        self.private_families.clear();
-        self.super_runs.clear();
-        self.super_lookups.clear();
-        self.super_tails.clear();
-        self.copies.clear();
-        self.capacities.clear();
-        self.star_bindings.clear();
-        self.late_star_bindings.clear();
-        self.catalog_attributes.clear();
-        self.class_object_attributes.clear();
-        self.effect_methods_replaced.clear();
-        self.object_attr_reads.clear();
-        // What other modules change, which deciding what a module's `__getattr__` serves reads
-        // (`Self::getattr_open`) while the indexes are built: as for new declarations, nothing
-        // until each is built again.
-        self.rebound_elsewhere.clear();
-        self.rebound_in_tests.clear();
-        self.getattr_called.clear();
-        self.elsewhere = stores::Elsewhere::default();
-        self.getattr_open.clear();
-        // Maintenance, not a lookup of an analysis.
-        let recording = std::mem::take(self.recorder.active.get_mut());
-        self.build_indexes();
-        *self.recorder.active.get_mut() = recording;
     }
 
     /// Clear the answers kept along the bases of classes: the MROs, the first definitions along
@@ -8514,19 +8436,14 @@ impl ProjectDecls {
             .map_or(&[], Vec::as_slice)
     }
 
-    /// The public index when an analysis has built it ([`PublicIndex`]).
-    fn public_built(&self) -> Option<Arc<PublicTables>> {
-        self.public.0.get().cloned()
-    }
-
     /// The modules whose definitions [`Self::public_paths`], or whose exports
-    /// [`Self::public_module`], answer for differently from `before`, the index of earlier
-    /// modules: every module when that one was not built.
-    fn public_changes(&self, before: Option<&PublicTables>, out: &mut DeclKeys) {
-        let Some(before) = before else {
-            for module in self.modules.keys() {
-                out.insert(KeyKind::Public, module);
-            }
+    /// [`Self::public_module`], answer for differently from the earlier declarations `before`:
+    /// every module when those have not built the index.
+    fn public_changes(&self, before: &Self, out: &mut DeclKeys) {
+        let Some(before) = before.public.0.get() else {
+            let modules = self.modules.keys();
+            let public = modules.map(|module| DeclKeys::hash_of(KeyKind::Public, module));
+            out.extend(DeclKeys::from_hashes(public.collect()));
             return;
         };
         let now = self.public_index();
@@ -15869,470 +15786,6 @@ impl ProjectDecls {
     }
 }
 
-/// Both passes of [`project_decls_for`] over the whole project, kept up to date one module at
-/// a time: pass 1 (`structural`: imports, classes and their bases, signatures; a function of
-/// each module's text alone) and pass 2 (`completed`: pass 1 plus the instance attribute and
-/// module global types inferred against pass 1). Inference never sees inferred types, so a
-/// module's completed declarations do not depend on the order in which modules were edited.
-#[derive(Debug, Default)]
-pub struct DeclPasses {
-    structural: ProjectDecls,
-    completed: ProjectDecls,
-}
-
-/// The joins over every module that only the completed declarations decide
-/// ([`ProjectDecls::completed_joins`]).
-type CompletedJoins = (
-    stores::Elsewhere,
-    Metered<FxHashMap<(String, String), Changeable>, tables::FieldValues>,
-    Metered<FxHashMap<(String, String), BoundObjects>, tables::HeldValues>,
-    Metered<FxHashSet<String>, tables::ReboundOwners>,
-    Metered<FxHashMap<String, ImplementedBy>, tables::Protocols>,
-    Metered<TakenMembers, tables::TakenMembers>,
-);
-
-impl DeclPasses {
-    /// From the completed declarations of every module (`.py` implementations after `.pyi`
-    /// stubs sharing a module name, so that they win), with pass 1 projected from them
-    /// ([`ModuleDecls::structural`]): what an edit computes as pass 1 of an unchanged module may
-    /// differ from it. The language server's engine keeps the passes its load made instead
-    /// ([`crate::summarize_project_with_reads`]).
-    pub fn new(completed: impl IntoIterator<Item = Arc<ModuleDecls>>) -> Self {
-        let completed: Vec<Arc<ModuleDecls>> = completed.into_iter().collect();
-        Self {
-            structural: ProjectDecls::new(completed.iter().map(|d| d.structural())),
-            completed: ProjectDecls::new(completed),
-        }
-    }
-
-    /// Both passes from the completed declarations of every module, in the order [`Self::new`]
-    /// takes them, with pass 1 from `pass1` where it holds the module's ([`Self::pass1_differing`])
-    /// and projected from the completed ones elsewhere.
-    pub fn of_passes(
-        completed: impl IntoIterator<Item = Arc<ModuleDecls>>,
-        pass1: &FxHashMap<String, Arc<ModuleDecls>>,
-    ) -> Self {
-        let completed: Vec<Arc<ModuleDecls>> = completed.into_iter().collect();
-        Self {
-            structural: ProjectDecls::new(Self::pass1_from(&completed, pass1)),
-            completed: ProjectDecls::new(completed),
-        }
-    }
-
-    /// [`Self::of_passes`], with the indexes [`Self::derived`] gave of passes over the same
-    /// modules instead of deriving them again.
-    pub fn of_passes_derived(
-        completed: Vec<Arc<ModuleDecls>>,
-        pass1: &FxHashMap<String, Arc<ModuleDecls>>,
-        derived: DerivedPasses,
-    ) -> Self {
-        Self {
-            structural: ProjectDecls::with_derived(
-                Self::pass1_from(&completed, pass1),
-                derived.structural,
-            ),
-            completed: ProjectDecls::with_derived(completed, derived.completed),
-        }
-    }
-
-    /// Pass 1 of each of the `completed` declarations, in their order: the module's own from
-    /// `pass1` where it holds one, else projected from the completed ones
-    /// ([`ModuleDecls::structural`]).
-    fn pass1_from(
-        completed: &[Arc<ModuleDecls>],
-        pass1: &FxHashMap<String, Arc<ModuleDecls>>,
-    ) -> Vec<Arc<ModuleDecls>> {
-        (completed.par_iter())
-            .map(|d| match pass1.get(&d.module_name) {
-                Some(held) => Arc::clone(held),
-                None => Arc::new(d.structural()),
-            })
-            .collect()
-    }
-
-    /// The indexes both passes derive from their modules ([`Self::of_passes_derived`]).
-    pub fn derived(&self) -> DerivedPasses {
-        DerivedPasses {
-            structural: self.structural.derived(),
-            completed: self.completed.derived(),
-        }
-    }
-
-    /// The modules whose pass 1 is not the projection of their completed declarations
-    /// ([`ModuleDecls::structural`]), with that pass 1: what [`Self::of_passes`] needs besides the
-    /// completed declarations to make these passes again.
-    pub fn pass1_differing(&self) -> Vec<(String, Arc<ModuleDecls>)> {
-        let names: Vec<&String> = self.structural.modules.keys().collect();
-        let modules =
-            (names.into_par_iter()).filter_map(|name| Some((name.clone(), self.pass1_of(name)?)));
-        let mut out: Vec<(String, Arc<ModuleDecls>)> = modules.collect();
-        out.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        out
-    }
-
-    /// Pass 1 of the module `name`, when it is not the projection of its completed
-    /// declarations.
-    pub fn pass1_of(&self, name: &str) -> Option<Arc<ModuleDecls>> {
-        let pass1 = self.structural.modules.get(name)?;
-        let completed = self.completed.module(name)?;
-        (completed.structural() != **pass1).then(|| Arc::clone(pass1))
-    }
-
-    /// Pass 1 of the module `name`: what its text declares, without completion.
-    pub fn structural_of(&self, name: &str) -> Option<&ModuleDecls> {
-        self.structural.modules.get(name).map(|m| &**m)
-    }
-
-    /// The declarations summaries and rules resolve names through.
-    pub fn completed(&self) -> &ProjectDecls {
-        &self.completed
-    }
-
-    /// [`ProjectDecls::set_data_directories`] of [`Self::completed`].
-    pub fn set_data_directories(&mut self, found: BTreeMap<String, ModuleFound>) -> DeclKeys {
-        self.completed.set_data_directories(found)
-    }
-
-    /// [`Self::completed`], dropping pass 1.
-    pub(crate) fn into_completed(self) -> ProjectDecls {
-        self.completed
-    }
-
-    /// Put one module's completed declarations in place of the held ones, which they equal but
-    /// for where they are in its text.
-    fn install(&mut self, completed: ModuleDecls) -> Arc<ModuleDecls> {
-        let completed = Arc::new(completed);
-        self.completed.replace(Arc::clone(&completed));
-        completed
-    }
-
-    /// Replace (or add) one module's completed declarations; returns what changed.
-    pub fn replace(&mut self, completed: impl Into<Arc<ModuleDecls>>) -> DeclKeys {
-        let completed = completed.into();
-        let name = completed.module_name.clone();
-        if self.completed.module(&name) == Some(&*completed) {
-            return DeclKeys::default();
-        }
-        let before = self.structural.indexes();
-        let before_completed = self.completed.indexes();
-        let before_stores = self.completed.completed_joins();
-        let before_public = self.completed.public_built();
-        let appears = !self.completed.modules.contains_key(&name);
-        self.structural.replace(completed.structural());
-        self.completed.replace(completed);
-        let mut changed = self.changed(
-            &name,
-            Some(&before),
-            Some(&before_completed),
-            &before_stores,
-            before_public.as_deref(),
-        );
-        if appears {
-            self.namespaces_changed(&name, &mut changed);
-        }
-        changed
-    }
-
-    /// Forget a deleted module; returns what changed.
-    pub fn remove(&mut self, module: &str) -> DeclKeys {
-        let before = self.structural.indexes();
-        let before_completed = self.completed.indexes();
-        let before_stores = self.completed.completed_joins();
-        let before_public = self.completed.public_built();
-        self.structural.remove(module);
-        self.completed.remove(module);
-        let mut changed = self.changed(
-            module,
-            Some(&before),
-            Some(&before_completed),
-            &before_stores,
-            before_public.as_deref(),
-        );
-        self.namespaces_changed(module, &mut changed);
-        changed
-    }
-
-    /// Note in `changed` the directories without `__init__.py` above `module`, which appeared or
-    /// is gone: the first module below one makes the directory a namespace package, the last one
-    /// to go ends it ([`ProjectDecls::module_found`]).
-    fn namespaces_changed(&self, module: &str, changed: &mut DeclKeys) {
-        for package in dotted_prefixes(module) {
-            if !self.completed.modules.contains_key(package) {
-                changed.insert(KeyKind::Module, package);
-            }
-        }
-    }
-
-    /// What changed when `module`'s declarations did: the module, the hierarchy indexes of
-    /// pass 1 that differ from `before` (unchanged without it: the module's structure stayed)
-    /// and those of the completed declarations that differ from `before_completed` (unchanged
-    /// without it: completion named the module's bases as before), and what the joins of the
-    /// completed declarations give that differs from `before_stores`: what other modules'
-    /// stores change (`ProjectDecls::elsewhere`), what the modules bind to read-only container
-    /// fields (`ProjectDecls::field_values`), which classes implement each protocol, and the
-    /// modules whose public interface changed from `before_public`
-    /// ([`ProjectDecls::public_changes`]).
-    fn changed(
-        &self,
-        module: &str,
-        before: Option<&Indexes>,
-        before_completed: Option<&Indexes>,
-        before_stores: &CompletedJoins,
-        before_public: Option<&PublicTables>,
-    ) -> DeclKeys {
-        let mut out = before.map_or_else(DeclKeys::default, |b| self.structural.index_changes(b));
-        if let Some(b) = before_completed {
-            out.extend(self.completed.index_changes(b));
-        }
-        out.insert(KeyKind::Module, module);
-        self.completed.public_changes(before_public, &mut out);
-        let (elsewhere, field_values, held_values, rebound_owners, protocols, taken) =
-            before_stores;
-        // Completion finds the calls whose receiver a type tells ([`SparseDecls::taken_by_type`]).
-        self.completed.taken_changes(taken, &mut out);
-        for key in elsewhere.changes(&self.completed.elsewhere) {
-            out.insert(KeyKind::GrownGlobal, &key);
-        }
-        let now = &self.completed.field_values;
-        for key in field_values.keys().chain(now.keys()) {
-            if field_values.get(key) != now.get(key) {
-                out.insert(KeyKind::ClassFact, &fields::field_key(&key.0, &key.1));
-            }
-        }
-        let now = &self.completed.held_values;
-        for key in held_values.keys().chain(now.keys()) {
-            if held_values.get(key) != now.get(key) {
-                out.insert(KeyKind::ClassFact, &fields::held_key(&key.0, &key.1));
-            }
-        }
-        // The stores of the completed declarations decide some of the owners
-        // (`ProjectDecls::rebound_by_store_owners`), also when no base moved.
-        let now = &self.completed.rebound_owners;
-        for class in names_in_one(rebound_owners, now) {
-            out.insert(KeyKind::ReboundOwner, class);
-        }
-        // Completion finds the members a class takes from its library bases
-        // ([`SparseDecls::library_members`]), so the classes implementing a protocol can move
-        // with the completed declarations alone: a signature edit of a method they keep beside
-        // them, or a member the class now declares itself.
-        let now = &self.completed.protocols;
-        for p in protocols.keys().chain(now.keys()) {
-            if protocols.get(p) != now.get(p) {
-                out.insert(KeyKind::Protocol, p);
-            }
-        }
-        out
-    }
-}
-
-/// Complete one edited module against pass 1 of the project, as [`project_decls_for`] does,
-/// and update both passes when they changed. Returns what changed (nothing: empty), the
-/// module's completed declarations, what the completion read of pass 1, and whether the
-/// module's pass 1 changed.
-pub(crate) fn update_module_decls(
-    input: &ModuleInput<'_>,
-    kb: &EffectiveEcosystemKb,
-    passes: &mut DeclPasses,
-) -> (DeclKeys, Arc<ModuleDecls>, DeclKeys, bool) {
-    let name = &input.module_name;
-    // Declarations that only moved with the module's text are the held ones for every reader:
-    // they are installed, and nothing changed. The reports of other files that show their
-    // places are checked again as those of any place of the file are.
-    let moved = |held: Option<&ModuleDecls>, new: &ModuleDecls| {
-        held.is_some_and(|held| positions::relocation(&input.path, held, new).is_some())
-    };
-    let (before, completed, reads) = match against_held(input, kb, passes) {
-        Against::Held(completed, reads) => {
-            return (DeclKeys::default(), Arc::new(completed), reads, false);
-        }
-        Against::Completed(completed, reads)
-            if moved(passes.completed.module(name), &completed) =>
-        {
-            return (DeclKeys::default(), passes.install(completed), reads, false);
-        }
-        Against::Completed(completed, reads) => (None, completed, reads),
-        Against::Restructured(structural) => {
-            let structure_moved = moved(passes.structural.module(name), &structural);
-            let before = passes.structural.indexes();
-            passes.structural.replace(structural.clone());
-            let (completed, reads) = complete_against(input, structural, &passes.structural, kb);
-            if passes.completed.module(name) == Some(&completed) {
-                return (DeclKeys::default(), Arc::new(completed), reads, true);
-            }
-            if structure_moved && moved(passes.completed.module(name), &completed) {
-                return (DeclKeys::default(), passes.install(completed), reads, false);
-            }
-            (Some(before), completed, reads)
-        }
-    };
-    let restructured = before.is_some();
-    // Completion names a base through the project (`complete_decls`), so the same pass 1 can
-    // give a class other bases once a module it imports through changes: the hierarchy of the
-    // completed declarations, which rules read, moves without pass 1's.
-    let before_completed = (passes.completed.module(name))
-        .is_none_or(|held| !same_bases(held, &completed))
-        .then(|| passes.completed.indexes());
-    let completed = Arc::new(completed);
-    let before_stores = passes.completed.completed_joins();
-    let before_public = passes.completed.public_built();
-    let appears = !passes.completed.modules.contains_key(name);
-    passes.completed.replace(Arc::clone(&completed));
-    let mut changed = passes.changed(
-        name,
-        before.as_ref(),
-        before_completed.as_ref(),
-        &before_stores,
-        before_public.as_deref(),
-    );
-    if appears {
-        passes.namespaces_changed(name, &mut changed);
-    }
-    (changed, completed, reads, restructured)
-}
-
-/// Whether two declarations of one module give each of its classes the same bases.
-fn same_bases(a: &ModuleDecls, b: &ModuleDecls) -> bool {
-    a.classes.len() == b.classes.len()
-        && (a.classes.iter())
-            .all(|(name, c)| b.classes.get(name).is_some_and(|d| d.bases == c.bases))
-}
-
-/// A module's declarations compared with the ones the passes hold.
-enum Against {
-    /// Both passes hold them: the completed declarations, with what completing them read.
-    Held(ModuleDecls, DeclKeys),
-    /// Pass 1 holds the structural declarations, the completed ones differ.
-    Completed(ModuleDecls, DeclKeys),
-    /// The structural declarations differ: completing them needs pass 1 updated first.
-    Restructured(ModuleDecls),
-}
-
-fn against_held(
-    input: &ModuleInput<'_>,
-    kb: &EffectiveEcosystemKb,
-    passes: &DeclPasses,
-) -> Against {
-    let name = &input.module_name;
-    let structural = structural_decls(input, kb);
-    if passes.structural.module(name) != Some(&structural) {
-        return Against::Restructured(structural);
-    }
-    let (completed, reads) = complete_against(input, structural, &passes.structural, kb);
-    if passes.completed.module(name) == Some(&completed) {
-        Against::Held(completed, reads)
-    } else {
-        Against::Completed(completed, reads)
-    }
-}
-
-/// A module's completed declarations and what completing them read, when they are the ones
-/// both passes hold ([`update_module_decls`] would change nothing): computed without updating
-/// the passes, so modules can be completed side by side.
-pub(crate) fn held_module_decls(
-    input: &ModuleInput<'_>,
-    kb: &EffectiveEcosystemKb,
-    passes: &DeclPasses,
-) -> Option<(Arc<ModuleDecls>, DeclKeys)> {
-    match against_held(input, kb, passes) {
-        Against::Held(completed, reads) => Some((Arc::new(completed), reads)),
-        Against::Completed(..) | Against::Restructured(_) => None,
-    }
-}
-
-/// A module's completed declarations against pass 1 without updating it (a `.pyi` stub next to
-/// its `.py` implementation, whose declarations win), and, with `track`, what the completion
-/// read.
-pub(crate) fn own_module_decls(
-    input: &ModuleInput<'_>,
-    kb: &EffectiveEcosystemKb,
-    passes: &DeclPasses,
-    track: bool,
-) -> (Arc<ModuleDecls>, DeclKeys) {
-    let structural = structural_decls(input, kb);
-    complete_tracked(input, structural, &passes.structural, kb, track)
-}
-
-/// A module's `structural` declarations completed against `pass1`, with what the completion
-/// read when `track` is set.
-fn complete_tracked(
-    input: &ModuleInput<'_>,
-    structural: ModuleDecls,
-    pass1: &ProjectDecls,
-    kb: &EffectiveEcosystemKb,
-    track: bool,
-) -> (Arc<ModuleDecls>, DeclKeys) {
-    let (completed, reads) = if track {
-        complete_against(input, structural, pass1, kb)
-    } else {
-        // Without `track` the completion records nothing.
-        let completed = complete_decls(input, structural, pass1, kb);
-        (completed, DeclKeys::default())
-    };
-    (Arc::new(completed), reads)
-}
-
-/// [`complete_decls`] with what it read of `pass1`.
-fn complete_against(
-    input: &ModuleInput<'_>,
-    structural: ModuleDecls,
-    pass1: &ProjectDecls,
-    kb: &EffectiveEcosystemKb,
-) -> (ModuleDecls, DeclKeys) {
-    pass1.record(|| complete_decls(input, structural, pass1, kb))
-}
-
-/// Build the project declarations used for summarization, both passes: the structural
-/// declarations of `modules` (plus the pass 1 of `others`, whose completed declarations are
-/// known), then Priority 3 attribute types and global types inferred against them. Also returns
-/// each module's own completed declarations, with what its completion read when `track` is set.
-pub(crate) fn project_decls_for(
-    modules: &[ModuleInput<'_>],
-    kb: &EffectiveEcosystemKb,
-    others: Option<Vec<(PathBuf, Arc<ModuleDecls>)>>,
-    track: bool,
-) -> (DeclPasses, Vec<(Arc<ModuleDecls>, DeclKeys)>) {
-    // The owner of a module name several files share comes last, so its declarations win
-    // (`crate::module_precedence`).
-    let order = |items: Vec<(PathBuf, Arc<ModuleDecls>)>| {
-        let mut items = items;
-        items.sort_by(|(a, _), (b, _)| {
-            crate::module_precedence(a).cmp(&crate::module_precedence(b))
-        });
-        items.into_iter().map(|(_, d)| d)
-    };
-    // A module's structural declarations depend on it and the catalog only (indexed collect:
-    // input order).
-    let structural: Vec<(PathBuf, Arc<ModuleDecls>)> = modules
-        .par_iter()
-        .map(|m| (m.path.clone(), Arc::new(structural_decls(m, kb))))
-        .collect();
-    let others = others.unwrap_or_default();
-    let pass1 = ProjectDecls::new(order(
-        others
-            .iter()
-            .map(|(path, d)| (path.clone(), Arc::new(d.structural())))
-            .chain(structural.iter().cloned())
-            .collect(),
-    ));
-    // A module's completion depends on it and pass 1 only (indexed collect: input order); a
-    // recording keeps the reads of the thread it runs on, so each module records its own.
-    let own: Vec<(Arc<ModuleDecls>, DeclKeys)> = modules
-        .par_iter()
-        .zip(&structural)
-        .map(|(m, (_, d))| complete_tracked(m, ModuleDecls::clone(d), &pass1, kb, track))
-        .collect();
-    let completed = structural
-        .iter()
-        .zip(&own)
-        .map(|((path, _), (d, _))| (path.clone(), Arc::clone(d)));
-    let completed = ProjectDecls::new(order(others.into_iter().chain(completed).collect()));
-    let passes = DeclPasses {
-        structural: pass1,
-        completed,
-    };
-    (passes, own)
-}
-
 /// A base a class statement in a function or a class body reads, and why it may be one candidate
 /// ([`ClassDecl::candidate_bases`]).
 type ReadBase = (String, Option<Opening>);
@@ -16539,7 +15992,7 @@ fn statement_in_module_body(semantic: &SemanticModel, class: &ClassInfo) -> bool
 }
 
 /// Pass 1 of a module: what its text declares, as the passes hold it
-/// ([`DeclPasses::structural_of`]).
+/// ([`passes::DeclPasses::structural_of`]).
 pub fn module_structure(input: &ModuleInput<'_>, kb: &EffectiveEcosystemKb) -> ModuleDecls {
     structural_decls(input, kb)
 }

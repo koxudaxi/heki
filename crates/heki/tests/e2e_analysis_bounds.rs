@@ -20805,6 +20805,51 @@ fn files_that_only_moved_leave_the_walks_of_the_contracts_standing() {
     assert_eq!(steps[&("import_kept_walks".to_owned(), None)].budgets, 1);
 }
 
+/// The modules of the class and of the subclass `i`, which calls the method `pulled` the class
+/// defines.
+fn class_and_subclass(i: usize, pulled: &str) -> [(String, String); 2] {
+    let base = format!(
+        "class Base{i}:\n    def __init__(self) -> None:\n        self.rows = {{}}\n\n    def {pulled}(self) -> int:\n        return len(self.rows)\n"
+    );
+    let derived = format!(
+        "from app.base{i} import Base{i}\n\n\nclass Derived{i}(Base{i}):\n    def push(self) -> int:\n        return self.{pulled}()\n"
+    );
+    [
+        (format!("app/base{i}.py"), base),
+        (format!("app/derived{i}.py"), derived),
+    ]
+}
+
+/// `n` modules, half with a class and half with a subclass of one of them.
+fn classes_and_subclasses(n: usize) -> Project {
+    let p = Project::new(&format!("bounds_changed_together_{n}"));
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nextend-select = [\"MUT204\"]\n",
+    );
+    p.write("app/__init__.py", "");
+    for (path, text) in (0..n / 2).flat_map(|i| class_and_subclass(i, "pull")) {
+        p.write(&path, &text);
+    }
+    p
+}
+
+/// Files that changed together are put in the declarations together: what is derived from all
+/// modules is made as often for a hundred changed files as for one. Here a method and the call of
+/// it in a subclass get another name, in an eighth of the modules.
+#[test]
+fn files_changed_together_share_what_is_derived_from_all_modules() {
+    let diags = past_budgets(1_024, &[], classes_and_subclasses, |p| {
+        let files = std::fs::read_dir(p.dir.join("app")).unwrap().count();
+        after_an_edit_counted(p, files, |p| {
+            for (path, text) in (0..files / 16).flat_map(|i| class_and_subclass(i, "fetch")) {
+                p.write(&path, &text);
+            }
+        })
+    });
+    assert!(diags.is_empty(), "{diags:?}");
+}
+
 /// The inline suppression comments of a file are judged in one sweep over its functions, and
 /// the definitions a range reaches once per allow table: in a module of 5,000 functions, each
 /// below a module-level range and holding a linter comment, the table adds a fraction of the

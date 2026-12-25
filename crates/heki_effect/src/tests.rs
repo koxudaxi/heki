@@ -10,8 +10,8 @@ use heki_kb::EffectiveEcosystemKb;
 use heki_semantic::analyze_module;
 use std::path::Path;
 
-struct Built {
-    path: PathBuf,
+pub(crate) struct Built {
+    pub(crate) path: PathBuf,
     module_name: String,
     is_package: bool,
     semantic: SemanticModel,
@@ -19,7 +19,7 @@ struct Built {
     hash: String,
 }
 
-fn build(rel: &str, src: &str) -> Built {
+pub(crate) fn build(rel: &str, src: &str) -> Built {
     let (module_name, is_package) = module_name_for_path(Path::new(rel)).unwrap();
     let parsed = parse_module(src).expect("valid python");
     let profile = RuntimeProfile::from(PythonVersion::PY315);
@@ -35,7 +35,7 @@ fn build(rel: &str, src: &str) -> Built {
     }
 }
 
-fn input(b: &Built) -> ModuleInput<'_> {
+pub(crate) fn input(b: &Built) -> ModuleInput<'_> {
     ModuleInput {
         path: b.path.clone(),
         rel_path: b.path.to_string_lossy().replace('\\', "/"),
@@ -50,7 +50,7 @@ fn input(b: &Built) -> ModuleInput<'_> {
     }
 }
 
-fn kb() -> EffectiveEcosystemKb {
+pub(crate) fn kb() -> EffectiveEcosystemKb {
     EffectiveEcosystemKb::load_builtin(&[]).unwrap()
 }
 
@@ -853,7 +853,7 @@ fn a_queue_module_that_only_moves_moves_the_places_its_callers_copied() {
     let before = summary(&index, "pkg.main", "main").clone();
     let update = reanalyze(&mut index, "pkg/q.py", &moved);
     assert!(
-        update.relocated.is_some() && update.changed.is_empty(),
+        update.files[0].1.is_some() && update.changed.is_empty(),
         "{update:?}"
     );
     let main = summary(&index, "pkg.main", "main");
@@ -2120,7 +2120,6 @@ fn py_implementation_takes_precedence_over_sibling_pyi_stub() {
             .contains(&Sleep)
     );
     // Editing the sibling `.pyi` stub leaves the `.py` implementation's decls and effects intact.
-    let kb = EffectiveEcosystemKb::load_builtin(&[]).unwrap();
     let mut decls = DeclPasses::new(index.preferred_decls());
     let stub_src = "def helper() -> None: ...\ndef extra() -> None: ...\n";
     let stub_parsed = heki_ast::parse_module(stub_src).unwrap();
@@ -2139,9 +2138,10 @@ fn py_implementation_takes_precedence_over_sibling_pyi_stub() {
         semantic: &stub_sem,
         ir: &stub_ir,
     };
-    let (_upd, decls_changed, _) =
-        index.reanalyze_module_cached(&stub_input, &kb, None, &mut decls);
-    assert!(decls_changed.is_empty());
+    let stub = [(Path::new("pkg/util.pyi"), FileNow::Text(stub_input))];
+    let mut now = index.redeclare(&stub, &kb(), None, &mut decls);
+    assert!(now.changed.is_empty());
+    index.update_file(now.files.remove(0).unwrap());
     assert_eq!(
         index.file_of(&key("pkg.util", "helper")),
         Some(Path::new("pkg/util.py"))

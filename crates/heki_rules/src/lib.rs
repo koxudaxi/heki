@@ -1925,33 +1925,33 @@ impl ProjectShared {
         self.of_given(cx, extras, kept, None)
     }
 
-    /// This state moved to the new places of the file at `path`, whose facts are the ones of
-    /// the index of this state but for where they are in its text (`relocation`): its reports
-    /// with their places in the file moved, its import graph and walks, which hold no place, and
-    /// the other tables made again over `index` ([`Self::restored`]). None when it was not
-    /// judged, a rule's configuration is invalid, another file defines the module too
-    /// ([`ProjectIndex::shares_module`]), or `relocation` lacks an offset a report holds.
-    #[allow(clippy::too_many_arguments)] // `Self::restored`'s, and what moves.
+    /// This state moved to the new places of the files `moved`, whose facts are the ones of
+    /// the index of this state but for where they are in their texts (the [`Relocation`] of
+    /// each): its reports with their places in the files moved, its import graph and walks, which
+    /// hold no place, and the other tables made again over `index` ([`Self::restored`]). None when
+    /// it was not judged, a rule's configuration is invalid, two files define the module of one
+    /// ([`ProjectIndex::shares_module`]), or a relocation lacks an offset a report holds.
     pub fn relocate(
         &self,
-        path: &Path,
-        relocation: &Relocation,
+        moved: &[(&Path, &Relocation)],
         config: &HekiConfig,
         kb: &EffectiveEcosystemKb,
         index: &ProjectIndex,
         selection: &RuleSelection,
         extras: &CheckExtras<'_>,
     ) -> Option<Self> {
-        (!index.shares_module(path)).then_some(())?;
-        let moved = |reports: &Result<FxHashMap<PathBuf, Vec<Diagnostic>>, RuleConfigError>| {
+        (!index.shares_module(moved.iter().map(|(path, _)| *path))).then_some(())?;
+        let relocated = |reports: &Result<FxHashMap<PathBuf, Vec<Diagnostic>>, RuleConfigError>| {
             let mut by_file = reports.as_ref().ok()?.clone();
             for d in by_file.values_mut().flatten() {
-                d.relocate(path, &|span| relocation.span(span))?;
+                for (path, relocation) in moved {
+                    d.relocate(path, &|span| relocation.span(span))?;
+                }
             }
             Some(by_file)
         };
         let reports = (self.kept.get()?.reports.iter())
-            .map(moved)
+            .map(relocated)
             .collect::<Option<_>>()?;
         let imports = Arc::clone(&self.imports);
         let state = Self {

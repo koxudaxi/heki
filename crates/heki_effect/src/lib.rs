@@ -23,6 +23,7 @@ pub mod attempts;
 pub mod cache_flow;
 mod callgraph;
 pub mod cancellation;
+mod changed_files;
 pub mod exc_classes;
 mod explainer;
 pub use callgraph::{HopGap, MustGap, SiteMust, call_cycle_parts, hands_instance, param_change_at};
@@ -48,6 +49,7 @@ pub mod handlers;
 pub mod held;
 pub mod imports;
 mod index_files;
+mod index_update;
 mod infer;
 mod invalidation;
 mod invokes;
@@ -103,9 +105,11 @@ pub use callgraph::write_sites::{
 pub use capacity::{
     Bound, Capacity, CapacityName, CapacityOf, CapacityWait, ParamOf, SiteQueues, WhileFull,
 };
+pub use changed_files::{FileNow, ModuleText, Redeclared};
 pub use contracts::{ContractClass, Contracts, OverrideRoles};
 pub use environment::{AccessKind, ExternalAccess};
 pub use index_files::{IndexFiles, analyze_declared_project};
+pub use index_update::IncrementalUpdate;
 pub use infer::{KeptTypes, NarrowedVals};
 pub use invalidation::{
     CallFlow, CoveredAfter, FlowWrite, FuncFlow, INITIALIZERS, Reach, Unannounced, UnmetWrite,
@@ -4616,50 +4620,6 @@ impl FileSummary {
         )
     }
 
-    /// How the places of the file's local facts ([`Self::local_view`]) went from those of
-    /// `old`, when the two are equal but for them ([`positions::relocation`]), the declaration
-    /// keys the summaries recorded as read left out ([`ProjectIndex::update_file`]). They are
-    /// compared one call site and one function's facts at a time: a module whose call sites
-    /// share what they hold would write far more tokens at once than it holds.
-    fn relocation_from(&self, old: &Self) -> Option<positions::Relocation> {
-        let FileSummary {
-            path,
-            module_name,
-            content_hash: _,
-            functions: _,
-            local_functions,
-            call_sites,
-            reference_sites,
-            decls,
-            decl_reads: _,
-            flows,
-            cache_flows,
-            external_accesses,
-            named_capacities,
-            opt_in_tables,
-        } = self;
-        let mut relocating = positions::Relocating::new(path);
-        relocating.part(&(&old.path, &old.module_name), &(path, module_name))?;
-        relocating.entries(&old.local_functions, local_functions)?;
-        relocating.items(&old.call_sites, call_sites)?;
-        relocating.items(&old.reference_sites, reference_sites)?;
-        relocating.part(&old.decls, decls)?;
-        relocating.entries(&old.flows, flows)?;
-        relocating.entries(&old.cache_flows, cache_flows)?;
-        relocating.entries(&old.external_accesses, external_accesses)?;
-        relocating.part(&old.named_capacities, named_capacities)?;
-        relocating.part(&old.opt_in_tables, opt_in_tables)?;
-        relocating.finish()
-    }
-
-    /// The final facts as the local ones, where propagation starts.
-    fn reset_final_facts(&mut self) {
-        self.functions = self.local_functions.clone();
-        if let Some(tables) = &mut self.opt_in_tables {
-            tables.fresh_returns.resolved = tables.fresh_returns.local.clone();
-        }
-    }
-
     /// The summary of a project file heki could not read or parse: a module that defines
     /// nothing heki knows ([`ModuleDecls::unread_module`]).
     pub fn unread(module: &UnreadModule) -> Self {
@@ -4683,92 +4643,6 @@ impl FileSummary {
                 .map(move |bc| (&site.caller, &bc.callee, site.span))
         })
     }
-}
-
-/// The final summaries of a file's functions ([`FileSummary::functions`]).
-type FinalSummaries = FxHashMap<FuncKey, Arc<EffectSummary>>;
-
-/// The final summaries of `old`'s functions with the places of the file moved as `relocation`
-/// says, and the functions whose places callers copy moved among them
-/// ([`EffectSummary::same_for_callers`]); `None` when one holds an offset of the file that
-/// `relocation` does not.
-fn moved_final_facts(
-    old: &FileSummary,
-    relocation: &positions::Relocation,
-) -> Option<(FinalSummaries, SmallSet<FuncKey>)> {
-    let path = &old.path;
-    let mut functions = FxHashMap::default();
-    let mut moved = SmallSet::new();
-    for (func, held) in &old.functions {
-        let summary = match positions::relocated(&**held, path, path, relocation)? {
-            Some(summary) => {
-                if !held.same_for_callers(&summary) {
-                    moved.insert(func.clone());
-                }
-                Arc::new(summary)
-            }
-            None => Arc::clone(held),
-        };
-        functions.insert(func.clone(), summary);
-    }
-    Some((functions, moved))
-}
-
-/// Early Cutoff also compares what class families read before propagation. The join over
-/// all overrides may stay the same when the reads on one subclass change.
-#[derive(Clone)]
-struct FinalFacts {
-    summary: Arc<EffectSummary>,
-    local: Arc<EffectSummary>,
-    fresh_return: Option<fresh::FreshReturn>,
-}
-
-impl FinalFacts {
-    /// What callers read of `file`'s `func` after propagation.
-    fn of(file: &FileSummary, func: &FuncKey) -> Option<Self> {
-        let tables = file.opt_in_tables.as_ref();
-        Some(Self {
-            summary: Arc::clone(file.functions.get(func)?),
-            local: Arc::clone(file.local_functions.get(func)?),
-            fresh_return: tables
-                .and_then(|t| t.fresh_returns.resolved.get(func))
-                .cloned(),
-        })
-    }
-
-    /// Location-insensitive equality ([`EffectSummary::same_facts`]).
-    fn same_facts(&self, other: &Self) -> bool {
-        self.summary.same_facts(&other.summary)
-            && self.fresh_return == other.fresh_return
-            && self.local.reads_self_attrs == other.local.reads_self_attrs
-            && self.local.item_read_self_attrs == other.local.item_read_self_attrs
-    }
-
-    /// [`Self::same_facts`] of what callers read ([`EffectSummary::same_facts_for_callers`]).
-    fn same_facts_for_callers(&self, other: &Self) -> bool {
-        self.summary.same_facts_for_callers(&other.summary)
-            && self.fresh_return == other.fresh_return
-    }
-}
-
-/// Result of an incremental file update (Early Cutoff indicator for `heki_lsp`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IncrementalUpdate {
-    /// True if any function's `EffectSummary` changed and callers need re-evaluation.
-    pub summary_changed: bool,
-    /// Functions (transitive callers) that depend on changed summaries.
-    pub affected_callers: Vec<FuncKey>,
-    /// The functions of the file (and of call cycles through it) whose facts changed or that
-    /// disappeared, and the callers whose facts changed with them, sorted.
-    pub changed: Vec<FuncKey>,
-    /// The file's import facts changed, wherever its sites are written
-    /// ([`imports::ModuleImports::same_facts`]), or it appeared or disappeared with some: the
-    /// import graph changed.
-    pub imports_changed: bool,
-    /// The file's facts are the ones the index held but for where they are in its text: where
-    /// each of their offsets went. The places other files' summaries copied from it moved with
-    /// them.
-    pub relocated: Option<positions::Relocation>,
 }
 
 /// A file of the project that heki could not read or parse, by the module it would define.
@@ -5154,7 +5028,7 @@ pub struct OptInFacts {
 /// The local summaries of every module of a project with `contracts`, recording what each read
 /// of the project declarations (`FileSummary::decl_reads`), for an index that incremental
 /// updates keep current, and both passes of the declarations they were made against, which
-/// [`ProjectIndex::reanalyze_module_cached`] keeps current: pass 1 is what an edit of an
+/// [`ProjectIndex::redeclare`] keeps current: pass 1 is what an edit of an
 /// unchanged module computes again. The summaries come in the order of `modules`, then one per
 /// `unread` module. `input` gives the analysis input of a module. Each module is dropped as soon
 /// as its summary is made, and [`ProjectIndex::build_with`] propagates the summaries without
@@ -5514,10 +5388,6 @@ impl ProjectIndex {
             .get(func)
     }
 
-    fn final_facts(&self, func: &FuncKey) -> Option<FinalFacts> {
-        FinalFacts::of(self.files.get(self.func_files.get(func)?)?, func)
-    }
-
     fn shared_summary(&self, func: &FuncKey) -> Option<&Arc<EffectSummary>> {
         self.files
             .get(self.func_files.get(func)?)?
@@ -5616,399 +5486,6 @@ impl ProjectIndex {
         scratch
     }
 
-    /// [`Self::reanalyze_module`] against cached project declarations (both passes, kept up
-    /// to date in place): the edit costs the size of the module unless its declarations
-    /// changed. Also returns what changed in the declarations (empty: nothing), which every
-    /// file whose summary or diagnostics read it depends on, and whether the module's pass 1
-    /// changed.
-    pub fn reanalyze_module_cached(
-        &mut self,
-        input: &ModuleInput<'_>,
-        kb: &EffectiveEcosystemKb,
-        soundness: Option<&EffectiveSoundnessKb>,
-        decls: &mut DeclPasses,
-    ) -> (IncrementalUpdate, DeclKeys, bool) {
-        let (changed, own, restructured) = if self.masked(input) {
-            (
-                DeclKeys::default(),
-                resolver::own_module_decls(input, kb, decls, true),
-                false,
-            )
-        } else {
-            let (changed, own, reads, restructured) =
-                resolver::update_module_decls(input, kb, decls);
-            (changed, (own, reads), restructured)
-        };
-        let file = self.summarize_against(input, kb, soundness, decls, own);
-        (self.update_file(file), changed, restructured)
-    }
-
-    /// The summary [`Self::reanalyze_module_cached`] would give `input` when the passes hold
-    /// the module's declarations already (a module whose text is unchanged, re-analyzed for
-    /// what its dependencies changed), computed without changing anything so that modules can
-    /// be summarized side by side; `None` when its declarations differ. It reads only the
-    /// passes and the modules of the index, not their summaries.
-    pub fn summarize_held(
-        &self,
-        input: &ModuleInput<'_>,
-        kb: &EffectiveEcosystemKb,
-        soundness: Option<&EffectiveSoundnessKb>,
-        decls: &DeclPasses,
-    ) -> Option<FileSummary> {
-        let own = if self.masked(input) {
-            resolver::own_module_decls(input, kb, decls, true)
-        } else {
-            resolver::held_module_decls(input, kb, decls)?
-        };
-        Some(self.summarize_against(input, kb, soundness, decls, own))
-    }
-
-    /// Another file owns the module name of `input`: its declarations stay the module's.
-    fn masked(&self, input: &ModuleInput<'_>) -> bool {
-        self.files.values().any(|f| {
-            f.module_name == input.module_name
-                && f.path != input.path
-                && module_precedence(&f.path) > module_precedence(&input.path)
-        })
-    }
-
-    fn summarize_against(
-        &self,
-        input: &ModuleInput<'_>,
-        kb: &EffectiveEcosystemKb,
-        soundness: Option<&EffectiveSoundnessKb>,
-        decls: &DeclPasses,
-        own: (Arc<ModuleDecls>, DeclKeys),
-    ) -> FileSummary {
-        summary::summarize_module(
-            input,
-            decls.completed(),
-            kb,
-            soundness,
-            own,
-            true,
-            self.contracts.as_deref(),
-            self.opt_in,
-        )
-    }
-
-    /// Update a single file's summary and report whether downstream callers are affected.
-    ///
-    /// `new_file` carries local facts (`local_functions`, `call_sites`); its
-    /// final summaries are recomputed here. Callers are re-propagated only when a final
-    /// summary of the file changed (location-insensitively) — **Early Cutoff**. When the file's
-    /// facts only moved with its text ([`IncrementalUpdate::relocated`]), the callers holding
-    /// their places take the new ones instead ([`positions::relocated`]).
-    ///
-    /// A file whose local facts are those the index holds changes nothing: the index already
-    /// holds what propagating them gives, and a re-analysis of a file for what another file
-    /// changed (its text unchanged) often finds them so. It returns at once, which matters
-    /// when the file shares a large call cycle that the propagation would walk again.
-    pub fn update_file(&mut self, mut new_file: FileSummary) -> IncrementalUpdate {
-        new_file.reset_final_facts();
-        let mut relocation = None;
-        if let Some(old) = self.files.get(&new_file.path) {
-            let mut local = old.clone();
-            local.reset_final_facts();
-            // The declaration keys a summary recorded as read are not facts of the file: they
-            // say which declaration changes make it summarize again, and the ones the new
-            // summary read replace the held ones.
-            local.decl_reads.clone_from(&new_file.decl_reads);
-            if local == new_file {
-                if let Some(held) = self.files.get_mut(&new_file.path) {
-                    held.decl_reads = new_file.decl_reads;
-                }
-                return IncrementalUpdate {
-                    summary_changed: false,
-                    affected_callers: Vec::new(),
-                    changed: Vec::new(),
-                    imports_changed: false,
-                    relocated: None,
-                };
-            }
-            relocation = new_file.relocation_from(&local);
-            // Facts that only moved: the final ones a full build derives from them are the held
-            // ones moved the same way, the file's own and the places of the file its callers
-            // copied. The capacities of queues are computed again only with the functions they
-            // reach.
-            let moved = (relocation.as_ref())
-                .filter(|_| !self.param_capacities.touched_by([old, &new_file]))
-                .and_then(|relocation| moved_final_facts(old, relocation));
-            if let (Some(relocation), Some((functions, moved))) = (&relocation, moved)
-                && (self.relocate_callers_of(&new_file.path, relocation, &moved)).is_some()
-            {
-                return self.install_moved(new_file, functions, relocation.clone());
-            }
-        }
-        let path = new_file.path.clone();
-        let old_file = self.files.remove(&path);
-        let old_imports = old_file.as_ref().and_then(|f| f.imports());
-        let imports_changed = match (old_imports, new_file.imports()) {
-            (Some(old), Some(new)) => !old.same_facts(new),
-            (old, new) => old.is_some() != new.is_some(),
-        };
-        let mut previous: FxHashMap<FuncKey, FinalFacts> = FxHashMap::default();
-        let mut owned_before: FxHashSet<FuncKey> = FxHashSet::default();
-        if let Some(old) = &old_file {
-            for k in old.functions.keys() {
-                if self.func_files.get(k) == Some(&path) {
-                    owned_before.insert(k.clone());
-                    previous.extend(FinalFacts::of(old, k).map(|facts| (k.clone(), facts)));
-                }
-            }
-            self.remove_file_links(old);
-        }
-        // What the callers decided before the edit: the recomputation below reports a function
-        // only when its flag differs from that.
-        for (func, s) in &mut new_file.functions {
-            if previous
-                .get(func)
-                .is_some_and(|old| old.summary.sync_driven_only)
-            {
-                Arc::make_mut(s).sync_driven_only = true;
-            }
-        }
-        self.add_file_links(&new_file);
-        let own: FxHashSet<FuncKey> = new_file
-            .local_functions
-            .keys()
-            .filter(|k| self.func_files.get(*k) == Some(&path))
-            .cloned()
-            .collect();
-        // `sync_driven_only` can only change for the file's functions and the callees of its
-        // old and new call sites.
-        let mut sync_candidates: FxHashSet<FuncKey> = own.clone();
-        for file in old_file.iter().chain(std::iter::once(&new_file)) {
-            sync_candidates.extend(file.local_functions.keys().cloned());
-            for (_, callee, _) in file.call_edges() {
-                sync_candidates.insert(callee.clone());
-            }
-        }
-        self.files.insert(path.clone(), new_file);
-        // A function the file stopped defining falls back to the highest-ranked other file
-        // defining it (a `.pyi` stub next to its `.py` implementation), as a full build links it.
-        for func in owned_before.iter().filter(|f| !own.contains(*f)) {
-            let fallback = self
-                .files
-                .values()
-                .filter(|f| f.local_functions.contains_key(func))
-                .map(|f| &f.path)
-                .max_by(|a, b| module_precedence(a).cmp(&module_precedence(b)));
-            if let Some(other) = fallback {
-                self.func_files.insert(func.clone(), other.clone());
-            }
-        }
-        let waiting = capacity::recapacitate(self, old_file.as_ref(), &path);
-        // Region 0: own functions, queue-capacity/escape-boundary seeds, and every function
-        // sharing a (cross-file) SCC with them, so cycles cannot keep stale effects alive.
-        let mut seeds: FxHashSet<FuncKey> = own.iter().chain(&waiting).cloned().collect();
-        seeds.extend(callgraph::write_sites::escaping_changed_callers(
-            self,
-            old_file.as_ref(),
-            &path,
-        ));
-        let mut region = callgraph::scc_closure(self, &seeds);
-        for func in &region {
-            if !own.contains(func)
-                && let Some(facts) = self.final_facts(func)
-            {
-                previous.insert(func.clone(), facts);
-            }
-        }
-        callgraph::reset_to_local(self, &region);
-        callgraph::propagate(self, &region);
-        let sync_changed = callgraph::recompute_sync_driven_for(self, &sync_candidates);
-
-        let mut changed: SmallSet<FuncKey> = SmallSet::new();
-        // Same facts, but positions callers copy (call chains, write sites) moved.
-        let mut moved: SmallSet<FuncKey> = SmallSet::new();
-        // Registration facts and local reads used by class families can change while
-        // every fact a caller propagates stays the same.
-        let mut own_only: SmallSet<FuncKey> = SmallSet::new();
-        for func in &region {
-            match (previous.get(func), self.final_facts(func)) {
-                (Some(old), Some(new)) if old.same_facts_for_callers(&new) => {
-                    if !old.same_facts(&new) {
-                        own_only.insert(func.clone());
-                    }
-                    if !old.summary.same_for_callers(&new.summary) {
-                        moved.insert(func.clone());
-                    }
-                }
-                _ => {
-                    changed.insert(func.clone());
-                }
-            }
-        }
-        for func in owned_before {
-            if !own.contains(&func) {
-                changed.insert(func);
-            }
-        }
-        changed.extend(sync_changed);
-        // A wait whose queue changed changes the reports at its own call even where the
-        // function blocks already for another reason (its summary unchanged).
-        changed.extend(waiting);
-
-        // Callers whose facts depend on changed summaries (Early Cutoff when there are none),
-        // then callers that only copy moved positions: their summaries are refreshed too, so
-        // the index keeps what a full build computes, but no caller's facts change.
-        let affected = self.callers_closure(&changed, &FxHashSet::default());
-        let excluded: FxHashSet<FuncKey> = changed.iter().chain(&affected).cloned().collect();
-        let relocated = self.callers_closure(&moved, &excluded);
-        let summary_changed = !changed.is_empty();
-        changed.extend(own_only);
-        let changed: Vec<FuncKey> = changed.into_iter().collect();
-        // Facts that moved with the text and changed in nothing else.
-        let relocation = relocation.filter(|_| changed.is_empty() && !imports_changed);
-        // The callers that only copy moved places take them where they went, which is what
-        // propagating them again gives: the region recomputed above holds them already.
-        if affected.is_empty()
-            && (relocated.is_empty()
-                || relocation.as_ref().is_some_and(|relocation| {
-                    self.relocate_callers(&path, relocation, &relocated, &region)
-                        .is_some()
-                }))
-        {
-            return IncrementalUpdate {
-                summary_changed,
-                affected_callers: Vec::new(),
-                changed,
-                imports_changed,
-                relocated: relocation,
-            };
-        }
-        // Whole SCCs, as a full build computes them: an edited function sharing one with a caller
-        // is recomputed with it, not taken as a finished callee (`Resolver::in_scc`).
-        let callers: FxHashSet<FuncKey> = affected.iter().chain(&relocated).cloned().collect();
-        region = callgraph::scc_closure(self, &callers);
-        let before: FxHashMap<FuncKey, FinalFacts> = affected
-            .iter()
-            .filter_map(|k| Some((k.clone(), self.final_facts(k)?)))
-            .collect();
-        callgraph::reset_to_local(self, &region);
-        callgraph::propagate(self, &region);
-        callgraph::recompute_sync_driven_for(self, &sync_candidates);
-        // The callers whose facts changed with them (a cached property whose helper now reads
-        // an attribute): the rules reading their summaries elsewhere see the change too.
-        let mut changed = changed;
-        changed.extend(
-            affected
-                .iter()
-                .filter(|k| {
-                    before
-                        .get(*k)
-                        .zip(self.final_facts(k))
-                        .is_none_or(|(old, new)| !old.same_facts(&new))
-                })
-                .cloned(),
-        );
-        changed.sort();
-        changed.dedup();
-        IncrementalUpdate {
-            summary_changed,
-            affected_callers: affected,
-            changed,
-            imports_changed,
-            relocated: relocation,
-        }
-    }
-
-    /// Move the places in the file at `path` that the final summaries of the callers of `moved`
-    /// in other files hold, as `relocation` says ([`Self::relocate_callers`]).
-    fn relocate_callers_of(
-        &mut self,
-        path: &Path,
-        relocation: &positions::Relocation,
-        moved: &SmallSet<FuncKey>,
-    ) -> Option<()> {
-        let callers: Vec<FuncKey> = (self.callers_closure(moved, &FxHashSet::default()))
-            .into_iter()
-            .filter(|k| self.func_files.get(k).is_none_or(|p| p.as_path() != path))
-            .collect();
-        self.relocate_callers(path, relocation, &callers, &FxHashSet::default())
-    }
-
-    /// Install `new_file`, whose local facts are the ones the index held but for where they are
-    /// in its text (`relocation`), with the held final facts moved (`functions`, and the
-    /// results of the file's functions every full build gives them alike).
-    fn install_moved(
-        &mut self,
-        mut new_file: FileSummary,
-        functions: FinalSummaries,
-        relocation: positions::Relocation,
-    ) -> IncrementalUpdate {
-        let held = (self.files.get(&new_file.path)).and_then(|f| f.opt_in_tables.as_ref());
-        if let (Some(tables), Some(held)) = (&mut new_file.opt_in_tables, held) {
-            tables.fresh_returns.resolved = held.fresh_returns.resolved.clone();
-        }
-        new_file.functions = functions;
-        // The call edges are the held ones: the links stay.
-        self.files.insert(new_file.path.clone(), new_file);
-        IncrementalUpdate {
-            summary_changed: false,
-            affected_callers: Vec::new(),
-            changed: Vec::new(),
-            imports_changed: false,
-            relocated: Some(relocation),
-        }
-    }
-
-    /// Move the places in `file` that the final summaries of `callers` (except those of
-    /// `fresh`, propagated from the file's new facts) hold, as `relocation` says. Nothing moves
-    /// when one holds an offset of the file that `relocation` does not.
-    fn relocate_callers(
-        &mut self,
-        file: &Path,
-        relocation: &positions::Relocation,
-        callers: &[FuncKey],
-        fresh: &FxHashSet<FuncKey>,
-    ) -> Option<()> {
-        let held = (callers.iter().filter(|k| !fresh.contains(*k))).filter_map(|k| {
-            let holder = self.func_files.get(k)?;
-            Some((k, holder, self.files.get(holder)?.functions.get(k)?))
-        });
-        let mut moved = Vec::new();
-        for (k, holder, summary) in held {
-            if let Some(summary) = positions::relocated(&**summary, holder, file, relocation)? {
-                moved.push((holder.clone(), k.clone(), Arc::new(summary)));
-            }
-        }
-        for (holder, k, summary) in moved {
-            if let Some(f) = self.files.get_mut(&holder) {
-                f.functions.insert(k, summary);
-            }
-        }
-        Some(())
-    }
-
-    /// Transitive callers of `roots` on the reverse call graph, breadth first (sorted per
-    /// level), without `roots` and `excluded`.
-    fn callers_closure(
-        &self,
-        roots: &SmallSet<FuncKey>,
-        excluded: &FxHashSet<FuncKey>,
-    ) -> Vec<FuncKey> {
-        let mut visited: FxHashSet<FuncKey> = roots.iter().chain(excluded).cloned().collect();
-        let mut queue: std::collections::VecDeque<FuncKey> = roots.iter().cloned().collect();
-        let mut out = Vec::new();
-        while let Some(cur) = queue.pop_front() {
-            let mut callers: Vec<&FuncKey> = self
-                .reverse_call_graph
-                .get(&cur)
-                .map(|s| s.iter().collect())
-                .unwrap_or_default();
-            callers.sort();
-            for caller in callers {
-                if visited.insert(caller.clone()) {
-                    out.push(caller.clone());
-                    queue.push_back(caller.clone());
-                }
-            }
-        }
-        out
-    }
-
     /// Defining file of a summarized function.
     pub fn file_of(&self, func: &FuncKey) -> Option<&Path> {
         self.func_files.get(func).map(PathBuf::as_path)
@@ -6070,56 +5547,10 @@ impl ProjectIndex {
         })
     }
 
-    /// Drop a deleted file: its functions disappear and their callers are re-propagated (the
-    /// update of an empty module, so Early Cutoff and `affected_callers` work as for edits;
-    /// an unknown path changes nothing).
-    pub fn remove_file(&mut self, path: &Path) -> IncrementalUpdate {
-        let empty = FileSummary {
-            path: path.to_path_buf(),
-            ..FileSummary::default()
-        };
-        let update = self.update_file(empty);
-        self.files.remove(path);
-        update
-    }
-
     pub(crate) fn all_functions(&self) -> impl Iterator<Item = FuncKey> + '_ {
         self.files
             .values()
             .flat_map(|f| f.local_functions.keys().cloned())
-    }
-
-    fn add_file_links(&mut self, file: &FileSummary) {
-        for func in file.local_functions.keys() {
-            let owned_elsewhere = self.func_files.get(func).is_some_and(|p| {
-                p != &file.path && module_precedence(p) > module_precedence(&file.path)
-            });
-            if !owned_elsewhere {
-                self.func_files.insert(func.clone(), file.path.clone());
-            }
-        }
-        for (caller, callee, _) in file.call_edges() {
-            self.reverse_call_graph
-                .entry(callee.clone())
-                .or_default()
-                .insert(caller.clone());
-        }
-    }
-
-    fn remove_file_links(&mut self, file: &FileSummary) {
-        for func in file.local_functions.keys() {
-            if self.func_files.get(func) == Some(&file.path) {
-                self.func_files.remove(func);
-            }
-        }
-        for (caller, callee, _) in file.call_edges() {
-            if let Some(set) = self.reverse_call_graph.get_mut(callee) {
-                set.remove(caller);
-                if set.is_empty() {
-                    self.reverse_call_graph.remove(callee);
-                }
-            }
-        }
     }
 }
 
