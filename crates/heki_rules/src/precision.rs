@@ -331,6 +331,7 @@ const CERTIFIED_HARM: &[(&str, [u32; 4], [u32; 4])] = &[
 /// report stays heuristic until the rule is certified and promoted.
 pub const AWAITING_CERTIFICATION: &[&str] = &[
     "EFF119", "DATA102", "DATA103", "DATA104", "MUT121", "IMP105", "IMP106", "EFF125", "DATA105",
+    "MUT106",
 ];
 
 /// The real bugs a rule with fewer than 10 exact reports found, as the number of bugs two

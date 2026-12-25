@@ -265,13 +265,20 @@ impl ReadKinds {
         }
     }
 
-    /// The kinds of read of an argument the library call `symbol` only reads: what its
-    /// `[[invokes]]` entry names for the argument at `position`, every kind without an entry.
-    pub(crate) fn of_library_call(kb: &EffectiveEcosystemKb, symbol: &str, position: u8) -> Self {
+    /// The kinds of read of an argument the library call `symbol` of `args` arguments by
+    /// position only reads: what its `[[invokes]]` entry names for the argument at `position`,
+    /// every kind without an entry.
+    pub(crate) fn of_library_call(
+        kb: &EffectiveEcosystemKb,
+        symbol: &str,
+        position: u8,
+        args: usize,
+    ) -> Self {
         let Some(entry) = kb.invoked(symbol) else {
             return Self::ALL;
         };
-        let named = (entry.values.iter()).filter(|v| v.names(Some(position), None));
+        let named =
+            (entry.values.iter()).filter(|v| v.names(Some(position), None) && v.holds_for(args));
         // `"*"` (an attribute the call is handed the name of) and calling the value are no kind:
         // every one.
         let mut kinds = Self::NONE;

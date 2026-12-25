@@ -16,7 +16,7 @@ mod missing;
 mod patterns;
 mod shared_walk;
 mod sites;
-mod tier;
+pub(crate) mod tier;
 
 pub use circular::circular_failure_files;
 pub(crate) use circular::imp102;

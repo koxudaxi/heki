@@ -146,11 +146,6 @@ KNOWN_OVER: dict[tuple[str, str], str] = {
         for p in PLACED
     },
     **{
-        ("one_iterator_many_loops", p): "MUT106 walks the blocks between every pair of loops "
-        "consuming the iterator"
-        for p in PLACED
-    },
-    **{
         ("doubled_zips", p): "the size of a `zip` asks both arguments without keeping answers: "
         "2^16 questions per loop (`FnIndex::iter_bound_depth`)"
         for p in PLACED

@@ -427,7 +427,7 @@ impl<'a> Extractor<'a> {
         let offset = self.library_offset(call);
         let invoked = |j: usize| {
             u8::try_from(j).map_or(ReadKinds::ALL, |j| {
-                ReadKinds::of_library_call(self.cx.kb, symbol, j)
+                ReadKinds::of_library_call(self.cx.kb, symbol, j, call.args.len())
             })
         };
         let mut held = None;

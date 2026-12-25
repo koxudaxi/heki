@@ -63,7 +63,7 @@ pub(super) fn passed_on<'c>(
     after: Option<usize>,
 ) -> (&'c [(Option<String>, VarId)], Option<u8>) {
     if let Some(kept) = kept {
-        return (&kept.kwargs, (!kept.known).then_some(0));
+        return (&kept.kwargs, kept.star_from);
     }
     let forwards = (worker.and_then(|e| e.result_of)).is_some_and(|r| r.keywords);
     let star_from = match after {

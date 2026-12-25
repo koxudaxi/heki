@@ -7,9 +7,8 @@ computes the same split from the duration table of its configuration, so no test
 twice. There is one table per configuration in `scripts/ci_test_durations/`, because the same test
 takes a different time on each platform and at each optimization level:
 
-- `linux-coverage`, `macos-pull-request`, `macos-full`, `windows-pull-request`, `windows-full`
-  (a pull request builds macOS and Windows at a lower level and leaves `lsp_oracle` out; every
-  other run is `full`).
+- `linux-coverage`, `macos-full`, `windows-pull-request`, `windows-full` (a pull request builds
+  Windows at a lower level and leaves `lsp_oracle` out; every other run is `full`).
 
 The split:
 

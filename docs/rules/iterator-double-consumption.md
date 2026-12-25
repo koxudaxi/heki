@@ -60,17 +60,48 @@ It does not report:
 
 ## What a report states
 
-A report states that a single-pass iterator is consumed a second time after a full first pass, so
-the second pass sees no items.
+A report states that a single-pass iterator is passed over a second time after a full first pass,
+so the second pass gets no items of it. A heuristic report states the same with some premise below
+open. The message says that the pass "sees no items", or, where the pass may take items of
+something else too (`chain(it, rows)`, a project function), that it "gets no items from it".
 
 Its premises:
 
-- **Single-pass**: the value is one of the iterators listed above. Established from its construction
-  or annotation.
-- **Full first pass**: the first consumption exhausts it. Established: partial passes (`break`,
-  `any` / `all`, `next()`) do not count.
-- **Second pass after it**: the second consumption is reachable from the first. Open: reachable
-  means some path of the control flow, which the code may never take.
+- **Single-pass**: both passes go over one iterator, and it gives no item after its end. Established
+  for generator expressions, project generator functions, `chain`, `zip_longest`, `heapq.merge`,
+  `product`, `permutations` and `combinations`, and for `iter`, `map`, `filter`, `zip`, `enumerate`
+  and `reversed` over builtin containers or over such iterators. Open for every other iterator: an
+  iterator annotation alone, one over any other object (`map(str, file)` gives the lines again after
+  `file.seek(0)`), `iter(f, sentinel)`, a call with a `*` argument, a `map` or `filter` whose
+  function may raise `StopIteration`, and any iterator in the body of a module, whose names a
+  function may bind again (`may-give-items-again`).
+- **Full first pass**: the first pass ends only where the iterator does. Established for a `for`
+  loop that nothing leaves, a comprehension, an unpacking, and `list`, `tuple`, `set`, `frozenset`,
+  `dict`, `Counter`, `sum`, `sorted`, `min`, `max`, `str.join` and `list.extend` of the iterator
+  alone, also through `iter`, `map`, `filter`, `zip`, `enumerate` and `chain`. Open for every other
+  call: a project function, `{1}.intersection(it)`, `heapq.nlargest(n, it)`, `zip(it, rows)`, and
+  for a generator expression over the iterator, which may have been closed (`may-end-early`).
+  `map` and `filter` count where their function is `str`, `repr`, `int`, `float`, `bool` or `None`,
+  and the items are builtin values (those of a `range`, a string, or bytes): the methods of any
+  other item may raise `StopIteration`, which ends the pass.
+- **On every path**: every path to the second pass runs the first one to its end. Open past a
+  branch, a loop that may run no time, a handler that takes an exception out of the first pass, or a
+  `break`, `return`, or `raise` that leaves the loop repeating the pass, or a call made in that loop
+  that heki does not know to return, as `sys.exit(1)` and every call but those of builtins and their
+  methods. Open too for a second pass in a `finally` block with several ways into it
+  (`not-on-every-path`).
+- **Every iteration**: for a pass repeated by a loop, each iteration that completes runs it. Open
+  where a branch or a `continue` skips it (`not-every-iteration`).
+- **Nothing else taken**: the second pass takes the items of this iterator alone. Established for
+  the same calls, and `any` and `all`. Open for every other: `chain(it, rows)`, `{4}.union(it)`,
+  `dict(it, key=4)`, `sum(it, start=[4])`, a project function, a generator expression over the
+  iterator, which may have begun and hold items (`takes-other-items`).
+- **Every implementation**: a call that makes the iterator runs a generator function in every
+  implementation it can reach. Open where heki does not know them all, or one is no plain generator
+  function.
+
+Not part of the claim: whether the second pass was meant to see items. A second pass that checks
+that nothing is left (`assert list(it) == []`) is reported too.
 
 ## Why is this bad?
 The second pass silently gets an empty iterator: totals become zero, a second report is empty,
@@ -96,6 +127,11 @@ def summarize(lines: list[str]) -> tuple[int, list[str]]:
 
 ## Fix safety
 No automatic fix.
+
+## Known limitations
+- Every report is heuristic in this release, also with every premise established. `heki
+  dump-open-premises --select MUT106` lists what each report leaves open.
+- Two passes on the two sides of a branch, each before the reported one, leave **On every path** open.
 
 ## Options
 - `lint.extend-select = ["MUT106"]` (or `--extend-select MUT106`) enables the rule. It is
