@@ -33,7 +33,6 @@ from .sandbox import Limits, Running, Sandbox, StoppedError
 from .tasks import FOLDER, Day, Task, Work, days
 
 HERE = Path(__file__).parent
-ONE_TICKET = "one ticket"
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,6 +63,10 @@ class Run:
     @property
     def id(self) -> str:
         return f"{self.task.name}-{self.condition}-{self.agent.name}-{self.repeat}"
+
+    @property
+    def tickets(self) -> list[str]:
+        return [ticket.name for ticket in self.task.tickets]
 
 
 def agents(path: Path = HERE / "agents.toml") -> dict[str, Agent]:
@@ -123,7 +126,7 @@ class Harness:
     limits: Limits
     may_pay: bool = False
     tasks: Path = FOLDER
-    sessions: str = ONE_TICKET
+    sessions: str = records.ONE_TICKET
     _digests: dict[Path, str] = field(default_factory=dict, compare=False)
     _first: dict[tuple[str, str], str] = field(default_factory=dict, compare=False)
 
@@ -146,6 +149,7 @@ class Harness:
         if any(run.agent.hosts for run in runs) or any(map(records.is_paid, there)):
             for agent in {run.agent.name: run.agent for run in runs}.values():
                 self._refuse_mixture(there, agent)
+            self._refuse_other_tickets(runs)
         waiting = [run for run in runs if self._is_open(run, again)]
         return _each(self._run, waiting, jobs, self.sandbox.running)
 
@@ -192,7 +196,8 @@ class Harness:
         return self.grade(run.task, record)
 
     def _is_played(self, run: Run, record: Record) -> bool:
-        return bool(record.get("played_with") == self._inputs(run.agent))
+        same = record.get("played_with") == self._inputs(run.agent)
+        return same and record["tickets"] == run.tickets
 
     def _refuse_mixture(self, there: Sequence[Record], agent: Agent) -> None:
         """Where money was or will be paid, a folder holds one measurement. So a run with other
@@ -207,6 +212,17 @@ class Harness:
                 f"the runs in {self.results} had another {', '.join(differing)}: name another "
                 "folder with --results"
             )
+
+    def _refuse_other_tickets(self, runs: Iterable[Run]) -> None:
+        """The number of a session does not tell its tickets, which may have been dealt out
+        another way when somebody paid for it."""
+        for run in runs:
+            record = records.read(self.results / run.id)
+            if record and records.is_paid(record) and record["tickets"] != run.tickets:
+                raise OtherInputsError(
+                    f"{run.id} in {self.results} had other tickets: name another folder with "
+                    "--results"
+                )
 
     def _inputs(self, agent: Agent) -> dict[str, str]:
         """What a run of an agent depends on. A run without a model costs nothing and is there to
@@ -269,7 +285,7 @@ class Harness:
         record = {
             "run": run.id,
             "task": run.task.name,
-            "tickets": [ticket.name for ticket in run.task.tickets],
+            "tickets": run.tickets,
             "condition": run.condition,
             "agent": run.agent.name,
             "repeat": run.repeat,
@@ -420,13 +436,14 @@ class Harness:
 def _work(record: Record, tasks: Mapping[str, Task]) -> Work:
     """What the agent of a run was given to do."""
     tickets = tuple(tasks[name] for name in record["tickets"])
-    return tickets[0] if len(tickets) == 1 else Day(record["task"], tickets)
+    is_day = record["task"] not in record["tickets"]
+    return Day(record["task"], tickets) if is_day else tickets[0]
 
 
 def _classification(task: Work) -> dict[str, Any]:
     """What the traps of a run count as."""
     found: dict[str, Any] = {"control": task.is_control, "heki": list(task.heki)}
-    if len(task.tickets) > 1:
+    if isinstance(task, Day):
         found["tickets"] = {ticket.name: _classification(ticket) for ticket in task.tickets}
     return found
 

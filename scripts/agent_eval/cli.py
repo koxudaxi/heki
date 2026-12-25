@@ -13,7 +13,7 @@ from pathlib import Path
 from types import FrameType
 
 from . import comparison, overlay, records, tasks, validation
-from .harness import ONE_TICKET, Agent, Harness, UnfinishedError, agents, schedule
+from .harness import Agent, Harness, UnfinishedError, agents, schedule
 from .identity import OtherInputsError
 from .prepared import REPOSITORY, BusyError, alone, is_ready, load_sandbox, prepare
 from .records import Record
@@ -167,7 +167,7 @@ def _at_least_one(text: str) -> int:
 def _dealt(options: argparse.Namespace) -> str:
     """How the tickets are dealt out to the sessions, which has to be the same for all of them."""
     if options.tickets == 1:
-        return ONE_TICKET
+        return records.ONE_TICKET
     names = ", ".join(task.name for task in tasks.load(options.task))
     return f"up to {options.tickets} tickets of {names}"
 

@@ -769,6 +769,39 @@ def test_every_ticket_of_a_session_has_a_grade(day: tuple[Harness, tasks.Day]) -
     assert [run for run in runs if others.graded(run)] == []
 
 
+def test_a_session_of_one_ticket_is_still_a_session(day: tuple[Harness, tasks.Day]) -> None:
+    harness, work = day
+    small = replace(work, tickets=work.tickets[:1])
+    [record] = harness.run_all([Run(small, "A", agents()["wrong"], 1)])
+    assert validation.problems(record, small) == []
+    assert (
+        list(record["grade"]["tickets"]) == list(record["classification"]["tickets"]) == ["small"]
+    )
+    assert [ticket["task"] for ticket in comparison.by_ticket(record)] == ["small"]
+    [again] = harness.grade_all(small.tickets)
+    assert again["grade"] == record["grade"]
+
+
+def test_a_session_with_other_tickets_is_another_run(
+    day: tuple[Harness, tasks.Day], counted: Counted
+) -> None:
+    (harness, work), (agent, started) = day, counted
+    turned = replace(work, tickets=work.tickets[::-1])
+    free = [Run(one, "A", agents()["right"], 1) for one in (work, turned)]
+    list(harness.run_all(free[:1]))
+    assert harness.graded(free[0])
+    assert not harness.graded(free[1])
+    [record] = harness.run_all(free[1:])
+    assert record["tickets"] == ["other", "small"]
+    paying = replace(harness, may_pay=True, results=harness.results.with_name("paid"))
+    paid = [Run(one, "A", replace(agent, hosts=HOSTS), 1) for one in (work, turned)]
+    list(paying.run_all(paid[:1]))
+    for again in (False, True):
+        with pytest.raises(OtherInputsError, match="day-1-1-A-counted-1 in .* had other tickets"):
+            paying.run_all(paid[1:], again=again)
+    assert started.read_text().split() == ["x"]
+
+
 def test_a_fault_of_no_ticket_is_told_apart(day: tuple[Harness, tasks.Day]) -> None:
     harness, work = day
     small, other = work.tickets
@@ -836,6 +869,20 @@ def measured(**changes: object) -> dict[str, object]:
         "played_with": dict.fromkeys((*identity.MEASUREMENT, "agent"), "1"),
         "graded_with": dict.fromkeys(identity.GRADERS, "1"),
     } | changes
+
+
+def test_records_from_before_there_were_sessions_have_one_ticket(tmp_path: Path) -> None:
+    before = measured()
+    del before["played_with"]["sessions"]
+    for condition in "AB":
+        (tmp_path / condition).mkdir()
+        records.write(tmp_path / condition, before | {"run": condition, "condition": condition})
+    there = records.load(tmp_path)
+    assert [records.tickets(record) for record in there] == [{"trap"}, {"trap"}]
+    assert "| trap | 1/1 | 1/1 | 0/1 | 0/1 |" in comparison.report(there)
+    of_several = measured(played_with=measured()["played_with"] | {"sessions": "up to 6"})
+    with pytest.raises(OtherInputsError, match="They differ in: sessions$"):
+        comparison.report([*there, of_several])
 
 
 def test_runs_that_do_not_belong_together_have_no_report() -> None:

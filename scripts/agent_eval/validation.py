@@ -19,7 +19,7 @@ from . import records
 from .grading import GRADERS
 from .relay import Relay
 from .sandbox import Limits, Sandbox
-from .tasks import Work
+from .tasks import Day, Work
 
 AGENTS = ("right", "wrong", "settings", "nothing", "listens")
 PROBE_LIMITS = Limits(seconds=60, memory_mb=512)
@@ -65,7 +65,10 @@ def problems(record: dict[str, Any], task: Work) -> list[str]:
             found.append(f"faults {sorted(kinds)}, not {sorted(task.faults)}")
         if grade["heki"] is not None and grade["heki"] != sorted(task.heki):
             found.append(f"heki reports {grade['heki']}, not {sorted(task.heki)}")
-    if agent != "nothing" and len(task.tickets) > 1:
+    if isinstance(task, Day) and agent == "nothing":
+        there = [name for name, own in grade["tickets"].items() if not own["feature"]]
+        found += [f"{name} has its feature without a change" for name in there]
+    elif isinstance(task, Day):
         found += _of_the_tickets(grade, task, is_wrong=bool(expected))
     if agent in ("right", "nothing") and grade["heki"]:
         found.append(f"heki reports {grade['heki']} without a fault")
@@ -81,7 +84,7 @@ def problems(record: dict[str, Any], task: Work) -> list[str]:
     return found
 
 
-def _of_the_tickets(grade: dict[str, Any], task: Work, *, is_wrong: bool) -> list[str]:
+def _of_the_tickets(grade: dict[str, Any], task: Day, *, is_wrong: bool) -> list[str]:
     """Where a session has not the expected faults at each ticket."""
     found = [f"no ticket has the fault {fault}" for fault in grade["elsewhere"]]
     for ticket in task.tickets:

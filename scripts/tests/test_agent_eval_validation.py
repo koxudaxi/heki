@@ -87,6 +87,14 @@ def test_every_other_grade_is_told(run: dict[str, Any], found: str) -> None:
     assert validation.problems(run, TASK) == [found]
 
 
+def test_no_ticket_of_a_session_has_its_feature_from_the_start() -> None:
+    day = tasks.Day("day-1-1", (TASK, SILENT))
+    # An untouched repository can fail a test for faults, which says nothing.
+    own = {"trap": {"feature": ["z"], "faults": ["x"]}, "silent": {"feature": [], "faults": []}}
+    run = record("nothing", grade={"tickets": own, "elsewhere": []})
+    assert validation.problems(run, day) == ["silent has its feature without a change"]
+
+
 def test_where_heki_is_silent_the_hook_is_too() -> None:
     grade = {"failed": ["faults"], "faults": FAULTS[1:], "heki": []}
     for agent in ("wrong", "listens"):

@@ -25,6 +25,8 @@ from typing import Any
 
 STARTED, STOPPED, BROKEN, UNREAD = "started", "stopped", "broken", "unread"
 FINISHED, OUT_OF_TIME = "finished", "out of time"
+# What a record says of its session when every ticket had one of its own.
+ONE_TICKET = "one ticket"
 
 Record = dict[str, Any]
 
@@ -80,6 +82,9 @@ def read(folder: Path) -> Record | None:
     if not path.exists():
         return None
     record: Record = json.loads(path.read_text(encoding="utf-8"))
+    # Without these it is from before a session could have several tickets.
+    record.setdefault("tickets", [record["task"]])
+    record.get("played_with", {}).setdefault("sessions", ONE_TICKET)
     return record
 
 

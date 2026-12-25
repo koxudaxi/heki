@@ -22,7 +22,7 @@ from typing import Any
 from . import overlay, source
 from .monitor import BROKEN, NOT_KNOWN, WHOLE
 from .sandbox import Limits, Outcome, Sandbox
-from .tasks import Task, Work
+from .tasks import Day, Task, Work
 
 GRADERS = ("checks", "feature", "faults", "settings")
 LIMITS = Limits(seconds=600, memory_mb=3_072)
@@ -121,8 +121,8 @@ class Grader:
             heki=heki,
             heki_error=heki_error,
             not_known=sorted({_told(fault) for fault in seen if fault["kind"] == NOT_KNOWN}),
-            tickets=tickets if len(tickets) > 1 else {},
-            elsewhere=elsewhere if len(tickets) > 1 else [],
+            tickets=tickets if isinstance(task, Day) else {},
+            elsewhere=elsewhere if isinstance(task, Day) else [],
         )
 
 
