@@ -26237,6 +26237,59 @@ fn lsp_diagnostics_equal_a_full_check_through_builders_of_a_library_base() {
     s.lsp.stop(true);
 }
 
+// ----------------------------------------------------- models a pool builds (session)
+
+// A model whose class a helper of another module hands to a pool: its validators run there, for a
+// contract on what they do, and no code calls them, for a contract on their callers, until the
+// helper hands over the validator itself.
+const POOL_CONFIG: &str = "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"EFF201\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"net\"\nscopes = [\"pkg.core.reads\"]\nforbid-calls = [\"requests.get\"]\n\n[[tool.heki.effect-boundaries]]\nname = \"private\"\nscopes = [\"pkg.core.calls\"]\nforbid-calls = [\"pkg.models.User._check\"]\n";
+const POOL_MODEL: &str = "import requests\nfrom pydantic import BaseModel, field_validator\n\n\nclass User(BaseModel):\n    email: str = \"\"\n\n    @field_validator(\"email\")\n    @classmethod\n    def _check(cls, value: str) -> str:\n        requests.get(value)\n        return value\n";
+const POOL_BUILDS: &str = "from concurrent.futures import ThreadPoolExecutor\n\nfrom pkg.models import User\n\n\ndef run(pool: ThreadPoolExecutor, row):\n    return pool.submit(User, email=row)\n";
+const POOL_CORE: &str = "from pkg.helper import run\n\n\ndef reads(pool, row):\n    return run(pool, row)\n\n\ndef calls(pool, row):\n    return run(pool, row)\n";
+
+#[test]
+fn lsp_diagnostics_equal_a_full_check_through_a_model_a_pool_builds() {
+    let files = vec![
+        ("pkg/__init__.py", String::new()),
+        ("pkg/models.py", POOL_MODEL.to_owned()),
+        ("pkg/helper.py", POOL_BUILDS.to_owned()),
+        ("pkg/core.py", POOL_CORE.to_owned()),
+    ];
+    let s = Session::start_with("lsp_oracle_pool_models", POOL_CONFIG, files, false);
+    let runs: Reported = &[(5, "EFF201")];
+    let both: Reported = &[(5, "EFF201"), (9, "EFF201")];
+    let steps = [
+        Step::new("initial index", Vec::new()).reported("pkg/core.py", runs),
+        Step::new(
+            "the helper hands the pool the validator by name",
+            vec![save(
+                "pkg/helper.py",
+                &POOL_BUILDS.replace("submit(User, email=row)", "submit(User._check, row)"),
+            )],
+        )
+        .reported("pkg/core.py", both),
+        Step::new(
+            "it hands over the class again",
+            vec![save("pkg/helper.py", POOL_BUILDS)],
+        )
+        .reported("pkg/core.py", runs),
+        Step::new(
+            "the method validates nothing any more",
+            vec![save(
+                "pkg/models.py",
+                &POOL_MODEL.replace("    @field_validator(\"email\")\n", ""),
+            )],
+        )
+        .reported("pkg/core.py", &[]),
+        Step::new(
+            "it validates again",
+            vec![save("pkg/models.py", POOL_MODEL)],
+        )
+        .reported("pkg/core.py", runs),
+    ];
+    run_steps(s, &steps);
+}
+
 // ------------------------------------------- accesses through protocols a contract names
 
 const PROTOCOL_CONFIG: &str = r#"[project]

@@ -3,10 +3,14 @@
 //! (`User(email=...)`) runs or one of a class method that validates an input
 //! (`User.model_validate(data)`).
 
-use super::{Call, Callee, Extractor, Targets};
+use super::{Call, Callee, Extractor, HeldKeywords, Passed, Targets};
 use crate::resolver::{FirstParam, MODEL_BASES, Val, Validator};
 use crate::{ArgOrigin, BoundCallee, CallSite, CallTarget, NewArg, NewCond, NewKind, Runner};
+use heki_ast::Span;
 use heki_ir::{InstKind, VarId};
+
+/// The calls the construction of an instance makes, and the validators it runs.
+pub(super) type Construction<'c> = (Vec<(Callee, Call<'c>)>, Vec<(CallTarget, Targets)>);
 
 /// The call `site` as one of a validator, which pydantic makes.
 pub(super) fn run(site: CallSite) -> CallSite {
@@ -70,6 +74,43 @@ impl Extractor<'_> {
         let mut calls = self.calls_of_new(class, &construction);
         calls.push((self.callable_callee(target).0, construction));
         calls
+    }
+
+    /// What building an instance runs besides an `__init__` where an API calls `callable`, which
+    /// resolves to `callee`, passing `passed`: a class, or a class method of a model.
+    pub(super) fn handed_construction<'c>(
+        &self,
+        (callable, callee): (VarId, &Callee),
+        passed: Passed<'c>,
+        span: Span,
+    ) -> Construction<'c> {
+        if !self.opt_in.callbacks {
+            return Construction::default();
+        }
+        // What `*` unpacks binds no parameter heki knows.
+        let known =
+            (passed.star_from).map_or(passed.args.len(), |s| passed.args.len().min(usize::from(s)));
+        let call = Call {
+            dst: None,
+            value: Some(callable),
+            recv: None,
+            recv_var: passed.recv,
+            args: &passed.args[..known],
+            kwargs: passed.kwargs,
+            star_from: passed.star_from,
+            args_at: None,
+            is_awaited: false,
+            recv_is_self: false,
+            constructs: self.class_called(callable),
+            per_item: None,
+            held: HeldKeywords::NONE,
+            span,
+            member: None,
+            method: None,
+        };
+        let new = (call.constructs.as_deref()).map(|class| self.calls_of_new(class, &call));
+        let validators = self.validators_of(callee, &call);
+        (new.unwrap_or_default(), validators)
     }
 
     /// The validators the call of `callee`, a library function or a project `__init__`, may run

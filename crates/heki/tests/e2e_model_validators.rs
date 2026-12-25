@@ -442,6 +442,143 @@ def named(pool: ThreadPoolExecutor, rows):
     );
 }
 
+/// An API that is handed the class, or a class method that validates, builds the model: a contract
+/// sees what the validators, a `__new__` and a metaclass do there. A coroutine nothing awaits
+/// builds none.
+#[test]
+fn a_contract_follows_the_model_an_api_is_handed_to_build() {
+    let models = r#"import requests
+from pydantic import BaseModel, field_validator
+
+
+class User(BaseModel):
+    email: str = ""
+
+    def __init__(self, email: str) -> None:
+        super().__init__(email=email)
+
+    @field_validator("email")
+    @classmethod
+    def _check(cls, value: str) -> str:
+        requests.get("https://example.com/" + value)
+        return value
+
+
+class Plain(BaseModel):
+    email: str = ""
+
+    @field_validator("email")
+    @classmethod
+    def _check(cls, value: str) -> str:
+        requests.get("https://example.com/" + value)
+        return value
+
+
+class Quiet(BaseModel):
+    email: str = ""
+
+
+class Made:
+    def __new__(cls, value):
+        requests.get("https://example.com/" + value)
+        return super().__new__(cls)
+
+
+class Asking(type):
+    def __call__(cls, value):
+        requests.get("https://example.com/" + value)
+        return super().__call__(value)
+
+
+class Asked(metaclass=Asking):
+    def __init__(self, value):
+        self.value = value
+"#;
+    let core = r#"import asyncio
+import threading
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+
+from app.models import Asked, Made, Plain, Quiet, User
+
+
+def submitted(pool: ThreadPoolExecutor, row):
+    return pool.submit(User, row)  # reaches
+
+
+def submitted_by_keyword(pool: ThreadPoolExecutor, row):
+    return pool.submit(Plain, email=row)  # reaches
+
+
+def submitted_unpacked(pool: ThreadPoolExecutor, row):
+    return pool.submit(Made, *row)  # reaches
+
+
+def in_a_process(pool: ProcessPoolExecutor, row):
+    return pool.submit(User, row)  # reaches
+
+
+async def on_a_thread(row):
+    return await asyncio.to_thread(User, row)  # reaches
+
+
+async def in_an_executor(loop: asyncio.AbstractEventLoop, row):
+    return await loop.run_in_executor(None, User, row)  # reaches
+
+
+async def from_a_text(text):
+    return await asyncio.to_thread(Plain.model_validate_json, text)  # reaches
+
+
+def each_from_a_dict(pool: ThreadPoolExecutor, rows):
+    return list(pool.map(Plain.model_validate, rows))  # reaches
+
+
+def started(row):
+    threading.Thread(target=Plain, kwargs={"email": row}).start()  # reaches
+
+
+def soon(loop: asyncio.AbstractEventLoop, row):
+    loop.call_soon(User, row)  # reaches
+
+
+def made(pool: ThreadPoolExecutor, row):
+    return pool.submit(Made, row)  # reaches
+
+
+def asked(pool: ThreadPoolExecutor, row):
+    return pool.submit(Asked, row)  # reaches
+
+
+async def never_awaited(row):
+    asyncio.to_thread(User, row)
+
+
+def quiet(pool: ThreadPoolExecutor, row):
+    return pool.submit(Quiet, email=row)
+"#;
+    let p = Project::new("validators_handed_to_an_api");
+    p.write("app/__init__.py", "")
+        .write("app/models.py", models)
+        .write("app/core.py", core)
+        .write(
+            "heki.toml",
+            "[lint]\nselect = [\"EFF101\"]\n\n[[effect-boundaries]]\nname = \"net\"\nscopes = [\"app.core\"]\nforbid-calls = [\"requests.get\"]\n",
+        );
+    let (_, stdout, stderr) = p.check(&["--output-format", "json"]);
+    let found: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
+    let at: Vec<u64> = (found.iter())
+        .map(|d| {
+            assert_eq!(d["rule_code"], "EFF201", "{stdout}");
+            d["line"].as_u64().unwrap()
+        })
+        .collect();
+    let reaching: Vec<u64> = (core.lines().zip(1..))
+        .filter(|(line, _)| line.ends_with("# reaches"))
+        .map(|(_, at)| at)
+        .collect();
+    assert_eq!(at, reaching, "{stdout}{stderr}");
+}
+
 /// A contract on the callers of the class covers building the model from a text, with or without a
 /// validator.
 #[test]
