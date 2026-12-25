@@ -14156,7 +14156,7 @@ impl ProjectDecls {
                 let row = own.or_else(|| kept.iter().any(derives).then_some(callee))?;
                 return Some((row, open));
             }
-            may_bind |= self.may_bind_instance_of(c, d, &kept);
+            may_bind |= (self.may_bind_instances_of(c, d, &kept).next()).is_some();
         }
         if may_bind {
             return None;
@@ -14166,22 +14166,21 @@ impl ProjectDecls {
             .map(|r| (r.class.as_str(), open))
     }
 
-    /// Whether the body of the project class `class` (`decl`) may bind a name to an instance of
-    /// one of the library classes `kept` or of a subclass: to a call of one of them or of a
-    /// project class deriving from one, to what a call of a project function or method returns
+    /// The names the body of the project class `class` (`decl`) may bind to an instance of one of
+    /// the library classes `kept` or of a subclass: to a call of one of them or of a project class
+    /// deriving from one, to what a call of a project function or method returns
     /// (`QuerySet.as_manager()`), or to a value heki cannot name. Methods, properties, nested
     /// classes, and calls of other library names (fields) bind none.
-    fn may_bind_instance_of(&self, class: &str, decl: &ClassDecl, kept: &[&str]) -> bool {
-        let bound = decl
-            .code_attrs
-            .iter()
-            .filter(|name| decl.members.contains(*name));
-        bound.into_iter().any(|name| {
-            match decl
-                .named_attrs
-                .get(name)
-                .and_then(|n| n.body_call.as_deref())
-            {
+    fn may_bind_instances_of<'d>(
+        &'d self,
+        class: &'d str,
+        decl: &'d ClassDecl,
+        kept: &'d [&'d str],
+    ) -> impl Iterator<Item = &'d String> {
+        let bound = (decl.code_attrs.iter()).filter(|name| decl.members.contains(*name));
+        bound.filter(move |name| {
+            let attr = decl.named_attrs.get(*name);
+            match attr.and_then(|n| n.body_call.as_deref()) {
                 Some(callee) => {
                     let callee = self.canonical(callee);
                     match self.symbol(&callee) {
@@ -14192,7 +14191,7 @@ impl ProjectDecls {
                     }
                 }
                 None => {
-                    !decl.properties.contains(name)
+                    !decl.properties.contains(*name)
                         && self.own_method(class, name).is_none()
                         && self.class(&format!("{class}.{name}")).is_none()
                 }

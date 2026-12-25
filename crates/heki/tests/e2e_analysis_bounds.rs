@@ -28120,3 +28120,30 @@ fn a_captured_variable_bound_before_each_call_is_handed_on_up_to_a_bound() {
     });
     assert_eq!(boundary_reports(&found), [("entry", "pure:global-state")]);
 }
+
+/// `n` packages that each have a model of one name, and a relation naming it by a string alone and
+/// with its package: what a string means is looked up among the classes beside the relation and
+/// the ones sharing its base, without the bases of every class of the name.
+#[test]
+fn a_model_name_many_packages_share_is_looked_up_once_per_relation() {
+    let found = check_linear(320, |n| {
+        let p = Project::new(&format!("bounds_model_names_{n}"));
+        for i in 0..n {
+            p.write(&format!("app{i}/__init__.py"), "");
+            p.write(
+                &format!("app{i}/models.py"),
+                "import time\n\nfrom django.db import models\n\n\nclass Other(models.Model):\n    def load(self):\n        time.sleep(1)\n",
+            );
+            let next = (i + 1) % n;
+            p.write(
+                &format!("app{i}/orders.py"),
+                &format!(
+                    "from django.db import models\n\n\nclass Order(models.Model):\n    other = models.ForeignKey(\"Other\", on_delete=models.CASCADE)\n    next = models.ForeignKey(\"app{next}.Other\", related_name=\"+\", on_delete=models.CASCADE)\n\n\nasync def run(order: Order):\n    order.other.load()\n    order.next.load()\n"
+                ),
+            );
+        }
+        p
+    });
+    let blocking = found.iter().filter(|d| d["rule_code"] == "EFF101").count();
+    assert_eq!(blocking, 640);
+}

@@ -19,7 +19,7 @@ class Base(DeclarativeBase):
 ";
 
 /// The annotation of a relation types it, whatever the call names, as the annotation of any
-/// other attribute does.
+/// other attribute does, unless a subclass binds the attribute to something else.
 #[test]
 fn annotated_relations() {
     let models = "\
@@ -62,7 +62,7 @@ async def one(book: Book):
 
 
 async def one_or_none(book: Book):
-    book.editor.load()  # exact EFF101
+    book.editor.load()  # heuristic EFF101
 
 
 async def one_or_none_in_a_string(book: Book):
@@ -187,7 +187,7 @@ async def back_with_keywords(receipt: Receipt):
 
 
 async def one_said(customer: Customer):
-    customer.profile.load()  # exact EFF101
+    customer.profile.load()  # heuristic EFF101
 
 
 async def many_to_many(customer: Customer):
@@ -398,7 +398,7 @@ from shop.models import Order, Product, Tag
 
 
 async def one(order: Order):
-    order.product.load()  # exact EFF101
+    order.product.load()  # heuristic EFF101
 
 
 async def itself(order: Order):
@@ -463,4 +463,376 @@ async def two_models_of_the_name(entry: Entry):
         ("use.py", used),
     ];
     check_tiers("relations_django", "EFF101", &files);
+}
+
+/// A string names a class the library knows: a class the module imports under the same name is
+/// another one.
+#[test]
+fn a_string_names_a_model_and_not_an_import() {
+    let dto = "\
+import time
+
+
+class Product:
+    def load(self):
+        time.sleep(1)
+";
+    let product = "\
+import time
+from django.db import models
+
+
+class Product(models.Model):
+    def load(self):
+        pass
+
+    def fetch(self):
+        time.sleep(1)
+";
+    let order = "\
+from app.dto import Product
+from django.db import models
+
+
+class Order(models.Model):
+    product = models.ForeignKey(\"Product\", on_delete=models.CASCADE)
+
+
+def show(product: Product):
+    return product
+";
+    let used = "\
+from shop.models.order import Order
+
+
+async def of_the_import(order: Order):
+    order.product.load()
+
+
+async def of_the_model(order: Order):
+    order.product.fetch()  # heuristic EFF101
+";
+    let files = [
+        ("app/dto.py", dto),
+        ("shop/__init__.py", ""),
+        ("shop/models/__init__.py", ""),
+        ("shop/models/product.py", product),
+        ("shop/models/order.py", order),
+        ("use.py", used),
+    ];
+    check_tiers("relations_string", "EFF101", &files);
+}
+
+/// A subclass may declare the relation again with another class, so a read on the base is never
+/// certain, with an annotation or without one.
+#[test]
+fn a_relation_declared_again_in_a_subclass() {
+    let models = "\
+import time
+from django.db import models
+from sqlalchemy import ForeignKey
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+from app.base import Base
+
+
+class Customer(models.Model):
+    def load(self):
+        time.sleep(1)
+
+
+class Partner(models.Model):
+    def load(self):
+        pass
+
+
+class Order(models.Model):
+    customer = models.ForeignKey(Customer, on_delete=models.CASCADE)
+
+    class Meta:
+        abstract = True
+
+
+class PartnerOrder(Order):
+    customer = models.ForeignKey(Partner, on_delete=models.CASCADE)
+
+
+class Author(Base):
+    __tablename__ = \"author\"
+
+
+class Quiet(Base):
+    def load(self):
+        pass
+
+
+class Book(Base):
+    __tablename__ = \"book\"
+    author: Mapped[Author] = relationship()
+    editor: Mapped[Author] = relationship()
+
+
+class Leaflet(Book):
+    author: Mapped[Quiet] = relationship()
+";
+    let used = "\
+from app.models import Book, Order, PartnerOrder
+
+
+async def on_the_base(order: Order):
+    order.customer.load()  # heuristic EFF101
+
+
+async def on_the_subclass(order: PartnerOrder):
+    order.customer.load()
+
+
+async def annotated(book: Book):
+    book.author.load()  # heuristic EFF101
+
+
+async def annotated_once(book: Book):
+    book.editor.load()  # exact EFF101
+";
+    let files = [
+        ("app/base.py", BASE),
+        ("app/models.py", models),
+        ("app/use.py", used),
+    ];
+    check_tiers("relations_declared_again", "EFF101", &files);
+}
+
+/// An object of the project may have `Model` and `relationship` too, and what its call returns is
+/// its own.
+#[test]
+fn an_object_of_the_project_is_no_library() {
+    let db = "\
+class Model:
+    pass
+
+
+class Proxy:
+    def load(self):
+        pass
+
+
+def relationship(target, uselist=True):
+    return Proxy()
+";
+    let models = "\
+import time
+from app import db
+
+
+class Target(db.Model):
+    def load(self):
+        time.sleep(1)
+
+
+class Owner(db.Model):
+    target = db.relationship(Target, uselist=False)
+";
+    let used = "\
+from app.models import Owner
+
+
+async def one(owner: Owner):
+    owner.target.load()  # heuristic EFF101
+";
+    let files = [
+        ("app/db.py", db),
+        ("app/models.py", models),
+        ("app/use.py", used),
+    ];
+    check_tiers("relations_own_db", "EFF101", &files);
+}
+
+/// Only a Django model has relations: another class keeps the field object its body makes, and the
+/// class it names gets no attribute.
+#[test]
+fn a_field_of_a_class_that_is_no_model() {
+    let models = "\
+import time
+from django.db import models
+
+
+class Reporter(models.Model):
+    def get_internal_type(self):
+        time.sleep(1)
+
+
+class Config:
+    field = models.ForeignKey(Reporter, related_name=\"configs\", on_delete=models.CASCADE)
+    one = models.OneToOneField(Reporter, related_name=\"config\", on_delete=models.CASCADE)
+
+    def get_internal_type(self):
+        time.sleep(1)
+
+
+class Article(models.Model):
+    field = models.ForeignKey(Reporter, related_name=\"articles\", on_delete=models.CASCADE)
+";
+    let used = "\
+from app.models import Article, Config, Reporter
+
+
+async def no_model(config: Config):
+    config.field.get_internal_type()
+    config.one.get_internal_type()
+
+
+async def back(reporter: Reporter):
+    reporter.config.get_internal_type()
+
+
+async def of_a_model(article: Article):
+    article.field.get_internal_type()  # heuristic EFF101
+";
+    let files = [("app/models.py", models), ("app/use.py", used)];
+    check_tiers("relations_no_model", "EFF101", &files);
+}
+
+/// What the call or the annotation of a SQLAlchemy relation says wins over the foreign keys:
+/// `uselist=True` gives many, and an annotation that names no list gives no list. The class an
+/// annotation names gets the `backref`, and a foreign key may name the column of a class.
+#[test]
+fn relations_said_beside_the_foreign_keys() {
+    let models = "\
+from sqlalchemy import ForeignKey
+from sqlalchemy.orm import Mapped, WriteOnlyMapped, mapped_column, relationship
+from app.base import Base
+
+
+class Parent(Base):
+    __tablename__ = \"parent\"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    written: WriteOnlyMapped[\"Child\"] = relationship(\"Child\")
+    unread: \"Missing[Child]\" = relationship(\"Child\")
+    pets: Mapped[list[\"Pet\"]] = relationship(backref=\"owner\")
+
+
+class Child(Base):
+    __tablename__ = \"child\"
+    parent_id = mapped_column(ForeignKey(\"parent.id\"))
+    parent: Mapped[Parent] = relationship(backref=\"children\")
+    parents = relationship(Parent, uselist=True)
+
+
+class Pet(Base):
+    __tablename__ = \"pet\"
+    owner_id = mapped_column(ForeignKey(Parent.id))
+    keeper = relationship(Parent, backref=\"kept\")
+";
+    let used = "\
+from app.models import Child, Parent, Pet
+
+
+async def many_said(child: Child):
+    for parent in child.parents:
+        parent.load()  # heuristic EFF101
+
+
+async def not_one(child: Child):
+    child.parents.load()
+
+
+async def back_of_an_annotation(parent: Parent):
+    for child in parent.children:
+        child.load()  # heuristic EFF101
+
+
+async def back_of_an_annotated_list(pet: Pet):
+    pet.owner.load()  # heuristic EFF101
+
+
+async def key_of_a_class(pet: Pet):
+    pet.keeper.load()  # heuristic EFF101
+
+
+async def back_by_the_key_of_a_class(parent: Parent):
+    for pet in parent.kept:
+        pet.load()  # heuristic EFF101
+
+
+async def write_only(parent: Parent):
+    for child in parent.written:
+        child.load()
+
+
+async def annotation_not_known(parent: Parent):
+    for child in parent.unread:
+        child.load()
+";
+    let files = [
+        ("app/base.py", BASE),
+        ("app/models.py", models),
+        ("app/use.py", used),
+    ];
+    check_tiers("relations_said", "EFF101", &files);
+}
+
+/// Django makes the manager of a relation from the default manager of the related model, which may
+/// have any name. Of several in one class heki does not know the first.
+#[test]
+fn related_managers_of_the_default_manager() {
+    let models = "\
+import time
+from django.db import models
+
+
+class Post(models.Model):
+    pass
+
+
+class BusyManager(models.Manager):
+    def busy(self):
+        time.sleep(1)
+
+
+class Timed(models.Model):
+    recent = BusyManager()
+
+    class Meta:
+        abstract = True
+
+
+class Comment(models.Model):
+    post = models.ForeignKey(Post, related_name=\"comments\", on_delete=models.CASCADE)
+    live = BusyManager()
+
+
+class Note(Timed):
+    post = models.ForeignKey(Post, related_name=\"notes\", on_delete=models.CASCADE)
+
+
+class Draft(models.Model):
+    post = models.ForeignKey(Post, related_name=\"drafts\", on_delete=models.CASCADE)
+    plain = models.Manager()
+    objects = BusyManager()
+
+
+class Link(models.Model):
+    post = models.ForeignKey(Post, related_name=\"links\", on_delete=models.CASCADE)
+";
+    let used = "\
+from app.models import Post
+
+
+async def of_another_name(post: Post):
+    post.comments.busy()  # heuristic EFF101
+    post.comments.count()  # heuristic EFF101
+
+
+async def inherited(post: Post):
+    post.notes.busy()  # heuristic EFF101
+
+
+async def one_of_two(post: Post):
+    post.drafts.busy()
+
+
+async def of_the_library(post: Post):
+    post.links.count()  # heuristic EFF101
+";
+    let files = [("app/models.py", models), ("app/use.py", used)];
+    check_tiers("relations_default_manager", "EFF101", &files);
 }

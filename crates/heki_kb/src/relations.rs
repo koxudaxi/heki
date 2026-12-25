@@ -38,6 +38,9 @@ pub struct Relation {
     /// in a subclass of `db.Model`): the attribute of it that is the base.
     #[serde(default)]
     pub base: Option<String>,
+    /// The library base of the classes that have relations: any other keeps the call's result.
+    #[serde(default)]
+    pub owner: Option<String>,
     /// The argument naming the related class: the class, or a string with its name.
     #[serde(default)]
     pub target: ArgSlot,
@@ -105,12 +108,12 @@ impl EffectiveEcosystemKb {
     }
 
     /// The row of `[[relations]]` for a call of `symbol` ([`Relation`]), with the class the one
-    /// declaring the attribute derives from where `symbol` is only read off an object
-    /// ([`Relation::base`]).
+    /// declaring the attribute derives from ([`Relation::owner`], or [`Relation::base`] where
+    /// `symbol` is only read off an object).
     pub fn relation(&self, symbol: &str) -> Option<(&Relation, Option<String>)> {
         let named = |row: &&Relation| row.symbols.iter().any(|s| s == symbol);
         if let Some(row) = self.relations.iter().find(named) {
-            return Some((row, None));
+            return Some((row, row.owner.clone()));
         }
         let (object, name) = symbol.rsplit_once('.')?;
         let of = |s: &String| s.rsplit('.').next() == Some(name);

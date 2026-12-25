@@ -2828,7 +2828,7 @@ opaque_to_layer3 = true
 
 # A relationship gives, read on an instance, what its annotation names inside `Mapped[...]`. Without
 # one, the class whose table holds the foreign key to the other reads one object, and the other a
-# list; `uselist=False` makes it one, `secondary` (many to many) a list, and `collection_class`,
+# list; `uselist` says one or a list, `secondary` (many to many) a list, and `collection_class`,
 # `lazy="dynamic"` and `lazy="write_only"` make the collection of another class. `backref` adds the
 # way back to the related class. The `SQLAlchemy` object of Flask-SQLAlchemy gives the names of
 # `sqlalchemy.orm` as attributes, beside its base class `Model`.
@@ -5907,10 +5907,12 @@ versions = "Django 3.2.25, 4.2.20, 5.2.8, 6.0"
 # descriptor. A foreign key's `ForwardManyToOneDescriptor` gives an instance of the related model
 # (or `None`), and the reverse and many-to-many descriptors a manager whose class derives from the
 # class of the related model's default manager: its `get_queryset()` gives the results
-# `prefetch_related()` loaded, so its methods may query nothing. The reverse attribute is
+# `prefetch_related()` loaded, so its methods may query nothing. Only `ModelBase` installs the
+# descriptors: a class that is no model keeps the field object. The reverse attribute is
 # `related_name`, else the model's name in lower case, with `_set` where it gives many.
 [[relations]]
 symbols = ["django.db.models.ForeignKey"]
+owner = "django.db.models.Model"
 target = { arg = 0, param = "to" }
 gives = "one"
 many = "django.db.models.Manager"
@@ -5919,6 +5921,7 @@ versions = "Django 5.2.20, 6.1.4"
 
 [[relations]]
 symbols = ["django.db.models.OneToOneField"]
+owner = "django.db.models.Model"
 target = { arg = 0, param = "to" }
 gives = "one"
 many = "django.db.models.Manager"
@@ -5927,6 +5930,7 @@ versions = "Django 5.2.20, 6.1.4"
 
 [[relations]]
 symbols = ["django.db.models.ManyToManyField"]
+owner = "django.db.models.Model"
 target = { arg = 0, param = "to" }
 gives = "many"
 many = "django.db.models.Manager"
@@ -5935,6 +5939,7 @@ versions = "Django 5.2.20, 6.1.4"
 
 [[relations]]
 symbols = ["django.contrib.contenttypes.fields.GenericRelation"]
+owner = "django.db.models.Model"
 target = { arg = 0, param = "to" }
 gives = "many"
 many = "django.db.models.Manager"
