@@ -128,7 +128,13 @@ These are not seen under any key:
   items (`list(rows)`, `sorted(rows)`, `print(order)`). `heki inspect` does not see it either. What
   `for`, a comprehension, `yield from`, `await`, `with` and `async with` run of the class of their
   value is seen, and so is what [the other operations heki
-  follows](ownership.md#how-contracts-report) run.
+  follows](ownership.md#how-contracts-report) run, and the special method that `copy.copy`,
+  `copy.deepcopy`, `copy.replace`, `dataclasses.replace`, `bytes`, `divmod` and `dir` call.
+- a function of which heki knows nothing, handed over where the library takes text or a function:
+  in `re.sub(pattern, new, text)` an untyped `new` counts as text. Annotated as a `Callable`, it is
+  a call that cannot be resolved.
+- a function handed to the standard library in a container (the `converters` of `ConfigParser`),
+  to a logging filter, or to run in another interpreter, and the commands of `tkinter` widgets.
 
 ### A pure core
 
@@ -253,8 +259,10 @@ it reads the object again:
 - `rows()` as a statement of its own, or `t = threading.Thread(target=work)` with no use of `t`,
   does nothing.
 - in another process, what a function reads and its I/O count. Its changes are those of a copy.
-- a function the standard library keeps to call later counts where it is handed over
-  (`loop.call_soon(work)`, `atexit.register(work)`, `ExitStack.callback(work)`).
+- a function handed to a call of the standard library that runs it counts where that call is
+  written: one the call runs at once (`re.sub(pattern, work, text)`, `json.dumps(x, default=work)`,
+  `heapq.nlargest(3, rows, key=work)`) and one it keeps to run later (`loop.call_soon(work)`,
+  `atexit.register(work)`, `ExitStack.callback(work)`, `defaultdict(work)`).
 
 ### Calls through a protocol or a base class
 

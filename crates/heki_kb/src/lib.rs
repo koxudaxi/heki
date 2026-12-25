@@ -26,6 +26,7 @@ use thiserror::Error;
 mod ecosystem_mirror;
 mod effects;
 pub mod environment_rows;
+mod invokes;
 mod raising;
 pub mod results;
 pub mod sqlite;
@@ -35,6 +36,7 @@ pub mod stubs;
 mod waits;
 pub use effects::ExecEffectKind;
 pub use environment_rows::{EnvironmentReads, EnvironmentRows, Seen};
+pub use invokes::{InvokedValue, Invokes};
 pub use results::{RowItems, SELF_ITEMS_SUFFIX, SELF_RETURN_TYPE, depends_on_call, split_items};
 pub use starts::{Party, PartyHandle, Starts, StdoutAt};
 pub use stubs::{
@@ -1726,56 +1728,6 @@ impl TryFrom<&EcosystemOverride> for EcosystemPatch {
     }
 }
 
-/// What a library call runs of the values it is handed (`[[invokes]]`): an entry lists each
-/// argument the call runs code of; an argument it does not list runs nothing there. The code a
-/// value runs is its class's: the special methods named (looked up on the metaclass for a class
-/// object), its items' special methods, or the value itself when the call calls it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Invokes {
-    pub symbol: String,
-    /// The call returns an iterator that runs what `values` names again while it is iterated
-    /// (`enumerate`, `map`).
-    pub lazy: bool,
-    pub values: Vec<InvokedValue>,
-}
-
-/// One argument of an [`Invokes`] entry and what the call runs of it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct InvokedValue {
-    /// The argument at this position (the receiver not counted), or at any position from it on
-    /// with `rest`.
-    pub arg: Option<u8>,
-    pub rest: bool,
-    /// The argument passed by this keyword (`"*"`: by any keyword).
-    pub param: Option<String>,
-    /// The receiver of a method.
-    pub receiver: bool,
-    /// The special methods the call runs on the value's class; `"*"`: any attribute of it (a
-    /// read by a name the call is handed).
-    pub methods: Vec<String>,
-    /// The special methods the call runs on the class of each item the value holds.
-    pub item_methods: Vec<String>,
-    /// The call calls the value itself.
-    pub calls: bool,
-    /// The call returns what it reads of the value (`itemgetter(k)(obj)` returns `obj[k]`), or a
-    /// tuple of what it reads: what is below a value shared with other callers stays shared.
-    pub returns_read: bool,
-}
-
-impl InvokedValue {
-    /// Whether this entry names the argument at `position` (`None`: passed by keyword
-    /// `keyword`).
-    pub fn names(&self, position: Option<u8>, keyword: Option<&str>) -> bool {
-        match (position, keyword) {
-            (Some(i), _) => self.arg.is_some_and(|a| a == i || (self.rest && i > a)),
-            (None, Some(k)) => matches!(self.param.as_deref(), Some(p) if p == k || p == "*"),
-            (None, None) => false,
-        }
-    }
-}
-
 /// A cached-property decorator the catalog lists as keeping the getter's value in the instance
 /// `__dict__` under the property's name (`[[cached_properties]]`): a later read returns it until
 /// something removes it, and `del obj.<name>` or a removal from `obj.__dict__` makes the next read
@@ -2234,6 +2186,8 @@ pub struct EffectiveEcosystemKb {
     pub user_symbols: BTreeSet<String>,
     /// What each listed library call runs of the values it is handed ([`Invokes`]).
     pub invokes: BTreeMap<String, Invokes>,
+    /// The rows of that table that name only some of it ([`Self::runs_of`]).
+    pub partly_invoked: BTreeMap<String, Invokes>,
     /// The cached-property decorators known to keep the value in the instance `__dict__`
     /// ([`CachedPropertyDecorator`]).
     pub cached_properties: BTreeMap<String, CachedPropertyDecorator>,
@@ -2398,6 +2352,7 @@ impl EffectiveEcosystemKb {
             opaque_packages,
             user_symbols: BTreeSet::new(),
             invokes: BTreeMap::new(),
+            partly_invoked: BTreeMap::new(),
             cached_properties: BTreeMap::new(),
             calls_unawaited: BTreeMap::new(),
             declared_fields: Vec::new(),
@@ -2432,7 +2387,7 @@ impl EffectiveEcosystemKb {
     pub fn load_builtin(overrides: &[EcosystemPatch]) -> Result<Self, KbError> {
         let mut raw: BTreeMap<String, EcosystemEntry> = BTreeMap::new();
         let mut opaque_packages = Vec::new();
-        let mut invokes = BTreeMap::new();
+        let mut invokes = Vec::new();
         let mut cached_properties = BTreeMap::new();
         let mut calls_unawaited = BTreeMap::new();
         let mut declared_fields = Vec::new();
@@ -2470,7 +2425,7 @@ impl EffectiveEcosystemKb {
             starts.extend(parsed.starts.into_iter().map(|s| (s.symbol.clone(), s)));
             opaque_packages.extend(parsed.opaque_packages);
             io_modules.extend(parsed.io_modules);
-            invokes.extend(parsed.invokes.into_iter().map(|i| (i.symbol.clone(), i)));
+            invokes.extend(parsed.invokes);
             cached_properties.extend(
                 parsed
                     .cached_properties
@@ -2538,7 +2493,7 @@ impl EffectiveEcosystemKb {
         )
         .to_hex()
         .to_string();
-        kb.invokes = invokes;
+        (kb.partly_invoked, kb.invokes) = Invokes::by_symbol(invokes);
         kb.cached_properties = cached_properties;
         kb.calls_unawaited = calls_unawaited;
         kb.declared_fields = declared_fields;
@@ -2620,12 +2575,6 @@ impl EffectiveEcosystemKb {
 
     pub fn is_opaque_to_layer3(&self, top_level_package: &str) -> bool {
         self.opaque_packages.iter().any(|p| p == top_level_package)
-    }
-
-    /// What the call of `symbol` runs of the values it is handed, when the catalog lists it
-    /// ([`Invokes`]).
-    pub fn invoked(&self, symbol: &str) -> Option<&Invokes> {
-        self.invokes.get(symbol)
     }
 
     /// The catalog's entry for the cached-property decorator `symbol`, when it lists it as

@@ -3437,19 +3437,19 @@ opaque_to_layer3 = true
 # What the unittest methods run of the values they are handed.
 [[invokes]]
 symbol = "unittest.TestCase.assertRaises"
-values = [{ arg = 1, calls = true }]
+values = [{ arg = 1, calls = true, hands_on = true }]
 
 [[invokes]]
 symbol = "unittest.TestCase.assertRaisesRegex"
-values = [{ arg = 2, calls = true }]
+values = [{ arg = 2, calls = true, hands_on = true }]
 
 [[invokes]]
 symbol = "unittest.TestCase.assertWarns"
-values = [{ arg = 1, calls = true }]
+values = [{ arg = 1, calls = true, hands_on = true }]
 
 [[invokes]]
 symbol = "unittest.TestCase.assertWarnsRegex"
-values = [{ arg = 2, calls = true }]
+values = [{ arg = 2, calls = true, hands_on = true }]
 
 [[invokes]]
 symbol = "unittest.TestCase.enterContext"
@@ -3461,19 +3461,19 @@ values = [{ arg = 0, param = "cm", methods = ["__enter__"] }]
 
 [[invokes]]
 symbol = "unittest.IsolatedAsyncioTestCase.assertRaises"
-values = [{ arg = 1, calls = true }]
+values = [{ arg = 1, calls = true, hands_on = true }]
 
 [[invokes]]
 symbol = "unittest.IsolatedAsyncioTestCase.assertRaisesRegex"
-values = [{ arg = 2, calls = true }]
+values = [{ arg = 2, calls = true, hands_on = true }]
 
 [[invokes]]
 symbol = "unittest.IsolatedAsyncioTestCase.assertWarns"
-values = [{ arg = 1, calls = true }]
+values = [{ arg = 1, calls = true, hands_on = true }]
 
 [[invokes]]
 symbol = "unittest.IsolatedAsyncioTestCase.assertWarnsRegex"
-values = [{ arg = 2, calls = true }]
+values = [{ arg = 2, calls = true, hands_on = true }]
 
 [[invokes]]
 symbol = "unittest.IsolatedAsyncioTestCase.enterContext"
@@ -5907,7 +5907,10 @@ values = [
 [[invokes]]
 symbol = "builtins.iter"
 lazy = true
-values = [{ arg = 0, methods = ["__iter__", "__next__", "__getitem__"] }]
+values = [
+    { arg = 0, methods = ["__iter__", "__next__", "__getitem__"] },
+    { arg = 0, calls = true, beside = 1 },
+]
 
 [[invokes]]
 symbol = "builtins.next"
@@ -6339,19 +6342,19 @@ versions = "CPython 3.11, 3.15"
 # What the unittest methods run of the values they are handed.
 [[invokes]]
 symbol = "unittest.TestCase.assertRaises"
-values = [{ arg = 1, calls = true }]
+values = [{ arg = 1, calls = true, hands_on = true }]
 
 [[invokes]]
 symbol = "unittest.TestCase.assertRaisesRegex"
-values = [{ arg = 2, calls = true }]
+values = [{ arg = 2, calls = true, hands_on = true }]
 
 [[invokes]]
 symbol = "unittest.TestCase.assertWarns"
-values = [{ arg = 1, calls = true }]
+values = [{ arg = 1, calls = true, hands_on = true }]
 
 [[invokes]]
 symbol = "unittest.TestCase.assertWarnsRegex"
-values = [{ arg = 2, calls = true }]
+values = [{ arg = 2, calls = true, hands_on = true }]
 
 [[invokes]]
 symbol = "unittest.TestCase.enterContext"
@@ -6363,19 +6366,19 @@ values = [{ arg = 0, param = "cm", methods = ["__enter__"] }]
 
 [[invokes]]
 symbol = "unittest.IsolatedAsyncioTestCase.assertRaises"
-values = [{ arg = 1, calls = true }]
+values = [{ arg = 1, calls = true, hands_on = true }]
 
 [[invokes]]
 symbol = "unittest.IsolatedAsyncioTestCase.assertRaisesRegex"
-values = [{ arg = 2, calls = true }]
+values = [{ arg = 2, calls = true, hands_on = true }]
 
 [[invokes]]
 symbol = "unittest.IsolatedAsyncioTestCase.assertWarns"
-values = [{ arg = 1, calls = true }]
+values = [{ arg = 1, calls = true, hands_on = true }]
 
 [[invokes]]
 symbol = "unittest.IsolatedAsyncioTestCase.assertWarnsRegex"
-values = [{ arg = 2, calls = true }]
+values = [{ arg = 2, calls = true, hands_on = true }]
 
 [[invokes]]
 symbol = "unittest.IsolatedAsyncioTestCase.enterContext"
@@ -6388,6 +6391,1121 @@ values = [{ arg = 0, param = "cm", methods = ["__enter__"] }]
 [[invokes]]
 symbol = "unittest.IsolatedAsyncioTestCase.enterAsyncContext"
 values = [{ arg = 0, param = "cm", methods = ["__aenter__"] }]
+
+# --- What a call is known to run of the values it is handed (partial `[[invokes]]`) ---
+# Each entry names a callable the call calls, now or later, with arguments of its own, or a method
+# it calls on a value whose class has one. An effect boundary and `heki inspect` count what these
+# do where the call is written. An entry is no list of everything the call runs, so no exact claim
+# reads it. `hands_on`: the call passes the arguments after the callable on to it. `own`: it passes
+# only objects it made. `text`: the
+# argument is text as a rule, and a value heki knows nothing of is taken for it. The table holds the callable parameters typeshed declares for the standard library,
+# but for those of a function that only reads the callable (`inspect.signature`), of a decorator
+# or a wrapper that returns it (`functools.wraps`, `property`), of a class or a hash constructor
+# handed over to be named (`socketserver.TCPServer`, `hmac.new`), of a function that runs in
+# another process or interpreter, of a logging filter, whose effects never count, and of
+# `tkinter`. A symbol is spelled as typeshed defines it. The functions that call the callable once
+# per item of what they iterate (`map`, `sorted`) are not listed: every rule follows those.
+
+# Special methods.
+[[invokes]]
+symbol = "copy.copy"
+partial = true
+values = [{ arg = 0, param = "x", methods = ["__copy__"] }]
+
+[[invokes]]
+symbol = "copy.deepcopy"
+partial = true
+values = [{ arg = 0, param = "x", methods = ["__deepcopy__"] }]
+
+[[invokes]]
+symbol = "copy.replace"
+partial = true
+values = [{ arg = 0, methods = ["__replace__"] }]
+
+[[invokes]]
+symbol = "dataclasses.replace"
+partial = true
+values = [{ arg = 0, methods = ["__init__", "__post_init__"] }]
+
+[[invokes]]
+symbol = "builtins.bytes"
+partial = true
+values = [{ arg = 0, methods = ["__bytes__"] }]
+
+[[invokes]]
+symbol = "builtins.divmod"
+partial = true
+values = [{ arg = 0, methods = ["__divmod__"] }, { arg = 1, methods = ["__rdivmod__"] }]
+
+[[invokes]]
+symbol = "builtins.dir"
+partial = true
+values = [{ arg = 0, methods = ["__dir__"] }]
+
+[[invokes]]
+symbol = "contextlib.closing"
+partial = true
+values = [{ arg = 0, param = "thing", methods = ["close"] }]
+
+[[invokes]]
+symbol = "contextlib.aclosing"
+partial = true
+values = [{ arg = 0, param = "thing", methods = ["aclose"] }]
+
+# Names the stubs bind by an assignment (`bisect = bisect_right`).
+[[invokes]]
+symbol = "bisect.bisect"
+partial = true
+values = [{ param = "key", calls = true }]
+
+[[invokes]]
+symbol = "bisect.insort"
+partial = true
+values = [{ param = "key", calls = true }]
+
+[[invokes]]
+symbol = "weakref.ref"
+partial = true
+values = [{ arg = 1, param = "callback", calls = true }]
+
+# Text, data and files.
+[[invokes]]
+symbol = "re.sub"
+partial = true
+values = [{ arg = 1, param = "repl", calls = true, text = true }]
+
+[[invokes]]
+symbol = "re.subn"
+partial = true
+values = [{ arg = 1, param = "repl", calls = true, text = true }]
+
+[[invokes]]
+symbol = "re.Pattern.sub"
+partial = true
+values = [{ arg = 0, param = "repl", calls = true, text = true }]
+
+[[invokes]]
+symbol = "re.Pattern.subn"
+partial = true
+values = [{ arg = 0, param = "repl", calls = true, text = true }]
+
+[[invokes]]
+symbol = "json.dump"
+partial = true
+values = [{ param = "default", calls = true }]
+
+[[invokes]]
+symbol = "json.dumps"
+partial = true
+values = [{ param = "default", calls = true }]
+
+[[invokes]]
+symbol = "json.load"
+partial = true
+values = [
+    { param = "object_hook", calls = true, own = true },
+    { param = "parse_float", calls = true, own = true },
+    { param = "parse_int", calls = true, own = true },
+    { param = "parse_constant", calls = true, own = true },
+    { param = "object_pairs_hook", calls = true, own = true },
+    { param = "array_hook", calls = true, own = true },
+]
+
+[[invokes]]
+symbol = "json.loads"
+partial = true
+values = [
+    { param = "object_hook", calls = true, own = true },
+    { param = "parse_float", calls = true, own = true },
+    { param = "parse_int", calls = true, own = true },
+    { param = "parse_constant", calls = true, own = true },
+    { param = "object_pairs_hook", calls = true, own = true },
+    { param = "array_hook", calls = true, own = true },
+]
+
+[[invokes]]
+symbol = "json.decoder.JSONDecoder"
+partial = true
+values = [
+    { param = "object_hook", calls = true, own = true },
+    { param = "parse_float", calls = true, own = true },
+    { param = "parse_int", calls = true, own = true },
+    { param = "parse_constant", calls = true, own = true },
+    { param = "object_pairs_hook", calls = true, own = true },
+    { param = "array_hook", calls = true, own = true },
+]
+
+[[invokes]]
+symbol = "json.encoder.JSONEncoder"
+partial = true
+values = [{ param = "default", calls = true }]
+
+[[invokes]]
+symbol = "tomllib.load"
+partial = true
+values = [{ param = "parse_float", calls = true }]
+
+[[invokes]]
+symbol = "tomllib.loads"
+partial = true
+values = [{ param = "parse_float", calls = true }]
+
+[[invokes]]
+symbol = "_pickle.dump"
+partial = true
+values = [{ param = "buffer_callback", calls = true }]
+
+[[invokes]]
+symbol = "_pickle.dumps"
+partial = true
+values = [{ param = "buffer_callback", calls = true }]
+
+[[invokes]]
+symbol = "pickle.Pickler"
+partial = true
+values = [{ arg = 3, param = "buffer_callback", calls = true }]
+
+[[invokes]]
+symbol = "copyreg.pickle"
+partial = true
+values = [{ arg = 1, param = "pickle_function", calls = true }]
+
+[[invokes]]
+symbol = "shelve.open"
+partial = true
+values = [
+    { param = "serializer", calls = true },
+    { param = "deserializer", calls = true },
+]
+
+[[invokes]]
+symbol = "shelve.Shelf"
+partial = true
+values = [
+    { param = "serializer", calls = true },
+    { param = "deserializer", calls = true },
+]
+
+[[invokes]]
+symbol = "shelve.DbfilenameShelf"
+partial = true
+values = [
+    { param = "serializer", calls = true },
+    { param = "deserializer", calls = true },
+]
+
+[[invokes]]
+symbol = "_codecs.register"
+partial = true
+values = [{ arg = 0, calls = true }]
+
+[[invokes]]
+symbol = "_codecs.register_error"
+partial = true
+values = [{ arg = 1, calls = true }]
+
+[[invokes]]
+symbol = "textwrap.indent"
+partial = true
+values = [{ arg = 2, param = "predicate", calls = true }]
+
+[[invokes]]
+symbol = "locale.atof"
+partial = true
+values = [{ arg = 1, param = "func", calls = true }]
+
+[[invokes]]
+symbol = "gettext.translation"
+partial = true
+values = [{ param = "class_", calls = true }]
+
+[[invokes]]
+symbol = "difflib.SequenceMatcher"
+partial = true
+values = [{ arg = 0, param = "isjunk", calls = true }]
+
+[[invokes]]
+symbol = "difflib.Differ"
+partial = true
+values = [
+    { arg = 0, param = "linejunk", calls = true },
+    { arg = 1, param = "charjunk", calls = true },
+]
+
+[[invokes]]
+symbol = "difflib.HtmlDiff"
+partial = true
+values = [
+    { arg = 2, param = "linejunk", calls = true },
+    { arg = 3, param = "charjunk", calls = true },
+]
+
+[[invokes]]
+symbol = "difflib.ndiff"
+partial = true
+values = [
+    { arg = 2, param = "linejunk", calls = true },
+    { arg = 3, param = "charjunk", calls = true },
+]
+
+[[invokes]]
+symbol = "difflib.diff_bytes"
+partial = true
+values = [{ arg = 0, param = "dfunc", calls = true }]
+
+[[invokes]]
+symbol = "tokenize.tokenize"
+partial = true
+values = [{ arg = 0, param = "readline", calls = true }]
+
+[[invokes]]
+symbol = "tokenize.generate_tokens"
+partial = true
+values = [{ arg = 0, param = "readline", calls = true }]
+
+[[invokes]]
+symbol = "tokenize.detect_encoding"
+partial = true
+values = [{ arg = 0, param = "readline", calls = true }]
+
+[[invokes]]
+symbol = "xml.etree.ElementTree.TreeBuilder"
+partial = true
+values = [
+    { arg = 0, param = "element_factory", calls = true },
+    { param = "comment_factory", calls = true },
+    { param = "pi_factory", calls = true },
+]
+
+[[invokes]]
+symbol = "xml.etree.ElementInclude.include"
+partial = true
+values = [{ arg = 1, param = "loader", calls = true }]
+
+[[invokes]]
+symbol = "builtins.open"
+partial = true
+values = [{ arg = 7, param = "opener", calls = true }]
+
+[[invokes]]
+symbol = "os.fdopen"
+partial = true
+values = [{ arg = 7, param = "opener", calls = true }]
+
+[[invokes]]
+symbol = "io.FileIO"
+partial = true
+values = [{ arg = 3, param = "opener", calls = true }]
+
+[[invokes]]
+symbol = "os.walk"
+partial = true
+values = [{ arg = 2, param = "onerror", calls = true }]
+
+[[invokes]]
+symbol = "os.fwalk"
+partial = true
+values = [{ arg = 2, param = "onerror", calls = true }]
+
+[[invokes]]
+symbol = "pathlib.Path.walk"
+partial = true
+values = [{ arg = 1, param = "on_error", calls = true }]
+
+[[invokes]]
+symbol = "shutil.rmtree"
+partial = true
+values = [
+    { arg = 2, param = "onerror", calls = true },
+    { param = "onexc", calls = true },
+]
+
+[[invokes]]
+symbol = "shutil.copytree"
+partial = true
+values = [
+    { arg = 3, param = "ignore", calls = true },
+    { arg = 4, param = "copy_function", calls = true },
+]
+
+[[invokes]]
+symbol = "shutil.move"
+partial = true
+values = [{ arg = 2, param = "copy_function", calls = true }]
+
+[[invokes]]
+symbol = "shutil.unpack_archive"
+partial = true
+values = [{ param = "filter", calls = true }]
+
+[[invokes]]
+symbol = "shutil.register_archive_format"
+partial = true
+values = [{ arg = 1, param = "function", calls = true }]
+
+[[invokes]]
+symbol = "shutil.register_unpack_format"
+partial = true
+values = [{ arg = 2, param = "function", calls = true }]
+
+[[invokes]]
+symbol = "tarfile.TarFile.add"
+partial = true
+values = [{ param = "filter", calls = true }]
+
+[[invokes]]
+symbol = "tarfile.TarFile.extract"
+partial = true
+values = [{ param = "filter", calls = true, text = true }]
+
+[[invokes]]
+symbol = "tarfile.TarFile.extractall"
+partial = true
+values = [{ param = "filter", calls = true, text = true }]
+
+[[invokes]]
+symbol = "zipapp.create_archive"
+partial = true
+values = [{ arg = 4, param = "filter", calls = true }]
+
+[[invokes]]
+symbol = "zipfile.PyZipFile.writepy"
+partial = true
+values = [{ arg = 2, param = "filterfunc", calls = true }]
+
+[[invokes]]
+symbol = "fileinput.input"
+partial = true
+values = [{ param = "openhook", calls = true }]
+
+[[invokes]]
+symbol = "fileinput.FileInput"
+partial = true
+values = [{ param = "openhook", calls = true }]
+
+[[invokes]]
+symbol = "pkgutil.walk_packages"
+partial = true
+values = [{ arg = 2, param = "onerror", calls = true }]
+
+# Collections, iteration and functions.
+[[invokes]]
+symbol = "_bisect.bisect_left"
+partial = true
+values = [{ param = "key", calls = true }]
+
+[[invokes]]
+symbol = "_bisect.bisect_right"
+partial = true
+values = [{ param = "key", calls = true }]
+
+[[invokes]]
+symbol = "_bisect.insort_left"
+partial = true
+values = [{ param = "key", calls = true }]
+
+[[invokes]]
+symbol = "_bisect.insort_right"
+partial = true
+values = [{ param = "key", calls = true }]
+
+[[invokes]]
+symbol = "heapq.merge"
+partial = true
+values = [{ param = "key", calls = true }]
+
+[[invokes]]
+symbol = "heapq.nlargest"
+partial = true
+values = [{ arg = 2, param = "key", calls = true }]
+
+[[invokes]]
+symbol = "heapq.nsmallest"
+partial = true
+values = [{ arg = 2, param = "key", calls = true }]
+
+[[invokes]]
+symbol = "collections.UserList.sort"
+partial = true
+values = [{ param = "key", calls = true }]
+
+[[invokes]]
+symbol = "itertools.accumulate"
+partial = true
+values = [{ arg = 1, param = "func", calls = true }]
+
+[[invokes]]
+symbol = "functools.cmp_to_key"
+partial = true
+values = [{ arg = 0, param = "mycmp", calls = true }]
+
+[[invokes]]
+symbol = "dataclasses.asdict"
+partial = true
+values = [{ param = "dict_factory", calls = true }]
+
+[[invokes]]
+symbol = "dataclasses.astuple"
+partial = true
+values = [{ param = "tuple_factory", calls = true }]
+
+[[invokes]]
+symbol = "types.new_class"
+partial = true
+values = [{ arg = 3, param = "exec_body", calls = true, own = true }]
+
+[[invokes]]
+symbol = "inspect.getmembers"
+partial = true
+values = [{ arg = 1, param = "predicate", calls = true }]
+
+[[invokes]]
+symbol = "inspect.getmembers_static"
+partial = true
+values = [{ arg = 1, param = "predicate", calls = true }]
+
+[[invokes]]
+symbol = "inspect.unwrap"
+partial = true
+values = [{ param = "stop", calls = true }]
+
+[[invokes]]
+symbol = "contextvars.Context.run"
+partial = true
+values = [{ arg = 0, param = "callable", calls = true, hands_on = true }]
+
+[[invokes]]
+symbol = "_operator.call"
+partial = true
+values = [{ arg = 0, calls = true, hands_on = true }]
+
+[[invokes]]
+symbol = "weakref.ReferenceType"
+partial = true
+values = [{ arg = 1, param = "callback", calls = true }]
+
+[[invokes]]
+symbol = "weakref.WeakMethod"
+partial = true
+values = [{ arg = 1, param = "callback", calls = true }]
+
+[[invokes]]
+symbol = "_weakref.proxy"
+partial = true
+values = [{ arg = 1, calls = true }]
+
+# The process, its threads and its event loops.
+[[invokes]]
+symbol = "os.register_at_fork"
+partial = true
+values = [
+    { param = "before", calls = true },
+    { param = "after_in_parent", calls = true },
+]
+
+[[invokes]]
+symbol = "_thread.start_new_thread"
+partial = true
+values = [{ arg = 0, calls = true }]
+
+[[invokes]]
+symbol = "threading.Barrier"
+partial = true
+values = [{ arg = 1, param = "action", calls = true }]
+
+[[invokes]]
+symbol = "threading.Condition.wait_for"
+partial = true
+values = [{ arg = 0, param = "predicate", calls = true }]
+
+[[invokes]]
+symbol = "multiprocessing.synchronize.Condition.wait_for"
+partial = true
+values = [{ arg = 0, param = "predicate", calls = true }]
+
+[[invokes]]
+symbol = "threading.setprofile"
+partial = true
+values = [{ arg = 0, param = "func", calls = true }]
+
+[[invokes]]
+symbol = "threading.setprofile_all_threads"
+partial = true
+values = [{ arg = 0, param = "func", calls = true }]
+
+[[invokes]]
+symbol = "multiprocessing.pool.Pool.apply_async"
+partial = true
+values = [
+    { arg = 3, param = "callback", calls = true },
+    { arg = 4, param = "error_callback", calls = true },
+]
+
+[[invokes]]
+symbol = "multiprocessing.pool.Pool.map_async"
+partial = true
+values = [
+    { arg = 3, param = "callback", calls = true },
+    { arg = 4, param = "error_callback", calls = true },
+]
+
+[[invokes]]
+symbol = "multiprocessing.pool.Pool.starmap_async"
+partial = true
+values = [
+    { arg = 3, param = "callback", calls = true },
+    { arg = 4, param = "error_callback", calls = true },
+]
+
+[[invokes]]
+symbol = "multiprocessing.pool.ThreadPool"
+partial = true
+values = [{ arg = 1, param = "initializer", calls = true }]
+
+[[invokes]]
+symbol = "threading.settrace"
+partial = true
+values = [{ arg = 0, param = "func", calls = true }]
+
+[[invokes]]
+symbol = "threading.settrace_all_threads"
+partial = true
+values = [{ arg = 0, param = "func", calls = true }]
+
+[[invokes]]
+symbol = "sys.setprofile"
+partial = true
+values = [{ arg = 0, calls = true }]
+
+[[invokes]]
+symbol = "sys.settrace"
+partial = true
+values = [{ arg = 0, calls = true }]
+
+[[invokes]]
+symbol = "sys._monitoring.register_callback"
+partial = true
+values = [{ arg = 2, calls = true }]
+
+[[invokes]]
+symbol = "sys.set_lazy_imports_filter"
+partial = true
+values = [{ arg = 0, param = "filter", calls = true }]
+
+[[invokes]]
+symbol = "sys.addaudithook"
+partial = true
+values = [{ arg = 0, param = "hook", calls = true }]
+
+[[invokes]]
+symbol = "sys.call_tracing"
+partial = true
+values = [{ arg = 0, calls = true }]
+
+[[invokes]]
+symbol = "sys.set_asyncgen_hooks"
+partial = true
+values = [
+    { arg = 0, param = "firstiter", calls = true },
+    { arg = 1, param = "finalizer", calls = true },
+]
+
+[[invokes]]
+symbol = "sched.scheduler"
+partial = true
+values = [
+    { arg = 0, param = "timefunc", calls = true },
+    { arg = 1, param = "delayfunc", calls = true },
+]
+
+[[invokes]]
+symbol = "sched.scheduler.enter"
+partial = true
+values = [{ arg = 2, param = "action", calls = true }]
+
+[[invokes]]
+symbol = "sched.scheduler.enterabs"
+partial = true
+values = [{ arg = 2, param = "action", calls = true }]
+
+[[invokes]]
+symbol = "concurrent.futures.Future.add_done_callback"
+partial = true
+values = [{ arg = 0, param = "fn", calls = true }]
+
+[[invokes]]
+symbol = "concurrent.futures.thread.ThreadPoolExecutor"
+partial = true
+values = [{ arg = 2, param = "initializer", calls = true }]
+
+[[invokes]]
+symbol = "asyncio.Future.add_done_callback"
+partial = true
+values = [{ arg = 0, calls = true }]
+
+[[invokes]]
+symbol = "asyncio.locks.Condition.wait_for"
+partial = true
+values = [{ arg = 0, param = "predicate", calls = true }]
+
+[[invokes]]
+symbol = "asyncio.runners.run"
+partial = true
+values = [{ param = "loop_factory", calls = true }]
+
+[[invokes]]
+symbol = "asyncio.runners.Runner"
+partial = true
+values = [{ param = "loop_factory", calls = true }]
+
+[[invokes]]
+symbol = "asyncio.events.AbstractEventLoop.add_reader"
+partial = true
+values = [{ arg = 1, param = "callback", calls = true }]
+
+[[invokes]]
+symbol = "asyncio.events.AbstractEventLoop.add_writer"
+partial = true
+values = [{ arg = 1, param = "callback", calls = true }]
+
+[[invokes]]
+symbol = "asyncio.events.AbstractEventLoop.add_signal_handler"
+partial = true
+values = [{ arg = 1, param = "callback", calls = true }]
+
+[[invokes]]
+symbol = "asyncio.events.AbstractEventLoop.set_exception_handler"
+partial = true
+values = [{ arg = 0, param = "handler", calls = true }]
+
+[[invokes]]
+symbol = "asyncio.events.AbstractEventLoop.set_task_factory"
+partial = true
+values = [{ arg = 0, param = "factory", calls = true }]
+
+[[invokes]]
+symbol = "asyncio.events.AbstractEventLoop.create_connection"
+partial = true
+values = [{ arg = 0, param = "protocol_factory", calls = true }]
+
+[[invokes]]
+symbol = "asyncio.events.AbstractEventLoop.create_server"
+partial = true
+values = [{ arg = 0, param = "protocol_factory", calls = true }]
+
+[[invokes]]
+symbol = "asyncio.events.AbstractEventLoop.create_unix_connection"
+partial = true
+values = [{ arg = 0, param = "protocol_factory", calls = true }]
+
+[[invokes]]
+symbol = "asyncio.events.AbstractEventLoop.create_unix_server"
+partial = true
+values = [{ arg = 0, param = "protocol_factory", calls = true }]
+
+[[invokes]]
+symbol = "asyncio.events.AbstractEventLoop.create_datagram_endpoint"
+partial = true
+values = [{ arg = 0, param = "protocol_factory", calls = true }]
+
+[[invokes]]
+symbol = "asyncio.events.AbstractEventLoop.connect_accepted_socket"
+partial = true
+values = [{ arg = 0, param = "protocol_factory", calls = true }]
+
+[[invokes]]
+symbol = "asyncio.events.AbstractEventLoop.connect_read_pipe"
+partial = true
+values = [{ arg = 0, param = "protocol_factory", calls = true }]
+
+[[invokes]]
+symbol = "asyncio.events.AbstractEventLoop.connect_write_pipe"
+partial = true
+values = [{ arg = 0, param = "protocol_factory", calls = true }]
+
+[[invokes]]
+symbol = "asyncio.events.AbstractEventLoop.subprocess_exec"
+partial = true
+values = [{ arg = 0, param = "protocol_factory", calls = true }]
+
+[[invokes]]
+symbol = "asyncio.events.AbstractEventLoop.subprocess_shell"
+partial = true
+values = [{ arg = 0, param = "protocol_factory", calls = true }]
+
+[[invokes]]
+symbol = "asyncio.streams.start_server"
+partial = true
+values = [{ arg = 0, param = "client_connected_cb", calls = true, awaits = true, own = true }]
+
+[[invokes]]
+symbol = "asyncio.streams.start_unix_server"
+partial = true
+values = [{ arg = 0, param = "client_connected_cb", calls = true, awaits = true, own = true }]
+
+[[invokes]]
+symbol = "contextlib.AsyncExitStack.push_async_callback"
+partial = true
+values = [{ arg = 0, calls = true, awaits = true, hands_on = true }]
+
+# Command lines, network, databases, debuggers and tests.
+[[invokes]]
+symbol = "argparse._ActionsContainer.add_argument"
+partial = true
+values = [{ param = "type", calls = true }]
+
+[[invokes]]
+symbol = "optparse.Option"
+partial = true
+values = [{ param = "callback", calls = true }]
+
+[[invokes]]
+symbol = "optparse.OptionContainer.add_option"
+partial = true
+values = [{ param = "callback", calls = true }]
+
+[[invokes]]
+symbol = "readline.set_completer"
+partial = true
+values = [{ arg = 0, calls = true }]
+
+[[invokes]]
+symbol = "readline.set_completion_display_matches_hook"
+partial = true
+values = [{ arg = 0, calls = true }]
+
+[[invokes]]
+symbol = "readline.set_startup_hook"
+partial = true
+values = [{ arg = 0, calls = true }]
+
+[[invokes]]
+symbol = "readline.set_pre_input_hook"
+partial = true
+values = [{ arg = 0, calls = true }]
+
+[[invokes]]
+symbol = "curses.wrapper"
+partial = true
+values = [{ arg = 0, calls = true }]
+
+[[invokes]]
+symbol = "curses.textpad.Textbox.edit"
+partial = true
+values = [{ arg = 0, param = "validate", calls = true }]
+
+[[invokes]]
+symbol = "code.interact"
+partial = true
+values = [{ arg = 1, param = "readfunc", calls = true }]
+
+[[invokes]]
+symbol = "pty.spawn"
+partial = true
+values = [
+    { arg = 1, param = "master_read", calls = true },
+    { arg = 2, param = "stdin_read", calls = true },
+]
+
+[[invokes]]
+symbol = "webbrowser.register"
+partial = true
+values = [{ arg = 1, param = "klass", calls = true }]
+
+[[invokes]]
+symbol = "email.message_from_string"
+partial = true
+values = [{ arg = 1, param = "_class", calls = true }]
+
+[[invokes]]
+symbol = "email.message_from_bytes"
+partial = true
+values = [{ arg = 1, param = "_class", calls = true }]
+
+[[invokes]]
+symbol = "email.message_from_file"
+partial = true
+values = [{ arg = 1, param = "_class", calls = true }]
+
+[[invokes]]
+symbol = "email.message_from_binary_file"
+partial = true
+values = [{ arg = 1, param = "_class", calls = true }]
+
+[[invokes]]
+symbol = "email.parser.Parser"
+partial = true
+values = [{ arg = 0, param = "_class", calls = true }]
+
+[[invokes]]
+symbol = "email.parser.BytesParser"
+partial = true
+values = [{ arg = 0, param = "_class", calls = true }]
+
+[[invokes]]
+symbol = "email.feedparser.FeedParser"
+partial = true
+values = [{ arg = 0, param = "_factory", calls = true }]
+
+[[invokes]]
+symbol = "email.feedparser.BytesFeedParser"
+partial = true
+values = [{ arg = 0, param = "_factory", calls = true }]
+
+[[invokes]]
+symbol = "email.mime.application.MIMEApplication"
+partial = true
+values = [{ arg = 2, param = "_encoder", calls = true }]
+
+[[invokes]]
+symbol = "email.mime.audio.MIMEAudio"
+partial = true
+values = [{ arg = 2, param = "_encoder", calls = true }]
+
+[[invokes]]
+symbol = "email.mime.image.MIMEImage"
+partial = true
+values = [{ arg = 2, param = "_encoder", calls = true }]
+
+[[invokes]]
+symbol = "email.contentmanager.ContentManager.add_get_handler"
+partial = true
+values = [{ arg = 1, param = "handler", calls = true }]
+
+[[invokes]]
+symbol = "email.contentmanager.ContentManager.add_set_handler"
+partial = true
+values = [{ arg = 1, param = "handler", calls = true }]
+
+[[invokes]]
+symbol = "email.policy.EmailPolicy"
+partial = true
+values = [
+    { param = "header_factory", calls = true },
+    { param = "message_factory", calls = true },
+]
+
+[[invokes]]
+symbol = "mailbox.Mailbox"
+partial = true
+values = [{ arg = 1, param = "factory", calls = true }]
+
+[[invokes]]
+symbol = "mailbox.Maildir"
+partial = true
+values = [{ arg = 1, param = "factory", calls = true }]
+
+[[invokes]]
+symbol = "mailbox.mbox"
+partial = true
+values = [{ arg = 1, param = "factory", calls = true }]
+
+[[invokes]]
+symbol = "mailbox.MMDF"
+partial = true
+values = [{ arg = 1, param = "factory", calls = true }]
+
+[[invokes]]
+symbol = "mailbox.MH"
+partial = true
+values = [{ arg = 1, param = "factory", calls = true }]
+
+[[invokes]]
+symbol = "mailbox.Babyl"
+partial = true
+values = [{ arg = 1, param = "factory", calls = true }]
+
+[[invokes]]
+symbol = "ftplib.FTP.retrbinary"
+partial = true
+values = [{ arg = 1, param = "callback", calls = true }]
+
+[[invokes]]
+symbol = "ftplib.FTP.retrlines"
+partial = true
+values = [{ arg = 1, param = "callback", calls = true }]
+
+[[invokes]]
+symbol = "ftplib.FTP.storbinary"
+partial = true
+values = [{ arg = 3, param = "callback", calls = true }]
+
+[[invokes]]
+symbol = "ftplib.FTP.storlines"
+partial = true
+values = [{ arg = 2, param = "callback", calls = true }]
+
+[[invokes]]
+symbol = "imaplib.IMAP4.authenticate"
+partial = true
+values = [{ arg = 1, param = "authobject", calls = true }]
+
+[[invokes]]
+symbol = "smtplib.SMTP.auth"
+partial = true
+values = [{ arg = 1, param = "authobject", calls = true }]
+
+[[invokes]]
+symbol = "urllib.parse.urlencode"
+partial = true
+values = [{ arg = 5, param = "quote_via", calls = true }]
+
+[[invokes]]
+symbol = "urllib.request.urlretrieve"
+partial = true
+values = [{ arg = 2, param = "reporthook", calls = true }]
+
+[[invokes]]
+symbol = "_ssl._SSLContext.load_cert_chain"
+partial = true
+values = [{ arg = 2, param = "password", calls = true, text = true }]
+
+[[invokes]]
+symbol = "_ssl._SSLContext.set_psk_client_callback"
+partial = true
+values = [{ arg = 0, param = "callback", calls = true }]
+
+[[invokes]]
+symbol = "_ssl._SSLContext.set_psk_server_callback"
+partial = true
+values = [{ arg = 0, param = "callback", calls = true }]
+
+[[invokes]]
+symbol = "ssl.SSLContext.set_servername_callback"
+partial = true
+values = [{ arg = 0, param = "server_name_callback", calls = true }]
+
+[[invokes]]
+symbol = "wsgiref.simple_server.make_server"
+partial = true
+values = [{ arg = 2, param = "app", calls = true }]
+
+[[invokes]]
+symbol = "wsgiref.simple_server.WSGIServer.set_app"
+partial = true
+values = [{ arg = 0, param = "application", calls = true }]
+
+[[invokes]]
+symbol = "xmlrpc.server.SimpleXMLRPCDispatcher.register_function"
+partial = true
+values = [{ arg = 0, param = "function", calls = true }]
+
+[[invokes]]
+symbol = "_sqlite3.register_adapter"
+partial = true
+values = [{ arg = 1, calls = true }]
+
+[[invokes]]
+symbol = "_sqlite3.register_converter"
+partial = true
+values = [{ arg = 1, calls = true }]
+
+[[invokes]]
+symbol = "sqlite3.Connection.backup"
+partial = true
+values = [{ param = "progress", calls = true }]
+
+[[invokes]]
+symbol = "sqlite3.Connection.create_function"
+partial = true
+values = [{ arg = 2, calls = true }]
+
+[[invokes]]
+symbol = "sqlite3.Connection.create_collation"
+partial = true
+values = [{ arg = 1, calls = true }]
+
+[[invokes]]
+symbol = "sqlite3.Connection.set_authorizer"
+partial = true
+values = [{ arg = 0, calls = true }]
+
+[[invokes]]
+symbol = "sqlite3.Connection.set_progress_handler"
+partial = true
+values = [{ arg = 0, calls = true }]
+
+[[invokes]]
+symbol = "sqlite3.Connection.set_trace_callback"
+partial = true
+values = [{ arg = 0, calls = true }]
+
+[[invokes]]
+symbol = "timeit.timeit"
+partial = true
+values = [
+    { arg = 0, param = "stmt", calls = true, text = true },
+    { arg = 1, param = "setup", calls = true, text = true },
+    { arg = 2, param = "timer", calls = true },
+]
+
+[[invokes]]
+symbol = "timeit.repeat"
+partial = true
+values = [
+    { arg = 0, param = "stmt", calls = true, text = true },
+    { arg = 1, param = "setup", calls = true, text = true },
+    { arg = 2, param = "timer", calls = true },
+]
+
+[[invokes]]
+symbol = "timeit.Timer"
+partial = true
+values = [
+    { arg = 0, param = "stmt", calls = true, text = true },
+    { arg = 1, param = "setup", calls = true, text = true },
+    { arg = 2, param = "timer", calls = true },
+]
+
+[[invokes]]
+symbol = "timeit.Timer.autorange"
+partial = true
+values = [{ arg = 0, param = "callback", calls = true }]
+
+[[invokes]]
+symbol = "bdb.Bdb.runcall"
+partial = true
+values = [{ arg = 0, calls = true, hands_on = true }]
+
+[[invokes]]
+symbol = "pdb.runcall"
+partial = true
+values = [{ arg = 0, param = "func", calls = true, hands_on = true }]
+
+[[invokes]]
+symbol = "profile.Profile.runcall"
+partial = true
+values = [{ arg = 0, calls = true, hands_on = true }]
+
+[[invokes]]
+symbol = "cProfile.Profile.runcall"
+partial = true
+values = [{ arg = 0, calls = true, hands_on = true }]
+
+[[invokes]]
+symbol = "trace.Trace.runfunc"
+partial = true
+values = [{ arg = 0, calls = true, hands_on = true }]
+
+[[invokes]]
+symbol = "doctest.DocTestRunner.run"
+partial = true
+values = [{ arg = 2, param = "out", calls = true }]
+
+[[invokes]]
+symbol = "unittest.case.addModuleCleanup"
+partial = true
+values = [{ arg = 0, calls = true }]
+
+[[invokes]]
+symbol = "unittest.case.TestCase.addTypeEqualityFunc"
+partial = true
+values = [{ arg = 1, param = "function", calls = true }]
+
+[[invokes]]
+symbol = "unittest.async_case.IsolatedAsyncioTestCase.addAsyncCleanup"
+partial = true
+values = [{ arg = 0, calls = true, awaits = true, hands_on = true }]
 
 # --- Calls a callable without awaiting it (`[[calls_unawaited]]`, EFF115 and EFF116, opt-in) ---
 # Each entry names the callable argument (position `arg`, the receiver not counted, or the

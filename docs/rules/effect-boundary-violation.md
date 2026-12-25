@@ -203,8 +203,9 @@ chain is a shortest one. The search does not enter:
 - a coroutine, a generator, a lazy iterator (`map(f, xs)`) or an unstarted worker
   (`threading.Thread(target=f)`) that the function makes and never reads. One it awaits, steps,
   hands on or returns counts where it is made, for every token: `def rows(): return read()` of
-  a generator `read` is reported as the body of `read` is. A function a library keeps to call
-  later (`loop.call_soon(f)`, `atexit.register(f)`) counts where it is handed over.
+  a generator `read` is reported as the body of `read` is. A function handed to a library call
+  that runs it, at once (`re.sub(p, f, text)`) or later (`loop.call_soon(f)`, `atexit.register(f)`),
+  counts where it is handed over.
 
 A function a worker runs (`pool.submit(step.execute, x)`, `executor.map(f, xs)`,
 `asyncio.to_thread(f)`, `loop.run_in_executor(None, f)`, a function `@sync_to_async` decorates) is

@@ -99,6 +99,7 @@ mod result_caches;
 mod sentinels;
 mod shared_state;
 pub(crate) mod statements;
+mod unwritten_calls;
 mod validators;
 
 use computed_names::{Adds, ComputedName};
@@ -11509,9 +11510,8 @@ impl<'a> Extractor<'a> {
         if self.one_of.is_none() && !matches!(callee, Callee::Project(..)) {
             self.called_by_declaration(name, call);
         }
-        let built = (call.constructs.as_deref()).map(|class| self.calls_of_new(class, call));
-        let closed = self.call_of_close(bb, &callee, call);
-        for (callee, call) in self.noted(bb, built.into_iter().flatten().chain(closed)) {
+        let beside = self.calls_beside(bb, &callee, call);
+        for (callee, call) in self.noted(bb, beside) {
             self.apart(|s| s.call(bb, &callee, &call));
         }
         let sites_before = self.sites.len();
@@ -12003,10 +12003,9 @@ impl<'a> Extractor<'a> {
                 if self.opt_in.unawaited_handoffs {
                     self.unawaited_handoff(bb, symbol, call);
                 }
-                if let Some(kept) = self.kept_callable(symbol, call) {
+                self.handed_callable(bb, Handing::Api(symbol), call);
+                for kept in self.kept_callables(symbol, call) {
                     self.apart(|s| s.handed_callable(bb, Handing::Kept(symbol, &kept), call));
-                } else {
-                    self.handed_callable(bb, Handing::Api(symbol), call);
                 }
                 None
             }
@@ -12297,8 +12296,9 @@ impl<'a> Extractor<'a> {
                         if outer {
                             given.extend(self.handed_new(call, key));
                             let made = decl.is_classmethod || call.constructs.is_some();
-                            let recv = (made || recv.is_some()).then_some(0);
-                            let looked = recv.into_iter().chain(bound.iter().map(|(p, _)| *p));
+                            let left = self.left_to_the_library(&passing, (call, decl, offset));
+                            let recv = (made || recv.is_some()).then_some(0).into_iter();
+                            let looked = recv.chain(bound.iter().map(|(p, _)| *p)).chain(left);
                             new_params = passing.new_params((call, decl, offset), looked, &given);
                         }
                         into.extend(given);
@@ -13028,12 +13028,12 @@ impl<'a> Extractor<'a> {
         // there: what the call returns is not the new object, and only a contract follows that
         // construction, of arguments heki does not see. The facts of a lambda that shares its
         // name are those of every lambda of the name.
-        if per_item.is_some() || runner == Runner::Helper {
+        if per_item.is_some() || kept.is_some() || runner == Runner::Helper {
             let class = self.class_called(target);
-            let lambda = self.shares_its_name(target);
+            let lambda = kept.is_none() && self.shares_its_name(target);
             if let Some(class) = class.as_ref().filter(|_| !never_runs && member.is_none()) {
                 let first = self.callbacks.len();
-                let calls = self.unseen_construction((target, class), call);
+                let calls = self.unseen_construction((target, class), call, kept);
                 for (callee, call) in self.noted(bb, calls) {
                     self.apart(|s| s.call(bb, &callee, &call));
                 }

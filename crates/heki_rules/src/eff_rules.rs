@@ -1079,7 +1079,7 @@ pub use lattice::{boundary_reads_outside, boundary_reports_unresolved};
 use listed_sites::{Listed, ListedWhat, listed_sites};
 pub(crate) use outside::changes_process;
 use param_changes::{ParamHolds, hand_params, handed_state, param_changes};
-pub use purity::{Purities, PurityFound};
+pub use purity::{ASSUMES, Purities, PurityFound};
 pub(crate) use purity::{pure_check, purities, with_pure_boundary};
 pub use unlocked_writes::GuardedView;
 

@@ -502,6 +502,10 @@ async def filters(names):
     return list(filter(slow, names))
 
 
+async def dumps(names):
+    return json.dumps(names, default=slow)
+
+
 def closes_later(browser: Browser):
     return closing(browser)
 
@@ -545,7 +549,7 @@ if __name__ == "__main__":
         ("EFF101", 55),
         ("EFF121", 21),
         ("EFF124", 45),
-        ("MUT204", 70),
+        ("MUT204", 74),
     ];
     assert_eq!(BTreeSet::from_iter(lines), BTreeSet::from(expected));
     assert_eq!(beside, without);
@@ -5102,4 +5106,434 @@ def assigns(order: Order, run) -> None:
     let boundary =
         "[[effect-boundaries]]\nname = \"b\"\nscopes = [\"app.*\"]\nforbid = [\"pure\"]\n";
     assert_eq!(blind(boundary), without);
+}
+
+/// A function handed to a library call that runs it does what it does for the function making
+/// that call: where the call runs it, or where the object that keeps it is made.
+#[test]
+fn a_function_a_library_calls_counts_where_the_library_is_called() {
+    let core = r#"import asyncio
+import bisect
+import collections
+import contextlib
+import contextvars
+import functools
+import heapq
+import itertools
+import json
+import os
+import re
+import threading
+import unittest
+import weakref
+from collections.abc import Callable
+
+LOG = []
+PATTERN = re.compile("a")
+
+
+def loud(*args):
+    LOG.append(args)
+    return "x"
+
+
+def quiet(*args):
+    return "x"
+
+
+async def later(*args):
+    LOG.append(args)
+
+
+class Loud:
+    def __init__(self, *args):
+        LOG.append(args)
+
+
+def replaces(text: str):
+    return re.sub("a", loud, text)
+
+
+def replaces_with_text(text: str):
+    return re.sub("a", "b", text)
+
+
+def replaces_by_keyword(text: str):
+    return re.subn(pattern="a", repl=loud, string=text)
+
+
+def replaces_of_a_pattern(text: str):
+    return PATTERN.sub(loud, text)
+
+
+def replaces_by_a_lambda(text: str):
+    return re.sub("a", lambda m: loud(m), text)
+
+
+def dumps(value: object):
+    return json.dumps(value, default=loud)
+
+
+def dumps_quietly(value: object):
+    return json.dumps(value, default=quiet)
+
+
+def dumps_with_no_default(value: object):
+    return json.dumps(value, default=None)
+
+
+def loads(text: str):
+    return json.loads(text, object_hook=quiet, parse_float=loud)
+
+
+def makes_a_decoder():
+    return json.JSONDecoder(object_hook=loud)
+
+
+def makes_a_default_dict():
+    return collections.defaultdict(loud)
+
+
+def makes_a_default_dict_of_objects():
+    return collections.defaultdict(Loud)
+
+
+def calls_until():
+    return list(iter(loud, "x"))
+
+
+def iterates(rows: list[str]):
+    return list(iter(rows))
+
+
+def accumulates(rows: list[str]):
+    return list(itertools.accumulate(rows, loud))
+
+
+def compares(rows: list[str]):
+    return sorted(rows, key=functools.cmp_to_key(loud))
+
+
+def largest(rows: list[str]):
+    return heapq.nlargest(1, rows, key=loud)
+
+
+def finds(rows: list[str]):
+    return bisect.bisect(rows, "x", key=loud), bisect.bisect_left(rows, "x", key=loud)
+
+
+def walks(top: str):
+    return [names for _, names, _ in os.walk(top, onerror=loud)]
+
+
+def refers(value: Loud):
+    return weakref.ref(value, loud)
+
+
+def makes_a_barrier():
+    return threading.Barrier(2, action=loud)
+
+
+def forks():
+    os.register_at_fork(before=loud, after_in_child=quiet)
+
+
+def adds_a_callback(task: asyncio.Task):
+    task.add_done_callback(loud)
+
+
+async def adds_a_reader(loop: asyncio.BaseEventLoop):
+    loop.add_reader(0, loud)
+
+
+async def pushes(stack: contextlib.AsyncExitStack):
+    stack.push_async_callback(later)
+
+
+def passes_an_unknown(value: object, encode):
+    return json.dumps(value, default=encode)
+
+
+def unpacks(rows: list[str]):
+    return json.dumps(*rows, default=loud)
+
+
+def replaces_by_an_unknown(text: str, new):
+    return re.sub("a", new, text)
+
+
+def replaces_by_an_attribute(text: str, row):
+    return PATTERN.sub(row.new, text)
+
+
+def replaces_by_a_callable(text: str, new: Callable[[re.Match[str]], str]):
+    return re.sub("a", new, text)
+
+
+def fills(rows: list[str], *args):
+    rows.append("x")
+
+
+def fills_by_keyword(rows: list[str]):
+    fills(rows=rows)
+
+
+def fills_what_the_code_leaves_out():
+    fills()
+
+
+def runs_in_a_context(context: contextvars.Context, rows: list[str]):
+    context.run(fills, rows, 1)
+
+
+def runs_in_a_context_on_its_own(context: contextvars.Context):
+    context.run(fills, [])
+
+
+def runs_in_a_context_unpacked(context: contextvars.Context, rows: list[list[str]]):
+    context.run(fills, *rows)
+
+
+def completes(found: dict):
+    found["size"] = len(found)
+    return found
+
+
+def completes_and_logs(found: dict):
+    LOG.append(1)
+    return completes(found)
+
+
+def reads_and_completes(text: str):
+    return json.loads(text, object_hook=completes)
+
+
+def reads_and_logs(text: str):
+    return json.loads(text, object_hook=completes_and_logs)
+
+
+def compares_completed(rows: list[dict]):
+    return heapq.nlargest(1, rows, key=completes)
+
+
+class Tasks:
+    def __init__(self):
+        self.tasks: set[asyncio.Task] = set()
+
+    def forgets(self, task: asyncio.Task):
+        task.add_done_callback(self.tasks.discard)
+
+
+class Parser:
+    def __init__(self, grammar: str, **options):
+        options["grammar"] = grammar
+        self.options = options
+
+
+class Filler:
+    def __init__(self, rows: list[str]):
+        rows.append("x")
+
+
+class Case(unittest.TestCase):
+    def test_fails(self):
+        self.assertRaises(ValueError, loud, 1)
+
+    def test_fails_quietly(self):
+        self.assertRaises(ValueError, quiet, 1)
+
+    def test_fails_on_its_own(self):
+        self.assertRaises(ValueError, fills, [])
+
+    def test_fails_to_build(self):
+        self.assertRaises(ValueError, Parser, "a", start="b")
+
+    def test_fails_to_fill(self, rows: list[str]):
+        self.assertRaises(ValueError, Filler, rows)
+"#;
+    assert_reasons(
+        "runs_library_callbacks",
+        "",
+        core,
+        &[
+            ("replaces", "global-state"),
+            ("replaces_with_text", ""),
+            ("replaces_by_keyword", "global-state"),
+            ("replaces_of_a_pattern", "global-state"),
+            ("replaces_by_a_lambda", "global-state"),
+            ("dumps", "global-state"),
+            ("dumps_quietly", ""),
+            ("dumps_with_no_default", ""),
+            ("loads", "global-state"),
+            ("makes_a_decoder", "global-state"),
+            ("makes_a_default_dict", "global-state"),
+            ("makes_a_default_dict_of_objects", "global-state"),
+            ("calls_until", "global-state"),
+            ("iterates", ""),
+            ("accumulates", "global-state"),
+            ("compares", "global-state unresolved-calls"),
+            ("largest", "global-state"),
+            ("finds", "global-state"),
+            ("walks", "global-state fs"),
+            ("refers", "global-state"),
+            ("makes_a_barrier", "global-state"),
+            ("forks", "global-state"),
+            ("adds_a_callback", "global-state"),
+            ("adds_a_reader", "global-state unknown:asyncio"),
+            ("pushes", "global-state"),
+            ("passes_an_unknown", "unresolved-calls"),
+            ("unpacks", "global-state"),
+            ("replaces_by_an_unknown", ""),
+            ("replaces_by_an_attribute", ""),
+            ("replaces_by_a_callable", "unresolved-calls"),
+            ("fills_by_keyword", "mutates-params"),
+            ("fills_what_the_code_leaves_out", "global-state"),
+            ("runs_in_a_context", "mutates-params"),
+            ("runs_in_a_context_on_its_own", ""),
+            ("runs_in_a_context_unpacked", "global-state"),
+            ("reads_and_completes", ""),
+            ("reads_and_logs", "global-state"),
+            ("compares_completed", "global-state"),
+            ("Tasks.forgets", "mutates-params"),
+            ("Case.test_fails", "global-state"),
+            ("Case.test_fails_quietly", ""),
+            ("Case.test_fails_on_its_own", ""),
+            ("Case.test_fails_to_build", ""),
+            ("Case.test_fails_to_fill", "mutates-params"),
+        ],
+    );
+}
+
+/// The special methods a library function looks up on the class of its argument run there. One
+/// that builds another instance changes that one, not its argument.
+#[test]
+fn a_special_method_a_library_calls_counts_where_the_library_is_called() {
+    let core = r#"import copy
+import dataclasses
+
+LOG = []
+
+
+class Loud:
+    def __copy__(self):
+        LOG.append(1)
+        return self
+
+    def __deepcopy__(self, memo):
+        LOG.append(1)
+        return self
+
+    def __replace__(self, **changes):
+        LOG.append(1)
+        return self
+
+    def __bytes__(self):
+        LOG.append(1)
+        return b""
+
+    def __divmod__(self, other):
+        LOG.append(1)
+        return self
+
+    def __rdivmod__(self, other):
+        LOG.append(1)
+        return self
+
+    def __dir__(self):
+        LOG.append(1)
+        return []
+
+
+class Quiet:
+    def __copy__(self):
+        return self
+
+    def __deepcopy__(self, memo):
+        copied = Quiet()
+        memo[id(self)] = copied
+        return copied
+
+
+@dataclasses.dataclass
+class Counted:
+    n: int
+
+    def __post_init__(self):
+        LOG.append(1)
+
+
+@dataclasses.dataclass
+class Doubled:
+    n: int
+
+    def __post_init__(self):
+        self.n = self.n * 2
+
+
+def copies(value: Loud):
+    return copy.copy(value)
+
+
+def copies_deeply(value: Loud):
+    return copy.deepcopy(value)
+
+
+def copies_with_changes(value: Loud):
+    return copy.replace(value, n=1)
+
+
+def copies_quietly(value: Quiet):
+    return copy.copy(value), copy.deepcopy(value)
+
+
+def copies_a_class():
+    return copy.copy(Loud)
+
+
+def copies_anything(value):
+    return copy.copy(value)
+
+
+def replaces(value: Counted):
+    return dataclasses.replace(value, n=1)
+
+
+def replaces_with_a_double(value: Doubled):
+    return dataclasses.replace(value, n=1)
+
+
+def as_bytes(value: Loud):
+    return bytes(value)
+
+
+def divides(value: Loud):
+    return divmod(value, 2)
+
+
+def divides_a_number(value: Loud):
+    return divmod(2, value)
+
+
+def lists_names(value: Loud):
+    return dir(value)
+"#;
+    assert_reasons(
+        "runs_library_methods",
+        "",
+        core,
+        &[
+            ("copies", "global-state"),
+            ("copies_deeply", "global-state"),
+            ("copies_with_changes", "global-state"),
+            ("copies_quietly", ""),
+            ("copies_a_class", ""),
+            ("copies_anything", ""),
+            ("replaces", "global-state"),
+            ("replaces_with_a_double", ""),
+            ("as_bytes", "global-state"),
+            ("divides", "global-state"),
+            ("divides_a_number", "global-state"),
+            ("lists_names", "global-state"),
+        ],
+    );
 }

@@ -8,7 +8,7 @@ use heki_ir::walk::{Answer, Visit, reach};
 use heki_ir::{InstKind, VarId};
 use heki_kb::{OffloadsTo, RunsOn};
 
-/// A callable a library call keeps to call after it returns ([`Extractor::kept_callable`]).
+/// A callable a library call runs, now or after it returns ([`Extractor::kept_callables`]).
 #[derive(Debug, Clone)]
 pub(super) struct Kept {
     pub callable: VarId,
@@ -23,40 +23,45 @@ pub(super) struct Kept {
     pub party: Option<OffloadsTo>,
 }
 
+impl Kept {
+    /// The callable the argument at `arg` of `call` holds, run with the arguments past it when
+    /// the call `hands_on` those, and with others heki does not see when it does not.
+    pub(super) fn new(
+        (arg, callable): (Option<u8>, VarId),
+        call: &Call<'_>,
+        hands_on: bool,
+    ) -> Self {
+        let known = hands_on && call.star_from.is_none();
+        let first = arg
+            .filter(|_| known)
+            .map_or(call.args.len(), |i| usize::from(i) + 1);
+        Self {
+            callable,
+            args: call.args.get(first..).unwrap_or_default().to_vec(),
+            kwargs: if hands_on {
+                call.kwargs.to_vec()
+            } else {
+                Vec::new()
+            },
+            known,
+            awaited: false,
+            party: None,
+        }
+    }
+}
+
 impl Extractor<'_> {
     /// The callable the library call `call` of `symbol` keeps to call later: in the thread or
     /// process object it makes (`threading.Thread(target=f)`), or on the event loop, at the exit
     /// or at a signal (`loop.call_soon(f)`, `group.start_soon(f)`).
     pub(super) fn kept_callable(&self, symbol: &str, call: &Call<'_>) -> Option<Kept> {
-        let kb = self.opt_in.callbacks.then_some(self.cx.kb)?;
-        let per_item = || {
-            crate::consumption::per_item_callable(symbol, call.args, call.kwargs, call.star_from)
-        };
-        if super::offloaded_callable(kb, symbol, call.args, call.star_from).is_some()
-            || per_item().is_some()
-        {
-            return None;
-        }
+        let kb = self.cx.kb;
         let passed = |arg, param: &Option<String>| call.passed().var((arg, param.as_deref()));
-        // The arguments past the callable are the ones it is called with, but for a function
-        // called once per item of them.
-        let kept = |arg: Option<u8>, callable, per_item: bool| {
-            let first = arg.map_or(call.args.len(), |i| call.args.len().min(usize::from(i) + 1));
-            let known = !per_item && call.star_from.is_none();
-            let args = &call.args[if known { first } else { call.args.len() }..];
-            Kept {
-                callable,
-                args: args.to_vec(),
-                kwargs: call.kwargs.to_vec(),
-                known,
-                awaited: false,
-                party: None,
-            }
-        };
         if let Some(row) = kb.calls_unawaited.get(symbol) {
             let callable = passed(row.arg, &row.param)?;
             let Some(on) = row.runs_on else {
-                return Some(kept(row.arg, callable, row.tests_result));
+                // A function that tests something is called once per item of the arguments.
+                return Some(Kept::new((row.arg, callable), call, !row.tests_result));
             };
             let party = match on {
                 RunsOn::Thread => OffloadsTo::Thread,
@@ -70,7 +75,7 @@ impl Extractor<'_> {
         let callable = passed(target.arg, &target.param)?;
         Some(Kept {
             awaited: true,
-            ..kept(target.arg, callable, false)
+            ..Kept::new((target.arg, callable), call, true)
         })
     }
 

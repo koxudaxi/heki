@@ -3,6 +3,7 @@
 //! (`User(email=...)`) runs or one of a class method that validates an input
 //! (`User.model_validate(data)`).
 
+use super::later_runs::Kept;
 use super::{Call, Callee, Extractor, Targets};
 use crate::resolver::{FirstParam, MODEL_BASES, Val, Validator};
 use crate::{ArgOrigin, BoundCallee, CallSite, CallTarget, NewArg, NewCond, NewKind, Runner};
@@ -45,23 +46,25 @@ impl Extractor<'_> {
     }
 
     /// The calls an API makes for `call` constructing instances of the class `class`, which the
-    /// variable `target` holds, of arguments heki does not see.
+    /// variable `target` holds, of the arguments `kept` hands on, or of ones heki does not see.
     pub(super) fn unseen_construction<'c>(
         &self,
         (target, class): (VarId, &str),
         call: &Call<'c>,
+        kept: Option<&'c Kept>,
     ) -> Vec<(Callee, Call<'c>)> {
         if !self.opt_in.callbacks {
             return Vec::new();
         }
+        let known = kept.filter(|kept| kept.known && kept.callable == target);
         let construction = Call {
             dst: None,
             value: Some(target),
             recv: None,
             recv_var: None,
-            args: &[],
-            kwargs: &[],
-            star_from: Some(0),
+            args: known.map_or(&[], |kept| &kept.args),
+            kwargs: known.map_or(&[], |kept| &kept.kwargs),
+            star_from: known.is_none().then_some(0),
             args_at: None,
             constructs: Some(class.to_owned()),
             method: None,

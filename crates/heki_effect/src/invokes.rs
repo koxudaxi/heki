@@ -326,7 +326,7 @@ pub(crate) fn runs_project_code(
         entry
             .values
             .iter()
-            .filter(|v| names(v))
+            .filter(|v| names(v) && v.holds_for(positional.len()))
             .any(|v| value_runs(project, kb, h, v, iterated))
     };
     recv.is_some_and(|r| runs(r, &|v| v.receiver))
