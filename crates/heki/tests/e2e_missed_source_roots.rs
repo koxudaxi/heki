@@ -431,6 +431,18 @@ fn the_imports_the_key_would_stop_following() {
         );
     let (_, _, err) = reports(&p);
     assert!(err.ends_with(&line), "{err}");
+    // Lost is an import whose module is another file or none with the key, also where a package of
+    // the same name stays. One of a module that is missing already and of the root's own
+    // `__init__.py` is not.
+    p.write("shop/__init__.py", "")
+        .write("src/shop/late_1.py", "from shop.rates import *\n")
+        .write("__init__.py", "")
+        .write(
+            "src/shop/late_0.py",
+            "import shop.missing\nimport __init__\nfrom shop.rates import *\n",
+        );
+    let (_, _, err) = reports(&p);
+    assert!(err.ends_with(&line), "{err}");
 }
 
 /// Beside files below another directory that imports name from there, each has its sentence.

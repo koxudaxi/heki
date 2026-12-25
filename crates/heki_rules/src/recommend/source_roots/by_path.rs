@@ -5,11 +5,10 @@
 //! others, which other imports, contracts, and baselines may name as they are named now.
 
 use super::{Names, Searched, TreeFile, listed, outside};
-use heki_effect::{module_name_for_path, module_prefix};
-use rustc_hash::{FxHashMap, FxHashSet};
+use heki_effect::ModuleLayout;
+use rustc_hash::FxHashSet;
 use schemars::JsonSchema;
 use serde::Serialize;
-use std::path::Path;
 
 /// The imports heki does not follow because they name files below a detected source root by their
 /// path from the project root (`src.store.db`). `src = ["."]` names every module so.
@@ -40,14 +39,7 @@ impl ImportsByPath {
         if project.env.cfg.src.is_some() {
             return None;
         }
-        let files: FxHashMap<String, (usize, Option<&str>)> = (tree.iter().enumerate())
-            .filter_map(|(i, f)| {
-                let (by_path, _) = module_name_for_path(Path::new(&*f.rel))?;
-                Some((by_path, (i, names.root_of(tree, i))))
-            })
-            .collect();
-        let is_followed_by_path =
-            |name: &str| module_prefix(name, |m| files.contains_key(m)).is_some();
+        let with_key = Names::under(tree, &ModuleLayout::default());
         let mut found: Option<Self> = None;
         let mut no_longer_followed = 0;
         for semantic in project.files.iter().map(|f| &f.semantic) {
@@ -62,12 +54,17 @@ impl ImportsByPath {
             let stars = (semantic.star_imports.iter().filter(|star| star.level == 0))
                 .filter_map(|star| Some((star.module.clone()?, None)));
             for (whole, from) in imports.chain(stars) {
-                if names.target(&whole).is_some() && !outside(project.env, own, &whole) {
-                    no_longer_followed += usize::from(!is_followed_by_path(&whole));
-                }
                 let mut spelled = [Some(&*whole), from].into_iter().flatten();
-                let Some((module, (i, Some(root)))) = spelled.find_map(|m| files.get_key_value(m))
-                else {
+                let is_followed = spelled.clone().any(|m| names.owners.contains_key(m));
+                if is_followed && !outside(project.env, own, &whole) {
+                    let is_kept = names.target(&whole) == with_key.target(&whole);
+                    no_longer_followed += usize::from(!is_kept);
+                }
+                let by_path = spelled.find_map(|m| with_key.owners.get_key_value(m));
+                let Some((module, i)) = by_path else {
+                    continue;
+                };
+                let Some(root) = names.root_of(tree, *i) else {
                     continue;
                 };
                 if names.target(module).is_some() || outside(project.env, own, module) {
@@ -83,7 +80,7 @@ impl ImportsByPath {
                 });
                 found.imports += 1;
                 if !found.directories.iter().any(|dir| dir == root) {
-                    found.directories.push((*root).to_owned());
+                    found.directories.push(root.to_owned());
                 }
             }
         }
