@@ -34,6 +34,7 @@ def record(agent: str, condition: str = "A", **changes: Any) -> dict[str, Any]:
     return {
         "run": f"trap-{condition}-{agent}-1",
         "task": "trap",
+        "tickets": ["trap"],
         "condition": condition,
         "agent": agent,
         "status": 0,

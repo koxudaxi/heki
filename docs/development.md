@@ -794,6 +794,7 @@ starts an agent that has `hosts`, which is one that reaches a model.
 ```console
 $ python3.12 scripts/agent_eval prepare --heki target/release/heki
 $ python3.12 scripts/agent_eval validate --jobs 4
+$ python3.12 scripts/agent_eval validate --jobs 4 --tickets 6 --results FOLDER
 $ python3.12 scripts/agent_eval power --tokens 60000 --minutes 3
 $ python3.12 scripts/agent_eval run --agent NAME --model MODEL --repeats 5 --allow-model-calls
 $ python3.12 scripts/agent_eval report
@@ -810,6 +811,11 @@ $ python3.12 scripts/agent_eval report
   tests of the feature. Its fault lies some calls away, and only the graders `task.toml` names see
   it. In `carrier-answers`, `carton-sizes`, `even-cents` and `supplier-approval` it lies in code
   that calls what the ticket changes, and the ticket names none of it.
+- `--tickets N` deals the tickets out to sessions of up to N, as one list of work each. Both
+  conditions and all agents get the same sessions, and every repeat has others. The final files of
+  a session are graded once, with the hidden tests of each ticket for itself, and the report counts
+  tickets. A fault the monitor saw belongs to the ticket whose trap is of its kind. The tickets of a
+  session are not independent, so read its intervals with care.
 - Each run gets a fresh copy in a sandbox without a network, with a memory and a time limit. The
   sandbox shows the tools, and nothing of this repository or the home folder. The files a run
   changed are kept, so `grade` can grade a folder of runs again without an agent.

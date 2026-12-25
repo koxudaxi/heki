@@ -272,6 +272,33 @@ def test_every_round_has_every_run_once_in_its_own_order() -> None:
     assert runs == schedule(tasks.load(), "AB", [known["right"], known["wrong"]], 3)
 
 
+def test_a_session_of_several_tickets_is_the_same_for_both_conditions() -> None:
+    known = agents()
+    runs = schedule(tasks.load(), "AB", [known["right"]], 2, tickets=6)
+    dealt = {
+        (run.repeat, run.condition, run.task.name): [ticket.name for ticket in run.task.tickets]
+        for run in runs
+    }
+    assert len(dealt) == len(runs) == 2 * 2 * 3
+    for repeat in (1, 2):
+        a, b = (
+            {name: found for (r, c, name), found in dealt.items() if (r, c) == (repeat, condition)}
+            for condition in "AB"
+        )
+        assert a == b
+        assert sorted(sum(a.values(), [])) == [task.name for task in tasks.load()]
+    assert dealt[1, "A", "day-1-1"] != dealt[2, "A", "day-2-1"]
+    assert runs == schedule(tasks.load(), "AB", [known["right"]], 2, tickets=6)
+    assert [len(day.tickets) for day in tasks.days(tasks.load()[:5], 4, 1)] == [3, 2]
+
+
+def test_a_session_gets_every_ticket_in_one_list() -> None:
+    [day] = tasks.days(tasks.load(["bin-swap", "best-offers"]), 2, 1)
+    assert day.prompt.startswith("These are the 2 tickets for today.")
+    first, second = (ticket.prompt for ticket in day.tickets)
+    assert day.prompt.endswith(f"## 1\n\n{first}\n## 2\n\n{second}")
+
+
 def test_mantel_haenszel() -> None:
     # 6 runs in A where 4 are expected, and the hypergeometric variances 0.694 and 0.583.
     result = compare([Pair(4, 5, 1, 5), Pair(2, 5, 1, 5)])

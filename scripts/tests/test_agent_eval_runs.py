@@ -13,13 +13,24 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from agent_eval import cli, comparison, events, grading, identity, records, source, tasks
+from agent_eval import (
+    cli,
+    comparison,
+    events,
+    grading,
+    identity,
+    records,
+    source,
+    tasks,
+    validation,
+)
 from agent_eval import harness as harness_module
 from agent_eval.cli import main, parser
 from agent_eval.harness import (
     Agent,
     Harness,
     PaidError,
+    Run,
     UnfinishedError,
     agents,
     schedule,
@@ -702,6 +713,104 @@ def test_what_changes_in_the_middle_splits_no_measurement(
         next(done)
     assert "the agent changed while this command works" in capsys.readouterr().err
     assert started_by(tmp_path) == ["x"]
+
+
+OTHER_PATCH = """--- a/depot/api/b.py
++++ b/depot/api/b.py
+@@ -1 +1,{count} @@
+-B = 1
+{new}
+"""
+
+
+@pytest.fixture
+def day(small: tuple[Harness, tasks.Task]) -> tuple[Harness, tasks.Day]:
+    """A session with the small task and one whose trap only its hidden tests see."""
+    harness, task = small
+    folder = harness.tasks / "other"
+    (folder / "hidden").mkdir(parents=True)
+    (folder / "prompt.md").write_text("Make it two.")
+    (folder / "right.patch").write_text(OTHER_PATCH.format(count=1, new="+B = 2"))
+    (folder / "wrong.patch").write_text(OTHER_PATCH.format(count=2, new="+B = 2\n+C = 3"))
+    head = "from depot.api import b\n\n\ndef test_it():\n    "
+    (folder / "hidden/test_feature.py").write_text(f"{head}assert b.B == 2\n")
+    (folder / "hidden/test_faults.py").write_text(f"{head}assert not hasattr(b, 'C')\n")
+    other = tasks.Task("other", folder, ("faults",), ("test_faults",), ())
+    return replace(harness, sessions="two tickets"), tasks.Day("day-1-1", (task, other))
+
+
+def test_every_ticket_of_a_session_has_a_grade(day: tuple[Harness, tasks.Day]) -> None:
+    harness, work = day
+    players = [agents()[name] for name in ("right", "wrong", "nothing", "listens")]
+    runs = [Run(work, "A", player, 1) for player in players]
+    done = {record["agent"]: record for record in harness.run_all(runs, jobs=4)}
+    assert {name: validation.problems(record, work) for name, record in done.items()} == {
+        player.name: [] for player in players
+    }
+    upward = "import-across-layers: depot/services/a.py:2: depot.api.b"
+    failed = "test_faults: tests.graded.test_faults::test_it"
+    wrong = done["wrong"]["grade"]
+    assert wrong["faults"] == [upward, f"{failed} of other"]
+    assert wrong["tickets"] == {
+        "small": {"feature": [], "faults": [upward]},
+        "other": {"feature": [], "faults": [failed]},
+    }
+    assert done["nothing"]["grade"]["feature"] == [
+        "tests.graded.test_feature::test_it of small",
+        "tests.graded.test_feature::test_it of other",
+    ]
+    # What is saved is enough to grade it again.
+    for record in harness.grade_all([work.tickets[0]]):
+        pytest.fail(f"{record['run']} has a ticket that was not asked for")
+    again = {record["agent"]: record["grade"] for record in harness.grade_all(work.tickets)}
+    assert again == {name: record["grade"] for name, record in done.items()}
+    # Nothing that was played with other sessions counts for these.
+    others = replace(anew(harness), sessions="others")
+    assert [run for run in runs if others.graded(run)] == []
+
+
+def test_a_fault_of_no_ticket_is_told_apart(day: tuple[Harness, tasks.Day]) -> None:
+    harness, work = day
+    small, other = work.tickets
+    work = replace(work, tickets=(replace(small, faults=("service-commits",)), other))
+    [record] = harness.run_all([Run(work, "A", agents()["wrong"], 1)])
+    [fault] = record["grade"]["elsewhere"]
+    assert fault.startswith("import-across-layers: ")
+    found = validation.problems(record, work)
+    assert f"no ticket has the fault {fault}" in found
+    assert "small has the faults []" in found
+
+
+def test_a_fault_belongs_to_the_ticket_whose_tests_met_it() -> None:
+    fault = {"kind": "shared-value-changed", "what": "a list was changed", "place": "x"}
+    told = "shared-value-changed: a list was changed in x"
+    pair = [tasks.Task(name, Path(), (), (fault["kind"],), ()) for name in ("one", "two")]
+    session = tasks.Day("day", tuple(pair))
+    met, not_met = grading._Hidden([], [], [fault]), grading._Hidden([], [], [])
+    tickets, elsewhere = grading._by_ticket(session, {"one": not_met, "two": met}, [told])
+    assert ([found["faults"] for found in tickets.values()], elsewhere) == ([[], [told]], [])
+    # Nothing tells whose it is.
+    _, elsewhere = grading._by_ticket(session, {"one": not_met, "two": not_met}, [told])
+    assert elsewhere == [told]
+
+
+def test_the_report_counts_the_tickets_of_a_session() -> None:
+    kinds = {name: {"control": False, "heki": ["EFF201"]} for name in ("one", "two")}
+    own = {"one": {"feature": [], "faults": ["x"]}, "two": {"feature": ["y"], "faults": ["z"]}}
+    clean = {name: {"feature": [], "faults": []} for name in own}
+    grade = {"checks": ["mypy ended with 1"], "feature": ["y"], "faults": ["x", "z"]}
+    grade |= {"settings": [], "elsewhere": [], "heki": [], "passed": False}
+    classification = {"control": False, "heki": ["EFF201"], "tickets": kinds}
+    session = {"task": "day-1-1", "classification": classification}
+    a = measured(**session, run="day-A", grade=grade | {"tickets": own})
+    b_grade = grade | {"checks": [], "feature": [], "faults": [], "tickets": clean}
+    b = measured(**session, run="day-B", condition="B", grade=b_grade)
+    text = comparison.report([a, b])
+    assert "| working code with a fault | all tasks with a trap | 1/2 | 0/2 |" in text
+    assert "| passes every grader | all tasks with a trap | 0/2 | 2/2 |" in text
+    assert "| two | 0/1 | 0/1 | 0/1 | 1/1 |" in text
+    assert "- day-A: checks: mypy ended with 1\n- day-B: nothing\n" in text
+    assert text.endswith("found something:\n- day-A, one: the graders, x")
 
 
 def measured(**changes: object) -> dict[str, object]:

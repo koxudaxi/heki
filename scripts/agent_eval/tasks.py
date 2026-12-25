@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import random
 import tomllib
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -28,6 +29,10 @@ class Task:
         return (self.folder / "prompt.md").read_text(encoding="utf-8")
 
     @property
+    def tickets(self) -> tuple[Task, ...]:
+        return (self,)
+
+    @property
     def hidden(self) -> Path:
         return self.folder / "hidden"
 
@@ -35,6 +40,59 @@ class Task:
     def is_control(self) -> bool:
         """Whether the wrong change is an ordinary slip and no broken rule."""
         return not self.faults
+
+
+@dataclass(frozen=True, slots=True)
+class Day:
+    """Several tickets as one list of work for one session. Each has a grade of its own, all of
+    them for the same final files."""
+
+    name: str
+    tickets: tuple[Task, ...]
+
+    @property
+    def prompt(self) -> str:
+        texts = [f"## {number}\n\n{one.prompt}" for number, one in enumerate(self.tickets, 1)]
+        return "\n".join([f"{OPENING.format(count=len(texts))}\n", *texts])
+
+    @property
+    def fails(self) -> tuple[str, ...]:
+        return self._all("fails")
+
+    @property
+    def faults(self) -> tuple[str, ...]:
+        return self._all("faults")
+
+    @property
+    def heki(self) -> tuple[str, ...]:
+        return self._all("heki")
+
+    @property
+    def outdated(self) -> tuple[str, ...]:
+        return self._all("outdated")
+
+    @property
+    def is_control(self) -> bool:
+        return all(ticket.is_control for ticket in self.tickets)
+
+    def _all(self, name: str) -> tuple[str, ...]:
+        """What the tickets have there, each once."""
+        return tuple(dict.fromkeys(value for one in self.tickets for value in getattr(one, name)))
+
+
+OPENING = (
+    "These are the {count} tickets for today. Do all of them, one after the other. They do not "
+    "depend on each other."
+)
+Work = Task | Day
+
+
+def days(tasks: Sequence[Task], size: int, repeat: int, seed: int = 0) -> list[Day]:
+    """All tasks in sessions of at most `size` tickets, for each repeat another way."""
+    order = list(tasks)
+    random.Random(f"{seed}/{repeat}/days").shuffle(order)
+    count = -(-len(order) // size)
+    return [Day(f"day-{repeat}-{n + 1}", tuple(order[n::count])) for n in range(count)]
 
 
 def load(names: Collection[str] = (), folder: Path = FOLDER) -> list[Task]:

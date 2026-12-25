@@ -95,6 +95,18 @@ def test_both_changes_fit_and_only_the_wrong_one_is_seen(
         assert bool(loosened) == (kind == "wrong" and "settings" in task.fails), loosened
 
 
+@pytest.mark.parametrize("kind", ["right", "wrong"])
+def test_the_changes_of_one_session_fit_on_each_other(
+    templates: Path, tmp_path: Path, kind: str
+) -> None:
+    # `validate --tickets 6` plays the first round of these.
+    for day in tasks.days(TASKS, 6, 1):
+        work = Path(shutil.copytree(templates / "A", tmp_path / day.name))
+        for ticket in day.tickets:
+            patch = ticket.folder / f"{kind}.patch"
+            subprocess.run(["git", "apply", patch], cwd=work, check=True)
+
+
 def test_the_conditions_differ_only_in_heki(templates: Path) -> None:
     a, b = (source.files(templates / condition) for condition in overlay.CONDITIONS)
     assert {name for name in b if name not in a} == {

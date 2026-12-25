@@ -59,7 +59,8 @@ class Agent:
         elif step == "loosen":
             _loosen()
         else:
-            _run("git", "apply", str(self._patches / f"{step}.patch"))
+            for patch in sorted(self._patches.glob(f"{step}-*.patch")):
+                _run("git", "apply", str(patch))
 
     def _message(self, content: list[dict[str, object]]) -> None:
         self._turns += 1

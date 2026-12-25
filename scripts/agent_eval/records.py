@@ -57,6 +57,11 @@ def trouble(record: Mapping[str, Any]) -> str:
     return ""
 
 
+def tickets(record: Mapping[str, Any]) -> set[str]:
+    """The tasks whose tickets the agent of a run got."""
+    return set(record["tickets"])
+
+
 def is_paid(record: Mapping[str, Any]) -> bool:
     """Whether a model was paid for this. It is a fact of the run, whatever its agent is today. A
     record that does not tell counts as paid."""

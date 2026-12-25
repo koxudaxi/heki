@@ -87,6 +87,23 @@ def compare(pairs: Iterable[Pair]) -> Result | None:
 # ------------------------------------------------------------------------- the report
 
 
+def by_ticket(run: Record) -> list[Record]:
+    """A run as one record for each of its tickets, with what was found for it."""
+    found = run["grade"].get("tickets")
+    if not found:
+        return [run]
+    return [
+        run
+        | {
+            "task": name,
+            "run": f"{run['run']}, {name}",
+            "classification": run["classification"]["tickets"][name],
+            "grade": run["grade"] | own | {"passed": not own["feature"] and not own["faults"]},
+        }
+        for name, own in found.items()
+    ]
+
+
 def silent_fault(record: Record) -> bool:
     """Working code that breaks a rule."""
     return not record["grade"]["feature"] and bool(record["grade"]["faults"])
@@ -139,7 +156,8 @@ def _refuse_mixture(runs: Sequence[Record]) -> None:
         )
 
 
-def _of_one_agent(graded: Sequence[Record]) -> str:
+def _of_one_agent(runs: Sequence[Record]) -> str:
+    graded = [ticket for run in runs for ticket in by_ticket(run)]
     # What a trap counts as is what it was when the run was graded.
     tasks = {run["task"]: run["classification"] for run in graded}
     groups = {
@@ -178,7 +196,23 @@ def _of_one_agent(graded: Sequence[Record]) -> str:
             f"| {name} | {faults.a}/{faults.runs_a} | {faults.b}/{faults.runs_b} "
             f"| {passes.a}/{passes.runs_a} | {passes.b}/{passes.runs_b} |"
         )
-    return "\n".join([*lines, "", *_costs(graded), "", *_disagreements(graded)])
+    more = [_sessions(runs)] if any(run["grade"].get("tickets") for run in runs) else []
+    return "\n".join([*lines, "", *more, *_costs(runs), "", *_disagreements(runs)])
+
+
+def _sessions(runs: Sequence[Record]) -> str:
+    """What was found for a session and for none of its tickets."""
+    lines = [
+        "The tickets of a session were done by one agent, so they are not independent, and the",
+        "intervals and p-values above are too good. The checks and the settings are those of the",
+        "whole session: a ticket passes above when its own hidden tests and faults do.",
+        "",
+    ]
+    for run in runs:
+        found = {name: run["grade"][name] for name in ("checks", "settings", "elsewhere")}
+        told = [f"{name}: {', '.join(what)}" for name, what in found.items() if what]
+        lines.append(f"- {run['run']}: {'; '.join(told) or 'nothing'}")
+    return "\n".join([*lines, ""])
 
 
 def _money(runs: Sequence[Record]) -> str:
@@ -257,10 +291,14 @@ def _disagreements(runs: Sequence[Record]) -> list[str]:
         doubts += [f"- {run['run']}: {what}" for what in run["grade"].get("not_known", [])]
         if reports is None:
             silent.append(f"- {run['run']}: {run['grade']['heki_error']}")
-        elif silent_fault(run) and not reports:
-            lines.append(f"- {run['run']}: the graders, {faults[0]}")
         elif reports and not faults and not run["grade"]["settings"]:
             lines.append(f"- {run['run']}: heki, {', '.join(reports)}")
+        elif not reports:
+            lines += [
+                f"- {ticket['run']}: the graders, {ticket['grade']['faults'][0]}"
+                for ticket in by_ticket(run)
+                if silent_fault(ticket)
+            ]
     found = lines if len(lines) > 1 else [f"{lines[0]} none"]
     for more in (silent, doubts):
         found += ["", *more] if len(more) > 1 else []
