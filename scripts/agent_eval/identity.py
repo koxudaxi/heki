@@ -39,7 +39,7 @@ def digest_of(files: Mapping[str, Path]) -> str:
     for name, path in files.items():
         stat = path.stat()
         content = _content(path.resolve(), stat.st_size, stat.st_mtime_ns)
-        total.update(f"{name}\n{stat.st_mode & 0o111}\n{content}\n".encode())
+        total.update(f"{name}\n{source.is_program(path)}\n{content}\n".encode())
     return total.hexdigest()[:16]
 
 

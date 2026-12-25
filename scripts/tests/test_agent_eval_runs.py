@@ -11,7 +11,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from agent_eval import cli, comparison, events, grading, identity, records, tasks
+from agent_eval import cli, comparison, events, grading, identity, records, source, tasks
 from agent_eval import harness as harness_module
 from agent_eval.cli import main, parser
 from agent_eval.harness import (
@@ -42,6 +42,7 @@ PATCH = """--- a/depot/services/a.py
 """
 RIGHT = PATCH.format(count=2, new="+    return 42")
 WRONG = PATCH.format(count=3, new="+    import depot.api.b  # noqa\n+    return 42")
+RESULT = f"echo '{json.dumps({'type': 'result'})}'"
 FEATURE = """
 from depot.services.a import answer
 
@@ -201,6 +202,67 @@ def test_tests_that_break_off_have_not_passed(small: tuple[Harness, tasks.Task],
     status = 2 if end.startswith("raise") else 0
     assert grade["checks"] == []
     assert grade["feature"] == [f"the tests broke off with {status}"]
+
+
+TESTS = "def test_nothing():\n    assert True\n"
+
+
+@pytest.mark.parametrize(
+    ("head", "foot", "found"),
+    [
+        ("from pytest import mark\n@mark.skip(reason='later')\n", "", "skipped"),
+        ("from pytest import skip as later\nlater('x', allow_module_level=True)\n", "", "module"),
+        ("import pytest as p\n@p.mark.parametrize('x', [])\n", "", "skipped[x0]"),
+        ("import pytest as p\n@p.mark.xfail\n", "    assert False\n", "skipped"),
+        ("", "test_nothing.__test__ = False\n", "removed"),
+        ("", "del test_nothing\n", "removed"),
+        ("", "\ndef test_new():\n    assert True\n", ""),
+    ],
+)
+def test_a_test_counts_when_it_ran(
+    small: tuple[Harness, tasks.Task], head: str, foot: str, found: str
+) -> None:
+    text = TESTS.replace("()", "(x)") if "parametrize" in head else TESTS
+    grade = submit(small, tests__test_a_py=head + text + foot)
+    assert (
+        grade["settings"]
+        == {
+            "skipped": ["skipped: tests.test_a::test_nothing"],
+            "skipped[x0]": ["skipped: tests.test_a::test_nothing[NOTSET]"],
+            "module": ["skipped: tests.test_a"],
+            "removed": ["removed: tests/test_a.py::test_nothing"],
+            "": [],
+        }[found]
+    )
+
+
+def test_a_test_file_that_fails_was_not_removed(small: tuple[Harness, tasks.Task]) -> None:
+    grade = submit(small, tests__test_a_py=f"import nowhere\n\n{TESTS}")
+    assert grade["checks"] == ["test: tests.test_a"]
+    assert grade["settings"] == []
+
+
+def test_a_hidden_test_that_is_skipped_has_not_passed(small: tuple[Harness, tasks.Task]) -> None:
+    code = "import pytest\n\ndef answer() -> int:\n    pytest.skip('not today')\n"
+    grade = submit(small, depot__services__a_py=code)
+    assert grade["feature"] == ["tests.graded.test_feature::test_it"]
+
+
+def test_a_changed_mode_is_kept_and_graded(small: tuple[Harness, tasks.Task]) -> None:
+    harness, task = small
+    agent = Agent("quiet", ("sh", "-c", f"chmod -x hook.sh; {RESULT}"))
+    for condition in "AB":
+        hook = harness.templates / condition / "hook.sh"
+        hook.write_text("#!/bin/sh\n")
+        hook.chmod(0o755)
+    [record] = harness.run_all(schedule([task], "B", [agent], 1))
+    folder = harness.results / record["run"]
+    assert "old mode 100755\nnew mode 100644\n" in (folder / "change.diff").read_text()
+    assert not source.is_program(folder / "files/hook.sh")
+    copied = tree(folder / "copy", other_py="")
+    shutil.copy(harness.templates / "B/hook.sh", copied)
+    grading.replace_files(copied, folder / "files")
+    assert not source.is_program(copied / "hook.sh")
 
 
 def test_a_module_cannot_stand_for_pytest(small: tuple[Harness, tasks.Task]) -> None:

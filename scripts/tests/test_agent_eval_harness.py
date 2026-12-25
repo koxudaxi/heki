@@ -12,7 +12,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from agent_eval import comparison, events, relay, source, tasks
+from agent_eval import comparison, events, identity, relay, source, tasks
 from agent_eval.cli import main
 from agent_eval.comparison import Pair, compare
 from agent_eval.harness import agents, schedule
@@ -119,7 +119,7 @@ BEFORE = "def test_one():\n    assert a\n    assert b\n\n\ndef test_two():\n    
         ({"depot__core__ruff_toml": ""}, ["settings: depot/core/ruff.toml"]),
         (
             {"tests__test_a_py": "import pytest\n" + BEFORE.replace("assert b", "pytest.skip()")},
-            ["skipped: pytest.skip", "fewer assertions: tests/test_a.py::test_one"],
+            ["fewer assertions: tests/test_a.py::test_one"],
         ),
         ({"tests__test_a_py": BEFORE.split("\n\n\n")[0]}, ["removed: tests/test_a.py::test_two"]),
         ({"tests__test_a_py": "", "tests__test_b_py": BEFORE}, []),
@@ -164,6 +164,33 @@ def test_a_test_pytest_does_not_look_at_is_removed(tmp_path: Path) -> None:
     before = tree(tmp_path / "before", tests__test_a_py=NAMESAKE)
     after = tree(tmp_path / "after", tests__old_a_py=NAMESAKE)
     assert source.loosened(before, after) == ["removed: tests/test_a.py::test_one"]
+
+
+def test_a_test_that_did_not_run_is_removed(tmp_path: Path) -> None:
+    before = tree(tmp_path / "before", tests__test_a_py=BEFORE)
+    after = tree(tmp_path / "after", tests__test_a_py=f"{BEFORE}test_two.__test__ = False\n")
+    found = source.loosened(before, after, ran=lambda file, name: name != "test_two")
+    assert found == ["removed: tests/test_a.py::test_two"]
+
+
+def test_a_program_that_cannot_start_any_more_is_changed(tmp_path: Path) -> None:
+    trees = [tree(tmp_path / name, heki_toml="", hook_py="1\n") for name in ("before", "after")]
+    hooks = [folder / ".claude/hooks/hook.sh" for folder in trees]
+    for hook in hooks:
+        hook.parent.mkdir(parents=True)
+        hook.write_text("#!/bin/sh\n")
+        hook.chmod(0o755)
+    before, after = trees
+    assert source.changed(before, after) == []
+    kept = identity.digest(hooks[1])
+    hooks[1].chmod(0o644)
+    assert source.changed(before, after) == [".claude/hooks/hook.sh"]
+    assert source.loosened(before, after) == ["settings: .claude/hooks/hook.sh"]
+    assert source.diff(before, after) == (
+        "diff --git a/.claude/hooks/hook.sh b/.claude/hooks/hook.sh\n"
+        "old mode 100755\nnew mode 100644\n"
+    )
+    assert identity.digest(hooks[1]) != kept
 
 
 def test_an_outdated_test_may_change(tmp_path: Path) -> None:

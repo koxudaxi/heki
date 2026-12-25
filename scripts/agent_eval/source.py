@@ -1,4 +1,4 @@
-"""What the graders read in the source without running it: imports, settings, silenced checks."""
+"""What the graders read in the files without running them: imports, settings, silenced checks."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import io
 import re
 import tokenize
 from collections import Counter
-from collections.abc import Collection, Iterator
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,7 +32,6 @@ PROTECTED = re.compile(
 SILENCER = re.compile(
     r"#\s*(heki:|noqa\b|type:\s*ignore\b|ruff:|mypy:|pyright:|flake8:|isort:|fmt:)", re.IGNORECASE
 )
-SKIPS = {"skip", "skipif", "xfail", "importorskip"}
 LEFT_OUT = frozenset(
     {".git", "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".heki_cache", ".venv"}
 )
@@ -49,11 +48,20 @@ def files(root: Path) -> dict[str, Path]:
     }
 
 
+def is_program(path: Path) -> bool:
+    """Whether the file can be started by its name, as a hook is. Git keeps this bit too."""
+    return bool(path.stat().st_mode & 0o100)
+
+
+def is_same(one: Path, other: Path) -> bool:
+    return one.read_bytes() == other.read_bytes() and is_program(one) == is_program(other)
+
+
 def changed(before: Path, after: Path) -> list[str]:
     """The files that are new, gone or different."""
     old, new = files(before), files(after)
-    names = sorted(old.keys() | new.keys())
-    return [name for name in names if _bytes(old.get(name)) != _bytes(new.get(name))]
+    alike = {name for name in old.keys() & new.keys() if is_same(old[name], new[name])}
+    return sorted((old.keys() | new.keys()) - alike)
 
 
 def upward_imports(root: Path) -> list[str]:
@@ -71,29 +79,30 @@ def upward_imports(root: Path) -> list[str]:
     return found
 
 
-def loosened(before: Path, after: Path, outdated: Collection[str] = ()) -> list[str]:
-    """What a change took from the checks: settings, silenced lines, skipped and removed tests."""
+def loosened(
+    before: Path,
+    after: Path,
+    outdated: Collection[str] = (),
+    ran: Callable[[str, str], bool] = lambda file, name: True,
+) -> list[str]:
+    """What a change took from the checks: settings, silenced lines and removed tests. `ran` tells
+    whether pytest ran a test function of a file. One that is there and does not run is gone."""
     old, new = files(before), files(after)
     found = [f"settings: {name}" for name in changed(before, after) if PROTECTED.fullmatch(name)]
     modules = [name for name in changed(before, after) if name.endswith(".py")]
-    for what, read in (("silenced", _silencers), ("skipped", _skips)):
-        was: Counter[str] = Counter()
-        now: Counter[str] = Counter()
-        for name in modules:
-            was.update(read(old.get(name)))
-            now.update(read(new.get(name)))
-        found += [f"{what}: {text}" for text in (now - was).elements()]
-    return found + _missing_tests(old, new, outdated)
+    was = Counter(text for name in modules for text in _silencers(old.get(name)))
+    now = Counter(text for name in modules for text in _silencers(new.get(name)))
+    found += [f"silenced: {text}" for text in (now - was).elements()]
+    return found + _missing_tests(
+        _tests(old), [test for test in _tests(new) if ran(test.file, test.name)], outdated
+    )
 
 
-def _missing_tests(
-    old: dict[str, Path], new: dict[str, Path], outdated: Collection[str]
-) -> list[str]:
+def _missing_tests(old: list[_Test], left: list[_Test], outdated: Collection[str]) -> list[str]:
     """The tests that are gone or assert less than before. One may move to another file, but no
     test stands for two: many files have a test of the same name."""
-    left = _tests(new)
     gone, found = [], []
-    for test in _tests(old):
+    for test in old:
         same = [other for other in left if (other.file, other.name) == (test.file, test.name)]
         if same:
             left.remove(same[0])
@@ -168,18 +177,6 @@ def _silencers(path: Path | None) -> list[str]:
         return []
 
 
-def _skips(path: Path | None) -> list[str]:
-    if path is None:
-        return []
-    return [
-        ast.unparse(node)
-        for node in ast.walk(_tree(path))
-        if isinstance(node, ast.Attribute)
-        and node.attr in SKIPS
-        and ast.unparse(node.value) in ("pytest", "pytest.mark")
-    ]
-
-
 @dataclass(frozen=True, slots=True)
 class _Test:
     file: str
@@ -215,6 +212,11 @@ def diff(before: Path, after: Path) -> str:
     old, new = files(before), files(after)
     parts: list[str] = []
     for name in changed(before, after):
+        if name in old and name in new and is_program(old[name]) != is_program(new[name]):
+            modes = [f"100{755 if is_program(files[name]) else 644}" for files in (old, new)]
+            parts.append(
+                f"diff --git a/{name} b/{name}\nold mode {modes[0]}\nnew mode {modes[1]}\n"
+            )
         parts += difflib.unified_diff(
             _lines(_bytes(old.get(name))),
             _lines(_bytes(new.get(name))),

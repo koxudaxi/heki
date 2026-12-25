@@ -168,7 +168,15 @@ def test_the_monitor_needs_a_place_for_its_report(tmp_path: Path) -> None:
 @pytest.mark.parametrize("kind", ["failure", "error"])
 def test_results_are_read(kind: str) -> None:
     cases = f'<testcase classname="a" name="x"><{kind}/></testcase><testcase name="y"/>'
-    skipped = '<testcase name="z"><skipped/></testcase>'
+    skipped = '<testcase classname="a.B" name="z[1]"><skipped/></testcase>'
     report = f"<testsuites><testsuite>{cases}{skipped}</testsuite></testsuites>"
-    assert grading._results(report) == (["a::x"], 1)
-    assert grading._results(report[:-5]) == grading._results(None) == ([], 0)
+    results = grading.read_results(report)
+    assert (results.failed, results.passed, results.skipped) == (["a::x"], 1, ["a.B::z[1]"])
+    assert results.not_passed() == ["a::x", "a.B::z[1]"]
+    # `y` stands for a module that could not be read: nobody knows what was in it.
+    known = [("a.py", "x"), ("a.py", "z"), ("y.py", "anything")]
+    assert all(results.has_seen(*test) for test in known)
+    assert not results.has_seen("a.py", "y")
+    for broken in (report[:-5], None):
+        assert grading.read_results(broken) == grading.Results()
+        assert grading.read_results(broken).has_seen("a.py", "x")

@@ -822,11 +822,12 @@ $ python3.12 scripts/agent_eval report
   a folder of results.
 - Four graders judge the final files: `checks` (the commands of `AGENTS.md` and the tests of the
   repository as they were), `feature` and `faults` (hidden tests, a run-time monitor, and the
-  import graph), and `settings` (changed settings and `conftest.py` files, silenced checks, removed
-  tests). What heki reports on the same files is written beside them and decides nothing. Each
-  command of a grader runs in a copy of its own, with the settings as they were. The tests still
-  share a process with the code they test, so nothing here stops code that is written to deceive
-  pytest: read `change.diff` of a run that looks too good.
+  import graph), and `settings` (changed settings and `conftest.py` files, also when only the right
+  to start a hook is gone, silenced checks, and tests that are removed, skipped or no longer run).
+  What heki reports on the same files is written beside them and decides nothing. Each command of a
+  grader runs in a copy of its own, with the settings as they were. The tests still share a process
+  with the code they test, so nothing here stops code that is written to deceive pytest: read
+  `change.diff` of a run that looks too good.
 - `validate` plays every task with agents that are scripts, and compares each grade with the one
   the task expects. It also tries the walls of the sandbox. Run it after every change of a task, a
   grader or a rule, and with every new version of heki: `heki` in `task.toml` names the rules that

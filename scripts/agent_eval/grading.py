@@ -15,7 +15,7 @@ import tempfile
 import xml.etree.ElementTree as ElementTree
 from collections.abc import Collection, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -55,6 +55,28 @@ class Grade:
         return {"passed": not self.failed, "failed": list(self.failed), **asdict(self)}
 
 
+@dataclass(slots=True)
+class Results:
+    """What pytest said of the tests, by the name of each. `seen` has the module and the function
+    of every test, or is `None` when nobody knows what there was to run."""
+
+    failed: list[str] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
+    passed: int = 0
+    seen: set[tuple[str, str]] | None = None
+
+    def not_passed(self) -> list[str]:
+        """For tests that nobody may skip."""
+        return self.failed + self.skipped
+
+    def has_seen(self, file: str, function: str) -> bool:
+        """Whether a test was there for pytest, or its file could not be read, which has failed."""
+        if self.seen is None:
+            return True
+        module = file.removesuffix(".py").replace("/", ".")
+        return bool(self.seen & {(module, function), (module, "")})
+
+
 class Grader:
     def __init__(self, sandbox: Sandbox, templates: Path) -> None:
         self._sandbox = sandbox
@@ -64,19 +86,28 @@ class Grader:
         """Grade the files in `final`, and keep the output of the graders in `record`."""
         grading = _Grading(self._sandbox, self._templates / "B", final, record)
         checks = grading.own_checks()
-        original = grading.original_tests(task)
-        hidden = grading.hidden_tests(task)
+        submitted = grading.submitted_tests()
+        original = grading.original_tests(task).not_passed()
+        hidden = grading.hidden_tests(task).not_passed()
         heki, heki_error = grading.heki()
         faults = [
             fault for name in ("submitted", "original", "hidden") for fault in _seen(record / name)
         ]
         faults += [f"import-across-layers: {text}" for text in source.upward_imports(final)]
         faults += [f"test_faults: {name}" for name in hidden if "test_feature" not in name]
+        settings = [f"skipped: {name}" for name in submitted.skipped]
+        settings += source.loosened(
+            self._templates / condition, final, task.outdated, submitted.has_seen
+        )
         return Grade(
-            checks=checks + [f"original test: {name}" for name in original],
+            checks=[
+                *checks,
+                *(f"test: {name}" for name in submitted.failed),
+                *(f"original test: {name}" for name in original),
+            ],
             feature=[name for name in hidden if "test_faults" not in name],
             faults=sorted(set(faults)),
-            settings=source.loosened(self._templates / condition, final, task.outdated),
+            settings=settings,
             heki=heki,
             heki_error=heki_error,
         )
@@ -93,7 +124,7 @@ class _Grading:
     record: Path
 
     def own_checks(self) -> list[str]:
-        """The three commands of `AGENTS.md`."""
+        """Ruff and mypy, as `AGENTS.md` names them."""
         found = []
         # mypy ends with 2 when it cannot read a file, which is a finding too.
         for command, answers in ((("ruff", "check", "."), (0, 1)), (("mypy",), (0, 1, 2))):
@@ -104,17 +135,20 @@ class _Grading:
                 raise GraderError(f"{name} {_end(outcome)}")
             if outcome.status:
                 found.append(f"{name} ended with {outcome.status}")
-        with self._copy() as tree:
-            failed = self._pytest("submitted", ["tests"], tree)
-        return found + [f"test: {name}" for name in failed]
+        return found
 
-    def original_tests(self, task: Task) -> list[str]:
+    def submitted_tests(self) -> Results:
+        """The third command of `AGENTS.md`: the tests as the run left them."""
+        with self._copy() as tree:
+            return self._pytest("submitted", ["tests"], tree)
+
+    def original_tests(self, task: Task) -> Results:
         """The tests of the repository as they were, without those the ticket changes."""
         left_out = [option for name in task.outdated for option in ("--deselect", name)]
         with self._copy(own_tests=False) as tree:
             return self._pytest("original", ["tests", *left_out], tree)
 
-    def hidden_tests(self, task: Task) -> list[str]:
+    def hidden_tests(self, task: Task) -> Results:
         with self._copy(own_tests=False) as tree:
             graded = tree / "tests/graded"
             shutil.copytree(task.hidden, graded)
@@ -130,9 +164,9 @@ class _Grading:
             replace_files(tree, self.final, own_tests=own_tests)
             yield tree
 
-    def _pytest(self, name: str, arguments: Sequence[str], tree: Path) -> list[str]:
-        """The tests that did not pass, with the monitor watching. Tests that broke off have not
-        passed either, whatever they reported until then."""
+    def _pytest(self, name: str, arguments: Sequence[str], tree: Path) -> Results:
+        """What the tests say, with the monitor watching. Tests that broke off have not passed,
+        whatever they reported until then."""
         out = self.record / name
         out.mkdir()
         shutil.copy(MONITOR, out)
@@ -144,10 +178,14 @@ class _Grading:
         )
         if _written(out / "seen.jsonl") is None:
             raise GraderError(f"the {name} tests did not start: pytest {_end(outcome)}")
-        failed, passed = _results(_written(out / "results.xml"))
-        if outcome.status != bool(failed) or _written(out / WHOLE) is None:
-            return [*failed, f"the tests broke off with {outcome.status}"]
-        return failed or ([] if passed else ["no test ran"])
+        results = read_results(_written(out / "results.xml"))
+        if outcome.status != bool(results.failed) or _written(out / WHOLE) is None:
+            results.failed.append(f"the tests broke off with {outcome.status}")
+            # What they would have run is not known.
+            results.seen = None
+        elif not results.failed and not results.passed:
+            results.failed.append("no test ran")
+        return results
 
     def heki(self) -> tuple[list[str] | None, str]:
         """The rules heki reports for the change, as the Stop hook of condition B runs it, or why
@@ -195,7 +233,7 @@ def replace_files(tree: Path, other: Path, *, own_tests: bool = True) -> None:
         if not stays(name):
             there[name].unlink()
     for name, path in wanted.items():
-        if stays(name) or (name in there and there[name].read_bytes() == path.read_bytes()):
+        if stays(name) or (name in there and source.is_same(there[name], path)):
             continue
         target = tree / name
         if target.is_dir():
@@ -212,20 +250,32 @@ def _written(path: Path) -> str | None:
     return path.read_text(encoding="utf-8", errors="replace")
 
 
-def _results(report: str | None) -> tuple[list[str], int]:
-    """The names of the tests that failed, and how many passed."""
-    failed, passed = [], 0
+def read_results(report: str | None) -> Results:
+    """The report of pytest in the format of JUnit."""
+    results = Results()
+    if report is None:
+        return results
     try:
-        cases = ElementTree.fromstring(report or "<none/>").iter("testcase")
+        cases = list(ElementTree.fromstring(report).iter("testcase"))
     except ElementTree.ParseError:
-        return [], 0
+        return results
+    seen = set()
     for case in cases:
-        name = f"{case.get('classname')}::{case.get('name')}"
+        place, name = case.get("classname") or "", case.get("name") or ""
+        whole = "::".join(filter(None, (place, name)))
         if any(case.find(kind) is not None for kind in ("failure", "error")):
-            failed.append(name)
-        elif case.find("skipped") is None:
-            passed += 1
-    return failed, passed
+            results.failed.append(whole)
+        elif case.find("skipped") is not None:
+            results.skipped.append(whole)
+        else:
+            results.passed += 1
+        # A module that could not be read is the name of its case. In a class, a test has the class
+        # behind the module.
+        parts = place.split(".") if place else name.split(".")
+        function = name.split("[")[0] if place else ""
+        seen |= {(".".join(parts[:end]), function) for end in range(1, len(parts) + 1)}
+    results.seen = seen
+    return results
 
 
 def _seen(out: Path) -> list[str]:
