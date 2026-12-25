@@ -5537,3 +5537,335 @@ def lists_names(value: Loud):
         ],
     );
 }
+
+/// A default factory runs where an instance is built without its field, whichever class of the
+/// MRO declares it, and so does one of the class it builds.
+#[test]
+fn a_default_factory_counts_where_an_instance_is_built() {
+    let core = r#"import dataclasses
+import functools
+import uuid
+from dataclasses import dataclass, field
+from functools import partial
+
+from pydantic import BaseModel, Field
+
+from app import parts
+
+LOG = []
+
+
+def loud(*args):
+    LOG.append(args)
+    return 1
+
+
+@dataclass
+class Row:
+    name: str = ""
+    n: int = field(default_factory=loud)
+
+
+@dataclass
+class Longer(Row):
+    m: int = 0
+
+
+@dataclass
+class Replaced(Row):
+    n: int = 0
+
+
+class Written(Row):
+    def __init__(self):
+        self.n = 1
+
+
+@dataclass
+class ByLambda:
+    n: int = field(default_factory=lambda: loud(1))
+
+
+@dataclass
+class ByPartial:
+    n: int = field(default_factory=functools.partial(loud, 1))
+
+
+@dataclass
+class ByImportedPartial:
+    n: int = field(default_factory=partial(loud, 1))
+
+
+@dataclass
+class ByAttribute:
+    n: int = dataclasses.field(default_factory=parts.loud)
+
+
+@dataclass
+class Holds:
+    row: Row = field(default_factory=Row)
+    tags: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Tagged:
+    tags: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Endless:
+    inner: "Endless" = field(default_factory=lambda: Endless())
+
+
+class Loud:
+    def __init__(self):
+        LOG.append(1)
+
+
+@dataclass
+class HoldsLoud:
+    loud: Loud = field(default_factory=Loud)
+
+
+class User(BaseModel):
+    key: uuid.UUID = Field(default_factory=uuid.uuid4)
+
+
+def builds():
+    return Row()
+
+
+def builds_with_a_name():
+    return Row("x")
+
+
+def builds_with_the_field():
+    return Row(n=1)
+
+
+def builds_with_every_position():
+    return Row("x", 1)
+
+
+def builds_longer():
+    return Longer(m=1)
+
+
+def builds_replaced():
+    return Replaced()
+
+
+def builds_written():
+    return Written()
+
+
+def builds_by_a_lambda():
+    return ByLambda()
+
+
+def builds_by_an_imported_partial():
+    return ByImportedPartial()
+
+
+def builds_by_a_partial():
+    return ByPartial()
+
+
+def builds_by_an_attribute():
+    return ByAttribute()
+
+
+def builds_what_it_holds():
+    return Holds()
+
+
+def builds_quietly():
+    return Tagged()
+
+
+def builds_without_end():
+    return Endless()
+
+
+def builds_an_object():
+    return HoldsLoud()
+
+
+def builds_a_model():
+    return User()
+
+
+def validates(data: object):
+    return User.model_validate(data)
+
+
+def builds_each(names: list[str]):
+    return [Row(name) for name in names]
+
+
+def is_handed_on(names: list[str]):
+    return list(map(Row, names))
+
+
+def names_the_class():
+    return Row
+"#;
+    assert_reasons_beside(
+        "runs_default_factories",
+        (
+            "app/parts.py",
+            "LOG = []\n\n\ndef loud():\n    LOG.append(1)\n    return 1\n",
+        ),
+        core,
+        &[
+            ("builds", "global-state"),
+            ("builds_with_a_name", "global-state"),
+            ("builds_with_the_field", ""),
+            ("builds_with_every_position", ""),
+            ("builds_longer", "global-state"),
+            ("builds_replaced", ""),
+            ("builds_written", ""),
+            ("builds_by_a_lambda", "global-state"),
+            ("builds_by_a_partial", "global-state"),
+            ("builds_by_an_imported_partial", "global-state"),
+            ("builds_by_an_attribute", "global-state"),
+            ("builds_what_it_holds", "global-state"),
+            ("builds_quietly", ""),
+            ("builds_without_end", ""),
+            ("builds_an_object", "global-state"),
+            ("builds_a_model", "nondeterminism"),
+            ("validates", "nondeterminism"),
+            ("builds_each", "global-state"),
+            ("is_handed_on", "global-state"),
+            ("names_the_class", ""),
+        ],
+    );
+}
+
+/// A call of a function of `functools.singledispatch` runs one of the implementations its module
+/// registers, whichever the argument is.
+#[test]
+fn a_dispatching_function_does_what_its_implementations_do() {
+    let core = r#"import functools
+
+LOG = []
+
+
+@functools.singledispatch
+def shown(value):
+    return "x"
+
+
+@shown.register
+def _(value: int):
+    LOG.append(value)
+    return "y"
+
+
+@functools.singledispatch
+def said(value):
+    return "x"
+
+
+@said.register(KIND)
+def _said(value):
+    return value
+
+
+@said.register(dict)
+def _said(value):
+    LOG.append(value)
+    return value
+
+
+@functools.singledispatch
+def sized(value):
+    return 0
+
+
+@sized.register(str)
+def sized_text(value):
+    return len(value)
+
+
+class Table:
+    @functools.singledispatchmethod
+    def add(self, value):
+        return 0
+
+    @add.register
+    def add_number(self, value: int):
+        LOG.append(value)
+        return 1
+
+
+class Registry:
+    def register(self, function):
+        return function
+
+
+REGISTRY = Registry()
+
+
+@REGISTRY.register
+def plain(value):
+    return value
+
+
+def shows(value: int):
+    return shown(value)
+
+
+def says(value: int):
+    return said(value)
+
+
+def sizes(value: str):
+    return sized(value)
+
+
+def adds(table: Table):
+    return table.add(1)
+
+
+def calls_plain(value: int):
+    return plain(value)
+
+
+@functools.singledispatch
+def write(value, out: list):
+    return None
+
+
+@write.register(str)
+@write.register(bytes)
+def write_text(value, out: list):
+    out.append(value)
+
+
+def lines(value: str):
+    found = []
+    write(value, found)
+    return found
+"#;
+    // Ten implementations of one name are one candidate.
+    let one = "@said.register(KIND)\ndef _said(value):\n    return value\n\n\n";
+    let kinds = [
+        "bytes", "int", "float", "complex", "str", "list", "tuple", "set", "object",
+    ];
+    let each: String = kinds.map(|kind| one.replace("KIND", kind)).concat();
+    let core = &core.replace(one, &each);
+    assert_reasons(
+        "runs_implementations",
+        "",
+        core,
+        &[
+            ("shows", "global-state"),
+            ("says", "global-state"),
+            ("sizes", ""),
+            ("adds", "global-state"),
+            ("calls_plain", ""),
+            ("lines", ""),
+        ],
+    );
+}

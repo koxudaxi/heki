@@ -1,10 +1,12 @@
 //! The calls a call makes that the code does not write there: of the callables and the methods
-//! the catalog says a library function runs (`[[invokes]]`). They are kept beside the other calls,
-//! for the rules that follow them ([`Extractor::apart`]).
+//! the catalog says a library function runs (`[[invokes]]`), of what fills the fields of a new
+//! instance, and of the implementations a `singledispatch` function chooses from. They are kept
+//! beside the other calls, for the rules that follow them ([`Extractor::apart`]).
 
 use super::later_runs::Kept;
 use super::{Bindings, Call, Extractor};
-use crate::resolver::{Callee, FunctionDecl};
+use crate::resolver::{Callee, FunctionDecl, Val};
+use heki_ir::walk::{Visit, reach};
 use heki_ir::{BlockId, VarId};
 use heki_kb::InvokedValue;
 
@@ -78,10 +80,20 @@ impl<'a> Extractor<'a> {
         if !self.opt_in.callbacks {
             return Vec::new();
         }
-        let class = call.constructs.as_deref();
-        let mut calls = class.map_or_else(Vec::new, |class| self.calls_of_new(class, call));
-        if let Callee::External(symbol) = callee {
-            self.methods_run(bb, symbol, call, &mut calls);
+        let mut calls = self.calls_of_factories(bb, callee, call);
+        if let Some(class) = &call.constructs {
+            calls.extend(self.calls_of_new(class, call));
+        }
+        match callee {
+            Callee::External(symbol) => self.methods_run(bb, symbol, call, &mut calls),
+            Callee::Project(callees, binds) => {
+                let registered = self.cx.project.registered_with(callees, *binds);
+                calls.extend(registered.map(|callee| {
+                    let call = call.clone();
+                    (callee, Call { dst: None, ..call })
+                }));
+            }
+            _ => {}
         }
         calls
     }
@@ -122,5 +134,60 @@ impl<'a> Extractor<'a> {
                 }
             }
         }
+    }
+
+    /// The calls of the default factories of the fields that `call`, which builds an instance of
+    /// a project class or validates an input for a model, does not pass, and of those of the
+    /// classes among them.
+    fn calls_of_factories<'c>(
+        &self,
+        bb: BlockId,
+        callee: &Callee,
+        call: &Call<'_>,
+    ) -> Vec<(Callee, Call<'c>)> {
+        let project = self.cx.project;
+        let Some((class, _)) = self.validated(callee, call) else {
+            return Vec::new();
+        };
+        let mut unpassed = project.default_factories(&class);
+        if !unpassed.is_empty() && call.constructs.is_some() {
+            let fields = project.constructor_fields(&class).unwrap_or_default();
+            let positions = call.star_from.map_or(call.args.len(), usize::from);
+            let by_position = fields.iter().filter(|f| !f.kw_only).take(positions);
+            let by_keyword = call.kwargs.iter().filter_map(|(name, _)| name.as_deref());
+            let passed: Vec<&str> = by_position.map(|f| &*f.name).chain(by_keyword).collect();
+            unpassed.retain(|(field, _)| !passed.contains(field));
+        }
+        let object = |callable: &str| Val::Ref(callable.to_owned());
+        let mut factories = Vec::new();
+        let within = |callable: &'a str, next: &mut Vec<&'a str>| {
+            if let Some(class) = object(callable).class_object(project) {
+                next.extend(project.default_factories(class).iter().map(|(_, c)| *c));
+            }
+        };
+        let visit = |callable: &'a str| {
+            factories.push(object(callable));
+            Visit::<()>::Expand
+        };
+        // Past the budget the rest is not followed.
+        let _ = reach(
+            &self.walk_budget,
+            unpassed.iter().map(|(_, c)| *c),
+            within,
+            visit,
+        );
+        let mut calls = Vec::new();
+        for factory in &factories {
+            let class = factory.class_object(project);
+            let run = Call {
+                recv: None,
+                constructs: class.map(str::to_owned),
+                method: None,
+                ..self.unwritten_call(bb, None, "", call.span)
+            };
+            calls.extend(class.map_or_else(Vec::new, |c| self.calls_of_new(c, &run)));
+            calls.push((self.cx.resolve_call(Some(factory)), run));
+        }
+        calls
     }
 }

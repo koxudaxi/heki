@@ -13033,7 +13033,7 @@ impl<'a> Extractor<'a> {
             let lambda = kept.is_none() && self.shares_its_name(target);
             if let Some(class) = class.as_ref().filter(|_| !never_runs && member.is_none()) {
                 let first = self.callbacks.len();
-                let calls = self.unseen_construction((target, class), call, kept);
+                let calls = self.unseen_construction(bb, (target, class), call, kept);
                 for (callee, call) in self.noted(bb, calls) {
                     self.apart(|s| s.call(bb, &callee, &call));
                 }

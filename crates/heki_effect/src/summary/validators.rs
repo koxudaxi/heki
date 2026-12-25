@@ -7,7 +7,7 @@ use super::later_runs::Kept;
 use super::{Call, Callee, Extractor, Targets};
 use crate::resolver::{FirstParam, MODEL_BASES, Val, Validator};
 use crate::{ArgOrigin, BoundCallee, CallSite, CallTarget, NewArg, NewCond, NewKind, Runner};
-use heki_ir::{InstKind, VarId};
+use heki_ir::{BlockId, InstKind, VarId};
 
 /// The call `site` as one of a validator, which pydantic makes.
 pub(super) fn run(site: CallSite) -> CallSite {
@@ -17,7 +17,7 @@ pub(super) fn run(site: CallSite) -> CallSite {
     }
 }
 
-impl Extractor<'_> {
+impl<'a> Extractor<'a> {
     /// The calls of the project's `__new__` and of its metaclass's `__call__` that the
     /// construction `call` of `class` runs, for the rules that follow the calls the code does not
     /// write ([`Self::apart`]).
@@ -49,10 +49,14 @@ impl Extractor<'_> {
     /// variable `target` holds, of the arguments `kept` hands on, or of ones heki does not see.
     pub(super) fn unseen_construction<'c>(
         &self,
+        bb: BlockId,
         (target, class): (VarId, &str),
         call: &Call<'c>,
         kept: Option<&'c Kept>,
-    ) -> Vec<(Callee, Call<'c>)> {
+    ) -> Vec<(Callee, Call<'c>)>
+    where
+        'a: 'c,
+    {
         if !self.opt_in.callbacks {
             return Vec::new();
         }
@@ -70,8 +74,9 @@ impl Extractor<'_> {
             method: None,
             ..call.clone()
         };
-        let mut calls = self.calls_of_new(class, &construction);
-        calls.push((self.callable_callee(target).0, construction));
+        let callee = self.callable_callee(target).0;
+        let mut calls = self.calls_beside(bb, &callee, &construction);
+        calls.push((callee, construction));
         calls
     }
 
@@ -134,7 +139,7 @@ impl Extractor<'_> {
 
     /// The project class the call validates an input for, and whether that input is no instance
     /// of the class, which pydantic would hand on.
-    fn validated(&self, callee: &Callee, call: &Call<'_>) -> Option<(String, bool)> {
+    pub(super) fn validated(&self, callee: &Callee, call: &Call<'_>) -> Option<(String, bool)> {
         let symbol = match callee {
             Callee::External(symbol) => symbol.as_str(),
             _ => "",

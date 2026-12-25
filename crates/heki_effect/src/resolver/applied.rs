@@ -7,7 +7,7 @@ use super::decorated::{Returned, returned};
 use super::forwarded::Cells;
 use super::{
     Asker, Chase, DecoratorUse, ModuleDecls, ProjectDecls, Symbol, TypeCtx, is_overload,
-    is_summarized_function,
+    is_summarized_function, unwritten,
 };
 use crate::ThroughDecorators;
 use crate::decorators::{self, Decorator};
@@ -103,6 +103,9 @@ impl<'a> TypeCtx<'a> {
     pub(super) fn record_decorators(&self, decls: &mut ModuleDecls) {
         let defined = |f: &&IrFunction| is_summarized_function(f) && !is_overload(f);
         for f in self.ir.functions.iter().filter(defined) {
+            if unwritten::only_registered(f, decls) {
+                continue;
+            }
             for d in self.applied(f) {
                 let (object, called) = (d.as_ref()).map_or(("", false), |d| (&d.object, d.called));
                 let object = object.into();

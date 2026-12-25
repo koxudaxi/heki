@@ -10185,6 +10185,70 @@ fn steps_kept_callables() -> Vec<Step> {
     ]
 }
 
+/// A default factory or a registered implementation that changes in the file of its class moves the
+/// report of a boundary over the file that builds the instance or makes the call.
+fn steps_unwritten_calls() -> Vec<Step> {
+    let config = format!(
+        "{CONFIG}\n[[tool.heki.effect-boundaries]]\nname = \"no-files\"\nscopes = [\"pkg.uc_scope.*\"]\nforbid = [\"fs\"]\n"
+    );
+    let model = |factory: &str, implementation: &str| {
+        format!(
+            "import functools\nfrom dataclasses import dataclass, field\n\n\ndef opens(*args):\n    return open(\"b.txt\")\n\n\ndef idle(*args):\n    return None\n\n\n@dataclass\nclass Row:\n    source: object = field(default_factory={factory})\n\n\n@functools.singledispatch\ndef shown(value):\n    return None\n\n\n@shown.register\ndef shown_text(value: str):\n    return {implementation}(value)\n"
+        )
+    };
+    let builds = "from pkg.uc_model import Row\n\n\ndef run():\n    return Row()\n";
+    let shows =
+        "from pkg.uc_model import shown\n\n\ndef run(value: str):\n    return shown(value)\n";
+    const BUILDS: &[(&str, &str)] = &[("pkg/uc_scope/builds.py", "EFF201")];
+    const SHOWS: &[(&str, &str)] = &[("pkg/uc_scope/shows.py", "EFF201")];
+    vec![
+        Step::new(
+            "neither the default factory nor the implementation opens a file",
+            vec![
+                Action::Configure(config),
+                Action::Create("pkg/uc_model.py", model("idle", "idle")),
+                Action::Create("pkg/uc_scope/__init__.py", String::new()),
+                Action::Create("pkg/uc_scope/builds.py", builds.to_owned()),
+                Action::Create("pkg/uc_scope/shows.py", shows.to_owned()),
+            ],
+        )
+        .absent(&[
+            ("pkg/uc_scope/builds.py", "EFF201"),
+            ("pkg/uc_scope/shows.py", "EFF201"),
+        ]),
+        Step::new(
+            "the default factory opens one",
+            vec![save("pkg/uc_model.py", &model("opens", "idle"))],
+        )
+        .present(BUILDS)
+        .absent(SHOWS),
+        Step::new(
+            "the implementation opens one in its place",
+            vec![save("pkg/uc_model.py", &model("idle", "opens"))],
+        )
+        .absent(BUILDS)
+        .present(SHOWS),
+        Step::new(
+            "the same function is registered no more",
+            vec![save(
+                "pkg/uc_model.py",
+                &model("idle", "opens").replace("@shown.register\n", ""),
+            )],
+        )
+        .absent(SHOWS),
+        Step::new(
+            "the files and the contracts are restored",
+            vec![
+                Action::Delete("pkg/uc_scope/shows.py"),
+                Action::Delete("pkg/uc_scope/builds.py"),
+                Action::Delete("pkg/uc_scope/__init__.py"),
+                Action::Delete("pkg/uc_model.py"),
+                Action::Configure(CONFIG.to_owned()),
+            ],
+        ),
+    ]
+}
+
 /// The special method a library call runs on an instance of a class of another module, once the
 /// class or its base has one.
 fn steps_library_methods() -> Vec<Step> {
@@ -22659,6 +22723,7 @@ sessions!(editing, Session::start, {
     unstarted_workers: steps_unstarted_workers,
     kept_callables: steps_kept_callables,
     library_methods: steps_library_methods,
+    unwritten_calls: steps_unwritten_calls,
     module_members: steps_module_members,
     listed_functions: steps_listed_functions,
     class_object_names: steps_class_object_names,

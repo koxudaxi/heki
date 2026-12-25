@@ -133,6 +133,8 @@ These are not seen under any key:
 - a function of which heki knows nothing, handed over where the library takes text or a function:
   in `re.sub(pattern, new, text)` an untyped `new` counts as text. Annotated as a `Callable`, it is
   a call that cannot be resolved.
+- an implementation registered with a `functools.singledispatch` function in another module, or by
+  a call (`show.register(int, show_number)`).
 - a function handed to the standard library in a container (the `converters` of `ConfigParser`),
   to a logging filter, or to run in another interpreter, and the commands of `tkinter` widgets.
 
@@ -263,6 +265,10 @@ it reads the object again:
   written: one the call runs at once (`re.sub(pattern, work, text)`, `json.dumps(x, default=work)`,
   `heapq.nlargest(3, rows, key=work)`) and one it keeps to run later (`loop.call_soon(work)`,
   `atexit.register(work)`, `ExitStack.callback(work)`, `defaultdict(work)`).
+- a `default_factory` of a dataclass field or a pydantic `Field` counts where an instance is built
+  without that field: in `Order()`, not in `Order(lines=[])`.
+- a call of a `functools.singledispatch` function does what each implementation does that its
+  module registers with `@show.register`.
 
 ### Calls through a protocol or a base class
 
