@@ -599,8 +599,8 @@ more and keeps the least of the three times, the way the references are timed. A
 past 2 s has a limit of its own in the script (`Family.limit_seconds`), just above what it took.
 `heki check --walk-steps <path>` (hidden)
 writes the steps each owner's walks took per function as JSON, and the entries each metered table
-handed out as the steps of an owner named after the table: the gate also fails when an
-owner's steps grow more than
+handed out as the steps of an owner named after the table (of the whole analysis with `--no-cache`, else
+of what the run analyzed again): the gate also fails when an owner's steps grow more than
 2.5 times from half the size to the full size, or when a budget is spent on a shape like real code.
 `KNOWN_OVER` in the script lists the shapes known to cost more, and only shrinks: a listed shape
 runs only through `heki check` (not the `--watch` engine), with a short timeout, and fails the gate
@@ -723,7 +723,8 @@ of two thousand asked at once (made to pass the budget the walks share), three h
 each importing every other, a package importing two thousand submodules, two thousand reads of
 a lazy name bound on two branches, each after a branch, and five hundred lazy names each bound
 on two branches and read after five hundred branches (made to pass the budget the walks to the
-bindings share), for `heki baseline upgrade`, thousands of entries of an older baseline each
+bindings share), an edit of one of a thousand modules that import one module under
+`import-boundaries` contracts, checked from a kept analysis, for `heki baseline upgrade`, thousands of entries of an older baseline each
 taking the key of the one report of its function, for the declarations, forty layers of
 dependency groups each including both groups of the next layer, thousands of `str` enums beside as
 many functions adding two strings, and thousands of protocols beside as many classes, one of which

@@ -1789,7 +1789,7 @@ pub struct ProjectShared {
     pub(crate) classes: OnceLock<Arc<mut_rules::ContractClasses>>,
     pub(crate) owner_rules: OnceLock<mut_rules::OwnerRules>,
     pub(crate) boundaries: OnceLock<eff_rules::ParsedBoundaries>,
-    pub(crate) import_targets: OnceLock<imp_rules::KeptTargets>,
+    pub(crate) imports: Arc<imp_rules::ImportTables>,
     /// `MUT201`'s project functions by fully qualified name (read from the index alone).
     pub(crate) function_keys: OnceLock<FxHashMap<String, FuncKey>>,
     /// The functions `MUT201`'s reports can name as allowed writers.
@@ -1799,8 +1799,6 @@ pub struct ProjectShared {
     pub(crate) shared_holders: OnceLock<mut_rules::SharedHolders>,
     /// `IMP101`'s groups of modules importing each other.
     pub(crate) cycle_groups: OnceLock<imp_rules::ClosedCycles>,
-    /// The names any module of the project may put a module under (read from the index alone).
-    pub(crate) placed_anywhere: OnceLock<std::collections::BTreeSet<heki_effect::imports::Named>>,
 }
 
 impl ProjectShared {
@@ -1862,10 +1860,7 @@ impl ProjectShared {
     /// Whether the targets of the project's imports resolved in `before` and in this state
     /// differ (not when either was never resolved: no rule over the import graph ran).
     pub fn import_targets_differ_from(&self, before: &Self) -> bool {
-        matches!(
-            (self.import_targets.get(), before.import_targets.get()),
-            (Some((now, _)), Some((then, _))) if now != then
-        )
+        self.imports.targets_differ_from(&before.imports)
     }
 
     /// The reports of the rules judged over the whole index, by rule in the table's order and
@@ -1897,12 +1892,13 @@ impl ProjectShared {
             .flatten()
     }
 
-    /// The state a kept judgment of the index of `extras` left, restored: the reports of the
-    /// rules judged over the whole index are `reports` (in the table's order, as
+    /// The state a kept judgment of the index of `extras` left, restored into this one: the
+    /// reports of the rules judged over the whole index are `reports` (in the table's order, as
     /// [`Self::reports_by_file`] gave them, placed by [`by_file`]), and the parsed contracts
-    /// and the tables every check reads are made again over the index, as a judgment makes
-    /// them. None when `reports` has not one list per such rule.
+    /// and the tables every check reads, but for those it has, are made again over the index, as
+    /// a judgment makes them. None when `reports` has not one list per such rule.
     pub fn restored(
+        self,
         reports: Vec<FxHashMap<PathBuf, Vec<Diagnostic>>>,
         config: &HekiConfig,
         kb: &EffectiveEcosystemKb,
@@ -1910,28 +1906,16 @@ impl ProjectShared {
         selection: &RuleSelection,
         extras: &CheckExtras<'_>,
     ) -> Option<Self> {
-        let rules = PROJECT_RULES.iter();
-        let shared_rules = rules.filter(|r| matches!(r, ProjectRun::Shared(_))).count();
-        if reports.len() != shared_rules {
-            return None;
-        }
+        let shared = |rule: &&ProjectRun| matches!(rule, ProjectRun::Shared(_));
+        (reports.len() == PROJECT_RULES.iter().filter(shared).count()).then_some(())?;
         let decls = extras
             .decls
             .expect("the engine judges with its declarations");
-        let restored = Self::default();
-        let cx = check_context(
-            &[],
-            config,
-            kb,
-            index,
-            selection,
-            extras,
-            (decls, &restored),
-        );
+        let cx = check_context(&[], config, kb, index, selection, extras, (decls, &self));
         let reports = reports.into_iter().map(Ok).collect();
-        restored.of_given(&cx, extras, true, Some(reports));
+        self.of_given(&cx, extras, true, Some(reports));
         drop(cx);
-        Some(restored)
+        Some(self)
     }
 
     /// Judge this state for the project of `extras` ([`GuardedView::of`]), once. `kept`: a caller
@@ -1943,8 +1927,8 @@ impl ProjectShared {
 
     /// This state moved to the new places of the file at `path`, whose facts are the ones of
     /// the index of this state but for where they are in its text (`relocation`): its reports
-    /// with their places in the file moved, the parsed contracts and the tables every check
-    /// reads made again over `index`, as [`Self::restored`] makes them. None when it was not
+    /// with their places in the file moved, its import graph and walks, which hold no place, and
+    /// the other tables made again over `index` ([`Self::restored`]). None when it was not
     /// judged, a rule's configuration is invalid, or a report holds an offset of the file that
     /// `relocation` does not.
     #[allow(clippy::too_many_arguments)] // `Self::restored`'s, and what moves.
@@ -1969,7 +1953,12 @@ impl ProjectShared {
         let reports = (self.kept.get()?.reports.iter())
             .map(moved)
             .collect::<Option<_>>()?;
-        Self::restored(reports, config, kb, index, selection, extras)
+        let imports = Arc::clone(&self.imports);
+        let state = Self {
+            imports,
+            ..Self::default()
+        };
+        state.restored(reports, config, kb, index, selection, extras)
     }
 
     /// [`Self::of`], with the reports of the rules over the whole index taken from `given`

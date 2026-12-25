@@ -23,8 +23,8 @@ impl Run<'_, '_, '_> {
         let steps = chain.iter().map(|step| match *step {
             Related::Hop(hop, _) => {
                 let sites = self.graph.sites(hop.from);
-                let (site, target) = &sites.expect("a chain steps from sites")[hop.site];
-                (hop.from, (*site, target))
+                let sites = sites.expect("a chain steps from sites");
+                (hop.from, sites.at(hop.site))
             }
             Related::Site(r, import, _) => (r, import),
         });

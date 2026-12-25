@@ -161,7 +161,7 @@ impl ImportGraph<'_> {
         if groups.is_empty() {
             return Vec::new();
         }
-        let mut group_of: Vec<Option<u32>> = vec![None; self.modules.len()];
+        let mut group_of: Vec<Option<u32>> = vec![None; self.module_count() as usize];
         for (g, group) in groups.iter().enumerate() {
             for &m in &group.members {
                 group_of[m as usize] = Some(g as u32);
@@ -309,7 +309,7 @@ impl ImportGraph<'_> {
         budget: &Budget,
         mut is: impl FnMut(u32) -> bool,
     ) -> Answer<bool> {
-        let mut seen = vec![false; self.modules.len()];
+        let mut seen = vec![false; self.module_count() as usize];
         let mut stack: Vec<u32> = Vec::new();
         let mut enter = |m: u32, stack: &mut Vec<u32>| {
             if !std::mem::replace(&mut seen[m as usize], true) {
@@ -338,7 +338,7 @@ impl ImportGraph<'_> {
                     match load {
                         Load::Module(w) => enter(w, &mut stack),
                         Load::Any => {
-                            let any = (0..self.modules.len() as u32).any(&mut is);
+                            let any = (0..self.module_count()).any(&mut is);
                             return Answer::Known(any);
                         }
                     }
@@ -354,7 +354,7 @@ impl ImportGraph<'_> {
     /// what a module below a project package that the project's files lack loads when the target
     /// may be one, as `unseen` takes it.
     fn may_load(&self, m: u32, j: usize, unseen: Unseen, out: &mut Vec<Load>) {
-        let target = &self.sites(m).expect("a module with sites")[j].1;
+        let (_, target) = self.sites(m).expect("a module with sites").at(j);
         self.target_loads(m, target, unseen, out);
     }
 
@@ -373,8 +373,9 @@ impl ImportGraph<'_> {
             }
             Target::Under(head) => {
                 self.named_loads(m, head.trim_end_matches('.'), out);
-                let start = self.modules.partition_point(|n| n.as_str() < head.as_str());
-                let under = (self.modules[start..].iter())
+                let modules = self.modules.names();
+                let start = modules.partition_point(|n| n.as_str() < head.as_str());
+                let under = (modules[start..].iter())
                     .take_while(|n| n.starts_with(head.as_str()))
                     .count();
                 out.extend(
@@ -569,7 +570,7 @@ impl Reach<'_, '_> {
         let anything = Rc::new(anything);
         let mut late = BitSet::new();
         let mut loads = Vec::new();
-        for m in 0..self.graph.modules.len() as u32 {
+        for m in 0..self.graph.module_count() {
             for (j, (site, _)) in self.graph.sites(m).into_iter().flatten().enumerate() {
                 if !may_run_later(site) {
                     continue;
@@ -882,7 +883,7 @@ impl<'r, 'i> GroupRun<'r, 'i> {
                 }
                 continue;
             }
-            if j == sites.len() {
+            if j == sites.count() {
                 // The rest of the body runs before the module has loaded.
                 if self.late_loads && facts.code_before.is_some() {
                     return Step::Stops;
@@ -895,7 +896,7 @@ impl<'r, 'i> GroupRun<'r, 'i> {
                 return Step::Stops;
             }
             state.insert(m, State::Loading { at: j });
-            let (site, target) = &sites[j];
+            let (site, target) = sites.at(j);
             if !may_run_while_loading(site.timing) {
                 frame.site += 1;
                 continue;

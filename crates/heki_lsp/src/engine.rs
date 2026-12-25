@@ -1095,10 +1095,10 @@ impl Workspace {
         ws.stats.indexed_files = ws.index.files.len();
         ws.note_data_directories(ProjectTree::disk());
         let extras = ws.check_extras(texts);
-        let (env, index) = (&ws.env, &ws.index);
-        let project_shared =
-            ProjectShared::restored(shared, &env.cfg, &env.kb, index, &ws.selection, &extras);
-        ws.project_shared = project_shared.ok_or(EngineError::Restore)?;
+        let (env, index, selection) = (&ws.env, &ws.index, &ws.selection);
+        let state = ProjectShared::default();
+        let state = state.restored(shared, &env.cfg, &env.kb, index, selection, &extras);
+        ws.project_shared = state.ok_or(EngineError::Restore)?;
         for (path, check) in checks {
             let RestoredCheck {
                 diags,

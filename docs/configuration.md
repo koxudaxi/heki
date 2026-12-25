@@ -390,8 +390,8 @@ module layout moved, and with `--fix` or `--diff`.
   runs, at most 512 MiB together.
 - In CI, keep the folder between runs to reuse it, or leave it out: a run without it analyzes
   the project, as with `--no-cache`.
-- `--report-suppressed` and `--walk-steps` analyze the project each time, and `--watch` keeps
-  its own index. `--fix` and `--diff` take a stored result that holds no fix they would apply;
+- `--report-suppressed` analyzes the project each time, and `--watch` keeps its own index.
+  `--fix` and `--diff` take a stored result that holds no fix they would apply;
   otherwise they analyze the project to make the fixes. `--diff` writes no result. `--fix`
   stores the result of the files on disk, also after it fixed them.
 
