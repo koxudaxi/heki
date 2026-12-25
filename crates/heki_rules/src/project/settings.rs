@@ -1,11 +1,24 @@
 //! The settings a project is checked by, as its configuration files write them.
 
-use super::{ProjectError, ProjectOptions};
+use super::{ProjectEnv, ProjectError, ProjectOptions};
+use crate::{RuleSelection, SelectionError, Selectors};
 use heki_env::{ConfigLayout, HekiConfig, TestFiles};
 use std::path::PathBuf;
 
 /// A project root, the file its configuration is read from, and the configuration.
 pub type Settings = (PathBuf, Option<PathBuf>, HekiConfig);
+
+impl<C> ProjectEnv<C> {
+    /// The rules `selectors` select over the configuration, which then has what they ask of the
+    /// project's lock file ([`HekiConfig::read_uv_lock`]).
+    pub fn select(&mut self, selectors: &Selectors) -> Result<RuleSelection, SelectionError> {
+        let selection = RuleSelection::resolve(&self.cfg.lint, selectors)?;
+        if selection.is_enabled("IMP302") {
+            self.cfg.read_uv_lock(&self.root);
+        }
+        Ok(selection)
+    }
+}
 
 impl ProjectOptions<'_> {
     /// The project root, the file its configuration is read from, and the configuration.

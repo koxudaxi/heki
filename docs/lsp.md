@@ -164,7 +164,7 @@ once (exit code 1), even with an analysis still running.
 | A save | any open documents waiting for their debounce delay when the save arrived, the saved file, and the files whose results depend on those edits (below) |
 | A file created, changed, or deleted outside the editor (`git checkout`, code generators) | as for a save. Needs a client that supports watching files |
 | A change to the configuration or to an ignore file | the whole workspace, indexed again |
-| A change to the baseline file or an `include`d file | every file |
+| A change to the baseline file, an `include`d file, or the `uv.lock` that [`IMP302`](rules/optional-dependency-at-import-time.md) reads | every file |
 | Closing a document with unsaved changes | the file as it is on the disk (or it leaves the project when it was never saved), any other open documents waiting for their debounce delay when the close arrived, and everything that affects |
 
 On a save, the edit reaches other files only through what it changes:
@@ -212,7 +212,8 @@ When the client supports watching files, the server registers for
 - TOML files, for the Ratchet baseline.
 - the baseline file `baseline` names in the configuration and the files it pulls in with
   `include`, whatever their names and places, inside the workspace or outside (the server asks the
-  client to watch those paths, and again when the configuration names other files).
+  client to watch those paths, and again when the configuration names other files). While
+  `IMP302` runs in a project with extras, the `uv.lock` beside `pyproject.toml` too, there or not.
 
 An open document stays the file's text until it is closed:
 
@@ -236,8 +237,8 @@ $ heki check --watch
 - It prints the warning about a contract that sets `unresolved` to `"report"` or `"unique"` while the rule it reports through is not selected when it loads and again on each reload, where `heki check` prints it once per run.
 - It only reports: `--fix`, `--diff`, and `--update-baseline` are ignored, with a warning.
 - It reloads everything when the configuration (`pyproject.toml`, `heki.toml`, `.heki.toml`, or
-  the `--config` file), a `hatch.toml` (its workspace members), the summary snapshot, or the
-  baseline changes. So does a change of the detected source roots (`src/`, `python/`, or the
+  the `--config` file), a `hatch.toml` (its workspace members), the summary snapshot, the
+  baseline, or the `uv.lock` that `IMP302` reads changes. So does a change of the detected source roots (`src/`, `python/`, or the
   directory named after the project appearing, or becoming a package with an `__init__.py`, and a
   workspace member's `pyproject.toml`, source roots, or packages appearing or disappearing) or a
   root `__init__.py` appearing, disappearing, or binding other names once saved: module names below a source

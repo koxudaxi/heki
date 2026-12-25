@@ -147,11 +147,12 @@ impl Discovery {
     /// The discovery run of `project` for advice relative to `current`, comparing with
     /// `snapshot`, the summary snapshot of `MUT103` when `current` runs it.
     pub fn discover(
-        project: Project,
+        mut project: Project,
         current: &RuleSelection,
         snapshot: Option<SummarySnapshot>,
     ) -> Result<Self, RecommendError> {
         let selection = discovery_selection(&project.env.cfg.lint, current)?;
+        project.env.cfg.read_uv_lock(&project.env.root);
         let decls = project.declarations();
         let analyzed =
             Indexed::build_declared(project, selection, snapshot, Facts::Recommend, &decls)?;

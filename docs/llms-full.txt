@@ -1539,7 +1539,8 @@ report cannot be told from the code after it, so:
 - With a baseline, every regression is shown and fails the run, wherever it is (see below).
 - A configuration file can change any report, so naming one (`pyproject.toml`, `heki.toml`,
   `.heki.toml`, or `hatch.toml` at the root, a file the configuration
-  [includes](https://heki.koxudaxi.dev/contracts/governance/#several-configuration-files), the `pyproject.toml` of a workspace member, the summary snapshot, the baseline)
+  [includes](https://heki.koxudaxi.dev/contracts/governance/#several-configuration-files), the `pyproject.toml` of a workspace member, the summary snapshot, the baseline, and,
+  when `IMP302` runs, the `uv.lock` it reads)
   shows every report, as a run without `--touched` does: a contract added to `heki.toml` is checked in the
   whole project.
 - An ignore file (`.hekiignore`, `.gitignore`, `.ignore`, at any directory level) decides which files
@@ -2503,7 +2504,7 @@ once (exit code 1), even with an analysis still running.
 | A save | any open documents waiting for their debounce delay when the save arrived, the saved file, and the files whose results depend on those edits (below) |
 | A file created, changed, or deleted outside the editor (`git checkout`, code generators) | as for a save. Needs a client that supports watching files |
 | A change to the configuration or to an ignore file | the whole workspace, indexed again |
-| A change to the baseline file or an `include`d file | every file |
+| A change to the baseline file, an `include`d file, or the `uv.lock` that [`IMP302`](https://heki.koxudaxi.dev/rules/optional-dependency-at-import-time/) reads | every file |
 | Closing a document with unsaved changes | the file as it is on the disk (or it leaves the project when it was never saved), any other open documents waiting for their debounce delay when the close arrived, and everything that affects |
 
 On a save, the edit reaches other files only through what it changes:
@@ -2551,7 +2552,8 @@ When the client supports watching files, the server registers for
 - TOML files, for the Ratchet baseline.
 - the baseline file `baseline` names in the configuration and the files it pulls in with
   `include`, whatever their names and places, inside the workspace or outside (the server asks the
-  client to watch those paths, and again when the configuration names other files).
+  client to watch those paths, and again when the configuration names other files). While
+  `IMP302` runs in a project with extras, the `uv.lock` beside `pyproject.toml` too, there or not.
 
 An open document stays the file's text until it is closed:
 
@@ -2575,8 +2577,8 @@ $ heki check --watch
 - It prints the warning about a contract that sets `unresolved` to `"report"` or `"unique"` while the rule it reports through is not selected when it loads and again on each reload, where `heki check` prints it once per run.
 - It only reports: `--fix`, `--diff`, and `--update-baseline` are ignored, with a warning.
 - It reloads everything when the configuration (`pyproject.toml`, `heki.toml`, `.heki.toml`, or
-  the `--config` file), a `hatch.toml` (its workspace members), the summary snapshot, or the
-  baseline changes. So does a change of the detected source roots (`src/`, `python/`, or the
+  the `--config` file), a `hatch.toml` (its workspace members), the summary snapshot, the
+  baseline, or the `uv.lock` that `IMP302` reads changes. So does a change of the detected source roots (`src/`, `python/`, or the
   directory named after the project appearing, or becoming a package with an `__init__.py`, and a
   workspace member's `pyproject.toml`, source roots, or packages appearing or disappearing) or a
   root `__init__.py` appearing, disappearing, or binding other names once saved: module names below a source
@@ -4194,7 +4196,8 @@ object, so `EFF102` and `EFF103` can still report the loop.
 - a manager that binds a name its query methods use (`get_queryset`, `_queryset_class`, `__init__`) runs its own code under them: heuristic. So is a model's default `objects` while the project defines such a manager, since heki takes a `Manager` to be possibly an instance of any project subclass;
 - a project `QuerySet` subclass (`models.QuerySet` is the catalog's `QuerySet`) that binds a name a query method looks up on the queryset (`get`'s `filter` and `_fetch_all`, `acount`'s `count`) runs its own code under that method: a call of it on a `QuerySet` is heuristic, since heki takes a `QuerySet` to be possibly an instance of any project subclass. A subclass that only adds methods keeps every row, on its own instances too;
 - `create` and `acreate` save a new instance of the model: while a project model binds `save` (or a method `save` reaches, `save_base`, `_save_table`, ...) otherwise than as a method calling `super().save(...)` on every path, they are heuristic. `get_or_create` and `update_or_create` query by `get` first on every call, and `QuerySet.delete` never calls the model's `delete`, so a model's overrides leave them exact;
-- a manager `from_queryset()` or `as_manager()` builds, one of a class outside the project, and related managers (`question.choice_set`, a many-to-many field read on an instance) are unknown: they add no effect.
+- a related manager (`question.choice_set`, the `related_name` of a foreign key, a many-to-many field read on an instance) is of a class Django makes from the related model's own manager, and answers from what `prefetch_related()` loaded: heuristic;
+- a manager `from_queryset()` or `as_manager()` builds and one of a class outside the project are unknown: they add no effect.
 
 `EFF109` (a lock taken again while it is held) is under [Exclusive use and lock safety](https://heki.koxudaxi.dev/effects/#a-lock-taken-again-while-it-is-held), and `EFF116` (a generator that nothing iterates) is on [State Ownership and Mutation](https://heki.koxudaxi.dev/ownership/#a-generator-that-is-never-iterated). Both are exact and run by default.
 
@@ -4795,7 +4798,7 @@ Checked 5 file(s) (6 function(s)) with 13 rule(s) for changes to objects other c
 
 heki matches a module to its distribution by name (`PyYAML` provides `yaml`, `Pillow` provides `PIL`). For any other module, `module-distributions` in `[tool.heki.imports]` says which distribution provides it.
 
-A distribution that a runtime dependency installs with it, as the catalog lists it (`pymatgen-core` installs `numpy`), is installed too: a module it provides gives no report. heki reads no lock file, so it knows only that part of what the dependencies install. `IMP302` leaves its premise "Not installed otherwise" open for that reason, and its reports stay heuristic.
+A distribution that a runtime dependency installs with it, as the catalog lists it (`pymatgen-core` installs `numpy`), is installed too: a module it provides gives no report. With a `uv.lock` beside `pyproject.toml`, heki follows the project's dependencies through it and knows everything an installation without extras has. A module any of it provides gives no report, and the message of the others ends with "an installation without extras has no such distribution, as `uv.lock` resolves". `heki dump-open-premises` shows what a report still leaves open: "Not installed otherwise" in a project that has dependencies and no current `uv.lock` (`no-lock`), or when an installed distribution is named after the extra's, as `tensorflow-cpu` is after `tensorflow` (`other-build`), and "Base module" when only a command of the project runs the import (`command-module`), since the command may belong to the extra. `poetry.lock`, `pdm.lock` and `pylock.toml` are not read.
 
 A runtime dependency whose `python_version` or `python_full_version` marker is false on every Python `requires-python` admits installs nothing there, so it does not count as declared. Other markers, and markers heki cannot decide, still count. With `requires-python = ">=3.12"`, `dependencies = ["typing-extensions; python_version < '3.12'"]` and `typing-extensions` in the `compat` extra, `import typing_extensions` in `pkg/__init__.py` is reported:
 
@@ -11766,7 +11769,11 @@ module-distributions = { cv2 = ["opencv-python-headless"], "google.cloud.storage
 - Each key is a module name; it covers the module and every module below it, and the longest key
   naming a module decides it.
 - Distribution names are compared as PEP 503 normalizes them. A module the map gives only
-  distributions the project does not declare is not judged.
+  distributions the project does not declare is not judged, and neither is one the map gives a
+  distribution that is installed with the package.
+
+`IMP302` also reads the `uv.lock` beside `pyproject.toml`, which says what the project's
+dependencies install. No setting names the file, and no other rule reads it.
 
 ## Library types: `[tool.heki.library-types]`
 
@@ -15395,13 +15402,27 @@ Catalog lookups are exact. These contribute no effect until you add them with
 - a class reached through another public name: `from sqlalchemy import Engine` for
   `sqlalchemy.engine.Engine`, `redis.StrictRedis` for `redis.Redis`;
 - a method the catalog does not list;
-- objects reached through subscripts or framework attributes, which have no known class:
-  `client["app"]["users"]`, Django's related managers (`question.choice_set`, a many-to-many
-  field read on an instance).
+- objects reached through subscripts, which have no known class: `client["app"]["users"]`.
 
 An effect boundary that forbids `unknown` or `pure` reports the calls of library functions the
 catalog says nothing of ([Libraries the catalog does not
 know](https://heki.koxudaxi.dev/contracts/effects/#libraries-the-catalog-does-not-know)).
+
+An attribute that a class body binds to `relationship(...)`, SQLModel's `Relationship(...)`,
+`models.ForeignKey(...)`, `OneToOneField(...)` or `ManyToManyField(...)` (a `[[relations]]` row
+of the catalog) gives, read on an instance, the related object or a collection of them, and so
+does the attribute it adds to the related class (`backref`, `related_name`,
+`question.choice_set`). Django's fields give one only in a class that derives from
+`models.Model`. An annotation (`Mapped[list["Book"]]`) wins over the call. Without one, the
+foreign keys say which class of a SQLAlchemy relationship reads one object: the one whose column
+points to the table of the other. A string names a model (`"Order"`, `"shop.Order"`), never what
+the module imports under that name. A report through a relation is heuristic: the library
+decides at run time what the attribute gives. A related manager of Django has the class of the
+default manager of the related model, whatever its name, and no type where a class declares
+several. A relationship of a mixin (`declared_attr`), one whose target is a `lambda`, one with a
+`collection_class`, `lazy="dynamic"` or `lazy="write_only"`, one whose annotation heki does not
+know (`WriteOnlyMapped`, `DynamicMapped`), and one declared through the dotted name of a module
+(`sqlalchemy.orm.relationship(...)`) have no type.
 
 Django's `Model.objects` is a `Manager` (a `[[class_attributes]]` row of the catalog): reading
 it on a model class, or on `cls` or `type(self)`, gives the manager Django adds to a model that

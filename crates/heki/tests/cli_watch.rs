@@ -1006,6 +1006,34 @@ fn watch_resumes_when_the_baseline_the_configuration_names_is_created() {
     assert_eq!(out.status.code(), Some(1));
 }
 
+/// While `IMP302` runs, the `uv.lock` it reads reloads the workspace when it appears and changes.
+#[test]
+fn watch_follows_the_lock_of_the_project() {
+    let p = Project::new("watch_lock");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"acme\"\ndependencies = [\"httpx\"]\n\n[project.optional-dependencies]\nredis = [\"redis\"]\n",
+    )
+    .write("acme/__init__.py", "import redis\n");
+    let lock = |required: &str| {
+        format!(
+            "version = 1\n\n[[package]]\nname = \"acme\"\nsource = {{ virtual = \".\" }}\n\
+             dependencies = [{{ name = \"httpx\" }}]\n\n[package.metadata]\n\
+             requires-dist = [{{ name = \"httpx\" }}]\n\n[[package]]\nname = \"httpx\"\n\
+             dependencies = [{required}]\n\n[[package]]\nname = \"redis\"\n"
+        )
+    };
+    let args = ["--select", "IMP302", "--output-format", "concise"];
+    let (child, rx) = spawn_watch(&p, &args, "2");
+    wait_for(&rx, "[heki watch] 1 diagnostic(s) in 1 file(s)");
+    p.write("uv.lock", &lock("{ name = \"redis\" }"));
+    wait_for(&rx, "[heki watch] 0 diagnostic(s) in 1 file(s)");
+    p.write("uv.lock", &lock(""));
+    wait_for(&rx, "[heki watch] 1 diagnostic(s) in 1 file(s)");
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+}
+
 /// A file that cannot be read fails the run, unlike one that does not parse, which is a report.
 #[cfg(unix)]
 #[test]

@@ -14115,6 +14115,46 @@ fn dependency_groups_included_along_many_paths_are_read_once_each() {
     check(&layered_dependency_groups(40));
 }
 
+/// A project whose `uv.lock` has `layers` layers of two distributions, each requiring both of the
+/// next layer with their extra `more`, which requires them again. The last ones require the first.
+fn layered_lock(layers: usize) -> Project {
+    let mut lock = "version = 1\n\n[[package]]\nname = \"acme\"\nsource = { virtual = \".\" }\n\
+                    dependencies = [{ name = \"a0\" }]\n\n[package.metadata]\n\
+                    requires-dist = [{ name = \"a0\" }]\n"
+        .to_owned();
+    for layer in 0..layers {
+        let next = (layer + 1) % layers;
+        let required = ["a", "b"].map(|side| {
+            format!("{{ name = \"{side}{next}\", extra = [\"more\"], marker = \"os_name != ''\" }}")
+        });
+        let required = required.join(", ");
+        for side in ["a", "b"] {
+            lock += &format!(
+                "\n[[package]]\nname = \"{side}{layer}\"\ndependencies = [{required}]\n\n\
+                 [package.optional-dependencies]\nmore = [{required}]\n"
+            );
+        }
+    }
+    let p = Project::new("bounds_layered_lock");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"acme\"\ndependencies = [\"a0\"]\n\n[project.optional-dependencies]\nredis = [\"redis\"]\n\n[tool.heki.lint]\nextend-select = [\"IMP302\"]\n",
+    )
+    .write("uv.lock", &lock)
+    .write("acme/__init__.py", "import redis\n");
+    p
+}
+
+/// What the lock installs is found asking for each distribution and extra once, not once per path
+/// to it: 40 layers have 4^40 paths.
+#[test]
+fn distributions_a_lock_installs_along_many_paths_are_followed_once_each() {
+    let diags = check(&layered_lock(40));
+    let extra = (diags.iter()).find(|d| d["rule_code"] == "IMP302").unwrap();
+    let message = extra["message"].as_str().unwrap();
+    assert!(message.ends_with("as `uv.lock` resolves"), "{message}");
+}
+
 /// The package `d`, named like the project, whose `__init__` starts a chain of modules each
 /// importing the next while it loads. The last imports a distribution of an extra. `IMP302`
 /// selected.
@@ -28582,6 +28622,93 @@ fn a_captured_variable_bound_before_each_call_is_handed_on_up_to_a_bound() {
         pure_project(&format!("bounds_captured_{n}"), "m.entry", &lines)
     });
     assert_eq!(boundary_reports(&found), [("entry", "pure:global-state")]);
+}
+
+/// `n` packages that each have a model of one name, and a relation naming it by a string alone and
+/// with its package: what a string means is looked up among the classes beside the relation and
+/// the ones sharing its base, without the bases of every class of the name.
+#[test]
+fn a_model_name_many_packages_share_is_looked_up_once_per_relation() {
+    let found = check_linear(320, |n| {
+        let p = Project::new(&format!("bounds_model_names_{n}"));
+        for i in 0..n {
+            p.write(&format!("app{i}/__init__.py"), "");
+            p.write(
+                &format!("app{i}/models.py"),
+                "import time\n\nfrom django.db import models\n\n\nclass Other(models.Model):\n    def load(self):\n        time.sleep(1)\n",
+            );
+            let next = (i + 1) % n;
+            p.write(
+                &format!("app{i}/orders.py"),
+                &format!(
+                    "from django.db import models\n\n\nclass Order(models.Model):\n    other = models.ForeignKey(\"Other\", on_delete=models.CASCADE)\n    next = models.ForeignKey(\"app{next}.Other\", related_name=\"+\", on_delete=models.CASCADE)\n\n\nasync def run(order: Order):\n    order.other.load()\n    order.next.load()\n"
+                ),
+            );
+        }
+        p
+    });
+    let blocking = found.iter().filter(|d| d["rule_code"] == "EFF101").count();
+    assert_eq!(blocking, 640);
+}
+
+/// `n` functions that read the related manager of a model with `n` fields: the default manager of
+/// a model is found once, also when it has none heki knows. The reports are of one call, so one
+/// is left.
+#[test]
+fn the_default_manager_of_a_wide_model_is_found_once() {
+    for (kind, managers, reports) in [
+        ("one", "    live = models.Manager()\n", 1),
+        ("two", "    live = models.Manager()\n    other = Own()\n", 0),
+    ] {
+        let found = check_linear(512, |n| {
+            let p = Project::new(&format!("bounds_default_manager_{kind}_{n}"));
+            let fields: String = (0..n)
+                .map(|i| format!("    f{i} = models.IntegerField()\n"))
+                .collect();
+            let reads: String = (0..n)
+                .map(|i| format!("\n\nasync def run{i}(post: Post):\n    post.notes.count()\n"))
+                .collect();
+            p.write(
+                "m.py",
+                &format!(
+                    "from django.db import models\n\n\nclass Own(models.Manager):\n    pass\n\n\nclass Post(models.Model):\n    pass\n\n\nclass Note(models.Model):\n    post = models.ForeignKey(Post, related_name=\"notes\", on_delete=models.CASCADE)\n{fields}{managers}{reads}"
+                ),
+            );
+            p
+        });
+        let blocking = found.iter().filter(|d| d["rule_code"] == "EFF101").count();
+        assert_eq!(blocking, reports, "{kind}");
+    }
+}
+
+/// A model with `n` foreign keys that name the column of a class, and a relation for each: which
+/// side has many objects is looked up among the keys.
+#[test]
+fn the_foreign_keys_of_a_wide_model_are_read_once() {
+    let found = check_linear(640, |n| {
+        let p = Project::new(&format!("bounds_foreign_keys_{n}"));
+        let items: String = (0..n)
+            .map(|i| {
+                format!("class Item{i}(Base):\n    __tablename__ = \"item{i}\"\n    id = Column(Integer)\n\n\n")
+            })
+            .collect();
+        let relations: String = (0..n)
+            .map(|i| {
+                format!("    item{i}_id = Column(ForeignKey(Item{i}.id))\n    item{i} = relationship(Item{i})\n")
+            })
+            .collect();
+        p.write(
+            "m.py",
+            &format!(
+                "import time\n\nfrom sqlalchemy import Column, ForeignKey, Integer\nfrom sqlalchemy.orm import DeclarativeBase, relationship\n\n\nclass Base(DeclarativeBase):\n    def load(self):\n        time.sleep(1)\n\n\n{items}class Hub(Base):\n    __tablename__ = \"hub\"\n{relations}\n\nasync def run(hub: Hub):\n    hub.item0.load()\n"
+            ),
+        );
+        p
+    });
+    assert_eq!(
+        found.iter().filter(|d| d["rule_code"] == "EFF101").count(),
+        1
+    );
 }
 
 /// An iterator wrapped `n` times and passed over twice, and one passed over `n` times, by calls

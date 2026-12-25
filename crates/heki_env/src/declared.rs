@@ -3,6 +3,10 @@
 //! build backend ships. These are facts about the project, read next to `requires-python`, not
 //! heki settings; a malformed entry only loses what heki reads from it.
 
+mod uv_lock;
+
+pub use uv_lock::{Asked, Locked};
+
 use crate::markers::Supported;
 use std::collections::{BTreeMap, BTreeSet};
 use toml::{Table, Value};
@@ -46,6 +50,14 @@ pub struct Declared {
     /// The settings list the packages or the modules that ship, or say that none does (setuptools'
     /// empty lists): the backend then looks for none itself.
     pub lists_modules: bool,
+    /// The `[project]` requirements of `dependencies` and `extras`, which a `uv.lock` has to
+    /// agree with.
+    pub asked: BTreeSet<Asked>,
+    /// `[project] requires-python`, which it has to agree with too.
+    pub requires_python: Option<String>,
+    /// What the `uv.lock` beside the file says, once a rule asks
+    /// ([`crate::HekiConfig::read_uv_lock`]).
+    pub locked: Locked,
 }
 
 /// `[tool.setuptools.packages.find]`: setuptools ships each package it finds below a searched
@@ -395,7 +407,8 @@ impl Declared {
         let supported = Supported::of(requires_python);
         let supported = supported.as_ref();
         if let Some(project) = project {
-            declared.read_project(project, supported);
+            let uv = tool.and_then(|tool| tool.get("uv")?.as_table());
+            declared.read_project(project, uv, supported);
         }
         if let Some(poetry) = poetry {
             declared.read_poetry(poetry);
@@ -451,7 +464,18 @@ impl Declared {
         Some(declared)
     }
 
-    fn read_project(&mut self, project: &Table, supported: Option<&Supported>) {
+    fn read_project(&mut self, project: &Table, uv: Option<&Table>, supported: Option<&Supported>) {
+        self.requires_python = (project.get("requires-python"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let mut asks = |by: Option<&str>, list: Option<&Value>| {
+            let asked = strings(list).filter_map(|text| Asked::of(by, text, uv, supported));
+            self.asked.extend(asked);
+        };
+        asks(None, project.get("dependencies"));
+        for (extra, list) in table_entries(project.get("optional-dependencies")) {
+            asks(Some(extra), Some(list));
+        }
         self.dependencies
             .extend(requirements(project.get("dependencies"), supported));
         for (extra, list) in table_entries(project.get("optional-dependencies")) {

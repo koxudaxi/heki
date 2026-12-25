@@ -657,10 +657,9 @@ impl Workspace {
             .filter(|f| f.patches_builtins())
             .map(|f| f.path.clone())
             .collect();
-        let (project, parsed) = project.split_parses();
+        let (mut project, parsed) = project.split_parses();
+        let selection = (project.env.select(selectors)).map_err(EngineError::Selection)?;
         let env_cfg = &project.env.cfg;
-        let selection =
-            RuleSelection::resolve(&env_cfg.lint, selectors).map_err(EngineError::Selection)?;
         let snapshot_path = project.env.root.join(SNAPSHOT_FILE);
         let compares = SNAPSHOT_RULES.iter().any(|code| selection.is_enabled(code));
         let snapshot = if compares && snapshot_path.exists() {

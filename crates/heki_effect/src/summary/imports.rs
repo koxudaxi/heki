@@ -7,7 +7,8 @@ use super::statements::{Text, Walk};
 use super::{Call, Extractor, Passed, Val, is_dotted_name};
 use crate::environment::absolute_module_name;
 use crate::imports::{
-    ImportForm, ImportHandlers, ImportSite, ImportedName, Named, STATEMENT, Spelling, Timing,
+    ImportChange, ImportForm, ImportHandlers, ImportSite, ImportedName, Named, STATEMENT, Spelling,
+    Timing,
 };
 use crate::patches;
 use heki_ast::Span;
@@ -66,27 +67,30 @@ const IMPORT_MODULES: &[&str] = &[
     "runpy",
 ];
 
-/// The functions that load, run, or reload a module without an import statement or a by-name
-/// import the import graph follows, change a table themselves, run code heki does not see, or
-/// change when the imports of every module run (PEP 810: `sys.set_lazy_imports("all")` makes
-/// each import lazy, and a filter decides which are), and the modules all of whose functions may
-/// ([`crate::imports::ModuleImports::loads_dynamically`]).
-const DYNAMIC_LOADERS: &[&str] = &[
-    "builtins.exec",
-    "builtins.eval",
-    "importlib.reload",
-    "importlib.__import__",
-    "importlib.metadata.EntryPoint.load",
-    "importlib_metadata.EntryPoint.load",
-    "pkgutil.resolve_name",
-    "pkgutil.walk_packages",
-    "runpy.run_module",
-    "runpy.run_path",
-    "site.addsitedir",
-    "sys.set_lazy_imports",
-    "sys.set_lazy_imports_filter",
+/// The functions that change the import system, and the modules, with their dot, all of whose
+/// functions count: they load, run, or reload a module without an import statement or a by-name
+/// import the import graph follows, or they change a table themselves (a loader of
+/// `importlib.machinery` or `imp` stores the module it loads in `sys.modules`), run code heki does
+/// not see, or change when the imports of every module run (PEP 810: `sys.set_lazy_imports("all")`
+/// makes each import lazy, and a filter decides which are).
+const IMPORT_CHANGERS: &[(&str, ImportChange)] = &[
+    ("importlib.reload", ImportChange::Order),
+    ("importlib.__import__", ImportChange::Order),
+    ("importlib.metadata.EntryPoint.load", ImportChange::Order),
+    ("importlib_metadata.EntryPoint.load", ImportChange::Order),
+    ("importlib.util.", ImportChange::Order),
+    ("pkgutil.resolve_name", ImportChange::Order),
+    ("pkgutil.walk_packages", ImportChange::Order),
+    ("runpy.run_module", ImportChange::Order),
+    ("builtins.exec", ImportChange::Finds),
+    ("builtins.eval", ImportChange::Finds),
+    ("importlib.machinery.", ImportChange::Finds),
+    ("imp.", ImportChange::Finds),
+    ("runpy.run_path", ImportChange::Finds),
+    ("site.addsitedir", ImportChange::Finds),
+    ("sys.set_lazy_imports", ImportChange::Finds),
+    ("sys.set_lazy_imports_filter", ImportChange::Finds),
 ];
-const DYNAMIC_LOADER_MODULES: &[&str] = &["importlib.util.", "importlib.machinery.", "imp."];
 
 /// The methods of a table, a dict or a list, that only read it.
 const TABLE_READ_METHODS: &[&str] = &[
@@ -136,11 +140,11 @@ const TABLE_COPIERS: &[&str] = &[
     "builtins.frozenset",
 ];
 
-/// Whether a call of the function outside the project `symbol` may load, run, or reload a
-/// module the import graph does not follow ([`DYNAMIC_LOADERS`]).
-pub(super) fn loads_dynamically(symbol: &str) -> bool {
-    DYNAMIC_LOADERS.contains(&symbol)
-        || (DYNAMIC_LOADER_MODULES.iter()).any(|module| symbol.starts_with(module))
+/// What a call of the function outside the project `symbol` may do to the import system.
+pub(super) fn change_by_call(symbol: &str) -> ImportChange {
+    let is = |of: &str| symbol == of || of.ends_with('.') && symbol.starts_with(of);
+    (IMPORT_CHANGERS.iter().find(|(of, _)| is(of)))
+        .map_or(ImportChange::None, |(_, change)| *change)
 }
 
 /// A value of the import system: what code may do with it and still leave imports finding the
@@ -154,8 +158,8 @@ enum ImportObject {
     /// A copy of `sys.modules` (`values` false) or its values or items (`values` true): the same
     /// module objects (`dict(sys.modules)["builtins"]`), which iterating `values` hands to code.
     Held { values: bool },
-    /// A function [`loads_dynamically`] names.
-    Loader,
+    /// A function that may do this to the import system ([`change_by_call`]).
+    Loader(ImportChange),
     /// One of [`IMPORTERS`].
     Importer,
 }
@@ -168,7 +172,9 @@ fn import_object(fqn: &str) -> Option<ImportObject> {
     } else if IMPORTERS.contains(&fqn) {
         Some(ImportObject::Importer)
     } else {
-        loads_dynamically(fqn).then_some(ImportObject::Loader)
+        Some(change_by_call(fqn))
+            .filter(|change| *change > ImportChange::None)
+            .map(ImportObject::Loader)
     }
 }
 
@@ -188,23 +194,29 @@ fn store_reaches_imports(module: &str, attr: &str) -> bool {
     }
 }
 
-/// Whether storing or deleting the attribute `attr` of an object that may be a module changes
-/// what imports find: its class, which may answer an import of a name its namespace lacks
-/// (`sys.modules[__name__].__class__ = Lazy`), or a package's search path.
-pub(super) fn module_store_reaches_imports(attr: &str) -> bool {
-    matches!(attr, "__class__" | PACKAGE_PATH)
+/// What storing or deleting the attribute `attr` of an object that may be a module does to the
+/// import system: its class may answer an import of a name its namespace lacks
+/// (`sys.modules[__name__].__class__ = Lazy`), and a package's search path gives it submodules.
+pub(super) fn change_by_module_store(attr: &str) -> ImportChange {
+    match attr {
+        "__class__" => ImportChange::Order,
+        PACKAGE_PATH => ImportChange::Finds,
+        _ => ImportChange::None,
+    }
 }
 
-/// Whether a patch of the name `name` of the object a dotted string names (`named`) changes
-/// what imports find: of an import module, [`store_reaches_imports`]; of a project module,
-/// [`module_store_reaches_imports`].
-pub(super) fn patch_reaches_imports(named: &patches::Named, name: &str) -> bool {
+/// What a patch of the name `name` of the object a dotted string names (`named`) does to the
+/// import system: of an import module, [`store_reaches_imports`]; of a project module,
+/// [`change_by_module_store`].
+pub(super) fn change_by_patch(named: &patches::Named, name: &str) -> ImportChange {
     match named {
-        patches::Named::Outside(holder) => {
-            IMPORT_MODULES.contains(&holder.as_str()) && store_reaches_imports(holder, name)
+        patches::Named::Outside(holder)
+            if IMPORT_MODULES.contains(&holder.as_str()) && store_reaches_imports(holder, name) =>
+        {
+            ImportChange::Finds
         }
-        patches::Named::Module(_) => module_store_reaches_imports(name),
-        patches::Named::Class(_) | patches::Named::Unknown => false,
+        patches::Named::Module(_) => change_by_module_store(name),
+        _ => ImportChange::None,
     }
 }
 
@@ -250,15 +262,15 @@ fn passes(args: &[VarId], kwargs: &[(Option<String>, VarId)], var: VarId) -> boo
 }
 
 impl Extractor<'_> {
-    /// Whether code of the function may change what imports find
-    /// ([`crate::imports::ModuleImports::loads_dynamically`]), and the names it may put a module
+    /// What code of the function may do to the import system
+    /// ([`crate::imports::ModuleImports::change`]), and the names it may put a module
     /// under ([`crate::imports::ModuleImports::modules_placed`]): a use of a value of the import
     /// system ([`ImportObject`]) other than one that only reads it. A local alias or a merge of
     /// the value is followed to its own uses; anything else, an argument of a call heki does not
     /// know reads it, a store in a global, a class attribute, an attribute or a container, a
     /// return, leaves it to code heki does not follow, which may change it. One pass over the
     /// function, each variable once, on the function's walk budget.
-    pub(super) fn import_system_changes(&self) -> (bool, SmallSet<Named>) {
+    pub(super) fn import_system_changes(&self) -> (ImportChange, SmallSet<Named>) {
         let f = self.shape.f;
         let defined = (f.params.iter().map(|p| p.var))
             .chain(
@@ -278,10 +290,11 @@ impl Extractor<'_> {
         let insts = || f.blocks.iter().flat_map(|b| &b.insts);
         // A package that changes its search path gets submodules from directories heki does not
         // see; a store into another module's is a write of its attribute
-        // ([`module_store_reaches_imports`]).
-        let mut changes = insts().any(
+        // ([`change_by_module_store`]).
+        let searched = insts().any(
             |inst| matches!(&inst.kind, InstKind::StoreGlobal { name, .. } if name == PACKAGE_PATH),
         );
+        let mut change = ImportChange::None;
         let mut placed = SmallSet::new();
         let named_objects = insts().filter_map(|inst| match &inst.kind {
             InstKind::LoadGlobal { dst, name, .. } | InstKind::LoadName { dst, name }
@@ -312,7 +325,7 @@ impl Extractor<'_> {
             for (at, _) in
                 uses((var, object)).filter(|(_, used)| matches!(used, ImportUse::Escapes))
             {
-                changes = true;
+                change |= self.change_by_use(var, object, at);
                 placed.extend(self.places(var, object, at));
             }
             Visit::<()>::Expand
@@ -320,7 +333,36 @@ impl Extractor<'_> {
         // Past the budget the function may do anything with the values not yet visited.
         let open = reach(&self.walk_budget, valued.chain(named_objects), next, visit).is_open();
         placed.extend(open.then_some(ANY_MODULE));
-        (changes || open, placed)
+        if searched || open {
+            change = ImportChange::Finds;
+        }
+        (change, placed)
+    }
+
+    /// The instruction of a use, unless a merge or a block's end uses the value.
+    fn used_by(&self, at: Use) -> Option<&InstKind> {
+        match at {
+            Use::Inst(b, i) => Some(&self.shape.f.block(b).insts[i as usize].kind),
+            _ => None,
+        }
+    }
+
+    /// What the use `at` of `object`, which leaves it changed or handed on
+    /// ([`ImportUse::Escapes`]), may do to the import system. The modules a copy of `sys.modules`
+    /// holds, and an importer another function gets, change no table.
+    fn change_by_use(&self, var: VarId, object: ImportObject, at: Use) -> ImportChange {
+        match (object, self.used_by(at)) {
+            (ImportObject::Loader(change), _) => change,
+            (ImportObject::Held { .. } | ImportObject::Importer, _) => ImportChange::Order,
+            (ImportObject::Module(module), Some(InstKind::MethodCall { recv, method, .. }))
+                if *recv == var
+                    && let Some(ImportObject::Loader(change)) =
+                        import_attribute(module, method) =>
+            {
+                change
+            }
+            _ => ImportChange::Finds,
+        }
     }
 
     /// The names the use `at` of `object`, held by `var`, which leaves it changed or handed on
@@ -330,10 +372,7 @@ impl Extractor<'_> {
     /// [`crate::resolver::ProjectDecls::module_found`].
     fn places(&self, var: VarId, object: ImportObject, at: Use) -> Vec<Named> {
         let any = || vec![ANY_MODULE];
-        let kind = match at {
-            Use::Inst(b, i) => Some(&self.shape.f.block(b).insts[i as usize].kind),
-            _ => None,
-        };
+        let kind = self.used_by(at);
         match object {
             ImportObject::Table(SYS_MODULES) => match kind {
                 Some(InstKind::SubscriptStore {
@@ -648,7 +687,7 @@ impl Extractor<'_> {
                 ..
             } if *recv == var && !passes(args, kwargs, var) && !method.starts_with("__") => {
                 match import_attribute(module, method) {
-                    Some(ImportObject::Loader) => ImportUse::Escapes,
+                    Some(ImportObject::Loader(_)) => ImportUse::Escapes,
                     _ => ImportUse::Keeps,
                 }
             }
