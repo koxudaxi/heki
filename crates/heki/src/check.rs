@@ -202,7 +202,7 @@ fn read_with_policy(
     let env = &project.env;
     crate::settings_notes::warn(&env.cfg, &env.root, config.is_some(), format);
     crate::library_env::warn(&project.env, format);
-    let mut selection = selection(selectors, &project)?;
+    let mut selection = project.env.select(selectors)?;
     selection.fail_on_exact = since.is_some();
     warn_each(format, selection.warnings());
     let named = settings_files::known(analysis.snapshot.as_deref());
@@ -1315,7 +1315,7 @@ pub(crate) fn baseline_path<C>(analysis: &AnalysisArgs, env: &ProjectEnv<C>) -> 
 /// at any directory level of the project; [`Touched::of`] matches them by name), the configuration files at the project root
 /// (`heki_lsp::CONFIG_FILES`, with the default summary snapshot), the `pyproject.toml` of each
 /// workspace member (they decide the packages other members' calls resolve to), `--config`, the summary
-/// snapshot `--snapshot` names, and the Ratchet baseline.
+/// snapshot `--snapshot` names, the Ratchet baseline, and the lock file a rule asks for.
 /// `--watch` reloads the whole workspace when one changes, and naming one in `--touched` or
 /// PATHS selects every report.
 pub(crate) fn project_wide_files<C>(analysis: &AnalysisArgs, env: &ProjectEnv<C>) -> Vec<PathBuf> {
@@ -1323,9 +1323,9 @@ pub(crate) fn project_wide_files<C>(analysis: &AnalysisArgs, env: &ProjectEnv<C>
     let mut files: Vec<PathBuf> = (heki_lsp::CONFIG_FILES.iter())
         .map(|n| root.join(n))
         .collect();
-    files.extend(analysis.config.clone());
-    files.extend(analysis.snapshot.clone());
+    files.extend(analysis.config.iter().chain(&analysis.snapshot).cloned());
     files.extend(env.cfg.sources.included.iter().cloned());
+    files.extend(env.cfg.uv_lock_asked(root));
     files.extend(heki_effect::ModuleLayout::member_manifests(root, &env.cfg));
     files.extend(baseline_path(analysis, env));
     files

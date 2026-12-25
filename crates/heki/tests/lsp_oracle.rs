@@ -25747,6 +25747,16 @@ fn lsp_diagnostics_equal_a_full_check_through_application_module_names() {
 
 const DEPENDENCIES_CONFIG: &str = "[project]\nname = \"pkg\"\ndependencies = [\"httpx\"]\n\n[project.optional-dependencies]\nredis = [\"redis\"]\ntest = [\"pytest\"]\n\n[tool.heki.lint]\nselect = [\"IMP104\", \"IMP302\"]\n";
 
+/// The `uv.lock` of [`DEPENDENCIES_CONFIG`], where `httpx` requires `required`.
+fn dependencies_lock(required: &str) -> String {
+    format!(
+        "version = 1\n\n[[package]]\nname = \"pkg\"\nsource = {{ virtual = \".\" }}\n\
+         dependencies = [{{ name = \"httpx\" }}]\n\n[package.metadata]\n\
+         requires-dist = [{{ name = \"httpx\" }}]\n\n[[package]]\nname = \"httpx\"\n\
+         dependencies = [{required}]\n\n[[package]]\nname = \"redis\"\n"
+    )
+}
+
 /// `IMP302` reads what the base module loads, through every module's imports: an
 /// edit of the package's `__init__` adds or removes the report in the module it loads, also
 /// through a module that is no package code, and a handler around that import that takes the
@@ -25754,7 +25764,8 @@ const DEPENDENCIES_CONFIG: &str = "[project]\nname = \"pkg\"\ndependencies = [\"
 /// that raises it again does not.
 /// The declarations decide them: moving a distribution into
 /// the dependencies, or `module-distributions` naming another one, takes the report away, and
-/// dependencies the build backend computes take every report away.
+/// dependencies the build backend computes take every report away. So does a `uv.lock` in which
+/// a dependency installs the distribution, whether it appears, changes or goes.
 /// `IMP104` follows the module an import names, which a deleted file no longer is, and keeps
 /// its report when the package switches every import to a lazy one, which leaves its premise
 /// "No dynamic loading" open. That premise reads every module of the package: a switch in a
@@ -25874,6 +25885,20 @@ fn lsp_diagnostics_equal_a_full_check_through_dependencies_at_import_time() {
             vec![Action::Configure(DEPENDENCIES_CONFIG.to_owned())],
         )
         .present(&[("pkg/cache.py", "IMP302")]),
+        Step::new(
+            "a lock says a dependency installs the extra's distribution",
+            vec![Action::Write("uv.lock", dependencies_lock("{ name = \"redis\" }"))],
+        )
+        .absent(&[("pkg/cache.py", "IMP302")]),
+        Step::new(
+            "the dependency no longer requires it",
+            vec![Action::Write("uv.lock", dependencies_lock(""))],
+        )
+        .present(&[("pkg/cache.py", "IMP302")])
+        .leaves_open("pkg/cache.py", &[]),
+        Step::new("the lock is deleted", vec![Action::Delete("uv.lock")])
+            .present(&[("pkg/cache.py", "IMP302")])
+            .leaves_open("pkg/cache.py", &["Not installed otherwise: no-lock"]),
         Step::new(
             "the build backend computes the dependencies",
             vec![Action::Configure(DEPENDENCIES_CONFIG.replace(

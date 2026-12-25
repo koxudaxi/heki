@@ -3,6 +3,10 @@
 //! build backend ships. These are facts about the project, read next to `requires-python`, not
 //! heki settings; a malformed entry only loses what heki reads from it.
 
+mod uv_lock;
+
+pub use uv_lock::Locked;
+
 use crate::markers::Supported;
 use std::collections::{BTreeMap, BTreeSet};
 use toml::{Table, Value};
@@ -42,6 +46,9 @@ pub struct Declared {
     /// `[tool.setuptools] py-modules`: the modules setuptools ships outside its packages, by
     /// dotted name ([`Self::shipped_name`]).
     pub py_modules: BTreeSet<String>,
+    /// What the `uv.lock` beside the file says, once a rule asks
+    /// ([`crate::HekiConfig::read_uv_lock`]).
+    pub locked: Locked,
 }
 
 /// `[tool.setuptools.packages.find]`: setuptools ships each package it finds below a searched

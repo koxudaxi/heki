@@ -4,10 +4,11 @@
 //! when it names the module, else the catalog's `provides` rows together with the distributions
 //! named like the module or a package holding it (PEP 503 names: `ruamel.yaml` is
 //! `ruamel-yaml`). Nothing else may decide it, and an answer it cannot give is no report. What
-//! installing the package installs is its dependencies and, as the catalog's `requires` rows say,
-//! what installing each of them installs with it.
+//! installing the package installs is what its `uv.lock` says ([`Locked::Installs`]). Without one,
+//! heki knows only a part: its dependencies and, as the catalog's `requires` rows say, what
+//! installing each of them installs with it.
 
-use heki_env::{Declared, HekiConfig, normalize_distribution};
+use heki_env::{Declared, HekiConfig, Locked, normalize_distribution};
 use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::FxHashSet;
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,6 +20,18 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct DeclaredOnly {
     /// Each distribution (normalized), with the extras declaring it, ascending.
     pub distributions: Vec<(String, Vec<String>)>,
+    /// Why another distribution may still provide the module; `None` when none installed does.
+    pub open: Option<Unsettled>,
+}
+
+/// Why heki cannot tell that no installed distribution provides a module.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unsettled {
+    /// Not every distribution installed with the package is known: the project has dependencies,
+    /// and no `uv.lock` that says what they install.
+    NoLock,
+    /// An installed distribution is named after one that provides it ([`is_named_after`]).
+    OtherBuild,
 }
 
 /// The project's declarations, the catalog, and the user's map: what [`Self::declared_only`]
@@ -34,7 +47,8 @@ pub struct Distributions<'d> {
     names: BTreeSet<&'d str>,
     /// The top-level names of the project's own copies of modules.
     copies: FxHashSet<&'d str>,
-    /// What installing the package without extras installs ([`installed_with`]), normalized.
+    /// What installing the package without extras installs, normalized: all of it with the lock,
+    /// else what heki knows of it ([`installed_with`]).
     installed: BTreeSet<String>,
 }
 
@@ -57,6 +71,10 @@ impl<'d> Distributions<'d> {
             return None;
         }
         let own = cfg.project_name.as_deref().map(normalize_distribution);
+        let installed = match &declared.locked {
+            Locked::Installs(locked) => locked.clone(),
+            Locked::Unread | Locked::Unknown => installed_with(&declared.dependencies, kb),
+        };
         let names = (declared.dependencies.iter())
             .chain(declared.extras.values().flatten())
             .chain(declared.groups.values().flatten())
@@ -69,56 +87,83 @@ impl<'d> Distributions<'d> {
             user: &cfg.imports.module_distributions,
             names,
             copies,
-            installed: installed_with(&declared.dependencies, kb),
+            installed,
         })
     }
 
-    /// The declared distributions that may provide the module `module`, outside the project,
+    /// Whether the `uv.lock` says what installing the package installs.
+    pub fn follow_the_lock(&self) -> bool {
+        matches!(self.declared.locked, Locked::Installs(_))
+    }
+
+    /// The distributions that may provide the module `module`, outside the project,
     /// normalized and ascending: the user's map for the longest of `module` and the packages
     /// holding it that it names; without one, the catalog's distributions for it and the
-    /// distributions named like it or a package holding it. A distribution the project does not
-    /// declare is left out. Empty for a module of the standard library, and, without the user's
-    /// map, for one the project may hold a copy of: a module or package of its top-level name in
-    /// a directory of the project that is no regular package, which a `sys.path` entry may name
-    /// (`setuptools/_vendor/packaging/`, which `setuptools` puts on `sys.path`).
-    pub fn providing(&self, module: &str) -> Vec<&'d str> {
+    /// distributions named like it or a package holding it. Empty for a module of the standard
+    /// library, and, without the user's map, for one the project may hold a copy of: a module or
+    /// package of its top-level name in a directory of the project that is no regular package,
+    /// which a `sys.path` entry may name (`setuptools/_vendor/packaging/`).
+    pub fn providing(&self, module: &str) -> BTreeSet<String> {
         if heki_env::is_stdlib_module(module) {
-            return Vec::new();
+            return BTreeSet::new();
         }
         let packages = || {
             (module.match_indices('.').map(|(i, _)| &module[..i])).chain(std::iter::once(module))
         };
         let top = packages().next().unwrap_or(module);
-        let candidates: BTreeSet<String> = match packages().rev().find_map(|p| self.user.get(p)) {
+        match self.listed(module) {
             Some(listed) => listed.iter().map(|d| normalize_distribution(d)).collect(),
             None if self.copies.contains(top) => BTreeSet::new(),
             None => (self.kb.distributions_providing(module))
                 .chain(packages())
                 .map(normalize_distribution)
                 .collect(),
-        };
-        (candidates.iter())
-            .filter_map(|d| self.names.get(d.as_str()).copied())
-            .collect()
+        }
+    }
+
+    /// The user's map for the module `module`, or for the longest package holding it that the map
+    /// names.
+    fn listed(&self, module: &str) -> Option<&'d Vec<String>> {
+        let packages = module.match_indices('.').map(|(i, _)| &module[..i]);
+        (packages.chain([module]).rev()).find_map(|p| self.user.get(p))
     }
 
     /// The extras declaring each distribution that may provide `module`, when the project
-    /// declares at least one and each of them in an extra, none of them installed with the
-    /// package (a dependency, or a distribution one of them installs with it).
+    /// declares at least one, and each one it declares in an extra, and no distribution that may
+    /// provide it is installed with the package.
     pub fn declared_only(&self, module: &str) -> Option<DeclaredOnly> {
+        let providing = self.providing(module);
+        if !providing.is_disjoint(&self.installed) {
+            return None;
+        }
         let mut distributions = Vec::new();
-        for d in self.providing(module) {
+        for d in providing.iter().filter(|d| self.names.contains(d.as_str())) {
             let extras: Vec<String> = (self.declared.extras.iter())
                 .filter(|(_, members)| members.contains(d))
                 .map(|(name, _)| name.clone())
                 .collect();
-            if self.installed.contains(d) || extras.is_empty() {
+            if extras.is_empty() {
                 return None;
             }
-            distributions.push((d.to_owned(), extras));
+            distributions.push((d.clone(), extras));
         }
-        (!distributions.is_empty()).then_some(DeclaredOnly { distributions })
+        let no_lock = !self.declared.dependencies.is_empty() && !self.follow_the_lock();
+        // The user's map says which distributions provide the module, whatever their names.
+        let other_build = self.listed(module).is_none()
+            && (self.installed.iter())
+                .any(|i| distributions.iter().any(|(d, _)| is_named_after(i, d)));
+        (!distributions.is_empty()).then_some(DeclaredOnly {
+            distributions,
+            open: (no_lock.then_some(Unsettled::NoLock))
+                .or(other_build.then_some(Unsettled::OtherBuild)),
+        })
     }
+}
+
+/// Whether the name of the distribution `installed` holds the words of `named` in a row: it may be
+/// another build of it, with the same modules (`tensorflow-cpu` of `tensorflow`).
+fn is_named_after(installed: &str, named: &str) -> bool {
+    format!("-{installed}-").contains(&format!("-{named}-"))
 }
 
 /// The distributions installing `dependencies` installs, normalized: themselves and, through the
@@ -184,27 +229,25 @@ mod tests {
                 distributions: (names.iter())
                     .map(|(d, g)| ((*d).to_owned(), g.iter().map(|g| (*g).to_owned()).collect()))
                     .collect(),
+                open: Some(Unsettled::NoLock),
             })
         };
         let distributions = Distributions::of(&cfg, &kb, FxHashSet::default()).unwrap();
         for (module, providing) in [
             ("pytest", &["pytest"][..]),
             // The catalog: `pytest` installs `_pytest`.
-            ("_pytest.fixtures", &["pytest"]),
+            ("_pytest.fixtures", &["pytest", "pytest-fixtures"]),
             // A namespace package's portion is named like the package holding the module.
-            ("ruamel.yaml.main", &["ruamel-yaml"]),
+            ("ruamel.yaml", &["ruamel", "ruamel-yaml"]),
             ("zope.interface", &["zope", "zope-interface"]),
-            // Of the catalog's distributions of `cv2`, the one the project declares.
-            ("cv2", &["opencv-python"]),
-            // `attrs` installs `attr`; the project declares the unrelated `attr` only.
-            ("attr", &["attr"]),
-            ("numpy", &[]),
+            ("PIL", &["pil", "pillow"]),
+            // `attrs` installs `attr`, and there is an unrelated `attr`.
+            ("attr", &["attr", "attrs"]),
+            ("numpy", &["numpy"]),
             ("json", &[]),
             ("os.path", &[]),
-            // The project's own name in an extra adds that extra, no distribution.
-            ("acme.plugins", &[]),
         ] {
-            assert_eq!(distributions.providing(module), providing, "{module}");
+            assert_eq!(distributions.providing(module), set(providing), "{module}");
         }
         for (module, found) in [
             ("redis", extras(&[("redis", &["redis"])])),
@@ -228,6 +271,7 @@ mod tests {
             ("opentelemetry.sdk.trace", None),
             ("numpy", None),
             ("json", None),
+            // The project's own name in an extra adds that extra, no distribution.
             ("acme.plugins", None),
         ] {
             assert_eq!(distributions.declared_only(module), found, "{module}");
@@ -235,8 +279,8 @@ mod tests {
         // A copy of `ruamel` the project holds outside its packages may be the one imported.
         let copies = Distributions::of(&cfg, &kb, ["ruamel", "packaging"].into_iter().collect());
         let copies = copies.unwrap();
-        assert_eq!(copies.providing("ruamel.yaml.main"), Vec::<&str>::new());
-        assert_eq!(copies.providing("pytest"), ["pytest"]);
+        assert_eq!(copies.providing("ruamel.yaml.main"), set(&[]));
+        assert_eq!(copies.providing("pytest"), set(&["pytest"]));
         // The user's map decides for the module and the modules below it.
         cfg.imports.module_distributions = BTreeMap::from([
             ("zope.interface".to_owned(), vec!["Zope".to_owned()]),
@@ -257,14 +301,16 @@ mod tests {
         let distributions = Distributions::of(&cfg, &kb, FxHashSet::default()).unwrap();
         for (module, providing) in [
             ("zope.interface.verify", &["zope"][..]),
-            ("cv2", &[]),
+            ("cv2", &["opencv-contrib-python"]),
             ("yaml", &["pyyaml", "requests"]),
             ("pytest", &["pytest"]),
         ] {
-            assert_eq!(distributions.providing(module), providing, "{module}");
+            assert_eq!(distributions.providing(module), set(providing), "{module}");
         }
         for (module, found) in [
             ("yaml", None),
+            // The project declares no distribution the map gives.
+            ("cv2", None),
             // One in an extra, the other only in a development group.
             ("msgpack", None),
             (

@@ -173,8 +173,10 @@ impl Watcher<'_> {
     /// Stamps first (a change during the analysis shows up on the next poll), then the
     /// workspace.
     fn load(&self, earlier: (&Stamps, &Stamps)) -> Result<Loaded> {
-        let env = ProjectEnv::load(&self.opts())?;
+        let mut env = ProjectEnv::load(&self.opts())?;
         crate::library_env::warn(&env, self.args.output_format);
+        let selectors = crate::check::selectors(&self.args.analysis);
+        env.select(&selectors)?;
         let config_files = crate::check::project_wide_files(&self.args.analysis, &env);
         let config = stamps_of(&config_files, earlier.1);
         let files = self.scan(&env, earlier.0)?;
@@ -183,7 +185,7 @@ impl Watcher<'_> {
         drop(env);
         let (mut ws, errors) = Workspace::load(
             &self.opts(),
-            &crate::check::selectors(&self.args.analysis),
+            &selectors,
             self.args.analysis.baseline.as_deref(),
             Facts::Check,
             &RunTexts::new(&Source::read_text),

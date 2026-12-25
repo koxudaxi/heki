@@ -3,23 +3,25 @@
 //! where it is written, with the chain of imports from the module whose load runs it. What
 //! loading a module loads comes from `heki_effect::imports` ([`ImportGraph::loaded_from`]), and
 //! which distributions provide a module and how the project declares them from
-//! [`Distributions::declared_only`]. The rule reports heuristic while "Not installed otherwise"
-//! ([`premises::of_rule`]) is open: heki reads no lock file, so it knows only the part of what
-//! installing the dependencies installs that the catalog lists.
+//! [`Distributions::declared_only`], from the project's `uv.lock` when it has one
+//! ([`HekiConfig::read_uv_lock`]). A report is heuristic while a premise ([`premises::of_rule`])
+//! is open: heki does not know all that installing the package installs, or only the load of a
+//! command runs the import.
 
 use super::{chosen_cut, cut_help, hop_text, when_text};
 use crate::{CheckContext, ProjectLayout, RuleSelection, premises};
-use heki_diagnostics::{Certainty, Diagnostic, OpenRecord};
+use heki_diagnostics::{Diagnostic, OpenRecord};
 use heki_effect::ProjectIndex;
 use heki_effect::code_kind::{CodeKind, names_import_package};
 use heki_effect::imports::{
-    DeclaredOnly, Distributions, ImportGraph, ImportHop, ModuleRef, Timing,
+    DeclaredOnly, Distributions, ImportGraph, ImportHop, ModuleRef, Timing, Unsettled,
 };
 use heki_effect::resolver::ProjectDecls;
 use heki_env::HekiConfig;
 use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::FxHashMap;
 use std::cell::{OnceCell, RefCell};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 const CODE: &str = "IMP302";
@@ -36,6 +38,8 @@ struct Finding {
     start: u32,
     /// The imports from `start` to `module`.
     chain: Vec<ImportHop>,
+    /// `start` is a base module only as a command's (the second of [`starts`]).
+    command: bool,
 }
 
 /// The kind of code of each project module of a graph, decided on first use: only a project
@@ -107,15 +111,18 @@ fn findings(
         return Vec::new();
     }
     let kinds = kinds.all();
-    let loaded = graph.loaded_from(starts(graph, config, kinds), enters(kinds));
+    let loads = starts(graph, config, kinds).map(|starts| graph.loaded_from(starts, enters(kinds)));
+    let reached = (loads.iter().zip([false, true]))
+        .flat_map(|(loaded, command)| loaded.order.iter().map(move |&m| (m, loaded, command)));
     let mut out = Vec::new();
-    for &m in &loaded.order {
-        let Some(sites) = candidates.get(&m) else {
+    for (m, loaded, command) in reached {
+        // Taken: the chain of a command is no news where the package's own load runs the import.
+        let Some(sites) = candidates.remove(&m) else {
             continue;
         };
         let chain = loaded.chain(m);
         let start = chain.first().map_or(m, |hop| hop.from);
-        for &(site, e) in sites {
+        for (site, e) in sites {
             out.push(Finding {
                 module: m,
                 site,
@@ -125,6 +132,7 @@ fn findings(
                     .expect("a candidate's distributions are declared"),
                 start,
                 chain: chain.clone(),
+                command,
             });
         }
     }
@@ -137,31 +145,38 @@ fn enters(kinds: &[CodeKind]) -> impl Fn(u32) -> bool + '_ {
     |m| kinds[m as usize] != CodeKind::Development
 }
 
-/// The base modules, whose load the rule judges, ascending: what `import` of the installed
-/// package or one of its commands loads first. These are the top-level package modules and the
-/// modules the script entry points name ([`heki_env::EntryPoint::is_script`]), with the packages holding
-/// them, which load first. A plugin entry point's module, and a top-level module a plugin entry
-/// point names that is not the project's import package ([`names_import_package`]), is loaded
-/// by its host, which installs what the plugin needs. A package module nothing of these loads
-/// is the user's own import (an integration, a test helper). `kinds` by module id.
-fn starts(graph: &ImportGraph<'_>, config: &HekiConfig, kinds: &[CodeKind]) -> Vec<u32> {
+/// The base modules, whose load the rule judges, `kinds` by module id: what `import` of the
+/// installed package or one of its commands loads first. The first are the top-level package
+/// modules, where one an entry point names, or that holds a module one names, counts only when it
+/// is the project's import package ([`names_import_package`]). The others are the modules the
+/// script entry points name ([`heki_env::EntryPoint::is_script`]) and the packages holding them,
+/// which load first: a command may be one of an extra, which `pyproject.toml` does not say.
+/// A plugin entry point's module is no base module: its host loads it, and installs what the
+/// plugin needs. A package module nothing of these loads is the user's own import (an
+/// integration, a test helper).
+fn starts(graph: &ImportGraph<'_>, config: &HekiConfig, kinds: &[CodeKind]) -> [Vec<u32>; 2] {
     let package = |m: u32| kinds[m as usize] == CodeKind::Package;
     let points = || (config.declared.iter()).flat_map(|d| &d.entry_points);
-    let plugin = |name: &str| points().any(|point| point.module == name && !point.is_script());
-    let top_level = (0..graph.module_count()).filter(|&m| {
-        let name = graph.name(ModuleRef::Project(m));
-        !name.contains('.') && package(m) && (!plugin(name) || names_import_package(config, name))
-    });
-    let scripts = (points().filter(|point| point.is_script()))
+    let named = |name: &str| {
+        let holds = |module: &str| module.split('.').next() == Some(name);
+        points().any(|p| p.module == name || p.is_script() && holds(&p.module))
+    };
+    let own: Vec<u32> = (0..graph.module_count())
+        .filter(|&m| {
+            let name = graph.name(ModuleRef::Project(m));
+            let top_level = !name.contains('.') && package(m);
+            top_level && (!named(name) || names_import_package(config, name))
+        })
+        .collect();
+    let commands: BTreeSet<u32> = (points().filter(|point| point.is_script()))
         .filter_map(|point| graph.module(&point.module))
         .flat_map(|m| {
             let parents = graph.parents(ModuleRef::Project(m));
             (parents.into_iter().filter_map(ModuleRef::project)).chain([m])
-        });
-    let mut out: Vec<u32> = top_level.chain(scripts).collect();
-    out.sort_unstable();
-    out.dedup();
-    out
+        })
+        .filter(|m| own.binary_search(m).is_err())
+        .collect();
+    [own, commands.into_iter().collect()]
 }
 
 /// `IMP302`: the imports of distributions declared only in extras that a base module's load
@@ -181,7 +196,8 @@ pub(crate) fn imp302(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
         return;
     }
     let judged = Judged {
-        starts: starts(&graph, cx.config, kinds.all()),
+        starts: starts(&graph, cx.config, kinds.all()).concat(),
+        locked: declared.follow_the_lock(),
         kinds: kinds.all(),
         cuts: RefCell::default(),
     };
@@ -194,6 +210,8 @@ pub(crate) fn imp302(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
 /// ([`cut`]) of each module with findings, which share its chain.
 struct Judged<'k> {
     starts: Vec<u32>,
+    /// The project's `uv.lock` says what installing the package installs.
+    locked: bool,
     kinds: &'k [CodeKind],
     cuts: RefCell<FxHashMap<u32, Option<String>>>,
 }
@@ -303,6 +321,11 @@ fn report(
     message.push_str(&format!(
         ", and the project declares {declared}: `import {start}` needs {needs}"
     ));
+    if judged.locked {
+        message.push_str(
+            ", and an installation without extras has no such distribution, as `uv.lock` resolves",
+        );
+    }
     let help = format!(
         "import `{imported}` only inside the functions that use it, where a handler of its \
          `ImportError` can name the extra to install, or declare {} in `[project] dependencies`",
@@ -336,10 +359,16 @@ fn report(
         &[],
     ) {
         d.related = related;
-        let tier = premises::tier(CODE, false);
-        d.certainty = tier.at_most(d.certainty);
-        if cx.open_premises && tier == Certainty::Heuristic {
-            d.open_records = vec![OpenRecord::from(premises::NO_LOCK.open_at(None, None))];
+        let provided = finding.declared.open.map(|open| match open {
+            Unsettled::NoLock => &premises::NO_LOCK,
+            Unsettled::OtherBuild => &premises::OTHER_BUILD,
+        });
+        let open = finding.command.then_some(&premises::OF_A_COMMAND);
+        let open: Vec<_> = open.into_iter().chain(provided).collect();
+        d.certainty = premises::tier(CODE, open.is_empty()).at_most(d.certainty);
+        if cx.open_premises {
+            let records = open.iter().map(|cause| cause.open_at(None, None));
+            d.open_records = records.map(OpenRecord::from).collect();
         }
     }
 }

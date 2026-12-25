@@ -17,7 +17,7 @@ mod loading;
 
 pub use circular::CircularFailure;
 pub use cuts::{ChainStep, path_cuts};
-pub use distributions::{DeclaredOnly, Distributions};
+pub use distributions::{DeclaredOnly, Distributions, Unsettled};
 pub use established::Unproved;
 use established::{Established, namespace_submodule};
 pub use handlers::ImportFailure;

@@ -160,6 +160,7 @@ impl Base {
         if let Some(of_base) = self.configuration.get() {
             cfg = contracts::with_contracts(cfg, of_base.as_ref().ok());
         }
+        cfg.declared.clone_from(&project.env.cfg.declared);
         let mut sources = ProjectSources::read_in(&tree, project, cfg)?;
         if let Some(unread) = sources.errors.iter().find(|e| !e.kind.is_report()) {
             bail!("git cannot read its `{}`", path_text(&unread.path));

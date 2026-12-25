@@ -10011,6 +10011,10 @@ modules = ["ruamel.yaml"]
 distribution = "discord.py"
 modules = ["discord"]
 
+[[provides]]
+distribution = "nvidia-ml-py"
+modules = ["pynvml"]
+
 # What installing a distribution installs with it: the distributions each release `verified`
 # admits requires without an extra, on every platform and every Python version it supports. A
 # module one of them provides is no failure of the project's base import. A row may leave some

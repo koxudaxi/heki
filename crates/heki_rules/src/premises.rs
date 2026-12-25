@@ -1452,8 +1452,15 @@ pub const MAY_LOAD_DYNAMICALLY: OpenCause = OpenCause {
 
 pub const BASE_MODULE: Premise = Premise {
     name: "Base module",
-    states: "the module whose load runs the import is a base module: a top-level package module of the package code, unless a plugin entry point names it and it is not the project's own import package, or a module a script entry point names, or a package holding one",
+    states: "the module whose load runs the import is a base module: a top-level package module of the package code, unless an entry point names it or a script entry point names a module in it, and it is not the project's own import package",
     decided_in: &["heki_rules::imp_rules::dependencies::starts"],
+};
+
+pub const OF_A_COMMAND: OpenCause = OpenCause {
+    id: "command-module",
+    premise: &BASE_MODULE,
+    states: "only a module a script entry point names, or a package holding one that is not the project's own import package, runs the import as it loads: the command may be one of the extra, which `pyproject.toml` does not say",
+    closer: Closer::None,
 };
 
 pub const LOAD_CHAIN: Premise = Premise {
@@ -1494,14 +1501,24 @@ pub const KNOWN_DEPENDENCIES: Premise = Premise {
 
 pub const NOT_INSTALLED_OTHERWISE: Premise = Premise {
     name: "Not installed otherwise",
-    states: "installing the package without its extras installs no distribution that provides the imported module: none of its dependencies provides it, nor a distribution one of them installs with it (a requirement whose marker is false on every Python `requires-python` admits installs nothing)",
-    decided_in: &["heki_effect::imports::Distributions::declared_only"],
+    states: "installing the package as the `uv.lock` beside its `pyproject.toml` resolves, without extras and development groups, installs no distribution that provides the imported module: none of its dependencies provides it, nor a distribution one of them installs with it (a requirement whose marker is false on every Python `requires-python` admits installs nothing); without dependencies no lock is needed",
+    decided_in: &[
+        "heki_env::HekiConfig::read_uv_lock",
+        "heki_effect::imports::Distributions::declared_only",
+    ],
 };
 
 pub const NO_LOCK: OpenCause = OpenCause {
     id: "no-lock",
     premise: &NOT_INSTALLED_OTHERWISE,
-    states: "heki reads no lock file, so it knows only some of what installing the dependencies installs (the catalog's `requires` rows): a distribution one of them installs with it may provide the imported module",
+    states: "the project has dependencies and no `uv.lock` that goes with its `pyproject.toml`, so heki knows only some of what installing them installs (the catalog's `requires` rows): a distribution one of them installs with it may provide the imported module",
+    closer: Closer::None,
+};
+
+pub const OTHER_BUILD: OpenCause = OpenCause {
+    id: "other-build",
+    premise: &NOT_INSTALLED_OTHERWISE,
+    states: "a distribution installed with the package is named after the extra's (`tensorflow-cpu` for `tensorflow`): it may be another build of it, with the same modules",
     closer: Closer::None,
 };
 
@@ -1783,7 +1800,9 @@ pub const CAUSES: &[&OpenCause] = &[
     &NOT_SPELLED,
     &TEST_MODULE,
     &MAY_LOAD_DYNAMICALLY,
+    &OF_A_COMMAND,
     &NO_LOCK,
+    &OTHER_BUILD,
     &IMPORT_BY_NAME,
     &MODULE_READ,
     &NO_ONE_FILE,

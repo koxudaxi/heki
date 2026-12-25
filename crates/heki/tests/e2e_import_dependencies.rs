@@ -341,8 +341,8 @@ fn a_distribution_in_an_extra_and_a_group_is_an_extras() {
 
 /// A distribution a dependency installs with it, as the catalog's `requires` rows list it
 /// (`pymatgen-core` requires `numpy` and `pandas`), is installed with the package: `IMP302` does
-/// not report a module it provides, and reports it once the dependency is gone. heki reads no
-/// lock file, so every report leaves "Not installed otherwise" open.
+/// not report a module it provides, and reports it once the dependency is gone. Without a lock
+/// file, every report leaves "Not installed otherwise" open.
 #[test]
 fn a_distribution_a_dependency_installs_is_no_failure() {
     let pyproject = r#"[project]
@@ -359,20 +359,10 @@ plot = ["seaborn"]
         &[("src/acme/__init__.py", "import numpy\nimport seaborn\n")],
     );
     assert_eq!(reports(&p), ["src/acme/__init__.py:2 IMP302 [seaborn]"]);
-    let (code, stdout, stderr) = p.heki(&["dump-open-premises", "--select", "IMP302", "."]);
-    assert_eq!(code, 0, "{stderr}");
-    let out: Value = serde_json::from_str(&stdout).unwrap();
-    let open: Vec<String> = (out["reports"].as_array().unwrap().iter())
-        .flat_map(|r| r["open_premises"].as_array().unwrap())
-        .map(|o| {
-            format!(
-                "{}: {}",
-                o["premise"].as_str().unwrap(),
-                o["cause"].as_str().unwrap()
-            )
-        })
-        .collect();
-    assert_eq!(open, ["Not installed otherwise: no-lock"]);
+    assert_eq!(
+        open_premises(&p, "IMP302"),
+        ["src/acme/__init__.py:2 [Not installed otherwise: no-lock]"]
+    );
     p.write(
         "pyproject.toml",
         &pyproject.replace("pymatgen-core>=2026.9.23", "requests"),
@@ -1039,10 +1029,15 @@ fn a_module_loaded_through_two_chains_keeps_the_help_of_its_import() {
     );
 }
 
-/// Each `IMP104` report as `path:line [open premises]` (`heki dump-open-premises`): a report
-/// with none open is in the exact tier.
+/// Each `IMP104` report as [`open_premises`] gives it.
 fn imp104_open_premises(p: &Project) -> Vec<String> {
-    let (code, stdout, stderr) = p.heki(&["dump-open-premises", "--select", "IMP104", "."]);
+    open_premises(p, "IMP104")
+}
+
+/// Each report of the rule `code` as `path:line [open premises]` (`heki dump-open-premises`): a
+/// report with none open is in the exact tier.
+fn open_premises(p: &Project, code: &str) -> Vec<String> {
+    let (code, stdout, stderr) = p.heki(&["dump-open-premises", "--select", code, "."]);
     assert_eq!(code, 0, "{stderr}");
     let out: Value = serde_json::from_str(&stdout).unwrap();
     let mut found: Vec<String> = (out["reports"].as_array().unwrap().iter())
@@ -1914,4 +1909,492 @@ fn hatch_build_packages_and_flit_module_names_are_read() {
         let p = project("import_dependencies_named", &pyproject, &files);
         assert_eq!(imp104_open_premises(&p), expected, "{pyproject}");
     }
+}
+
+const LOCKED: &str = r#"[project]
+name = "acme"
+version = "0"
+requires-python = ">=3.12"
+dependencies = ["httpx"]
+
+[project.optional-dependencies]
+redis = ["redis"]
+"#;
+
+/// The `uv.lock` of a project `acme` with the extra `redis`: its dependencies as resolved
+/// (`required`) and as uv read them from `pyproject.toml` (`read`), then the other packages, each
+/// with the lines of its entry after the name.
+fn uv_lock(required: &str, read: &str, packages: &[(&str, &str)]) -> String {
+    let mut lock = format!(
+        "version = 1\nrevision = 3\nrequires-python = \">=3.12\"\n\n\
+         [[package]]\nname = \"acme\"\nversion = \"0\"\nsource = {{ editable = \".\" }}\n\
+         dependencies = [{required}]\n\n[package.optional-dependencies]\n\
+         redis = [{{ name = \"redis\" }}]\n\n[package.metadata]\n\
+         requires-dist = [{read}, {{ name = \"redis\", marker = \"extra == 'redis'\" }}]\n"
+    );
+    for (name, lines) in packages {
+        lock.push_str(&format!(
+            "\n[[package]]\nname = \"{name}\"\nversion = \"1\"\n\
+             source = {{ registry = \"https://pypi.org/simple\" }}\n{lines}\n"
+        ));
+    }
+    lock
+}
+
+const NO_LOCK: &str = "Not installed otherwise: no-lock";
+const OTHER_BUILD: &str = "Not installed otherwise: other-build";
+const OF_A_COMMAND: &str = "Base module: command-module";
+
+/// The one import of `redis` in `acme/__init__.py`: the report, exact or with what it leaves open.
+fn redis_report(open: &str) -> Vec<String> {
+    vec![format!("acme/__init__.py:1 [{open}]")]
+}
+
+/// The project's `uv.lock` says what installing its dependencies installs: a distribution that any
+/// way through the lock reaches is no failure, and one that none reaches is an exact report.
+#[test]
+fn a_lock_says_whether_a_dependency_installs_the_distribution_of_an_extra() {
+    let httpx = "{ name = \"httpx\" }";
+    let redis = ("redis", "");
+    let requires = |lines: &'static str| [("httpx", lines), redis];
+    // What the lock holds, the dependencies in `pyproject.toml`, the lock, and whether the import
+    // fails without the extra.
+    let shapes: Vec<(&str, &str, String, bool)> = vec![
+        (
+            "a dependency that requires nothing",
+            "\"httpx\"",
+            uv_lock(httpx, httpx, &requires("")),
+            true,
+        ),
+        (
+            "the files of a dependency, as uv lists them and otherwise",
+            "\"httpx\"",
+            uv_lock(
+                httpx,
+                httpx,
+                &requires(
+                    "sdist = { url = \"https://a.b/c.tar.gz\", size = 1 }\nwheels = [\n    \
+                     { url = \"https://a.b/c.whl\", size = 1 },\n    { url = \"https://a.b/d.whl\", \
+                     hash = [\n    ] },\n]\ndependencies = [{ name = \"redis\" }]",
+                ),
+            ),
+            false,
+        ),
+        (
+            "a dependency of a dependency",
+            "\"httpx\"",
+            uv_lock(
+                httpx,
+                httpx,
+                &[
+                    ("httpx", "dependencies = [{ name = \"idna\" }]"),
+                    (
+                        "idna",
+                        "dependencies = [{ name = \"redis\" }, { name = \"httpx\" }]",
+                    ),
+                    redis,
+                ],
+            ),
+            false,
+        ),
+        (
+            "an extra a dependency has and no one asks for",
+            "\"httpx\"",
+            uv_lock(
+                httpx,
+                httpx,
+                &requires("[package.optional-dependencies]\ncache = [{ name = \"redis\" }]"),
+            ),
+            true,
+        ),
+        (
+            "an extra the project asks of a dependency",
+            "\"httpx[cache]\"",
+            uv_lock(
+                "{ name = \"httpx\", extra = [\"cache\"] }",
+                "{ name = \"httpx\", extras = [\"cache\"] }",
+                &requires("[package.optional-dependencies]\ncache = [{ name = \"redis\" }]"),
+            ),
+            false,
+        ),
+        (
+            "an extra of the project that is a dependency of it",
+            "\"httpx\", \"acme[redis]\"",
+            uv_lock(
+                "{ name = \"httpx\" }, { name = \"redis\" }",
+                "{ name = \"httpx\" }, { name = \"acme\", extras = [\"redis\"] }",
+                &requires(""),
+            ),
+            false,
+        ),
+        (
+            "a requirement on some platforms",
+            "\"httpx\"",
+            uv_lock(
+                httpx,
+                httpx,
+                &requires(
+                    "dependencies = [{ name = \"redis\", marker = \"sys_platform == 'win32'\" }]",
+                ),
+            ),
+            false,
+        ),
+        (
+            "one of two versions requires it",
+            "\"httpx\"",
+            uv_lock(
+                httpx,
+                httpx,
+                &[
+                    ("httpx", ""),
+                    ("httpx", "dependencies = [{ name = \"redis\" }]"),
+                    redis,
+                ],
+            ),
+            false,
+        ),
+        (
+            "a dependency no supported Python installs",
+            "\"httpx\", \"tomli; python_version < '3.11'\"",
+            uv_lock(
+                httpx,
+                "{ name = \"httpx\" }, { name = \"tomli\", marker = \"python_full_version < '3.11'\" }",
+                &requires(""),
+            ),
+            true,
+        ),
+    ];
+    for (how, dependencies, lock, fails) in &shapes {
+        let pyproject = LOCKED.replace("\"httpx\"", dependencies);
+        for source in ["editable", "virtual", "directory"] {
+            let lock = lock.replace("editable", source);
+            let files = [("acme/__init__.py", "import redis\n"), ("uv.lock", &lock)];
+            let p = project("import_dependencies_lock", &pyproject, &files);
+            let expected = if *fails { redis_report("") } else { Vec::new() };
+            assert_eq!(open_premises(&p, "IMP302"), expected, "{how} ({source})");
+        }
+    }
+}
+
+/// A lock heki cannot use, or that is not of this `pyproject.toml`, says nothing: the report stays
+/// heuristic. Without dependencies nothing else is installed, and no lock is needed.
+#[test]
+fn a_report_without_a_lock_of_the_project_is_exact_only_without_dependencies() {
+    let httpx = "{ name = \"httpx\" }";
+    let good = uv_lock(httpx, httpx, &[("httpx", ""), ("redis", "")]);
+    let own_extra = LOCKED.replace("\"httpx\"", "\"httpx\", \"acme[redis]\"");
+    let of_the_extra = uv_lock(
+        "{ name = \"httpx\" }",
+        "{ name = \"httpx\" }, { name = \"acme\", extras = [\"redis\"] }",
+        &[("httpx", "")],
+    );
+    let without = LOCKED.replace("\"httpx\"", "");
+    let (exact, open) = (redis_report(""), redis_report(NO_LOCK));
+    let unread: &[(&str, &str, Option<String>, &[String])] = &[
+        (
+            "the lock of the project",
+            LOCKED,
+            Some(good.clone()),
+            &exact,
+        ),
+        ("no lock", LOCKED, None, &open),
+        ("no TOML", LOCKED, Some("version = \n".to_owned()), &open),
+        (
+            "a later format",
+            LOCKED,
+            Some(good.replacen("version = 1", "version = 2", 1)),
+            &open,
+        ),
+        (
+            "the lock of a workspace the project is a member of",
+            LOCKED,
+            Some(good.replace("editable = \".\"", "editable = \"packages/acme\"")),
+            &open,
+        ),
+        (
+            "the lock of another project",
+            LOCKED,
+            Some(good.replace("name = \"acme\"", "name = \"other\"")),
+            &open,
+        ),
+        (
+            "a package the lock does not hold",
+            LOCKED,
+            Some(uv_lock(httpx, httpx, &[("redis", "")])),
+            &open,
+        ),
+        (
+            "a dependency added since",
+            &LOCKED.replace("\"httpx\"", "\"httpx\", \"attrs\""),
+            Some(good.clone()),
+            &open,
+        ),
+        (
+            "an extra the project depends on, changed since",
+            &own_extra.replace("redis = [\"redis\"]", "redis = [\"redis\", \"hiredis\"]"),
+            Some(of_the_extra.clone()),
+            &open,
+        ),
+        ("no dependencies and no lock", &without, None, &exact),
+        (
+            "no name",
+            &LOCKED.replace("name = \"acme\"", ""),
+            Some(good),
+            &open,
+        ),
+    ];
+    for (how, pyproject, lock, expected) in unread {
+        let p = project(
+            "import_dependencies_no_lock",
+            pyproject,
+            &[("src/acme/__init__.py", "import redis\n")],
+        );
+        if let Some(lock) = lock {
+            p.write("uv.lock", lock);
+        }
+        let expected: Vec<String> = expected.iter().map(|r| format!("src/{r}")).collect();
+        assert_eq!(open_premises(&p, "IMP302"), expected, "{how}");
+    }
+}
+
+/// An installed distribution named after the extra's may be another build of it, with the same
+/// modules, so its report stays heuristic. The catalog knows some builds, whose module is then
+/// installed, and the user's map settles any other.
+#[test]
+fn another_build_of_the_distribution_of_an_extra_may_provide_its_module() {
+    let read = "{ name = \"httpx\" }";
+    let lock = |installed: &str| {
+        let requires = format!("dependencies = [{{ name = \"{installed}\" }}]");
+        uv_lock(read, read, &[("httpx", &requires), (installed, "")])
+    };
+    let map = |listed: &str| {
+        format!("{LOCKED}\n[tool.heki.imports]\nmodule-distributions = {{ redis = [{listed}] }}\n")
+    };
+    let cases = [
+        ("redis-lite", LOCKED.to_owned(), redis_report(OTHER_BUILD)),
+        ("my-redis", LOCKED.to_owned(), redis_report(OTHER_BUILD)),
+        ("redislite", LOCKED.to_owned(), redis_report("")),
+        ("redis-lite", map("\"redis\""), redis_report("")),
+        ("redis-lite", map("\"redis\", \"redis-lite\""), Vec::new()),
+    ];
+    for (installed, pyproject, expected) in cases {
+        let lock = lock(installed);
+        let files = [("acme/__init__.py", "import redis\n"), ("uv.lock", &lock)];
+        let p = project("import_dependencies_builds", &pyproject, &files);
+        assert_eq!(
+            open_premises(&p, "IMP302"),
+            expected,
+            "{installed}: {pyproject}"
+        );
+    }
+    // The catalog: `cv2` comes from `opencv-python` or its headless build, `pynvml` from
+    // `nvidia-ml-py`.
+    for (extra, installed, module) in [
+        ("opencv-python", "opencv-python-headless", "cv2"),
+        ("pynvml", "nvidia-ml-py", "pynvml"),
+    ] {
+        let pyproject = LOCKED.replace("[\"redis\"]", &format!("[\"{extra}\"]"));
+        let (import, lock) = (format!("import {module}\n"), lock(installed));
+        let p = project(
+            "import_dependencies_catalog_builds",
+            &pyproject,
+            &[("acme/__init__.py", &import), ("uv.lock", &lock)],
+        );
+        assert_eq!(
+            open_premises(&p, "IMP302"),
+            Vec::<String>::new(),
+            "{module}"
+        );
+        p.write("uv.lock", &uv_lock(read, read, &[("httpx", "")]));
+        assert_eq!(open_premises(&p, "IMP302"), redis_report(""), "{module}");
+    }
+}
+
+/// A command may be one of the extra, which `pyproject.toml` does not say: a report only the load
+/// of a command's module, or of a package holding it, runs into stays heuristic. One the import of
+/// the project's own package runs into too does not, and shows the chain from there.
+#[test]
+fn a_report_only_a_command_runs_into_stays_heuristic() {
+    let pyproject = |name: &str, script: &str| {
+        format!(
+            "[project]\nname = \"{name}\"\nversion = \"0\"\ndependencies = []\n\n\
+             [project.optional-dependencies]\nredis = [\"redis\"]\n\n\
+             [project.scripts]\nrun = \"{script}\"\n"
+        )
+    };
+    let import = "import redis\n";
+    type Files<'a> = &'a [(&'a str, &'a str)];
+    let shapes: &[(&str, &str, &str, Files<'_>, &str)] = &[
+        (
+            "the command's module",
+            "acme",
+            "acme.cli:main",
+            &[("src/acme/__init__.py", ""), ("src/acme/cli.py", import)],
+            OF_A_COMMAND,
+        ),
+        (
+            "a module only the command's loads",
+            "acme",
+            "acme.cli:main",
+            &[
+                ("src/acme/__init__.py", ""),
+                ("src/acme/cli.py", "import acme.serve\n"),
+                ("src/acme/serve.py", import),
+            ],
+            OF_A_COMMAND,
+        ),
+        (
+            "a package the project is not named like, which holds the command's module",
+            "acme-tools",
+            "acme.cli:main",
+            &[("src/acme/__init__.py", import), ("src/acme/cli.py", "")],
+            OF_A_COMMAND,
+        ),
+        (
+            "the same package without a command",
+            "acme-tools",
+            "other:main",
+            &[("src/acme/__init__.py", import), ("src/acme/cli.py", "")],
+            "",
+        ),
+        (
+            "a top-level module of the command",
+            "acme",
+            "serve:main",
+            &[("src/acme/__init__.py", ""), ("src/serve.py", import)],
+            OF_A_COMMAND,
+        ),
+        (
+            "the project's own package",
+            "acme",
+            "acme.cli:main",
+            &[("src/acme/__init__.py", import), ("src/acme/cli.py", "")],
+            "",
+        ),
+    ];
+    for (how, name, script, files, open) in shapes {
+        let p = project(
+            "import_dependencies_command",
+            &pyproject(name, script),
+            files,
+        );
+        let found = open_premises(&p, "IMP302");
+        assert_eq!(found.len(), 1, "{how}: {found:?}");
+        assert!(
+            found[0].ends_with(&format!(" [{open}]")),
+            "{how}: {found:?}"
+        );
+    }
+    let p = project(
+        "import_dependencies_command_too",
+        &pyproject("acme", "acme.cli:main"),
+        &[
+            ("src/acme/__init__.py", "import acme.core\n"),
+            ("src/acme/core.py", "import acme.cache\n"),
+            ("src/acme/cache.py", import),
+            ("src/acme/cli.py", "import acme.cache\n"),
+        ],
+    );
+    assert_eq!(open_premises(&p, "IMP302"), ["src/acme/cache.py:1 []"]);
+    let (message, related) = report_at(&p, "src/acme/cache.py");
+    assert!(message.contains("importing `acme` loads"), "{message}");
+    assert_eq!(related.len(), 2, "{related:?}");
+    // A report may leave both open.
+    p.write(
+        "pyproject.toml",
+        &pyproject("acme", "acme.cli:main")
+            .replace("dependencies = []", "dependencies = [\"httpx\"]"),
+    );
+    p.write("src/acme/__init__.py", "");
+    assert_eq!(
+        open_premises(&p, "IMP302"),
+        [format!("src/acme/cache.py:1 [{OF_A_COMMAND}, {NO_LOCK}]")]
+    );
+}
+
+/// The message names the lock its claim follows.
+#[test]
+fn a_report_by_the_lock_says_so() {
+    let httpx = "{ name = \"httpx\" }";
+    let lock = uv_lock(httpx, httpx, &[("httpx", "")]);
+    let files = [("acme/__init__.py", "import redis\n"), ("uv.lock", &lock)];
+    let p = project("import_dependencies_lock_message", LOCKED, &files);
+    let start = "`<module>` imports `redis` while `acme` loads, and the project declares ";
+    assert_eq!(
+        report_at(&p, "acme/__init__.py").0,
+        format!(
+            "{start}`redis`, which provides it, only in the extra `redis`: `import acme` needs \
+             it, and an installation without extras has no such distribution, as `uv.lock` resolves"
+        )
+    );
+    p.write(
+        "pyproject.toml",
+        &format!(
+            "{}\n[tool.heki.imports]\nmodule-distributions = {{ redis = [\"redis\", \"valkey\"] }}\n",
+            LOCKED.replace("[\"redis\"]", "[\"redis\", \"valkey\"]")
+        ),
+    );
+    assert_eq!(
+        report_at(&p, "acme/__init__.py").0,
+        format!(
+            "{start}`redis` and `valkey`, which may provide it, only in the extra `redis`: \
+             `import acme` needs one of them, and an installation without extras has no such \
+             distribution, as `uv.lock` resolves"
+        )
+    );
+}
+
+/// The lock is part of what a cached run rests on, `--touched` takes it for a file that may change
+/// any report while the rule runs, and `heki recommend`, which runs every rule, reads it whatever
+/// the configuration selects.
+#[test]
+fn a_change_of_the_lock_reaches_every_run() {
+    let httpx = "{ name = \"httpx\" }";
+    let installs = |lines: &str| uv_lock(httpx, httpx, &[("httpx", lines), ("redis", "")]);
+    let fails = installs("");
+    let files = [("acme/__init__.py", "import redis\n"), ("uv.lock", &fails)];
+    let p = project("import_dependencies_lock_runs", LOCKED, &files);
+    let cached = |args: &[&str]| {
+        let args = [
+            &[
+                "check",
+                "--cache-dir",
+                ".cache",
+                "--output-format",
+                "concise",
+            ],
+            args,
+        ];
+        p.heki(&args.concat()).1.contains(" IMP302 ")
+    };
+    let selected = ["--select", "IMP302", "."];
+    let touched = ["--select", "IMP302", "--touched", "uv.lock", "."];
+    let unselected = ["--select", "IMP104", "--touched", "uv.lock", "."];
+    for _ in 0..2 {
+        assert!(cached(&selected));
+        assert!(cached(&touched));
+        assert!(!cached(&unselected));
+    }
+    let advice = || {
+        p.heki(&[
+            "recommend",
+            "--cache-dir",
+            ".cache",
+            "--output-format",
+            "json",
+            ".",
+        ])
+        .1
+    };
+    assert!(!advice().contains("no-lock"), "{}", advice());
+    p.write(
+        "uv.lock",
+        &installs("dependencies = [{ name = \"redis\" }]"),
+    );
+    for _ in 0..2 {
+        assert!(!cached(&selected));
+    }
+    std::fs::remove_file(p.dir.join("uv.lock")).unwrap();
+    assert!(cached(&selected));
+    assert!(advice().contains("no-lock"), "{}", advice());
 }

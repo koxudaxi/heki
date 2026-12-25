@@ -706,7 +706,8 @@ report cannot be told from the code after it, so:
 - With a baseline, every regression is shown and fails the run, wherever it is (see below).
 - A configuration file can change any report, so naming one (`pyproject.toml`, `heki.toml`,
   `.heki.toml`, or `hatch.toml` at the root, a file the configuration
-  [includes](contracts/governance.md#several-configuration-files), the `pyproject.toml` of a workspace member, the summary snapshot, the baseline)
+  [includes](contracts/governance.md#several-configuration-files), the `pyproject.toml` of a workspace member, the summary snapshot, the baseline, and,
+  when `IMP302` runs, the `uv.lock` it reads)
   shows every report, as a run without `--touched` does: a contract added to `heki.toml` is checked in the
   whole project.
 - An ignore file (`.hekiignore`, `.gitignore`, `.ignore`, at any directory level) decides which files
