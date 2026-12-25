@@ -139,10 +139,11 @@ fn named_by_settings(rel_path: &str, module: &str, cfg: &HekiConfig) -> Option<b
         Some((package, _)) => package,
         None => "",
     };
-    Some(declared.packages.iter().any(|package| {
+    let named = declared.packages.iter().any(|package| {
         let below = module.strip_prefix(package.as_str()).filter(|_| !whole);
         holder == package || below.is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
-    }))
+    });
+    Some(named || declared.py_modules.contains(module))
 }
 
 /// Whether setuptools ships the file `rel_path` of the module `module` by the project's

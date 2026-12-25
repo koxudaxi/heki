@@ -24,18 +24,17 @@ impl Distribution {
     /// The distribution of the project at `root`, as its `pyproject.toml` describes the build
     /// (`build`), with the build files at the root (`files`): a `setup.py`, and a `setup.cfg`
     /// that configures setuptools ([`heki_env::setup_cfg_builds`]). heki names modules from the
-    /// `source_roots`, so it reads no build that takes them from another directory.
+    /// `source_roots`, so it reads no build that takes them from another directory, or that may take
+    /// them from one of several.
     pub(super) fn detect(
         root: &Path,
         build: Option<&heki_env::Build>,
         files: &ProjectTree,
         source_roots: &[String],
     ) -> Self {
-        let is_root = |dir: &String| match dir.as_str() {
-            // The other roots are those of a workspace's members.
-            "." => source_roots.iter().all(|root| root.contains('/')),
-            _ => source_roots.contains(dir),
-        };
+        // The other roots are those of a workspace's members.
+        let own = (source_roots.iter().filter(|root| !root.contains('/'))).count();
+        let is_root = |dir: &String| source_roots.contains(dir) || dir == "." && own == 0;
         let setup_cfg = root.join("setup.cfg");
         let configures = || {
             files.is_file(&setup_cfg)
@@ -47,6 +46,7 @@ impl Distribution {
             }) => Self::Unread(what.clone()),
             _ if files.is_file(&root.join("setup.py")) => Self::Unread("`setup.py`".to_owned()),
             Some(b) if b.setuptools && configures() => Self::Unread("`setup.cfg`".to_owned()),
+            Some(_) if own > 1 => Self::Unread("several source roots".to_owned()),
             Some(b) => (b.roots.iter().find(|(_, dir)| !is_root(dir)))
                 .map_or(Self::Read, |(setting, _)| {
                     Self::Unread((*setting).to_owned())

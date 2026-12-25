@@ -1573,6 +1573,57 @@ fn the_build_decides_the_premises_a_report_leaves_open() {
             unread,
         ),
         (
+            "data that is no Python file",
+            built(
+                "setuptools.build_meta",
+                "[tool.setuptools.package-data]\nacme = [\"py.typed\", \"data/*.json\"]\n",
+            ),
+            &[],
+            exact,
+        ),
+        (
+            "data that may be a module",
+            built(
+                "setuptools.build_meta",
+                "[tool.setuptools.package-data]\nacme = [\"py.typed\", \"sub/*.py\"]\n",
+            ),
+            &[],
+            unread,
+        ),
+        (
+            "data of any name",
+            built(
+                "setuptools.build_meta",
+                "[tool.setuptools.package-data]\nacme = [\"sub/*\"]\n",
+            ),
+            &[],
+            unread,
+        ),
+        (
+            "data a manifest lists",
+            built(
+                "setuptools.build_meta",
+                "[tool.setuptools]\ninclude-package-data = true\n",
+            ),
+            &[],
+            unread,
+        ),
+        (
+            "a second source root",
+            built("setuptools.build_meta", ""),
+            &[("python/devtool/__init__.py", "")],
+            unread,
+        ),
+        (
+            "a second source root beside the one of the build",
+            built(
+                "setuptools.build_meta",
+                "[tool.setuptools.package-dir]\n\"\" = \"src\"\n",
+            ),
+            &[("python/devtool/__init__.py", "")],
+            unread,
+        ),
+        (
             "setuptools' cmdclass",
             built(
                 "setuptools.build_meta",

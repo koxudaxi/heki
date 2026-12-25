@@ -182,13 +182,15 @@ fn backend_tool(table: &Table) -> Option<&'static str> {
 
 /// Each table of build settings heki reads, below `[tool]`, and its settings that heki reads or
 /// that change no module of the wheel. Any other may add modules, rename them, or take them out.
-const SETTINGS: [(&str, &str); 10] = [
+const SETTINGS: [(&str, &str); 11] = [
     (
         "setuptools",
-        "data-files dynamic exclude-package-data include-package-data license-files package-data \
+        "data-files dynamic exclude-package-data license-files package-data \
          package-dir packages platforms py-modules script-files zip-safe",
     ),
     ("setuptools.packages", "find"),
+    // The directory of all packages, not of a single one.
+    ("setuptools.package-dir", ""),
     (
         "setuptools.packages.find",
         "exclude include namespaces where",
@@ -235,14 +237,14 @@ impl Build {
         let mut unread = tool.and_then(|tool| unread_setting(tools, tool));
         match tool {
             Some("setuptools") => {
-                let moved = table_at(tools, "setuptools.package-dir");
-                for (package, dir) in moved.into_iter().flatten() {
-                    match dir.as_str().filter(|_| package.is_empty()) {
-                        Some(dir) => roots.push(("`[tool.setuptools] package-dir`", dir)),
-                        // The directory of one package, whose files get other names.
-                        None => unread = Some("`[tool.setuptools] package-dir`".to_owned()),
-                    }
+                let data = table_at(tools, "setuptools.package-data").into_iter();
+                let mut files = (data.flatten()).flat_map(|(_, files)| strings(Some(files)));
+                // A pattern that matches a Python file ships a module.
+                if files.any(|file| file.ends_with(".py") || file.ends_with('*')) {
+                    unread = Some("`[tool.setuptools] package-data`".to_owned());
                 }
+                let root = table_at(tools, "setuptools.package-dir").and_then(|dirs| dirs.get(""));
+                roots.extend(strings(root).map(|d| ("`[tool.setuptools] package-dir`", d)));
             }
             Some("uv") => {
                 let root = table_at(tools, "uv.build-backend").and_then(|b| b.get("module-root"));
@@ -264,9 +266,7 @@ impl Build {
             }
         }
         Self {
-            declares: ["build-system", "project"]
-                .iter()
-                .any(|key| table_at(table, key).is_some()),
+            declares: ["build-system", "project"].map(|key| table_at(table, key)) != [None, None],
             setuptools: tool == Some("setuptools"),
             unread,
             roots: (roots.into_iter())
