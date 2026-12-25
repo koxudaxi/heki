@@ -47,8 +47,8 @@ pub struct Distributions<'d> {
     names: BTreeSet<&'d str>,
     /// The top-level names of the project's own copies of modules.
     copies: FxHashSet<&'d str>,
-    /// What installing the package without extras installs, normalized: all of it with the lock,
-    /// else what heki knows of it ([`installed_with`]).
+    /// What installing the package without extras installs, normalized: what the lock says, and
+    /// what heki knows of the dependencies it does not hold ([`installed_with`]).
     installed: BTreeSet<String>,
 }
 
@@ -71,10 +71,14 @@ impl<'d> Distributions<'d> {
             return None;
         }
         let own = cfg.project_name.as_deref().map(normalize_distribution);
-        let installed = match &declared.locked {
+        let mut installed = match &declared.locked {
             Locked::Installs(locked) => locked.clone(),
-            Locked::Unread | Locked::Unknown => installed_with(&declared.dependencies, kb),
+            Locked::Unread | Locked::Unknown => BTreeSet::new(),
         };
+        // A lock limited to some environments leaves out the dependencies of the others.
+        let left_out = declared.dependencies.difference(&installed);
+        let left_out = installed_with(left_out.cloned().collect(), kb);
+        installed.extend(left_out);
         let names = (declared.dependencies.iter())
             .chain(declared.extras.values().flatten())
             .chain(declared.groups.values().flatten())
@@ -128,24 +132,31 @@ impl<'d> Distributions<'d> {
         (packages.chain([module]).rev()).find_map(|p| self.user.get(p))
     }
 
+    /// The distributions the project declares that may provide `module`, when installing the
+    /// package installs none that may: an import of it fails there.
+    pub fn not_installed(&self, module: &str) -> Vec<String> {
+        let mut providing = self.providing(module);
+        if !providing.is_disjoint(&self.installed) {
+            return Vec::new();
+        }
+        providing.retain(|d| self.names.contains(d.as_str()));
+        providing.into_iter().collect()
+    }
+
     /// The extras declaring each distribution that may provide `module`, when the project
     /// declares at least one, and each one it declares in an extra, and no distribution that may
     /// provide it is installed with the package.
     pub fn declared_only(&self, module: &str) -> Option<DeclaredOnly> {
-        let providing = self.providing(module);
-        if !providing.is_disjoint(&self.installed) {
-            return None;
-        }
         let mut distributions = Vec::new();
-        for d in providing.iter().filter(|d| self.names.contains(d.as_str())) {
+        for d in self.not_installed(module) {
             let extras: Vec<String> = (self.declared.extras.iter())
-                .filter(|(_, members)| members.contains(d))
+                .filter(|(_, members)| members.contains(&d))
                 .map(|(name, _)| name.clone())
                 .collect();
             if extras.is_empty() {
                 return None;
             }
-            distributions.push((d.clone(), extras));
+            distributions.push((d, extras));
         }
         let no_lock = !self.declared.dependencies.is_empty() && !self.follow_the_lock();
         // The user's map says which distributions provide the module, whatever their names.
@@ -168,9 +179,8 @@ fn is_named_after(installed: &str, named: &str) -> bool {
 
 /// The distributions installing `dependencies` installs, normalized: themselves and, through the
 /// catalog's `requires` rows, what each of them installs with it.
-fn installed_with(dependencies: &BTreeSet<String>, kb: &EffectiveEcosystemKb) -> BTreeSet<String> {
-    let mut installed = dependencies.clone();
-    let mut next: Vec<String> = dependencies.iter().cloned().collect();
+fn installed_with(mut installed: BTreeSet<String>, kb: &EffectiveEcosystemKb) -> BTreeSet<String> {
+    let mut next: Vec<String> = installed.iter().cloned().collect();
     while let Some(d) = next.pop() {
         let rows =
             (kb.requires.iter()).filter(|row| normalize_distribution(&row.distribution) == d);

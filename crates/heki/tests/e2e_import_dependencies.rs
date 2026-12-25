@@ -2078,6 +2078,16 @@ fn a_lock_says_whether_a_dependency_installs_the_distribution_of_an_extra() {
             false,
         ),
         (
+            "a dependency of an environment the lock leaves out",
+            "\"httpx\", \"redis; sys_platform == 'win32'\"",
+            uv_lock(
+                httpx,
+                "{ name = \"httpx\" }, { name = \"redis\", marker = \"sys_platform == 'win32'\" }",
+                &requires(""),
+            ),
+            false,
+        ),
+        (
             "a dependency no supported Python installs",
             "\"httpx\", \"tomli; python_version < '3.11'\"",
             uv_lock(
@@ -2156,6 +2166,66 @@ fn a_report_without_a_lock_of_the_project_is_exact_only_without_dependencies() {
         (
             "an extra the project depends on, changed since",
             &own_extra.replace("redis = [\"redis\"]", "redis = [\"redis\", \"hiredis\"]"),
+            Some(of_the_extra.clone()),
+            &open,
+        ),
+        (
+            "an extra asked of a dependency since",
+            &LOCKED.replace("\"httpx\"", "\"httpx[cache]\""),
+            Some(good.clone()),
+            &open,
+        ),
+        (
+            "an extra a dependency is no longer asked for",
+            LOCKED,
+            Some(good.replace(
+                "requires-dist = [{ name = \"httpx\" }",
+                "requires-dist = [{ name = \"httpx\", extras = [\"cache\"] }",
+            )),
+            &open,
+        ),
+        (
+            "an extra asked of a dependency, and its versions, as uv writes them",
+            &LOCKED.replace(
+                "\"httpx\"",
+                "\"httpx [Http_2, cache] (>= 1, <2) ; os_name != ''\"",
+            ),
+            Some(good.replace(
+                "requires-dist = [{ name = \"httpx\" }",
+                "requires-dist = [{ name = \"httpx\", extras = [\"cache\", \"http-2\"], marker = \"os_name != ''\", specifier = \">=1,<2\" }",
+            )),
+            &exact,
+        ),
+        (
+            "another version asked of a dependency since",
+            &LOCKED.replace("\"httpx\"", "\"httpx>=2\""),
+            Some(good.replace(
+                "requires-dist = [{ name = \"httpx\" }",
+                "requires-dist = [{ name = \"httpx\", specifier = \">=1\" }",
+            )),
+            &open,
+        ),
+        (
+            "a dependency at a URL",
+            &LOCKED.replace("\"httpx\"", "\"httpx @ https://a.b/httpx-1.tar.gz\""),
+            Some(good.replace(
+                "requires-dist = [{ name = \"httpx\" }",
+                "requires-dist = [{ name = \"httpx\", url = \"https://a.b/httpx-1.tar.gz\" }",
+            )),
+            &exact,
+        ),
+        (
+            "another Python supported since",
+            &LOCKED.replace(">=3.12", ">=3.10"),
+            Some(good.clone()),
+            &open,
+        ),
+        (
+            "a distribution moved to another extra the project depends on",
+            &own_extra.replace(
+                "redis = [\"redis\"]",
+                "redis = []\nother = [\"redis\"]",
+            ),
             Some(of_the_extra.clone()),
             &open,
         ),
@@ -2275,6 +2345,13 @@ fn a_report_only_a_command_runs_into_stays_heuristic() {
             OF_A_COMMAND,
         ),
         (
+            "the same package, where heki has no file of the command's module",
+            "acme-tools",
+            "acme.cli:main",
+            &[("src/acme/__init__.py", import)],
+            OF_A_COMMAND,
+        ),
+        (
             "the same package without a command",
             "acme-tools",
             "other:main",
@@ -2334,6 +2411,173 @@ fn a_report_only_a_command_runs_into_stays_heuristic() {
         open_premises(&p, "IMP302"),
         [format!("src/acme/cache.py:1 [{OF_A_COMMAND}, {NO_LOCK}]")]
     );
+}
+
+/// Importing the base module stops at its first failure, and needs each module on the way: a report
+/// whose import may not run in an installation stays heuristic.
+#[test]
+fn an_import_an_installation_may_not_reach_leaves_a_premise_open() {
+    const NOT_SHIPPED: &str = "Load chain: not-package-module";
+    const EARLIER: &str = "First failure: earlier-import";
+    const DYNAMIC: &str = "No dynamic loading: dynamic-loading";
+    let listed = |packages: &str| {
+        format!(
+            "[build-system]\nrequires = []\nbuild-backend = \"setuptools.build_meta\"\n\n\
+             [tool.setuptools]\npackages = [{packages}]\n"
+        )
+    };
+    let hatch = |setting: &str| {
+        format!(
+            "[build-system]\nrequires = []\nbuild-backend = \"hatchling.build\"\n\n\
+             [tool.hatch.build]\n{setting}\n"
+        )
+    };
+    let sub = [
+        ("acme/__init__.py", "import acme.sub\n"),
+        ("acme/sub/__init__.py", "import redis\n"),
+    ];
+    let init = |text: &'static str| vec![("acme/__init__.py", text)];
+    type Shape<'a> = (&'a str, String, Vec<(&'a str, &'a str)>, Vec<String>);
+    let at = |path: &str, line: u32, open: &str| format!("{path}:{line} [{open}]");
+    let first = |line: u32, open: &str| at("acme/__init__.py", line, open);
+    let shapes: Vec<Shape> = vec![
+        (
+            "a module on the way that the build leaves out",
+            listed("\"acme\""),
+            sub.to_vec(),
+            vec![at("acme/sub/__init__.py", 1, NOT_SHIPPED)],
+        ),
+        (
+            "a module on the way that the build ships",
+            listed("\"acme\", \"acme.sub\""),
+            sub.to_vec(),
+            vec![at("acme/sub/__init__.py", 1, "")],
+        ),
+        (
+            "a setting that may leave out a module",
+            hatch("exclude = [\"sub\"]"),
+            sub.to_vec(),
+            vec![at("acme/sub/__init__.py", 1, NOT_SHIPPED)],
+        ),
+        (
+            "a longer way through modules the build ships",
+            listed("\"acme\""),
+            vec![
+                ("acme/__init__.py", "import acme.a\nimport acme.sub\n"),
+                ("acme/a.py", "import acme.b\n"),
+                ("acme/b.py", "import acme.c\n"),
+                ("acme/c.py", "import redis\n"),
+                ("acme/sub/__init__.py", "import acme.c\n"),
+            ],
+            vec![at("acme/c.py", 1, "")],
+        ),
+        (
+            "two extras in a row",
+            String::new(),
+            init("import yaml\nimport redis\n"),
+            vec![first(1, ""), first(2, EARLIER)],
+        ),
+        (
+            "another extra in a module loaded before",
+            String::new(),
+            vec![
+                ("acme/__init__.py", "import acme.a\nimport redis\n"),
+                ("acme/a.py", "import yaml\n"),
+            ],
+            vec![first(2, EARLIER), at("acme/a.py", 1, "")],
+        ),
+        (
+            "another extra in a module loaded after",
+            String::new(),
+            vec![
+                ("acme/__init__.py", "import redis\nimport acme.a\n"),
+                ("acme/a.py", "import yaml\n"),
+            ],
+            vec![first(1, ""), at("acme/a.py", 1, EARLIER)],
+        ),
+        (
+            "another extra whose failure is a hint",
+            String::new(),
+            init(
+                "try:\n    import yaml\nexcept ImportError as e:\n    raise ImportError(\"acme[yaml]\") from e\nimport redis\n",
+            ),
+            vec![first(5, EARLIER)],
+        ),
+        (
+            "another extra with a fallback",
+            String::new(),
+            init("try:\n    import yaml\nexcept ImportError:\n    yaml = None\nimport redis\n"),
+            vec![first(5, "")],
+        ),
+        (
+            "another extra on a branch",
+            String::new(),
+            init("import os\n\nif os.name == \"nt\":\n    import yaml\nimport redis\n"),
+            vec![first(5, EARLIER)],
+        ),
+        (
+            "another extra in a function",
+            String::new(),
+            init("def load():\n    import yaml\n\n\nimport redis\n"),
+            vec![first(5, "")],
+        ),
+        (
+            "a distribution of a development group",
+            String::new(),
+            init("import pytest\nimport redis\n"),
+            vec![first(2, EARLIER)],
+        ),
+        (
+            "a module the project's files lack",
+            String::new(),
+            init("import acme._speed\nimport redis\n"),
+            vec![first(2, EARLIER)],
+        ),
+        (
+            "a module the build leaves out",
+            listed("\"acme\""),
+            vec![
+                ("acme/__init__.py", "import acme.sub\nimport redis\n"),
+                ("acme/sub/__init__.py", ""),
+            ],
+            vec![first(2, EARLIER)],
+        ),
+        (
+            "an import a name decides",
+            String::new(),
+            init("import os\n\n__import__(os.name)\nimport redis\n"),
+            vec![first(4, "")],
+        ),
+        (
+            "imports switched to lazy ones",
+            String::new(),
+            init("import sys\n\nsys.set_lazy_imports(\"all\")\nimport redis\n"),
+            vec![first(4, DYNAMIC)],
+        ),
+        (
+            "a second extra beside dynamic loading",
+            String::new(),
+            vec![
+                (
+                    "acme/__init__.py",
+                    "import yaml\nimport redis\nimport acme.a\n",
+                ),
+                ("acme/a.py", "import sys\n\nsys.path.append(\"plugins\")\n"),
+            ],
+            vec![
+                first(1, DYNAMIC),
+                first(2, &format!("{EARLIER}, {DYNAMIC}")),
+            ],
+        ),
+    ];
+    for (how, settings, files, expected) in shapes {
+        let pyproject = format!(
+            "[project]\nname = \"acme\"\nversion = \"0\"\n\n[project.optional-dependencies]\n\
+             redis = [\"redis\"]\nyaml = [\"PyYAML\"]\n\n[dependency-groups]\ntest = [\"pytest\"]\n\n{settings}"
+        );
+        let p = project("import_dependencies_reached", &pyproject, &files);
+        assert_eq!(open_premises(&p, "IMP302"), expected, "{how}");
+    }
 }
 
 /// The message names the lock its claim follows.

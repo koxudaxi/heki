@@ -89,8 +89,9 @@ Its premises:
 - **Module**: the import loads that module, its name resolved against the project's modules (for
   `from a import c`, the package `a`, which it loads in any case).
 - **Runs on load**: the import is in the module body, on every path through it, outside class
-  bodies, and not lazy: importing the package module runs it, so the import fails in an
-  installation with `ModuleNotFoundError`.
+  bodies, and not lazy: importing the package module runs it, unless code that runs before raises
+  first, so the import fails in an installation with `ModuleNotFoundError`. Of two such imports in
+  a row, the second fails once the first is mended.
 - **No handler**: no handler may take its `ModuleNotFoundError`, which an installation without
   the module raises: no `except` clause naming `ModuleNotFoundError`, `ImportError`,
   `Exception`, `BaseException`, a type heki cannot tell is another builtin exception, or a bare

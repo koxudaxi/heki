@@ -2,7 +2,8 @@
 
 The claims are the reports heki gives with no premise open (`heki dump-open-premises`): the
 reports of the exact tier, also while the rule's tier is capped at heuristic (`claims_of`). Each is checked by
-the import it is about, in a fresh interpreter (`python -I`):
+the import it is about, in a fresh interpreter without its site-packages (`python -I -S`): a
+distribution installed there would provide a module the program's installation lacks:
 
 - `IMP102`: each module the report names is imported first, from the directories heki derives
   the names from (`roots`), and has to raise the `ImportError` of a partially initialized module
@@ -193,7 +194,8 @@ class Runner:
             self.base = os.path.join(tmp, "site")
             self.paths = [self.base]
             self._install(copy, os.path.join(tmp, "dist"))
-            generator.write_files(self.base, spec["installs"])
+            # A fixture recorded for a rule that installs nothing beside the package has no entry.
+            generator.write_files(self.base, spec.get("installs", {}))
         else:
             self.base = None
 
@@ -228,7 +230,7 @@ class Runner:
         argument = json.dumps([self.paths, module, self.base])
         try:
             proc = subprocess.run(
-                [self.tools.python, "-I", "-c", RUNNER, argument],
+                [self.tools.python, "-I", "-S", "-c", RUNNER, argument],
                 cwd=self.cwd,
                 capture_output=True,
                 text=True,

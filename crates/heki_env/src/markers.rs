@@ -16,6 +16,7 @@ use std::cmp::Ordering;
 use crate::{VersionClause, VersionOp};
 
 /// The Python releases `requires-python` admits.
+#[derive(PartialEq)]
 pub(crate) struct Supported {
     releases: Releases,
 }
@@ -108,14 +109,14 @@ fn trimmed(release: &[u32]) -> Vec<u32> {
 }
 
 /// The releases strictly between two cuts.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct Span {
     from: Cut,
     to: Cut,
 }
 
 /// A set of releases: sorted, disjoint, non-empty spans.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct Releases(Vec<Span>);
 
 impl Releases {

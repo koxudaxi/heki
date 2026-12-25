@@ -25765,7 +25765,9 @@ fn dependencies_lock(required: &str) -> String {
 /// The declarations decide them: moving a distribution into
 /// the dependencies, or `module-distributions` naming another one, takes the report away, and
 /// dependencies the build backend computes take every report away. So does a `uv.lock` in which
-/// a dependency installs the distribution, whether it appears, changes or goes.
+/// a dependency installs the distribution, whether it appears, changes or goes. A report also rests
+/// on the imports that run before its own, on the modules the build ships, and on what any module of
+/// the package loads dynamically.
 /// `IMP104` follows the module an import names, which a deleted file no longer is, and keeps
 /// its report when the package switches every import to a lazy one, which leaves its premise
 /// "No dynamic loading" open. That premise reads every module of the package: a switch in a
@@ -25895,6 +25897,42 @@ fn lsp_diagnostics_equal_a_full_check_through_dependencies_at_import_time() {
             vec![Action::Write("uv.lock", dependencies_lock(""))],
         )
         .present(&[("pkg/cache.py", "IMP302")])
+        .leaves_open("pkg/cache.py", &[]),
+        Step::new(
+            "a module that fails too loads before it",
+            vec![save("pkg/__init__.py", "from pkg import clock, cache\n")],
+        )
+        .present(&[("pkg/cache.py", "IMP302")])
+        .leaves_open("pkg/cache.py", &["First failure: earlier-import"]),
+        Step::new(
+            "that module switches imports to lazy ones",
+            vec![save(
+                "pkg/clock.py",
+                "import sys\n\nsys.set_lazy_imports(\"all\")\n",
+            )],
+        )
+        .present(&[("pkg/cache.py", "IMP302")])
+        .leaves_open("pkg/cache.py", &["No dynamic loading: dynamic-loading"]),
+        Step::new(
+            "it imports the distribution again, after the first failure",
+            vec![
+                save("pkg/clock.py", "import pytest\n"),
+                save("pkg/__init__.py", "from pkg import cache, clock\n"),
+            ],
+        )
+        .leaves_open("pkg/cache.py", &[]),
+        Step::new(
+            "a setting of the build may leave modules out",
+            vec![Action::Configure(format!(
+                "{DEPENDENCIES_CONFIG}\n[build-system]\nbuild-backend = \"uv_build\"\n\n[tool.uv.build-backend]\nwheel-exclude = [\"cache.py\"]\n"
+            ))],
+        )
+        .present(&[("pkg/cache.py", "IMP302")])
+        .leaves_open("pkg/cache.py", &["Load chain: not-package-module"]),
+        Step::new(
+            "the setting goes",
+            vec![Action::Configure(DEPENDENCIES_CONFIG.to_owned())],
+        )
         .leaves_open("pkg/cache.py", &[]),
         Step::new("the lock is deleted", vec![Action::Delete("uv.lock")])
             .present(&[("pkg/cache.py", "IMP302")])

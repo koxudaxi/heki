@@ -1796,10 +1796,12 @@ def imp201(rng, strip):
 
 # The ways `imp302` strips each premise of its claim. Importing the package completes: nothing it
 # loads imports the module, a handler takes the failure, or an installed distribution provides it.
+# In `IMP302_FAILS_EARLIER`, it fails before it runs the import of the claim.
 IMP302_WAYS = {
     "Base module": ["unloaded", "plugin", "command"],
-    "Load chain": ["function", "branch", "type-checking"],
+    "Load chain": ["function", "branch", "type-checking", "left-out"],
     "Unhandled failure": ["module-not-found", "import-error", "suppress"],
+    "First failure": ["hint", "group", "missing-module"],
     "Distribution": ["mapped", "unknown"],
     "No copy": ["vendored"],
     "Known dependencies": ["dynamic"],
@@ -1814,6 +1816,16 @@ IMP302_WAYS = {
         "stale-lock",
         "other-build",
     ],
+    "No dynamic loading": ["sys-modules"],
+}
+
+# The ways that leave the import of the claim behind another failure, with the statement that fails;
+# `left-out` fails where the package imports the module that its build leaves out.
+IMP302_FAILS_EARLIER = {
+    "hint": 'raise ImportError("install app[fast]") from error',
+    "group": "import pytest",
+    "missing-module": "import app._speed",
+    "left-out": None,
 }
 
 # The distributions of the extra `more`, with the module each provides.
@@ -1845,7 +1857,7 @@ def imp302(rng, strip):
     way = rng.choice(IMP302_WAYS[strip]) if strip else None
     # setuptools ships no directory below a package it is given by name.
     backends = [b for b in IMP104_BACKENDS if way != "vendored" or not b.startswith("setuptools")]
-    backend = "setuptools-list" if way == "dynamic" else rng.choice(backends)
+    backend = "setuptools-list" if way in ("dynamic", "left-out") else rng.choice(backends)
     src = "" if backend == "setuptools-list" else rng.choice(["", "src"])
     base = "/".join(filter(None, [src, "app"]))
     distribution, module = rng.choice(IMP302_EXTRAS)
@@ -1854,16 +1866,24 @@ def imp302(rng, strip):
     chain = ["__init__", *rng.sample(["core", "store"], rng.randrange(3))]
     if way in ("unloaded", "plugin", "command"):
         chain = ["cli" if way == "command" else "store"]
+    elif way == "left-out":
+        chain = ["__init__", "store"]
     statement = rng.choice([f"import {module}", f"from {module} import load"])
     if way == "unknown":
         statement = "import blobs"
     hops = [_hop(rng, "app", target, rng.choice([True, False])) for target in chain[1:]]
-    broken = rng.randrange(len(chain)) if strip in ("Load chain", "Unhandled failure") else None
+    broken = rng.randrange(len(chain)) if strip in ("Load chain", "Unhandled failure") and way != "left-out" else None
+    fails_early = IMP302_FAILS_EARLIER.get(way)
+    # A subpackage that `packages` does not name.
+    paths = {loaded: f"{base}/{loaded}/__init__.py" if way == "left-out" and loaded == "store" else f"{base}/{loaded}.py" for loaded in chain}
     files = {f"{base}/__init__.py": ""}
     for i, (loaded, line) in enumerate(zip(chain, [*hops, statement])):
         imports, body, in_helper = [], [line], []
         if i != broken:
-            pass
+            if fails_early and line == statement:
+                imports = [fails_early]
+                if way == "hint":
+                    imports = block("try:", ["import orjson"]) + block("except ImportError as error:", imports)
         elif way == "function":
             body, in_helper = [], [line, ""]
         elif way == "branch":
@@ -1876,11 +1896,16 @@ def imp302(rng, strip):
             caught = "ModuleNotFoundError" if way == "module-not-found" else "ImportError"
             body = block("try:", [line]) + block(f"except {caught}:", ["pass"])
         helper = block(f"def helper_{loaded.strip('_')}():", [*in_helper, "return 1"])
-        files[f"{base}/{loaded}.py"] = _module(imports, body, helper)
+        files[paths[loaded]] = _module(imports, body, helper)
     if way == "vendored":
         files[f"{base}/_vendor/{module.replace('.', '/')}.py"] = "load = len\n"
         path = "sys.path.insert(0, os.path.join(os.path.dirname(__file__), \"_vendor\"))"
         files[f"{base}/__init__.py"] = _module(["import os", "import sys"], [path]) + files[f"{base}/__init__.py"]
+
+    if way == "sys-modules":
+        names = [module] if "." not in module else [module.split(".")[0], module]
+        stands = [f'sys.modules.setdefault("{of}", types.ModuleType("{of}")).load = len' for of in names]
+        files[f"{base}/__init__.py"] = _module(["import sys", "import types"], stands) + files[f"{base}/__init__.py"]
 
     # What the project depends on, and what each way installs with it.
     depends = way in IMP302_WAYS["Not installed otherwise"] or way in ("mapped", "unknown") or rng.random() < 0.6
@@ -1920,6 +1945,10 @@ def imp302(rng, strip):
 
     listed = "" if way == "dynamic" else f"dependencies = [{required}]\n"
     extra = f'\n[project.optional-dependencies]\nmore = ["{distribution}"]\n'
+    if way == "hint":
+        extra += 'fast = ["orjson"]\n'
+    elif way == "group":
+        extra += '\n[dependency-groups]\ntest = ["pytest"]\n'
     settings = _backend_settings(backend, src)
     if way == "dynamic":
         listed = 'dynamic = ["dependencies"]\n'
@@ -1934,8 +1963,12 @@ def imp302(rng, strip):
         files["heki.toml"] = f'\n[imports]\nmodule-distributions = {{ "{module}" = ["httpx"] }}\n'
     table = _project_table("app", IMP104_BACKENDS[backend])
     files["pyproject.toml"] = table + 'requires-python = ">=3.12"\n' + listed + extra + settings
-    last = files[f"{base}/{chain[-1]}.py"]
-    fails_at = [f"app/{chain[-1]}.py", _line_of(last, statement)] if strip is None else None
+    last = files[paths[chain[-1]]]
+    fails_at = None
+    if strip is None or fails_early:
+        fails_at = [f"app/{chain[-1]}.py", _line_of(last, fails_early or statement)]
+    elif way == "left-out":
+        fails_at = ["app/__init__.py", _line_of(files[paths["__init__"]], hops[0])]
     return ImportProgram(files, "app", fails_at=fails_at, source_root=src, builds=True, installs=installs)
 
 

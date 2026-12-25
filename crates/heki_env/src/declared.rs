@@ -5,7 +5,7 @@
 
 mod uv_lock;
 
-pub use uv_lock::Locked;
+pub use uv_lock::{Asked, Locked};
 
 use crate::markers::Supported;
 use std::collections::{BTreeMap, BTreeSet};
@@ -47,6 +47,11 @@ pub struct Declared {
     /// `[tool.setuptools] py-modules`: the modules setuptools ships outside its packages, by
     /// dotted name ([`Self::shipped_name`]).
     pub py_modules: BTreeSet<String>,
+    /// The `[project]` requirements of `dependencies` and `extras`, which a `uv.lock` has to
+    /// agree with.
+    pub asked: BTreeSet<Asked>,
+    /// `[project] requires-python`, which it has to agree with too.
+    pub requires_python: Option<String>,
     /// What the `uv.lock` beside the file says, once a rule asks
     /// ([`crate::HekiConfig::read_uv_lock`]).
     pub locked: Locked,
@@ -428,6 +433,16 @@ impl Declared {
     }
 
     fn read_project(&mut self, project: &Table, supported: Option<&Supported>) {
+        self.requires_python = (project.get("requires-python"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let mut asks = |by: Option<&str>, list: Option<&Value>| {
+            (self.asked).extend(strings(list).filter_map(|text| Asked::of(by, text, supported)));
+        };
+        asks(None, project.get("dependencies"));
+        for (extra, list) in table_entries(project.get("optional-dependencies")) {
+            asks(Some(extra), Some(list));
+        }
         self.dependencies
             .extend(requirements(project.get("dependencies"), supported));
         for (extra, list) in table_entries(project.get("optional-dependencies")) {

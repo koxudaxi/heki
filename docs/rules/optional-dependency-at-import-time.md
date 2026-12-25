@@ -35,9 +35,9 @@ the extra `redis`, is not reported.
 
 A report states that importing the base module it names raises `ModuleNotFoundError` in an
 installation of the package that follows the project's `uv.lock`, without its extras and its
-development groups: loading the base module runs the reported import whenever it loads, the
-project declares every distribution that may provide the imported module only in extras, and
-nothing that installation installs provides it. A project without dependencies needs no lock:
+development groups: loading the base module runs the reported import whenever it loads, no import
+before it fails, the project declares every distribution that may provide the imported module only
+in extras, and nothing that installation installs provides it. A project without dependencies needs no lock:
 the claim is then about any installation without extras.
 
 Its premises:
@@ -46,12 +46,13 @@ Its premises:
   package code ([`IMP104`](development-code-import.md) says which code that is). A top-level module
   that an entry point names, or that holds the module of a script entry point, is one only when it
   is the project's own import package: named like the project, or by the build backend's settings.
-  The module a script entry point names, and a package holding it, are base modules that leave
-  this premise open.
+  The module a script entry point names, and a package holding it (also when the module's own file
+  is not among those heki analyzes), are base modules that leave this premise open.
 - **Load chain**: the reported import, and each import leading to it from that module, is in a module
   body (or a class body it runs, or a constant by-name import there), runs on every path through
   the body, is no lazy import (written `lazy`, or listed in the module's `__lazy_modules__` for
-  any target version), and loads the module shown, its parent packages first.
+  any target version), and loads the module shown, its parent packages first. The base module and
+  each module an import enters is package code, which the build ships, and heki reads the build.
 - **Unhandled failure**: no handler may take the `ModuleNotFoundError` of any of them, which a module
   that is not installed raises: no `except` clause naming `ModuleNotFoundError`, `ImportError`,
   `Exception`, `BaseException`, a type heki cannot tell is another builtin exception, or a bare
@@ -62,6 +63,13 @@ Its premises:
   raises (`raise`, `raise ImportError("pip install acme[redis]") from e`, another error), the
   project means the failure, and there is no report. When that first clause names a type heki
   cannot resolve, it does not certainly match, and the report stays.
+- **First failure**: no import that may run before the reported one, as the base module loads, may
+  end that load, as only the first failure happens. heki takes the imports in the order Python runs
+  them, also those on a branch and those whose failure a handler raises again, but none whose
+  failure a handler takes. One of these may end the load: an import of a module whose distributions
+  the project declares, in an extra or a development group, and the installation lacks, of a
+  project module that is no package code, or of a module below a project package that the project's
+  files lack.
 - **Distribution**: the distributions that may provide the imported module are, when
   `[tool.heki.imports] module-distributions` names the module or a package holding it, the ones it
   lists. Otherwise the ones the catalog lists for it (`PyYAML` provides `yaml`, `pytest` provides
@@ -79,9 +87,11 @@ Its premises:
   imported module: none of the project's dependencies, and no distribution one of them installs
   with it, as the `uv.lock` beside `pyproject.toml` resolves them. heki follows the dependencies of
   the project's own entry in the lock and the extras they ask for, over every version the lock
-  has and with every marker taken as true, so it finds at least what is installed. The lock has
-  to be the project's and current: its entry for the project is in the lock's own directory and
-  has the dependencies of `pyproject.toml` (a change of a version only is not seen). A dependency whose `python_version` or `python_full_version` marker is false
+  has and with every marker taken as true, so it finds at least what is installed. A dependency
+  that the lock leaves out, as one limited to some environments may, counts as installed too. The
+  lock has to be the project's and current: its entry for the project is in the lock's own
+  directory and has the dependencies of `pyproject.toml`, with the extras and the versions they ask
+  for, and the lock has its `requires-python`. A dependency whose `python_version` or `python_full_version` marker is false
   on every Python `requires-python` admits installs nothing (`typing-extensions; python_version <
   '3.12'` with `requires-python = ">=3.12"`). A marker that holds on some supported Python, that
   depends on anything else (`sys_platform`), or that heki cannot decide, still counts. A version
@@ -90,17 +100,34 @@ Its premises:
   Without a lock, what a dependency installs with it comes from the catalog's `requires` rows: the
   distributions each release of it requires without an extra on every platform (`pymatgen-core`
   installs `numpy`), checked against its releases.
+- **No dynamic loading**: no code of the package, nor of a project module it may import, loads
+  modules in ways the import graph does not follow or switches imports to lazy ones, as
+  [`IMP102`](circular-import-failure.md) lists them: a change of `sys.modules` or `sys.path` may
+  give the import a module, and `sys.set_lazy_imports("all")` or a filter set by
+  `sys.set_lazy_imports_filter` (Python 3.15, PEP 810) makes it wait for the first use of its name.
 
-Every premise but **Base module** and **Not installed otherwise** is established for every report,
-or there is no report, and a distribution installed with the package that provides the module
-leaves no report. These leave a premise open:
+Every premise but **Base module**, **Load chain**, **First failure**, **Not installed otherwise** and
+**No dynamic loading** is established for every report, or there is no report, and a distribution
+installed with the package that provides the module leaves no report. These leave a premise open:
 
 - `command-module` (**Base module**): only the module of a script entry point, or a package holding
   it that is not the project's own import package, runs the import. The command may be one of the
   extra, and `pyproject.toml` does not say which extra a command needs.
+- `not-package-module` (**Load chain**): the base module or a module on the way is no package code
+  heki can tell: a module the build leaves out (a subpackage that `[tool.setuptools] packages` does
+  not name), a test module, or a member of a workspace. A build that heki does not read may leave
+  out or rename any module: a backend other than setuptools, Hatch, uv and Flit, a root `setup.py`,
+  a `setup.cfg` that configures setuptools, or a setting of Hatch or uv that adds files to the
+  wheel, renames them or takes them out ([`IMP104`](development-code-import.md) lists them). A chain
+  through package code only is preferred where there is one.
+- `earlier-import` (**First failure**): an import that may run before the reported one may fail
+  first. Of two imports of extras in a row, only the first runs. Without the other extra, the
+  reported one fails once the first is installed.
 - `no-lock` (**Not installed otherwise**): the project has dependencies and no `uv.lock` heki can
   use, so heki knows only the part of what they install that the catalog lists, and another
   distribution one of them installs may provide the module.
+- `dynamic-loading` (**No dynamic loading**): code the package may run loads modules dynamically or
+  switches imports to lazy ones.
 - `other-build` (**Not installed otherwise**): the name of an installed distribution holds the
   words of the extra's (`tensorflow-cpu` for `tensorflow`). It may be another build of it, with
   the same modules. `module-distributions` settles it: name every distribution that provides

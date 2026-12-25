@@ -2,7 +2,7 @@
 //! development groups. The answer holds at least what any such installation has: every version the
 //! lock has of a distribution counts, and every environment marker counts as true.
 
-use super::{Declared, normalize_distribution};
+use super::{Declared, installed_name, normalize_distribution, requirement_marker};
 use crate::markers::Supported;
 use crate::{HekiConfig, settings_files};
 use serde::Deserialize;
@@ -16,10 +16,53 @@ pub enum Locked {
     #[default]
     Unread,
     /// Nothing heki can use: there is no lock, uv wrote it in a format heki does not know, it is
-    /// not the project's, or `pyproject.toml` changed since.
+    /// not the project's, or the requirements in `pyproject.toml` changed since.
     Unknown,
     /// The distributions the project's dependencies install, themselves included, normalized.
     Installs(BTreeSet<String>),
+}
+
+/// A requirement of a project as uv resolves it, without its environment marker.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Asked {
+    /// The extra of the project that lists it, normalized; `None` for a dependency.
+    by: Option<String>,
+    /// The distribution, normalized.
+    name: String,
+    /// The extras it asks of the distribution, normalized.
+    extras: BTreeSet<String>,
+    /// The clauses of its version specifier, without spaces.
+    versions: BTreeSet<String>,
+}
+
+impl Asked {
+    /// The PEP 508 requirement `text`, listed by the extra `by`; `None` when it installs nothing
+    /// on a Python `supported` admits.
+    pub(super) fn of(by: Option<&str>, text: &str, supported: Option<&Supported>) -> Option<Self> {
+        let name = installed_name(text, supported)?;
+        let marker = requirement_marker(text).map_or(0, |marker| marker.len() + 1);
+        let text = &text[..text.len() - marker];
+        // `name[extras] >= 1`, or `name[extras] @ url`, which has no specifier.
+        let text = text.split('@').next().unwrap_or(text);
+        let (head, versions) =
+            text.split_at(text.find(['<', '>', '=', '!', '~']).unwrap_or(text.len()));
+        let extras = head.split_once('[').map_or("", |(_, extras)| extras);
+        Some(Self {
+            by: by.map(normalize_distribution),
+            name,
+            extras: (extras.split([',', ']', '(']).map(str::trim))
+                .filter(|extra| !extra.is_empty())
+                .map(normalize_distribution)
+                .collect(),
+            versions: clauses(versions.trim_end().trim_end_matches(')')),
+        })
+    }
+}
+
+/// The clauses of a version specifier, without spaces.
+fn clauses(specifier: &str) -> BTreeSet<String> {
+    let clauses = specifier.split(',').map(|clause| clause.replace(' ', ""));
+    clauses.filter(|clause| !clause.is_empty()).collect()
 }
 
 // A field the lock lacks is empty: heki then finds no entry to follow, or no version it knows.
@@ -54,16 +97,21 @@ struct Metadata {
 #[serde(default)]
 struct Requirement {
     name: String,
+    /// The extras a resolved requirement asks for.
     extra: Vec<String>,
+    /// The extras a requirement of `requires-dist` asks for.
+    extras: BTreeSet<String>,
     marker: String,
+    specifier: String,
 }
 
 impl HekiConfig {
     /// Read [`Declared::locked`] from the `uv.lock` in the project root `root`, for a project
-    /// that declares extras: only there does a rule ask for it.
+    /// that declares extras: only there does a rule ask for it. The file is read once.
     pub fn read_uv_lock(&mut self, root: &Path) {
         let own = self.project_name.as_deref().map(normalize_distribution);
-        let Some(declared) = (self.declared.as_mut()).filter(|d| !d.extras.is_empty()) else {
+        let asks = |d: &&mut Declared| d.locked == Locked::Unread && !d.extras.is_empty();
+        let Some(declared) = self.declared.as_mut().filter(asks) else {
             return;
         };
         declared.locked = settings_files::read(&root.join("uv.lock"))
@@ -129,19 +177,55 @@ fn without_files(text: &str) -> String {
     (text.split_inclusive('\n').filter(|line| !is_file(line))).collect()
 }
 
-/// Whether uv read the requirements `declared` has for the project of `entry`: the same
-/// distributions as dependencies, and, when one of them is an extra of the project itself, the
-/// same ones in the extras.
+/// Whether uv resolved what `declared` has for the project of `entry`: the same Python versions
+/// and the same dependencies, and, when one of them is an extra of the project itself, the same
+/// lists of the extras.
 fn is_current(lock: &Lock, entry: &Package, declared: &Declared) -> bool {
     let supported = Supported::of(lock.requires_python.as_deref());
     let never = |marker: &str| supported.as_ref().is_some_and(|s| s.never_holds(marker));
-    let read = |of_extras: bool| -> BTreeSet<&String> {
-        (entry.metadata.requires_dist.iter())
-            .filter(|r| r.marker.contains("extra") == of_extras && !never(&r.marker))
-            .map(|r| &r.name)
-            .collect()
-    };
-    read(false) == declared.dependencies.iter().collect()
-        && (!declared.dependencies.contains(&entry.name)
-            || read(true) == declared.extras.values().flatten().collect())
+    let resolved = (entry.metadata.requires_dist.iter()).filter(|r| !never(&r.marker));
+    // uv writes the extra that lists a requirement as `extra == 'redis'`, joined to its marker.
+    let resolved = resolved.map(|r| Asked {
+        by: (r.marker.split_once("extra == '"))
+            .and_then(|(_, extra)| Some(extra.split_once('\'')?.0.to_owned())),
+        name: r.name.clone(),
+        extras: r.extras.clone(),
+        versions: clauses(&r.specifier),
+    });
+    let of_extras = declared.dependencies.contains(&entry.name);
+    let compared = |asked: &Asked| of_extras || asked.by.is_none();
+    let resolved: BTreeSet<Asked> = resolved.filter(compared).collect();
+    let written = declared.asked.iter().filter(|asked| compared(asked));
+    // Without `requires-python`, uv takes the Python it ran on.
+    let written_for = declared.requires_python.as_deref();
+    (written_for.is_none() || Supported::of(written_for) == supported)
+        && resolved.iter().eq(written)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A run that asks again takes what the first reading said: the lock is not read twice.
+    #[test]
+    fn a_lock_is_read_once() {
+        let root = std::env::temp_dir().join(format!("heki-lock-once-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let lock = root.join("uv.lock");
+        let entry = "version = 1\n[[package]]\nname = \"acme\"\nsource = { virtual = \".\" }\n";
+        std::fs::write(&lock, entry).unwrap();
+        let project =
+            "[project]\nname = \"acme\"\n[project.optional-dependencies]\nredis = [\"redis\"]\n";
+        let mut cfg = HekiConfig {
+            project_name: Some("acme".to_owned()),
+            declared: Declared::of(&toml::from_str(project).unwrap()),
+            ..HekiConfig::default()
+        };
+        cfg.read_uv_lock(&root);
+        std::fs::remove_dir_all(&root).unwrap();
+        let read = |cfg: &HekiConfig| cfg.declared.as_ref().unwrap().locked.clone();
+        assert_eq!(read(&cfg), Locked::Installs(BTreeSet::new()));
+        cfg.read_uv_lock(&root);
+        assert_eq!(read(&cfg), Locked::Installs(BTreeSet::new()));
+    }
 }

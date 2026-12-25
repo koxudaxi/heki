@@ -319,7 +319,7 @@ names them (`import_runs.py`). Each is a whole project: a package whose modules 
 while they load, in a distribution or in an application without packaging metadata, or a distributed
 package that imports development code, a package with an `import-boundaries` contract its code breaks, or a distributed package that imports a distribution of an extra. The claims are the reports `heki dump-open-premises` prints
 with no premise open, also while the rule's tier is capped at heuristic. Each is checked by the
-import it is about, in a fresh interpreter (`python -I`). For `IMP102`, each module the report names
+import it is about, in a fresh interpreter without its site-packages (`python -I -S`). For `IMP102`, each module the report names
 is imported first from the directories heki derives the names from, and has to raise the
 `ImportError` of a partially initialized module at the reported statement. A `.pyx` file stands for
 a compiled extension: the run builds it to a module without source, which heki does not read. For
@@ -331,8 +331,9 @@ built as for `IMP104`, stand-ins for the distributions the program's `uv.lock` r
 beside it, and importing the base module the report names has to raise `ModuleNotFoundError` for the
 extra's module at the reported import. The
 program's own import runs too, and the summary counts per premise the programs whose import raised:
-every base program of `IMP102`, `IMP104` and `IMP302`, and with a premise stripped none, but for **Installed names** and **Spelled
-names**, which no run under heki's names shows. A run that does not end as the program was built is
+every base program of `IMP102`, `IMP104` and `IMP302`, and with a premise stripped none, but for
+**Installed names** and **Spelled names**, which no run under heki's names shows, and for the
+`IMP302` programs that fail before the reported import. A run that does not end as the program was built is
 an oracle error.
 
 A refutation is a heki bug unless the program breaks one of the assumptions R1 to R10. The oracle

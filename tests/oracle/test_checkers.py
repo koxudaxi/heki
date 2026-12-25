@@ -1227,6 +1227,8 @@ class ImportPrograms(unittest.TestCase):
     def test_every_way_builds_a_project_that_parses(self):
         import ast
 
+        import premise_generator
+
         for rule in ("IMP102", "IMP104", "IMP201", "IMP302"):
             for (strip, way), program in self.programs(rule).items():
                 for path, text in program.files.items():
@@ -1235,7 +1237,8 @@ class ImportPrograms(unittest.TestCase):
                 run = program.run()
                 # The base program fails at an import of its own files for IMP102, IMP104 and IMP302.
                 # IMP201 programs import cleanly at runtime; the contract is what forbids them.
-                if rule != "IMP201" and strip in (None, "Installed names", "Spelled names"):
+                fails_earlier = rule == "IMP302" and way in premise_generator.IMP302_FAILS_EARLIER
+                if fails_earlier or rule != "IMP201" and strip in (None, "Installed names", "Spelled names"):
                     self.assertTrue(run["fails_at"], (rule, way))
                 else:
                     self.assertIsNone(run["fails_at"], (rule, strip, way))
@@ -1300,6 +1303,27 @@ class ImportPrograms(unittest.TestCase):
             if way != "no-lock" and project.get("dependencies"):
                 self.assertTrue(lock, (strip, way))
             self.assertEqual(bool(project.get("dependencies")), "httpx.py" in program.installs, (strip, way))
+
+    def test_a_run_has_only_the_modules_of_the_program(self):
+        import sys
+        import tempfile
+        import types
+
+        import import_runs
+
+        class Unbuilt(import_runs.Runner):
+            def _install(self, copy, dist):
+                pass
+
+        tools = types.SimpleNamespace(python=sys.executable, run_timeout=20)
+        # The entry `installs` came with IMP302: a fixture of another rule may lack it.
+        spec = {"roots": None, "builds": True}
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as tmp:
+            out = {"runs": {"total": 0}, "errors": []}
+            outcome = Unbuilt(root, tools, spec, tmp).run("json", out)
+        self.assertEqual((outcome["error"], out["errors"]), (None, []))
+        # `site` puts the directories of the installed distributions on `sys.path`.
+        self.assertNotIn("site", outcome["loaded"])
 
     def run_of(self, entry, error=None, where=None, message="", name=None):
         return {"entry": entry, "error": error, "where": where, "message": message, "name": name}
