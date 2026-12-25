@@ -1780,6 +1780,178 @@ fn a_src_layout_has_package_and_development_code() {
     );
 }
 
+/// A build that names what it ships leaves the rest out, also below a source root and in a
+/// package named like the project: heki cannot tell what else ships it.
+#[test]
+fn a_module_the_build_leaves_out_is_open() {
+    const FILES: [&str; 5] = [
+        "acme/__init__.py",
+        "acme/sub/__init__.py",
+        "acme/sub/x.py",
+        "acme/tests/x.py",
+        "helper.py",
+    ];
+    let (setuptools, hatch, uv) = ("setuptools.build_meta", "hatchling.build", "uv_build");
+    // The build backend, its settings, and the kinds of the files in a src layout, by the first
+    // letter of `package`, `test`, `development` and `open`.
+    for (backend, settings, expected) in [
+        // setuptools finds the packages itself, and a build heki does not read may ship all.
+        (setuptools, "", "PPPTP"),
+        ("poetry.core.masonry.api", "", "PPPTP"),
+        (
+            setuptools,
+            "[tool.setuptools]\npy-modules = [\"entry\"]",
+            "OOODO",
+        ),
+        (
+            setuptools,
+            "[tool.setuptools]\npackage-dir = { \"\" = \"src\" }\npy-modules = [\"helper\"]",
+            "OOODP",
+        ),
+        (
+            setuptools,
+            "[tool.setuptools]\npackages = [\"acme\"]",
+            "POOTO",
+        ),
+        (
+            setuptools,
+            "[tool.setuptools]\npackages = [\"acme\", \"acme.sub\"]",
+            "PPPTO",
+        ),
+        // The names are the ones the settings spell.
+        (
+            setuptools,
+            "[tool.setuptools]\npackages = [\"acme\", \"acme.Sub\"]",
+            "POOTO",
+        ),
+        // With a module, setuptools ships the `__init__.py` of the package it is in.
+        (
+            setuptools,
+            "[tool.setuptools]\npackage-dir = { \"\" = \"src\" }\npy-modules = [\"acme.sub.x\"]",
+            "OPPDO",
+        ),
+        // An empty list says that nothing ships.
+        (setuptools, "[tool.setuptools]\npackages = []", "OOODO"),
+        (setuptools, "[tool.setuptools]\npy-modules = []", "OOODO"),
+        // The path of a module.
+        (
+            hatch,
+            "[tool.hatch.build.targets.wheel]\npackages = [\"src/helper.py\"]",
+            "OOODP",
+        ),
+        // A directory heki names no modules from, and a setting heki does not read, may ship what
+        // the others do not name.
+        (
+            setuptools,
+            "[tool.setuptools]\npackages = [\"acme\"]\npackage-dir = { acme = \"lib/acme\" }",
+            "PPPTP",
+        ),
+        (
+            setuptools,
+            "[tool.setuptools]\npackage-dir = { \"\" = \"lib\" }",
+            "PPPTP",
+        ),
+        (
+            uv,
+            "[tool.uv.build-backend]\nmodule-root = \"lib\"",
+            "PPPTP",
+        ),
+        (
+            uv,
+            "[tool.uv.build-backend]\nmodule-root = \"src\"",
+            "PPPTO",
+        ),
+        (
+            hatch,
+            "[tool.hatch.build.targets.wheel]\npackages = [\"src/acme\"]\nforce-include = { lib = \"helper\" }",
+            "PPPTP",
+        ),
+        // The settings of a tool the project does not build with ship nothing.
+        (
+            setuptools,
+            "[tool.hatch.build.targets.wheel]\npackages = [\"src/other\"]",
+            "PPPTP",
+        ),
+        (uv, "[tool.setuptools]\npy-modules = [\"old\"]", "PPPTO"),
+        // Hatch, uv and Flit ship all below a package, by default the one named like the project.
+        (
+            hatch,
+            "[tool.hatch.build.targets.wheel]\npackages = [\"src/acme\"]",
+            "PPPTO",
+        ),
+        (
+            uv,
+            "[tool.uv.build-backend]\nmodule-name = \"acme.sub\"",
+            "OPPDO",
+        ),
+        (
+            uv,
+            "[tool.uv.build-backend]\nmodule-name = \"other\"",
+            "OOODO",
+        ),
+        ("flit_core.buildapi", "", "PPPTO"),
+    ] {
+        for root in ["src/", ""] {
+            let p = Project::new("imports_left_out");
+            let settings = settings.replace("src/", root);
+            let settings = if root.is_empty() {
+                settings.replace("\"src\"", "\".\"")
+            } else {
+                settings
+            };
+            p.write(
+                "pyproject.toml",
+                &format!("[build-system]\nrequires = []\nbuild-backend = \"{backend}\"\n\n[project]\nname = \"Acme\"\nversion = \"0\"\n\n{settings}\n"),
+            );
+            for file in FILES {
+                p.write(&format!("{root}{file}"), "");
+            }
+            let (code, report, err) = imports(&p, "*", &[]);
+            assert_eq!(code, 0, "{err}");
+            let kind = |file: &str| {
+                let path = format!("{root}{file}");
+                let of = modules(&report).iter().find(|m| m["path"] == path);
+                match of.unwrap()["kind"].as_str().unwrap() {
+                    "package" => 'P',
+                    "package_test" => 'T',
+                    "development" => 'D',
+                    _ => 'O',
+                }
+            };
+            // Nothing names a module beside the package of a flat layout.
+            let expected = match (root, expected) {
+                ("", "PPPTP") => "PPPTO",
+                _ => expected,
+            };
+            assert_eq!(
+                String::from_iter(FILES.map(kind)),
+                expected,
+                "{root} {backend} {settings}"
+            );
+        }
+    }
+}
+
+/// `py-modules` names its modules also below a source root of more than one directory.
+#[test]
+fn a_listed_module_below_a_nested_root_is_package_code() {
+    let p = Project::new("imports_nested_root");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"dist\"\nversion = \"0\"\n\n[tool.setuptools]\n\
+         package-dir = { \"\" = \"lib/python\" }\npy-modules = [\"acme\"]\n\n\
+         [tool.heki]\nsrc = [\"lib/python\"]\n",
+    );
+    p.write("lib/python/acme.py", "");
+    p.write("lib/python/other.py", "");
+    let (code, report, err) = imports(&p, "*", &[]);
+    assert_eq!(code, 0, "{err}");
+    let kinds: Vec<_> = (modules(&report).iter())
+        .map(|m| (m["module"].as_str().unwrap(), m["kind"].as_str().unwrap()))
+        .collect();
+    assert_eq!(kinds, [("acme", "package"), ("other", "open")]);
+}
+
 #[test]
 fn a_src_without_python_leaves_the_root_package_its_code() {
     let p = Project::new("imports_src_rust");

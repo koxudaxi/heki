@@ -69,6 +69,7 @@ mod chained_methods;
 mod class_access;
 pub(crate) use class_access::{class_read, module_receiver_read};
 mod decorated;
+mod distribution;
 mod fields;
 pub(crate) mod fixtures;
 pub use fixtures::{
@@ -91,6 +92,7 @@ mod returns;
 mod sentinels;
 pub(crate) mod stores;
 mod tree;
+pub use distribution::Distribution;
 pub use tree::ProjectTree;
 mod type_names;
 mod workspace;
@@ -550,46 +552,6 @@ pub struct ModuleLayout {
     pub distribution: Distribution,
 }
 
-/// What decides the files the project's distribution ships, as far as heki reads it
-/// ([`ModuleLayout::distribution`]).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum Distribution {
-    /// A build heki reads: setuptools (also when no backend is named), Hatch, uv or Flit,
-    /// without a setting heki does not read.
-    #[default]
-    Read,
-    /// No packaging metadata: no `pyproject.toml` with a `[build-system]` or `[project]` table,
-    /// no `setup.py`, and no `setup.cfg` that configures setuptools. Nothing says the project
-    /// is a distribution that ships its files.
-    Undeclared,
-    /// What heki does not read decides them, named here: a backend other than those, a setting
-    /// of one that adds or renames files, a `setup.cfg` setuptools reads, or a `setup.py`.
-    Unread(String),
-}
-
-impl Distribution {
-    /// The distribution of the project at `root`, as its `pyproject.toml` describes the build
-    /// (`build`), with the build files at the root (`files`): a `setup.py`, and a `setup.cfg`
-    /// that configures setuptools ([`heki_env::setup_cfg_builds`]).
-    fn detect(root: &Path, build: Option<&heki_env::Build>, files: &ProjectTree) -> Self {
-        let setup_cfg = root.join("setup.cfg");
-        let configures = || {
-            files.is_file(&setup_cfg)
-                && (files.read_text(&setup_cfg)).is_ok_and(|text| heki_env::setup_cfg_builds(&text))
-        };
-        match build.filter(|b| b.declares) {
-            Some(heki_env::Build {
-                unread: Some(what), ..
-            }) => Self::Unread(what.clone()),
-            _ if files.is_file(&root.join("setup.py")) => Self::Unread("`setup.py`".to_owned()),
-            Some(b) if b.setuptools && configures() => Self::Unread("`setup.cfg`".to_owned()),
-            Some(_) => Self::Read,
-            None if configures() => Self::Unread("`setup.cfg`".to_owned()),
-            None => Self::Undeclared,
-        }
-    }
-}
-
 impl ModuleLayout {
     /// The `pyproject.toml` of every workspace member of the project at `root`: the files that
     /// decide which packages the layout holds ([`Self::detect`]), besides the root's own.
@@ -626,7 +588,7 @@ impl ModuleLayout {
         Self {
             root_package: root_is_package.then(|| Arc::new(root_package(root, files))),
             build_script: files.is_file(&root.join("setup.py")),
-            distribution: Distribution::detect(root, cfg.build.as_ref(), files),
+            distribution: Distribution::detect(root, cfg.build.as_ref(), files, &source_roots),
             source_roots,
             member_packages,
         }
