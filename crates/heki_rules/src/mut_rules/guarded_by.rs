@@ -1,6 +1,7 @@
 //! `guarded-by` of a `write-owners` or `read-owners` contract: the thread lock the accesses of
 //! its targets hold ([`LockSpec`]), and whether a write ([`HeldLocks::holds`]) or a read
 //! ([`HeldLocks::holds_at_read`]) holds it.
+use super::call_views::Made;
 use super::held_by_callers::{HeldLock, LockedCall, every_call_holds};
 use super::is_private;
 use crate::mut_rules::{ContractClasses, namespace_form};
@@ -139,12 +140,14 @@ pub(crate) struct HeldLocks<'k> {
 }
 
 impl<'k> HeldLocks<'k> {
-    pub(crate) fn new(cx: &CheckContext<'k>) -> Self {
+    /// Those of the calls `made`.
+    pub(crate) fn new(cx: &CheckContext<'k>, made: Made) -> Self {
         let conditions = Conditions::of(cx.index);
         let (mut calls, mut at) = (Vec::new(), FxHashMap::default());
         let mut returns: FxHashMap<&'k FuncKey, Vec<usize>> = FxHashMap::default();
         for file in cx.index.files.values() {
-            for site in &file.call_sites {
+            let sites = file.call_sites.iter();
+            for site in sites.filter(|site| made.are_by(cx, &site.caller)) {
                 let caller_is_method = (cx.index.summary(&site.caller))
                     .is_some_and(|s| s.owner_class_qualname.is_some());
                 let class = guarded::defining_class(&site.caller);

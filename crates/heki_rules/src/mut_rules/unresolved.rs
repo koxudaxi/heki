@@ -11,6 +11,7 @@
 //! rules.
 
 use super::call_owners::{CallOwnerRule, CallTargetPattern, calls_of};
+use super::call_views::{CallViews, Made};
 use super::{
     Accessed, Allowance, AllowedExamples, ClassMembers, ContractTarget, Entering, FamilyMembers,
     MemberNames, Membership, MergedReports, Named, OwnerRule, ReadOwnerRule, placed_functions,
@@ -63,7 +64,7 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
     if strict.is_empty() {
         return;
     }
-    let sites = cx.sites_by_caller();
+    let views = CallViews::default();
     let mut classified: Classified<'_, (&Unresolved, NameText<'_>)> = Classified::default();
     // An attribute on an object of unknown class is no class's own `self`.
     let no_class = FxHashSet::default();
@@ -73,7 +74,7 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
         FxHashMap::default();
     // By the place of a target's contract in `rules` and its place there.
     let globs = std::cell::RefCell::new(GlobFamilies::default());
-    let membership = |at: (usize, usize), t: &ContractTarget, member: &str| {
+    let membership = |at: ((usize, usize), Made), t: &ContractTarget, member: &str| {
         let mut globs = globs.borrow_mut();
         let family = globs.of(cx, at, |members| t.family_members(members, cx.decls));
         family.membership(member)
@@ -92,7 +93,8 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
                         let at = (table.contract, *k);
                         let function =
                             || *(functions.entry(at)).or_insert_with(|| t.may_hold_function(cx));
-                        t.may_write_unresolved(w, |attr| membership(at, t, attr), function)
+                        let of_calls = (at, table.all.allowance.made);
+                        t.may_write_unresolved(w, |attr| membership(of_calls, t, attr), function)
                     })
                     .map(|(k, _)| k)
                     .collect();
@@ -127,7 +129,7 @@ pub(super) fn mut205(cx: &CheckContext<'_>, rules: &[OwnerRule], out: &mut Vec<D
                 };
                 let mut counts = |family: &FxHashSet<String>, callers: Callers<'_>| {
                     *(classified.entry((r, owner, w.obj_params, (&w.what, text)))).or_insert_with(
-                        || access.counts(cx, &sites, &rule.allowance, family, callers),
+                        || access.counts(cx, &views, &rule.allowance, family, callers),
                     )
                 };
                 // Of a name a project class outside the targets' families has too, `MUT201`
@@ -327,7 +329,7 @@ pub(super) fn mut206(
     if !cx.selection.is_enabled("MUT206") || strict.is_empty() {
         return;
     }
-    let sites = cx.sites_by_caller();
+    let views = CallViews::default();
     // An object of unknown class is no class's own `self`.
     let no_class = FxHashSet::default();
     // The targets of each rule an attribute name matches, and the classes they cover, found once
@@ -352,7 +354,7 @@ pub(super) fn mut206(
                     let mut hits: Vec<usize> = (table.all.targets.iter().enumerate())
                         .filter(|(k, t)| {
                             let membership = t.matches_on_unknown(&a.name, || {
-                                let at = (r, *k);
+                                let at = ((r, *k), table.all.allowance.made);
                                 let family = globs.of(cx, at, |m| t.family_members(m, cx.decls));
                                 family.membership(&a.name)
                             });
@@ -380,7 +382,7 @@ pub(super) fn mut206(
                 };
                 let counts = |named| {
                     let callers = Callers::of_targets(named, &reads_target);
-                    access.counts(cx, &sites, &rule.allowance, &no_class, callers)
+                    access.counts(cx, &views, &rule.allowance, &no_class, callers)
                 };
                 // Asked for a read of a target only: it marks the protocol's entries.
                 if hits.is_empty()
@@ -458,7 +460,8 @@ pub(super) fn mut207(
     if !cx.selection.is_enabled("MUT207") || strict.is_empty() {
         return;
     }
-    let sites = cx.sites_by_caller();
+    let views = CallViews::default();
+    let (sites, _) = views.calls(cx, Made::Anywhere);
     let references = cx.reference_sites_by_caller();
     // `MUT204` judges `type(h)._m()` by the declaration of the protocol typing `h`, as `h._m()`.
     let by_declaration = |rule: &CallOwnerRule<'_>, key: &FuncKey, span: Span| {
@@ -504,7 +507,7 @@ pub(super) fn mut207(
                                 } else {
                                     Box::new(p.family().iter().map(String::as_str))
                                 };
-                                let at = (r, i);
+                                let at = ((r, i), table.all.allowance.made);
                                 let family = globs.of(cx, at, |m| m.of_family(cx.decls, family));
                                 family.membership(&a.name)
                             });
@@ -564,7 +567,7 @@ pub(super) fn mut207(
                             let allowance = rule.allowance_for(group);
                             let counts = |named| {
                                 let callers = Callers::of_targets(named, &calls_target);
-                                access.counts(cx, &sites, &allowance, &no_class, callers)
+                                access.counts(cx, &views, &allowance, &no_class, callers)
                             };
                             if counts(named && unique) {
                                 counted.extend_from_slice(group);
@@ -610,7 +613,7 @@ pub(super) fn mut207(
         let own = strict.iter().flat_map(|s| (s.contract..).zip(s.each));
         let allowances = own.map(|(c, r)| (c, &r.allowance));
         for (key, path, _, placed) in placed_functions(cx, allowances, |_| true) {
-            for &(_, site) in calls_of(&sites, &references, key) {
+            for &(_, site) in calls_of(sites, &references, key) {
                 for &contract in &placed {
                     let rule = &rules[contract];
                     let called = rule.targets.called(cx.decls, site).into_iter().flatten();
@@ -631,6 +634,8 @@ pub(super) fn mut207(
 #[derive(Default)]
 pub(crate) struct GlobFamilies<'a> {
     members: Option<ClassMembers<'a>>,
+    /// Those that code outside the test modules writes, for a contract judged by its calls.
+    of_program: Option<ClassMembers<'a>>,
     families: FxHashMap<(usize, usize), FamilyMembers<'a>>,
     /// The classes having each member name, found the first time a rule with
     /// `unresolved = "unique"` asks ([`Self::only_family_has`]).
@@ -642,12 +647,15 @@ impl<'a> GlobFamilies<'a> {
     pub(crate) fn of(
         &mut self,
         cx: &CheckContext<'a>,
-        target: (usize, usize),
+        (target, made): ((usize, usize), Made),
         family: impl FnOnce(&ClassMembers<'a>) -> FamilyMembers<'a>,
     ) -> &FamilyMembers<'a> {
-        let members = self
-            .members
-            .get_or_insert_with(|| ClassMembers::new(cx.index));
+        let members = match made {
+            Made::Anywhere => &mut self.members,
+            Made::ByProgram => &mut self.of_program,
+        };
+        let members = members
+            .get_or_insert_with(|| ClassMembers::new(cx.index, |code| made.are_by(cx, code)));
         self.families
             .entry(target)
             .or_insert_with(|| family(members))
@@ -663,7 +671,7 @@ impl<'a> GlobFamilies<'a> {
     ) -> bool {
         let members = self
             .members
-            .get_or_insert_with(|| ClassMembers::new(cx.index));
+            .get_or_insert_with(|| ClassMembers::new(cx.index, |_| true));
         let names = (self.names)
             .get_or_insert_with(|| MemberNames::new(cx.index, (cx.decls, cx.kb), members));
         names.only_family_has(name, named, in_family)
@@ -888,14 +896,15 @@ impl Unseen<'_> {
     /// through the method's own receiver with `own-receiver = "allow"`, a function
     /// that only runs inside allowed functions (not with `attribution = "lexical"`, which judges
     /// the function holding the access), and what the callers bind to the object.
-    fn counts(
+    fn counts<'a>(
         &self,
-        cx: &CheckContext<'_>,
-        sites: &SitesByCaller<'_>,
+        cx: &CheckContext<'a>,
+        views: &CallViews<'a>,
         allowance: &Allowance,
         family: &FxHashSet<String>,
         callers: Callers<'_>,
     ) -> bool {
+        let (sites, _) = views.calls(cx, allowance.made);
         let (judged, obj) = allowance.judged_access(cx.decls, self.func, self.obj);
         if allowance.allows(&judged)
             || !allowance.in_scope(&judged)
@@ -955,19 +964,10 @@ fn unknown_above(
     // too many classes or any class may be one), once per class however many callers pass one.
     let mut outside: FxHashMap<&str, Option<bool>> = FxHashMap::default();
     while let Some((callee, obj)) = queue.pop_front() {
-        let Some(callers) = cx
-            .index
-            .reverse_call_graph
-            .get(&callee)
-            .filter(|c| !c.is_empty())
-        else {
-            if ends.unknown {
-                return true;
-            }
-            continue;
-        };
-        let mut callers: Vec<&FuncKey> = callers.iter().collect();
-        callers.sort();
+        let callers = allowance.made.callers(cx, &callee);
+        if callers.is_empty() && ends.unknown {
+            return true;
+        }
         for caller in callers {
             for (_, site) in sites.get(caller).into_iter().flatten() {
                 // A call in a class statement the module body runs is the class's.

@@ -227,6 +227,11 @@ elsewhere names its callers whose paths start outside the allowed writers ("call
 lists the calls of such a path as related information, so `--touched` on the caller's file shows
 it.
 
+A contract with `<tests>` in its allowed list applies both rules to the calls made outside the
+test modules ([Tests and walls](../contracts/ownership.md#tests-and-walls)): a function there is
+judged by its other callers, and one that only tests call as a function without callers. In every
+other contract a test is a caller like any other.
+
 With `attribution = "lexical"`, neither of the two rules above applies: a write is judged in the
 function whose code holds it, whoever calls that function. The write statement is its function's
 own, and so is a call handing a typed object to a helper that changes it without knowing its

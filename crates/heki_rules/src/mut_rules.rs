@@ -1175,6 +1175,7 @@ fn private_methods_called_from_init(
 }
 
 mod allowed_examples;
+mod call_views;
 mod guarded_by;
 mod held_by_callers;
 mod kept_values;
@@ -1185,6 +1186,7 @@ mod unset_restores;
 
 use allowed_examples::{AllowedExamples, contract_help, place_functions, placed_functions};
 pub use allowed_examples::{EXAMPLE_RULES, ExampleOwners, example_digest, example_digests};
+use call_views::{CallViews, Made};
 use guarded_by::{HeldLocks, LockSpec};
 pub(crate) use guarded_by::{guards_reads, guards_writes};
 pub(crate) use held_by_callers::{CALLER_DEPTH, HeldLock, LockedCall, every_call_holds};
@@ -1827,15 +1829,15 @@ pub(crate) struct ClassMembers<'a> {
 }
 
 impl<'a> ClassMembers<'a> {
-    /// The facts of the functions of `index` (each from its defining file).
-    pub(crate) fn new(index: &'a ProjectIndex) -> Self {
+    /// The facts of the functions of `index` (each from its defining file) that `takes` takes.
+    pub(crate) fn new(index: &'a ProjectIndex, takes: impl Fn(&FuncKey) -> bool) -> Self {
         let mut out = Self {
             written: FxHashMap::default(),
             computed: FxHashSet::default(),
         };
         for (path, file) in &index.files {
             let defined = (file.functions.iter())
-                .filter(|(k, _)| index.file_of(k) == Some(path.as_path()))
+                .filter(|(k, _)| index.file_of(k) == Some(path.as_path()) && takes(k))
                 .map(|(_, s)| &**s);
             for s in defined {
                 for (class, attr) in s.typed_field_write_sites.class_attrs() {
@@ -2670,6 +2672,8 @@ pub(crate) struct Allowance {
     /// ([`CheckContext::escaping_functions`]), which have callers heki does not see. Each judges
     /// its accesses itself, as if it had no callers ([`delegated_reports`]).
     escaping: Option<Arc<FxHashSet<FuncKey>>>,
+    /// The calls the accesses are judged by.
+    made: Made,
 }
 
 /// The entries of an `allowed-*` or `forbidden-*` key of an [`Allowance`], in
@@ -2677,7 +2681,7 @@ pub(crate) struct Allowance {
 /// ([`FunctionMatcher::index_key`]), so a function is tried only against the entries that can
 /// name it.
 #[derive(Debug, Default, Clone, PartialEq)]
-struct Matchers {
+pub(crate) struct Matchers {
     list: Vec<FunctionMatcher>,
     /// The entries with a literal module part (`pkg.mod:*`), by that module: they name the
     /// functions of that module only.
@@ -2702,7 +2706,7 @@ enum MatcherKey<'m> {
 }
 
 impl Matchers {
-    fn new(list: Vec<FunctionMatcher>) -> Self {
+    pub(crate) fn new(list: Vec<FunctionMatcher>) -> Self {
         let mut out = Self::default();
         for (position, m) in list.iter().enumerate() {
             match m.index_key() {
@@ -2769,7 +2773,7 @@ impl Matchers {
 
     /// The positions of the entries naming `key` or a function or module holding it, each once,
     /// ascending.
-    fn naming(&self, key: &FuncKey) -> Vec<usize> {
+    pub(crate) fn naming(&self, key: &FuncKey) -> Vec<usize> {
         let mut out: Vec<usize> = (self.candidates(key).into_iter())
             .filter(|&i| self.list[i].names_code(key))
             .collect();
@@ -3372,6 +3376,7 @@ impl Allowance {
             protocol_entries: Vec::new(),
             marks: OwnerMarks::default(),
             escaping: None,
+            made: Made::of(keys.allowed.0),
         })
     }
 
@@ -8079,13 +8084,8 @@ pub(crate) fn mut203<'c>(
     if !reads {
         return Ok(());
     }
-    let sites = cx.sites_by_caller();
-    // Whether a private function hands its accesses up is asked once per run, whichever access
-    // asks it: the walks up a chain of private callers pass each caller once.
-    let delegations = Delegations::default();
+    let views = CallViews::default();
     let read_targets = ReadTargets::new(&rules);
-    let held_locks = std::cell::OnceCell::new();
-    let locks = || held_locks.get_or_init(|| HeldLocks::new(cx));
     let mut reports = MergedReports::default();
     let mut inside: Vec<Vec<InsideAllowed<'_>>> = rules
         .iter()
@@ -8113,9 +8113,8 @@ pub(crate) fn mut203<'c>(
                 // A contract naming a lock allows a read holding it, there or along the calls
                 // the read is reported through. The object is the reader's `self` alike for every
                 // read of a group (`obj_params`).
-                let lock = rule.allowance.guarded_by();
-                if lock.is_some_and(|l| locks().holds_at_read(cx, l, (key, read.span), Some(read)))
-                {
+                let (guarded, at) = (views.guarded(cx, &rule.allowance), (key, read.span));
+                if guarded.is_some_and(|(locks, l)| locks.holds_at_read(cx, l, at, Some(read))) {
                     continue;
                 }
                 let named = read_member(t, read);
@@ -8123,15 +8122,15 @@ pub(crate) fn mut203<'c>(
                 let walk = || {
                     delegated_reports(
                         cx,
-                        (&sites, &delegations),
+                        views.calls(cx, rule.allowance.made),
                         (&rule.allowance, &t.classes),
                         (owner, read.obj_params, read.obj_params),
                         inside,
                     )
                 };
                 let add = |reports: &mut MergedReports<'c, usize>, r: &DelegatedReport, sites| {
-                    if lock.is_some_and(|l| {
-                        locks().holds_along(cx, l, (key, Some(read)), (&r.func, &r.chain))
+                    if guarded.is_some_and(|(locks, l)| {
+                        locks.holds_along(cx, l, (key, Some(read)), (&r.func, &r.chain))
                     }) {
                         return;
                     }
@@ -8155,10 +8154,10 @@ pub(crate) fn mut203<'c>(
         // as a typed read is.
         for (_, a) in cx.external_accesses(key).filter(|(_, a)| a.kind.reads()) {
             for (contract, (rule, inside)) in rules.iter().zip(&mut inside).enumerate() {
-                let lock = rule.allowance.guarded_by();
                 for k in access_hits(&rule.targets, &rule.external, a, false) {
                     rule.allowance.marks.judge((cx, "MUT203", key), || false);
-                    if lock.is_some_and(|l| locks().holds_at_read(cx, l, (key, a.span), None)) {
+                    let (guarded, at) = (views.guarded(cx, &rule.allowance), (key, a.span));
+                    if guarded.is_some_and(|(locks, l)| locks.holds_at_read(cx, l, at, None)) {
                         continue;
                     }
                     let (t, inside) = (&rule.targets[k], &mut inside[k]);
@@ -8168,7 +8167,7 @@ pub(crate) fn mut203<'c>(
                     let walk = || {
                         delegated_reports(
                             cx,
-                            (&sites, &delegations),
+                            views.calls(cx, rule.allowance.made),
                             (&rule.allowance, &t.classes),
                             (owner, 0, 0),
                             inside,
@@ -8176,8 +8175,8 @@ pub(crate) fn mut203<'c>(
                     };
                     let add =
                         |reports: &mut MergedReports<'c, usize>, r: &DelegatedReport, sites| {
-                            if lock.is_some_and(|l| {
-                                locks().holds_along(cx, l, (key, None), (&r.func, &r.chain))
+                            if guarded.is_some_and(|(locks, l)| {
+                                locks.holds_along(cx, l, (key, None), (&r.func, &r.chain))
                             }) {
                                 return;
                             }

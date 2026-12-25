@@ -813,7 +813,7 @@ impl Generated {
     /// the candidates, so its index has the facts `heki check` reads with their contracts.
     pub(super) fn read_members(&mut self, run: &Indexed) {
         let (index, decls, kb) = (&run.index, &*run.decls, &run.project.env.kb);
-        let members = ClassMembers::new(index);
+        let members = ClassMembers::new(index, |_| true);
         let names = MemberNames::new(index, (decls, kb), &members);
         let mut families: FxHashMap<String, Vec<String>> = FxHashMap::default();
         let mut family = |class: &str| -> Vec<String> {

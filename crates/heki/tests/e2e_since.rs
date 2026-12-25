@@ -2024,3 +2024,32 @@ fn since_reads_the_text_a_link_led_to() {
         .write("app.py", &calls_helper("waits", LOG_LINE))
         .only_new(&["app.py:6:5: EFF101"]);
 }
+
+/// A test added with the function it calls hides none of its reports, and one added later takes
+/// none of the base's away.
+#[test]
+fn since_judges_a_new_function_without_the_test_added_with_it() {
+    let r = Repo::new("tested");
+    let orders = "class Order:\n    def __init__(self) -> None:\n        self.status = \"open\"\n";
+    let close = "\n\ndef _close(order: Order) -> None:\n    order.status = \"closed\"\n";
+    r.init_git()
+        .write(
+            "heki.toml",
+            "[[write-owners]]\ntargets = [\"orders.Order.status\"]\nallowed-writers = [\"<tests>\"]\n",
+        )
+        .write("orders.py", orders)
+        .commit_all("initial");
+    r.write("orders.py", &format!("{orders}{close}"))
+        .write(
+            "test_orders.py",
+            "from orders import Order, _close\n\n\ndef test_close() -> None:\n    _close(Order())\n",
+        )
+        .only_new(&["orders.py:7:5: MUT201"]);
+    std::fs::remove_file(r.dir.join("test_orders.py")).unwrap();
+    r.commit_all("close");
+    r.write(
+        "test_orders.py",
+        "from orders import Order, _close\n\n\ndef test_close() -> None:\n    _close(Order())\n",
+    )
+    .only_old(1);
+}
