@@ -18,46 +18,49 @@ the project wrote down.
 
 ## 3. Turn the rules of `AGENTS.md` into contracts
 
-1. Take each sentence of `AGENTS.md` and `CLAUDE.md` that demands or forbids something, and sort it:
+1. Sort each sentence of `AGENTS.md` and `CLAUDE.md` that demands or forbids something:
    - Contract: it says which code may import, reach, change, read or call something (the table
      below).
    - Ruff or the type checker: one file or one type shows it, such as names, annotations,
      docstrings, `print` (`T201`) or a library function nobody may call (`TID251`).
    - Prose: a preference, a limit on values, how to work. It stays where it is.
-2. Write one table for each contract sentence in `heki.toml`, as section 4 says. `rationale` is the
-   reason the sentence gives, left out where it gives none. Where the code has a case the sentence
-   does not mention, ask.
-3. Run `heki check`. Where it says that an entry names nothing, correct the name. The reports of
-   the new contracts are old violations (section 4).
-4. Run `heki inspect --contracts`: a contract with 0 under Checked guards nothing. If Unresolved is
-   above 0, annotate the objects. If the functions that write the field load or make the object
-   themselves, set `fresh-objects = "report"`.
+2. Write one table for each contract sentence (section 4) into the configuration heki reads already:
+   `heki.toml`, `.heki.toml`, or `pyproject.toml` with `[[tool.heki.write-owners]]`. A second file
+   would switch the first one off. `rationale` is the reason the sentence gives, if any. Where the
+   code has a case the sentence does not mention, ask.
+3. Run `heki check`. Correct an entry that names nothing. Where heki cannot tell (`MUT205`,
+   `MUT206`, `MUT207`, `IMP202`, some of `EFF201`), annotate the object and check again. The other
+   reports of the new contracts are old violations (section 4).
+4. Run `heki inspect --contracts`: a contract with 0 under Checked and Unresolved guards nothing,
+   and one with 0 under Checked alone needs annotations. If functions load or make the object they
+   write, set `fresh-objects = "report"` (`write-owners` and `effect-boundaries` only).
 5. Break each rule once, as a hurried change would: on an object loaded from the store, through a
-   helper, with the library the project uses. `heki check` must report each break. Take the
-   change back. If a break passes and no key helps, keep the sentence too, and tell the user what
-   the contract does not see. Delete a table that reports no break.
-6. In `AGENTS.md`, replace the sentences that are contracts now with one: "The architecture rules
-   are the contracts in `heki.toml`, and `heki check` reports a break." Show the user the sorted
-   list and both diffs.
+   helper, with the library the project uses. `heki check` must report it. Take the change back. If
+   a break passes and no key helps (`invalidation` may skip an object the function loads or makes),
+   keep the sentence too, and tell the user why. Delete a table that reports no break.
+6. In the file each sentence came from, replace those that are contracts now with "The architecture
+   rules are the contracts in `heki.toml`, and `heki check` reports a break", naming the file of
+   step 2. Show the user the sorted list and all diffs.
 
 | The sentence | Kind | Keys |
 | --- | --- | --- |
-| The layers are api, services and domain, each imports only from those below | `import-boundaries` | `layers = ["app.api.*", "app.services.*", "app.domain.*"]` |
-| The stages know nothing of each other | `import-boundaries` | `independent = ["app.extract.*", "app.load.*"]` |
-| The domain imports only the standard library | `import-boundaries` | `importers = ["app.domain.*"]`, `allow-imports = ["<stdlib>", "app.domain.*"]` |
+| The layers are api, services and domain from top to bottom, and none imports one above it at run time | `import-boundaries` | `layers = ["app.api.*", "app.services.*", "app.domain.*"]` |
+| The stages know nothing of each other | `import-boundaries` | `independent = ["app.extract.*", "app.load.*"]`, `reach = "all"`, `module-reads = "report"`, `type-checking = "report"` |
+| The domain imports only the standard library | `import-boundaries` | `importers = ["app.domain.*"]`, `allow-imports = ["<stdlib>", "app.domain.*"]`, `type-checking = "report"` |
 | `import app` does not load pandas | `import-boundaries` | `importers = ["app.__init__"]`, `forbid-imports = ["pandas"]`, `reach = "import-time"` |
-| Modules with an underscore are private to their package | `import-boundaries` | `forbid-imports = ["<private>"]` |
-| The domain is pure (`"io"`: does no I/O, `"nondeterminism"`: no clock, no random values) | `effect-boundaries` | `scopes = ["app.domain.*"]`, `forbid = ["pure"]` |
-| A handler never runs a query, it calls a service | `effect-boundaries` | `scopes = ["app.api.*"]`, `forbid = ["db"]`, `allow-calls = ["app.services.*"]` |
-| HTTP goes through `app.gateways` (also `"db"`, `"subprocess"`, `"reads-environment-variables"`) | `effect-boundaries` | `scopes = ["app.*"]`, `exclude = ["app.gateways.*"]`, `forbid = ["net"]`, `allow-calls = ["app.gateways.*"]` |
+| Inside `app`, only its own package and tests import a module with an underscore | `import-boundaries` | `forbid-imports = ["<private>"]`, `type-checking = "report"` |
+| The domain is pure (`"io"`: no I/O, output or waiting, `"nondeterminism"`: no clock, no random values) | `effect-boundaries` | `scopes = ["app.domain.*"]`, `forbid = ["pure"]` |
+| A handler uses the database only through a service | `effect-boundaries` | `scopes = ["app.api.*"]`, `forbid = ["db"]`, `allow-calls = ["app.services.*"]` |
+| Only `app.gateways` uses the network (also `"db"`, `"subprocess"`, `"reads-environment-variables"`) | `effect-boundaries` | `scopes = ["app.*"]`, `exclude = ["app.gateways.*"]`, `forbid = ["net"]`, `allow-calls = ["app.gateways.*"]` |
 | Only `OrderService` changes the status | `write-owners` | `targets = ["app.domain.orders.Order.status"]`, `allowed-writers = ["app.services.orders.OrderService"]`, `fresh-objects = "report"` |
 | Only the payments read the card token | `read-owners` | `targets = ["app.domain.orders.Order.card"]`, `allowed-readers = ["app.services.payments"]` |
-| Only `UnitOfWork` commits | `call-owners` | `targets = ["sqlite3.Connection.commit"]`, `allowed-callers = ["app.db.UnitOfWork"]` |
+| Only `UnitOfWork` calls `commit()` | `call-owners` | `targets = ["sqlite3.Connection.commit"]`, `allowed-callers = ["app.db.UnitOfWork"]` |
 | Nobody changes what `load_settings()` returns | `readonly-returns` | `producers = ["app.settings.load_settings"]`, `deep = true` |
 | After a price changes, clear the cache | `invalidation` | `targets = ["app.domain.products.Product.price"]`, `invalidators = ["app.cache.clear"]` |
 
-`app.x` names one module, `app.x.*` the package with every module below it. The effects heki sees
-are those of the libraries it knows: for another one, forbid its import.
+`app.x` names one module, `app.x.*` the package with every module below it. `"db"` and
+`"net"` are every use of a database or the network, by a library heki knows. For another library,
+or for some calls only, write `forbid-calls = ["vendor_sdk.*"]`: it sees a call through a helper.
 
 ## 4. Declare the ideal wall, and put the old violations in a baseline
 
@@ -82,8 +85,8 @@ Recording them is their decision: `heki check --update-baseline --record-contrac
 `heki check --baseline heki-baseline.toml --update-baseline` for a first baseline. The option is for
 a new contract: one the baseline has entries of takes no more, and after an edit of it
 `--since origin/main` beside the option records what `origin/main` has. Then set
-`baseline = "heki-baseline.toml"` in `heki.toml`: `heki check` reads the file only when the
-configuration names it. Never delete a baseline to record it again.
+`baseline = "heki-baseline.toml"` in the configuration: `heki check` reads the file only when it is
+named there. Never delete a baseline to record it again.
 
 Never add an old or undesired writer, reader, caller, or import to `allowed-writers`,
 `allowed-readers`, `allowed-callers`, `allow-imports`, or another allowed list to turn
@@ -93,5 +96,5 @@ Never add an old or undesired writer, reader, caller, or import to `allowed-writ
 
 Do not widen an allowed list (`allowed-*`, `allow-*`), loosen `forbid`, grow a baseline, or add a
 suppression comment to make a check pass, unless the maintainer has approved that exact change.
-Present a change to `heki.toml` as a small diff: what each wall protects, why, and how many old
+Present a change to a contract as a small diff: what each wall protects, why, and how many old
 violations go into the baseline.

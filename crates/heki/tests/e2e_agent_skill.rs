@@ -324,7 +324,8 @@ fn the_contracts_and_upkeep_references_are_linked_and_installed() {
         "fail-on = \"warning\"",
         "--update-baseline",
         "Never add an old or undesired writer",
-        "`heki inspect --contracts`: a contract with 0 under Checked guards nothing",
+        "`heki inspect --contracts`: a contract with 0 under Checked and Unresolved guards nothing",
+        "A second file\n   would switch the first one off",
         "Break each rule once",
         "Never weaken a wall silently",
     ] {

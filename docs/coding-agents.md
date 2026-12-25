@@ -360,34 +360,41 @@ into heki contracts." The agent does what a person would do by hand:
    import, reach, change, read or call something. Ruff or the type checker holds what one file or
    one type shows, such as names, annotations, `print` (`T201`) or a library function nobody may
    call (`TID251`). A preference, a limit on values and how to work stay prose.
-2. Write one contract for each sentence of the first group, with its reason as the `rationale`.
-3. Run `heki check`. A name that matches nothing is a mistake to correct. The other reports of the
-   new contracts are violations the code has today, for a maintainer to fix or to
-   [record](adoption.md#ratchet-baselines).
+2. Write one contract for each sentence of the first group, with its reason as the `rationale`, into
+   the configuration heki reads already, which may be `[tool.heki]` in `pyproject.toml`. A second
+   file would [switch the first one off](configuration.md#where-heki-finds-the-configuration).
+3. Run `heki check`. A name that matches nothing is a mistake to correct. Where heki cannot tell
+   whether code breaks a contract (`MUT205`, `MUT206`, `MUT207`, `IMP202`, some of `EFF201`),
+   annotate the object. The other reports of the new contracts are violations the code has today,
+   for a maintainer to fix or to [record](adoption.md#ratchet-baselines).
 4. Run [`heki inspect --contracts`](contracts/governance.md#a-summary-of-the-contracts). A contract
-   with 0 under Checked guards nothing.
-5. Break each rule once on purpose, see `heki check` report it, and take the change back.
-6. Replace the sentences in `AGENTS.md` with one that points at `heki.toml`.
+   with 0 under Checked and Unresolved guards nothing.
+5. Break each rule once on purpose, see `heki check` report it, and take the change back. A
+   sentence stays when a break of it passes: `invalidation` may skip an object the function loads or
+   makes.
+6. In the file each sentence came from, `AGENTS.md` or `CLAUDE.md`, replace those that are contracts
+   now with one that points at the configuration.
 
 | The sentence | Kind | Keys |
 | --- | --- | --- |
-| The layers are api, services and domain, each imports only from those below | `import-boundaries` | `layers = ["app.api.*", "app.services.*", "app.domain.*"]` |
-| The stages know nothing of each other | `import-boundaries` | `independent = ["app.extract.*", "app.load.*"]` |
-| The domain imports only the standard library | `import-boundaries` | `importers = ["app.domain.*"]`, `allow-imports = ["<stdlib>", "app.domain.*"]` |
+| The layers are api, services and domain from top to bottom, and none imports one above it at run time | `import-boundaries` | `layers = ["app.api.*", "app.services.*", "app.domain.*"]` |
+| The stages know nothing of each other | `import-boundaries` | `independent = ["app.extract.*", "app.load.*"]`, `reach = "all"`, `module-reads = "report"`, `type-checking = "report"` |
+| The domain imports only the standard library | `import-boundaries` | `importers = ["app.domain.*"]`, `allow-imports = ["<stdlib>", "app.domain.*"]`, `type-checking = "report"` |
 | `import app` does not load pandas | `import-boundaries` | `importers = ["app.__init__"]`, `forbid-imports = ["pandas"]`, `reach = "import-time"` |
-| Modules with an underscore are private to their package | `import-boundaries` | `forbid-imports = ["<private>"]` |
-| The domain is pure (`"io"`: does no I/O, `"nondeterminism"`: no clock, no random values) | `effect-boundaries` | `scopes = ["app.domain.*"]`, `forbid = ["pure"]` |
-| A handler never runs a query, it calls a service | `effect-boundaries` | `scopes = ["app.api.*"]`, `forbid = ["db"]`, `allow-calls = ["app.services.*"]` |
-| HTTP goes through `app.gateways` (also `"db"`, `"subprocess"`, `"reads-environment-variables"`) | `effect-boundaries` | `scopes = ["app.*"]`, `exclude = ["app.gateways.*"]`, `forbid = ["net"]`, `allow-calls = ["app.gateways.*"]` |
+| Inside `app`, only its own package and tests import a module with an underscore | `import-boundaries` | `forbid-imports = ["<private>"]`, `type-checking = "report"` |
+| The domain is pure (`"io"`: no I/O, output or waiting, `"nondeterminism"`: no clock, no random values) | `effect-boundaries` | `scopes = ["app.domain.*"]`, `forbid = ["pure"]` |
+| A handler uses the database only through a service | `effect-boundaries` | `scopes = ["app.api.*"]`, `forbid = ["db"]`, `allow-calls = ["app.services.*"]` |
+| Only `app.gateways` uses the network (also `"db"`, `"subprocess"`, `"reads-environment-variables"`) | `effect-boundaries` | `scopes = ["app.*"]`, `exclude = ["app.gateways.*"]`, `forbid = ["net"]`, `allow-calls = ["app.gateways.*"]` |
 | Only `OrderService` changes the status | `write-owners` | `targets = ["app.domain.orders.Order.status"]`, `allowed-writers = ["app.services.orders.OrderService"]`, `fresh-objects = "report"` |
 | Only the payments read the card token | `read-owners` | `targets = ["app.domain.orders.Order.card"]`, `allowed-readers = ["app.services.payments"]` |
-| Only `UnitOfWork` commits | `call-owners` | `targets = ["sqlite3.Connection.commit"]`, `allowed-callers = ["app.db.UnitOfWork"]` |
+| Only `UnitOfWork` calls `commit()` | `call-owners` | `targets = ["sqlite3.Connection.commit"]`, `allowed-callers = ["app.db.UnitOfWork"]` |
 | Nobody changes what `load_settings()` returns | `readonly-returns` | `producers = ["app.settings.load_settings"]`, `deep = true` |
 | After a price changes, clear the cache | `invalidation` | `targets = ["app.domain.products.Product.price"]`, `invalidators = ["app.cache.clear"]` |
 
 `app.x` names one module, `app.x.*` the package with every module below it
-([How names are read](contracts/index.md#how-names-are-read)). The effects heki sees are those of
-the libraries it knows: for another one, forbid its import.
+([How names are read](contracts/index.md#how-names-are-read)). `"db"` and `"net"` are every use
+of a database or the network, by a library heki knows. For another library, or for some calls only,
+write `forbid-calls = ["vendor_sdk.*"]`: it sees a call through a helper.
 
 Steps 4 and 5 find the walls that look right and hold nothing. Take the sentence "Only
 `OrderService` changes the status of an order, because it writes the audit entry too" and this

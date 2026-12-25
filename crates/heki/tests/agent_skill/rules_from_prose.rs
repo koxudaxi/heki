@@ -7,7 +7,7 @@ use crate::common::{Project, repo_file};
 use crate::{PAGE, SKILL_DIR};
 
 /// A project that keeps the rule of every row.
-const KEPT: [(&str, &str); 19] = [
+const KEPT: [(&str, &str); 21] = [
     ("app/__init__.py", "import app.frames\n"),
     ("app/frames.py", "import csv\n"),
     ("app/api/__init__.py", ""),
@@ -60,11 +60,13 @@ const KEPT: [(&str, &str); 19] = [
     ),
     ("app/extract/__init__.py", "import csv\n"),
     ("app/load/__init__.py", "import json\n"),
+    ("app/flow.py", "import app.extract\nimport app.load\n"),
+    ("tools/late.py", "from app.services._text import receipt\n"),
 ];
 
-/// A change that breaks the rule of each row, in the order of the table: the start of the
+/// The changes that break the rule of each row, in the order of the table: the start of the
 /// sentence, the file, and its new text.
-const BREAKS: [(&str, &str, &str); 13] = [
+const BREAKS: [(&str, &str, &str); 18] = [
     (
         "The layers are",
         "app/domain/late.py",
@@ -76,9 +78,29 @@ const BREAKS: [(&str, &str, &str); 13] = [
         "import app.extract\n",
     ),
     (
+        "The stages know nothing",
+        "app/load/rows.py",
+        "import app.flow\n",
+    ),
+    (
+        "The stages know nothing",
+        "app/load/rows.py",
+        "import app\n\n\ndef show() -> str:\n    return str(app.extract)\n",
+    ),
+    (
+        "The stages know nothing",
+        "app/load/rows.py",
+        "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    import app.extract\n",
+    ),
+    (
         "The domain imports only",
         "app/domain/late.py",
         "import requests\n",
+    ),
+    (
+        "The domain imports only",
+        "app/domain/late.py",
+        "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    import requests\n",
     ),
     (
         "`import app` does not load",
@@ -86,7 +108,7 @@ const BREAKS: [(&str, &str, &str); 13] = [
         "import pandas\n",
     ),
     (
-        "Modules with an underscore",
+        "Inside `app`, only its own package",
         "app/late.py",
         "from app.services._text import receipt\n",
     ),
@@ -96,12 +118,17 @@ const BREAKS: [(&str, &str, &str); 13] = [
         "from datetime import date\n\n\ndef late(day: date) -> bool:\n    return day < date.today()\n",
     ),
     (
-        "A handler never runs a query",
+        "A handler uses the database only",
         "app/api/late.py",
         "from app.db import UnitOfWork\n\n\ndef show(work: UnitOfWork) -> str:\n    return work.load(1).status\n",
     ),
     (
-        "HTTP goes through",
+        "A handler uses the database only",
+        "app/api/late.py",
+        "import sqlite3\n\n\ndef stop(conn: sqlite3.Connection) -> None:\n    conn.close()\n",
+    ),
+    (
+        "Only `app.gateways` uses the network",
         "app/late.py",
         "import httpx\n\n\ndef ping() -> None:\n    httpx.get(\"https://example.com\")\n",
     ),
@@ -116,7 +143,7 @@ const BREAKS: [(&str, &str, &str); 13] = [
         "from app.domain.orders import Order\n\n\ndef show(order: Order) -> str:\n    return order.card\n",
     ),
     (
-        "Only `UnitOfWork` commits",
+        "Only `UnitOfWork` calls",
         "app/late.py",
         "import sqlite3\n\n\ndef save(conn: sqlite3.Connection) -> None:\n    conn.commit()\n",
     ),
@@ -157,38 +184,53 @@ fn checked_sites(p: &Project, sentence: &str) -> u64 {
     view["contracts"][0]["checked_sites"].as_u64().unwrap()
 }
 
+/// Whether a report of `heki check`, which fails, is of the contract `wall`.
+fn reports_the_wall(p: &Project, context: &str) -> bool {
+    let (code, stdout, stderr) = p.heki(&["check", "--output-format", "json"]);
+    assert_eq!(code, 1, "{context}\n{stdout}{stderr}");
+    let reports: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
+    (reports.iter()).any(|r| r["contracts"][0]["name"] == "wall")
+}
+
+/// A project of the files of [`KEPT`].
+fn kept(name: &str) -> Project {
+    let p = Project::new(name);
+    for (path, text) in KEPT {
+        p.write(path, text);
+    }
+    p
+}
+
 #[test]
 fn the_contract_of_each_sentence_checks_something_and_reports_a_break() {
     let rows = table(&format!("{SKILL_DIR}/references/contracts.md"));
     assert_eq!(rows, table(PAGE), "the skill and the page show one table");
-    assert_eq!(rows.len(), BREAKS.len());
-    for (row, (start, broken, text)) in rows.iter().zip(BREAKS) {
+    let mut breaks = BREAKS.iter().peekable();
+    for row in &rows {
         let cells: Vec<&str> = row.trim_matches('|').split(" | ").map(str::trim).collect();
         let [sentence, kind, keys] = cells[..] else {
             panic!("three cells: {row}");
         };
-        assert!(sentence.starts_with(start), "{sentence}: no `{start}`");
         let kind = spans(kind)[0];
         let keys = spans(keys).join("\n");
         let config = format!("[[{kind}]]\nname = \"wall\"\n{keys}\n");
 
-        let p = Project::new("rules_from_prose");
-        for (path, text) in KEPT {
-            p.write(path, text);
-        }
+        let p = kept("rules_from_prose");
         p.write("heki.toml", &config);
         let (code, stdout, stderr) = p.heki(&["check"]);
         assert_eq!(code, 0, "{sentence}\n{stdout}{stderr}");
         assert!(checked_sites(&p, sentence) > 0, "{sentence}");
 
-        p.write(broken, text);
-        let (code, stdout, stderr) = p.heki(&["check", "--output-format", "json"]);
-        assert_eq!(code, 1, "{sentence}\n{stdout}{stderr}");
-        let reports: Vec<serde_json::Value> = serde_json::from_str(&stdout).unwrap();
-        assert!(
-            (reports.iter()).any(|r| r["contracts"][0]["name"] == "wall"),
-            "{sentence}\n{stdout}"
-        );
+        let mut broken = 0;
+        while let Some((_, path, text)) = breaks.next_if(|(start, ..)| sentence.starts_with(start))
+        {
+            let p = kept("rules_from_prose_broken");
+            p.write("heki.toml", &config).write(path, text);
+            let context = format!("{sentence}\n{text}");
+            assert!(reports_the_wall(&p, &context), "{context}");
+            broken += 1;
+        }
+        assert!(broken > 0, "no break of `{sentence}`");
 
         // The tokens the sentence names in place of the one in `forbid` are tokens.
         for token in spans(sentence).iter().filter(|s| s.starts_with('"')) {
@@ -199,6 +241,118 @@ fn the_contract_of_each_sentence_checks_something_and_reports_a_break() {
             assert!(code < 2, "{token}: {stderr}");
         }
     }
+    assert_eq!(breaks.next(), None, "a break of no row");
+}
+
+/// The text's way to a library heki does not know: the call is seen through a helper.
+#[test]
+fn a_call_of_an_unknown_library_is_seen_through_a_helper() {
+    let key = "forbid-calls = [\"vendor_sdk.*\"]";
+    for file in [&format!("{SKILL_DIR}/references/contracts.md"), PAGE] {
+        assert!(repo_file(file).contains(&format!("`{key}`")), "{file}");
+    }
+    let wall = "[[effect-boundaries]]\nname = \"wall\"\nscopes = [\"app.api.*\"]\nallow-calls = [\"app.services.*\"]\n";
+    let p = kept("rules_from_prose_library");
+    p.write(
+        "app/store.py",
+        "import vendor_sdk\n\n\ndef find() -> None:\n    vendor_sdk.query(\"x\")\n",
+    )
+    .write(
+        "app/api/late.py",
+        "from app.store import find\n\n\ndef show() -> None:\n    find()\n",
+    )
+    .write("heki.toml", &format!("{wall}forbid = [\"db\"]\n"));
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    p.write("heki.toml", &format!("{wall}{key}\n"));
+    assert!(reports_the_wall(&p, key));
+}
+
+/// A project configured in `pyproject.toml`: a new contract goes beside the ones it has, and in a
+/// `heki.toml` of its own it would switch them off.
+#[test]
+fn a_new_contract_goes_into_the_configuration_heki_reads() {
+    let table = |prefix: &str, name: &str, target: &str| {
+        format!(
+            "[[{prefix}call-owners]]\nname = \"{name}\"\ntargets = [\"m.{target}\"]\nallowed-callers = []\n"
+        )
+    };
+    let old = table("tool.heki.", "old", "first");
+    let p = Project::new("rules_from_prose_pyproject");
+    p.write(
+        "m.py",
+        "def first() -> None:\n    print()\n\n\ndef second() -> None:\n    print()\n\n\ndef run() -> None:\n    first()\n    second()\n",
+    )
+    .write(
+        "pyproject.toml",
+        &format!("{old}\n{}", table("tool.heki.", "new", "second")),
+    );
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("`old`") && stdout.contains("`new`"),
+        "{stdout}"
+    );
+
+    p.write("pyproject.toml", &old)
+        .write("heki.toml", &table("", "new", "second"));
+    let (_, stdout, stderr) = p.heki(&["check"]);
+    assert!(
+        !stdout.contains("`old`") && stdout.contains("`new`"),
+        "{stdout}"
+    );
+    assert!(
+        stderr.contains("nothing in that table is applied"),
+        "{stderr}"
+    );
+}
+
+/// A write heki cannot place is no violation and no empty wall: with the annotation it is judged.
+#[test]
+fn an_unresolved_report_is_settled_by_an_annotation() {
+    let p = kept("rules_from_prose_unresolved");
+    p.write(
+        "heki.toml",
+        "[[write-owners]]\nname = \"wall\"\ntargets = [\"app.domain.products.Product.price\"]\nallowed-writers = [\"app.domain.products\"]\n",
+    );
+    let writer = |parameter: &str| {
+        format!(
+            "from app.domain.products import Product\n\n\ndef reprice({parameter}) -> None:\n    product.price = 2\n"
+        )
+    };
+    p.write("app/prices.py", &writer("product"));
+    assert_eq!(checked_sites(&p, "unannotated"), 0);
+    let (code, stdout, _) = p.heki(&["check"]);
+    assert!(code == 1 && stdout.contains(": MUT205 "), "{stdout}");
+    p.write("app/prices.py", &writer("product: Product"));
+    assert_eq!(checked_sites(&p, "annotated"), 1);
+    let (code, stdout, _) = p.heki(&["check"]);
+    assert!(code == 1 && stdout.contains(": MUT201 "), "{stdout}");
+}
+
+/// `fresh-objects` is a key of two kinds, and an `invalidation` contract passes over an object a
+/// function loads: its sentence stays.
+#[test]
+fn an_invalidation_contract_has_no_key_for_a_loaded_object() {
+    let p = kept("rules_from_prose_loaded");
+    let config = "[[invalidation]]\nname = \"wall\"\ntargets = [\"app.domain.products.Product.price\"]\ninvalidators = [\"app.cache.clear\"]\n";
+    p.write("heki.toml", config).write(
+        "app/prices.py",
+        "from app.domain.products import Product\n\n\ndef load() -> Product:\n    return Product(1)\n\n\ndef halve() -> Product:\n    product = load()\n    product.price //= 2\n    return product\n",
+    );
+    let (code, stdout, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert_eq!(checked_sites(&p, "loaded"), 0);
+    p.write(
+        "heki.toml",
+        &format!("{config}fresh-objects = \"report\"\n"),
+    );
+    let (code, _, stderr) = p.heki(&["check"]);
+    assert_eq!(code, 2);
+    assert!(
+        stderr.contains("`fresh-objects` is a key of [[write-owners]], [[effect-boundaries]]"),
+        "{stderr}"
+    );
 }
 
 /// The fenced blocks of `text`: `(language, block)`.
