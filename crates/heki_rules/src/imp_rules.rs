@@ -9,6 +9,7 @@ mod circular;
 mod cycles;
 mod dependencies;
 mod development;
+mod graphs;
 pub(crate) mod layers;
 mod lazy_listing;
 mod missing;
@@ -25,6 +26,9 @@ pub use dependencies::dependency_report_files;
 pub(crate) use dependencies::imp302;
 pub use development::development_import_files;
 pub(crate) use development::imp104;
+pub(crate) use graphs::{
+    GRAPH_RULES, ImportTables, placed_anywhere, prepare_import_targets, project_graph,
+};
 pub(crate) use lazy_listing::imp105_imp106;
 pub(crate) use patterns::{entry_package_part, own_module, private_owner};
 
@@ -33,15 +37,15 @@ use crate::contract_view::sites::SiteNotes;
 use crate::mut_rules::{contract_places, reports_unresolved};
 use crate::patterns::PartIndex;
 use crate::premises::MODULE_READ;
-use crate::{CheckContext, NamePart, RuleConfigError, RuleSelection, SummarySnapshot};
+use crate::{CheckContext, NamePart, RuleConfigError, RuleSelection};
 use allowances::{NamedSteps, mark_exempt_importers, mark_walked_allowances, without_allowances};
 use heki_diagnostics::{ContractEntry, Diagnostic, Reached, RelatedLocation};
 use heki_effect::code_kind::CodeKind;
 use heki_effect::imports::{
-    ChainStep, ImportForm, ImportGraph, ImportSite, ImportTargets, ModuleRef, Named, ReadTime,
-    Target, Timing, path_cuts,
+    ChainStep, ImportForm, ImportGraph, ImportSite, ModuleRef, Named, ReadTime, Target, Timing,
+    path_cuts,
 };
-use heki_effect::{AccessKind, DeclKeys, ExternalAccess, ProjectDecls};
+use heki_effect::{AccessKind, ExternalAccess, ProjectDecls};
 use heki_env::modes::{self, MODULE_READS, REACH, TYPE_CHECKING};
 use heki_env::{HekiConfig, ImportExclusion};
 use heki_ir::walk::{Answer, Budget, ReadLog, Visit, reach_breadth_first};
@@ -55,7 +59,6 @@ use shared_walk::SharedWalk;
 pub use shared_walk::UnjudgedImporters;
 pub(crate) use shared_walk::{judged, unjudged_importers};
 use std::collections::BTreeSet;
-use std::sync::Arc;
 use tier::{leave_open, when_text};
 
 const SECTION: &str = "import-boundaries";
@@ -993,20 +996,6 @@ struct Run<'r, 'c, 'g> {
     out: &'r mut Vec<Diagnostic>,
 }
 
-/// The rules without a contract that always read the import graph of the whole project.
-pub(crate) const GRAPH_RULES: [&str; 4] = ["IMP101", "IMP102", "IMP104", "IMP302"];
-
-/// The targets of the whole project's imports, with what resolving them read of the
-/// declarations in a kept state ([`crate::ProjectShared`]).
-pub(crate) type KeptTargets = (ImportTargets, Arc<DeclKeys>);
-
-/// The import graph of the whole project, its targets resolved once per state of the index and
-/// the declarations ([`crate::ProjectShared`]): a check reads no declarations for it, and the
-/// language server compares the targets instead.
-pub(crate) fn project_graph<'a>(cx: &CheckContext<'a>) -> ImportGraph<'a> {
-    ImportGraph::with_targets(cx.index.files.values(), &import_targets(cx).0)
-}
-
 /// By module id of `graph`, whether the module is package code.
 pub(crate) fn package_modules(cx: &CheckContext<'_>, graph: &ImportGraph<'_>) -> Vec<bool> {
     (0..graph.module_count())
@@ -1025,16 +1014,6 @@ pub(crate) fn package_loads_dynamically(graph: &ImportGraph<'_>, packaged: &[boo
     let package = (0..graph.module_count()).filter(|&m| packaged[m as usize]);
     let budget = graph.budget("import_dynamic_loading");
     (graph.may_load_dynamically(package, &budget)).open_means(true)
-}
-
-/// Every name under which some module of the project may put a module the project has no file of
-/// ([`heki_effect::imports::ModuleImports::modules_placed`]), whatever loads it: where none of
-/// them may be a gone module, [`modules_placed`] need not walk the import graph.
-pub(crate) fn placed_anywhere<'a>(cx: &CheckContext<'a>) -> &'a BTreeSet<Named> {
-    (cx.shared_tables().placed_anywhere).get_or_init(|| {
-        let facts = cx.index.files.values().filter_map(|f| f.imports());
-        facts.flat_map(|i| &i.modules_placed).cloned().collect()
-    })
 }
 
 /// The names under which code that importing a module below the package `package` runs before
@@ -1059,33 +1038,6 @@ pub(crate) fn modules_placed(
         .map(|names| names.into_iter().cloned().collect())
 }
 
-fn import_targets<'a>(cx: &CheckContext<'a>) -> &'a KeptTargets {
-    (cx.shared_tables().import_targets)
-        .get()
-        .expect("the targets are resolved before a rule over the import graph runs")
-}
-
-/// Resolve the targets of the whole project's imports before the rules run when a rule over
-/// its graph will take them ([`crate::ProjectShared`]): no check then reads what resolving them
-/// reads. `kept`: the checks of the state record what they read, and an `import-boundaries`
-/// contract walking imports takes what resolving them read as the check's own.
-pub(crate) fn prepare_import_targets(
-    cx: &CheckContext<'_>,
-    snapshot: Option<&SummarySnapshot>,
-    kept: bool,
-) {
-    if GRAPH_RULES.iter().any(|code| cx.selection.is_enabled(code))
-        || crate::snapshot::compares_interface(cx.selection, snapshot)
-        || walks_imports(cx.config, cx.selection)
-    {
-        (cx.shared_tables().import_targets).get_or_init(|| {
-            crate::recorded(cx.decls, kept, || {
-                ImportGraph::build(cx.index.files.values(), cx.decls).targets()
-            })
-        });
-    }
-}
-
 /// `IMP201` and `IMP202`: the imports of the modules each `import-boundaries` contract judges that
 /// it does not allow, and, with `unresolved = "report"`, the imports whose module heki cannot
 /// name that it may not allow.
@@ -1098,18 +1050,13 @@ pub(crate) fn imp201_imp202(
     }
     let contracts = ImportContracts::new(cx.config, cx.allowance_uses, Some(cx.decls))?;
     let walks = (contracts.contracts.iter()).any(|c| c.reach != Reach::Statement);
-    let checked: FxHashSet<&str> = (cx.units.iter())
-        .map(|u| u.input.module_name.as_str())
-        .collect();
     // A walk reads the imports of every module it reaches, resolved once per state: what
-    // resolving them read is the check's own. The statements of a check read only those of the
-    // checked modules.
+    // resolving them read is the check's own.
     let graph = if walks {
-        let (targets, reads) = import_targets(cx);
-        ReadLog::replay(cx.decls, Arc::clone(reads));
-        ImportGraph::with_targets(cx.index.files.values(), targets)
+        ReadLog::replay(cx.decls, graphs::project_graph_reads(cx));
+        project_graph(cx)
     } else {
-        ImportGraph::resolving(cx.index.files.values(), cx.decls, |m| checked.contains(m))
+        graphs::checked_graph(cx)
     };
     // The checked modules, ascending: a module several files define is checked in its owner.
     let mut ids: Vec<u32> = (cx.units.iter())
@@ -1119,9 +1066,9 @@ pub(crate) fn imp201_imp202(
         })
         .collect();
     ids.sort_unstable();
-    let Some(&last) = ids.last() else {
+    if ids.is_empty() {
         return Ok(());
-    };
+    }
     // The contracts with their allowing keys empty, for the entries judged by a probe of their
     // own: the importer patterns of `exclude`, and the `allow-imports` entries naming the steps
     // a walk stops.
@@ -1170,22 +1117,22 @@ pub(crate) fn imp201_imp202(
         graph: &graph,
         out,
     };
-    let mut walking = contracts.walking();
-    let importers = (!walking.is_empty()).then(|| contracts.importers_in(&graph));
-    let importers = importers.unwrap_or_default();
-    let checked = |m: u32| ids.binary_search(&m).is_ok();
-    walking.retain(|&c| importers[c].iter().any(|&m| checked(m)));
-    for &c in &walking {
+    let walks = walks.then(|| graphs::contract_walks(cx));
+    let walking = (walks.as_ref()).map_or(Vec::new(), |(walks, _)| walks.judging(&ids));
+    for &(c, importers) in &walking {
         if contracts.contracts[c].marks.allowed.is_on() || contracts.judges_pairs(c) {
             let probe = bare
                 .as_ref()
                 .or(unmarked.as_ref())
                 .expect("marking builds unmarked contracts");
             let judged = (&contracts, probe, bare.as_ref());
-            mark_walked_allowances(cx, judged, &graph, (c, &importers[c]), &ids);
+            mark_walked_allowances(cx, judged, &graph, (c, importers), &ids);
         }
     }
-    reporting.judge_walks((&walking, &importers), last + 1, &checked, true);
+    if let Some((walks, reads)) = walks.filter(|_| !walking.is_empty()) {
+        ReadLog::replay(cx.decls, reads);
+        walks.report(&mut reporting, &ids);
+    }
     if let Some(bare) = &bare {
         mark_exempt_importers(cx, &contracts, bare, &graph, &ids);
     }
@@ -1202,7 +1149,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         (graph.sites(m).into_iter().flatten().enumerate())
             .filter(|_| !walked_past)
             .filter(|(_, (site, _))| contract.counts(site.timing))
-            .map(|(j, (site, target))| (j, *site, target))
+            .map(|(j, (site, target))| (j, site, target))
             .collect()
     }
 
@@ -1560,8 +1507,7 @@ impl<'r, 'g> Run<'r, '_, 'g> {
         // The hops to a module start at a site of the importer.
         let first_site = |hops: &[(Hop, ModuleRef)]| {
             let sites = graph.sites(m).expect("a walk starts from sites");
-            let (site, target) = &sites[hops[0].0.site];
-            (*site, target)
+            sites.at(hops[0].0.site)
         };
         let importer = self.importer(m);
         for &module in &reached[1..] {
@@ -1890,7 +1836,7 @@ fn hop_text<'g>(
     to: ModuleRef,
     parent: bool,
 ) -> (&'g ImportSite, String) {
-    let (site, target) = &graph.sites(from).expect("a chain steps from sites")[j];
+    let (site, target) = graph.sites(from).expect("a chain steps from sites").at(j);
     let from = graph.name(ModuleRef::Project(from));
     let when = when_text(site, None);
     let to_name = graph.name(to);
@@ -1955,7 +1901,7 @@ fn chosen_cut(
     counts: impl Fn(Timing) -> bool,
 ) -> Option<((u32, usize), CutChanges)> {
     let changes = |&(m, j): &(u32, usize)| {
-        let (site, _) = &graph.sites(m).expect("a cut is at a site")[j];
+        let (site, _) = graph.sites(m).expect("a cut is at a site").at(j);
         let elsewhere = (site.binds.as_deref()).and_then(|name| graph.read_elsewhere(m, name));
         cut_changes(cx, site, elsewhere, &counts).map(|c| ((m, j), c))
     };
@@ -1972,7 +1918,7 @@ fn cut_help(
     reported: (u32, usize),
     what: &str,
 ) -> String {
-    let (_, target) = &graph.sites(m).expect("a cut is at a site")[j];
+    let (_, target) = graph.sites(m).expect("a cut is at a site").at(j);
     let (imported, _) = (graph.loaded_by(target)).expect("a cut's import loads a module");
     let module = graph.name(ModuleRef::Project(m));
     let (subject, functions) = if (m, j) == reported {

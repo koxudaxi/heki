@@ -279,7 +279,8 @@ fn report(
     let Some(unit) = cx.unit(graph.path(finding.module)) else {
         return;
     };
-    let (site, _) = &graph.sites(finding.module).expect("a finding is at a site")[finding.site];
+    let sites = graph.sites(finding.module).expect("a finding is at a site");
+    let (site, _) = sites.at(finding.site);
     let name = |m: u32| graph.name(ModuleRef::Project(m));
     let (module, start) = (name(finding.module), name(finding.start));
     let imported = &finding.imported;
@@ -358,7 +359,7 @@ pub fn dependency_report_files(
     if !selection.is_enabled(CODE) {
         return Vec::new();
     }
-    let graph = ImportGraph::build(index.files.values(), decls);
+    let graph = ImportGraph::build(index, decls);
     let Some(declared) = Distributions::of(config, kb, graph.loose_names()) else {
         return Vec::new();
     };

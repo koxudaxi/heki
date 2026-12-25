@@ -126,7 +126,7 @@ pub fn imports_report(indexed: &Indexed, query: &str) -> Result<ImportsReport, I
         .map_err(|e| ImportsFailure::Invalid(e.to_string()))?;
     let index = &indexed.index;
     let decls: ProjectDecls = index.project_decls();
-    let graph = ImportGraph::build(index.files.values(), &decls);
+    let graph = ImportGraph::build(index, &decls);
     let env = &indexed.project.env;
     let by_path: FxHashMap<&Path, &ParsedFile> = (indexed.project.files.iter())
         .map(|f| (f.path.as_path(), f))
@@ -153,7 +153,7 @@ pub fn imports_report(indexed: &Indexed, query: &str) -> Result<ImportsReport, I
             let rel = parsed.map_or_else(|| rel_posix(&file.path, &env.root), |p| p.rel.clone());
             let lines = parsed.map(|p| heki_ast::LineIndex::from_source(&p.source));
             let imports = graph.sites(id).zip(lines.as_ref()).map(|(sites, lines)| {
-                (sites.iter())
+                (sites.into_iter())
                     .map(|(site, target)| site_report(&graph, lines, site, target))
                     .collect()
             });

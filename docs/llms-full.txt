@@ -1737,11 +1737,18 @@ To know them, heki also analyzes the project as it was at the merge base of `<re
 memory: the files Git has in that commit, with the text they had. The contracts are those the
 commit has in its configuration. The other settings, the ignore files, the Python environment and
 the files Git ignores are those of the run. It does so only when
-the project has a finding to compare, and such a run takes up to twice as long. When it has only
-comments for other tools to compare, heki analyzes just the changed files of the base, which takes
-little time. In a project without contracts, heki analyzes nothing when no file was deleted or moved
-and no Python file, ignore file or settings file changed. The two sides are matched as a [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) matches its
-entries: by rule, path, function, target, the number of sites, and exact against heuristic. So a
+the project has a finding to compare. When it has only comments for other tools to compare, heki
+analyzes just the changed files of the base, which takes little time.
+
+The first run against a base takes two to three times as long as a check without `--since`. Its result for
+the base is kept in [the cache](https://heki.koxudaxi.dev/configuration/#the-cache), so the next runs against the same base,
+as after each edit on a branch, cost about what a check without `--since` does. With `--no-cache`,
+`--fix` or `--diff`, heki analyzes the base in every run. In a project without contracts, heki
+analyzes nothing when no file was deleted or moved and no Python file, ignore file or settings file
+changed.
+
+The two sides are matched as a [Ratchet baseline](https://heki.koxudaxi.dev/adoption/#ratchet-baselines) matches its entries: by rule,
+path, function, target, the number of sites, and exact against heuristic. So a
 second blocking call of the same kind in a function is new and shows both, a finding that turns from
 heuristic to exact is new, and renaming a function brings its findings back. A file that Git shows
 as renamed keeps its findings, unless it moves out of the
@@ -2902,14 +2909,18 @@ into heki contracts." The agent does what a person would do by hand:
    the configuration heki reads already, which may be `[tool.heki]` in `pyproject.toml`. A second
    file would [switch the first one off](https://heki.koxudaxi.dev/configuration/#where-heki-finds-the-configuration).
 3. Run `heki check`. A name that matches nothing is a mistake to correct. Where heki cannot tell
-   whether code breaks a contract (`MUT205`, `MUT206`, `MUT207`, `IMP202`, some of `EFF201`),
-   annotate the object. The other reports of the new contracts are violations the code has today,
-   for a maintainer to fix or to [record](https://heki.koxudaxi.dev/adoption/#ratchet-baselines).
+   whether code breaks a contract, the reason says what to do: annotate an object of unknown class
+   (`MUT205`, `MUT206`, `MUT207`, `EFF201`), describe a library call of unknown effects in
+   [`[[ecosystem]]`](https://heki.koxudaxi.dev/configuration/#ecosystem-knowledge-toolhekiecosystem) (`EFF201`), or read the
+   code of an import by a computed name (`IMP202`). The other reports of the new contracts are
+   violations the code has today, for a maintainer to fix or to
+   [record](https://heki.koxudaxi.dev/adoption/#ratchet-baselines). Where a baseline exists, one run records all new
+   contracts, with `--record-contract` for each.
 4. Run [`heki inspect --contracts`](https://heki.koxudaxi.dev/contracts/governance/#a-summary-of-the-contracts). A contract
    with 0 under Checked and Unresolved guards nothing.
-5. Break each rule once on purpose, see `heki check` report it, and take the change back. A
-   sentence stays when a break of it passes: `invalidation` may skip an object the function loads or
-   makes.
+5. Break each rule once on purpose, see `heki check` report a violation, not that it cannot tell, and
+   take the change back. A sentence stays when a break of it passes: `invalidation` may skip an
+   object the function loads or makes.
 6. In the file each sentence came from, `AGENTS.md` or `CLAUDE.md`, replace those that are contracts
    now with one that points at the configuration.
 
@@ -2919,10 +2930,10 @@ into heki contracts." The agent does what a person would do by hand:
 | The stages know nothing of each other | `import-boundaries` | `independent = ["app.extract.*", "app.load.*"]`, `reach = "all"`, `module-reads = "report"`, `type-checking = "report"` |
 | The domain imports only the standard library | `import-boundaries` | `importers = ["app.domain.*"]`, `allow-imports = ["<stdlib>", "app.domain.*"]`, `type-checking = "report"` |
 | `import app` does not load pandas | `import-boundaries` | `importers = ["app.__init__"]`, `forbid-imports = ["pandas"]`, `reach = "import-time"` |
-| Inside `app`, only its own package and tests import a module with an underscore | `import-boundaries` | `forbid-imports = ["<private>"]`, `type-checking = "report"` |
+| Inside `app`, only its own package and tests import a module with an underscore | `import-boundaries` | `importers = ["app.*"]`, `forbid-imports = ["<private>"]`, `type-checking = "report"` |
 | The domain is pure (`"io"`: no I/O, output or waiting, `"nondeterminism"`: no clock, no random values) | `effect-boundaries` | `scopes = ["app.domain.*"]`, `forbid = ["pure"]` |
 | A handler uses the database only through a service | `effect-boundaries` | `scopes = ["app.api.*"]`, `forbid = ["db"]`, `allow-calls = ["app.services.*"]` |
-| Only `app.gateways` uses the network (also `"db"`, `"subprocess"`, `"reads-environment-variables"`) | `effect-boundaries` | `scopes = ["app.*"]`, `exclude = ["app.gateways.*"]`, `forbid = ["net"]`, `allow-calls = ["app.gateways.*"]` |
+| Only `app.gateways` uses the network (also `"db"`, `"subprocess"`, `"reads-environment-variables"`) | `effect-boundaries` | `scopes = ["*"]`, `exclude = ["app.gateways.*"]`, `forbid = ["net"]`, `allow-calls = ["app.gateways.*"]` |
 | Only `OrderService` changes the status | `write-owners` | `targets = ["app.domain.orders.Order.status"]`, `allowed-writers = ["app.services.orders.OrderService"]`, `fresh-objects = "report"` |
 | Only the payments read the card token | `read-owners` | `targets = ["app.domain.orders.Order.card"]`, `allowed-readers = ["app.services.payments"]` |
 | Only `UnitOfWork` calls `commit()` | `call-owners` | `targets = ["sqlite3.Connection.commit"]`, `allowed-callers = ["app.db.UnitOfWork"]` |
@@ -2930,9 +2941,10 @@ into heki contracts." The agent does what a person would do by hand:
 | After a price changes, clear the cache | `invalidation` | `targets = ["app.domain.products.Product.price"]`, `invalidators = ["app.cache.clear"]` |
 
 `app.x` names one module, `app.x.*` the package with every module below it
-([How names are read](https://heki.koxudaxi.dev/contracts/#how-names-are-read)). `"db"` and `"net"` are every use
-of a database or the network, by a library heki knows. For another library, or for some calls only,
-write `forbid-calls = ["vendor_sdk.*"]`: it sees a call through a helper.
+([How names are read](https://heki.koxudaxi.dev/contracts/#how-names-are-read)). `"db"` and `"net"` are the calls
+heki's catalog lists, one by one: `requests.get`, not `requests.api.get`. Name others in
+`forbid-calls = ["requests.api.*"]`, which sees them through a helper too. For some calls only, use
+it without `forbid`.
 
 Steps 4 and 5 find the walls that look right and hold nothing. Take the sentence "Only
 `OrderService` changes the status of an order, because it writes the audit entry too" and this
@@ -11439,6 +11451,13 @@ analysis of the whole project prints. A run analyzes the whole project instead w
 analysis is missing or damaged, when the change reaches more than a quarter of the files, when the
 module layout moved, and with `--fix` or `--diff`.
 
+`heki check --since REF` also keeps what it found in the base, as one more result. A run against a
+base with the same files and settings takes it from there. Another base starts from the analysis of
+the project, with the files that differ analyzed again, and its result replaces the one before. heki
+analyzes the whole base when its contracts are others than those of the project, and where a run
+after an edit would analyze the whole project. A base with a file that is a symbolic link now is
+analyzed in every run.
+
 - `heki check -n` (`--no-cache`, or `HEKI_NO_CACHE=true`) reads and writes no cache.
 - `heki clean` removes the cache folder a run in the current directory uses (`--cache-dir`,
   `HEKI_CACHE_DIR`, `cache-dir` of the configuration or `--config`, else `.heki_cache` in the
@@ -11453,8 +11472,8 @@ module layout moved, and with `--fix` or `--diff`.
   runs, at most 512 MiB together.
 - In CI, keep the folder between runs to reuse it, or leave it out: a run without it analyzes
   the project, as with `--no-cache`.
-- `--report-suppressed` and `--walk-steps` analyze the project each time, and `--watch` keeps
-  its own index. `--fix` and `--diff` take a stored result that holds no fix they would apply;
+- `--report-suppressed` analyzes the project each time, and `--watch` keeps its own index.
+  `--fix` and `--diff` take a stored result that holds no fix they would apply;
   otherwise they analyze the project to make the fixes. `--diff` writes no result. `--fix`
   stores the result of the files on disk, also after it fixed them.
 

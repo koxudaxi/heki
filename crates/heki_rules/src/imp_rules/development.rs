@@ -61,7 +61,7 @@ pub fn development_import_files(
     if !selection.is_enabled(CODE) {
         return Vec::new();
     }
-    let graph = ImportGraph::build(index.files.values(), decls);
+    let graph = ImportGraph::build(index, decls);
     let kind = |m: u32| {
         let module = graph.name(ModuleRef::Project(m));
         layout.code_kind(graph.path(m), module, config, decls)
@@ -81,12 +81,7 @@ pub(crate) fn imp104(cx: &CheckContext<'_>, out: &mut Vec<Diagnostic>) {
     if !cx.selection.is_enabled(CODE) || cx.units.is_empty() {
         return;
     }
-    let checked: FxHashSet<&str> = (cx.units.iter())
-        .map(|u| u.input.module_name.as_str())
-        .collect();
-    // The statements of the checked modules only, as `import-boundaries` resolves them: a check
-    // reads the declarations their imports name, and no others.
-    let graph = ImportGraph::resolving(cx.index.files.values(), cx.decls, |m| checked.contains(m));
+    let graph = super::graphs::checked_graph(cx);
     let layout = cx.layout.expect("the rules run with the project's layout");
     // The build's open premise, the same for every report: packaging metadata that says the
     // project is a distribution, and a build whose shipped files heki reads.

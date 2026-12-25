@@ -9,6 +9,7 @@ use crate::{
 };
 use heki_kb::{EffectiveEcosystemKb, EffectiveSoundnessKb};
 use rayon::prelude::*;
+use std::path::Path;
 use std::sync::Arc;
 
 /// [`crate::analyze_project_for`] against `declarations`, which [`crate::project_declarations`]
@@ -147,6 +148,14 @@ impl IndexFiles {
 }
 
 impl ProjectIndex {
+    /// Whether another file defines the module of the one at `path` too (`foo.py` beside
+    /// `foo/__init__.py`, or one name below two source roots). Their functions have the same keys,
+    /// so what is grouped by function and place may stand for both files.
+    pub fn shares_module(&self, path: &Path) -> bool {
+        let module = self.files.get(path).map(|file| &file.module_name);
+        (self.files.iter()).any(|(other, file)| other != path && Some(&file.module_name) == module)
+    }
+
     /// The index's file summaries with their final facts reset to the local ones, the call
     /// graph and what propagation derived dropped, to build the index again with some of them
     /// replaced ([`IndexFiles`]).
