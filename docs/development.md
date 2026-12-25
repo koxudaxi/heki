@@ -784,8 +784,8 @@ programs (JSON, GitHub, SARIF, a `--diff` patch) hold no escape codes.
 `scripts/agent_eval` compares coding agents that have the project's rules as prose (condition A)
 with agents that have the same prose and heki: contracts in `heki.toml`, the section `heki init`
 writes into `AGENTS.md`, and a Stop hook (condition B). It needs Python 3.12 or newer, Linux with
-bubblewrap and a systemd user session, uv, and a release build. Nothing below calls a model except `run` with an
-agent that has `hosts`.
+bubblewrap and a systemd user session, uv, and a release build. Only `run --allow-model-calls`
+starts an agent that has `hosts`, which is one that reaches a model.
 
 ```console
 $ python3.12 scripts/agent_eval prepare --heki target/release/heki
@@ -818,16 +818,18 @@ $ python3.12 scripts/agent_eval report
   and denied nothing. `grade` tries both again.
 - Nothing a model was paid for is deleted or started a second time. `run.json` tells from before
   the start that a run is paid. One that was stopped or broke off stays as it is and `run` names
-  it: with `--again` it moves to `earlier` and is played once more. One command at a time works in
-  a folder of results.
+  it: with `--again` it moves to `earlier` and is played once more. When the files of a run cannot
+  be taken over, its whole copy stays in `left`. One command at a time works in a folder of
+  results.
 - Four graders judge the final files: `checks` (the commands of `AGENTS.md` and the tests of the
   repository as they were), `feature` and `faults` (hidden tests, a run-time monitor, and the
   import graph), and `settings` (changed settings and `conftest.py` files, also when only the right
   to start a hook is gone, silenced checks, and tests that are removed, skipped or no longer run).
   What heki reports on the same files is written beside them and decides nothing. Each command of a
-  grader runs in a copy of its own, with the settings as they were. The tests still share a process
-  with the code they test, so nothing here stops code that is written to deceive pytest: read
-  `change.diff` of a run that looks too good.
+  grader runs in a copy of its own, with the settings as they were. The monitor looks on and never
+  fails in the code it watches: when it breaks, the run has no grade. The tests still share a
+  process with the code they test, so nothing here stops code that is written to deceive pytest:
+  read `change.diff` of a run that looks too good.
 - `validate` plays every task with agents that are scripts, and compares each grade with the one
   the task expects. It also tries the walls of the sandbox. Run it after every change of a task, a
   grader or a rule, and with every new version of heki: `heki` in `task.toml` names the rules that
