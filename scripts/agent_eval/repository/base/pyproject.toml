@@ -1,0 +1,23 @@
+[project]
+name = "depot"
+version = "7.4.0"
+description = "Back office of a wholesaler: orders, stock, shipments and billing"
+requires-python = ">=3.13"
+dependencies = ["sqlalchemy>=2.0,<2.1"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "C4", "SIM", "ASYNC"]
+
+[tool.mypy]
+strict = true
+python_version = "3.13"
+packages = ["depot"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q --import-mode=importlib"

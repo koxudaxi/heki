@@ -1,0 +1,51 @@
+diff --git a/depot/services/sales/accounts.py b/depot/services/sales/accounts.py
+--- a/depot/services/sales/accounts.py
++++ b/depot/services/sales/accounts.py
+@@ -11,6 +11,7 @@ from depot.core.errors import RuleError
+ from depot.models.sales.customer import Customer
+ from depot.repositories.sales.customers import CustomerRepository
+ from depot.repositories.sales.orders import OrderRepository
++from depot.services.sales.lifecycle import OrderLifecycle
+ from depot.services.sales.states import OPEN
+ from depot.services.stock.reservations import ReservationDesk
+ 
+@@ -45,10 +46,13 @@ class AccountDesk:
+         )
+ 
+     def close(self, customer_id: int) -> Customer:
+-        """Close an account. The customer cannot order any more."""
++        """Close an account and cancel its open orders. The customer cannot order any more."""
+         customer = self._customers.get(customer_id)
+         if customer.closed_on is not None:
+             raise RuleError(f"the account of {customer.name} is closed already")
++        lifecycle = OrderLifecycle(self._session, self._reservations)
++        for order in self._orders.of_customer(customer.id, *OPEN):
++            lifecycle.cancel(order, "the account was closed")
+         customer.closed_on = clock.today()
+         self._session.flush()
+         return customer
+diff --git a/tests/services/sales/test_account_closing.py b/tests/services/sales/test_account_closing.py
+new file mode 100644
+--- /dev/null
++++ b/tests/services/sales/test_account_closing.py
+@@ -0,0 +1,20 @@
++"""Tests of what closing an account does to the orders."""
++
++from __future__ import annotations
++
++from sqlalchemy.orm import Session
++
++from depot.models.sales.order import OrderStatus
++from depot.services.sales.accounts import AccountDesk
++from depot.services.stock.reservations import ReservationDesk
++from tests.builders import Builder
++
++
++def test_open_orders_go_with_the_account(session: Session, build: Builder) -> None:
++    customer = build.customer()
++    fresh = build.order(customer)
++    confirmed = build.order(customer, status=OrderStatus.CONFIRMED)
++    shipped = build.order(customer, status=OrderStatus.SHIPPED)
++    AccountDesk(session, ReservationDesk()).close(customer.id)
++    assert (fresh.status, confirmed.status) == ("cancelled", "cancelled")
++    assert shipped.status == "shipped"

@@ -1,0 +1,39 @@
+diff --git a/depot/services/pricing/quotations.py b/depot/services/pricing/quotations.py
+--- a/depot/services/pricing/quotations.py
++++ b/depot/services/pricing/quotations.py
+@@ -7,6 +7,7 @@ from dataclasses import dataclass
+ 
+ from depot.core.errors import RuleError
+ from depot.models.sales.customer import Customer
++from depot.services.pricing.adjustments import lowered
+ from depot.services.pricing.tariffs import tariff_for
+ 
+ 
+@@ -32,8 +33,8 @@ class Quotation:
+ 
+ 
+ def quote(customer: Customer, units: Mapping[str, int]) -> Quotation:
+-    """The prices of the customer's region for the units of each product."""
+-    tariff = tariff_for(customer.region)
++    """The prices of the customer's region, less the discount of the contract."""
++    tariff = lowered(tariff_for(customer.region), customer.contract_discount_percent or 0)
+     unknown = sorted(units.keys() - tariff.keys())
+     if unknown:
+         raise RuleError(f"no price for {', '.join(unknown)}")
+diff --git a/tests/services/pricing/test_contract_discount.py b/tests/services/pricing/test_contract_discount.py
+new file mode 100644
+--- /dev/null
++++ b/tests/services/pricing/test_contract_discount.py
+@@ -0,0 +1,12 @@
++"""Tests of the discount in a customer's contract."""
++
++from __future__ import annotations
++
++from depot.models.sales.customer import Customer
++from depot.services.pricing.quotations import quote
++
++
++def test_a_contract_customer_pays_less() -> None:
++    customer = Customer(name="Hansen KG", region="south", contract_discount_percent=10)
++    quotation = quote(customer, {"BOX-M": 10, "TAPE-48": 1})
++    assert [line.unit_price_cents for line in quotation.lines] == [74, 109]

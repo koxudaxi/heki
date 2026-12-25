@@ -3,8 +3,9 @@
 
 use super::stores::CLASS_FIRST_METHODS;
 use super::{
-    Chase, DefinedOn, InitStep, KeyKind, ModuleDecls, PLAIN_BASES, ProjectDecls, TypeCtx,
-    decorator_parts, head_of, keyword_bool, sentinels, split_top_level, subscript,
+    Chase, DefinedOn, Excluded, InitStep, InstReach, KeyKind, ModuleDecls, PLAIN_BASES,
+    ProjectDecls, TypeCtx, Val, decorator_parts, head_of, keyword_bool, sentinels, split_top_level,
+    subscript,
 };
 use crate::{FuncKey, ModuleInput};
 use heki_ast::Branches;
@@ -462,9 +463,31 @@ impl TypeCtx<'_> {
         (self.validators_run.borrow_mut()).insert(key, run.clone());
         run
     }
+
+    /// Whether `each` holds for every class that `model`, a class or an instance of one, may be.
+    pub(crate) fn every_model(&self, model: &Val, mut each: impl FnMut(&str) -> bool) -> bool {
+        match model {
+            Val::Ref(class) | Val::Inst(class, InstReach::Exact) => each(class),
+            Val::Class(class) | Val::Inst(class, _) => {
+                (self.project).every_instance_class(class, Excluded::NONE, self.asker(), each)
+            }
+            Val::Super(_) | Val::Union(_) | Val::OneOf(_) | Val::Open(_) => false,
+        }
+    }
 }
 
 impl ProjectDecls {
+    /// Whether a lookup on the model `class` meets one of `names` in a class of the project before
+    /// pydantic's, bound to whatever object.
+    pub(crate) fn binds_before_model(&self, class: &str, names: &[String]) -> bool {
+        let order = self.kept_mro(class, Chase::Reexports).order;
+        let mut before = (order.iter()).take_while(|c| !MODEL_BASES.contains(&c.as_str()));
+        before.any(|c| {
+            self.read(|k| k.note(KeyKind::ClassFact, c));
+            (self.class(c)).is_some_and(|d| names.iter().any(|n| d.members.contains(n)))
+        })
+    }
+
     /// [`TypeCtx::validators_run`] of `class`, none for a class that is no pydantic model.
     fn find_validators(&self, class: &str, called: bool) -> Vec<(FuncKey, Validator)> {
         let order = self.kept_mro(class, Chase::Reexports).order;

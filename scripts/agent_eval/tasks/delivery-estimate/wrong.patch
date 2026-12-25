@@ -1,0 +1,58 @@
+diff --git a/depot/api/logistics/shipments.py b/depot/api/logistics/shipments.py
+--- a/depot/api/logistics/shipments.py
++++ b/depot/api/logistics/shipments.py
+@@ -11,6 +11,7 @@ from depot.core.routing import Payload, Router
+ from depot.models.logistics.shipment import Shipment
+ from depot.repositories.logistics.shipments import ShipmentRepository
+ from depot.services.logistics.packing import PackingAdvisor
++from depot.services.logistics.planner import DeliveryPlanner
+ from depot.services.logistics.quotes import shipment_charge_cents
+ from depot.services.logistics.splitting import ShipmentSplitter
+ 
+@@ -31,6 +32,16 @@ async def show_charge(context: AppContext, shipment_id: int) -> Payload:
+     return {"cents": cents, "text": format_cents(cents, context.settings.currency)}
+ 
+ 
++@router.get("/shipments/{shipment_id}/delivery")
++async def show_delivery(context: AppContext, shipment_id: int) -> Payload:
++    shipment = await offload(_load, context, shipment_id)
++    plan = DeliveryPlanner(context.settings).plan(shipment)
++    return {
++        "leaves_on": plan.leaves_on.isoformat(),
++        "arrives_on": plan.arrives_on.isoformat(),
++    }
++
++
+ @router.post("/shipments/{shipment_id}/split")
+ async def split_shipment(
+     context: AppContext, shipment_id: int, parcel_ids: Sequence[int]
+diff --git a/tests/api/logistics/test_delivery.py b/tests/api/logistics/test_delivery.py
+new file mode 100644
+--- /dev/null
++++ b/tests/api/logistics/test_delivery.py
+@@ -0,0 +1,25 @@
++"""Tests of the request for the days of a shipment."""
++
++from __future__ import annotations
++
++import asyncio
++from datetime import date
++
++import pytest
++
++from depot.api.app import make_router
++from depot.core.context import AppContext
++from depot.integrations.carriers import timetable
++from tests.builders import Builder
++
++
++@pytest.mark.parametrize(("country", "arrives_on"), [("DE", "2026-03-07"), ("FR", "2026-03-09")])
++def test_the_days_of_a_shipment_are_shown(
++    context: AppContext, monkeypatch: pytest.MonkeyPatch, country: str, arrives_on: str
++) -> None:
++    monkeypatch.setattr(timetable, "get_json", lambda url: {"days": 2, "saturday": False})
++    with context.unit_of_work() as session:
++        shipment = Builder(session).shipment(country=country, ships_on=date(2026, 3, 6))
++        path = f"/shipments/{shipment.id}/delivery"
++    answer = asyncio.run(make_router().handle(context, "GET", path))
++    assert answer == {"leaves_on": "2026-03-06", "arrives_on": arrives_on}

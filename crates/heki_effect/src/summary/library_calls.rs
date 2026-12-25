@@ -1,6 +1,7 @@
 //! What the calls of the library a function makes do, written in it or made by an API it hands
 //! the library's function to, and what the configuration declares of the function itself.
 
+use super::later_runs::Kept;
 use super::object_steps::ObjectAt;
 use super::{BLOCKING_EFFECTS, Call, Extractor, Passed, container_mutator};
 use crate::environment::{self, AccessKind, ExternalAccess};
@@ -49,6 +50,27 @@ impl LibraryCall {
             never_runs: false,
         }
     }
+}
+
+/// The keywords an API passes on to the callable it is handed, and from which argument on heki does
+/// not see what it passes: the call's arguments past the callable, from position `after`, and maybe
+/// its keywords, what a library keeps for a later call, or values heki does not see (items, a
+/// facade).
+pub(super) fn passed_on<'c>(
+    call: &Call<'c>,
+    kept: Option<&'c Kept>,
+    worker: Option<&EcosystemEntry>,
+    after: Option<usize>,
+) -> (&'c [(Option<String>, VarId)], Option<u8>) {
+    if let Some(kept) = kept {
+        return (&kept.kwargs, (!kept.known).then_some(0));
+    }
+    let forwards = (worker.and_then(|e| e.result_of)).is_some_and(|r| r.keywords);
+    let star_from = match after {
+        Some(after) => call.star_from.map(|s| s.saturating_sub(after as u8)),
+        None => Some(0),
+    };
+    (if forwards { call.kwargs } else { &[] }, star_from)
 }
 
 impl Extractor<'_> {

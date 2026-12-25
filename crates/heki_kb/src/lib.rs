@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
+mod builders;
 #[cfg(test)]
 mod ecosystem_mirror;
 mod effects;
@@ -33,6 +34,7 @@ mod starts;
 mod state_classes;
 pub mod stubs;
 mod waits;
+pub use builders::FieldValues;
 pub use effects::ExecEffectKind;
 pub use environment_rows::{EnvironmentReads, EnvironmentRows, Seen};
 pub use results::{RowItems, SELF_ITEMS_SUFFIX, SELF_RETURN_TYPE, depends_on_call, split_items};
@@ -761,8 +763,8 @@ pub struct EcosystemEntry {
     /// called on, the class of the instance an instance method is called on) without running
     /// the class's `__init__`, its fields set from these values: a call contract sees it as
     /// constructing the class (`pydantic.BaseModel.model_construct`, `model_validate`,
-    /// `model_copy`).
-    pub builds_receiver: Option<FieldValues>,
+    /// `model_copy`). Boxed: few entries have one.
+    pub builds_receiver: Option<Box<FieldValues>>,
     /// Calling the function imports the module its arguments name, with its parent packages
     /// (`importlib.import_module`, `__import__`): an import site of the caller
     /// (`heki_effect::imports`). `importlib.util.find_spec` only finds one. Boxed: a few of the
@@ -948,20 +950,6 @@ fn is_open_mode(mode: &str) -> bool {
 #[serde(default, deny_unknown_fields)]
 pub struct HeldValue {
     pub default: Option<u8>,
-}
-
-/// Where a call building an instance of its receiver's class takes the fields' values from
-/// (`EcosystemEntry::builds_receiver`): the keywords it is passed (`keywords`), the entries of the
-/// mapping at position `arg` (the receiver not counted) or passed by the keyword `param`, or, with
-/// no key, what it reads (`model_validate_json`). With `only_from_dict`, it builds one only when
-/// that argument is a dict: another value it may return itself (`model_validate` of an instance).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct FieldValues {
-    pub keywords: bool,
-    pub arg: Option<u8>,
-    pub param: Option<String>,
-    pub only_from_dict: bool,
 }
 
 /// Where a call that imports a module by name takes the name from
@@ -7567,6 +7555,7 @@ pub(crate) mod tests {
             offloads_to,
             ..entry(&[])
         };
+        let submit = |to| returning("concurrent.futures.Future", pool(to, false));
         let executors = [
             "concurrent.futures.ThreadPoolExecutor",
             "concurrent.futures.ProcessPoolExecutor",
@@ -7644,18 +7633,15 @@ pub(crate) mod tests {
             ),
             (
                 s(&["concurrent.futures.ThreadPoolExecutor.submit"]),
-                returning("concurrent.futures.Future", pool(OffloadsTo::Thread, false)),
+                submit(OffloadsTo::Thread),
             ),
             (
                 s(&["concurrent.futures.ProcessPoolExecutor.submit"]),
-                returning(
-                    "concurrent.futures.Future",
-                    pool(OffloadsTo::Process, false),
-                ),
+                submit(OffloadsTo::Process),
             ),
             (
                 s(&["concurrent.futures.Executor.submit"]),
-                pool(OffloadsTo::ThreadOrProcess, false),
+                submit(OffloadsTo::ThreadOrProcess),
             ),
             (
                 s(&["concurrent.futures.ThreadPoolExecutor.map"]),
@@ -8690,6 +8676,7 @@ pub(crate) mod tests {
                 "asyncio.to_thread",
                 "starlette.concurrency.run_in_threadpool",
                 "fastapi.concurrency.run_in_threadpool",
+                "concurrent.futures.Executor.submit",
                 "concurrent.futures.ThreadPoolExecutor.submit",
                 "concurrent.futures.ProcessPoolExecutor.submit",
             ],

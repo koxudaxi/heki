@@ -2084,6 +2084,35 @@ fn forms_of_using_the_import_system_decide_the_premise() {
     );
 }
 
+/// An import by the path of a source root loads the module under that longer name too: the cycle
+/// does not fail for certain, also where another module of the source root is named so.
+#[test]
+fn an_import_by_the_path_of_a_source_root_leaves_spelled_names_open() {
+    let p = application(
+        "circular_imports_source_root_path",
+        &[
+            (
+                "src/a.py",
+                "from b import helper_b\n\n\ndef helper_a():\n    return 1\n",
+            ),
+            (
+                "src/b.py",
+                "def helper_b():\n    return 2\n\n\nfrom a import helper_a\n",
+            ),
+            ("src/other.py", ""),
+        ],
+    );
+    assert_eq!(open_premises(&p), ["src/b.py:5 []"]);
+    for import in ["import src.a\n", "import src.other\n"] {
+        p.write("main.py", import);
+        assert_eq!(
+            open_premises(&p),
+            ["src/b.py:5 [Spelled names: not-spelled]"],
+            "{import}"
+        );
+    }
+}
+
 /// Before Python 3.12 a comprehension is a function of its own, which receives the iterable.
 #[test]
 fn a_comprehension_over_the_values_of_sys_modules_opens_the_premise_before_python_312() {

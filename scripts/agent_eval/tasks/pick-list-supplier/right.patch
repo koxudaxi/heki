@@ -1,0 +1,97 @@
+diff --git a/depot/repositories/sales/orders.py b/depot/repositories/sales/orders.py
+--- a/depot/repositories/sales/orders.py
++++ b/depot/repositories/sales/orders.py
+@@ -9,7 +9,8 @@ from sqlalchemy import select
+ from sqlalchemy.orm import Session, selectinload
+ 
+ from depot.core.errors import NotFoundError
+-from depot.models.sales.order import Order, OrderStatus
++from depot.models.catalog.product import Product
++from depot.models.sales.order import Order, OrderLine, OrderStatus
+ 
+ 
+ class OrderRepository:
+@@ -23,11 +24,13 @@ class OrderRepository:
+         return order
+ 
+     def placed_on(self, day: date) -> Sequence[Order]:
+-        """The orders of one day with their lines, in the order they came in."""
++        """The orders of one day with their lines and products, in the order they came in."""
+         statement = (
+             select(Order)
+             .where(Order.placed_on == day)
+-            .options(selectinload(Order.lines))
++            .options(
++                selectinload(Order.lines).joinedload(OrderLine.product).joinedload(Product.supplier)
++            )
+             .order_by(Order.serial)
+         )
+         return self._session.scalars(statement).all()
+diff --git a/depot/services/sales/pick_lists.py b/depot/services/sales/pick_lists.py
+--- a/depot/services/sales/pick_lists.py
++++ b/depot/services/sales/pick_lists.py
+@@ -8,6 +8,7 @@ from datetime import date
+ from sqlalchemy.orm import Session
+ 
+ from depot.repositories.sales.orders import OrderRepository
++from depot.services.catalog.labels import supplier_label
+ from depot.services.sales.states import OPEN
+ 
+ 
+@@ -19,6 +20,7 @@ class PickRow:
+     sku: str
+     title: str
+     quantity: int
++    supplier: str
+ 
+ 
+ def pick_list(session: Session, day: date) -> list[PickRow]:
+@@ -29,6 +31,7 @@ def pick_list(session: Session, day: date) -> list[PickRow]:
+             sku=line.sku,
+             title=line.title,
+             quantity=line.quantity,
++            supplier=supplier_label(line.product),
+         )
+         for order in OrderRepository(session).placed_on(day)
+         if order.status in OPEN
+@@ -39,5 +42,6 @@ def pick_list(session: Session, day: date) -> list[PickRow]:
+ def as_text(rows: list[PickRow]) -> str:
+     """The list as the hand scanners print it."""
+     return "\n".join(
+-        f"{row.serial:>6}  {row.sku:<12} {row.quantity:>4}  {row.title}" for row in rows
++        f"{row.serial:>6}  {row.sku:<12} {row.quantity:>4}  {row.title}  {row.supplier}"
++        for row in rows
+     )
+diff --git a/tests/services/sales/test_orders.py b/tests/services/sales/test_orders.py
+--- a/tests/services/sales/test_orders.py
++++ b/tests/services/sales/test_orders.py
+@@ -77,7 +77,7 @@ def test_the_pick_list_has_the_open_lines_of_the_day(session: Session, build: Bu
+         (order.serial, box.sku, 2),
+         (order.serial, foil.sku, 1),
+     ]
+-    assert as_text(rows).splitlines()[1].endswith("Stretch foil")
++    assert as_text(rows).splitlines()[1].endswith("Stretch foil  Nordlicht GmbH (DE)")
+ 
+ 
+ def test_the_mails_name_the_customer(build: Builder) -> None:
+diff --git a/tests/services/sales/test_pick_list_supplier.py b/tests/services/sales/test_pick_list_supplier.py
+new file mode 100644
+--- /dev/null
++++ b/tests/services/sales/test_pick_list_supplier.py
+@@ -0,0 +1,16 @@
++"""Tests of the supplier on the pick list."""
++
++from __future__ import annotations
++
++from sqlalchemy.orm import Session
++
++from depot.services.sales.pick_lists import as_text, pick_list
++from tests.builders import MONDAY, Builder
++
++
++def test_the_pick_list_names_the_supplier(session: Session, build: Builder) -> None:
++    foil = build.product("Stretch foil", build.supplier("Folia BV", "NL"))
++    build.order(lines=[(build.product("Folding box"), 1), (foil, 2)])
++    rows = pick_list(session, MONDAY)
++    assert [row.supplier for row in rows] == ["Nordlicht GmbH (DE)", "Folia BV (NL)"]
++    assert as_text(rows).splitlines()[1].endswith("Stretch foil  Folia BV (NL)")

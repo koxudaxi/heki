@@ -165,8 +165,9 @@ are relative to the project root.
   ```
 
   No command proposes the key. With it, heki does not follow an import that names such a file
-  without the directory (`import store.db`), so first look at how the project writes the others,
-  and change the names in contracts and in the baseline with it.
+  without the directory (`import store.db`). Where the project has some, the line ends with their
+  number: `It then no longer follows the 2 import(s) that name files from their source root`.
+  Change the names in contracts and in the baseline with the key.
 
 #### A project root that is a package
 
