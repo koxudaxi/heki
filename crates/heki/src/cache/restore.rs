@@ -203,7 +203,9 @@ pub(crate) struct WarmRun<'a> {
 /// What a warm run found, and the engine it leaves.
 pub(crate) struct Warmed {
     pub found: Findings,
-    pub ws: Workspace,
+    /// On the heap: where the host refuses the stack of the analysis ([`crate::stack`]), it goes
+    /// up to the report on that of the main thread, 1 MiB on Windows.
+    pub ws: Box<Workspace>,
     /// What the analysis read of the Python environment.
     pub library: EnvironmentReads,
 }
@@ -231,7 +233,7 @@ pub(crate) fn taken(
     run: &WarmRun<'_>,
     sources: &mut ProjectSources,
     applies: Option<&dyn Fn(&Diagnostic) -> bool>,
-) -> Option<(Findings, Option<Workspace>)> {
+) -> Option<(Findings, Option<Box<Workspace>>)> {
     let same = run.cache.read::<Findings>(run.key);
     let fixed = |found: &Findings| applies.is_some_and(|applies| found.diags.iter().any(applies));
     if let Some(pack) = same.filter(|pack| !fixed(pack.result())) {
@@ -428,6 +430,7 @@ pub(crate) fn warm(run: &WarmRun<'_>, sources: &mut ProjectSources) -> Result<Wa
         uses,
         &run_texts,
     )
+    .map(Box::new)
     .map_err(|_| DOES_NOT_FIT)?;
 
     // Analyze again what changed, and what that reaches, unless that costs about what the

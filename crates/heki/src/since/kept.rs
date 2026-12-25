@@ -29,7 +29,7 @@ pub(crate) struct KeptRun<'a> {
     /// The facts the index of the run holds.
     pub facts: Facts,
     /// The engine of the run, when it restored its analysis.
-    pub engine: &'a Cell<Option<Workspace>>,
+    pub engine: &'a Cell<Option<Box<Workspace>>>,
 }
 
 /// What the analysis of a base finds, by the names of the base.

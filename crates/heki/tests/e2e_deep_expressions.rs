@@ -278,7 +278,8 @@ fn server_without_threads(env: &[(&str, &str)]) -> String {
 
 /// A host that refuses the analysis stack (a limit on virtual memory; here a stack larger than
 /// any address space, through the test hook `HEKI_ANALYSIS_STACK`): the command and the thread
-/// pool run on the platform's default stack after one warning, with the same report.
+/// pool run on the platform's default stack after one warning, with the same report. The main
+/// thread has 1 MiB of it here, what Windows gives it.
 #[test]
 fn a_host_refusing_the_analysis_stack_runs_on_the_default_stack() {
     const WARNING: &str = "warning: this host refuses threads with a stack of 256 MiB";
@@ -286,7 +287,14 @@ fn a_host_refusing_the_analysis_stack_runs_on_the_default_stack() {
     p.write("a.py", &deep_module(3));
     p.write("b.py", &deep_module(3));
     let check = |stack: Option<usize>| {
-        let mut command = Command::new(common::heki_exe());
+        let mut command = if cfg!(unix) {
+            let mut shell = Command::new("sh");
+            shell.args(["-c", "ulimit -s 1024 && exec \"$0\" \"$@\""]);
+            shell.arg(common::heki_exe());
+            shell
+        } else {
+            Command::new(common::heki_exe())
+        };
         command
             .args(["check", "--output-format", "json", "."])
             .env_remove("GITHUB_ACTIONS")

@@ -248,7 +248,7 @@ pub(crate) struct Analyzed {
     /// The cache of the run and its key there, when it has one.
     kept: Option<(Cache, Key)>,
     /// The engine of a run that restored its analysis, left as [`Self::analysis`] is.
-    engine: std::cell::Cell<Option<Workspace>>,
+    engine: std::cell::Cell<Option<Box<Workspace>>>,
     /// Whether the run analyzed every Python file of the project ([`analyzes_whole_project`]).
     pub(crate) whole_project: bool,
 }
