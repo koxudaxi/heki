@@ -73,10 +73,6 @@ impl Workspace {
         mut diags: Vec<Diagnostic>,
         (reads, failure): (KeySet, Option<heki_rules::RuleConfigError>),
     ) -> Checked {
-        // A withheld report counts: an edit to its call chain can make it exact.
-        let chains = diags
-            .iter()
-            .any(|d| CHAIN_RULES.contains(&d.rule_code.as_str()));
         let examples = diags
             .iter()
             .any(|d| EXAMPLE_RULES.contains(&d.rule_code.as_str()));
@@ -94,7 +90,6 @@ impl Workspace {
         Checked {
             diags,
             reads,
-            chains,
             examples,
             withheld,
             shown,
@@ -108,15 +103,10 @@ impl Workspace {
         path: &Path,
         checked: Checked,
     ) -> (Vec<Diagnostic>, Vec<Diagnostic>) {
-        for (set, flag) in [
-            (&mut self.chain_reports, checked.chains),
-            (&mut self.example_reports, checked.examples),
-        ] {
-            if flag {
-                set.insert(path.to_path_buf());
-            } else {
-                set.remove(path);
-            }
+        if checked.examples {
+            self.example_reports.insert(path.to_path_buf());
+        } else {
+            self.example_reports.remove(path);
         }
         // Most files withhold nothing: they keep no entry.
         if checked.withheld.is_empty() {

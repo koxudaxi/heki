@@ -19,13 +19,12 @@ use heki_rules::project::{
     retain_unsuppressed, unread_module,
 };
 use heki_rules::{
-    CHAIN_RULES, ChainFacts, CheckExtras, EXAMPLE_RULES, ExampleOwners, FoldedCount, ModuleUnit,
-    ProjectLayout, ProjectShared, RuleSelection, RunTexts, SNAPSHOT_FILE, SNAPSHOT_RULES,
-    SelectionError, SentinelTestKey, SharedTables, SnapshotError, StaleWriteKey, SummarySnapshot,
-    chain_facts, check_project, circular_failure_files, deep_copy_files, dependency_report_files,
-    development_import_files, directories_asked, example_digest, example_digests,
-    import_cycle_files, kept_removals_in, lazy_setup_files, placed_report_files, sentinel_tests_in,
-    stale_writes_by_file,
+    CheckExtras, EXAMPLE_RULES, ExampleOwners, FoldedCount, ModuleUnit, ProjectLayout,
+    ProjectShared, RuleSelection, RunTexts, SNAPSHOT_FILE, SNAPSHOT_RULES, SelectionError,
+    SentinelTestKey, SharedTables, SnapshotError, StaleWriteKey, SummarySnapshot, check_project,
+    circular_failure_files, deep_copy_files, dependency_report_files, development_import_files,
+    directories_asked, example_digest, example_digests, import_cycle_files, kept_removals_in,
+    lazy_setup_files, placed_report_files, sentinel_tests_in, stale_writes_by_file,
 };
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -357,8 +356,6 @@ struct Checked {
     diags: Vec<Diagnostic>,
     /// What the check read of the declarations, as interned ids.
     reads: KeySet,
-    /// Whether a report of `heki_rules::CHAIN_RULES` was found, withheld or not.
-    chains: bool,
     /// Whether a report of `heki_rules::EXAMPLE_RULES` was found.
     examples: bool,
     /// The heuristic reports of exact rules that were withheld.
@@ -435,10 +432,6 @@ pub struct Workspace {
     /// The other files the latest diagnostics of each file point into (related locations):
     /// when an edit moves call sites of one of them, those diagnostics change.
     shown: FxHashMap<PathBuf, FxHashSet<PathBuf>>,
-    /// The files whose latest diagnostics include a report of `heki_rules::CHAIN_RULES`: its
-    /// call chain walks the own in-place changes and calls of functions in other files
-    /// (`heki_rules::ChainFacts`).
-    chain_reports: FxHashSet<PathBuf>,
     /// The functions the contracts accept as places to access their targets from (`None`
     /// without an owner or `invalidation` contract).
     example_owners: Option<ExampleOwners>,
@@ -802,7 +795,6 @@ impl Workspace {
                 project_shared,
                 shared_before: None,
                 shown: FxHashMap::default(),
-                chain_reports: FxHashSet::default(),
                 example_owners,
                 example_reports: FxHashSet::default(),
                 withheld: FxHashMap::default(),
@@ -912,7 +904,6 @@ impl Workspace {
             project_shared: ProjectShared::default(),
             shared_before: None,
             shown: FxHashMap::default(),
-            chain_reports: FxHashSet::default(),
             example_owners,
             example_reports: FxHashSet::default(),
             withheld: FxHashMap::default(),
@@ -959,7 +950,6 @@ impl Workspace {
         reads: KeySet,
     ) -> Checked {
         let found = || diags.iter().chain(&withheld);
-        let chains = found().any(|d| CHAIN_RULES.contains(&d.rule_code.as_str()));
         let examples = found().any(|d| EXAMPLE_RULES.contains(&d.rule_code.as_str()));
         let shown = (diags.iter().flat_map(|d| &d.related))
             .filter(|r| r.path != path)
@@ -968,7 +958,6 @@ impl Workspace {
         Checked {
             diags,
             reads,
-            chains,
             examples,
             withheld,
             shown,

@@ -27,7 +27,6 @@ struct EcosystemFacts {
 /// What the reports of other files read of one file.
 pub(super) struct Views {
     callers: CallerView,
-    chains: ChainFacts,
     ecosystem: EcosystemView,
     accessors: AccessorWrites,
 }
@@ -81,7 +80,6 @@ impl Workspace {
     pub(super) fn views(&self, path: &Path) -> Views {
         Views {
             callers: self.caller_view(path),
-            chains: chain_facts(&self.index, path),
             ecosystem: self.ecosystem_view(path),
             accessors: AccessorWrites::of(self.index.files().get(path)),
         }
@@ -246,16 +244,6 @@ impl Workspace {
             let files = accessing.iter().filter_map(|k| self.index.file_of(k));
             affected.extend(files.map(Path::to_path_buf));
             affected.extend(self.above_files(&[calling_differently, accessing].concat()));
-        }
-        // A `MUT108` / `MUT110` call chain ends at the first function whose own body makes the
-        // change and walks the calls of the functions before it: when a function moves the
-        // change to or from a function it calls, or changes those calls, the chains of the
-        // reports above it change while no summary does (and no report appears or disappears).
-        let walked = differing(views, |view| &view.chains);
-        let walked: Vec<&FuncKey> = walked.iter().map(|step| step.func).collect();
-        if !walked.is_empty() && !self.chain_reports.is_empty() {
-            let above = self.above_files(&walked);
-            affected.extend(above.into_iter().filter(|f| self.chain_reports.contains(f)));
         }
         affected
     }

@@ -11136,11 +11136,11 @@ fn steps_in_place_operators() -> Vec<Step> {
 /// comes from a decorator in another module, and the in-place change from a helper in a third.
 /// The helper then moves the change of the field to a function of its own and back while its
 /// summary stays the same: the call chain of the report ends at the first function whose body
-/// changes the field (`heki_rules::ChainFacts`, as in [`steps_mut110`], for a slot of the
-/// argument). Last, the construction of another frozen class in another module switches the
-/// object it stores in a field between a `MappingProxyType`, which rejects the change, and a
-/// dict (`ModuleDecls::field_values`). A dataclass decorator written as a conditional expression
-/// freezes the class only when it does on every branch.
+/// changes the field (as in [`steps_mut110`], for a slot of the argument). Last, the construction
+/// of another frozen class in another module switches the object it stores in a field between a
+/// `MappingProxyType`, which rejects the change, and a dict (`ModuleDecls::field_values`). A
+/// dataclass decorator written as a conditional expression freezes the class only when it does on
+/// every branch.
 fn steps_mut108() -> Vec<Step> {
     let transform = RECORDS.replace(
         "@dataclass_transform()",
@@ -11247,11 +11247,10 @@ fn steps_mut108() -> Vec<Step> {
 /// `MUT120` (opt-in, enabled in the project's configuration): a helper in another module starts
 /// rebinding a property of a read-only view the caller hands it, then moves the write to a
 /// function of its own and back while its summary stays the same (the chain ends at the first
-/// function whose body rebinds the property, `heki_rules::ChainFacts`), and the view in a third
-/// module gains a setter, which makes it no read-only view. With the helper only reading the
-/// property, the view's `Mapping` property that a second helper changes in place is annotated
-/// `dict` and back: a property annotated with a mutable container hands out one meant to be
-/// changed.
+/// function whose body rebinds the property), and the view in a third module gains a setter, which
+/// makes it no read-only view. With the helper only reading the property, the view's `Mapping`
+/// property that a second helper changes in place is annotated `dict` and back: a property
+/// annotated with a mutable container hands out one meant to be changed.
 fn steps_mut120() -> Vec<Step> {
     let rebinding = |flip: &str| {
         format!(
@@ -13718,15 +13717,14 @@ fn steps_protocol_reads() -> Vec<Step> {
 /// module that changes it in place. What the helper changes is in its summary, how its
 /// parameter is annotated in its declarations (`FunctionDecl::readonly_params` /
 /// `mutable_params`), and the call chain of a report walks the own summaries and calls of the
-/// functions in other modules down to the first one whose body makes the change
-/// (`heki_rules::ChainFacts`): a helper that moves the change to or from a function it calls
-/// keeps its summary but changes the chain. The callers' annotations change in their own file
-/// only (Early Cutoff); a helper is also reached through a package re-export. A function
-/// returning what a function of another module returns of its parameter hands the caller's
-/// object back as itself when both do (`FunctionDecl::returns_param`, which completing its
-/// module's declarations decides against the other module's): either one copying instead
-/// changes what the caller's call hands back, and so does either function becoming a name the
-/// project binds again (`ProjectDecls::call_rebound`).
+/// functions in other modules down to the first one whose body makes the change: a helper that
+/// moves the change to or from a function it calls keeps its summary but changes the chain. The
+/// callers' annotations change in their own file only (Early Cutoff); a helper is also reached
+/// through a package re-export. A function returning what a function of another module returns of
+/// its parameter hands the caller's object back as itself when both do
+/// (`FunctionDecl::returns_param`, which completing its module's declarations decides against the
+/// other module's): either one copying instead changes what the caller's call hands back, and so
+/// does either function becoming a name the project binds again (`ProjectDecls::call_rebound`).
 fn steps_mut110() -> Vec<Step> {
     let callers_mutable = RO_CALLERS
         .replace("items: Sequence[int]", "items: list[int]")

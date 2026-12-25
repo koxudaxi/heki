@@ -7601,8 +7601,6 @@ fn private_methods_named_in_initializers(
 
 mod readonly_mutation;
 
-pub use readonly_mutation::{CHAIN_RULES, ChainFacts, chain_facts};
-
 /// `MUT108` (in-place changes of frozen dataclass / `NamedTuple` / `dataclass_transform` fields,
 /// `Final` / `ReadOnly` attributes, and `ReadOnly` `TypedDict` keys), `MUT110` (`Sequence` /
 /// `Mapping` / `AbstractSet` parameters handed to functions that change them), and `MUT120`

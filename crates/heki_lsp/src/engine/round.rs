@@ -382,7 +382,6 @@ impl Workspace {
     /// Forget what the latest check of `path` found: no check of it follows.
     fn forget_check(&mut self, path: &Path) {
         self.shown.remove(path);
-        self.chain_reports.remove(path);
         self.example_reports.remove(path);
         self.withheld.remove(path);
         if let Some(kept) = &mut self.baseline_withheld {
