@@ -125,6 +125,7 @@ fn project(name: &str) -> Project {
 /// What a step does to the project.
 enum Edit {
     Write(&'static str, String),
+    /// The bytes are the file's now, through the link when the path is one.
     Bytes(&'static str, &'static [u8]),
     Remove(&'static str),
     Rename(&'static str, &'static str),
@@ -168,7 +169,12 @@ fn apply(p: &Project, edit: &Edit) {
         Edit::Write(rel, text) => {
             p.write(rel, text);
         }
-        Edit::Bytes(rel, bytes) => std::fs::write(p.dir.join(rel), bytes).unwrap(),
+        Edit::Bytes(rel, bytes) => {
+            let path = p.dir.join(rel);
+            let link = path.is_symlink();
+            std::fs::write(&path, bytes).unwrap();
+            assert_eq!(path.is_symlink(), link, "{rel}");
+        }
         Edit::Remove(rel) => std::fs::remove_file(p.dir.join(rel)).unwrap(),
         Edit::Rename(from, to) => std::fs::rename(p.dir.join(from), p.dir.join(to)).unwrap(),
         #[cfg(unix)]
@@ -940,12 +946,15 @@ fn an_edit_reaches_the_callers_of_a_file_that_links_lead_to() {
                 ),
                 step(
                     "an edit through the link",
-                    vec![write(link, sleeping)],
+                    vec![Edit::Bytes(link, sleeping.as_bytes())],
                     Way::Warm(&["caller.py"]),
                 ),
                 step(
                     "an edit through a new link that leaves the file broken",
-                    vec![Edit::Link("zlink.py", file), write("zlink.py", "def (:\n")],
+                    vec![
+                        Edit::Link("zlink.py", file),
+                        Edit::Bytes("zlink.py", b"def (:\n"),
+                    ],
                     Way::Warm(&["caller.py"]),
                 ),
                 step(
