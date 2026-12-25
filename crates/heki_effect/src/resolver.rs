@@ -81,7 +81,7 @@ mod own_changes;
 mod package_paths;
 mod passes;
 pub use passes::DeclPasses;
-pub(crate) use passes::{Completed, Placed, own_module_decls, project_decls_for};
+pub(crate) use passes::{Completed, EarlierPass, Placed, own_module_decls, project_decls_for};
 pub(crate) mod public;
 pub(crate) mod reads;
 pub use reads::{DeclKeys, KeyKind};

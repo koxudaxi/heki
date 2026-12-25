@@ -42,6 +42,7 @@
 //! iterators wrapped or passed over many times, the
 //! places a `walk-mirrors` home hands down a chain of helpers doubling them, the files a run
 //! restoring a kept analysis analyzes again, the import graph its checks of single files read, the
+//! class families it compares for checks that read none, the
 //! statement many calls build for a session that finds
 //! objects of its class, the `str` enums whose special methods as many string additions may run,
 //! what thousands of functions below a `pure` boundary do outside their calls, the verdicts
@@ -26508,6 +26509,52 @@ fn warm_check_skips_allowance_walks_for_unrelated_file_edit() {
         allowance_walks, 0,
         "expected 0 allowance walks when checking only `aaa.py`, got {allowance_walks}"
     );
+}
+
+/// A function renamed in a file beside a chain of a thousand classes, in a cached check of a rule
+/// that reads no class family: the classes around each class are not compared between the
+/// declarations before and after the edit.
+#[test]
+fn an_edit_compares_no_class_families_for_a_selection_that_never_reads_them() {
+    let shape = |n: usize| {
+        let p = Project::new(&format!("bounds_edit_beside_a_class_chain_{n}"));
+        let classes: String = (1..n)
+            .map(|i| {
+                format!(
+                    "class C{i}(C{}):\n    def run(self):\n        pass\n\n\n",
+                    i - 1
+                )
+            })
+            .collect();
+        p.write(
+            "classes.py",
+            &format!("class C0:\n    def run(self):\n        pass\n\n\n{classes}"),
+        );
+        p.write("alone.py", "def before():\n    pass\n");
+        p
+    };
+    let edited = |p: &Project| {
+        let steps = p.dir.join(".walk-steps.json");
+        let check = || {
+            let out = common::heki_command()
+                .args(["check", "--select", "EFF101", "--walk-steps"])
+                .arg(&steps)
+                .current_dir(&p.dir)
+                .env_remove("HEKI_NO_CACHE")
+                .env("HEKI_CACHE_DIR", p.dir.join(".heki_cache"))
+                .env("HEKI_CACHE_TRACE", "1")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stderr).unwrap()
+        };
+        check();
+        p.write("alone.py", "def after():\n    pass\n");
+        let way = check();
+        assert!(way.starts_with("heki cache: warm (1 file "), "{way}");
+        ((), walk_steps(&steps))
+    };
+    past_budgets(1_024, &[], shape, edited);
 }
 
 /// Many importers taking the same `sharedfeature.X` with many overlapping `allow-imports` globs

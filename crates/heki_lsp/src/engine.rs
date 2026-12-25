@@ -693,7 +693,7 @@ impl Workspace {
             modules_of(&files),
             opts.tree.unwrap_or(ProjectTree::disk()),
         ));
-        let example_owners = ExampleOwners::new(env_cfg);
+        let example_owners = ExampleOwners::new(env_cfg, &selection);
         // Every file's text goes before propagation: only the index stays.
         let Project {
             env,
@@ -844,7 +844,7 @@ impl Workspace {
             || DeclPasses::of_passes_derived(modules, &pass1, derived),
             || ProjectIndex::of_propagated(summaries, contracts, typed_writes, opt_in),
         );
-        let example_owners = ExampleOwners::new(&env.cfg);
+        let example_owners = ExampleOwners::new(&env.cfg, &selection);
         let completed = decls.completed();
         let tables = SideTables::of(&env, &selection, snapshot.as_ref(), &index, completed)?;
         let (check_reads, mut read) = CheckReads::restored(reads);

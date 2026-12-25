@@ -2,7 +2,7 @@
 //! one file, and a round of re-analyses takes all files its edits reach at once.
 
 use super::*;
-use heki_effect::{FileNow, IncrementalUpdate, ModuleInput, ModuleText, Redeclared};
+use heki_effect::{ClassFamilies, FileNow, IncrementalUpdate, ModuleInput, ModuleText};
 use heki_rules::walks_imports;
 
 /// How many of the files put in place together stay parsed until their summaries are made. The
@@ -223,16 +223,18 @@ impl Workspace {
         let now: Vec<_> = (files.iter())
             .map(|(path, found)| (path.as_path(), found.now(&self.env)))
             .collect();
-        let Redeclared {
-            changed: mut change,
-            files: summaries,
-            restructured,
-        } = self.index.redeclare(
+        let mut redeclared = self.index.redeclare(
             &now,
             &self.env.kb,
             Some(&self.env.soundness_kb),
             &mut self.decls,
         );
+        let asked = ClassFamilies::asked();
+        if self.check_reads.reading(&asked).next().is_some() {
+            let paths: Vec<&Path> = now.iter().map(|(path, _)| *path).collect();
+            redeclared.note_families(&self.index, &paths, &self.decls);
+        }
+        let (mut change, summaries, restructured) = redeclared.into_parts();
         let paths = files.iter().map(|(path, _)| path.clone());
         let update = self.index.update_files(paths.zip(summaries).collect());
         self.stats.indexed_files = self.index.files().len();
@@ -361,12 +363,15 @@ impl Workspace {
             }
             examples_moved |= left || before.map_or(0, |b| b.example_digest) != digest;
         }
-        // What is known of a file rests on facts another file decides: those of callees, and which
-        // of the files defining one module defines a function.
         let same_modules = self.defining(&modules);
-        let mut resting: FxHashSet<PathBuf> = same_modules.iter().cloned().collect();
-        let defined = (changed.iter()).filter_map(|func| self.index.file_of(func));
-        resting.extend(defined.map(Path::to_path_buf));
+        // The examples and the sentinel tests of a file rest on facts another file decides: those
+        // of callees, and which of the files defining one module defines a function.
+        let mut resting: FxHashSet<PathBuf> = FxHashSet::default();
+        if self.example_owners.is_some() || self.selection.is_enabled("MUT118") {
+            let defined = (changed.iter()).filter_map(|func| self.index.file_of(func));
+            resting.extend(defined.map(Path::to_path_buf));
+            resting.extend(same_modules.iter().cloned());
+        }
         for (path, _) in files {
             resting.remove(path);
         }

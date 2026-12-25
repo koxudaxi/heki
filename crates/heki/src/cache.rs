@@ -834,7 +834,7 @@ fn entries_of<'a>(indexed: &'a Indexed, key: &Key) -> Option<Vec<KeptFile<'a>>> 
         })
         .collect();
     let readers = readers_of(&indexed.index);
-    let owners = heki_rules::ExampleOwners::new(&indexed.project.env.cfg);
+    let owners = heki_rules::ExampleOwners::new(&indexed.project.env.cfg, &indexed.selection);
     let examples = (owners.as_ref())
         .map(|owners| heki_rules::example_digests(owners, &indexed.index))
         .unwrap_or_default();

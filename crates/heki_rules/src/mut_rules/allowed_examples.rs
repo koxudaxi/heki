@@ -10,7 +10,7 @@
 
 use super::{Allowance, AllowanceKeys, FunctionMatcher, Named, Overrides, items_target, places};
 use crate::allowance_uses::par;
-use crate::{CheckContext, DottedPattern, last_name};
+use crate::{CheckContext, DottedPattern, RuleSelection, last_name};
 use heki_diagnostics::AllowedExample;
 use heki_effect::{EffectSummary, FileSummary, FuncKey, ProjectIndex, SiteRole};
 use heki_env::{AttributeEntry, FunctionEntry, HekiConfig};
@@ -311,9 +311,12 @@ pub struct ExampleOwners {
 }
 
 impl ExampleOwners {
-    /// `None` without an owner or `invalidation` contract, and for patterns that do not compile
-    /// (a configuration error every check reports).
-    pub fn new(config: &HekiConfig) -> Option<Self> {
+    /// `None` without an owner or `invalidation` contract, when no rule of [`EXAMPLE_RULES`] is
+    /// selected, and for patterns that do not compile (a configuration error every check reports).
+    pub fn new(config: &HekiConfig, selection: &RuleSelection) -> Option<Self> {
+        if !EXAMPLE_RULES.iter().any(|rule| selection.is_enabled(rule)) {
+            return None;
+        }
         // A selector table's members are named by its `attributes` glob.
         fn members(targets: &[AttributeEntry]) -> Vec<&str> {
             targets.iter().map(AttributeEntry::member_text).collect()

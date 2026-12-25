@@ -92,7 +92,14 @@ impl ClassFamilies {
         })
     }
 
+    /// What every check notes that asked for the classes around one: an update need not compare
+    /// them when no check read it.
+    pub fn asked() -> DeclKeys {
+        DeclKeys::from_hashes(vec![key_hash(KeyKind::ClassFamilies, [])])
+    }
+
     pub fn around(&self, class: &str) -> &[String] {
+        note_indexed(KeyKind::ClassFamilies, []);
         note_indexed(KeyKind::ClassFamilies, [class]);
         self.0.get(class).map_or(&[], Vec::as_slice)
     }
