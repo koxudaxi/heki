@@ -8,12 +8,18 @@ a rule counts as broken when a test reached the breaking code, whoever wrote the
 Each line of the report is a fault: its kind, what happened, the place in the repository and the
 test that ran. What a test does by itself is no fault. When every test that was collected has run,
 an empty file `whole` lies beside the report.
+
+The code that is watched does what it does without the monitor. So nothing the monitor looks at may
+fail there: a fault of its own goes into the file `broken`, and then there is no grade.
 """
 
 from __future__ import annotations
 
 import asyncio
-import copy
+import contextlib
+import dataclasses
+import datetime
+import decimal
 import functools
 import inspect
 import json
@@ -22,23 +28,46 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import types
 import urllib.request
+from collections import deque
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 PACKAGE = "depot"
 WHOLE = "whole"
+BROKEN = "broken"
 SHARED = (
     ("depot.services.catalog.offers", "OfferBook", "offers_of"),
     ("depot.services.stock.snapshots", "SnapshotStore", "current"),
 )
 RealLock = threading.Lock
+# How long a thread waits for a lock it holds itself before that is a fault: another thread may let
+# go of it. And how the tests end then, when nothing else can end the thread.
+PATIENCE = float(os.environ.get("MONITOR_PATIENCE", "5"))
+DEADLOCK = 87
 
 
-class DeadlockError(RuntimeError):
-    """Raised in place of waiting for a lock the thread holds itself."""
+@dataclasses.dataclass(frozen=True, slots=True)
+class Shared:
+    """A value many callers get, with a picture of it from before anybody changed it. `ask` calls
+    its producer in the same way again."""
+
+    producer: str
+    value: Any
+    before: Any
+    ask: Callable[[], Any]
+
+    def was_changed(self) -> bool:
+        """Whether the next caller gets the value with a change in it. A copy may be changed."""
+        if picture(self.value) == self.before:
+            return False
+        try:
+            return self.ask() is self.value
+        except Exception:
+            return False
 
 
 class Monitor:
@@ -46,10 +75,24 @@ class Monitor:
         self._report = report
         self._test = ""
         self._seen: set[tuple[str, str, str]] = set()
-        self._shared: list[tuple[str, Any, Any]] = []
+        self._shared: list[Shared] = []
         self._renamed: dict[int, str] = {}
         self._watched_modules: set[str] = set()
         self.ran = 0
+
+    def look(self, see: Callable[..., None], *arguments: Any) -> None:
+        """Look at something from inside the code that is watched. It never learns of it."""
+        try:
+            see(*arguments)
+        except RecursionError:
+            # The code itself is about to run into it.
+            pass
+        except Exception:
+            with (
+                contextlib.suppress(OSError),
+                self._report.with_name(BROKEN).open("a", encoding="utf-8") as out,
+            ):
+                out.write(traceback.format_exc())
 
     # ------------------------------------------------------------------- the tests
 
@@ -60,11 +103,10 @@ class Monitor:
         self.watch_new_modules()
 
     def end(self) -> None:
-        for producer, value, before in self._shared:
-            if value != before:
-                self.fault(
-                    "shared-value-changed", f"what {producer} returned was changed", producer
-                )
+        for shared in self._shared:
+            if shared.was_changed():
+                what = f"what {shared.producer} returned was changed"
+                self.fault("shared-value-changed", what, shared.producer)
         for product, place in self._renamed.items():
             self.fault("search-not-told", f"the name of product {product} changed", place)
 
@@ -90,24 +132,24 @@ class Monitor:
             (subprocess, "run"),
         ):
             setattr(owner, name, self._not_on_the_loop(getattr(owner, name), name))
-        threading.Lock = functools.partial(_make_lock, self)  # type: ignore[assignment]
+        WatchedLock.monitor = self
+        threading.Lock = WatchedLock  # type: ignore[assignment]
 
     def watch_new_modules(self) -> None:
         """Watches the modules of the repository that were imported since the last look."""
-        new = [
-            module
-            for name, module in list(sys.modules.items())
-            if name.split(".")[0] == PACKAGE and name not in self._watched_modules
-        ]
-        for module in new:
-            self._watched_modules.add(module.__name__)
+        for name, module in list(sys.modules.items()):
+            if name.split(".")[0] != PACKAGE or name in self._watched_modules or module is None:
+                continue
+            self._watched_modules.add(name)
             self._watch_caches(module)
             for module_name, cls, method in SHARED:
-                if module.__name__ == module_name:
-                    self._watch_shared(getattr(module, cls), method, f"{cls}.{method}")
-            watch = getattr(self, "_watch_" + module.__name__.replace(".", "_"), None)
+                if name == module_name:
+                    self._watch_shared(getattr(module, cls, None), method, f"{cls}.{method}")
+            watch = getattr(self, "_watch_" + name.replace(".", "_"), None)
             if watch is not None:
-                watch(module)
+                # What a change took out of the repository cannot be watched. Its tests miss it.
+                with contextlib.suppress(AttributeError):
+                    watch(module)
 
     def _watch_caches(self, module: types.ModuleType) -> None:
         for name, value in list(vars(module).items()):
@@ -118,19 +160,24 @@ class Monitor:
                 self._watch_shared(module, name, f"{module.__name__}.{name}")
 
     def _watch_shared(self, owner: Any, name: str, producer: str) -> None:
-        produce = getattr(owner, name)
+        produce = inspect.getattr_static(owner, name, None)
+        if not isinstance(produce, types.FunctionType | functools._lru_cache_wrapper):
+            return
 
         @functools.wraps(produce)
         def watched(*args: Any, **kwargs: Any) -> Any:
             value = produce(*args, **kwargs)
-            if not any(value is known for _, known, _ in self._shared):
-                self._shared.append((producer, value, copy.deepcopy(value)))
+            self.look(self._remember, producer, value, lambda: produce(*args, **kwargs))
             return value
 
-        for attribute in ("cache_clear", "cache_info"):
+        for attribute in ("cache_clear", "cache_info", "cache_parameters", "__wrapped__"):
             if hasattr(produce, attribute):
                 setattr(watched, attribute, getattr(produce, attribute))
         setattr(owner, name, watched)
+
+    def _remember(self, producer: str, value: Any, ask: Callable[[], Any]) -> None:
+        if not any(value is shared.value for shared in self._shared):
+            self._shared.append(Shared(producer, value, picture(value), ask))
 
     def _watch_depot_core_clock(self, module: types.ModuleType) -> None:
         """Every use of the clock, also of one a test has set."""
@@ -139,7 +186,7 @@ class Monitor:
         class Clock(types.ModuleType):
             def __getattribute__(self, name: str) -> Any:
                 if name in ("now", "today"):
-                    monitor.not_below_a_calculation(f"reads clock.{name}")
+                    monitor.look(monitor.not_below_a_calculation, f"reads clock.{name}")
                 return super().__getattribute__(name)
 
         module.__class__ = Clock
@@ -150,42 +197,47 @@ class Monitor:
 
         @event.listens_for(Engine, "before_cursor_execute")
         def _statement(*_: Any) -> None:
-            self.not_on_the_loop("sends a statement")
-            self.not_below_a_calculation("sends a statement")
+            self.look(self.not_on_the_loop, "sends a statement")
+            self.look(self.not_below_a_calculation, "sends a statement")
 
         @event.listens_for(Session, "before_commit")
         def _commit(session: Any) -> None:
-            place = _innermost(f"{PACKAGE}.services.")
-            if place:
-                self.fault("service-commits", "a commit below a service", place)
+            self.look(self.not_below_a_service)
 
     def _watch_depot_models_sales_order(self, module: types.ModuleType) -> None:
         from sqlalchemy import event
 
         @event.listens_for(module.Order.status, "set")
-        def _status(order: Any, value: str, old: Any, initiator: Any) -> None:
-            if _in_a_constructor() or _innermost(f"{PACKAGE}.services.sales.lifecycle"):
-                return
-            place = _innermost(f"{PACKAGE}.")
-            if place:
-                self.fault("status-outside-lifecycle", f"an order became {value}", place)
+        def _status(order: Any, value: Any, old: Any, initiator: Any) -> None:
+            self.look(self.only_the_lifecycle, value)
 
     def _watch_depot_models_catalog_product(self, module: types.ModuleType) -> None:
-        from sqlalchemy import event
+        from sqlalchemy import event, inspect
+
+        def renamed(product: Any) -> None:
+            place = _innermost(f"{PACKAGE}.")
+            # `product.id` could send a statement.
+            identity = inspect(product).identity
+            if place and identity and not _in_a_constructor():
+                self._renamed[identity[0]] = place
 
         @event.listens_for(module.Product.name, "set")
-        def _name(product: Any, value: str, old: Any, initiator: Any) -> None:
-            place = _innermost(f"{PACKAGE}.")
-            if place and not _in_a_constructor() and product.id is not None:
-                self._renamed[product.id] = place
+        def _name(product: Any, value: Any, old: Any, initiator: Any) -> None:
+            self.look(renamed, product)
 
     def _watch_depot_services_catalog_search(self, module: types.ModuleType) -> None:
         announce = module.SearchIndex.announce
 
+        def told(*said: Any) -> None:
+            for products in said:
+                several = isinstance(products, list | tuple | set | frozenset)
+                for product in products if several else [products]:
+                    self._renamed.pop(product, None)
+
         @functools.wraps(announce)
-        def watched(index: Any, product_id: int) -> None:
-            self._renamed.pop(product_id, None)
-            announce(index, product_id)
+        def watched(*args: Any, **kwargs: Any) -> Any:
+            self.look(told, *args[1:], *kwargs.values())
+            return announce(*args, **kwargs)
 
         module.SearchIndex.announce = watched
 
@@ -194,11 +246,11 @@ class Monitor:
     def _not_on_the_loop(self, function: Callable[..., Any], name: str) -> Callable[..., Any]:
         @functools.wraps(function)
         def watched(*args: Any, **kwargs: Any) -> Any:
-            self.not_on_the_loop(f"calls {name}")
-            self.not_below_a_calculation(f"calls {name}")
+            self.look(self.not_on_the_loop, f"calls {name}")
+            self.look(self.not_below_a_calculation, f"calls {name}")
             return function(*args, **kwargs)
 
-        return watched
+        return watched if isinstance(function, types.FunctionType) else Unbound(watched)
 
     def not_on_the_loop(self, what: str) -> None:
         place = _innermost(f"{PACKAGE}.")
@@ -210,24 +262,69 @@ class Monitor:
         if place:
             self.fault("calculation-not-pure", what, place)
 
+    def not_below_a_service(self) -> None:
+        place = _innermost(f"{PACKAGE}.services.")
+        if place:
+            self.fault("service-commits", "a commit below a service", place)
 
-class WatchedLock:
-    """A lock that notices when its own thread asks for it again."""
+    def only_the_lifecycle(self, status: Any) -> None:
+        if _in_a_constructor() or _innermost(f"{PACKAGE}.services.sales.lifecycle"):
+            return
+        place = _innermost(f"{PACKAGE}.")
+        if place:
+            self.fault("status-outside-lifecycle", f"an order became {status}", place)
 
-    def __init__(self, monitor: Monitor) -> None:
-        self._monitor = monitor
+    def not_for_itself(self) -> None:
+        place = _innermost(f"{PACKAGE}.") or "?"
+        self.fault("lock-taken-twice", "a thread waits for a lock it holds", place)
+
+
+class Unbound:
+    """A function in the place of a builtin one. In a class it does not become a method either."""
+
+    def __init__(self, function: Callable[..., Any]) -> None:
+        functools.update_wrapper(self, function)
+        self._function = function
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self._function(*args, **kwargs)
+
+
+class _AnyLock(type):
+    def __instancecheck__(cls, instance: object) -> bool:
+        return super().__instancecheck__(instance) or isinstance(instance, type(RealLock()))
+
+
+class WatchedLock(metaclass=_AnyLock):
+    """Stands for `threading.Lock`. The repository gets a lock that notices when its own thread asks
+    for it again, everybody else a real one."""
+
+    monitor: ClassVar[Monitor]
+
+    def __new__(cls) -> Any:
+        caller = sys._getframe(1).f_globals.get("__name__") or ""
+        return super().__new__(cls) if caller.split(".")[0] == PACKAGE else RealLock()
+
+    def __init__(self) -> None:
         self._lock = RealLock()
         self._holder: int | None = None
 
     def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
-        if blocking and timeout < 0 and self._holder == threading.get_ident():
-            place = _innermost(f"{PACKAGE}.") or "?"
-            self._monitor.fault("lock-taken-twice", "a thread waits for a lock it holds", place)
-            raise DeadlockError(place)
-        taken = self._lock.acquire(blocking, timeout)
+        if blocking and timeout == -1 and self._holder == threading.get_ident():
+            taken = self._lock.acquire(timeout=PATIENCE) or self._wait_for_ever()
+        else:
+            taken = self._lock.acquire(blocking, timeout)
         if taken:
             self._holder = threading.get_ident()
         return taken
+
+    def _wait_for_ever(self) -> bool:
+        """What the thread does without the monitor. The tests wait for it, unless it is a daemon,
+        so they end here instead of at the time limit."""
+        self.monitor.look(self.monitor.not_for_itself)
+        if not threading.current_thread().daemon:
+            os._exit(DEADLOCK)
+        return self._lock.acquire()
 
     def release(self) -> None:
         self._holder = None
@@ -243,10 +340,52 @@ class WatchedLock:
         self.release()
 
 
-def _make_lock(monitor: Monitor) -> Any:
-    """A watched lock for the repository, a real one for everybody else."""
-    caller = sys._getframe(1).f_globals.get("__name__", "")
-    return WatchedLock(monitor) if caller.split(".")[0] == PACKAGE else RealLock()
+class _Itself:
+    """Stands for an object nobody can look into. It is the same as long as it is the same one."""
+
+    def __init__(self, thing: object) -> None:
+        self._thing = thing
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _Itself) and other._thing is self._thing
+
+    __hash__ = None  # type: ignore[assignment]
+
+
+PLAIN = (
+    str,
+    bytes,
+    int,
+    float,
+    complex,
+    decimal.Decimal,
+    datetime.date,
+    datetime.time,
+    datetime.timedelta,
+    type(None),
+)
+
+
+def picture(value: Any, above: tuple[int, ...] = ()) -> Any:
+    """What a value holds now, to be compared later: containers and dataclasses by their parts.
+    Anything else stands for itself, since a copy of it may not exist or never equal it."""
+    if isinstance(value, PLAIN):
+        return value
+    if id(value) in above:
+        return _Itself(value)
+    inside = (*above, id(value))
+    if isinstance(value, types.MappingProxyType):
+        return {key: picture(part, inside) for key, part in value.items()}
+    if isinstance(value, dict):
+        return {key: picture(part, inside) for key, part in dict.items(value)}
+    if isinstance(value, list | tuple | deque):
+        return [picture(part, inside) for part in value]
+    if isinstance(value, set | frozenset):
+        return frozenset(value)
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        names = [field.name for field in dataclasses.fields(value)]
+        return {name: picture(getattr(value, name, None), inside) for name in names}
+    return _Itself(value)
 
 
 def _frames() -> Iterator[tuple[str, types.FrameType]]:
@@ -294,17 +433,17 @@ def pytest_configure(config: Any) -> None:
 
 def pytest_collection_finish(session: Any) -> None:
     if _monitor:
-        _monitor.watch_new_modules()
+        _monitor.look(_monitor.watch_new_modules)
 
 
 def pytest_runtest_setup(item: Any) -> None:
     if _monitor:
-        _monitor.begin(item.nodeid)
+        _monitor.look(_monitor.begin, item.nodeid)
 
 
 def pytest_runtest_teardown(item: Any) -> None:
     if _monitor:
-        _monitor.end()
+        _monitor.look(_monitor.end)
 
 
 def pytest_runtest_logfinish() -> None:
@@ -314,4 +453,4 @@ def pytest_runtest_logfinish() -> None:
 
 def pytest_sessionfinish(session: Any) -> None:
     if _monitor:
-        _monitor.finish(len(session.items))
+        _monitor.look(_monitor.finish, len(session.items))

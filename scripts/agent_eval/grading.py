@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from . import overlay, source
-from .monitor import WHOLE
+from .monitor import BROKEN, WHOLE
 from .sandbox import Limits, Outcome, Sandbox
 from .tasks import Task
 
@@ -178,6 +178,8 @@ class _Grading:
         )
         if _written(out / "seen.jsonl") is None:
             raise GraderError(f"the {name} tests did not start: pytest {_end(outcome)}")
+        if trouble := _written(out / BROKEN):
+            raise GraderError(f"the monitor broke in the {name} tests:\n{trouble}")
         results = read_results(_written(out / "results.xml"))
         if outcome.status != bool(results.failed) or _written(out / WHOLE) is None:
             results.failed.append(f"the tests broke off with {outcome.status}")

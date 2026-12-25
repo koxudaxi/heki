@@ -709,6 +709,25 @@ def test_a_grader_that_breaks_off_gives_no_grade(
     assert records.trouble(record) == "it has no grade"
 
 
+def test_a_monitor_that_breaks_gives_no_grade(
+    small: tuple[Harness, tasks.Task],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    harness, task = small
+    text = grading.MONITOR.read_text()
+    broken = text.replace("def end(self) -> None:\n", "def end(self) -> None:\n        1 / 0\n")
+    assert broken != text
+    (tmp_path / "monitor.py").write_text(broken)
+    monkeypatch.setattr(grading, "MONITOR", tmp_path / "monitor.py")
+    with pytest.raises(UnfinishedError):
+        list(harness.run_all(schedule([task], "A", [agents()["right"]], 1)))
+    errors = capsys.readouterr().err
+    assert "the monitor broke in the submitted tests" in errors
+    assert "ZeroDivisionError" in errors
+
+
 def test_a_run_only_the_harness_took_for_broken_is_not_lost(
     paying: tuple[Harness, tasks.Task], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
