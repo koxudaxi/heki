@@ -10,6 +10,7 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -29,6 +30,7 @@ exec "$@"
 BUBBLEWRAP = """#!/bin/sh
 printf '%s\\n' "$@" >>"$NOTES/arguments"
 cat <&9 >>"$NOTES/options"
+ls "$TMPDIR"/*/ >"$NOTES/files"
 while [ "$1" != -- ]; do shift; done
 shift
 exec "$@"
@@ -47,6 +49,9 @@ def notes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """The folder where the two scripts and the agents write what they did."""
     folder = tmp_path / "notes"
     (folder / "bin").mkdir(parents=True)
+    (tmp_path / "temporary").mkdir()
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "temporary"))
+    monkeypatch.setattr(tempfile, "tempdir", None)
     for name, text in (("systemd-run", SYSTEMD_RUN), ("bwrap", BUBBLEWRAP)):
         (folder / "bin" / name).write_text(text)
         (folder / "bin" / name).chmod(0o755)
@@ -112,13 +117,14 @@ def test_an_interrupt_ends_what_runs_and_what_waits(
     assert list(state.glob("results/runs/*/run.json")) == []
 
 
-def test_no_argument_holds_the_key(tmp_path: Path, notes: Path) -> None:
+def test_the_key_is_in_no_argument_and_no_file_is_left(tmp_path: Path, notes: Path) -> None:
     sandbox = Sandbox(tools=tmp_path)
     outcome = sandbox.run(["true"], tmp_path, tmp_path / "log", environment={"KEY": "s3cret"})
     assert outcome.status == 0
     assert "true" in (notes / "arguments").read_text().split()
     assert "s3cret" not in (notes / "arguments").read_text()
     assert "\0--setenv\0KEY\0s3cret\0" in (notes / "options").read_text()
+    assert "options" not in (notes / "files").read_text().split()
 
 
 def test_a_worker_that_fails_gives_a_failure_status(

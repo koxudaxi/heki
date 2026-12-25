@@ -35,11 +35,12 @@ SYSTEM_FILES = (
     "/etc/nsswitch.conf",
     "/etc/ssl",
 )
-# bubblewrap reads its options from a file: they hold the variables of the command, and everybody on
-# the machine can read the arguments of a process. Afterwards the shell notes how often the kernel
-# ended a process for its memory, which only the group itself knows.
+# bubblewrap reads its options from a file: they hold the variables of the command, a key among
+# them, and everybody on the machine can read the arguments of a process. The file is gone before
+# the command starts, so that none is left when somebody kills the harness. Afterwards the shell
+# notes how often the kernel ended a process for its memory, which only the group itself knows.
 INSIDE = (
-    'options=$1; events=$2; shift 2; bwrap --args 9 -- "$@" 9<"$options"; status=$?; '
+    'exec 9<"$1"; rm "$1"; events=$2; shift 2; bwrap --args 9 -- "$@"; status=$?; '
     'cat "/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.events" >"$events"; exit $status'
 )
 
@@ -145,7 +146,7 @@ class Sandbox:
                 if with_heki and self.heki:
                     seen[f"{HEKI}/heki"] = self.heki
                 options = Path(scratch) / "options"
-                options.write_bytes("\0".join(_walls(work, mounts, seen, variables)).encode())
+                options.write_bytes(os.fsencode("\0".join(_walls(work, mounts, seen, variables))))
                 filled = [
                     *(*_memory(limits), "sh", "-c", INSIDE, "sh", str(options), str(events)),
                     *filled,
