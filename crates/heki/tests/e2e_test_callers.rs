@@ -193,6 +193,47 @@ def test_all() -> None:
 }
 
 #[test]
+fn names_outside_the_project_only_tests_reach_are_judged_without_them() {
+    let code = "\
+import os
+
+
+def _enter(stage: str) -> None:
+    os.environ[\"STAGE\"] = stage
+
+
+def _stage() -> str | None:
+    return os.environ.get(\"STAGE\")
+";
+    let tests = "\
+from shop.orders import _enter, _stage
+
+
+def test_stage() -> None:
+    _enter(\"new\")
+    assert _stage() == \"new\"
+";
+    let contract = "\
+[[write-owners]]
+targets = [\"os.environ\"]
+allowed-writers = [\"shop.settings.*\", \"<tests>\"]
+
+[[read-owners]]
+targets = [\"os.environ\"]
+allowed-readers = [\"shop.settings.*\", \"<tests>\"]
+";
+    judged_without_the_tests(
+        "test_callers_outside_names",
+        (contract, code, tests),
+        &[
+            "shop/orders.py:17 MUT201",
+            "shop/orders.py:17 MUT203",
+            "shop/orders.py:21 MUT203",
+        ],
+    );
+}
+
+#[test]
 fn reads_and_calls_only_tests_reach_are_judged_without_them() {
     let code = "\
 def label(order: Order) -> str:
