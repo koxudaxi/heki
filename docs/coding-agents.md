@@ -459,9 +459,9 @@ $ heki init --hook claude-code
 
 writes the script to `.claude/hooks/heki-stop.sh` and registers it in `.claude/settings.json`, whose
 other keys and hooks stay as they are. A second run changes nothing, and neither does the first when a
-command of the `Stop` list runs the script already. A project that has a heki
-configuration keeps it, and one that has none gets one
-([`heki init`](getting-started.md#set-up-a-repository-heki-init)). Commit both files, so that every
+command of the `Stop` list runs this script already, by its path in the project or below
+`$CLAUDE_PROJECT_DIR`. A project that has a heki configuration keeps it, and one that has none gets
+one ([`heki init`](getting-started.md#set-up-a-repository-heki-init)). Commit both files, so that every
 clone has the hook. From Windows, add the script with `git add --chmod=+x .claude/hooks/heki-stop.sh`,
 so that it can be run in the other clones.
 

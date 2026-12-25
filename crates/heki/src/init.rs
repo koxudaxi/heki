@@ -9,6 +9,7 @@
 //! a heki file only with `--force`. Exit codes: 0 written (or shown with `--dry-run`), 2 refused,
 //! or a file that cannot be read, analyzed, or written.
 
+mod places;
 mod stop_hook;
 mod workflow;
 
@@ -25,12 +26,13 @@ use anyhow::Result;
 use clap::ValueEnum;
 use heki_diagnostics::{
     BaselineVersion, Diagnostic, RatchetBaseline, Stylesheet, baseline_contracts, baseline_counts,
+    path_text,
 };
 use heki_env::discovery::configurations;
 use heki_env::{ConfigLayout, Docs, Problem, RequiresPython, RequiresPythonFit, Severity};
 use heki_rules::project::{
-    Facts, FileError, INLINE_SUPPRESSION, Indexed, Project, ProjectOptions, canonical, find_root,
-    rel_posix,
+    Facts, FileError, INLINE_SUPPRESSION, Indexed, Project, ProjectOptions, canonical,
+    canonical_allowing_missing, find_root, rel_posix,
 };
 use heki_rules::recommend::contracts::{ContractKind, MAX_BLOCKS_SHOWN};
 use heki_rules::recommend::import_walls::{self, ImportWalls, WallForm};
@@ -40,6 +42,7 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::{BufRead as _, IsTerminal as _, Write as _};
+use std::iter;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -128,6 +131,7 @@ pub(crate) fn run(args: &InitArgs) -> Result<ExitCode> {
     // The contracts `--agent` stands for are for a new configuration, and ask for none.
     let (keeps_configuration, args) = (only_adds(args), &with_agent(args));
     let plan = plan(args, keeps_configuration)?;
+    places::check(&plan)?;
     write(&plan, args.dry_run, args.color)?;
     summarize(&plan, args, &stderr_styles(args.color));
     finish(OutputFormat::Full, &plan.problems, ExitCode::SUCCESS)
@@ -168,8 +172,10 @@ struct Plan {
     texts: Vec<TextFile>,
     /// The script of the Stop hook, which has to be executable.
     script: Option<PathBuf>,
-    has_workflow: bool,
+    workflow: Option<PathBuf>,
     baseline: Option<NewBaseline>,
+    /// The baseline the configuration names, new or there already.
+    baseline_file: Option<PathBuf>,
     /// Where the skill is installed.
     skills: Vec<PathBuf>,
     advice: Option<Advice>,
@@ -193,8 +199,8 @@ struct Plan {
 }
 
 impl Plan {
-    /// Adds what `args` name beside the configuration, which `has_baseline` or not.
-    fn add_files(&mut self, args: &InitArgs, has_baseline: bool) -> Result<()> {
+    /// Adds what `args` name beside the configuration.
+    fn add_files(&mut self, args: &InitArgs) -> Result<()> {
         let agents = [SkillAgent::ClaudeCode, SkillAgent::Codex];
         for agent in agents.into_iter().filter(|a| args.skill.contains(a)) {
             let is_kept = !args.force && skill::is_current(&skill::below(&self.root, agent));
@@ -212,7 +218,7 @@ impl Plan {
             stop_hook::add(self, args.force)?;
         }
         if args.ci.is_some() {
-            workflow::add(self, has_baseline, args.force)?;
+            workflow::add(self, args.force)?;
         }
         Ok(())
     }
@@ -238,14 +244,19 @@ impl Plan {
 /// The files `args` add to the project at `root`, whose configuration `file` stays.
 fn additions(args: &InitArgs, root: PathBuf, file: &'static str) -> Result<Plan> {
     let path = root.join(file);
-    let has_baseline = (heki_env::HekiConfig::load_from_file(&path, &root)?.baseline).is_some();
+    let config = heki_env::HekiConfig::load_from_file(&path, &root)?;
+    let place = |file| canonical_allowing_missing(&root.join(file)).ok();
+    let baseline_file = config.baseline.and_then(place);
+    let there = baseline_file.clone().filter(|file| file.exists());
+    let kept = iter::once(path).chain(there);
     let mut plan = Plan {
+        kept: kept.map(|file| (file, "stays as it is")).collect(),
         root,
         file,
-        kept: vec![(path, "stays as it is")],
+        baseline_file,
         ..Plan::default()
     };
-    plan.add_files(args, has_baseline)?;
+    plan.add_files(args)?;
     Ok(plan)
 }
 
@@ -393,7 +404,8 @@ fn plan(args: &InitArgs, keeps_configuration: bool) -> Result<Plan> {
         }
     }
     added.problems.extend(failure::of_files(unread));
-    added.add_files(args, baseline.is_some())?;
+    added.baseline_file = baseline.as_ref().map(|it| it.path.clone());
+    added.add_files(args)?;
     let text = Config {
         baseline: baseline.is_some(),
         denies_comments,
@@ -501,11 +513,8 @@ fn recorded(
 fn write(plan: &Plan, dry_run: bool, color: ColorChoice) -> Result<()> {
     if dry_run {
         let styles = stdout_styles(color);
-        for f in &plan.texts {
-            if plan.script.as_ref() == Some(&f.path) {
-                std::io::stdout().write_all(&stop_hook::script_diff(f, &styles))?;
-                continue;
-            }
+        let is_script = |f: &&TextFile| plan.script.as_ref() == Some(&f.path);
+        for f in plan.texts.iter().filter(|f| !is_script(f)) {
             let old = f.old.as_deref().unwrap_or_default();
             print_diff(&shown_bytes(&f.path), old, &f.new, &styles)?;
         }
@@ -516,6 +525,10 @@ fn write(plan: &Plan, dry_run: bool, color: ColorChoice) -> Result<()> {
                 String::new()
             };
             print_diff(&shown_bytes(&baseline.path), &old, &baseline.text, &styles)?;
+        }
+        // Last: Git reads the header of a plain diff after a change of a mode as a part of that.
+        if let Some(script) = plan.texts.iter().find(is_script) {
+            std::io::stdout().write_all(&stop_hook::script_diff(script, &styles))?;
         }
         return Ok(());
     }
@@ -607,19 +620,15 @@ fn summarize(plan: &Plan, args: &InitArgs, styles: &Stylesheet) {
             args,
         ));
     }
-    let (top, folder) = workflow::repository(&plan.root);
-    let folder = if folder.is_empty() {
-        folder
-    } else {
-        folder + "/"
-    };
-    let mut owned = vec![format!("{folder}{}", plan.file)];
-    if plan.baseline.is_some() {
-        owned.push(format!("{folder}{BASELINE_FILE}"));
-    }
-    owned.extend((plan.script.as_ref()).map(|_| format!("{folder}.claude/")));
-    owned.extend(plan.has_workflow.then(|| ".github/workflows/".to_owned()));
-    let owned: Vec<&str> = owned.iter().map(String::as_str).collect();
+    let (top, _) = workflow::repository(&plan.root);
+    let from_top = |file: &Path, end: &str| Some(path_text(file.strip_prefix(&top).ok()?) + end);
+    let owned = [
+        from_top(&plan.root.join(plan.file), ""),
+        (plan.baseline_file.as_ref()).and_then(|file| from_top(file, "")),
+        (plan.script.as_ref()).and_then(|_| from_top(&plan.root.join(".claude"), "/")),
+        (plan.workflow.as_ref()).and_then(|file| from_top(file.parent()?, "/")),
+    ];
+    let owned: Vec<&str> = owned.iter().flatten().map(String::as_str).collect();
     lines.push(codeowners_line(&top, &owned));
     let notes = lines.iter().map(|line| styles.code_spans(line)).collect();
     let recorded = plan.baseline.as_ref().map_or_else(Vec::new, |baseline| {
@@ -740,28 +749,6 @@ fn write_text(path: &Path, text: &str, is_script: bool) -> Result<()> {
 
 fn read_text(path: &Path) -> Result<String> {
     Ok(std::fs::read_to_string(path).map_err(|e| FileError::unreadable(path, &e))?)
-}
-
-/// The file `rel` below `top`. No link on the way may lead out of `top`, where the file belongs to
-/// others, or to nothing.
-fn place(top: &Path, rel: &str) -> Result<PathBuf> {
-    let (path, inside) = (top.join(rel), canonical(top)?);
-    let leads_out = |at: &&Path| {
-        at.is_symlink() && !canonical(at).is_ok_and(|target| target.starts_with(&inside))
-    };
-    let mut below_top = path.ancestors().take_while(|at| *at != top);
-    let Some(link) = below_top.find(leads_out) else {
-        return Ok(path);
-    };
-    let target = shown_text(&canonical(link).or_else(|_| link.read_link())?);
-    let link = shown_text(link);
-    Err(Problem::new(format!(
-        "the link {link} leads to {target}, where `heki init` does not write"
-    ))
-    .at_file(&shown_path(&path))
-    .help("put a file or a folder of its own in place of the link")
-    .docs(Docs::Init)
-    .into())
 }
 
 /// `path` may be written only with `--force` when it is there already.
@@ -1493,7 +1480,7 @@ fn skill_destination(root: &Path, agent: SkillAgent, force: bool) -> Result<Path
 
 /// The agents' instruction files of the project that take the heki section, with their text:
 /// `AGENTS.md` and `CLAUDE.md`, without a `CLAUDE.md` that imports `AGENTS.md` (an `@AGENTS.md`
-/// line), whose agent reads the section there.
+/// line) or is a link to it, whose agent reads the section there.
 fn instruction_files(root: &Path) -> Result<Vec<(&'static str, String)>> {
     let mut files = Vec::new();
     for name in [AGENTS_MD, CLAUDE_MD] {
@@ -1502,8 +1489,11 @@ fn instruction_files(root: &Path) -> Result<Vec<(&'static str, String)>> {
             files.push((name, read_text(&path)?));
         }
     }
+    let place = |name: &str| canonical(&root.join(name)).ok();
     files.retain(|(name, text)| {
-        *name != CLAUDE_MD || !text.lines().any(|line| line.trim() == "@AGENTS.md")
+        *name != CLAUDE_MD
+            || place(name) != place(AGENTS_MD)
+                && !text.lines().any(|line| line.trim() == "@AGENTS.md")
     });
     Ok(files)
 }
@@ -1717,8 +1707,16 @@ fn codeowners_line(top: &Path, owned: &[&str]) -> String {
         );
     };
     let named = std::fs::read_to_string(&path).unwrap_or_default();
+    // A line that names an owner for the file, or for a folder it is in.
+    let covers = |file: &str, line: &str| {
+        let mut words = line.split_whitespace();
+        let pattern = words.next().unwrap_or_default().trim_matches('/');
+        let rest = file.strip_prefix(pattern);
+        let holds = rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+        words.next().is_some() && (holds || pattern.strip_prefix(file) == Some("heki.yml"))
+    };
     let missing: Vec<&str> = (owned.iter().copied())
-        .filter(|file| !named.contains(file))
+        .filter(|file| !named.lines().any(|line| covers(file, line)))
         .collect();
     if missing.is_empty() {
         return format!("{} gives {} an owner.", shown_text(&path), and(owned));

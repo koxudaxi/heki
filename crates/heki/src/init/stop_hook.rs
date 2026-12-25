@@ -1,7 +1,7 @@
 //! The Stop hook `heki init --hook claude-code` writes, the one of "A Stop hook for Claude Code" in
 //! `docs/coding-agents.md`: a script, and its entry in the settings of the project.
 
-use super::{Plan, TextFile, place, read_text, workflow};
+use super::{Plan, TextFile, read_text, workflow};
 use crate::check::{shown_bytes, shown_path, shown_text};
 use crate::since::git_output;
 use anyhow::Result;
@@ -36,10 +36,10 @@ pub(super) fn add(plan: &mut Plan, force: bool) -> Result<()> {
     let script = include_str!("../../templates/heki-stop.sh")
         .replace("{version}", env!("CARGO_PKG_VERSION"))
         .replace("{arguments}", &arguments);
-    let path = place(&plan.root, SCRIPT_FILE)?;
+    let path = plan.root.join(SCRIPT_FILE);
     plan.script = Some(path.clone());
     plan.add_file(path, script, force)?;
-    let path = place(&plan.root, SETTINGS_FILE)?;
+    let path = plan.root.join(SETTINGS_FILE);
     if !path.exists() {
         return plan.add_file(path, SETTINGS.to_owned(), force);
     }
@@ -56,12 +56,12 @@ pub(super) fn add(plan: &mut Plan, force: bool) -> Result<()> {
     Ok(())
 }
 
-/// The diff of the script `f`, with the header `git apply` takes the permission to run it from. Text
-/// that stays has no diff: Git would read the next file's header as a part of one on the mode alone.
+/// The diff of the script `f`, with the header `git apply` takes the permission to run it from,
+/// which is all of it when the text stays.
 pub(super) fn script_diff(f: &TextFile, styles: &Stylesheet) -> Vec<u8> {
     let old = f.old.as_deref().unwrap_or_default();
     let diff = unified_diff(&shown_bytes(&f.path), old, &f.new, styles);
-    if diff.is_empty() || heki_ast::may_run(&f.path) {
+    if heki_ast::may_run(&f.path) {
         return diff;
     }
     let (modes, replaced) = match f.old {
@@ -95,10 +95,16 @@ fn entry(level: usize) -> Vec<&'static str> {
     lines[level..lines.len() - level].to_vec()
 }
 
-/// Whether a word of the shell command `command` is a path of the script.
-fn runs_script(command: &str) -> bool {
-    let mut words = command.split(|c: char| c.is_whitespace() || "\"';&|()".contains(c));
-    words.any(|word| Path::new(word).ends_with(SCRIPT_FILE))
+/// Whether a word of the shell command `command` is the script of the project Claude Code is
+/// started in, and not the one of another folder.
+fn names_script(command: &str) -> bool {
+    let bare = command.replace(['"', '\''], "");
+    let mut words = bare.split(|c: char| c.is_whitespace() || ";&|()".contains(c));
+    words.any(|word| {
+        let folder = word.strip_suffix(SCRIPT_FILE);
+        let own = ["", "./", "$CLAUDE_PROJECT_DIR/", "${CLAUDE_PROJECT_DIR}/"];
+        folder.is_some_and(|folder| own.contains(&folder))
+    })
 }
 
 /// The settings `text` with the entry at the end of the innermost of `hooks.Stop`, `hooks` and
@@ -117,7 +123,7 @@ fn with_entry(text: &str) -> serde_json::Result<Option<String>> {
             .iter()
             .filter_map(|it| it["hooks"].as_array())
             .flatten();
-        if hooks.any(|hook| hook["command"].as_str().is_some_and(runs_script)) {
+        if hooks.any(|hook| hook["command"].as_str().is_some_and(names_script)) {
             return Ok(None);
         }
     }

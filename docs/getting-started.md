@@ -176,9 +176,11 @@ version of the skill, the workflow or the hook script) stops it with exit code 2
 `--force` is given. `--dry-run` prints the text files, the baseline included, as diffs and writes nothing, so `git apply` of its output
 does what the run would do, apart from the skill. In a project it sets up new, `heki check` passes
 afterwards. A project that had a configuration keeps it and the reports it had.
-The workflow, the hook script and `.claude/settings.json` are not written through a link that leads
-out of the project (for the workflow, out of the repository) or to nothing. The run then stops with
-exit code 2 before it writes anything, also with `--force`, and names the link and where it leads.
+No file is written through a link that leads out of the project or to nothing, nor through one that
+makes it the same file as another the run writes or keeps. The workflow is written through no link at
+all, since Git records no file behind one. The run then stops with exit code 2 before it writes
+anything, also with `--force`, and names the link and where it leads. A `CLAUDE.md` that is a link to
+`AGENTS.md` is fine: the section is written once.
 
 `--agent`, `--ci` and `--hook` also add their files to a project that has a heki configuration. It
 stays as it is, with its baseline, and nothing is analyzed: `heki init --ci github` in such a

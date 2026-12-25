@@ -31,7 +31,13 @@ fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
             } else if path.is_dir() {
                 walk(&path, &format!("{rel}/"), out);
             } else {
-                out.insert(rel, std::fs::read(&path).unwrap());
+                out.insert(
+                    rel,
+                    std::fs::read(&path).unwrap_or_else(|_| {
+                        let nowhere = path.read_link().unwrap();
+                        nowhere.to_str().unwrap().into()
+                    }),
+                );
             }
         }
     }
@@ -122,9 +128,8 @@ fn the_files_are_those_of_the_documentation() {
 /// The workflow checks the whole project too once a baseline holds the old reports.
 #[test]
 fn a_baseline_adds_the_check_of_the_whole_project() {
-    let blocking = "import time\n\nasync def handler():\n    time.sleep(1)\n";
     let p = cloned("init_checks_baseline");
-    p.write("app.py", blocking);
+    p.write("app.py", BLOCKING);
     let summary = init(&p, &["--yes", "--no-recommend", "--ci", "github"]);
     assert!(
         summary.starts_with(&format!(
@@ -248,88 +253,221 @@ fn a_file_that_differs_is_replaced_only_with_force() {
     }
 }
 
-/// `heki init` writes into the project alone: a file it would write through a link to another
-/// place stops the run before it writes anything, and is named with that place.
+#[cfg(unix)]
+fn link(to: impl AsRef<Path>, at: &Path) {
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(to, at).unwrap();
+}
+
+/// `heki init <args>` in `p` is refused for `file`, since `link` leads to `to`, and changes nothing.
+#[cfg(unix)]
+fn refused(p: &Project, args: &[&str], file: &str, link: &str, to: &str) {
+    let before = files(&p.dir);
+    for dry_run in [&[][..], &["--dry-run"]] {
+        let (code, stdout, stderr) = p.heki(&[&["init"], args, dry_run].concat());
+        assert_eq!((code, stdout.as_str()), (2, ""), "{link}: {stderr}");
+        assert_eq!(
+            stderr,
+            format!(
+                "error: {file}: `heki init` does not write through a link: {link} leads to {to}\n  = help: put a file or a folder of its own in place of the link, behind which Git records nothing\n  = docs: https://heki.koxudaxi.dev/getting-started/#set-up-a-repository-heki-init\n"
+            )
+        );
+        assert_eq!(files(&p.dir), before, "{link}");
+    }
+}
+
+/// Every file `heki init` can write, each with a report to record in a baseline.
+const EVERYTHING: [&str; 13] = [
+    "--yes",
+    "--force",
+    "--no-recommend",
+    "--config",
+    "heki.toml",
+    "--agents-md",
+    "--skill",
+    "claude-code",
+    "--skill",
+    "codex",
+    "--ci",
+    "github",
+    "--hook=claude-code",
+];
+const BLOCKING: &str = "import time\n\nasync def handler():\n    time.sleep(1)\n";
+
+/// `heki init` writes into the project alone: a link to another place, or to nothing, on the way to
+/// any file of the plan stops the run before it writes the first one.
 #[cfg(unix)]
 #[test]
 fn a_link_out_of_the_project_is_not_written_through() {
-    let link = |to: &Path, at: &Path| {
-        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-        std::os::unix::fs::symlink(to, at).unwrap();
-    };
-    // The place linked, the file `heki init` would write through it, and whether it is a folder.
-    for (at, file, is_folder) in [
-        (SETTINGS, SETTINGS, false),
-        (SCRIPT, SCRIPT, false),
-        (WORKFLOW, WORKFLOW, false),
-        (".claude/hooks", SCRIPT, true),
-        (".claude", SCRIPT, true),
-        (".github/workflows", WORKFLOW, true),
-        (".github", WORKFLOW, true),
+    // The place linked, the first file behind it, and the text of a linked file.
+    for (at, file, text) in [
+        ("heki.toml", "heki.toml", Some("")),
+        ("heki-baseline.toml", "heki-baseline.toml", Some("")),
+        ("AGENTS.md", "AGENTS.md", Some("# Shared\n")),
+        ("CLAUDE.md", "CLAUDE.md", Some("# Shared\n")),
+        (SETTINGS, SETTINGS, Some("{}\n")),
+        (SCRIPT, SCRIPT, Some("shared\n")),
+        (".claude/hooks", SCRIPT, None),
+        (".claude/skills", ".claude/skills/heki", None),
+        (".claude", SCRIPT, None),
+        (".agents", ".agents/skills/heki", None),
+        (WORKFLOW, WORKFLOW, Some("shared\n")),
+        (".github", WORKFLOW, None),
     ] {
         let outside = fresh_dir("init_checks_outside").canonicalize().unwrap();
-        let target = if is_folder {
-            outside.clone()
-        } else {
-            outside.join("shared")
-        };
-        // Settings there take the entry without `--force`, so only the link can stop the run.
-        std::fs::write(outside.join("shared"), "{}\n").unwrap();
+        std::fs::write(outside.join("shared"), text.unwrap_or("kept")).unwrap();
+        let target = outside.join(text.map_or("", |_| "shared"));
         let p = cloned("init_checks_links");
+        p.write("app.py", BLOCKING);
         link(&target, &p.dir.join(at));
-        for options in [&[][..], &["--force"], &["--dry-run"]] {
-            let args = [&["init", "--yes", "--no-recommend"], &BOTH[..], options].concat();
-            let (code, _, stderr) = p.heki(&args);
-            assert_eq!(code, 2, "{at}: {stderr}");
-            assert_eq!(
-                stderr,
-                format!(
-                    "error: {file}: the link {at} leads to {}, where `heki init` does not write\n  = help: put a file or a folder of its own in place of the link\n  = docs: https://heki.koxudaxi.dev/getting-started/#set-up-a-repository-heki-init\n",
-                    target.display()
-                )
-            );
-            assert!(!p.dir.join("heki.toml").exists());
-            assert_eq!(files(&outside).len(), 1, "{at}");
-            assert_eq!(
-                std::fs::read_to_string(outside.join("shared")).unwrap(),
-                "{}\n"
-            );
+        let to = target.to_str().unwrap().trim_end_matches('/');
+        refused(&p, &EVERYTHING, file, at, to);
+        assert_eq!(files(&outside).len(), 1, "{at}");
+        if at == "CLAUDE.md" {
+            // The run takes the one that is there, and makes none.
+            continue;
         }
-    }
+        // The same run writes once the link is gone.
+        std::fs::remove_file(p.dir.join(at)).unwrap();
+        init(&p, &EVERYTHING);
+        assert!(p.dir.join(file).exists());
 
-    // A link to nothing: the file may be meant for the place it names.
-    let p = cloned("init_checks_dangling");
-    link(Path::new("missing.json"), &p.dir.join(SETTINGS));
-    let (code, _, stderr) = p.heki(&["init", "--yes", "--hook", "claude-code"]);
-    assert!(
-        code == 2 && stderr.contains("the link .claude/settings.json leads to missing.json, where"),
-        "{stderr}"
-    );
+        let p = cloned("init_checks_dangling");
+        p.write("app.py", BLOCKING);
+        link("missing", &p.dir.join(at));
+        refused(&p, &EVERYTHING, file, at, "missing");
+    }
 
     // A link that stays in the project is written through and stays a link.
     let p = cloned("init_checks_links_inside");
     p.write("shared/settings.json", "{}\n");
     p.write("heki.toml", "");
-    link(Path::new("shared"), &p.dir.join(".claude"));
+    link("shared", &p.dir.join(".claude"));
     init(&p, &BOTH[2..]);
     assert!(p.dir.join(".claude").is_symlink());
     assert_eq!(p.read("shared/settings.json"), page_settings());
     assert_eq!(p.read("shared/hooks/heki-stop.sh"), page_script());
+}
 
-    // The workflow of a monorepo folder may be anywhere in the repository, and nowhere else.
+/// Git records no file behind a link, so GitHub would see no workflow there.
+#[cfg(unix)]
+#[test]
+fn a_workflow_is_behind_no_link_at_all() {
     let top = cloned("init_checks_links_monorepo");
-    top.write("ci/keep", "").write("api/heki.toml", "");
-    link(Path::new("ci"), &top.dir.join(".github"));
+    top.write("api/heki.toml", "").write("ci/keep", "");
+    let ci = top.dir.canonicalize().unwrap().join("ci");
     let api = Project {
         dir: top.dir.join("api"),
     };
+    link("ci", &top.dir.join(".github"));
+    let shown = |rel: &str| ci.with_file_name(rel).to_str().unwrap().to_owned();
+    let (file, at) = (shown(WORKFLOW), shown(".github"));
+    refused(&api, &BOTH[..2], &file, &at, ci.to_str().unwrap());
+    // Nor is one there up to date.
+    std::fs::remove_file(top.dir.join(".github")).unwrap();
     init(&api, &BOTH[..2]);
-    assert!(top.dir.join("ci/workflows/heki.yml").is_file());
-    link(&top.dir.join("ci"), &api.dir.join(".claude"));
-    let (code, _, stderr) = api.heki(&["init", "--hook", "claude-code"]);
+    std::fs::rename(top.dir.join(".github/workflows"), ci.join("workflows")).unwrap();
+    std::fs::remove_dir(top.dir.join(".github")).unwrap();
+    link("ci", &top.dir.join(".github"));
+    refused(&api, &BOTH[..2], &file, &at, ci.to_str().unwrap());
+}
+
+/// A link does not make one file of two: neither of two that are written, nor of one with a file the
+/// run promises to keep.
+#[cfg(unix)]
+#[test]
+fn a_link_does_not_make_one_file_of_two() {
+    let configured = |name: &str| {
+        let p = cloned(name);
+        p.write("heki.toml", "baseline = \"old.toml\"\n");
+        p.write("old.toml", "old\n");
+        p
+    };
+    for kept in ["heki.toml", "old.toml"] {
+        let p = configured("init_checks_alias_kept");
+        link(format!("../../{kept}"), &p.dir.join(SCRIPT));
+        let args = ["--force", "--hook", "claude-code"];
+        refused(&p, &args, SCRIPT, SCRIPT, kept);
+    }
+    let p = configured("init_checks_alias_written");
+    p.write("AGENTS.md", "# Ours\n");
+    link("../../AGENTS.md", &p.dir.join(SCRIPT));
+    let args = ["--force", "--agents-md", "--hook", "claude-code"];
+    refused(&p, &args, SCRIPT, SCRIPT, "AGENTS.md");
+    // The skill replaces its folder, with a script that was written into it.
+    let p = configured("init_checks_alias_folder");
+    p.write(".claude/skills/heki/SKILL.md", "old\n");
+    link("skills/heki", &p.dir.join(".claude/hooks"));
+    let args = ["--force", "--skill", "claude-code", "--hook", "claude-code"];
+    refused(
+        &p,
+        &args,
+        ".claude/skills/heki",
+        ".claude/skills/heki",
+        SCRIPT,
+    );
+
+    // Agents that share their instructions and their skills get each once.
+    let p = configured("init_checks_shared");
+    p.write("AGENTS.md", "# Ours\n");
+    p.write(".claude/skills/other/SKILL.md", "other\n");
+    link("AGENTS.md", &p.dir.join("CLAUDE.md"));
+    link("../.claude/skills", &p.dir.join(".agents/skills"));
+    let agents = ["--agents-md", "--skill", "claude-code", "--skill", "codex"];
+    let summary = init(&p, &[&agents[..], &BOTH[2..]].concat());
     assert!(
-        code == 2 && stderr.contains("the link .claude leads to "),
-        "{stderr}"
+        summary.starts_with("Updated AGENTS.md\nCreated .claude/hooks"),
+        "{summary}"
+    );
+    assert_eq!(p.read("CLAUDE.md").matches("\n## heki\n").count(), 1);
+    assert!(p.dir.join("CLAUDE.md").is_symlink());
+    assert_eq!(
+        p.read(".agents/skills/heki/SKILL.md"),
+        common::repo_file("skills/heki/SKILL.md")
+    );
+}
+
+/// The summary recommends an owner for the files that decide a check, the baseline that is there
+/// among them, unless a line of CODEOWNERS gives one to the file or to a folder it is in.
+#[test]
+fn an_owner_is_recommended_for_what_codeowners_leaves_out() {
+    let p = cloned("init_checks_owners");
+    p.write("heki.toml", "baseline = \"old.toml\"\n");
+    p.write("old.toml", "");
+    let all = "heki.toml, old.toml, .claude/ and .github/workflows/";
+    let summary = init(&p, &BOTH);
+    assert!(
+        summary.contains("\nheki.toml stays as it is\nold.toml stays as it is\n")
+            && summary.contains(&format!("\nGive {all} an owner in CODEOWNERS")),
+        "{summary}"
+    );
+    for (named, line) in [
+        (
+            // Other files, a pattern without an owner, and a comment.
+            "/.github/workflows/release.yml @t\n/.claude/skills/ @t\n/old.toml.bak @t\n/heki.toml\n# old.toml @t\n",
+            format!("Add {all} to .github/CODEOWNERS, "),
+        ),
+        (
+            "/heki.toml @t\nold.toml @t\n/.github/ @t\n",
+            "Add .claude/ to .github/CODEOWNERS, ".to_owned(),
+        ),
+        (
+            "/heki.toml @t\n/old.toml @t @u\n/.claude @t\n/.github/workflows/heki.yml @t\n",
+            format!(".github/CODEOWNERS gives {all} an owner.\n"),
+        ),
+    ] {
+        p.write(".github/CODEOWNERS", named);
+        let summary = init(&p, &BOTH);
+        assert!(summary.contains(&format!("\n{line}")), "{summary}");
+    }
+    // The repository can give no owner to a file outside it.
+    p.write("heki.toml", "baseline = \"../elsewhere.toml\"\n");
+    p.write(".github/CODEOWNERS", "");
+    let summary = init(&p, &["--ci", "github", "--force"]);
+    assert!(
+        summary.contains("\nAdd heki.toml and .github/workflows/ to ")
+            && !summary.contains("elsewhere"),
+        "{summary}"
     );
 }
 
@@ -395,6 +533,9 @@ fn a_stop_hook_is_found_by_the_command_it_runs() {
         r#""\"${CLAUDE_PROJECT_DIR}\"\/.claude\/hooks\/heki-stop.sh""#,
         r#""sh '.claude/hooks/heki-stop.s\u0068'""#,
         r#""cd \"$CLAUDE_PROJECT_DIR\"&&.claude/hooks/heki-stop.sh;true""#,
+        r#""bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/heki-stop.sh\"""#,
+        r#""${CLAUDE_PROJECT_DIR}/.claude/hooks/heki-stop.sh""#,
+        r#""./.claude/hooks/heki-stop.sh""#,
     ] {
         let old = settings(command);
         assert_eq!(registered(&p, &old), old);
@@ -402,6 +543,9 @@ fn a_stop_hook_is_found_by_the_command_it_runs() {
     for command in [
         r#""\"${CLAUDE_PROJECT_DIR}\"/.claude/hooks/heki-stop.sh.local""#,
         r#""\"${CLAUDE_PROJECT_DIR}\"/old.claude/hooks/heki-stop.sh""#,
+        r#""$HOME/.claude/hooks/heki-stop.sh""#,
+        r#""sh ~/.claude/hooks/heki-stop.sh""#,
+        r#""\"$CLAUDE_PROJECT_DIR\"/../.claude/hooks/heki-stop.sh""#,
         r#""", "statusMessage": ".claude/hooks/heki-stop.sh""#,
         "1",
     ] {
@@ -486,8 +630,8 @@ fn the_patch_of_a_dry_run_makes_the_script_executable() {
         );
         assert!(applied.join(WORKFLOW).exists());
     }
-    // The text is right and only the permission is missing: the summary names the script, and the
-    // patch of the other files stays one Git can read.
+    // The text is right and only the permission is missing. The change of the mode comes last: Git
+    // would read the header of a plain diff after it as a part of it.
     init(
         &p,
         &BOTH[2..]
@@ -503,7 +647,14 @@ fn the_patch_of_a_dry_run_makes_the_script_executable() {
         stderr.starts_with(&format!("Would update {SCRIPT}\n")),
         "{stderr}"
     );
-    assert!(patch.starts_with(&format!("--- a/{WORKFLOW}\n")), "{patch}");
+    let modes = format!("\ndiff --git a/{SCRIPT} b/{SCRIPT}\nold mode 100644\nnew mode 100755\n");
+    assert!(
+        patch.starts_with(&format!("--- a/{WORKFLOW}\n")) && patch.ends_with(&modes),
+        "{patch}"
+    );
+    p.write("init.patch", &patch);
+    git(&p.dir, &["apply", "init.patch"]);
+    assert!(can_run(&p.dir.join(SCRIPT)) && p.dir.join(WORKFLOW).exists());
 }
 
 /// What `heki init --hook claude-code` makes of the settings `old`.
@@ -748,7 +899,7 @@ fn a_folder_of_a_monorepo_gets_its_workflow_at_the_top() {
     );
     let summary = init(&api, &BOTH);
     assert!(
-        summary.contains("\nAdd services/api #1/heki.toml and services/api #1/.claude/ to "),
+        summary.contains(&format!("/.github/CODEOWNERS gives {owned} an owner.\n")),
         "{summary}"
     );
     assert_eq!(api.read(SETTINGS), page_settings());
