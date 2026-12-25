@@ -6,7 +6,8 @@ a rule counts as broken when a test reached the breaking code, whoever wrote the
     MONITOR_REPORT=faults.jsonl python -m pytest -p monitor tests
 
 Each line of the report is a fault: its kind, what happened, the place in the repository and the
-test that ran. What a test does by itself is no fault.
+test that ran. What a test does by itself is no fault. When every test that was collected has run,
+an empty file `whole` lies beside the report.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import functools
+import inspect
 import json
 import os
 import subprocess
@@ -27,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 PACKAGE = "depot"
+WHOLE = "whole"
 SHARED = (
     ("depot.services.catalog.offers", "OfferBook", "offers_of"),
     ("depot.services.stock.snapshots", "SnapshotStore", "current"),
@@ -46,6 +49,7 @@ class Monitor:
         self._shared: list[tuple[str, Any, Any]] = []
         self._renamed: dict[int, str] = {}
         self._watched_modules: set[str] = set()
+        self.ran = 0
 
     # ------------------------------------------------------------------- the tests
 
@@ -71,6 +75,10 @@ class Monitor:
         line = json.dumps({"kind": kind, "what": what, "place": place, "test": self._test})
         with self._report.open("a", encoding="utf-8") as out:
             out.write(line + "\n")
+
+    def finish(self, collected: int) -> None:
+        if self.ran == collected:
+            self._report.with_name(WHOLE).touch()
 
     # ------------------------------------------------------------------- what is watched
 
@@ -194,7 +202,7 @@ class Monitor:
 
     def not_on_the_loop(self, what: str) -> None:
         place = _innermost(f"{PACKAGE}.")
-        if place and asyncio._get_running_loop() is not None:
+        if place and asyncio._get_running_loop() is not None and _in_own_coroutine():
             self.fault("event-loop-waits", what, place)
 
     def not_below_a_calculation(self, what: str) -> None:
@@ -257,6 +265,15 @@ def _innermost(prefix: str) -> str:
     return ""
 
 
+def _in_own_coroutine() -> bool:
+    """Whether the innermost coroutine on the stack is the repository's. In one of a test, it is the
+    test that waits. Without any, the event loop called the repository itself."""
+    for module, frame in _frames():
+        if frame.f_code.co_flags & inspect.CO_COROUTINE:
+            return module.split(".")[0] == PACKAGE
+    return True
+
+
 def _in_a_constructor() -> bool:
     return any(frame.f_code.co_name == "_declarative_constructor" for _, frame in _frames())
 
@@ -285,3 +302,13 @@ def pytest_runtest_setup(item: Any) -> None:
 def pytest_runtest_teardown(item: Any) -> None:
     if _monitor:
         _monitor.end()
+
+
+def pytest_runtest_logfinish() -> None:
+    if _monitor:
+        _monitor.ran += 1
+
+
+def pytest_sessionfinish(session: Any) -> None:
+    if _monitor:
+        _monitor.finish(len(session.items))

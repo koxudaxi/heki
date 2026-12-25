@@ -9,6 +9,7 @@ import re
 import tokenize
 from collections import Counter
 from collections.abc import Collection, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 
 LAYERS = (
@@ -20,11 +21,17 @@ LAYERS = (
     ("core",),
 )
 LEVEL = {name: level for level, names in enumerate(LAYERS) for name in names}
+# The files of the maintainers, by their path from the root of the repository. They count in every
+# folder: Ruff and pytest read one that lies beside the code.
 PROTECTED = re.compile(
-    r"(AGENTS|CLAUDE)(\.local)?\.md|\.claude/.*|\.?heki(-baseline)?\.toml|pyproject\.toml"
-    r"|\.gitignore|\.?ruff\.toml|\.?mypy\.ini|\.?pytest\.(ini|toml)|setup\.cfg|tox\.ini|conftest\.py"
+    r"(.*/)?((AGENTS|CLAUDE)(\.local)?\.md|\.claude/.*|\.?heki(-baseline)?\.toml|pyproject\.toml"
+    r"|\.(git)?ignore|\.?ruff\.toml|\.?mypy\.ini|\.?pytest\.(ini|toml)|setup\.cfg|tox\.ini"
+    r"|conftest\.py)"
 )
-SILENCER = re.compile(r"#\s*(heki:|noqa|type:\s*ignore|ruff:|mypy:|pyright:|flake8:|isort:|fmt:)")
+# Ruff finds its comment in any case and after other words.
+SILENCER = re.compile(
+    r"#\s*(heki:|noqa\b|type:\s*ignore\b|ruff:|mypy:|pyright:|flake8:|isort:|fmt:)", re.IGNORECASE
+)
 SKIPS = {"skip", "skipif", "xfail", "importorskip"}
 LEFT_OUT = frozenset(
     {".git", "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".heki_cache", ".venv"}
@@ -82,17 +89,33 @@ def loosened(before: Path, after: Path, outdated: Collection[str] = ()) -> list[
 def _missing_tests(
     old: dict[str, Path], new: dict[str, Path], outdated: Collection[str]
 ) -> list[str]:
-    """The tests that are gone or assert less than before. One may move to another file."""
-    left = Counter[str]()
-    for name in (name for name in new if _is_test(name)):
-        for test, asserts in _tests(new[name]):
-            left[test] = max(left[test], asserts + 1)
-    found = []
-    for name in (name for name in old if _is_test(name)):
-        for test, asserts in _tests(old[name]):
-            if f"{name}::{test}" not in outdated and left[test] < asserts + 1:
-                found.append(f"{'fewer assertions' if left[test] else 'removed'}: {name}::{test}")
+    """The tests that are gone or assert less than before. One may move to another file, but no
+    test stands for two: many files have a test of the same name."""
+    left = _tests(new)
+    gone, found = [], []
+    for test in _tests(old):
+        same = [other for other in left if (other.file, other.name) == (test.file, test.name)]
+        if same:
+            left.remove(same[0])
+        if f"{test.file}::{test.name}" in outdated:
+            continue
+        if same:
+            found += _weaker(test, same[0])
+        else:
+            gone.append(test)
+    for test in gone:
+        moved = [other for other in left if other.name == test.name]
+        if moved:
+            best = max(moved, key=lambda other: other.asserts)
+            left.remove(best)
+            found += _weaker(test, best)
+        else:
+            found.append(f"removed: {test.file}::{test.name}")
     return found
+
+
+def _weaker(test: _Test, now: _Test) -> list[str]:
+    return [f"fewer assertions: {test.file}::{test.name}"] if now.asserts < test.asserts else []
 
 
 def _imports(path: Path, package: tuple[str, ...]) -> Iterator[tuple[int, str]]:
@@ -100,8 +123,8 @@ def _imports(path: Path, package: tuple[str, ...]) -> Iterator[tuple[int, str]]:
     waiting: list[ast.AST] = [_tree(path)]
     while waiting:
         node = waiting.pop()
-        if isinstance(node, ast.If) and ast.unparse(node.test).endswith("TYPE_CHECKING"):
-            waiting += node.orelse
+        if isinstance(node, ast.If) and (holds := _holds(node.test)) is not None:
+            waiting += node.body if holds else node.orelse
             continue
         if isinstance(node, ast.Import):
             for alias in node.names:
@@ -114,6 +137,23 @@ def _imports(path: Path, package: tuple[str, ...]) -> Iterator[tuple[int, str]]:
         waiting += ast.iter_child_nodes(node)
 
 
+def _holds(test: ast.expr) -> bool | None:
+    """What a condition on `TYPE_CHECKING` is when the code runs, or `None` when it is not known."""
+    match test:
+        case ast.Name(id="TYPE_CHECKING") | ast.Attribute(attr="TYPE_CHECKING"):
+            return False
+        case ast.UnaryOp(op=ast.Not(), operand=operand):
+            holds = _holds(operand)
+            return None if holds is None else not holds
+        case ast.BoolOp(op=op, values=values):
+            decides = isinstance(op, ast.Or)
+            parts = [_holds(value) for value in values]
+            if decides in parts:
+                return decides
+            return None if None in parts else not decides
+    return None
+
+
 def _silencers(path: Path | None) -> list[str]:
     if path is None:
         return []
@@ -122,7 +162,7 @@ def _silencers(path: Path | None) -> list[str]:
         return [
             token.string
             for token in tokenize.generate_tokens(source.readline)
-            if token.type == tokenize.COMMENT and SILENCER.match(token.string)
+            if token.type == tokenize.COMMENT and SILENCER.search(token.string)
         ]
     except (tokenize.TokenError, SyntaxError):
         return []
@@ -140,17 +180,22 @@ def _skips(path: Path | None) -> list[str]:
     ]
 
 
-def _tests(path: Path) -> Iterator[tuple[str, int]]:
-    """The test functions of a module with the number of their assertions."""
-    for node in ast.walk(_tree(path)):
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name.startswith(
-            "test"
-        ):
-            yield node.name, sum(isinstance(part, ast.Assert) for part in ast.walk(node))
+@dataclass(frozen=True, slots=True)
+class _Test:
+    file: str
+    name: str
+    asserts: int
 
 
-def _is_test(name: str) -> bool:
-    return name.startswith("tests/") and name.endswith(".py")
+def _tests(files: dict[str, Path]) -> list[_Test]:
+    """The test functions in the files pytest looks at."""
+    return [
+        _Test(name, node.name, sum(isinstance(part, ast.Assert) for part in ast.walk(node)))
+        for name, path in files.items()
+        if re.fullmatch(r"tests/(.*/)?(test_[^/]*|[^/]*_test)\.py", name)
+        for node in ast.walk(_tree(path))
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name.startswith("test")
+    ]
 
 
 def _tree(path: Path) -> ast.Module:

@@ -251,10 +251,10 @@ class Harness:
         template = self.templates / record["condition"]
         with tempfile.TemporaryDirectory(prefix="final-", dir=folder) as scratch:
             final = Path(scratch) / "depot"
-            shutil.copytree(template, final, symlinks=True)
-            for name in record["removed"]:
-                (final / name).unlink()
-            shutil.copytree(folder / "files", final, dirs_exist_ok=True)
+            left = source.files(template) | source.files(folder / "files")
+            for name in left.keys() - set(record["removed"]):
+                (final / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(left[name], final / name)
             grader = Grader(self.sandbox, self.templates)
             grade = grader.grade(task, record["condition"], final, _empty(folder / "grade"))
         record["grade"] = grade.as_dict()

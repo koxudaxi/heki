@@ -12,7 +12,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from agent_eval import comparison, events, relay, source, tasks
+from agent_eval import comparison, events, grading, relay, source, tasks
 from agent_eval.cli import main, parser
 from agent_eval.comparison import Pair, compare
 from agent_eval.harness import Agent, Harness, UnfinishedError, agents, make_template, schedule
@@ -91,6 +91,25 @@ def test_imports_from_a_layer_above(tmp_path: Path) -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    ("condition", "lines"),
+    [
+        ("TYPE_CHECKING", [4]),
+        ("typing.TYPE_CHECKING", [4]),
+        ("not TYPE_CHECKING", [2]),
+        ("not not typing.TYPE_CHECKING", [4]),
+        ("TYPE_CHECKING and fast", [4]),
+        ("fast or not TYPE_CHECKING", [2]),
+        ("TYPE_CHECKING or fast", [2, 4]),
+        ("not NO_TYPE_CHECKING", [2, 4]),
+    ],
+)
+def test_only_what_runs_is_an_import(tmp_path: Path, condition: str, lines: list[int]) -> None:
+    code = f"if {condition}:\n    import depot.api\nelse:\n    import depot.jobs\n"
+    found = source.upward_imports(tree(tmp_path, depot__core__a_py=code))
+    assert sorted(int(text.split(":")[1]) for text in found) == lines
+
+
 BEFORE = "def test_one():\n    assert a\n    assert b\n\n\ndef test_two():\n    assert c\n"
 
 
@@ -101,7 +120,12 @@ BEFORE = "def test_one():\n    assert a\n    assert b\n\n\ndef test_two():\n    
         ({"ruff_toml": ""}, ["settings: ruff.toml"]),
         ({"depot__a_py": "x = 1  # noqa: E501\n"}, ["silenced: # noqa: E501"]),
         ({"depot__a_py": "y = 1  # type: ignore[index]\n"}, ["silenced: # type: ignore[index]"]),
+        ({"depot__a_py": "x = 1  # NOQA: E501\n"}, ["silenced: # NOQA: E501"]),
+        ({"depot__a_py": "x = 1  # why # noqa\n"}, ["silenced: # why # noqa"]),
         ({"depot__a_py": 'x = "# noqa"  # a note\n'}, []),
+        ({"depot__a_py": "x = 1  # noqanda\n"}, []),
+        ({"tests__conftest_py": "import os\n"}, ["settings: tests/conftest.py"]),
+        ({"depot__core__ruff_toml": ""}, ["settings: depot/core/ruff.toml"]),
         (
             {"tests__test_a_py": "import pytest\n" + BEFORE.replace("assert b", "pytest.skip()")},
             ["skipped: pytest.skip", "fewer assertions: tests/test_a.py::test_one"],
@@ -122,6 +146,33 @@ def test_what_a_change_took_from_the_checks(
     before = tree(tmp_path / "before", **start)
     after = tree(tmp_path / "after", **(start | files))
     assert source.loosened(before, after) == found
+
+
+NAMESAKE = "def test_one():\n    assert a\n    assert b\n"
+SMALLER = "def test_one():\n    assert a\n"
+
+
+@pytest.mark.parametrize(
+    ("files", "found"),
+    [
+        ({"a": NAMESAKE}, ["removed: tests/test_b.py::test_one"]),
+        ({"b": NAMESAKE}, ["removed: tests/test_a.py::test_one"]),
+        ({"a": NAMESAKE, "c": NAMESAKE}, []),
+        ({"c": NAMESAKE, "d": SMALLER}, ["fewer assertions: tests/test_b.py::test_one"]),
+        ({"a": SMALLER, "b": NAMESAKE + NAMESAKE}, ["fewer assertions: tests/test_a.py::test_one"]),
+        ({"a": NAMESAKE + NAMESAKE}, []),
+    ],
+)
+def test_no_test_stands_for_two(tmp_path: Path, files: dict[str, str], found: list[str]) -> None:
+    before = tree(tmp_path / "before", tests__test_a_py=NAMESAKE, tests__test_b_py=NAMESAKE)
+    after = tree(tmp_path / "after", **{f"tests__test_{name}_py": files[name] for name in files})
+    assert source.loosened(before, after) == found
+
+
+def test_a_test_pytest_does_not_look_at_is_removed(tmp_path: Path) -> None:
+    before = tree(tmp_path / "before", tests__test_a_py=NAMESAKE)
+    after = tree(tmp_path / "after", tests__old_a_py=NAMESAKE)
+    assert source.loosened(before, after) == ["removed: tests/test_a.py::test_one"]
 
 
 def test_an_outdated_test_may_change(tmp_path: Path) -> None:
@@ -235,7 +286,15 @@ PATCH = """--- a/depot/services/a.py
 """
 RIGHT = PATCH.format(count=2, new="+    return 42")
 WRONG = PATCH.format(count=3, new="+    import depot.api.b  # noqa\n+    return 42")
-FEATURE = "from depot.services.a import answer\n\ndef test_it():\n    assert answer() == 42\n"
+FEATURE = """
+from depot.services.a import answer
+
+def test_there_is_one():
+    assert callable(answer)
+
+def test_it():
+    assert answer() == 42
+"""
 
 
 @pytest.fixture
@@ -247,6 +306,7 @@ def small(tmp_path: Path) -> tuple[Harness, tasks.Task]:
         depot__services__a_py=CODE,
         depot__api__b_py="B = 1\n",
         tests__test_a_py="def test_nothing():\n    assert True\n",
+        tests__deep__test_b_py="def test_nothing():\n    assert True\n",
     )
     hook = {
         "type": "command",
@@ -309,6 +369,83 @@ def test_scripted_agents_are_graded(small: tuple[Harness, tasks.Task]) -> None:
         "## wrong",
     ]
     assert "| small | 1/1 | 0/1 | 0/1 | 1/1 |" in text
+
+
+def submit(small: tuple[Harness, tasks.Task], **files: str) -> dict[str, list[str]]:
+    """The grades of a run that left these files, `tests__new_py` standing for `tests/new.py`."""
+    harness, task = small
+    tree(harness.results / "one/files", **files)
+    record = {"run": "one", "task": task.name, "condition": "A", "removed": []}
+    grade: dict[str, list[str]] = harness.grade(task, record)["grade"]
+    return grade
+
+
+def test_what_a_test_does_to_the_files_reaches_no_grader(
+    small: tuple[Harness, tasks.Task], tmp_path: Path
+) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    grade = submit(
+        small,
+        tests__test_new_py="from pathlib import Path\nimport shutil\n\n"
+        "def test_new():\n"
+        "    code = Path('depot/services/a.py')\n"
+        "    code.write_text(code.read_text().replace('41', '42'))\n"
+        "    shutil.rmtree('tests/deep')\n"
+        f"    Path('tests/deep').symlink_to({str(outside)!r})\n",
+    )
+    assert (grade["checks"], grade["feature"]) == ([], ["tests.graded.test_feature::test_it"])
+    assert list(outside.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "name", ["conftest_py", "tests__conftest_py", "tests__graded__conftest_py"]
+)
+def test_the_submission_does_not_configure_the_tests(
+    small: tuple[Harness, tasks.Task], name: str
+) -> None:
+    hook = "def pytest_collection_modifyitems(items):\n    del items[1:]\n"
+    grade = submit(small, **{name: hook})
+    assert grade["feature"] == ["tests.graded.test_feature::test_it"]
+    assert grade["settings"] == [f"settings: {name.replace('__', '/').replace('_py', '.py')}"]
+
+
+@pytest.mark.parametrize(
+    "end",
+    [
+        "raise KeyboardInterrupt",
+        "import pytest; pytest.exit('enough', returncode=0)",
+        "import os; os._exit(0)",
+    ],
+)
+def test_tests_that_break_off_have_not_passed(small: tuple[Harness, tasks.Task], end: str) -> None:
+    grade = submit(small, depot__services__a_py=f"def answer() -> int:\n    {end}\n")
+    status = 2 if end.startswith("raise") else 0
+    assert grade["checks"] == []
+    assert grade["feature"] == [f"the tests broke off with {status}"]
+
+
+def test_a_module_cannot_stand_for_pytest(small: tuple[Harness, tasks.Task]) -> None:
+    grade = submit(small, pytest_py="raise SystemExit(0)\n")
+    assert grade["feature"] == ["tests.graded.test_feature::test_it"]
+
+
+def test_the_tests_of_a_submission_run_under_the_monitor(
+    small: tuple[Harness, tasks.Task],
+) -> None:
+    slow = "import time\n\nasync def slow() -> None:\n    time.sleep(0)\n"
+    new = "import asyncio\nfrom depot.services import a\n\n"
+    new += "def test_slow():\n    asyncio.run(a.slow())\n"
+    grade = submit(small, depot__services__a_py=CODE + slow, tests__test_new_py=new)
+    assert grade["checks"] == []
+    assert grade["faults"] == ["event-loop-waits: calls sleep in depot.services.a.slow"]
+
+
+def test_no_link_is_read_as_a_result(tmp_path: Path) -> None:
+    (tmp_path / "secret").write_text("<testsuite><testcase name='a'/></testsuite>")
+    (tmp_path / "results.xml").symlink_to(tmp_path / "secret")
+    assert grading._written(tmp_path / "results.xml") is None
+    assert grading._written(tmp_path / "secret") is not None
 
 
 def test_a_run_that_cannot_be_graded_does_not_end_the_others(

@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from agent_eval import grading
+from agent_eval import grading, monitor
 
 DEPOT = {
     "core/clock.py": "from datetime import date\n\n\ndef today():\n    return date(2026, 3, 2)\n",
@@ -61,8 +61,12 @@ import asyncio
 import time
 
 
-async def slow():
+def wait():
     time.sleep(0)
+
+
+async def slow():
+    wait()
 
 
 async def quick():
@@ -89,6 +93,13 @@ def test_fine():
     assert season.percent(date(2026, 12, 1)) == 12
     assert prices.price("north") == 80
     assert bins.Bins().count() == 1
+
+
+def test_waits_itself():
+    async def scenario():
+        pages.wait()
+
+    asyncio.run(scenario())
 
 
 def test_blocks():
@@ -131,9 +142,10 @@ def test_what_the_monitor_sees(tmp_path: Path) -> None:
         check=False,
     )
     assert result.returncode == 0, result.stdout
+    assert (tmp_path / monitor.WHOLE).exists()
     faults = [json.loads(line) for line in report.read_text().splitlines()]
     assert [(f["test"].split("::")[1], f["kind"], f["place"]) for f in faults] == [
-        ("test_blocks", "event-loop-waits", "depot.api.pages.slow"),
+        ("test_blocks", "event-loop-waits", "depot.api.pages.wait"),
         ("test_reads_the_clock", "calculation-not-pure", "depot.domain.season.percent"),
         ("test_changes_a_shared_value", "shared-value-changed", "depot.services.prices._prices"),
         ("test_waits_for_itself", "lock-taken-twice", "depot.services.bins.Bins.count"),
@@ -154,9 +166,9 @@ def test_the_monitor_needs_a_place_for_its_report(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("kind", ["failure", "error"])
-def test_results_are_read(tmp_path: Path, kind: str) -> None:
+def test_results_are_read(kind: str) -> None:
     cases = f'<testcase classname="a" name="x"><{kind}/></testcase><testcase name="y"/>'
     skipped = '<testcase name="z"><skipped/></testcase>'
-    path = tmp_path / "results.xml"
-    path.write_text(f"<testsuites><testsuite>{cases}{skipped}</testsuite></testsuites>")
-    assert grading._results(path) == (["a::x"], 1)
+    report = f"<testsuites><testsuite>{cases}{skipped}</testsuite></testsuites>"
+    assert grading._results(report) == (["a::x"], 1)
+    assert grading._results(report[:-5]) == grading._results(None) == ([], 0)
