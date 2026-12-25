@@ -35,8 +35,10 @@ jobs:
   changes:
     name: changed files
     # Which jobs a pull request needs, by the files it changes (`class`):
-    # - `changelog`: CHANGELOG.md alone. No job below reads it but the release scripts' tests, and
-    #   the docs workflow builds the changelog page.
+    # - `scripts`: files no job below reads but the release scripts' tests (`SCRIPTS`): scripts no
+    #   build, test, or gate of heki uses, their tests, and CHANGELOG.md. The docs workflow builds
+    #   the changelog page and checks the text of every file on every pull request.
+    #   `test_ci_workflow.py` checks that nothing else names one of the scripts.
     # - `docs`: documentation alone (`DOCS`, CHANGELOG.md included). Only the docs workflow
     #   (`build_docs.py --check`, `build_llms_txt.py --check`, the site), the release scripts'
     #   tests (the version pins of the pages), and the tests of the `docs-tests` job read these
@@ -72,6 +74,19 @@ jobs:
             \.github/CONTRIBUTING\.md
             \.github/pull_request_template\.md
             \.github/ISSUE_TEMPLATE/.*
+          SCRIPTS: |-
+            CHANGELOG\.md
+            scripts/agent_eval/.*
+            scripts/bench_check\.py
+            scripts/prepare_release_draft_analysis\.py
+            scripts/prepare_release_draft_artifacts\.py
+            scripts/release_check\.py
+            scripts/release_draft_common\.py
+            scripts/report_release_analysis_failure\.py
+            scripts/resolve_release_draft_pr\.py
+            scripts/tests/.*
+            scripts/update_release_draft\.py
+            scripts/validate_release_draft_analysis\.py
         # `--no-renames`: a file moved from the code into `docs/` lists its old path too.
         # Here-strings, not pipes: with `pipefail`, `grep -q` closing a pipe early fails the
         # writer, and `!` turns that failure into a match.
@@ -82,9 +97,9 @@ jobs:
             echo "$files"
             if [ -z "$files" ]; then
               :
-            elif ! grep -qvxF CHANGELOG.md <<< "$files"; then
-              class=changelog
-            elif ! grep -qvxE -f <(printf '%s\n' "$DOCS") <<< "$files" && ! grep -q '^docs/schemas/' <<< "$files"; then
+            elif ! grep -qvxE -f <(printf '%s\n' "$SCRIPTS") <<< "$files"; then
+              class=scripts
+            elif ! grep -qvxE -f <(printf '%s\n' "$DOCS" "$SCRIPTS") <<< "$files" && ! grep -q '^docs/schemas/' <<< "$files"; then
               class=docs
             fi
           fi

@@ -132,7 +132,22 @@ def test_any_other_file_is_code(
 @pytest.mark.parametrize(
     ("paths", "expected"),
     [
-        pytest.param(["CHANGELOG.md"], "changelog", id="changelog alone"),
+        pytest.param(["CHANGELOG.md"], "scripts", id="changelog alone"),
+        pytest.param(
+            [
+                "CHANGELOG.md",
+                "scripts/agent_eval/cli.py",
+                "scripts/agent_eval/agents.toml",
+                "scripts/tests/test_agent_eval_tasks.py",
+                "scripts/release_check.py",
+            ],
+            "scripts",
+            id="scripts no build or check reads",
+        ),
+        pytest.param(["scripts/agent_eval/cli.py", "docs/development.md"], "docs", id="scripts and docs"),
+        pytest.param(["scripts/agent_eval/cli.py", "docs/schemas/check.json"], "code", id="scripts and a schema"),
+        pytest.param(["scripts/agent_eval/cli.py", "scripts/check_memory.py"], "code", id="a script a gate runs"),
+        pytest.param(["scripts/agent_eval.py"], "code", id="a script beside the listed ones"),
         pytest.param(
             ["CHANGELOG.md", "docs/index.md", "README.md"], "docs", id="changelog and docs"
         ),
@@ -252,10 +267,10 @@ def test_the_gate(workflow: dict[str, Any]) -> None:
     assert run_gate(workflow, stack, stack_full=True, change="docs") == 1
     assert run_gate(workflow, docs | {"coverage-test"}, stack_full=True, change="docs") == 1
 
-    assert run_gate(workflow, stack, stack_full=True, change="changelog") == 0
-    assert run_gate(workflow, docs, stack_full=True, change="changelog") == 1
+    assert run_gate(workflow, stack, stack_full=True, change="scripts") == 0
+    assert run_gate(workflow, docs, stack_full=True, change="scripts") == 1
 
-    for change in ("code", "docs", "changelog"):
+    for change in ("code", "docs", "scripts"):
         assert run_gate(workflow, always, stack_full=False, change=change) == 0
         assert run_gate(workflow, stack, stack_full=False, change=change) == 1
 
@@ -465,6 +480,69 @@ def test_a_documentation_change_keeps_the_heki_cache_keys(
             if any(regex.fullmatch(path) for regex in documentation) and matches(path, patterns)
         }
         assert hashed == {"CHANGELOG.md"}
+
+
+def class_patterns(workflow: dict[str, Any], name: str) -> list[re.Pattern[str]]:
+    step = next(s for s in workflow["jobs"]["changes"]["steps"] if s.get("id") == "files")
+    return [re.compile(line) for line in step["env"][name].splitlines()]
+
+
+def is_in(path: str, patterns: list[re.Pattern[str]]) -> bool:
+    return any(pattern.fullmatch(path) for pattern in patterns)
+
+
+def test_only_the_release_scripts_job_reads_a_file_of_the_scripts_class(
+    workflow: dict[str, Any], docs_workflow: dict[str, Any]
+) -> None:
+    """A change of these files alone runs no build, test, or gate of heki, so none may use one:
+    outside the class, the documentation, and the workflows that never run on a pull request, no
+    file names one but those listed here."""
+    scripts = class_patterns(workflow, "SCRIPTS")
+    pages = class_patterns(workflow, "DOCS")
+    files = tracked_files()
+    listed = [path for path in files if is_in(path, scripts) and path != "CHANGELOG.md"]
+    for pattern in scripts:
+        assert any(pattern.fullmatch(path) for path in files), pattern.pattern
+    # A package or directory by its name, a module by its stem: an import names no path.
+    names = {
+        "agent_eval" if path.startswith("scripts/agent_eval/") else Path(path).stem
+        for path in listed
+        if not path.startswith("scripts/tests/")
+    } | {"scripts/tests"}
+    after_merge = {
+        str(path.relative_to(ROOT))
+        for path in (ROOT / ".github/workflows").glob("*.yml")
+        if "pull_request" not in yaml.safe_load(path.read_text(encoding="utf-8"))[True]
+    }
+    assert {".github/workflows/release.yml", ".github/workflows/release-draft.yml"} <= after_merge
+    named = {}
+    for path in files:
+        if is_in(path, scripts) or is_in(path, pages) or path in after_merge:
+            continue
+        try:
+            text = (ROOT / path).read_text(encoding="utf-8")
+        except (UnicodeDecodeError, IsADirectoryError):
+            continue
+        if found := {name for name in names if re.search(rf"(?<!\w){name}(?!\w)", text)}:
+            named[path] = found
+    assert named == {
+        # The class and the job that runs the tests (`readers` below).
+        ".github/workflows/ci.yml": names,
+        # A comment on what a release draft leaves out.
+        "scripts/generated_files.py": {"prepare_release_draft_artifacts"},
+        # `--check` reads the text of every file for its language and comments, and the docs
+        # workflow runs it on every pull request, whatever files it changes.
+        "scripts/build_docs.py": {"scripts/tests"},
+    }
+    assert set(docs_workflow[True]["pull_request"]) == {"types"}
+    readers = [
+        name
+        for name, job in workflow["jobs"].items()
+        for step in job["steps"]
+        if step.get("id") != "files"
+        and any(name in json.dumps([step.get("run", ""), step.get("env", {})]) for name in names)
+    ]
+    assert readers == ["release-scripts"]
 
 
 def test_the_docs_tests_archive_holds_the_tests_it_runs(workflow: dict[str, Any]) -> None:
