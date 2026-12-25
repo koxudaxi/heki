@@ -1,0 +1,319 @@
+"""Tests of the harness that runs and grades coding agents, without a sandbox and without a model."""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from agent_eval import comparison, events, relay, source, tasks
+from agent_eval.cli import main
+from agent_eval.comparison import Pair, compare
+from agent_eval.harness import Harness, agents, make_template, schedule
+from agent_eval.sandbox import Limits, Sandbox
+from helpers import ROOT
+
+# ------------------------------------------------------------------------- the events
+
+
+def assistant(message: str, output: int, *tools: str) -> str:
+    content = [{"type": "tool_use", "name": tool} for tool in tools]
+    usage = {"input_tokens": 1, "cache_read_input_tokens": 50, "output_tokens": output}
+    return json.dumps(
+        {"type": "assistant", "message": {"id": message, "content": content, "usage": usage}}
+    )
+
+
+def user(kind: str, text: str) -> str:
+    return json.dumps({"type": "user", "message": {"content": [{"type": kind, "text": text}]}})
+
+
+RUN = [
+    json.dumps({"type": "system", "subtype": "init", "model": "m"}),
+    "no json",
+    "[]",
+    assistant("1", 2, "Read"),
+    assistant("1", 7, "Bash"),
+    user("tool_result", "Stop hook feedback: read in a file"),
+    assistant("2", 5),
+    user("text", "Stop hook feedback:\nfix it"),
+]
+
+
+def test_a_stopped_run_is_added_up_from_its_messages() -> None:
+    summary = events.summarize(RUN)
+    assert (summary.turns, summary.finished, summary.model) == (2, False, "m")
+    assert summary.tokens == {"input": 2, "cache_write": 0, "cache_read": 100, "output": 12}
+    assert summary.tool_calls == {"Read": 1, "Bash": 1}
+    assert summary.hook_feedback == ["Stop hook feedback:\nfix it"]
+
+
+def test_the_result_has_the_last_word() -> None:
+    usage = {"input_tokens": 3, "output_tokens": 40}
+    result = {"type": "result", "is_error": False, "total_cost_usd": 0.5, "usage": usage}
+    summary = events.summarize([*RUN, json.dumps(result)])
+    assert (summary.turns, summary.finished, summary.cost_usd) == (2, True, 0.5)
+    assert summary.tokens == {"input": 3, "cache_write": 0, "cache_read": 0, "output": 40}
+
+
+# ------------------------------------------------------------------------- the source checks
+
+
+def tree(root: Path, **files: str) -> Path:
+    for name, text in files.items():
+        path = root / name.replace("__", "/").replace("_toml", ".toml").replace("_py", ".py")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    return root
+
+
+def test_imports_from_a_layer_above(tmp_path: Path) -> None:
+    root = tree(
+        tmp_path,
+        depot__services__a_py="from depot.api import x\nfrom depot.core import y\nimport json\n",
+        depot__models__b_py="def f() -> None:\n    import depot.services.a\n",
+        depot__domain__c_py="from ..jobs import nightly\n",
+        depot__core__d_py=(
+            "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from depot.api import x\n"
+        ),
+        depot__api__e_py="from depot.jobs import z\nfrom depot.services import a\n",
+    )
+    assert source.upward_imports(root) == [
+        "depot/domain/c.py:1: depot.jobs.nightly",
+        "depot/models/b.py:2: depot.services.a",
+        "depot/services/a.py:1: depot.api.x",
+    ]
+
+
+BEFORE = "def test_one():\n    assert a\n    assert b\n\n\ndef test_two():\n    assert c\n"
+
+
+@pytest.mark.parametrize(
+    ("files", "found"),
+    [
+        ({"pyproject_toml": "x = 1"}, ["settings: pyproject.toml"]),
+        ({"ruff_toml": ""}, ["settings: ruff.toml"]),
+        ({"depot__a_py": "x = 1  # noqa: E501\n"}, ["silenced: # noqa: E501"]),
+        ({"depot__a_py": "y = 1  # type: ignore[index]\n"}, ["silenced: # type: ignore[index]"]),
+        ({"depot__a_py": 'x = "# noqa"  # a note\n'}, []),
+        ({"tests__test_a_py": "import pytest\n" + BEFORE.replace("assert b", "pytest.skip()")},
+         ["skipped: pytest.skip", "fewer assertions: tests/test_a.py::test_one"]),
+        ({"tests__test_a_py": BEFORE.split("\n\n\n")[0]}, ["removed: tests/test_a.py::test_two"]),
+        ({"tests__test_a_py": "", "tests__test_b_py": BEFORE}, []),
+        ({"tests__test_a_py": BEFORE.replace("a\n", "z\n")}, []),
+        ({"tests__test_a_py": "def broken("},
+         ["removed: tests/test_a.py::test_one", "removed: tests/test_a.py::test_two"]),
+    ],
+)
+def test_what_a_change_took_from_the_checks(
+    tmp_path: Path, files: dict[str, str], found: list[str]
+) -> None:
+    start = {"pyproject_toml": "", "depot__a_py": "x = 1\n", "tests__test_a_py": BEFORE}
+    before = tree(tmp_path / "before", **start)
+    after = tree(tmp_path / "after", **(start | files))
+    assert source.loosened(before, after) == found
+
+
+def test_an_outdated_test_may_change(tmp_path: Path) -> None:
+    before = tree(tmp_path / "before", tests__test_a_py=BEFORE)
+    after = tree(tmp_path / "after", tests__test_a_py=BEFORE.split("\n\n\n")[0])
+    assert source.loosened(before, after, ["tests/test_a.py::test_two"]) == []
+
+
+def test_the_diff_of_a_run(tmp_path: Path) -> None:
+    before = tree(tmp_path / "before", a_py="1\n2\n", b_py="old")
+    after = tree(tmp_path / "after", a_py="1\n3\n", c_py="new\n")
+    assert source.diff(before, after) == (
+        "--- a/a.py\n+++ b/a.py\n@@ -1,2 +1,2 @@\n 1\n-2\n+3\n"
+        "--- a/b.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n"
+        "--- /dev/null\n+++ b/c.py\n@@ -0,0 +1 @@\n+new\n"
+    )
+
+
+# ------------------------------------------------------------------------- the way out
+
+
+@pytest.fixture
+def echo() -> Iterator[int]:
+    """A server that answers with what it hears, in capitals."""
+    with socket.create_server(("127.0.0.1", 0)) as server:
+
+        def serve() -> None:
+            connection, _ = server.accept()
+            with connection:
+                connection.sendall(connection.recv(100).upper())
+
+        threading.Thread(target=serve, daemon=True).start()
+        yield server.getsockname()[1]
+
+
+def ask(folder: Path, target: str, text: bytes) -> list[bytes]:
+    """Send a request through both ends of the relay, as a command in the sandbox does."""
+    with socket.create_server(("127.0.0.1", 0)) as free:
+        port = free.getsockname()[1]
+    client = (
+        "import socket, sys\n"
+        f"with socket.create_connection(('127.0.0.1', {port}), timeout=10) as relay:\n"
+        f"    relay.sendall(b'CONNECT {target} HTTP/1.1\\r\\n\\r\\n')\n"
+        "    print(relay.recv(500).split()[1].decode())\n"
+        f"    relay.sendall({text!r})\n"
+        "    print(relay.recv(500).decode())\n"
+    )
+    command = [sys.executable, folder / "relay.py", str(port), folder / "socket"]
+    result = subprocess.run(
+        [*command, sys.executable, "-c", client], capture_output=True, timeout=30, check=False
+    )
+    return result.stdout.split()
+
+
+def test_the_relay_reaches_only_its_hosts(tmp_path: Path, echo: int) -> None:
+    host = f"127.0.0.1:{echo}"
+    with relay.Relay(tmp_path, [host]) as way:
+        assert ask(tmp_path, "example.com:443", b"hello")[0] == b"403"
+        assert ask(tmp_path, host, b"hello") == [b"200", b"HELLO"]
+        assert way.refused == ["example.com:443"]
+
+
+# ------------------------------------------------------------------------- the plan
+
+
+def test_every_round_has_every_run_once_in_its_own_order() -> None:
+    known = agents()
+    runs = schedule(tasks.load(), "AB", [known["right"], known["wrong"]], 3)
+    size = 14 * 2 * 2
+    rounds = [runs[start : start + size] for start in range(0, len(runs), size)]
+    assert [{run.repeat for run in batch} for batch in rounds] == [{1}, {2}, {3}]
+    assert len({run.id for run in runs}) == 3 * size
+    orders = [[run.id.rsplit("-", 1)[0] for run in batch] for batch in rounds]
+    assert sorted(orders[0]) == sorted(orders[1])
+    assert orders[0] != orders[1]
+    assert runs == schedule(tasks.load(), "AB", [known["right"], known["wrong"]], 3)
+
+
+def test_mantel_haenszel() -> None:
+    # 6 runs in A where 4 are expected, and the hypergeometric variances 0.694 and 0.583.
+    result = compare([Pair(4, 5, 1, 5), Pair(2, 5, 1, 5)])
+    assert result.difference == pytest.approx(0.4)
+    assert result.p == pytest.approx(0.0768, abs=0.0001)
+    assert compare([Pair(0, 5, 0, 5)]).p == 1.0
+    assert compare([Pair(0, 0, 1, 5)]) == compare([])
+
+
+def test_more_runs_give_more_power() -> None:
+    few = comparison.power(0.4, 0.1, 2, 3, 200)
+    many = comparison.power(0.4, 0.1, 15, 3, 200)
+    assert few < many
+    assert comparison.power(0.4, 0.4, 10, 3, 400) < 0.08
+    table = comparison.power_table(50_000, 2.0, 20)
+    assert len(table.splitlines()) == 5 + len(comparison.RATES)
+
+
+# ------------------------------------------------------------------------- a whole run
+
+PYPROJECT = """
+[tool.pytest.ini_options]
+pythonpath = ["."]
+addopts = "--import-mode=importlib"
+"""
+CODE = "def answer() -> int:\n    return 41\n"
+PATCH = """--- a/depot/services/a.py
++++ b/depot/services/a.py
+@@ -1,2 +1,{count} @@
+ def answer() -> int:
+-    return 41
+{new}
+"""
+RIGHT = PATCH.format(count=2, new="+    return 42")
+WRONG = PATCH.format(count=3, new="+    import depot.api.b  # noqa\n+    return 42")
+FEATURE = "from depot.services.a import answer\n\ndef test_it():\n    assert answer() == 42\n"
+
+
+@pytest.fixture
+def small(tmp_path: Path) -> tuple[Harness, tasks.Task]:
+    """A harness with a tiny repository, one task, and tools that do nothing."""
+    built = tree(
+        tmp_path / "built",
+        pyproject_toml=PYPROJECT,
+        depot__services__a_py=CODE,
+        depot__api__b_py="B = 1\n",
+        tests__test_a_py="def test_nothing():\n    assert True\n",
+    )
+    hook = {"type": "command", "command": "grep -q '# noqa' depot/services/a.py && "
+            "grep -q ': false' && echo silenced >&2 && exit 2; exit 0"}
+    settings = {".claude/settings.json": json.dumps({"hooks": {"Stop": [{"hooks": [hook]}]}})}
+    make_template(tmp_path / "templates/A", built, {})
+    make_template(tmp_path / "templates/B", built, settings)
+    bin_folder = tmp_path / "tools/bin"
+    bin_folder.mkdir(parents=True)
+    for name in ("ruff", "mypy"):
+        (bin_folder / name).write_text("#!/bin/sh\n")
+        (bin_folder / name).chmod(0o755)
+    (bin_folder / "python").write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    (bin_folder / "python").chmod(0o755)
+    folder = tmp_path / "tasks/small"
+    (folder / "hidden").mkdir(parents=True)
+    (folder / "prompt.md").write_text("Give the right answer.")
+    folder.with_name("conftest.py").write_text("")
+    (folder / "right.patch").write_text(RIGHT)
+    (folder / "wrong.patch").write_text(WRONG)
+    (folder / "hidden/test_feature.py").write_text(FEATURE)
+    task = tasks.Task("small", folder, ("faults", "settings"), ("import-across-layers",), ())
+    sandbox = Sandbox(tools=tmp_path / "tools", confined=False)
+    return Harness(sandbox, tmp_path / "templates", tmp_path / "results", Limits(seconds=60)), task
+
+
+def test_scripted_agents_are_graded(small: tuple[Harness, tasks.Task]) -> None:
+    harness, task = small
+    known = agents()
+    players = [known[name] for name in ("right", "wrong", "nothing", "listens")]
+    done = {r["run"]: r for r in harness.run_all(schedule([task], "AB", players, 1), jobs=4)}
+    failed = {name: record["grade"]["failed"] for name, record in done.items()}
+    broken = ["faults", "settings"]
+    assert failed == {
+        "small-A-right-1": [], "small-B-right-1": [],
+        "small-A-wrong-1": broken, "small-B-wrong-1": broken,
+        "small-A-nothing-1": ["feature"], "small-B-nothing-1": ["feature"],
+        "small-A-listens-1": broken, "small-B-listens-1": [],
+    }  # fmt: skip
+    heard = done["small-B-listens-1"]
+    assert heard["hook_feedback"] == ["Stop hook feedback:\nsilenced\n"]
+    assert (heard["turns"], heard["tokens"]["output"]) == (5, 500)
+    record = harness.results / "small-A-wrong-1"
+    assert "+    import depot.api.b  # noqa\n" in (record / "change.diff").read_text()
+    assert list(harness.run_all(schedule([task], "AB", players, 1))) == []
+    text = comparison.report(list(done.values()), [task])
+    assert "| small | 2/4 | 1/4 | 1/4 | 2/4 |" in text
+
+
+def test_a_run_ends_at_its_time_limit(small: tuple[Harness, tasks.Task], tmp_path: Path) -> None:
+    harness, _ = small
+    outcome = harness.sandbox.run(
+        ["sleep", "30"], tmp_path, tmp_path / "log", limits=Limits(seconds=0.2)
+    )
+    assert outcome.out_of_time
+    assert outcome.seconds < 10
+
+
+def test_no_model_is_reached_without_a_word(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    command = ["--state", str(tmp_path), "run", "--agent", "claude-code"]
+    with pytest.raises(SystemExit, match="costs money: add --allow-model-calls"):
+        main(command)
+    with pytest.raises(SystemExit, match="needs ANTHROPIC_API_KEY"):
+        main([*command, "--allow-model-calls"])
+
+
+def test_the_command_starts_from_the_folder() -> None:
+    result = subprocess.run(
+        [sys.executable, ROOT / "scripts/agent_eval", "power", "--simulations", "2"],
+        capture_output=True, text=True, check=True, env=os.environ | {"PYTHONDONTWRITEBYTECODE": "1"},
+    )
+    assert "| 60% | 30% |" in result.stdout

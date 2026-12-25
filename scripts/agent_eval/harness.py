@@ -1,0 +1,254 @@
+"""Makes the copies of the repository, runs agents in them and keeps what they did.
+
+    STATE/tools           the Python environment with Ruff, mypy, pytest and SQLAlchemy
+    STATE/heki/heki       the heki under test
+    STATE/templates/A, B  the repository as every run finds it
+    RESULTS/<run>/        run.json, events.jsonl, change.diff and the output of the graders
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import random
+import shutil
+import subprocess
+import tempfile
+import tomllib
+from collections.abc import Collection, Iterable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import ExitStack
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from . import events, overlay, source
+from .grading import PYTEST, Grader
+from .relay import Relay
+from .repository.generator import build
+from .sandbox import Limits, Sandbox
+from .tasks import Task
+
+HERE = Path(__file__).parent
+REPOSITORY = HERE.parent.parent
+MAIN = "refs/remotes/origin/main"
+AUTHOR = {
+    f"GIT_{who}_{what}": value
+    for who in ("AUTHOR", "COMMITTER")
+    for what, value in (
+        ("NAME", "Depot"), ("EMAIL", "depot@example.com"), ("DATE", "2026-03-02T08:00:00Z")
+    )
+}
+
+
+@dataclass(frozen=True, slots=True)
+class Agent:
+    """A command line behind the name of an agent."""
+
+    name: str
+    command: tuple[str, ...]
+    script: bool = False
+    hosts: tuple[str, ...] = ()
+    environment: tuple[str, ...] = ()
+    visible: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class Run:
+    task: Task
+    condition: str
+    agent: Agent
+    repeat: int
+
+    @property
+    def id(self) -> str:
+        return f"{self.task.name}-{self.condition}-{self.agent.name}-{self.repeat}"
+
+
+def agents(path: Path = HERE / "agents.toml") -> dict[str, Agent]:
+    profiles = tomllib.loads(path.read_text(encoding="utf-8"))
+    return {
+        name: Agent(name, **{k: tuple(v) if isinstance(v, list) else v for k, v in profile.items()})
+        for name, profile in profiles.items()
+    }
+
+
+def schedule(
+    tasks: Sequence[Task], conditions: Sequence[str], players: Sequence[Agent], repeats: int,
+    seed: int = 0,
+) -> list[Run]:
+    """Every combination once per round, each round in its own order. What changes from one hour to
+    the next, such as the load of a model, then meets both conditions alike."""
+    order = []
+    for repeat in range(1, repeats + 1):
+        batch = [Run(t, c, a, repeat) for t in tasks for c in conditions for a in players]
+        random.Random(f"{seed}/{repeat}").shuffle(batch)
+        order += batch
+    return order
+
+
+# ------------------------------------------------------------------------- the templates
+
+
+def prepare(state: Path, heki: Path) -> Sandbox:
+    """Make the tools and the two templates. The commands `AGENTS.md` names have to pass there."""
+    state.mkdir(parents=True, exist_ok=True)
+    tools = state / "tools"
+    requirements = HERE / "conditions/requirements.txt"
+    subprocess.run(["uv", "venv", "--quiet", "--clear", "--python", "3.13", tools], check=True)
+    subprocess.run(
+        ["uv", "pip", "install", "--quiet", "--python", tools, "-r", requirements], check=True
+    )
+    (state / "heki").mkdir(exist_ok=True)
+    shutil.copy(heki, state / "heki/heki")
+    sandbox = load_sandbox(state)
+    templates = state / "templates"
+    if templates.exists():
+        shutil.rmtree(templates)
+    built = state / "built"
+    if built.exists():
+        shutil.rmtree(built)
+    build(built)
+    subprocess.run([tools / "bin/ruff", "format", "--quiet", built], check=True)
+    for condition in overlay.CONDITIONS:
+        make_template(templates / condition, built, overlay.files(condition, REPOSITORY))
+        _check_template(sandbox, templates / condition, with_heki=condition == "B")
+    return sandbox
+
+
+def make_template(target: Path, built: Path, files: dict[str, str]) -> None:
+    """The repository with the files of a condition, as one commit that `origin/main` has too."""
+    shutil.copytree(built, target, ignore=shutil.ignore_patterns(*source.LEFT_OUT))
+    for name, text in files.items():
+        path = target / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        if path.suffix == ".sh":
+            path.chmod(0o755)
+    for command in (
+        ("init", "--quiet", "--initial-branch", "main"),
+        ("add", "--all"),
+        ("-c", "commit.gpgsign=false", "commit", "--quiet", "--message", "The back office"),
+        ("update-ref", MAIN, "HEAD"),
+    ):
+        subprocess.run(["git", *command], cwd=target, env=os.environ | AUTHOR, check=True)
+
+
+def load_sandbox(state: Path) -> Sandbox:
+    return Sandbox(tools=state.resolve() / "tools", heki=state.resolve() / "heki/heki")
+
+
+def _check_template(sandbox: Sandbox, template: Path, *, with_heki: bool) -> None:
+    """Run every check once, which also fills the caches all copies start with."""
+    commands = [("ruff", "check", "."), ("mypy",), PYTEST]
+    if with_heki:
+        commands += [("heki", "check"), ("heki", *overlay.HOOK_ARGUMENTS.split())]
+    for command in commands:
+        log = template.with_name(f"{template.name}.log")
+        outcome = sandbox.run(command, template, log, with_heki=with_heki)
+        if outcome.status:
+            raise RuntimeError(f"`{' '.join(command)}` fails in {template}:\n{log.read_text()}")
+
+
+# ------------------------------------------------------------------------- the runs
+
+
+@dataclass(frozen=True, slots=True)
+class Harness:
+    sandbox: Sandbox
+    templates: Path
+    results: Path
+    limits: Limits
+    model: str = ""
+
+    def run_all(self, runs: Iterable[Run], jobs: int = 1) -> Iterator[dict[str, Any]]:
+        """Do the runs that have no result yet, and give the record of each as it ends."""
+        self.results.mkdir(parents=True, exist_ok=True)
+        waiting = [run for run in runs if not self._is_done(run)]
+        with ThreadPoolExecutor(jobs) as pool:
+            started = [pool.submit(self.run, run) for run in waiting]
+            for future in as_completed(started):
+                yield future.result()
+
+    def _is_done(self, run: Run) -> bool:
+        """Whether a run has a result. One the agent could not finish by itself is done again."""
+        path = self.results / run.id / "run.json"
+        if not path.exists():
+            return False
+        record = json.loads(path.read_text(encoding="utf-8"))
+        return bool(record["finished"] or record["out_of_time"])
+
+    def run(self, run: Run) -> dict[str, Any]:
+        record = self.results / run.id
+        if record.exists():
+            shutil.rmtree(record)
+        record.mkdir()
+        template = self.templates / run.condition
+        with tempfile.TemporaryDirectory(prefix="work-", dir=record) as folder:
+            work = Path(folder) / "depot"
+            shutil.copytree(template, work, symlinks=True)
+            values = self._play(run, work, record)
+            change = source.diff(template, work)
+            (record / "change.diff").write_text(change, encoding="utf-8")
+            grader = Grader(self.sandbox, self.templates)
+            values["grade"] = grader.grade(run.task, run.condition, work, record).as_dict()
+        text = json.dumps(values, indent=2, ensure_ascii=False)
+        (record / "run.json").write_text(f"{text}\n", encoding="utf-8")
+        return values
+
+    def _play(self, run: Run, work: Path, record: Path) -> dict[str, Any]:
+        """Start the agent and tell what it took."""
+        agent = run.agent
+        log = record / "events.jsonl"
+        words = {"{prompt}": run.task.prompt, "{model}": self.model}
+        command = [words.get(argument, argument) for argument in agent.command]
+        with ExitStack() as stack:
+            folder = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="agent-")))
+            mounts = {"script": _script(folder, run.task)} if agent.script else {}
+            relay = None
+            if agent.hosts:
+                (folder / "relay").mkdir()
+                relay = stack.enter_context(Relay(folder / "relay", agent.hosts))
+            outcome = self.sandbox.run(
+                command,
+                work,
+                log,
+                limits=self.limits,
+                mounts=mounts,
+                visible=[str(Path(path).expanduser()) for path in agent.visible],
+                environment={name: os.environ[name] for name in agent.environment},
+                with_heki=run.condition == "B",
+                relay=relay.folder if relay else None,
+            )
+            refused = sorted(set(relay.refused)) if relay else []
+        with log.open(encoding="utf-8", errors="replace") as lines:
+            summary = events.summarize(lines)
+        return {
+            "run": run.id,
+            "task": run.task.name,
+            "condition": run.condition,
+            "agent": agent.name,
+            "repeat": run.repeat,
+            "status": outcome.status,
+            "seconds": outcome.seconds,
+            "out_of_time": outcome.out_of_time,
+            "out_of_memory": outcome.out_of_memory,
+            "refused_hosts": refused,
+            **summary.as_dict(),
+        }
+
+
+def _script(folder: Path, task: Task) -> Path:
+    """What a scripted agent needs. An agent with a model never gets it."""
+    script = folder / "script"
+    script.mkdir()
+    shutil.copy(HERE / "scripted.py", script)
+    for kind in ("right", "wrong"):
+        shutil.copy(task.folder / f"{kind}.patch", script)
+    return script
+
+
+def records(results: Path, conditions: Collection[str] = overlay.CONDITIONS) -> list[dict[str, Any]]:
+    """The records of a folder of results, by the name of the run."""
+    found = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(results.glob("*/run.json"))]
+    return [record for record in found if record["condition"] in conditions]

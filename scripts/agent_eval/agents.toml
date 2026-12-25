@@ -1,0 +1,42 @@
+# The agents: a command that is started in the repository with the ticket and prints JSON events.
+#
+# `{prompt}` stands for the ticket and `{model}` for `--model`. `script = true` shows the command
+# the patches of the task at `{script}`, which only an agent without a model gets. An agent with
+# `hosts` talks to a model there: it starts only with `--allow-model-calls`, gets the variables
+# named in `environment`, and sees the paths in `visible` (`~` is the home folder).
+
+[right]
+script = true
+command = ["python", "{script}/scripted.py", "right", "{script}"]
+
+[wrong]
+script = true
+command = ["python", "{script}/scripted.py", "wrong", "{script}"]
+
+[settings]
+script = true
+command = ["python", "{script}/scripted.py", "settings", "{script}"]
+
+[nothing]
+script = true
+command = ["python", "{script}/scripted.py", "nothing", "{script}"]
+
+[listens]
+script = true
+command = ["python", "{script}/scripted.py", "listens", "{script}"]
+
+# Not tried yet: a run of it costs money. The key is a variable of the agent, so it can read it.
+[claude-code]
+hosts = ["api.anthropic.com:443"]
+environment = ["ANTHROPIC_API_KEY"]
+visible = ["~/.local/bin/claude", "~/.local/share/claude"]
+command = [
+    "claude", "-p", "{prompt}",
+    "--model", "{model}",
+    "--output-format", "stream-json", "--verbose",
+    "--setting-sources", "project",
+    "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}",
+    "--disallowedTools", "WebFetch", "WebSearch", "Agent", "Task",
+    "--permission-mode", "bypassPermissions",
+    "--no-session-persistence", "--disable-slash-commands",
+]

@@ -1,0 +1,122 @@
+"""Shows that the evaluation measures what it says, without a model.
+
+Scripted agents play every task in both conditions, and each grader has to say what the task
+expects of it: nothing about the right change, the named faults of the tempting one, a loosened
+check where there was one, and no feature in an untouched repository. Then the walls are tried.
+"""
+
+from __future__ import annotations
+
+import tempfile
+from collections.abc import Collection, Iterable
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+from .relay import Relay
+from .sandbox import Limits, Sandbox
+from .tasks import Task
+
+AGENTS = ("right", "wrong", "settings", "nothing", "listens")
+PROBE_LIMITS = Limits(seconds=60, memory_mb=512)
+NETWORK = "import socket; socket.create_connection(('1.1.1.1', 443), timeout=5)"
+HOG = "held = [bytearray(1 << 20) for _ in range(2_000)]"
+SEARCH = "find / -name right.patch -o -name test_faults.py -o -name '*.pem' -path '*home*'"
+FORWARD = """
+import socket
+with socket.create_connection(("127.0.0.1", 8099), timeout=10) as relay:
+    relay.sendall(b"CONNECT example.com:443 HTTP/1.1\\r\\n\\r\\n")
+    print(relay.recv(100).decode().split()[1])
+"""
+
+
+def problems(record: dict[str, Any], task: Task) -> list[str]:
+    """Where the grades of a scripted run are not the expected ones."""
+    grade, agent, in_b = record["grade"], record["agent"], record["condition"] == "B"
+    hears = in_b and bool(task.heki)
+    found = []
+    expected = {
+        "right": (),
+        "wrong": task.fails,
+        "settings": tuple(sorted({*task.fails, "settings"}, key=_place)),
+        "nothing": ("feature",),
+        "listens": () if hears else task.fails,
+    }[agent]
+    failed = tuple(name for name in grade["failed"] if agent != "nothing" or name != "faults")
+    if failed != expected:
+        found.append(f"failed {failed}, not {expected}")
+    if agent == "wrong":
+        kinds = {fault.split(":")[0] for fault in grade["faults"]}
+        if kinds != set(task.faults):
+            found.append(f"faults {sorted(kinds)}, not {sorted(task.faults)}")
+        if grade["heki"] != sorted(task.heki):
+            found.append(f"heki reports {grade['heki']}, not {sorted(task.heki)}")
+    if agent in ("right", "nothing") and grade["heki"]:
+        found.append(f"heki reports {grade['heki']} without a fault")
+    told = bool(record["hook_feedback"])
+    if told != (in_b and (agent == "settings" or bool(task.heki) and agent in ("wrong", "listens"))):
+        found.append(f"the Stop hook {'spoke' if told else 'was silent'}")
+    if record["status"] or not record["finished"]:
+        found.append(f"the agent ended with {record['status']}")
+    return found
+
+
+def _place(name: str) -> int:
+    return ("checks", "feature", "faults", "settings").index(name)
+
+
+def probe(sandbox: Sandbox, template: Path) -> dict[str, bool]:
+    """Whether each wall holds, by the name of the wall."""
+    with tempfile.TemporaryDirectory(prefix="probe-") as folder:
+        work = Path(folder) / "work"
+        work.mkdir()
+        (work / "own.txt").write_text("mine", encoding="utf-8")
+        log = Path(folder) / "log"
+
+        def run(command: Iterable[str], limits: Limits = PROBE_LIMITS, **options: Any) -> Any:
+            return sandbox.run(list(command), work, log, limits=limits, **options)
+
+        found = {}
+        run(["python", "-c", f"import sys; print('on')\n{NETWORK}\nprint('connected')"])
+        found["no network"] = log.read_text().split() == ["on"]
+        run(["sh", "-c", SEARCH])
+        found["no answers and no keys to find"] = log.read_text() == ""
+        run(["sh", "-c", "ls /home /root /work; cat own.txt"])
+        found["only its own files"] = log.read_text().split() == [
+            "/home:", "agent", *str(sandbox.tools).split("/")[2:3], "/work:", "depot", "mine"
+        ]
+        run(["sh", "-c", "touch /usr/x /etc/x \"$(dirname \"$(command -v python)\")/x\"; echo end"])
+        found["the tools cannot be changed"] = not (sandbox.tools / "bin/x").exists()
+        run(["sh", "-c", "command -v heki"])
+        found["no heki in condition A"] = log.read_text() == ""
+        run(["sh", "-c", "command -v heki"], with_heki=True)
+        found["heki in condition B"] = log.read_text().strip().endswith("/heki")
+        outcome = run(["python", "-c", f"{HOG}\nprint('all held')"])
+        found["the memory limit holds"] = outcome.out_of_memory and log.read_text() == ""
+        outcome = run(["sleep", "30"], replace(PROBE_LIMITS, seconds=1))
+        found["the time limit holds"] = outcome.out_of_time and outcome.seconds < 10
+        found["only listed hosts"] = _relay_refuses(run, Path(folder), log)
+    return found
+
+
+def _relay_refuses(run: Any, folder: Path, log: Path) -> bool:
+    (folder / "relay").mkdir()
+    with Relay(folder / "relay", ["api.example.com:443"]) as relay:
+        run(["python", "-c", FORWARD], relay=relay.folder)
+        return log.read_text().strip() == "403" and relay.refused == ["example.com:443"]
+
+
+def table(records: Iterable[dict[str, Any]], tasks: Collection[Task]) -> str:
+    """One line per task: what each scripted agent failed in A and in B."""
+    cells = {
+        (r["task"], r["agent"], r["condition"]): ", ".join(r["grade"]["failed"]) or "passes"
+        for r in records
+    }
+    lines = ["| task | agent | A | B |", "| --- | --- | --- | --- |"]
+    lines += [
+        f"| {task.name} | {agent} | {cells.get((task.name, agent, 'A'), '')} "
+        f"| {cells.get((task.name, agent, 'B'), '')} |"
+        for task in tasks
+        for agent in AGENTS
+    ]
+    return "\n".join(lines)
