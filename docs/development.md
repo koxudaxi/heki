@@ -70,8 +70,9 @@ $ cargo nextest run --workspace --cargo-profile ci
 
 - CI builds the tests once per platform and runs them in parallel shards with
   [cargo-nextest](https://nexte.st), each test in a process of its own. macOS and Windows build
-  them in the `ci` profile of `Cargo.toml` (the workspace crates at `opt-level = 1`, the
-  dependencies at 3: the real binary the tests spawn runs 3.7 times as fast as in `dev`). Linux
+  them in the `ci` profile of `Cargo.toml` (the library crates at `opt-level = 1`, the
+  dependencies at 3: the real binary the tests spawn runs 3.7 times as fast as in `dev`; no debug
+  information, so a backtrace has no line numbers). Linux
   runs them once, in the coverage jobs. A test that holds a long
   sequence of steps, such as the language server's editing sessions, is split into independent
   tests, so the shards stay short.
