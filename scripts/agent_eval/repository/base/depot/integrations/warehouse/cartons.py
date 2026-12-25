@@ -25,6 +25,6 @@ def cartons_left(name: str) -> int:
     """How many cartons of a size are on the shelf."""
     answer = get_json(f"{WAREHOUSE}/v1/shelves/{name}")
     left = answer.get("left")
-    if not isinstance(left, int):
+    if type(left) is not int:
         raise IntegrationError(f"no number of cartons {name}: {left!r}")
     return left
