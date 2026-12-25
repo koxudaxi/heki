@@ -188,19 +188,21 @@ class Mut106(unittest.TestCase):
 
         import plan
 
-        text = "for b in xs:\n    it = iter(b)\n    for k in b:\n        for x in it:\n            print(x)\n"
+        text = "for b in xs:\n    it = iter(b)\n    for k in b:\n        while k:\n            for x in it:\n                k -= x\n"
         with tempfile.TemporaryDirectory() as root:
             with open(os.path.join(root, "m.py"), "w", encoding="utf-8") as f:
                 f.write(text)
             source = plan.Source(root, "m.py")
-        pos = plan._node_pos(ast.parse(text).body[0].body[1].body[0].iter)
-        for line, planned in ((3, True), (7, False)):
+        pos = plan._node_pos(ast.parse(text).body[0].body[1].body[0].body[0].iter)
+        for line, planned in ((3, True), (4, False)):
             planner = plan.Planner.__new__(plan.Planner)
             planner.plan = {"loops": []}
             claim = {"id": "k0", "path": "m.py"}
             message = f"consumed by the previous iteration of the loop at line {line}, so"
             self.assertEqual(planner._mut106(claim, source, pos, {"message": message}), planned)
-            self.assertEqual([loop["for_line"] for loop in planner.plan["loops"]], [4, 3][: 1 + planned])
+            # The entries of a `while` are not recorded, and a claim that cannot be planned leaves
+            # no loop watched under the next claim's id.
+            self.assertEqual([loop["for_line"] for loop in planner.plan["loops"]], [3, 5] if planned else [])
 
 
 class AwaitedCalls(unittest.TestCase):

@@ -1373,10 +1373,12 @@ def _starts_again(sc):
 
 
 def _stops_as_text(sc):
-    """A class whose instances raise `StopIteration` where `str` or `bool` calls a method of them."""
+    """A class whose instances raise `StopIteration` where `str`, `bool` or `==` calls a method of
+    them."""
     klass = sc.name("Stops")
     stop = ["raise StopIteration"]
-    sc.define(block(f"class {klass}:", block("def __str__(self):", stop) + block("def __bool__(self):", stop)))
+    methods = ["__str__(self)", "__bool__(self)", "__eq__(self, other)"]
+    sc.define(block(f"class {klass}:", [line for m in methods for line in block(f"def {m}:", stop)]))
     return klass
 
 
@@ -1386,11 +1388,13 @@ def _made_iterator(sc, strip):
     if strip == "Single-pass":
         klass = _starts_again(sc)
         made = {"$obj": [f"{sc.main_module}:{klass}", [], {}]}
-        way = sc.pick(["annotated", "wrapped", "subclass", "itself", "item", "called"])
+        way = sc.pick(["annotated", "wrapped", "subclass", "itself", "item", "called", "compared"])
         if way == "item":
             return f"{sc.pick(['map(str', 'filter(None'])}, [{_stops_as_text(sc)}(), 5])", "list[int]", given
         if way == "called":
             return f"iter({klass}(), *())", "list[int]", given
+        if way == "compared":
+            return f"iter(iter([{_stops_as_text(sc)}(), 5]).__next__, None)", "list[int]", given
         if way == "annotated":
             sc.imports("from collections.abc import Iterator")
             return "items", "Iterator[int]", made
@@ -1414,7 +1418,7 @@ def _made_iterator(sc, strip):
         sc.define(block(f"def {rows}(xs):", block("for x in xs:", ["yield x"])))
         return f"{rows}(items)", "list[int]", given
     made = ["(x for x in items)", "iter(items)", "map(str, range(4))", "filter(None, range(4))", "enumerate(items)"]
-    made += ["reversed(items)", "zip(items, range(2))", "zip(items, strict=True)", "iter([3, 4, 5].pop, 3)"]
+    made += ["reversed(items)", "zip(items, range(2))", "zip(items, strict=True)", "enumerate(items, 1)"]
     return sc.pick(made), "list[int]", given
 
 
@@ -1424,7 +1428,7 @@ def _first_pass(sc, strip):
         [
             block("for x in it:", ["out.append(x)"]),
             ["out.append(list(it))"],
-            ["out.append(sum(1 for _ in it))"],
+            ["out.append([1 for _ in it])"],
             ["out.append(sorted(it, key=str))"],
             ["out.append(set(enumerate(it)))"],
             ["out.append(frozenset(it))"],
@@ -1434,11 +1438,13 @@ def _first_pass(sc, strip):
         ]
     )
     if strip == "Full first pass":
-        way = sc.pick(["break", "none", "stops", "shortest", "found", "item"])
+        way = sc.pick(["break", "none", "stops", "shortest", "found", "item", "closed"])
         if way == "found":
             return ["it = iter([3, 1, 2])", "out.append({3}.intersection(it))"]
         if way == "item":
             return [f"it = iter([{_stops_as_text(sc)}(), 5])", "out.append(list(map(str, it)))"]
+        if way == "closed":
+            return ["g = (x for x in it)", "g.close()", "out.append(list(g))"]
         if way == "break":
             return block("for x in it:", ["break"])
         if way == "none":
@@ -1474,7 +1480,8 @@ def mut106(sc, strip):
         others = ["itertools.chain(it, [n])", "itertools.zip_longest(it, [n])", "list(itertools.chain([n], it))"]
         second = sc.pick([*others, "{4}.union(it)", "dict(it, key=4)", "sum(it, start=[4])"])
     elif sc.chance(0.4):
-        second = sc.pick(["list(it)", "enumerate(it, start=1)", "sorted(it, key=str)", "tuple(it)", "frozenset(it)", "zip(it)"])
+        alone = ["list(it)", "enumerate(it, 1)", "enumerate(it, start=1)", "sorted(it, key=str)"]
+        second = sc.pick([*alone, "tuple(it)", "frozenset(it)", "zip(it)"])
     again = block(f"for y in {second}:", ["out.append(y)"])
     repeats = strip == "Every iteration" or (strip in (None, "Single-pass") and sc.chance(0.4))
     if repeats:
@@ -1484,6 +1491,9 @@ def mut106(sc, strip):
         body = block("for k in range(3):", skip + again)
         if strip is None and sc.chance(0.4):
             body = block("for _ in range(2):", [f"it = {made}", *body])
+    elif strip == "On every path" and sc.chance(0.2):
+        bound = block("try:", block("if flag:", ["it = iter([3])", "return 0"]))
+        body = _first_pass(sc, None) + bound + block("finally:", again)
     elif strip == "On every path" and sc.chance(0.2):
         body = block("try:", block("for x in it:", ["int(text)"])) + block("finally:", again)
     else:
