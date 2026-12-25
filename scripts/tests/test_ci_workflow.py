@@ -486,6 +486,13 @@ def test_the_docs_tests_archive_holds_the_tests_it_runs(workflow: dict[str, Any]
     assert "--archive-file docs-tests.tar.zst" in run
 
 
+def test_rustfmt_is_given_the_test_files(workflow: dict[str, Any]) -> None:
+    """The files of `crates/heki/tests` are modules a macro makes, which rustfmt does not expand:
+    it checks them only when they are named."""
+    runs = [step.get("run", "") for step in workflow["jobs"]["fmt"]["steps"]]
+    assert "cargo fmt --all -- --check crates/heki/tests/*.rs" in runs
+
+
 def test_linux_runs_its_tests_once_from_the_source_distribution(workflow: dict[str, Any]) -> None:
     """The coverage shards are the Linux test run: no other Linux job runs the suite, and they
     run it from the unpacked source distribution it was built from. The docs tests run a part of
@@ -557,11 +564,11 @@ def test_every_test_build_goes_through_the_opt_level_wrapper(
         at, steps = build_steps(workflow, job, command)
         assert "CI_TEST_OPT0" in steps[at]["env"], (job, command)
         assert ". scripts/ci_test_wrapper.sh\n" in steps[at]["run"], (job, command)
-    # Coverage and push runs lower the integration tests only; a pull request lowers nothing on
-    # Windows, where the whole workspace stays at 0.
+    # The coverage builds lower the unit tests too, push runs the integration tests only; a pull
+    # request lowers nothing on Windows, where the whole workspace stays at 0.
     for job, command in builds[1:]:
         at, steps = build_steps(workflow, job, command)
-        assert steps[at]["env"]["CI_TEST_OPT0"] == "tests"
+        assert steps[at]["env"]["CI_TEST_OPT0"] == "all"
     at, steps = build_steps(workflow, "test-build-macos", "cargo nextest archive")
     env = steps[at]["env"]
     assert env["CI_TEST_OPT0"] == "${{ github.event_name != 'pull_request' && 'tests' || '' }}"

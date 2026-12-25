@@ -7,6 +7,9 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 description.workspace = true
+# `heki_test_files` makes every file of `tests/` without a `[[test]]` of its own a module of one of
+# the `part` tests.
+autotests = false
 
 [lints]
 workspace = true
@@ -14,6 +17,53 @@ workspace = true
 [[bin]]
 name = "heki"
 path = "src/main.rs"
+
+[[test]]
+name = "part1"
+
+[[test]]
+name = "part2"
+
+[[test]]
+name = "part3"
+
+[[test]]
+name = "part4"
+
+[[test]]
+name = "part5"
+
+[[test]]
+name = "part6"
+
+[[test]]
+name = "part7"
+
+[[test]]
+name = "part8"
+
+# Runs only where its binary was built optimized (`.github/workflows/ci.yml`).
+[[test]]
+name = "lsp_oracle"
+
+# The `docs-tests` job of CI builds and runs these binaries alone.
+[[test]]
+name = "lsp_server"
+
+[[test]]
+name = "e2e_readme_examples"
+
+[[test]]
+name = "e2e_agent_skill"
+
+[[test]]
+name = "e2e_experimental"
+
+[[test]]
+name = "e2e_cli_errors"
+
+[[test]]
+name = "e2e_migrating_page"
 
 [features]
 # Count the heap bytes heki asks for, for the memory gate (`scripts/check_memory.py`).
@@ -58,6 +108,7 @@ tikv-jemallocator.workspace = true
 mimalloc.workspace = true
 
 [dev-dependencies]
+heki_test_files = { path = "../heki_test_files" }
 serde-reflection.workspace = true
 proc-macro2.workspace = true
 syn.workspace = true

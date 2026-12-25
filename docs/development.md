@@ -10,11 +10,20 @@ lists the invariants every change must keep, and [Every check](#every-check) bel
 $ cargo build
 $ cargo test --workspace --profile ci
 $ cargo clippy --workspace --all-targets -- -D warnings
-$ cargo fmt --all -- --check
+$ cargo fmt --all -- --check crates/heki/tests/*.rs
 ```
 
 - The tests are end to end first: they run the real `heki` binary and the real LSP server
   (`heki server --stdio`) on small projects.
+- The files of `crates/heki/tests` are modules of eight test binaries, `part1` to `part8`: a binary
+  for each file takes twice as long to build. The macro of `crates/heki_test_files` puts every file
+  there into the part its name hashes to, so a new file needs no entry anywhere. A
+  file runs as a binary of its own when `crates/heki/Cargo.toml` names it as a `[[test]]`:
+  `lsp_oracle`, and the binaries the documentation job of CI builds alone. The tests of a file have
+  its name in front (`e2e_mut114::...`), and `cargo test -p heki --test 'part*' e2e_mut114::` runs
+  them and builds the one part again after an edit. Cargo does not notice an added file in a test
+  build it already has: `architecture_test_files.rs` then fails and names the command that builds the
+  parts again. rustfmt does not look into the macro, so name the files to it, as above.
 - A test waits for `heki` by what it reports, not by the clock: a wait for the language server's
   diagnostics ends when `heki/stats` shows the server idle, and fails then if they never came. The
   only time limit, `HANG` in `crates/heki/tests/common/mod.rs`, stops a run, a reply, or a
@@ -83,8 +92,10 @@ $ cargo nextest run --workspace --cargo-profile ci
 - The test harnesses are built at `opt-level` 0 through a rustc wrapper
   (`scripts/ci_test_opt0.rs`, set as `RUSTC_WORKSPACE_WRAPPER` by the build steps): the code that
   drives `heki` and compares its output gains nothing from optimization, and the libraries and the
-  binary keep their level. Pushes, releases, manual runs, and the Linux coverage build lower the
-  integration tests only (`CI_TEST_OPT0=tests`). A pull request on Windows builds the whole
+  binary keep their level. The Linux coverage build lowers the unit tests as well
+  (`CI_TEST_OPT0=all`): their harness compiles the whole crate a second time. On macOS and Windows,
+  pushes, releases, and manual runs lower the integration tests only (`tests`), so the unit tests
+  run optimized there. A pull request on Windows builds the whole
   workspace at 0 (the dependencies stay optimized and cached) and leaves `lsp_oracle` out of the
   shards: it compares the language server with `heki check` on one machine, does not depend on the
   platform, and would take several times as long at that level. The coverage shards run it on pull
@@ -139,7 +150,7 @@ $ cargo nextest run --archive-file heki-tests.tar.zst --workspace-remap /path/to
 The checks a change passes, each described in the sections below.
 
 ```bash
-cargo fmt --all -- --check
+cargo fmt --all -- --check crates/heki/tests/*.rs
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --profile ci
 # Every line is covered except three parser-rejected arms (Coverage above).

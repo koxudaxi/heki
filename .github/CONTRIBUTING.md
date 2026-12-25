@@ -43,7 +43,7 @@ updates the user documentation in `docs/` and the rule pages in `crates/heki_rul
 Run these before you open a pull request. The development guide is [docs/development.md](../docs/development.md).
 
 ```bash
-cargo fmt --all -- --check
+cargo fmt --all -- --check crates/heki/tests/*.rs
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 # Every line is covered except three parser-rejected arms (docs/development.md).

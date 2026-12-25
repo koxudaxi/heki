@@ -10,6 +10,7 @@ pub mod schema;
 
 pub use paths::repo_root;
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -188,18 +189,19 @@ pub fn taken((pack, link): &(PathBuf, PathBuf)) -> bool {
 /// directory of a running test shares. The process id keeps apart tests run as processes of
 /// their own (nextest), and a count keeps apart the directories of one process: `cargo test` runs
 /// the tests of a binary as threads of one process, and tests may share a name (a helper making
-/// the same project for several tests), so a directory named by both alone would be removed by
-/// one test while another works in it.
+/// the same project for several tests). Each test file of a binary has this module, and so a
+/// count, of its own: a number whose directory exists is taken, by another file's test or by an
+/// earlier process that had the same id.
 pub fn fresh_dir(name: &str) -> PathBuf {
     static MADE: AtomicUsize = AtomicUsize::new(0);
-    let n = MADE.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("heki_e2e_{name}_{}_{n}", std::process::id()));
-    // Left behind by an earlier process that had the same id.
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir).unwrap();
+    loop {
+        let n = MADE.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("heki_e2e_{name}_{}_{n}", std::process::id()));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return dir,
+            Err(e) => assert_eq!(e.kind(), ErrorKind::AlreadyExists, "{}: {e}", dir.display()),
+        }
     }
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
 }
 
 impl Project {
