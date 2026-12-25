@@ -86,7 +86,7 @@ jobs:
       - if: env.PRODUCTION != 'true' && steps.heki.outputs.cache-hit != 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3 # zizmor: ignore[cache-poisoning]
         with:
-          key: ci-profile
+          key: ci-profile-no-lto
           save-if: ${{ github.event_name == 'push' }}
       # The `ci` profile (see Cargo.toml) optimizes the workspace crates less than a release
       # build, which the pages do not depend on.
