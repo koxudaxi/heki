@@ -92,8 +92,10 @@ $ cargo nextest run --workspace --cargo-profile ci
 - The test harnesses are built at `opt-level` 0 through a rustc wrapper
   (`scripts/ci_test_opt0.rs`, set as `RUSTC_WORKSPACE_WRAPPER` by the build steps): the code that
   drives `heki` and compares its output gains nothing from optimization, and the libraries and the
-  binary keep their level. Pushes, releases, manual runs, and the Linux coverage build lower the
-  integration tests only (`CI_TEST_OPT0=tests`). A pull request on Windows builds the whole
+  binary keep their level. The Linux coverage build lowers the unit tests as well
+  (`CI_TEST_OPT0=all`): their harness compiles the whole crate a second time. On macOS and Windows,
+  pushes, releases, and manual runs lower the integration tests only (`tests`), so the unit tests
+  run optimized there. A pull request on Windows builds the whole
   workspace at 0 (the dependencies stay optimized and cached) and leaves `lsp_oracle` out of the
   shards: it compares the language server with `heki check` on one machine, does not depend on the
   platform, and would take several times as long at that level. The coverage shards run it on pull
