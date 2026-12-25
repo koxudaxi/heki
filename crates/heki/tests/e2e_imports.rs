@@ -1932,6 +1932,26 @@ fn a_module_the_build_leaves_out_is_open() {
     }
 }
 
+/// `py-modules` names its modules also below a source root of more than one directory.
+#[test]
+fn a_listed_module_below_a_nested_root_is_package_code() {
+    let p = Project::new("imports_nested_root");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"dist\"\nversion = \"0\"\n\n[tool.setuptools]\n\
+         package-dir = { \"\" = \"lib/python\" }\npy-modules = [\"acme\"]\n\n\
+         [tool.heki]\nsrc = [\"lib/python\"]\n",
+    );
+    p.write("lib/python/acme.py", "");
+    p.write("lib/python/other.py", "");
+    let (code, report, err) = imports(&p, "*", &[]);
+    assert_eq!(code, 0, "{err}");
+    let kinds: Vec<_> = (modules(&report).iter())
+        .map(|m| (m["module"].as_str().unwrap(), m["kind"].as_str().unwrap()))
+        .collect();
+    assert_eq!(kinds, [("acme", "package"), ("other", "open")]);
+}
+
 #[test]
 fn a_src_without_python_leaves_the_root_package_its_code() {
     let p = Project::new("imports_src_rust");

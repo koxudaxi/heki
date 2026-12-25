@@ -83,12 +83,13 @@ Its premises:
 - **Development code**: the module imported is development code, as above, in a project without
   a root `setup.py`, built by a backend whose shipped files heki reads: setuptools (also when
   `[build-system]` names no backend), Hatch, uv, or Flit. heki reads the settings that name the
-  packages and modules, and knows those that change no module of the wheel (`package-data`,
-  `shared-data`, `default-excludes`). Any other may add files to the wheel, rename them or take them
+  packages and modules, and knows those that change no module of the wheel (`shared-data`,
+  `default-excludes`, and `package-data` without a pattern that may match a `.py` file). Any other may add files to the wheel, rename them or take them
   out, and is not read: Hatch's `include`, `only-include`, `force-include`, `sources`,
   `artifacts`, `exclude` and `only-packages`, a build hook of Hatch other than `vcs` and `version`,
-  uv's `purelib` and `platlib` data, `wheel-exclude` and `source-exclude`, and the `cmdclass` of
-  setuptools. `package-dir`, uv's `module-root` and the paths of Hatch's `packages` are read when
+  uv's `purelib` and `platlib` data, `wheel-exclude` and `source-exclude`, and the `cmdclass` and
+  `include-package-data` of setuptools. A project with several source roots at its root (`src/` and
+  `python/`) may ship one of them only, so its build is not read either. `package-dir`, uv's `module-root` and the paths of Hatch's `packages` are read when
   they take the top-level modules from the directory heki names modules from (`src`, or the project
   root in a flat layout), not from another one, and not when `package-dir` moves a single package.
   Neither a `[build]` table in `hatch.toml` nor a `setup.cfg` with an `[options]`

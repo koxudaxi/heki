@@ -1323,7 +1323,7 @@ pub const DEVELOPMENT_CODE: Premise = Premise {
 pub const UNREAD_BUILD: OpenCause = OpenCause {
     id: "unread-build",
     premise: &DEVELOPMENT_CODE,
-    states: "a build backend or a setting heki does not read decides the files the distribution ships, and may ship the module imported or leave out the one importing it: a backend other than setuptools, Hatch, uv and Flit, a `setup.cfg` that configures setuptools, a directory other than heki's source root for the modules (`[tool.setuptools] package-dir`, uv's `module-root`, the paths of Hatch's `packages`), or a setting that may add files to the wheel, rename them or take them out (such as Hatch's `force-include` or uv's `wheel-exclude`)",
+    states: "a build backend or a setting heki does not read decides the files the distribution ships, and may ship the module imported or leave out the one importing it: a backend other than setuptools, Hatch, uv and Flit, a `setup.cfg` that configures setuptools, a directory other than heki's source root for the modules (`[tool.setuptools] package-dir`, uv's `module-root`, the paths of Hatch's `packages`), several source roots, or a setting that may add files to the wheel, rename them or take them out (such as Hatch's `force-include` or uv's `wheel-exclude`)",
     closer: Closer::None,
 };
 
