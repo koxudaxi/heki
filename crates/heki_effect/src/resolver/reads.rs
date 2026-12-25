@@ -66,10 +66,16 @@ pub enum KeyKind {
     /// A function whose own code was read: its local summary, its call and reference sites, and
     /// the other facts of its file by function.
     FunctionBody,
-    /// A function whose callers were listed, those that only hand it on included.
+    /// A function whose callers were listed.
     FunctionCallers,
     /// A function whose final facts were read, or the file defining it.
     FunctionFacts,
+    /// A function whose references handing it on were listed.
+    FunctionHandOns,
+    /// A class whose methods in every file defining it were listed.
+    ClassMethods,
+    /// A name asked whether some function removes the value an object keeps under it.
+    KeptRemoval,
 }
 
 /// Keys into the project declarations and the functions of the index: what one analysis read of
@@ -88,7 +94,7 @@ pub struct DeclKeys {
 
 /// The hash a key of `kind` named by `parts` is kept as ([`DeclKeys`]), never zero
 /// ([`ReadKeys::note`]).
-fn key_hash<const N: usize>(kind: KeyKind, parts: [&str; N]) -> u64 {
+pub(crate) fn key_hash<const N: usize>(kind: KeyKind, parts: [&str; N]) -> u64 {
     use std::hash::Hasher;
     let mut hasher = rustc_hash::FxHasher::default();
     hasher.write_u8(kind as u8);
@@ -98,7 +104,7 @@ fn key_hash<const N: usize>(kind: KeyKind, parts: [&str; N]) -> u64 {
     hasher.finish().max(1)
 }
 
-fn function_hash(kind: KeyKind, func: &FuncKey) -> u64 {
+pub(crate) fn function_hash(kind: KeyKind, func: &FuncKey) -> u64 {
     key_hash(kind, [&func.module, &func.qualname])
 }
 
@@ -136,7 +142,7 @@ impl DeclKeys {
         self.insert_hash(function_hash(kind, func));
     }
 
-    fn insert_hash(&mut self, hash: u64) {
+    pub(crate) fn insert_hash(&mut self, hash: u64) {
         if let Err(at) = self.hashes.binary_search(&hash) {
             self.hashes.insert(at, hash);
         }
@@ -233,13 +239,15 @@ pub(crate) fn recording_functions() -> bool {
 /// Note that the innermost recording of this thread read `kind` of `func`, if it takes functions.
 #[inline]
 pub(crate) fn note_function(kind: KeyKind, func: &FuncKey) {
-    if CHECKS.load(Ordering::Relaxed) != 0 {
-        note_recorded(kind, func);
-    }
+    note_indexed(kind, [&func.module, &func.qualname]);
 }
 
-fn note_recorded(kind: KeyKind, func: &FuncKey) {
-    with_check(|recorded| recorded.keys.note_hash(function_hash(kind, func)));
+/// [`note_function`] of the key of `kind` named by `parts`.
+#[inline]
+pub(crate) fn note_indexed<const N: usize>(kind: KeyKind, parts: [&str; N]) {
+    if CHECKS.load(Ordering::Relaxed) != 0 {
+        with_check(|recorded| recorded.keys.note_hash(key_hash(kind, parts)));
+    }
 }
 
 /// `f` on the innermost recording of this thread, if it takes functions.

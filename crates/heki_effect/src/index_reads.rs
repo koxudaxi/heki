@@ -7,14 +7,16 @@
 use crate::blind_spots::BlindCall;
 use crate::cache_flow::CacheFlow;
 use crate::invalidation::FuncFlow;
-use crate::resolver::reads::{note_function, recording_functions};
+use crate::resolver::reads::{
+    function_hash, key_hash, note_function, note_indexed, recording_functions,
+};
 use crate::resolver::{DeclKeys, KeyKind};
 use crate::{
     CallSite, ClassOwner, DecoratedFunction, EffectSummary, ExternalAccess, FileSummary, Files,
     FuncKey, FunctionDecl, ModuleInput, ProjectIndex, positions,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
-use serde::Serialize;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -53,6 +55,17 @@ impl<'a, T> ByFunction<'a, T> {
     }
 }
 
+/// The methods of classes, by the fully qualified name of the class: reading those of one notes
+/// that they were listed.
+pub struct MethodsByClass<T>(BTreeMap<String, Vec<T>>);
+
+impl<T> MethodsByClass<T> {
+    pub fn of(&self, class: &str) -> &[T] {
+        note_indexed(KeyKind::ClassMethods, [class]);
+        self.0.get(class).map_or(&[], Vec::as_slice)
+    }
+}
+
 /// The call sites of functions, each with the file it is in, in source order.
 pub type SitesByCaller<'a> = ByFunction<'a, Vec<(&'a Path, &'a CallSite)>>;
 
@@ -76,11 +89,8 @@ impl ProjectIndex {
 
     /// The file defining `func`, for the facts of the code of its module body.
     pub(crate) fn module_of(&self, func: &FuncKey) -> Option<&FileSummary> {
-        let file = self.files.get(self.func_files.get(func)?)?;
-        if recording_functions() {
-            note_function(KeyKind::FunctionBody, &module_body(file));
-        }
-        Some(file)
+        note_indexed(KeyKind::FunctionBody, [&func.module, MODULE_BODY]);
+        self.files.get(self.func_files.get(func)?)
     }
 
     /// The file at `path`, for the facts of the code of `func` it holds.
@@ -153,6 +163,32 @@ impl ProjectIndex {
         accesses.unwrap_or(&[])
     }
 
+    /// What `of` makes of each method of each class, in the order of their names and paths: two
+    /// files may define one method (the same module under two source roots), each with its own
+    /// definition.
+    pub fn methods_by_class<'a, T>(
+        &'a self,
+        of: impl Fn(&'a FuncKey, &'a Path) -> T,
+    ) -> MethodsByClass<T> {
+        let files = self.files.iter();
+        let mut methods: Vec<_> = files
+            .flat_map(|(path, file)| methods(file).map(move |(class, key)| (class, key, path)))
+            .collect();
+        methods.sort();
+        let mut by_class: BTreeMap<String, Vec<T>> = BTreeMap::new();
+        for (class, key, path) in methods {
+            by_class.entry(class).or_default().push(of(key, path));
+        }
+        MethodsByClass(by_class)
+    }
+
+    /// Whether a function of the project removes the value an object keeps under `name` by its
+    /// name, on its own instance or on another object ([`FileSummary::kept_removals`]).
+    pub fn removes_kept(&self, name: &str) -> bool {
+        note_indexed(KeyKind::KeptRemoval, [name]);
+        (self.files.values()).any(|file| file.kept_removals().any(|removed| removed == name))
+    }
+
     /// The functions with a resolved call of `func` ([`FileSummary::call_edges`]).
     pub fn callers(&self, func: &FuncKey) -> Option<&FxHashSet<FuncKey>> {
         note_function(KeyKind::FunctionCallers, func);
@@ -193,15 +229,25 @@ impl ProjectIndex {
     }
 }
 
+const MODULE_BODY: &str = "<module>";
+
 fn module_body(file: &FileSummary) -> FuncKey {
     FuncKey {
         module: file.module_name.clone(),
-        qualname: "<module>".to_owned(),
+        qualname: MODULE_BODY.to_owned(),
     }
 }
 
+/// The methods `file` defines, each with the fully qualified name of its class.
+fn methods(file: &FileSummary) -> impl Iterator<Item = (String, &FuncKey)> {
+    (file.local_functions.iter()).filter_map(|(key, summary)| {
+        let class = summary.owner_class_qualname.as_deref()?;
+        Some((format!("{}.{class}", key.module), key))
+    })
+}
+
 /// The code of one function in a file, as the methods above give it.
-#[derive(Default, PartialEq, Serialize)]
+#[derive(Default, PartialEq)]
 struct Code<'a> {
     decl: Option<&'a FunctionDecl>,
     local: Option<Arc<EffectSummary>>,
@@ -266,20 +312,68 @@ fn code_by_function(file: &FileSummary) -> FxHashMap<&FuncKey, Code<'_>> {
     out
 }
 
-/// Each function a function of `file` calls or hands on, with that function.
-fn uses(file: Option<&FileSummary>) -> FxHashSet<(&FuncKey, &FuncKey)> {
-    let calls =
-        (file.into_iter().flat_map(FileSummary::call_edges)).map(|(by, func, _)| (by, func));
-    let references = (file.into_iter()).flat_map(|file| &file.reference_sites);
-    let handed = references.flat_map(|site| {
-        let callees = site.project_callees().iter();
-        callees.map(|bc| (&site.caller, &bc.callee))
-    });
-    calls.chain(handed).collect()
+impl Code<'_> {
+    /// Whether `old`, the code of the same function of the file at `path`, is this code but for
+    /// where it is in the text. They are compared one call site at a time, as whole files are
+    /// ([`FileSummary::relocation_from`]).
+    fn moved_from(&self, old: &Self, path: &Path) -> Option<()> {
+        let Self {
+            decl,
+            local,
+            calls,
+            callbacks,
+            references,
+            flows,
+            cache_flows,
+            accesses,
+            blind,
+            classes,
+            decorated,
+        } = self;
+        let mut relocating = positions::Relocating::new(path);
+        relocating.items(&old.calls, calls)?;
+        relocating.items(&old.callbacks, callbacks)?;
+        relocating.items(&old.references, references)?;
+        relocating.part(&old.decl, decl)?;
+        relocating.part(&old.local, local)?;
+        relocating.items(old.flows, flows)?;
+        relocating.items(old.cache_flows, cache_flows)?;
+        relocating.items(old.accesses, accesses)?;
+        relocating.items(old.blind, blind)?;
+        relocating.items(old.classes, classes)?;
+        relocating.items(old.decorated, decorated)?;
+        relocating.finish().map(drop)
+    }
+}
+
+/// What `file` adds to the tables made of every file, which a check asks by one key: the key,
+/// with the function a table holds under it.
+fn listed(file: &FileSummary) -> FxHashSet<(u64, Option<&FuncKey>)> {
+    let calls = (file.call_edges())
+        .map(|(by, func, _)| (function_hash(KeyKind::FunctionCallers, func), Some(by)));
+    let hand_ons = (file.reference_sites.iter())
+        .filter(|site| !site.is_read)
+        .flat_map(|site| {
+            let callees = site.project_callees().iter();
+            callees.map(|bc| {
+                let key = function_hash(KeyKind::FunctionHandOns, &bc.callee);
+                (key, Some(&site.caller))
+            })
+        });
+    let methods = methods(file)
+        .map(|(class, method)| (key_hash(KeyKind::ClassMethods, [&class]), Some(method)));
+    let removals =
+        (file.kept_removals()).map(|name| (key_hash(KeyKind::KeptRemoval, [name]), None));
+    calls
+        .chain(hand_ons)
+        .chain(methods)
+        .chain(removals)
+        .collect()
 }
 
 /// Note in `changed` what differs between the code of the functions of a file before and after an
-/// edit, but for where it is in the text, and the functions another set of them uses.
+/// edit, but for where it is in the text, and the keys under which the file adds something else
+/// to the tables made of every file.
 pub(crate) fn changed_code(
     path: &Path,
     old: Option<&FileSummary>,
@@ -289,12 +383,14 @@ pub(crate) fn changed_code(
     let [before, after] = [old, new].map(|file| file.map(code_by_function).unwrap_or_default());
     let appeared = after.keys().filter(|func| !before.contains_key(*func));
     for func in before.keys().chain(appeared) {
-        let (before, after) = (before.get(func), after.get(func));
-        if before != after && positions::relocation(path, &before, &after).is_none() {
+        let same = (before.get(func).zip(after.get(func)))
+            .is_some_and(|(old, new)| old == new || new.moved_from(old, path).is_some());
+        if !same {
             changed.insert_function(KeyKind::FunctionBody, func);
         }
     }
-    for (_, used) in uses(old).symmetric_difference(&uses(new)) {
-        changed.insert_function(KeyKind::FunctionCallers, used);
+    let [before, after] = [old, new].map(|file| file.map(listed).unwrap_or_default());
+    for (key, _) in before.symmetric_difference(&after) {
+        changed.insert_hash(*key);
     }
 }

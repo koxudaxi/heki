@@ -51,7 +51,7 @@ pub mod held;
 pub mod imports;
 mod index_files;
 mod index_reads;
-pub use index_reads::{ByFunction, SitesByCaller};
+pub use index_reads::{ByFunction, MethodsByClass, SitesByCaller};
 mod index_update;
 mod infer;
 mod invalidation;
@@ -5519,7 +5519,8 @@ impl ProjectIndex {
 
     /// The declaration of a summarized function, from its file's declarations.
     pub(crate) fn function_decl(&self, func: &FuncKey) -> Option<&FunctionDecl> {
-        let file = self.code_of(self.func_files.get(func)?, func)?;
+        note_function(KeyKind::FunctionBody, func);
+        let file = self.files.get(self.func_files.get(func)?)?;
         file.decls.functions.get(&func.qualname).map(Box::as_ref)
     }
 

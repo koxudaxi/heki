@@ -382,7 +382,7 @@ impl<'a> HandedOn<'a> {
         if self.open {
             return Answer::Open;
         }
-        note_function(KeyKind::FunctionCallers, func);
+        note_function(KeyKind::FunctionHandOns, func);
         let found = self.by_function.get(func).map_or(&[][..], Vec::as_slice);
         for hand_on in found {
             note_function(KeyKind::FunctionBody, hand_on.by);

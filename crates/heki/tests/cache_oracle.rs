@@ -1922,6 +1922,20 @@ const SIZED_BY_PROPERTY: &str = "class Sized:
         self.count = value
 ";
 
+const NAMED: &str = "class Named:
+    def __init__(self, name):
+        self.name = name
+
+    def rename(self, name):
+        self.name = name
+";
+const LABELED: &str = "from pkg.named import Named
+
+
+class Labeled(Named):
+    pass
+";
+
 const READ_ELSEWHERE: &[ReadElsewhere] = &[
     // A boundary reaches a call it forbids beside one it allows, two calls below its scope.
     ReadElsewhere {
@@ -2072,6 +2086,76 @@ const READ_ELSEWHERE: &[ReadElsewhere] = &[
         edited: ("total.py", "def total(bill):\n    return len(bill.lines)\n"),
         reported: "root",
     },
+    // A function that also calls a generator no longer hands it on.
+    ReadElsewhere {
+        config: "select = [\"EFF119\"]\n",
+        files: &[
+            (
+                "gen.py",
+                "import anyio\n\n\nasync def stream():\n    async with anyio.create_task_group():\n        yield 1\n",
+            ),
+            (
+                "app.py",
+                "from fastapi import Depends\n\nfrom gen import stream\n\n\ndef use():\n    stream()\n    Depends(stream)\n",
+            ),
+        ],
+        edited: (
+            "app.py",
+            "from fastapi import Depends\n\nfrom gen import stream\n\n\ndef use():\n    stream()\n",
+        ),
+        reported: "gen",
+    },
+    // Only one of the `class` statements of the class with the write names the base.
+    ReadElsewhere {
+        config: "select = [\"MUT101\"]\n",
+        files: &[
+            (
+                "named.py",
+                "from functools import cached_property\n\n\nclass Named:\n    def __init__(self, name):\n        self.name = name\n\n    @cached_property\n    def label(self):\n        return self.name.upper()\n",
+            ),
+            (
+                "sub.py",
+                "from os import environ\n\nfrom named import Named\n\nif environ.get(\"FAST\"):\n\n    class Renamed(Named):\n        def rename(self, name):\n            return name\n\nelse:\n\n    class Renamed:\n        pass\n",
+            ),
+        ],
+        edited: (
+            "sub.py",
+            "from os import environ\n\nfrom named import Named\n\nif environ.get(\"FAST\"):\n\n    class Renamed(Named):\n        def rename(self, name):\n            self.name = name\n\nelse:\n\n    class Renamed:\n        pass\n",
+        ),
+        reported: "sub",
+    },
+    // A subclass gets its first method in the file that does not define its module.
+    ReadElsewhere {
+        config: "select = [\"MUT101\"]\n\n[tool.heki]\nsrc = [\"a\", \"b\"]\n",
+        files: &[
+            ("a/pkg/__init__.py", ""),
+            ("b/pkg/__init__.py", ""),
+            ("a/pkg/named.py", NAMED),
+            ("a/pkg/labeled.py", LABELED),
+            ("b/pkg/labeled.py", LABELED),
+        ],
+        edited: (
+            "a/pkg/labeled.py",
+            "from functools import cached_property\n\nfrom pkg.named import Named\n\n\nclass Labeled(Named):\n    @cached_property\n    def label(self):\n        return self.name.upper()\n",
+        ),
+        reported: "a/pkg/named",
+    },
+    // The same with a hash.
+    ReadElsewhere {
+        config: "select = [\"MUT107\"]\n\n[tool.heki]\nsrc = [\"a\", \"b\"]\n",
+        files: &[
+            ("a/pkg/__init__.py", ""),
+            ("b/pkg/__init__.py", ""),
+            ("a/pkg/named.py", NAMED),
+            ("a/pkg/labeled.py", LABELED),
+            ("b/pkg/labeled.py", LABELED),
+        ],
+        edited: (
+            "a/pkg/labeled.py",
+            "from pkg.named import Named\n\n\nclass Labeled(Named):\n    def __hash__(self):\n        return hash(self.name)\n",
+        ),
+        reported: "a/pkg/named",
+    },
 ];
 
 /// A report reads the code of functions its file does not call, who calls them, and what they
@@ -2100,6 +2184,97 @@ fn a_file_is_checked_again_when_what_it_read_of_a_function_changes() {
             assert!(way.starts_with("warm"), "{path}: {way}");
             assert_eq!(Vec::from_iter(files), Vec::from_iter(reported), "{path}");
         }
+    }
+}
+
+/// Two source roots hold the module of a function that tests a sentinel: the tests of the one that
+/// defines it count, and a report in a third file follows when that file goes and comes back.
+#[test]
+fn a_sentinel_test_counts_when_the_other_file_of_its_module_is_gone() {
+    let given = |sentinel: &str| {
+        format!(
+            "from marked_spec import Spec\nfrom marks import MISSING\n\n\ndef given(spec: Spec) -> bool:\n    return spec.value is not {sentinel}\n"
+        )
+    };
+    let p = Project::new("cache_oracle_sentinel_two_roots");
+    p.write("pyproject.toml", &two_roots("MUT118"))
+        .write("a/marks.py", "MISSING = object()\n")
+        .write("a/marked_spec.py", "from dataclasses import dataclass\n\nfrom marks import MISSING\n\n\n@dataclass\nclass Spec:\n    name: str\n    value: object = MISSING\n")
+        .write("a/copies.py", "import copy\n\nfrom marked_spec import Spec\n\n\ndef isolated(spec: Spec) -> Spec:\n    return copy.deepcopy(spec)\n")
+        .write("a/given.py", &given("MISSING"))
+        .write("b/given.py", &given("None"));
+    assert_eq!(reported_files(&p).0, BTreeSet::new());
+    for _ in 0..2 {
+        std::fs::remove_file(p.dir.join("b/given.py")).unwrap();
+        assert_eq!(Vec::from_iter(reported_files(&p).0), ["a/copies"]);
+        p.write("b/given.py", &given("None"));
+        assert_eq!(reported_files(&p).0, BTreeSet::new());
+    }
+}
+
+/// What another file decides of a report is its tier or its help alone: whether some function
+/// removes the value a lazy setup keeps, and which functions announce a write that their callees
+/// may announce for them. The report is made again all the same.
+#[test]
+fn a_report_gets_the_tier_and_the_help_another_file_decides() {
+    let lazy = "import functools\n\n\nclass Lazy:\n    def __init__(self, raw: dict[str, str]) -> None:\n        self.raw = raw\n\n    @functools.cached_property\n    def loaded(self) -> bool:\n        self.raw = {\"k\": \"v\"}\n        return True\n\n    @functools.cached_property\n    def features(self) -> str:\n        if self.loaded:\n            return self.raw.get(\"k\", \"\")\n        return self.raw.get(\"k\", \"\")\n";
+    let forget = |body: &str| format!("def forget(obj) -> None:\n    {body}\n");
+    let tell = |body: &str| {
+        format!(
+            "from order import Order\n\n\ndef tell(order: Order) -> None:\n    {body}\n    return None\n"
+        )
+    };
+    let p = Project::new("cache_oracle_tier_and_help");
+    p.write(
+        "pyproject.toml",
+        "[project]\nname = \"t\"\n\n[tool.heki.lint]\nselect = [\"MUT101\", \"MUT111\", \"MUT208\"]\n\n[[tool.heki.invalidation]]\nname = \"items\"\ntargets = [\"order.Order.items\"]\ninvalidators = [\"order.Order.changed\"]\n",
+    )
+    .write("lazy.py", lazy)
+    .write(
+        "show.py",
+        "from lazy import Lazy\n\n\ndef show(lazy: Lazy) -> str:\n    return lazy.features\n",
+    )
+    .write("forget.py", &forget("del obj.loaded"))
+    .write(
+        "order.py",
+        "class Order:\n    def __init__(self) -> None:\n        self.items: list[int] = []\n\n    def changed(self) -> None:\n        pass\n",
+    )
+    .write("tell.py", &tell("order.changed()"))
+    .write(
+        "add.py",
+        "from order import Order\nfrom tell import tell\n\n\ndef add(order: Order) -> None:\n    order.items = [1]\n    tell(order)\n",
+    )
+    .write(
+        "drop.py",
+        "from order import Order\n\n\ndef drop(order: Order) -> None:\n    order.items = []\n",
+    );
+    let args = ["check", "--heuristic"];
+    let run = || {
+        let ((_, out, _), way) = p.heki_incrementally(&p.dir.join(".heki_cache"), &args);
+        (
+            out.matches(") [error] ").count(),
+            out.contains("examples only: `add.add`"),
+            way,
+        )
+    };
+    let (exact, named, way) = run();
+    assert!(way.starts_with("cold"), "{way}");
+    assert_eq!((exact, named), (2, true));
+    for (path, text, exact, named) in [
+        ("forget.py", forget("return None"), 0, true),
+        ("forget.py", forget("del obj.loaded"), 2, true),
+        (
+            "tell.py",
+            tell("if len(order.items) > 1:\n        order.changed()"),
+            2,
+            false,
+        ),
+        ("tell.py", tell("order.changed()"), 2, true),
+    ] {
+        p.write(path, &text);
+        let (exact_now, named_now, way) = run();
+        assert!(way.starts_with("warm"), "{way}");
+        assert_eq!((exact_now, named_now), (exact, named), "{path}");
     }
 }
 

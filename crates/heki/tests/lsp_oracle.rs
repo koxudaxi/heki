@@ -1563,6 +1563,8 @@ const KEPT_FAKES: &str = "from pkg.kept_holder import Holder\n\n\nclass FakeHold
 const KEPT_FAKES_PLAIN: &str = "from pkg.kept_holder import Holder\n\n\nclass FakeHolder(Holder):\n    @property\n    def features(self) -> str:\n        return \"plain\"\n";
 const KEPT_FAKES_SIZE: &str = "from functools import cached_property\n\nfrom pkg.kept_holder import Holder\n\n\nclass FakeHolder(Holder):\n    @cached_property\n    def size(self) -> int:\n        return len(self.raw)\n";
 const KEPT_LAZY: &str = "import functools\n\n\nclass Lazy:\n    def __init__(self, raw: dict[str, str]) -> None:\n        self.raw = raw\n\n    @functools.cached_property\n    def loaded(self) -> bool:\n        self.raw = {\"k\": \"v\"}\n        return True\n\n    @functools.cached_property\n    def features(self) -> str:\n        if self.loaded:\n            return self.raw.get(\"k\", \"\")\n        return self.raw.get(\"k\", \"\")\n";
+const KEPT_SHOW: &str =
+    "from pkg.kept_lazy import Lazy\n\n\ndef show(lazy: Lazy) -> str:\n    return lazy.features\n";
 const KEPT_FORGET: &str = "def forget(obj) -> None:\n    return None\n";
 const KEPT_FORGET_DELETING: &str = "def forget(obj) -> None:\n    del obj.loaded\n";
 const KEPT_READER: &str =
@@ -2528,6 +2530,14 @@ fn steps_kept_values() -> Vec<Step> {
         ("pkg/kept_holder.py", "MUT101"),
         ("pkg/kept_reader.py", "MUT111"),
     ];
+    const LAZY_EXACT: &[(&str, &str)] = &[
+        ("pkg/kept_lazy.py", "MUT101 [exact]"),
+        ("pkg/kept_show.py", "MUT111 [exact]"),
+    ];
+    const LAZY_HEURISTIC: &[(&str, &str)] = &[
+        ("pkg/kept_lazy.py", "MUT101 [heuristic]"),
+        ("pkg/kept_show.py", "MUT111 [heuristic]"),
+    ];
     const STORED: &[(&str, &str)] = &[
         ("pkg/stored_machine.py", "MUT101"),
         ("pkg/stored_poll.py", "MUT111"),
@@ -2618,8 +2628,29 @@ fn steps_kept_values() -> Vec<Step> {
         )
         .present(&[("pkg/kept_lazy.py", "MUT101")]),
         Step::new(
-            "the function stops removing it",
-            vec![save("pkg/kept_forget.py", KEPT_FORGET)],
+            "a third file reads the property that rests on the lazy setup",
+            vec![Action::Create("pkg/kept_show.py", KEPT_SHOW.to_owned())],
+        )
+        .present(LAZY_EXACT),
+        Step::new(
+            "the function stops removing it, with an edit of the file of the lazy setup",
+            vec![
+                save("pkg/kept_forget.py", KEPT_FORGET),
+                save("pkg/kept_lazy.py", &format!("{KEPT_LAZY}# A line.\n")),
+            ],
+        )
+        .present(LAZY_HEURISTIC),
+        Step::new(
+            "the function removes it again",
+            vec![save("pkg/kept_forget.py", KEPT_FORGET_DELETING)],
+        )
+        .present(LAZY_EXACT),
+        Step::new(
+            "it stops again, and the third file is gone",
+            vec![
+                save("pkg/kept_forget.py", KEPT_FORGET),
+                Action::Delete("pkg/kept_show.py"),
+            ],
         )
         .present(&[("pkg/kept_lazy.py", "MUT101")]),
         Step::new(
@@ -24864,6 +24895,48 @@ fn lsp_diagnostics_equal_a_full_check_when_a_module_loads_before_the_hook() {
         Step::new("the module is gone", vec![Action::Delete("profile.py")])
             .absent(&[("pkg/client.py", "IMP201")]),
     ];
+    run_steps(s, &steps);
+}
+
+/// Two source roots hold the module of a subclass: the methods either of them gives it are read by
+/// the checks of the file of its base (`MUT101`, `MUT107`), the first one it gets included.
+#[test]
+fn lsp_diagnostics_equal_a_full_check_through_a_subclass_in_two_source_roots() {
+    let config = r#"[project]
+name = "t"
+
+[tool.heki]
+src = ["a", "b"]
+
+[tool.heki.lint]
+select = ["MUT101", "MUT107"]
+"#;
+    let hashed = LABELED.replace(
+        "pass",
+        "def __hash__(self):\n        return hash(self.name)",
+    );
+    let files = vec![
+        ("a/pkg/__init__.py", String::new()),
+        ("b/pkg/__init__.py", String::new()),
+        ("a/pkg/named.py", NAMED.to_owned()),
+        ("a/pkg/labeled.py", LABELED.to_owned()),
+        ("b/pkg/labeled.py", LABELED.to_owned()),
+    ];
+    let s = Session::start_with("lsp_oracle_subclass_two_roots", config, files, false);
+    let mut steps = Vec::new();
+    for path in ["a/pkg/labeled.py", "b/pkg/labeled.py"] {
+        steps.extend([
+            Step::new(
+                "a subclass gets a cached property of what its base writes",
+                vec![save(path, LABELED_CACHED)],
+            )
+            .present(&[("a/pkg/named.py", "MUT101")]),
+            Step::new("a hash of it in its place", vec![save(path, &hashed)])
+                .absent(&[("a/pkg/named.py", "MUT101")])
+                .present(&[("a/pkg/named.py", "MUT107")]),
+            Step::new("neither", vec![save(path, LABELED)]).absent(&[("a/pkg/named.py", "MUT107")]),
+        ]);
+    }
     run_steps(s, &steps);
 }
 

@@ -66,7 +66,7 @@ pub use mut_rules::walk_mirrors::{
 };
 pub use mut_rules::{
     AttrHookNote, EXAMPLE_RULES, ExampleOwners, SentinelTestKey, attr_hook_notes, deep_copy_files,
-    example_digest, example_digests, kept_removals_in, lazy_setup_files, sentinel_tests_in,
+    example_digest, example_digests, sentinel_tests_in,
 };
 pub use removed::{REMOVED_RULES, Removal, RemovedRule, removed_rule};
 pub use run_texts::{FileText, RunTexts};

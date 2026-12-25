@@ -22,8 +22,8 @@ use heki_rules::{
     ProjectShared, RuleSelection, RunTexts, SNAPSHOT_FILE, SNAPSHOT_RULES, SelectionError,
     SentinelTestKey, SharedTables, SnapshotError, SummarySnapshot, check_project,
     circular_failure_files, deep_copy_files, dependency_report_files, development_import_files,
-    directories_asked, example_digest, example_digests, import_cycle_files, kept_removals_in,
-    lazy_setup_files, placed_report_files, sentinel_tests_in,
+    directories_asked, example_digest, example_digests, import_cycle_files, placed_report_files,
+    sentinel_tests_in,
 };
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -450,11 +450,6 @@ pub struct Workspace {
     /// latest analysis; kept while `MUT118` is selected: the files with deep copies need a new
     /// check when they change.
     sentinel_tests: FxHashMap<PathBuf, BTreeSet<SentinelTestKey>>,
-    /// The names under which the functions of each file remove a value an object keeps by
-    /// name, as of the file's latest analysis; kept while `MUT101` or `MUT111` is selected: the
-    /// files of the cached properties of those names need a new check when they change (their
-    /// lazy setup steps read whether any function removes them).
-    kept_removals: FxHashMap<PathBuf, BTreeSet<String>>,
     /// The files the import rules reading every module's imports report in, as of the latest
     /// analysis ([`import_report_files`]): kept while `IMP101`, `IMP102`, `IMP104`, `IMP107`, or `IMP302`
     /// is selected (`Workspace::note_import_reports`).
@@ -505,7 +500,6 @@ pub struct RefreshLimit {
 /// ([`Workspace::load`], [`Workspace::restore`]).
 struct SideTables {
     sentinel_tests: FxHashMap<PathBuf, BTreeSet<SentinelTestKey>>,
-    kept_removals: FxHashMap<PathBuf, BTreeSet<String>>,
     import_report_files: Vec<PathBuf>,
 }
 
@@ -527,21 +521,10 @@ impl SideTables {
         } else {
             FxHashMap::default()
         };
-        let kept_removals = if kept_values(selection) {
-            index
-                .files()
-                .keys()
-                .map(|path| (path.clone(), kept_removals_in(index, path)))
-                .filter(|(_, names)| !names.is_empty())
-                .collect()
-        } else {
-            FxHashMap::default()
-        };
         let import_report_files = import_report_files(env, selection, snapshot, index, decls)
             .map_err(EngineError::Rules)?;
         Ok(Self {
             sentinel_tests,
-            kept_removals,
             import_report_files,
         })
     }
@@ -606,11 +589,6 @@ pub struct Restored {
     /// The indexes both passes of the declarations derive from their modules
     /// ([`DeclPasses::of_passes_derived`]).
     pub derived: DerivedPasses,
-}
-
-/// Whether `selection` runs a rule reading the kept-value facts (`MUT101`, `MUT111`).
-fn kept_values(selection: &RuleSelection) -> bool {
-    selection.is_enabled("MUT101") || selection.is_enabled("MUT111")
 }
 
 impl Workspace {
@@ -758,7 +736,6 @@ impl Workspace {
         let completed = decls.completed();
         let SideTables {
             sentinel_tests,
-            kept_removals,
             import_report_files,
         } = SideTables::of(&env, &selection, snapshot.as_ref(), &index, completed)?;
         let stats = EngineStats {
@@ -786,7 +763,6 @@ impl Workspace {
                 check_reads: CheckReads::default(),
                 patching_builtins,
                 sentinel_tests,
-                kept_removals,
                 import_report_files,
                 import_targets_moved: false,
                 stale: FxHashSet::default(),
@@ -892,7 +868,6 @@ impl Workspace {
             check_reads,
             patching_builtins,
             sentinel_tests: tables.sentinel_tests,
-            kept_removals: tables.kept_removals,
             import_report_files: tables.import_report_files,
             import_targets_moved: false,
             stale: FxHashSet::default(),
@@ -1207,8 +1182,7 @@ impl Workspace {
 
     /// What the checks of many files against the current index share, built once for them.
     fn shared_tables(&self) -> SharedTables<'_> {
-        let decls = self.decls.completed();
-        SharedTables::of(&self.index, decls, &self.env.cfg, &self.selection)
+        SharedTables::of(&self.index, &self.env.cfg, &self.selection)
     }
 
     /// Judge the rules over the whole index for its current state, once, before the checks take
@@ -1395,7 +1369,7 @@ impl Workspace {
     /// Record the sentinel comparisons in the functions of the files `paths` against the current
     /// index; when they changed, the deep copies `MUT118` reports may report differently: returns
     /// the files with deep copies.
-    fn note_sentinel_tests(&mut self, paths: &[&Path]) -> Vec<PathBuf> {
+    fn note_sentinel_tests(&mut self, paths: &FxHashSet<PathBuf>) -> Vec<PathBuf> {
         if !self.selection.is_enabled("MUT118") {
             return Vec::new();
         }
@@ -1432,26 +1406,6 @@ impl Workspace {
             .into_iter()
             .chain(self.import_report_files.iter().cloned())
             .collect()
-    }
-
-    /// Record the names under which the functions of the files `paths` remove a kept value by
-    /// name; when they changed, the lazy setup steps of the cached properties of those names may
-    /// change tier: returns their files.
-    fn note_kept_removals(&mut self, paths: &[&Path]) -> Vec<PathBuf> {
-        if !kept_values(&self.selection) {
-            return Vec::new();
-        }
-        let changed: BTreeSet<String> = (paths.iter())
-            .flat_map(|path| {
-                let now = kept_removals_in(&self.index, path);
-                renote(&mut self.kept_removals, path, now)
-            })
-            .collect();
-        if changed.is_empty() {
-            return Vec::new();
-        }
-        let names = changed.iter().map(String::as_str).collect();
-        lazy_setup_files(&self.index, &names)
     }
 
     /// Look again for the directories that `IMP107` may read as namespace packages

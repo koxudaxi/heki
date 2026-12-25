@@ -248,7 +248,10 @@ impl Workspace {
         for (before, after) in before.iter().zip(&accessors(self)) {
             change.extend(before.changes(after));
         }
-        let mut affected: FxHashSet<PathBuf> = self.note_files(&files).into_iter().collect();
+        let mut affected: FxHashSet<PathBuf> = self
+            .note_files(&files, &update.changed)
+            .into_iter()
+            .collect();
         if were_open != self.hand_ons_open() {
             affected.extend(self.files.keys().cloned());
         }
@@ -328,9 +331,9 @@ impl Workspace {
             .collect()
     }
 
-    /// Record what is known of the changed `files`, whose facts the index holds; returns the files
-    /// that affects.
-    fn note_files(&mut self, files: &[&(PathBuf, Found)]) -> Vec<PathBuf> {
+    /// Record what is known of the changed `files`, whose facts the index holds, and of those of
+    /// the functions `changed` with them; returns the files that affects.
+    fn note_files(&mut self, files: &[&(PathBuf, Found)], changed: &[FuncKey]) -> Vec<PathBuf> {
         let known: Vec<Option<FileMeta>> = (files.par_iter())
             .map(|(path, found)| self.known(path, found))
             .collect();
@@ -358,11 +361,19 @@ impl Workspace {
             }
             examples_moved |= left || before.map_or(0, |b| b.example_digest) != digest;
         }
+        // What is known of a file rests on facts another file decides: those of callees, and which
+        // of the files defining one module defines a function.
+        let same_modules = self.defining(&modules);
+        let mut paths: FxHashSet<PathBuf> = same_modules.iter().cloned().collect();
+        paths.extend(files.iter().map(|(path, _)| path.clone()));
+        let defined = (changed.iter()).filter_map(|func| self.index.file_of(func));
+        paths.extend(defined.map(Path::to_path_buf));
+        examples_moved |= self.note_examples(&paths);
         // The reports of other files show places of these (call chains their call sites,
         // `MUT113` the container changes of their methods, `EFF112` where their sets take their
         // order): when they move, those diagnostics move with them.
         let mut affected = self.showing(&placed_otherwise);
-        affected.extend(self.defining(&modules));
+        affected.extend(same_modules);
         // The help of a contract report names the allowed functions of every file.
         if examples_moved {
             affected.extend(self.example_reports.iter().cloned());
@@ -371,10 +382,24 @@ impl Workspace {
             let patches = found.text().is_some_and(|text| text.patches_builtins);
             (path.as_path(), patches)
         })));
-        let paths: Vec<&Path> = files.iter().map(|(path, _)| path.as_path()).collect();
         affected.extend(self.note_sentinel_tests(&paths));
-        affected.extend(self.note_kept_removals(&paths));
         affected
+    }
+
+    /// Record what the help of contract reports can name of the files `paths` against the current
+    /// index. Whether it differs.
+    fn note_examples(&mut self, paths: &FxHashSet<PathBuf>) -> bool {
+        let Some(owners) = &self.example_owners else {
+            return false;
+        };
+        let mut moved = false;
+        for path in paths {
+            if let Some(held) = self.files.get_mut(path) {
+                let digest = example_digest(owners, &self.index, path);
+                moved |= std::mem::replace(&mut held.example_digest, digest) != digest;
+            }
+        }
+        moved
     }
 
     /// What is known of the file at `path`, whose facts the index holds; `None` for one that is

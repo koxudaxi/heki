@@ -20679,6 +20679,44 @@ fn attributes_stored_beside_calls_are_kept_once() {
     assert!(2 * relations < 3 * other, "{relations} against {other}");
 }
 
+/// Thousands of calls that each hand on an instance of the last of a thousand classes: what the
+/// calls share is held once while an edit of the function is compared with the state before.
+#[cfg(unix)]
+#[test]
+fn calls_sharing_a_class_chain_are_compared_one_at_a_time() {
+    const EDIT: &str = "
+import os, pathlib, resource, subprocess
+file = pathlib.Path('m.py')
+env = {**os.environ, 'HEKI_NO_CACHE': 'true', 'HEKI_WATCH_MAX_RUNS': '1'}
+command = [HEKI, 'check', '--select', 'EFF101', '--watch']
+watch = subprocess.Popen(command, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+assert b'watching for changes' in watch.stderr.readline()
+file.write_text(file.read_text() + '    read(x)\\n')
+watch.communicate()
+print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
+";
+    let p = Project::new("bounds_shared_class_chain");
+    let classes: String = (1..1_200)
+        .map(|i| format!("class C{i}(C{}):\n    pass\n\n\n", i - 1))
+        .collect();
+    let calls = "    read(x)\n".repeat(2_400);
+    p.write(
+        "m.py",
+        &format!("class C0:\n    pass\n\n\n{classes}def read(x):\n    return x\n\n\ndef use():\n    x = C1199()\n{calls}"),
+    );
+    let checked = peak_memory(&p, "EFF101");
+    let heki = common::heki_exe();
+    p.write(
+        "edit.txt",
+        &format!("HEKI = {:?}{EDIT}", heki.to_str().unwrap()),
+    );
+    let edited: u64 = common::run_python(&p.dir, "edit.txt")
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(edited < 2 * checked, "{edited} against {checked}");
+}
+
 /// The most memory `heki check --select <code>` of `p` holds.
 #[cfg(unix)]
 fn peak_memory(p: &Project, code: &str) -> u64 {

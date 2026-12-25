@@ -11792,6 +11792,28 @@ impl ProjectDecls {
         out
     }
 
+    /// The project classes [`Self::subclasses_of`] lists `class` for, every subclass counted: those
+    /// any of its `class` statements names as a base, where [`Self::ancestors_of`] follows the last
+    /// one alone, and so on up.
+    pub fn classes_above(&self, class: &str) -> Vec<String> {
+        let bases = |class: &str, named: &mut Vec<_>| {
+            let decl = self.class(class).into_iter();
+            let all = decl.flat_map(|d| d.bases.iter().chain(d.other_bases.iter().flatten()));
+            named.extend(all.map(String::as_str));
+        };
+        let base_class = |base: &str| self.chase(base, Chase::Bases);
+        let mut starts = Vec::new();
+        bases(&self.canonical(class), &mut starts);
+        let mut above = Vec::new();
+        let next = |base: &str, named: &mut Vec<_>| bases(&base_class(base), named);
+        let _: Answer<Option<()>> =
+            reach(&Budget::unmetered("classes_above"), starts, next, |base| {
+                above.extend(Some(base_class(base)).filter(|class| self.is_project_class(class)));
+                Visit::Expand
+            });
+        above
+    }
+
     /// The project classes `class` inherits from (its MRO without itself and external bases).
     pub fn ancestors_of(&self, class: &str) -> Vec<String> {
         let class = self.canonical(class);
