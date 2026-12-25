@@ -355,12 +355,11 @@ impl Extractor<'_> {
             (ImportObject::Loader(change), _) => change,
             (ImportObject::Held { .. } | ImportObject::Importer, _) => ImportChange::Order,
             (ImportObject::Module(module), Some(InstKind::MethodCall { recv, method, .. }))
-                if *recv == var =>
+                if *recv == var
+                    && let Some(ImportObject::Loader(change)) =
+                        import_attribute(module, method) =>
             {
-                match import_attribute(module, method) {
-                    Some(ImportObject::Loader(change)) => change,
-                    _ => ImportChange::Finds,
-                }
+                change
             }
             _ => ImportChange::Finds,
         }
