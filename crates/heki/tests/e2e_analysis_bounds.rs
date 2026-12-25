@@ -20685,14 +20685,22 @@ fn attributes_stored_beside_calls_are_kept_once() {
 #[test]
 fn calls_sharing_a_class_chain_are_compared_one_at_a_time() {
     const EDIT: &str = "
-import os, pathlib, resource, subprocess
+import os, pathlib, resource, subprocess, sys, threading
 file = pathlib.Path('m.py')
 env = {**os.environ, 'HEKI_NO_CACHE': 'true', 'HEKI_WATCH_MAX_RUNS': '1'}
 command = [HEKI, 'check', '--select', 'EFF101', '--watch']
 watch = subprocess.Popen(command, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-assert b'watching for changes' in watch.stderr.readline()
-file.write_text(file.read_text() + '    read(x)\\n')
-watch.communicate()
+limit = threading.Timer(300, watch.kill)
+limit.start()
+ready = watch.stderr.readline()
+if b'watching for changes' in ready:
+    file.write_text(file.read_text() + '    read(x)\\n')
+else:
+    watch.kill()
+rest = watch.communicate()[1]
+limit.cancel()
+if watch.returncode != 0:
+    sys.exit(f'the watch ended with {watch.returncode}: {ready + rest}')
 print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
 ";
     let p = Project::new("bounds_shared_class_chain");

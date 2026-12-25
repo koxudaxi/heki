@@ -364,11 +364,13 @@ impl Workspace {
         // What is known of a file rests on facts another file decides: those of callees, and which
         // of the files defining one module defines a function.
         let same_modules = self.defining(&modules);
-        let mut paths: FxHashSet<PathBuf> = same_modules.iter().cloned().collect();
-        paths.extend(files.iter().map(|(path, _)| path.clone()));
+        let mut resting: FxHashSet<PathBuf> = same_modules.iter().cloned().collect();
         let defined = (changed.iter()).filter_map(|func| self.index.file_of(func));
-        paths.extend(defined.map(Path::to_path_buf));
-        examples_moved |= self.note_examples(&paths);
+        resting.extend(defined.map(Path::to_path_buf));
+        for (path, _) in files {
+            resting.remove(path);
+        }
+        examples_moved |= self.note_examples(&resting);
         // The reports of other files show places of these (call chains their call sites,
         // `MUT113` the container changes of their methods, `EFF112` where their sets take their
         // order): when they move, those diagnostics move with them.
@@ -382,7 +384,8 @@ impl Workspace {
             let patches = found.text().is_some_and(|text| text.patches_builtins);
             (path.as_path(), patches)
         })));
-        affected.extend(self.note_sentinel_tests(&paths));
+        resting.extend(files.iter().map(|(path, _)| path.clone()));
+        affected.extend(self.note_sentinel_tests(&resting));
         affected
     }
 
