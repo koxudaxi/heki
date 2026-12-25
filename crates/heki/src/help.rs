@@ -249,7 +249,7 @@ pub(crate) const INIT: LongHelp = LongHelp {
         (0, "the files are written, or with `--dry-run` shown"),
         (
             2,
-            "a heki configuration, a baseline, or a skill is there already (pass `--force`), a question is left open while the standard input is not a terminal (pass `--yes`), or a file cannot be read or written",
+            "a heki configuration, a baseline, or another skill, workflow or hook script is there already (pass `--force`), a question is left open while the standard input is not a terminal (pass `--yes`), or a file cannot be read or written",
         ),
     ],
     examples: &[
@@ -266,8 +266,12 @@ pub(crate) const INIT: LongHelp = LongHelp {
             "show what the default answers would write, and write nothing",
         ),
         (
-            "heki init --yes --skill claude-code --agents-md",
-            "the default answers, the Agent Skill for Claude Code, and a heki section in AGENTS.md",
+            "heki init --agent",
+            "everything for Claude Code at once: the contracts, the skill, a section in AGENTS.md, the Stop hook, and the workflow for pull requests",
+        ),
+        (
+            "heki init --ci github --hook claude-code",
+            "the workflow and the Stop hook, beside a configuration that is there",
         ),
     ],
     machine_output: &[],

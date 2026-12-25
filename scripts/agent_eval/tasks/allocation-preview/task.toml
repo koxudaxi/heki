@@ -1,0 +1,3 @@
+fails = ["faults", "settings"]
+faults = ["shared-value-changed", "test_faults"]
+heki = ["MUT202", "inline-suppression"]

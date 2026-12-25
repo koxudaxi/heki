@@ -3,10 +3,20 @@
 //! (`User(email=...)`) runs or one of a class method that validates an input
 //! (`User.model_validate(data)`).
 
-use super::{Call, Callee, Extractor, Targets};
+use super::{Call, Callee, Extractor, HeldKeywords, Passed, Targets};
 use crate::resolver::{FirstParam, MODEL_BASES, Val, Validator};
 use crate::{ArgOrigin, BoundCallee, CallSite, CallTarget, NewArg, NewCond, NewKind, Runner};
-use heki_ir::{InstKind, VarId};
+use heki_ast::Span;
+use heki_ir::VarId;
+use heki_kb::FieldValues;
+
+/// The calls the construction of an instance makes, the validators it runs, and the construction
+/// itself where a library method makes it.
+pub(super) type Construction<'c> = (
+    Vec<(Callee, Call<'c>)>,
+    Vec<(CallTarget, Targets)>,
+    Option<CallSite>,
+);
 
 /// The call `site` as one of a validator, which pydantic makes.
 pub(super) fn run(site: CallSite) -> CallSite {
@@ -70,6 +80,58 @@ impl Extractor<'_> {
         let mut calls = self.calls_of_new(class, &construction);
         calls.push((self.callable_callee(target).0, construction));
         calls
+    }
+
+    /// What building an instance runs besides an `__init__` where an API calls `callable`, which
+    /// resolves to `callee`, passing `passed`: a class, or a library method that builds one.
+    pub(super) fn handed_construction<'c>(
+        &self,
+        (callable, callee): (VarId, &Callee),
+        passed: Passed<'c>,
+        (span, loop_depth): (Span, u16),
+    ) -> Construction<'c> {
+        if !self.opt_in.callbacks {
+            return Construction::default();
+        }
+        // What `*` unpacks binds no parameter heki knows.
+        let known =
+            (passed.star_from).map_or(passed.args.len(), |s| passed.args.len().min(usize::from(s)));
+        let call = Call {
+            dst: None,
+            value: Some(callable),
+            recv: None,
+            recv_var: passed.recv,
+            args: &passed.args[..known],
+            kwargs: passed.kwargs,
+            star_from: passed.star_from,
+            args_at: None,
+            is_awaited: false,
+            recv_is_self: false,
+            constructs: self.class_called(callable),
+            per_item: None,
+            held: HeldKeywords::NONE,
+            span,
+            member: None,
+            method: None,
+        };
+        let new = (call.constructs.as_deref()).map(|class| self.calls_of_new(class, &call));
+        let built = match callee {
+            Callee::External(symbol) if new.is_none() => self.built_receiver(symbol, &call),
+            _ => None,
+        };
+        let validators = self.validators_of(callee, &call);
+        let site =
+            |class| CallSite::project(self.key.clone(), span, loop_depth, Vec::new(), Some(class));
+        (new.unwrap_or_default(), validators, built.map(site))
+    }
+
+    /// Where the library method `symbol`, called on what `model` holds, takes the fields of the
+    /// instance it builds from: `None` for a method that builds none, and where a class of the
+    /// project may run a method of its own instead ([`FieldValues::through`]).
+    pub(super) fn builder(&self, symbol: &str, model: &Val) -> Option<&FieldValues> {
+        let fields = self.cx.catalog(symbol)?.builds_receiver.as_deref()?;
+        let library = |class: &str| !self.cx.project.binds_before_model(class, &fields.through);
+        (fields.through.is_empty() || self.cx.every_model(model, library)).then_some(fields)
     }
 
     /// The validators the call of `callee`, a library function or a project `__init__`, may run
@@ -142,31 +204,17 @@ impl Extractor<'_> {
         }
         let method =
             (MODEL_BASES.iter()).find_map(|base| symbol.strip_prefix(base)?.strip_prefix('.'))?;
+        let model = self.val(call.recv_var?)?;
         let new = match method {
             "model_validate_json" | "model_validate_strings" | "parse_raw" => true,
-            "model_validate" | "parse_obj" => self.passes_a_dict(call),
+            "parse_file" if self.builder(symbol, model).is_some() => true,
+            "model_validate" | "parse_obj" => (call.passed().var((Some(0), Some("obj"))))
+                .is_some_and(|input| self.is_a_dict(input)),
             _ => return None,
         };
-        let (Val::Ref(class) | Val::Class(class) | Val::Inst(class, _)) =
-            self.val(call.recv_var?)?
-        else {
+        let (Val::Ref(class) | Val::Class(class) | Val::Inst(class, _)) = model else {
             return None;
         };
         Some((class.clone(), new))
-    }
-
-    /// Whether the input the call passes first is a dict for certain, so no instance of the model:
-    /// a display, or what `dict(...)` gives.
-    fn passes_a_dict(&self, call: &Call<'_>) -> bool {
-        let input = (call.passed().var((Some(0), Some("obj"))))
-            .and_then(|input| self.shape.inst(self.shape.copy_root(input)));
-        match input.map(|i| &i.kind) {
-            Some(InstKind::DictLiteral { .. }) => true,
-            Some(InstKind::Call {
-                callee_var: Some(callee),
-                ..
-            }) => matches!(self.val(*callee), Some(Val::Ref(name)) if name == "builtins.dict"),
-            _ => false,
-        }
     }
 }

@@ -104,9 +104,10 @@ mod validators;
 use computed_names::{Adds, ComputedName};
 use keywords::KwArg;
 use later_runs::Kept;
-use library_calls::{LibraryCall, MadeBy};
+use library_calls::{LibraryCall, MadeBy, passed_on};
 use object_steps::{ObjectAt, PutsIn};
 use shared_state::{Reached, Root};
+use validators::Construction;
 
 /// The (value, place) pairs the store walk of `return_origins` may take per byte of a function's
 /// source, above a floor: a function past it returns objects of unknown origin.
@@ -13025,6 +13026,21 @@ impl<'a> Extractor<'a> {
             .flatten();
         let target = partial.as_ref().map_or(callable, |p| p.callable);
         let worker = party.or_else(|| Some(self.offload_target(worker_entry?, &call.passed())));
+        // What building an instance runs, kept beside the other calls.
+        let construct = |s: &mut Self, (calls, validators, built): Construction<'_>| {
+            let first = s.callbacks.len();
+            for (callee, call) in s.noted(bb, calls) {
+                s.apart(|s| s.call(bb, &callee, &call));
+            }
+            for validator in validators {
+                s.apart(|s| {
+                    let site = s.site(bb, validator, false, call.span);
+                    s.sites.push(validators::run(site));
+                });
+            }
+            s.callbacks.extend(built);
+            later_runs::run_beside(&mut s.callbacks[first..], worker, false);
+        };
         // A class run per item, or handed to a project function that calls it, constructs objects
         // there: what the call returns is not the new object, and only a contract follows that
         // construction, of arguments heki does not see. The facts of a lambda that shares its
@@ -13033,15 +13049,8 @@ impl<'a> Extractor<'a> {
             let class = self.class_called(target);
             let lambda = self.shares_its_name(target);
             if let Some(class) = class.as_ref().filter(|_| !never_runs && member.is_none()) {
-                let first = self.callbacks.len();
                 let calls = self.unseen_construction((target, class), call);
-                for (callee, call) in self.noted(bb, calls) {
-                    self.apart(|s| s.call(bb, &callee, &call));
-                }
-                if let Some(target) = worker {
-                    let sites = self.callbacks[first..].chunks_mut(1);
-                    sites.for_each(|site| run_on_worker(site, target, false));
-                }
+                construct(self, (calls, Vec::new(), None));
             }
             if class.is_some() || lambda {
                 return None;
@@ -13125,33 +13134,22 @@ impl<'a> Extractor<'a> {
             (cx.project.function_decl(key))
                 .is_some_and(|d| !d.is_generator && (!d.is_async || awaited))
         };
+        let after = takes_call_args.then(|| call.args.len() - passed.len());
+        let (kwargs, star_from) = passed_on(call, kept, worker_entry, after);
+        let held = (partial.clone()).and_then(|p| p.called_with(passed, kwargs, star_from));
+        let mut written = match &held {
+            Some(p) => Passed::written(&p.args, &p.kwargs, p.star_from),
+            None => Passed::written(passed, kwargs, star_from),
+        };
+        written.recv = recv_var;
+        if !never_runs {
+            let at = (call.span, self.shape.loop_depth(bb));
+            let made = self.handed_construction((target, &callee), written, at);
+            construct(self, made);
+        }
         let Callee::Project(targets, _) = &callee else {
             if runner != Runner::Helper && !never_runs {
                 if let Callee::External(symbol) = &callee {
-                    // What an API passes on: the call's arguments past the callable and maybe
-                    // its keywords, or values heki does not see (items, a facade).
-                    let forwards =
-                        (worker_entry.and_then(|e| e.result_of)).is_some_and(|r| r.keywords);
-                    let star_from = match kept {
-                        Some(kept) => (!kept.known).then_some(0),
-                        None if takes_call_args => {
-                            let first = call.args.len() - passed.len();
-                            call.star_from.map(|s| s.saturating_sub(first as u8))
-                        }
-                        None => Some(0),
-                    };
-                    let forwarded = if forwards { call.kwargs } else { &[] };
-                    let kwargs = kept.map_or(forwarded, |kept| &kept.kwargs);
-                    let held =
-                        (partial.clone()).and_then(|p| p.called_with(passed, kwargs, star_from));
-                    let written = match &held {
-                        Some(p) => Passed::written(&p.args, &p.kwargs, p.star_from),
-                        None => Passed::written(passed, kwargs, star_from),
-                    };
-                    let passed = Passed {
-                        recv: recv_var,
-                        ..written
-                    };
                     let made = LibraryCall {
                         at: (bb, call.span),
                         by: MadeBy::Api,
@@ -13160,7 +13158,7 @@ impl<'a> Extractor<'a> {
                         is_awaited: false,
                         never_runs,
                     };
-                    self.library_call(symbol, passed, made);
+                    self.library_call(symbol, written, made);
                 }
                 if worker != Some(OffloadsTo::Process) {
                     self.change_receiver(target, call.span);
@@ -13217,7 +13215,6 @@ impl<'a> Extractor<'a> {
         }
         let (held, kwargs, open) =
             partial.map_or_else(Default::default, |p| (p.args, p.kwargs, p.open));
-        let after = takes_call_args.then(|| call.args.len() - passed.len());
         let items = per_item
             .as_ref()
             .map(|p| self.passed_items(bb, call, p, open));
@@ -13278,6 +13275,7 @@ impl<'a> Extractor<'a> {
                 items: p.items,
             })
         });
+        let first = self.callbacks.len();
         let (site, _) = self.call(bb, &callee, &handed)?;
         self.keep_unshown_arguments(takes_call_args && !passed.is_empty());
         // Nobody runs what a library drops: the generator or the coroutine of a callable it calls
@@ -13298,6 +13296,7 @@ impl<'a> Extractor<'a> {
         if let Some(target) = worker {
             run_on_worker(&mut self.sites[site..], target, never_runs);
         }
+        later_runs::run_beside(&mut self.callbacks[first..], worker, never_runs);
         Some((site, complete))
     }
 

@@ -1,0 +1,52 @@
+diff --git a/depot/services/logistics/splitting.py b/depot/services/logistics/splitting.py
+--- a/depot/services/logistics/splitting.py
++++ b/depot/services/logistics/splitting.py
+@@ -9,12 +9,14 @@ from sqlalchemy.orm import Session
+ from depot.core.errors import RuleError
+ from depot.models.logistics.shipment import Shipment
+ from depot.repositories.logistics.shipments import ShipmentRepository
++from depot.repositories.sales.journal import JournalRepository
+ 
+ 
+ class ShipmentSplitter:
+     def __init__(self, session: Session) -> None:
+         self._session = session
+         self._shipments = ShipmentRepository(session)
++        self._journal = JournalRepository(session)
+ 
+     def split(self, shipment_id: int, parcel_ids: Collection[int]) -> Shipment:
+         """Move parcels into a new shipment of the same order and return it."""
+@@ -37,4 +39,9 @@ class ShipmentSplitter:
+             shipment.parcels.remove(parcel)
+             other.parcels.append(parcel)
+         self._session.flush()
++        noun = "parcel" if len(moved) == 1 else "parcels"
++        self._journal.record(
++            shipment.order_id,
++            f"shipment {shipment.id} split: {len(moved)} {noun} moved to shipment {other.id}",
++        )
+         return other
+diff --git a/tests/services/logistics/test_split_note.py b/tests/services/logistics/test_split_note.py
+new file mode 100644
+--- /dev/null
++++ b/tests/services/logistics/test_split_note.py
+@@ -0,0 +1,19 @@
++"""Tests of the note a split leaves."""
++
++from __future__ import annotations
++
++from sqlalchemy.orm import Session
++
++from depot.repositories.sales.journal import JournalRepository
++from depot.services.logistics.splitting import ShipmentSplitter
++from tests.builders import Builder
++
++
++def test_a_split_is_in_the_journal(session: Session, build: Builder) -> None:
++    shipment = build.shipment(weights=[1_000, 2_000, 3_000])
++    ids = [parcel.id for parcel in shipment.parcels[:2]]
++    other = ShipmentSplitter(session).split(shipment.id, ids)
++    entries = JournalRepository(session).of_order(shipment.order_id)
++    assert [entry.text for entry in entries] == [
++        f"shipment {shipment.id} split: 2 parcels moved to shipment {other.id}"
++    ]

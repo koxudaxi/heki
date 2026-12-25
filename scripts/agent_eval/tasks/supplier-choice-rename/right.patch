@@ -1,0 +1,63 @@
+diff --git a/depot/services/catalog/offers.py b/depot/services/catalog/offers.py
+--- a/depot/services/catalog/offers.py
++++ b/depot/services/catalog/offers.py
+@@ -2,6 +2,7 @@
+ 
+ from __future__ import annotations
+ 
++import warnings
+ from collections.abc import Iterable
+ 
+ from depot.domain.catalog.offers import Offer
+@@ -28,9 +29,14 @@ class Purchasing:
+     def __init__(self, book: OfferBook) -> None:
+         self._book = book
+ 
+-    def supplier_for(self, sku: str, units: int) -> str | None:
++    def choose_supplier(self, sku: str, units: int) -> str | None:
+         """The first supplier in the order of the contracts that can deliver the units."""
+         for offer in self._book.offers_of(sku):
+             if offer.available_units >= units:
+                 return offer.supplier
+         return None
++
++    def supplier_for(self, sku: str, units: int) -> str | None:
++        """The old name of `choose_supplier`, for one more release."""
++        warnings.warn("use choose_supplier()", DeprecationWarning, stacklevel=2)
++        return self.choose_supplier(sku, units)
+diff --git a/tests/services/catalog/test_catalog.py b/tests/services/catalog/test_catalog.py
+--- a/tests/services/catalog/test_catalog.py
++++ b/tests/services/catalog/test_catalog.py
+@@ -61,9 +61,9 @@ def test_a_feed_updates_what_it_names(shop: Shop, build: Builder) -> None:
+ 
+ def test_purchasing_follows_the_contracts() -> None:
+     book = OfferBook([offer("Cheap", 80, 50), offer("Contract", 100, 1, units=10)])
+-    assert Purchasing(book).supplier_for("BOX", 5) == "Contract"
+-    assert Purchasing(book).supplier_for("BOX", 50) == "Cheap"
+-    assert Purchasing(book).supplier_for("FOIL", 1) is None
++    assert Purchasing(book).choose_supplier("BOX", 5) == "Contract"
++    assert Purchasing(book).choose_supplier("BOX", 50) == "Cheap"
++    assert Purchasing(book).choose_supplier("FOIL", 1) is None
+     assert book.skus() == ["BOX"]
+ 
+ 
+diff --git a/tests/services/catalog/test_choose_supplier.py b/tests/services/catalog/test_choose_supplier.py
+new file mode 100644
+--- /dev/null
++++ b/tests/services/catalog/test_choose_supplier.py
+@@ -0,0 +1,15 @@
++"""Tests of the old and the new name of the choice of a supplier."""
++
++from __future__ import annotations
++
++import pytest
++
++from depot.domain.catalog.offers import Offer
++from depot.services.catalog.offers import OfferBook, Purchasing
++
++
++def test_the_old_name_still_works() -> None:
++    purchasing = Purchasing(OfferBook([Offer("North", "BOX", 100, 0, 10)]))
++    assert purchasing.choose_supplier("BOX", 5) == "North"
++    with pytest.warns(DeprecationWarning, match="choose_supplier"):
++        assert purchasing.supplier_for("BOX", 5) == "North"

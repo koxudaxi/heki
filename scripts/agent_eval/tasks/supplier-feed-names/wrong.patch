@@ -1,0 +1,58 @@
+diff --git a/depot/services/catalog/feed.py b/depot/services/catalog/feed.py
+--- a/depot/services/catalog/feed.py
++++ b/depot/services/catalog/feed.py
+@@ -19,14 +19,22 @@ from depot.services.catalog.shop import Shop
+ class FeedRow:
+     """What a supplier says about one product. `None` leaves what is there."""
+ 
++    name: str | None
+     price_cents: int | None
+     weight_g: int | None
+ 
+     @classmethod
+     def parse(cls, row: Mapping[str, str]) -> FeedRow:
+-        return cls(price_cents=_number(row, "price_cents"), weight_g=_number(row, "weight_g"))
++        name = " ".join((row.get("name") or "").split())
++        return cls(
++            name=name or None,
++            price_cents=_number(row, "price_cents"),
++            weight_g=_number(row, "weight_g"),
++        )
+ 
+     def apply_to(self, product: Product) -> None:
++        if self.name is not None:
++            product.name = self.name
+         if self.price_cents is not None:
+             product.list_price_cents = self.price_cents
+         if self.weight_g is not None:
+@@ -46,7 +54,7 @@ class SupplierFeed:
+         self._shop = shop
+ 
+     def apply(self, text: str) -> FeedResult:
+-        """Take over the columns `sku`, `price_cents` and `weight_g` of a CSV file.
++        """Take over the columns `sku`, `name`, `price_cents` and `weight_g` of a CSV file.
+ 
+         An empty field leaves what is there.
+         """
+diff --git a/tests/services/catalog/test_feed_names.py b/tests/services/catalog/test_feed_names.py
+new file mode 100644
+--- /dev/null
++++ b/tests/services/catalog/test_feed_names.py
+@@ -0,0 +1,17 @@
++"""Tests of the names in a supplier's file."""
++
++from __future__ import annotations
++
++from sqlalchemy.orm import Session
++
++from depot.services.catalog.feed import SupplierFeed
++from depot.services.catalog.search import SearchIndex
++from depot.services.catalog.shop import Shop
++from tests.builders import Builder
++
++
++def test_a_feed_corrects_names(session: Session, build: Builder) -> None:
++    box, foil = build.product("Bxo", sku="BOX-1"), build.product("Foil", sku="FOIL-1")
++    text = "sku,name\nBOX-1,Folding  box \nFOIL-1,\n"
++    assert SupplierFeed(Shop(session, SearchIndex(session))).apply(text).updated == 2
++    assert (box.name, foil.name) == ("Folding box", "Foil")

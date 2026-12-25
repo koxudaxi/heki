@@ -39,11 +39,11 @@ package.
 Commit the workflow of [Continuous integration](#continuous-integration). It needs no configuration,
 and old findings do not fail it.
 
-To keep the walls the code has today too, run `heki init`. Its baseline of today's findings lets the
-pre-commit hook pass on them:
+To keep the walls the code has today too, run `heki init`, which writes the workflow with them
+(`--ci github`). Its baseline of today's findings lets the pre-commit hook pass on them:
 
 ```console
-$ uvx heki==0.38.0 init --contracts high
+$ uvx heki==0.38.0 init --contracts high --ci github
 ```
 
 Look over `heki.toml`, then commit the files `heki init` wrote with the hook:
@@ -59,7 +59,8 @@ repos:
 
 The hook fails on new exact errors and on a change that breaks a wall. The workflow looks at the
 changed code, so it passes a wall crossing that a change causes in an import it leaves alone. The
-action with `since: none` checks the whole project and catches it.
+action with `since: none` checks the whole project and catches it: with a baseline, the workflow
+`heki init` writes has that step too.
 
 ### An async web or database service
 
@@ -216,9 +217,9 @@ forbid-imports = ["app.web.*"]
   or a type checker's comment hides is no heki report, so review such a comment that moved in the
   diff. `CODEOWNERS` covers the
   contract and baseline files, and so the comments the walls allow.
-- For Claude Code, add the [Stop hook](coding-agents.md#a-stop-hook-for-claude-code): it runs
-  `heki check`, with the baseline `heki.toml` names, when the agent is about to end its turn,
-  and sends a failing report back to it.
+- For Claude Code, add the [Stop hook](coding-agents.md#a-stop-hook-for-claude-code) with
+  `heki init --hook claude-code`: it runs `heki check`, with the baseline `heki.toml` names, when
+  the agent is about to end its turn, and sends a failing report back to it.
 
 [Contracts](contracts/index.md) has every key, and
 [Coding Agents](coding-agents.md#architecture-rules-with-agents) the instructions for the agent.
@@ -801,7 +802,8 @@ that touch them only: a stale entry elsewhere is left to a run over the whole pr
 
 ## Continuous integration
 
-Start with this workflow. It fails a pull request only on what it adds, so it needs no baseline:
+Start with this workflow. It fails a pull request only on what it adds, so it needs no baseline.
+`heki init --ci github` writes it, and leaves a configuration that is there as it is:
 
 === "GitHub Action"
 
@@ -823,6 +825,29 @@ Start with this workflow. It fails a pull request only on what it adds, so it ne
     another). On `push`, and with `since: none`, it checks the whole project, so a project without a
     baseline runs it on `pull_request` only.
 
+=== "With a baseline"
+
+    ```yaml
+    # .github/workflows/heki.yml
+    name: heki
+    on: pull_request
+    permissions:
+      contents: read
+    jobs:
+      heki:
+        runs-on: ubuntu-latest
+        steps:
+          - uses: actions/checkout@v7
+          - uses: koxudaxi/heki@v0.38.0   # what the pull request adds
+          - uses: koxudaxi/heki@v0.38.0   # the whole project, with its baseline
+            with:
+              since: none
+    ```
+
+    `heki init --ci github` writes this one when the configuration names a
+    [baseline](#ratchet-baselines). The second step finds what the first leaves out: a report of
+    today that is not in the baseline, wherever it is.
+
 === "Without the action"
 
     ```yaml
@@ -836,6 +861,12 @@ Start with this workflow. It fails a pull request only on what it adds, so it ne
             env:
               BASE: ${{ github.base_ref }}
     ```
+
+GitHub reads workflows only at the top of a repository. In a folder of a monorepo with a
+`pyproject.toml` or `heki.toml` of its own, `heki init --ci github` writes the file there and gives
+each step the folder (`working-directory: "services/api"`). The path in the diff of `--dry-run` is
+then an absolute one, which `git apply` does not take. For a second folder, add steps of the
+same form to that file: `heki init` writes over a workflow that differs only with `--force`.
 
 The other setups:
 

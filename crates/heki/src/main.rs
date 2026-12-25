@@ -201,8 +201,8 @@ enum Commands {
     Recommend(RecommendArgs),
     /// Set up heki in a repository: a configuration file with the keys `heki recommend`
     /// proposes commented out, or on request the contracts the code keeps with high confidence
-    /// enabled, a Ratchet baseline, and the coding agents' skill and instructions, from a few
-    /// questions or the options.
+    /// enabled, a Ratchet baseline, the coding agents' skill, instructions and Stop hook, and the
+    /// workflow for pull requests, from a few questions or the options.
     #[command(after_long_help = help::INIT.render())]
     Init(InitArgs),
     /// The Python environment library types are read from (`[tool.heki.library-types]`).
@@ -761,13 +761,19 @@ struct RecommendArgs {
     cache: CacheArgs,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args)]
 struct InitArgs {
     /// Take the default answer of every question the options leave open, without asking:
     /// `heki.toml` and a baseline when `heki check` reports something, the contracts commented
-    /// out, and the coding agents only as `--skill` and `--agents-md` say.
+    /// out, and the coding agents and the workflow only as `--skill`, `--agents-md`, `--hook` and
+    /// `--ci` say.
     #[arg(short, long)]
     yes: bool,
+    /// Set up everything for a coding agent at once, without a question: `--yes --contracts high
+    /// --agents-md --ci github`, the skill, and for Claude Code (the agent when none is named)
+    /// the Stop hook. Another `--contracts` beside it is kept.
+    #[arg(long, value_enum, value_name = "AGENT", num_args = 0..=1, default_missing_value = "claude-code")]
+    agent: Option<SkillAgent>,
     /// Where the configuration goes: `heki.toml`, or the `[tool.heki]` table of `pyproject.toml`
     /// (the default when the project has that table).
     #[arg(long, value_name = "FILE", value_parser = [init::CONFIG_FILE, init::PYPROJECT])]
@@ -824,11 +830,23 @@ struct InitArgs {
     /// suppression comment then fails `heki check`, as with `--contracts high`.
     #[arg(long)]
     agents_md: bool,
+    /// Write the workflow that checks what a pull request adds, `.github/workflows/heki.yml` at
+    /// the top of the repository, and with a baseline the whole project too.
+    #[arg(long, value_name = "SERVICE", value_parser = ["github"])]
+    ci: Option<String>,
+    /// Write a Stop hook, `.claude/hooks/heki-stop.sh`, and register it in
+    /// `.claude/settings.json`, which keeps the rest: when the agent is about to end its turn, it
+    /// checks what the change adds to the default branch of `origin`, with the settings of that
+    /// branch. A new suppression comment then fails `heki check`, as with `--contracts high`.
+    #[arg(long, value_name = "AGENT", value_parser = ["claude-code"])]
+    hook: Option<String>,
     /// Print the files it would write, the text ones as diffs, and write nothing.
     #[arg(long)]
     dry_run: bool,
     /// Replace a heki configuration (`heki.toml`, `.heki.toml`, the `[tool.heki]` table), a
-    /// baseline, a skill, or a heki section that is there already.
+    /// baseline, a skill, a heki section, a workflow, or a hook script that is there already. With
+    /// `--agent`, `--ci` or `--hook`, a configuration and its baseline stay, unless an option on
+    /// them (`--config`, `--contracts`, `--baseline`, ...) is given too.
     #[arg(long)]
     force: bool,
     /// When to color the summary and the diffs of `--dry-run`, as `heki check --color` decides
