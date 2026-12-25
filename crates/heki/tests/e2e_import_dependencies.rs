@@ -1185,21 +1185,26 @@ fn a_setup_script_leaves_the_shipped_files_unknown() {
 /// `package-dir` says where a package is, and `packages` which ones ship.
 #[test]
 fn package_dir_alone_ships_no_package() {
-    for (packages, expected) in [
-        ("app", &["app/dev.py:1 IMP104 [tests.helpers]"][..]),
-        ("acme", &["acme/__init__.py:1 IMP104 [tests.helpers]"]),
+    for (packages, directory, expected) in [
+        ("app", "./app", &["app/dev.py:1 IMP104 [tests.helpers]"][..]),
+        ("app", "lib/app", &[]),
+        (
+            "acme",
+            "lib/app",
+            &["acme/__init__.py:1 IMP104 [tests.helpers]"],
+        ),
     ] {
         let p = setup_script_layout("import_dependencies_package_dir", false);
         p.write(
             "pyproject.toml",
             &format!(
                 "[project]\nname = \"dist\"\nversion = \"0\"\n\n[tool.setuptools]\n\
-                 packages = [\"{packages}\"]\npackage-dir = {{ app = \"lib/app\" }}\n"
+                 packages = [\"{packages}\"]\npackage-dir = {{ app = \"{directory}\" }}\n"
             ),
         );
         p.write("app/__init__.py", "");
         p.write("app/dev.py", "from tests.helpers import helper\n");
-        assert_eq!(reports(&p), expected, "{packages}");
+        assert_eq!(reports(&p), expected, "{packages} {directory}");
     }
 }
 
@@ -1505,8 +1510,9 @@ fn a_pyproject_that_is_not_toml_is_reported_beside_a_heki_toml() {
 
 /// Which build ships the files decides the premises a report leaves open. heki reads
 /// setuptools (also when no backend is named), Hatch, uv and Flit: their reports leave none
-/// open. Another backend, or a setting of one of them that adds or renames files, may ship the
-/// module imported ("Development code": `unread-build`). Without packaging metadata nothing
+/// open. Another backend, or a setting of one of them that adds or renames files or takes them
+/// out, may ship the module imported or leave out the one importing it ("Development code":
+/// `unread-build`). Without packaging metadata nothing
 /// says that a distribution ships the package and leaves the rest out ("Package code":
 /// `no-distribution`).
 #[test]
@@ -1607,6 +1613,24 @@ fn the_build_decides_the_premises_a_report_leaves_open() {
             built(
                 "uv_build",
                 "[tool.uv.build-backend.data]\npurelib = \"extra\"\n",
+            ),
+            &[],
+            unread,
+        ),
+        (
+            "Hatch's exclude",
+            built(
+                "hatchling.build",
+                "[tool.hatch.build]\nexclude = [\"src/acme/dev\"]\n",
+            ),
+            &[],
+            unread,
+        ),
+        (
+            "uv's wheel-exclude",
+            built(
+                "uv_build",
+                "[tool.uv.build-backend]\nwheel-exclude = [\"dev\"]\n",
             ),
             &[],
             unread,

@@ -2,7 +2,7 @@
 //! of the packages the project distributes. The rules and contracts ask here; none decides it
 //! itself.
 
-use crate::resolver::{ModuleLayout, ProjectDecls, module_name_for_path};
+use crate::resolver::{Distribution, ModuleLayout, ProjectDecls, module_name_for_path};
 use heki_env::{HekiConfig, TestFiles, normalize_distribution};
 use serde::Serialize;
 use std::path::Path;
@@ -49,18 +49,18 @@ pub fn is_test_module(rel_path: &str, configured: &TestFiles) -> bool {
         || configured.contains(rel_path)
 }
 
-/// The kind of code of the module in the project file `rel_path` (POSIX, relative to the
-/// project root), named `module`, in the project `decls` declares. A file is in the tree of a
-/// package the project distributes when setuptools ships it under heki's name for it by the
-/// project's `[tool.setuptools.packages.find]` or `py-modules` ([`setuptools_ships`]) outside a
-/// workspace, else when the build names the package or module it is in ([`named_by_settings`]), or
-/// names none and the project is a src layout and the file is below a source root, or its
-/// top-level package is named like the project (`[project] name`, normalized): it is the
-/// package's code, or, as a test module, [`CodeKind::PackageTest`]. Outside every source root
-/// of a src layout, outside the packages `packages.find` finds, and a test module outside the
-/// package's tree, it is development code, unless a `setup.py` at the project root
-/// ([`ModuleLayout::build_script`]) may ship it (`packages=find_packages()` finds `tests/`).
-/// Anything else is open: a workspace's members, a flat layout whose packages are named
+/// The kind of code of the module in the project file `rel_path` (POSIX, relative to the project
+/// root), named `module`, in the project `decls` declares. A file is in the tree of a package the
+/// project distributes when setuptools ships it under heki's name for it by the project's
+/// `[tool.setuptools.packages.find]` or `py-modules` ([`setuptools_ships`]) outside a workspace,
+/// else when the build names the package or module it is in ([`named_by_settings`]), or names none,
+/// or not all that heki can tell ([`Distribution::Unread`]), and the project is a src layout and
+/// the file is below a source root, or its top-level package is named like the project (`[project]
+/// name`, normalized): it is the package's code, or, as a test module, [`CodeKind::PackageTest`].
+/// Outside every source root of a src layout, outside the packages `packages.find` finds, and a
+/// test module outside the package's tree, it is development code, unless a `setup.py` at the
+/// project root ([`ModuleLayout::build_script`]) may ship it (`packages=find_packages()` finds
+/// `tests/`). Anything else is open: a workspace's members, a flat layout whose packages are named
 /// nowhere heki reads, and a module the build leaves out of what it names.
 pub fn code_kind(
     rel_path: &str,
@@ -102,6 +102,7 @@ fn package_tree(
     if !workspace && let Some(shipped) = setuptools_ships(rel_path, module, layout, cfg, decls) {
         return Some(shipped);
     }
+    let is_read = !matches!(layout.distribution, Distribution::Unread(_));
     let mut by_default = names_import_package(cfg, module.split('.').next().unwrap_or(module));
     // The project's own src layout: its roots sit at the project root.
     if !workspace && !layout.source_roots.is_empty() {
@@ -114,18 +115,20 @@ fn package_tree(
             return Some(false);
         }
         // Without settings, setuptools finds all there, and Hatch, uv and Flit one package.
-        let one_package = |b: &heki_env::Build| !b.setuptools && b.unread.is_none();
-        by_default |= !cfg.build.as_ref().is_some_and(one_package);
+        let one_package = is_read && cfg.build.as_ref().is_some_and(|b| !b.setuptools);
+        by_default |= !one_package;
     }
-    named_by_settings(rel_path, module, cfg, decls)
+    // A build heki does not read may ship more than the settings name.
+    (named_by_settings(rel_path, module, cfg, decls))
+        .filter(|named| *named || is_read)
         .unwrap_or(by_default)
         .then_some(true)
 }
 
 /// Whether the module `module` is in a package the build backend's settings name
-/// ([`heki_env::Declared::packages`]). setuptools ships no package below one it is given that it
-/// is not given too; a test module there is in the package's tree all the same. `None` when the
-/// settings name neither a package nor a module.
+/// ([`heki_env::Declared::packages`]), spelled as they spell it. setuptools ships no package below
+/// one it is given that it is not given too; a test module there is in the package's tree all the
+/// same. `None` when the settings name neither a package nor a module.
 fn named_by_settings(
     rel_path: &str,
     module: &str,
@@ -136,13 +139,28 @@ fn named_by_settings(
         (cfg.declared.as_ref()).filter(|d| !d.packages.is_empty() || !d.py_modules.is_empty())?;
     let whole = cfg.build.as_ref().is_some_and(|build| build.setuptools)
         && !is_test_module(rel_path, &cfg.test_files);
-    let below_package = !decls.module(module).is_some_and(|m| m.is_package);
-    let parts = |name: &str| Vec::from_iter(name.split('.').map(normalize_distribution));
-    let module = parts(module);
-    Some(declared.packages.iter().any(|named| {
-        let named = parts(named);
-        module.starts_with(&named)
-            && (!whole || module.len() == named.len() + usize::from(below_package))
+    let is_package = decls.module(module).is_some_and(|m| m.is_package);
+    // The package whose directory holds the file; none for a module at the top level.
+    let holder = match module.rsplit_once('.') {
+        _ if is_package => module,
+        Some((package, _)) => package,
+        None => "",
+    };
+    let directory = rel_path
+        .rsplit_once('/')
+        .map_or(".", |(directory, _)| directory);
+    let below = |inner: &str, outer: &str, separator: char| {
+        (inner.strip_prefix(outer))
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(separator))
+    };
+    Some(declared.packages.iter().any(|package| {
+        // `package-dir` says which of two directories of the name the package is.
+        let placed = declared.directory_of(package);
+        (if whole {
+            holder == package
+        } else {
+            below(module, package, '.')
+        }) && placed.is_none_or(|placed| below(directory, &placed, '/'))
     }))
 }
 
@@ -174,17 +192,11 @@ fn setuptools_ships(
 }
 
 /// Whether the project names the top-level module `top` as its import package: named like the
-/// project, or a package the build backend's settings name.
+/// project (normalized), or a package the build backend's settings name.
 pub fn names_import_package(cfg: &HekiConfig, top: &str) -> bool {
-    let top = normalize_distribution(top);
-    let named = cfg
-        .project_name
-        .as_deref()
-        .is_some_and(|name| normalize_distribution(name) == top);
-    let built = (cfg.declared.iter())
-        .flat_map(|d| &d.packages)
-        .any(|package| normalize_distribution(package) == top);
-    named || built
+    let is = |name: &String| normalize_distribution(name) == normalize_distribution(top);
+    cfg.project_name.as_ref().is_some_and(is)
+        || (cfg.declared.iter()).any(|declared| declared.packages.contains(top))
 }
 
 /// The module name the file `rel_path` (POSIX, relative to the project root) is installed under:
@@ -208,7 +220,9 @@ pub fn installed_name(
     let named = declared.into_iter();
     let named = named.flat_map(|d| d.packages.iter().chain(d.package_dirs.keys()));
     let mut packages: Vec<&String> = named.filter(|package| !package.is_empty()).collect();
-    if packages.is_empty() && declared.is_none_or(|d| d.packages_find.is_none()) {
+    // The settings spell the package as it is, and the project's name only up to its normal form.
+    let inferred = packages.is_empty() && declared.is_none_or(|d| d.packages_find.is_none());
+    if inferred {
         packages.extend(&cfg.project_name);
     }
     let parts: Vec<&str> = rel_path.split('/').collect();
@@ -219,7 +233,9 @@ pub fn installed_name(
             let placed = declared.and_then(|d| d.directory_of(package));
             directories.get(start..end).is_some_and(|spelled| {
                 let place = directories[..end].join("/");
-                let is = |a: &str, b: &str| normalize_distribution(a) == normalize_distribution(b);
+                let is = |a: &str, b: &str| {
+                    a == b || inferred && normalize_distribution(a) == normalize_distribution(b)
+                };
                 is(&spelled.join("."), package)
                     && placed.is_none_or(|dir| is(&dir, &place))
                     && (start == 0 || holds_init(&place))
@@ -636,6 +652,8 @@ mod tests {
             ("lib/acme/tools/run.py", &["acme"], Some("acme.tools.run")),
             ("src/acme/io/__init__.py", &["acme.io"], Some("acme.io")),
             ("src/acme/db.py", &["acme.io"], None),
+            // The settings spell a package as it is.
+            ("Tools/run.py", &["tools"], None),
         ] {
             let found = installed_name(&cfg(packages), path, &regular);
             assert_eq!(found.as_deref(), installed, "{path} {packages:?}");
@@ -644,6 +662,9 @@ mod tests {
             installed_name(&HekiConfig::default(), "a/b.py", &regular),
             None
         );
+        for (top, named) in [("tools", true), ("acme", true), ("Acme", false)] {
+            assert_eq!(names_import_package(&cfg(&["acme"]), top), named, "{top}");
+        }
     }
 
     #[test]

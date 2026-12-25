@@ -562,7 +562,7 @@ pub enum Distribution {
     /// is a distribution that ships its files.
     Undeclared,
     /// What heki does not read decides them, named here: a backend other than those, a setting
-    /// of one that adds or renames files, a `setup.cfg` setuptools reads, or a `setup.py`.
+    /// of one that adds, renames or drops files, a `setup.cfg` setuptools reads, or a `setup.py`.
     Unread(String),
 }
 

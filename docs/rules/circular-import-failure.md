@@ -93,7 +93,11 @@ Its premises:
   build backend's settings name, or without such a setting below a source root of a src layout or
   in a top-level package named like the project (`[project] name`). Only there are heki's module
   names the ones an installation gives them. Test data, examples, and scripts get names heki
-  derives from their directories, and no installation has a module the build leaves out.
+  derives from their directories, and no installation has a module the build leaves out. A
+  build that heki does not read may leave a module out or rename it, so it leaves the premise
+  open: a backend other than setuptools, Hatch, uv and Flit, a root `setup.py`, a `setup.cfg` that
+  configures setuptools, or a setting of Hatch or uv that adds files to the wheel, renames them or
+  takes them out ([`IMP104`](development-code-import.md) lists them).
 - **Spelled names**: in a project without packaging metadata (an application), every module of
   the chain, the module of the statement, `M`, and every module the report names is no test
   module, and the project's own imports fix its name. An absolute import somewhere in the
@@ -133,15 +137,15 @@ import of the chain (**Chain**), and neither is an import a module's `__lazy_mod
 for any target version: Python before 3.15 ignores the list, but code for an older target may
 also run on 3.15, where the import is lazy.
 
-Every premise but **Nothing else loads the cycle**, **Installed names**, **Spelled names** and
-**No dynamic loading** is established for every report. A report that rests on a module the
-project's files lack loading nothing leaves **Nothing else loads the cycle** open
-(`unseen-module`), a report in code heki cannot tell is package code leaves **Installed names**
-open (`not-package-code`), a report in an application whose imports do not fix a module's name
-leaves **Spelled names** open (`not-spelled`, or `test-module` for a test module), and one in a
-project whose package may load modules dynamically leaves **No dynamic loading** open
-(`dynamic-loading`). The rule is experimental, and all its reports are
-heuristic until a review of its reports certifies the claim (see [precision](../precision.md)).
+Every premise but **Nothing else loads the cycle**, **Installed names**, **Spelled names** and **No
+dynamic loading** is established for every report. A report that rests on a module the project's
+files lack loading nothing leaves **Nothing else loads the cycle** open (`unseen-module`), a report
+in code heki cannot tell is package code of a build it reads leaves **Installed names** open
+(`not-package-code`), a report in an application whose imports do not fix a module's name leaves
+**Spelled names** open (`not-spelled`, or `test-module` for a test module), and one in a project
+whose package may load modules dynamically leaves **No dynamic loading** open (`dynamic-loading`).
+The rule is experimental, and all its reports are heuristic until a review of its reports certifies
+the claim (see [precision](../precision.md)).
 
 The claim also assumes that no library loads a module of the project on its own while the cycle
 loads, as a plugin manager that loads entry points may, and that none changes what the project's

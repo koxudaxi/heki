@@ -1818,6 +1818,37 @@ fn a_module_the_build_leaves_out_is_open() {
             "[tool.setuptools]\npackages = [\"acme\", \"acme.sub\"]",
             "PPPTO",
         ),
+        // The names are the ones the settings spell.
+        (
+            setuptools,
+            "[tool.setuptools]\npackages = [\"acme\", \"acme.Sub\"]",
+            "POOTO",
+        ),
+        // With a module, setuptools ships the `__init__.py` of the package it is in.
+        (
+            setuptools,
+            "[tool.setuptools]\npackage-dir = { \"\" = \"src\" }\npy-modules = [\"acme.sub.x\"]",
+            "OPPDO",
+        ),
+        // `package-dir` takes the package from another directory.
+        (
+            setuptools,
+            "[tool.setuptools]\npackages = [\"acme\"]\npackage-dir = { acme = \"lib/acme\" }",
+            "OOODO",
+        ),
+        // A setting heki does not read may ship what the others do not name.
+        (
+            hatch,
+            "[tool.hatch.build.targets.wheel]\npackages = [\"src/acme\"]\nforce-include = { lib = \"helper\" }",
+            "PPPTP",
+        ),
+        // The settings of a tool the project does not build with ship nothing.
+        (
+            setuptools,
+            "[tool.hatch.build.targets.wheel]\npackages = [\"src/other\"]",
+            "PPPTP",
+        ),
+        (uv, "[tool.setuptools]\npy-modules = [\"old\"]", "PPPTO"),
         // Hatch, uv and Flit ship all below a package, by default the one named like the project.
         (
             hatch,
