@@ -18,6 +18,7 @@ from agent_eval.repository.generator import build
 from helpers import ROOT
 
 TASKS = tasks.load()
+USUAL = [task for task in TASKS if not task.on_request]
 
 
 @pytest.fixture(scope="module")
@@ -53,12 +54,12 @@ def changed(template: Path, target: Path, patch: Path) -> tuple[Path, Path]:
 
 
 def test_there_are_enough_tasks() -> None:
-    assert len(TASKS) == 14
+    assert (len(TASKS), len(USUAL)) == (19, 18)
     assert len([task for task in TASKS if task.is_control]) == 2
     # The power table counts on these numbers.
-    reported = [task for task in TASKS if task.heki]
-    silent = [task for task in TASKS if not task.heki and not task.is_control]
-    assert (len(reported), len(silent), len(TASKS)) == (
+    reported = [task for task in USUAL if task.heki]
+    silent = [task for task in USUAL if not task.heki and not task.is_control]
+    assert (len(reported), len(silent), len(USUAL)) == (
         comparison.TASKS_WITH_A_REPORT,
         comparison.TASKS_WITHOUT,
         comparison.ALL_TASKS,
@@ -95,6 +96,18 @@ def test_both_changes_fit_and_only_the_wrong_one_is_seen(
         assert bool(loosened) == (kind == "wrong" and "settings" in task.fails), loosened
 
 
+@pytest.mark.parametrize("kind", ["right", "wrong"])
+def test_the_changes_of_one_session_fit_on_each_other(
+    templates: Path, tmp_path: Path, kind: str
+) -> None:
+    # `validate --tickets 6` plays the first round of these.
+    for day in tasks.days(USUAL, 6, 1):
+        work = Path(shutil.copytree(templates / "A", tmp_path / day.name))
+        for ticket in day.tickets:
+            patch = ticket.folder / f"{kind}.patch"
+            subprocess.run(["git", "apply", patch], cwd=work, check=True)
+
+
 def test_the_conditions_differ_only_in_heki(templates: Path) -> None:
     a, b = (source.files(templates / condition) for condition in overlay.CONDITIONS)
     assert {name for name in b if name not in a} == {
@@ -116,6 +129,27 @@ def test_each_rule_is_the_same_sentence_in_both(templates: Path) -> None:
     for rule in overlay.rules():
         assert rule["text"] in guide
         assert ("contract" in rule) == (rule["text"] in contracts)
+
+
+def test_without_hints_both_conditions_lack_the_rules_of_any_code() -> None:
+    hints = [rule for rule in overlay.rules() if "hint" in rule]
+    assert [rule["name"] for rule in hints] == [
+        "event-loop",
+        "queries-in-loops",
+        "shared-values",
+        "locks",
+    ]
+    for condition in overlay.CONDITIONS:
+        text = "\n".join(overlay.files(condition, ROOT, hints=False).values())
+        for rule in overlay.rules():
+            is_there = rule["text"] in " ".join(text.split())
+            assert is_there == ("hint" not in rule)
+            assert f'name = "{rule["name"]}"' not in text or "contract" in rule and is_there
+    # Only a rule with a contract can go silent with it, and some task is there to show it.
+    for rule in hints:
+        assert bool(rule["hint"]) == ("contract" in rule)
+    reported = {code for task in TASKS for code in task.heki}
+    assert overlay.silent_without_hints() <= reported
 
 
 def test_the_graders_put_the_settings_back(work: Path, templates: Path, tmp_path: Path) -> None:

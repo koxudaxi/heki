@@ -3,7 +3,8 @@
 STATE/tools           a Python of its own with Ruff, mypy, pytest and SQLAlchemy
 STATE/heki/heki       the heki under test
 STATE/templates/A, B  the repository as every run finds it
-STATE/ready           there when all of that is whole and was checked
+STATE/ready           there when all of that is whole and was checked, and tells whether the
+                      repository has its hints
 STATE/lock            held by the command that works here
 """
 
@@ -28,6 +29,7 @@ REPOSITORY = HERE.parent.parent
 MAIN = "refs/remotes/origin/main"
 PYTHON = "3.13.18"
 READY = "ready"
+WITHOUT_HINTS = "without hints"
 AUTHOR = {
     f"GIT_{who}_{what}": value
     for who in ("AUTHOR", "COMMITTER")
@@ -61,7 +63,12 @@ def is_ready(state: Path) -> bool:
     return (state / READY).exists()
 
 
-def prepare(state: Path, heki: Path) -> None:
+def has_hints(state: Path) -> bool:
+    """Whether the repository of a state that is ready has the rules that hold in any code."""
+    return (state / READY).read_text(encoding="utf-8") != WITHOUT_HINTS
+
+
+def prepare(state: Path, heki: Path, *, hints: bool = True) -> None:
     """Make the tools and the two templates. The commands `AGENTS.md` names have to pass there.
 
     Whatever ends this early leaves a folder that is not ready."""
@@ -70,11 +77,14 @@ def prepare(state: Path, heki: Path) -> None:
         _install_tools(state / "tools")
         (state / "heki").mkdir(exist_ok=True)
         shutil.copy(heki, state / "heki/heki")
-        _make_templates(state)
-        (state / READY).touch()
+        _make_templates(state, hints=hints)
+        # A marker that is only half written would tell of another repository.
+        marker = state / f"{READY}.new"
+        marker.write_text("" if hints else WITHOUT_HINTS, encoding="utf-8")
+        marker.replace(state / READY)
 
 
-def _make_templates(state: Path) -> None:
+def _make_templates(state: Path, *, hints: bool) -> None:
     sandbox = load_sandbox(state)
     templates = empty(state / "templates")
     with tempfile.TemporaryDirectory(prefix="built-", dir=state) as folder:
@@ -82,7 +92,8 @@ def _make_templates(state: Path) -> None:
         build(built)
         subprocess.run([state / "tools/bin/ruff", "format", "--quiet", built], check=True)
         for condition in overlay.CONDITIONS:
-            make_template(templates / condition, built, overlay.files(condition, REPOSITORY))
+            files = overlay.files(condition, REPOSITORY, hints=hints)
+            make_template(templates / condition, built, files)
             _check_template(sandbox, templates / condition, with_heki=condition == "B")
 
 

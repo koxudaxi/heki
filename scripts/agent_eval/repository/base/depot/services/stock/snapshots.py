@@ -22,7 +22,7 @@ class StockSnapshot:
 
 
 class SnapshotStore:
-    """Counts the stock once and keeps the result until the next count is asked for."""
+    """The newest count of the stock."""
 
     def __init__(self, count: Callable[[], Mapping[str, int]]) -> None:
         self._count = count

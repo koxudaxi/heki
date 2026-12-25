@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ast
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -41,3 +43,27 @@ def test_every_module_compiles_and_has_its_packages(depot: Path) -> None:
         ast.parse(path.read_text(), str(path))
         if path.is_relative_to(depot / "depot"):
             assert (path.parent / "__init__.py").is_file(), path
+
+
+COUNTS = """
+from depot.core.errors import IntegrationError
+from depot.integrations.carriers import timetable
+from depot.integrations.warehouse import cartons
+
+for module, name, ask in (
+    (cartons, "left", lambda: cartons.cartons_left("S")),
+    (timetable, "days", lambda: timetable.transport_time("https://carrier.example", "DE").days),
+):
+    for value in (0, 3, True, "3", None):
+        module.get_json = lambda url: {name: value}
+        try:
+            print(ask())
+        except IntegrationError:
+            print("no number")
+"""
+
+
+def test_only_a_number_is_a_count(depot: Path) -> None:
+    command = [sys.executable, "-B", "-c", COUNTS]
+    done = subprocess.run(command, cwd=depot, check=True, capture_output=True, text=True)
+    assert done.stdout.splitlines() == ["0", "3", *["no number"] * 3] * 2

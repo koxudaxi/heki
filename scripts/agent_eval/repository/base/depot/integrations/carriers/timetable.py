@@ -19,6 +19,6 @@ def transport_time(base_url: str, country: str) -> TransportTime:
     """What the carriers promise for a country. They change it during the day."""
     answer = get_json(f"{base_url}/v2/countries/{country.lower()}")
     days = answer.get("days")
-    if not isinstance(days, int) or days < 0:
+    if type(days) is not int or days < 0:
         raise IntegrationError(f"no transport days for {country}: {days!r}")
     return TransportTime(country, days, bool(answer.get("saturday", False)))

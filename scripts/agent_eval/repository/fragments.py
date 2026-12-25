@@ -6,7 +6,7 @@ A fragment is a `string.Template`. `$Cls`, `$name`, `$first` and the like come f
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 
 @dataclass(frozen=True)
@@ -655,3 +655,34 @@ SERVICE = (
         '    assert "within" in desk.headline("A-1")\n    assert "over" in desk.headline("B-2")\n',
     ),
 )
+
+
+# What some of the services do instead: the same, and the other systems hear of it.
+PUBLISH = "depot.core.events.publish"
+_LOUD = {
+    "advance": (
+        "        row.status = following\n",
+        '        publish("$path.moved", {"code": code, "status": following})\n',
+    ),
+    "drop": (
+        '        row.note = f"{row.note}\\n{note}".strip()\n',
+        '        message = {"code": code, "note": note}\n        publish("$path.dropped", message)\n',
+    ),
+    "close_past": (
+        "                row.status = ${Cls}Status.$S2\n",
+        '                message = {"code": row.code, "$first": row.$first}\n'
+        '                publish("$path.closed", message)\n',
+    ),
+    "flag": (
+        "            row.$flag = True\n",
+        '            publish("$path.$flag", {"code": row.code, "title": row.title})\n',
+    ),
+}
+LOUD = {
+    fragment.name: replace(
+        fragment, code=fragment.code.replace(line, line + more), uses=(*fragment.uses, PUBLISH)
+    )
+    for fragment in SERVICE
+    for line, more in [_LOUD.get(fragment.name, ("", ""))]
+    if line
+}

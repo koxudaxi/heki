@@ -86,6 +86,7 @@ class Monitor:
         self._seen: set[tuple[str, str, str]] = set()
         self._shared: list[Shared] = []
         self._renamed: dict[int, str] = {}
+        self._announced: dict[int, tuple[Any, set[Any]]] = {}
         self._watched_modules: set[str] = set()
         self.ran = 0
 
@@ -109,6 +110,7 @@ class Monitor:
         self._test = test
         self._shared.clear()
         self._renamed.clear()
+        self._announced.clear()
         self.watch_new_modules()
 
     def end(self) -> None:
@@ -206,6 +208,17 @@ class Monitor:
                 return super().__getattribute__(name)
 
         module.__class__ = Clock
+        # Who imported a function of the clock by its name has the function itself.
+        scope = vars(module)
+        for name in ("now", "today"):
+            function = scope.get(name)
+            if isinstance(function, types.FunctionType):
+                inner = types.FunctionType(function.__code__, scope, name, function.__defaults__)
+                scope[f"_unwatched_{name}"] = inner
+                scope["_look"] = functools.partial(self.look, self.not_below_a_calculation)
+                made: dict[str, Any] = {}
+                exec(_WATCHED_CLOCK.format(name=name), made)
+                function.__code__, function.__defaults__ = made["watched"].__code__, None
 
     def _watch_depot_core_db(self, module: types.ModuleType) -> None:
         from sqlalchemy import Engine, event
@@ -235,7 +248,7 @@ class Monitor:
             # `product.id` could send a statement.
             identity = inspect(product).identity
             if place and identity and not _in_a_constructor():
-                self._renamed[identity[0]] = place
+                self.name_changed(identity[0], place)
 
         @event.listens_for(module.Product.name, "set")
         def _name(product: Any, value: Any, old: Any, initiator: Any) -> None:
@@ -244,18 +257,34 @@ class Monitor:
     def _watch_depot_services_catalog_search(self, module: types.ModuleType) -> None:
         announce = module.SearchIndex.announce
 
-        def told(*said: Any) -> None:
+        def told(index: Any, *said: Any) -> None:
+            _, waiting = self._announced.setdefault(id(index), (index, set()))
             for products in said:
                 several = isinstance(products, list | tuple | set | frozenset)
                 for product in products if several else [products]:
                     self._renamed.pop(product, None)
+                    waiting.add(product)
 
         @functools.wraps(announce)
-        def watched(*args: Any, **kwargs: Any) -> Any:
-            self.look(told, *args[1:], *kwargs.values())
+        def announced(*args: Any, **kwargs: Any) -> Any:
+            self.look(told, *args, *kwargs.values())
             return announce(*args, **kwargs)
 
-        module.SearchIndex.announce = watched
+        module.SearchIndex.announce = announced
+        search = module.SearchIndex.search
+
+        @functools.wraps(search)
+        def searched(index: Any, *args: Any, **kwargs: Any) -> Any:
+            self._announced.pop(id(index), None)
+            return search(index, *args, **kwargs)
+
+        module.SearchIndex.search = searched
+
+    def name_changed(self, product: Any, place: str) -> None:
+        """The search has to hear of a new name, before or after. It reads the names it was told of
+        when somebody searches, so what it heard before the last search is no announcement."""
+        if not any(product in waiting for _, waiting in self._announced.values()):
+            self._renamed[product] = place
 
     # ------------------------------------------------------------------- the rules
 
@@ -293,6 +322,13 @@ class Monitor:
     def not_for_itself(self) -> None:
         place = _innermost(f"{PACKAGE}.") or "?"
         self.fault("lock-taken-twice", "a thread waits for a lock it holds", place)
+
+
+_WATCHED_CLOCK = """
+def watched(*args, **kwargs):
+    _look("reads clock.{name}")
+    return _unwatched_{name}(*args, **kwargs)
+"""
 
 
 class Unbound:

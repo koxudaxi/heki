@@ -1,0 +1,47 @@
+diff --git a/depot/core/money.py b/depot/core/money.py
+--- a/depot/core/money.py
++++ b/depot/core/money.py
+@@ -2,11 +2,19 @@
+ 
+ from __future__ import annotations
+ 
++from datetime import date
++
++from depot.core import clock
++
++EVEN_FROM = date(2027, 1, 1)
++
+ 
+ def percent_of(amount_cents: int, percent: int) -> int:
+-    """`percent` of the amount, half a cent rounded away from zero."""
++    """`percent` of the amount, half a cent rounded up, and from 2027 on to the even cent."""
+     scaled = abs(amount_cents) * percent
+     share = (scaled * 2 + 100) // 200
++    if clock.today() >= EVEN_FROM and scaled % 100 == 50 and share % 2:
++        share -= 1
+     return share if amount_cents >= 0 else -share
+ 
+ 
+diff --git a/tests/services/pricing/test_even_cents.py b/tests/services/pricing/test_even_cents.py
+new file mode 100644
+--- /dev/null
++++ b/tests/services/pricing/test_even_cents.py
+@@ -0,0 +1,18 @@
++"""Tests of half a cent."""
++
++from __future__ import annotations
++
++from datetime import UTC, date, datetime, time
++
++import pytest
++
++from depot.core import clock
++from depot.services.pricing.price_files import dealer_file
++
++
++@pytest.mark.parametrize(("day", "cents"), [(date(2026, 12, 31), 40), (date(2027, 1, 1), 41)])
++def test_half_a_cent_is_even_from_a_day_on(
++    monkeypatch: pytest.MonkeyPatch, day: date, cents: int
++) -> None:
++    monkeypatch.setattr(clock, "now", lambda: datetime.combine(day, time(8), UTC))
++    assert dealer_file("sku,cents\nBOX-S,45\n", 10) == f"sku,cents\nBOX-S,{cents}\n"

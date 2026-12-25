@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import socket
 import subprocess
@@ -42,6 +43,9 @@ RUN = [
     user("tool_result", "Stop hook feedback: read in a file"),
     assistant("2", 5),
     user("text", "Stop hook feedback:\nfix it"),
+    json.dumps({"type": "system", "subtype": "hook_started", "hook_event": "Stop"}),
+    json.dumps({"type": "system", "subtype": "hook_response", "hook_event": "Stop"}),
+    json.dumps({"type": "system", "subtype": "hook_response", "hook_event": "Start"}),
 ]
 
 
@@ -50,7 +54,7 @@ def test_a_stopped_run_is_added_up_from_its_messages() -> None:
     assert (summary.turns, summary.finished, summary.model) == (2, False, "m")
     assert summary.tokens == {"input": 2, "cache_write": 0, "cache_read": 100, "output": 12}
     assert summary.tool_calls == {"Read": 1, "Bash": 1}
-    assert summary.hook_feedback == ["Stop hook feedback:\nfix it"]
+    assert (summary.hook_runs, summary.hook_feedback) == (1, ["Stop hook feedback:\nfix it"])
 
 
 def test_the_result_has_the_last_word() -> None:
@@ -259,7 +263,7 @@ def test_the_relay_reaches_only_its_hosts(tmp_path: Path, echo: int) -> None:
 def test_every_round_has_every_run_once_in_its_own_order() -> None:
     known = agents()
     runs = schedule(tasks.load(), "AB", [known["right"], known["wrong"]], 3)
-    size = 14 * 2 * 2
+    size = len(tasks.load()) * 2 * 2
     rounds = [runs[start : start + size] for start in range(0, len(runs), size)]
     assert [{run.repeat for run in batch} for batch in rounds] == [{1}, {2}, {3}]
     assert len({run.id for run in runs}) == 3 * size
@@ -267,6 +271,61 @@ def test_every_round_has_every_run_once_in_its_own_order() -> None:
     assert sorted(orders[0]) == sorted(orders[1])
     assert orders[0] != orders[1]
     assert runs == schedule(tasks.load(), "AB", [known["right"], known["wrong"]], 3)
+
+
+def test_a_session_of_several_tickets_is_the_same_for_both_conditions() -> None:
+    known = agents()
+    runs = schedule(tasks.load(), "AB", [known["right"]], 2, tickets=6)
+    dealt = {
+        (run.repeat, run.condition, run.task.name): [ticket.name for ticket in run.task.tickets]
+        for run in runs
+    }
+    assert len(dealt) == len(runs) == 2 * 2 * 4
+    for repeat in (1, 2):
+        a, b = (
+            {name: found for (r, c, name), found in dealt.items() if (r, c) == (repeat, condition)}
+            for condition in "AB"
+        )
+        assert a == b
+        assert sorted(sum(a.values(), [])) == [task.name for task in tasks.load()]
+    assert dealt[1, "A", "day-1-1"] != dealt[2, "A", "day-2-1"]
+    assert runs == schedule(tasks.load(), "AB", [known["right"]], 2, tickets=6)
+    assert [len(day.tickets) for day in tasks.days(tasks.load()[:5], 4, 1)] == [3, 2]
+
+
+USUAL = [task.name for task in tasks.load() if not task.on_request]
+
+
+@pytest.mark.parametrize(
+    "names", [USUAL, sorted(set.union(*tasks.APART))], ids=["the usual ones", "only those"]
+)
+def test_tickets_that_change_the_same_prices_are_apart(names: list[str]) -> None:
+    chosen = tasks.load(names)
+    for size in range(2, len(names)):
+        for repeat in range(1, 11):
+            dealt = [
+                [ticket.name for ticket in day.tickets] for day in tasks.days(chosen, size, repeat)
+            ]
+            assert sorted(sum(dealt, [])) == names
+            assert len(dealt) == math.ceil(len(names) / size)
+            assert max(map(len, dealt)) <= size
+            assert not any(pair <= set(day) for day in dealt for pair in tasks.APART)
+    # Only one session for all of them has no room for both of a pair.
+    with pytest.raises(ValueError, match=f"fits into no session of {len(names)}"):
+        tasks.days(chosen, len(names), 1)
+
+
+@pytest.mark.parametrize("number", ["0", "-3"])
+def test_a_session_has_a_ticket(number: str) -> None:
+    with pytest.raises(SystemExit):
+        main(["run", "--agent", "right", "--tickets", number])
+
+
+def test_a_session_gets_every_ticket_in_one_list() -> None:
+    [day] = tasks.days(tasks.load(["bin-swap", "best-offers"]), 2, 1)
+    assert day.prompt.startswith("These are the 2 tickets for today.")
+    first, second = (ticket.prompt for ticket in day.tickets)
+    assert day.prompt.endswith(f"## 1\n\n{first}\n## 2\n\n{second}")
 
 
 def test_mantel_haenszel() -> None:

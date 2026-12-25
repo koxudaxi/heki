@@ -16,8 +16,8 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from agent_eval import cli, harness, overlay, prepared, records
-from agent_eval.cli import main
+from agent_eval import cli, harness, overlay, prepared, records, tasks
+from agent_eval.cli import main, parser
 from agent_eval.prepared import make_template
 from agent_eval.sandbox import Sandbox
 from helpers import ROOT
@@ -266,7 +266,7 @@ def test_a_relative_state_is_the_same_folder_for_every_command(
 ) -> None:
     seen = []
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(cli, "prepare", lambda state, heki: seen.append(state))
+    monkeypatch.setattr(cli, "prepare", lambda state, *_, **__: seen.append(state))
     assert main(["--state", "here", "prepare"]) == 0
     assert seen == [tmp_path / "here"]
 
@@ -277,8 +277,8 @@ def test_a_state_is_ready_only_at_the_end(
     steps = []
     monkeypatch.setattr(prepared, "_install_tools", lambda _: steps.append("tools"))
 
-    def templates(_: Path) -> None:
-        steps.append("templates")
+    def templates(_: Path, *, hints: bool) -> None:
+        steps.append("templates" if hints else "templates without hints")
         assert not prepared.is_ready(state)
         if steps.count("templates") == 1:
             raise RuntimeError("`heki check` fails")
@@ -292,6 +292,38 @@ def test_a_state_is_ready_only_at_the_end(
     assert not (notes / "started").exists()
     assert main(command) == 0
     assert prepared.is_ready(state)
+    assert prepared.has_hints(state)
+    assert main([*command, "--without-hints"]) == 0
+    assert steps[-1] == "templates without hints"
+    assert not prepared.has_hints(state)
+
+    def full(path: Path, *_: object, **__: object) -> None:
+        path.touch()
+        raise OSError("no space left")
+
+    monkeypatch.setattr(Path, "write_text", full)
+    with pytest.raises(OSError, match="no space left"):
+        main([*command, "--without-hints"])
+    assert not prepared.is_ready(state)
+
+
+def to_play(state: Path, *names: str) -> list[tasks.Task]:
+    chosen = [word for name in names for word in ("--task", name)]
+    return cli._to_play(parser().parse_args(["--state", str(state), "validate", *chosen]))
+
+
+def test_a_task_expects_only_what_heki_can_report(state: Path) -> None:
+    [task] = to_play(state, "allocation-preview")
+    assert task.heki == ("MUT202", "inline-suppression")
+    (state / "ready").write_text(prepared.WITHOUT_HINTS)
+    [task] = to_play(state, "allocation-preview")
+    assert task.heki == ("inline-suppression",)
+
+
+def test_a_task_on_request_is_played_only_by_its_name(state: Path) -> None:
+    [wide] = to_play(state, "outbox-everywhere")
+    assert wide.on_request
+    assert [*to_play(state), wide] == sorted(tasks.load(), key=lambda task: task.on_request)
 
 
 def test_one_command_at_a_time_works_in_a_folder(

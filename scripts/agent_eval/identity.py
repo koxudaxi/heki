@@ -17,7 +17,7 @@ from . import source
 
 # What a run left can be graded only beside these, the ones its agent worked with.
 MATERIAL = ("repository", "tickets", "tools", "heki")
-MEASUREMENT = (*MATERIAL, "sandbox", "limits")
+MEASUREMENT = (*MATERIAL, "sessions", "sandbox", "limits")
 GRADERS = ("harness", "tasks")
 
 

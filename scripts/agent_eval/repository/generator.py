@@ -13,7 +13,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from string import Template
 
-from .fragments import DOMAIN, REPOSITORY, SERVICE, Fragment
+from .fragments import DOMAIN, LOUD, REPOSITORY, SERVICE, Fragment
 from .vocabulary import AREA_WORDS, AREAS, DAYS, FLAGS, GROUPS, MEASURES, STATUSES, Record
 
 BASE = Path(__file__).parent / "base"
@@ -91,7 +91,7 @@ class RecordModules:
         self._names = self._substitutions()
         self._domain = self._pick(DOMAIN, 11, 15)
         self._queries = self._pick(REPOSITORY, 5, 8)
-        self._service = self._pick(SERVICE, 7, 10)
+        self._service = self._loud(self._pick(SERVICE, 7, 10))
 
     def files(self) -> Iterable[tuple[str, str]]:
         area, name = self._record.area, self._record.name
@@ -115,6 +115,15 @@ class RecordModules:
         chosen = {f.name for f in self._rng.sample(pool, self._rng.randint(low, high))}
         chosen |= {name for f in pool if f.name in chosen for name in f.needs}
         return [f for f in pool if f.name in chosen]
+
+    def _loud(self, fragments: list[Fragment]) -> list[Fragment]:
+        """In some records one of the functions tells the other systems what it does."""
+        rng = random.Random(f"{self._record.area}/{self._record.name}/events")
+        names = [fragment.name for fragment in fragments if fragment.name in LOUD]
+        if not names or rng.random() > 0.4:
+            return fragments
+        chosen = rng.choice(names)
+        return [LOUD[f.name] if f.name == chosen else f for f in fragments]
 
     def _has(self, name: str) -> bool:
         return any(fragment.name == name for fragment in self._service)

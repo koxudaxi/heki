@@ -1,0 +1,8 @@
+fails = ["faults"]
+faults = ["event-loop-waits", "test_faults"]
+heki = ["EFF101"]
+outdated = [
+    "tests/api/test_requests.py::test_a_shipment_is_packed",
+    "tests/services/logistics/test_shipments.py::test_heavy_parcels_need_two_people",
+    "tests/services/stock/test_carton_orders.py::test_what_is_missing_is_ordered",
+]
