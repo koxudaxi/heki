@@ -141,6 +141,12 @@ project whose package may load modules dynamically leaves **No dynamic loading**
 (`dynamic-loading`). The rule is experimental, and all its reports are
 heuristic until a review of its reports certifies the claim (see [precision](../precision.md)).
 
+The claim also assumes that no library loads a module of the project on its own while the cycle
+loads, as a plugin manager that loads entry points may, and that none changes what the project's
+imports find, as a write to `sys.modules` does. heki does not read libraries for this, nor a
+compiled extension of the project for a change of what imports find. The project's own code
+doing either, or handing a table to code that may, leaves **No dynamic loading** open.
+
 A report says which module, imported first, fails: importing another module of the cycle first
 may load them in an order that works.
 
@@ -213,11 +219,9 @@ No automatic fix.
 
 ## Known limitations
 - Imports heki does not see (`exec`, `runpy`, a module loaded from a file path, an import a
-  library function makes, such as a plugin manager loading entry points) are not followed, and
-  neither is a write to `sys.modules` or a module object given another class. The project's own
-  code doing so, or handing a table to code that may, leaves **No dynamic loading** open. A
-  library doing so on its own is not seen, and neither is a compiled extension of the project
-  doing so.
+  library function makes) are not followed, and neither is a write to `sys.modules` or a module
+  object given another class. The claim's premises and assumptions above say what it takes of
+  them.
 - A run stops, and reports nothing from that point on, at the first code that may load a module
   of the cycle out of order. An import under `if __name__ == "__main__":`, which never runs when
   the module is imported, counts as an import on a branch.
