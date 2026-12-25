@@ -68,9 +68,13 @@ struct Numbered {
     read: Vec<SharedHop>,
     /// By value, so that what is written does not tell which equal hops shared their memory.
     written: FxHashMap<SharedHop, u64>,
-    /// By address, with the hop: while it is held, no other hop takes the address.
+    /// By address, with the hop: while it is held, no other hop takes the address. At most
+    /// [`MAX_MET`], as facts moved with their text can hold equal hops of their own per chain.
     met: FxHashMap<usize, (SharedHop, u64)>,
 }
+
+/// The addresses [`Numbered`] keeps, at most. A hop met past them is found by its value.
+const MAX_MET: usize = 1 << 16;
 
 impl Numbered {
     /// The number of a hop to write, or none the first time, when it is to be written in full.
@@ -81,7 +85,9 @@ impl Numbered {
         }
         let next = self.written.len() as u64;
         let number = *self.written.entry(hop.clone()).or_insert(next);
-        self.met.insert(address, (hop.clone(), number));
+        if self.met.len() < MAX_MET {
+            self.met.insert(address, (hop.clone(), number));
+        }
         (number != next).then_some(number)
     }
 }

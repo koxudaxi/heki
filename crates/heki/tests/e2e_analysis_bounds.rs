@@ -10377,22 +10377,23 @@ fn an_order_handed_down_thousands_of_helpers_is_decided_once_each() {
 
 /// The calls below each helper of [`order_handed_down`] are in the summaries of all the helpers
 /// above it. The cache holds each call in full once and its number after that, so that with every
-/// rule its size grows far less than with the square of the helpers.
+/// rule its size grows far less than with the square of the helpers, and a run after an edit reads
+/// the chains back from it.
 #[test]
 fn the_cache_of_a_long_chain_of_helpers_holds_each_call_once() {
     let [small, large] = [100, 100 * SCALE].map(|n| {
         let name = format!("bounds_cache_of_a_chain_{n}");
         let p = module_project(&name, EFF112_CONFIG, &order_handed_down(n));
+        p.write("other.py", "");
         let cache = p.dir.join("cache");
-        let (code, _, err) = common::output(
-            common::heki_command()
-                .args(["check", "--select", "ALL", "."])
-                .current_dir(&p.dir)
-                .env_remove("HEKI_NO_CACHE")
-                .env("HEKI_CACHE_DIR", &cache),
-        );
+        let args = ["check", "--select", "ALL", "."];
+        let ((code, _, err), _) = p.heki_incrementally(&cache, &args);
         assert_eq!(code, 0, "{err}");
-        size_of_folder(&cache)
+        let size = size_of_folder(&cache);
+        p.write("other.py", "# a comment\n");
+        let (_, way) = p.heki_incrementally(&cache, &args);
+        assert!(way.starts_with("warm"), "{way}");
+        size
     });
     // The module is `SCALE` times larger too: a cache that does not grow is not the chain's.
     assert!(
