@@ -112,7 +112,7 @@ pub use changed_files::{FileNow, ModuleText, Redeclared};
 pub use contracts::{ContractClass, Contracts, OverrideRoles};
 pub use environment::{AccessKind, ExternalAccess};
 use hops::zero_hop_spans;
-pub use hops::{CallHop, SharedChain, SharedHop, owned_chain, reading_hops};
+pub use hops::{CallHop, SharedChain, SharedHop, numbered_hops, owned_chain, whole_hops};
 pub use index_files::{IndexFiles, analyze_declared_project};
 pub use index_update::IncrementalUpdate;
 pub use infer::{KeptTypes, NarrowedVals};

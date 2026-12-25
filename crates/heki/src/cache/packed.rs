@@ -6,11 +6,10 @@
 //! own, and a reader fills it with its default as it would a name left out. An enum variant is
 //! its position: alone for a unit variant, else the key of a one-entry map holding its value.
 //! Everything else is written as `rmp_serde` writes it, but for the hops of call chains
-//! ([`SharedHop`]): a body holds each once, and its number wherever a chain goes through it again.
+//! ([`numbered_hops`]): a body holds each in full once, and its number after that.
 
-use heki_effect::{SharedHop, reading_hops};
+use heki_effect::{numbered_hops, whole_hops};
 use rmp::encode;
-use rustc_hash::FxHashMap;
 use serde::de::DeserializeOwned;
 use serde::ser::{self, Serialize};
 use std::fmt::{self, Debug, Display};
@@ -57,23 +56,22 @@ pub(crate) fn decode_frame<T: DeserializeOwned>(body: &[u8]) -> Option<T> {
     use std::io::Read;
     let mut bytes = Vec::with_capacity(body.len() * 4);
     (lz4_flex::frame::FrameDecoder::new(body).read_to_end(&mut bytes)).ok()?;
-    reading_hops(|| rmp_serde::from_slice(&bytes)).ok()
+    numbered_hops(|| rmp_serde::from_slice(&bytes)).ok()
 }
 
-/// Write `value` into `out`, for a read in [`reading_hops`].
+/// Write `value` into `out`, for a read in [`numbered_hops`].
 pub(crate) fn write<W: Write>(out: W, value: &impl Serialize) -> Result<W, Refused> {
-    written_with(out, value, true)
+    numbered_hops(|| written_with(out, value, true))
 }
 
 /// Write `value` into `out` with each place in a text ([`heki_ast::Span`]) as nil: two values
 /// equal but for where they are in their texts write the same bytes. Hops are written in full.
 pub(crate) fn write_without_places<W: Write>(out: W, value: &impl Serialize) -> Result<W, Refused> {
-    written_with(out, value, false)
+    whole_hops(|| written_with(out, value, false))
 }
 
 fn written_with<W: Write>(out: W, value: &impl Serialize, places: bool) -> Result<W, Refused> {
-    let hops = places.then(Hops::default);
-    let mut packed = Packed { out, places, hops };
+    let mut packed = Packed { out, places };
     value.serialize(&mut packed)?;
     Ok(packed.out)
 }
@@ -82,24 +80,6 @@ struct Packed<W> {
     out: W,
     /// Whether the offsets of places are written.
     places: bool,
-    /// The hops written so far, or none where each is written in full.
-    hops: Option<Hops>,
-}
-
-/// The number of each hop written, in the order they were first written.
-#[derive(Default)]
-struct Hops {
-    /// By its encoding, so that a body does not tell which equal hops shared their memory.
-    written: FxHashMap<Vec<u8>, u64>,
-    /// By its address: the value written is borrowed until its body ends, so no other hop takes
-    /// the address of one met before.
-    met: FxHashMap<usize, u64>,
-}
-
-/// A writer into memory, of what goes into a body later.
-fn aside(places: bool, hops: Option<Hops>) -> Packed<Vec<u8>> {
-    let out = Vec::new();
-    Packed { out, places, hops }
 }
 
 impl<W: Write> Packed<W> {
@@ -122,36 +102,22 @@ impl<W: Write> Packed<W> {
         self.variant(index)
     }
 
-    /// `hop` in full where the body does not hold it yet, else its number.
-    fn hop<T: Serialize + ?Sized>(&mut self, hop: &T) -> Result<(), Refused> {
-        let Some(hops) = &mut self.hops else {
-            return hop.serialize(self);
-        };
-        let address = std::ptr::from_ref(hop).cast::<()>().addr();
-        let number = match hops.met.get(&address) {
-            Some(&number) => number,
-            None => {
-                let mut whole = aside(self.places, None);
-                hop.serialize(&mut whole)?;
-                let next = hops.written.len() as u64;
-                let number = *hops.written.entry(whole.out.clone()).or_insert(next);
-                hops.met.insert(address, number);
-                if number == next {
-                    return written(self.out.write_all(&whole.out));
-                }
-                number
-            }
-        };
-        written(encode::write_uint(&mut self.out, number))
-    }
-
     fn items(&mut self, len: Option<usize>, map: bool) -> Result<Items<'_, W>, Refused> {
         let held = match len {
             Some(len) => {
                 self.count(len, map)?;
                 None
             }
-            None => Some((aside(self.places, self.hops.take()), 0)),
+            None => {
+                let places = self.places;
+                Some((
+                    Packed {
+                        out: Vec::new(),
+                        places,
+                    },
+                    0,
+                ))
+            }
         };
         Ok(Items {
             to: self,
@@ -208,7 +174,6 @@ impl<W: Write> Items<'_, W> {
         // A map's count is of its entries, each a key and a value.
         let count = if self.map { count / 2 } else { count };
         self.to.count(count, self.map)?;
-        self.to.hops = held.hops;
         written(self.to.out.write_all(&held.out))
     }
 }
@@ -350,12 +315,9 @@ impl<'a, W: Write> ser::Serializer for &'a mut Packed<W> {
 
     fn serialize_newtype_struct<T: Serialize + ?Sized>(
         self,
-        name: &'static str,
+        _: &'static str,
         value: &T,
     ) -> Result<(), Refused> {
-        if name == SharedHop::NAME {
-            return self.hop(value);
-        }
         value.serialize(self)
     }
 
@@ -532,7 +494,7 @@ impl<W: Write> ser::SerializeStructVariant for Fields<'_, W> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use heki_effect::SharedChain;
+    use heki_effect::{SharedChain, SharedHop};
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
     use std::collections::BTreeMap;
 
@@ -697,45 +659,52 @@ mod tests {
     }
 
     fn hop(callee: &str) -> SharedHop {
+        let (module, qualname) = ("m".to_owned(), "f".to_owned());
         SharedHop::from(heki_effect::CallHop {
-            caller: heki_effect::FuncKey {
-                module: "m".to_owned(),
-                qualname: "f".to_owned(),
-            },
+            caller: heki_effect::FuncKey { module, qualname },
             callee: callee.to_owned(),
             span: heki_ast::Span { start: 3, end: 7 },
             path: "pkg/m.py".into(),
         })
     }
 
-    /// A body holds a hop once however many chains go through it, in a list of untold length
-    /// too, and equal hops once whether or not they share their memory. The chains read back
-    /// equal, and share their hops. The bytes without places hold every hop in full.
+    /// A body holds a hop once however many chains go through it, and equal hops once whether or
+    /// not they share their memory. The chains read back equal, and share their hops.
     #[test]
     fn a_body_holds_each_hop_once() {
         let (a, b) = (hop("m.a"), hop("m.b"));
         let shared = [vec![a.clone(), b.clone()], vec![a, b.clone()], vec![b]];
         let copied = |chain: &SharedChain| chain.iter().map(|h| hop(&h.callee)).collect();
-        let written = |chains: &[SharedChain; 3]| {
-            let value = (Items(chains[0].iter().filter(|_| true)), &chains[1..]);
-            let full = write_without_places(Vec::new(), &value).unwrap();
-            (encode_frame(&value).unwrap(), full)
-        };
-        let bodies = written(&shared);
-        assert_eq!(written(&shared.each_ref().map(copied)), bodies);
-        let (body, full) = bodies;
-        let (first, others): (SharedChain, Vec<SharedChain>) = decode_frame(&body).unwrap();
-        assert_eq!((&first, &others[..]), (&shared[0], &shared[1..]));
-        let same = |a: &SharedHop, b: &SharedHop| std::ptr::eq(&**a, &**b);
-        assert!(same(&first[0], &others[0][0]) && same(&first[1], &others[0][1]));
-        assert!(same(&first[1], &others[1][0]));
+        let written = |chains: &[SharedChain; 3]| write(Vec::new(), chains).unwrap();
         let held = |bytes: &[u8]| bytes.windows(8).filter(|w| w == b"pkg/m.py").count();
-        let plain = write(Vec::new(), &shared).unwrap();
-        assert_eq!((held(&plain), held(&full)), (2, 5));
+        assert_eq!(held(&written(&shared)), 2);
+        assert_eq!(written(&shared.each_ref().map(copied)), written(&shared));
+        let read: [SharedChain; 3] = decode_frame(&encode_frame(&shared).unwrap()).unwrap();
+        assert_eq!(read, shared);
+        let same = |a: &SharedHop, b: &SharedHop| std::ptr::eq(&**a, &**b);
+        assert!(same(&read[0][0], &read[1][0]) && same(&read[0][1], &read[2][0]));
     }
 
-    /// The number of a hop the body does not hold before it is damage, also where the body read
-    /// before held one.
+    /// A hop freed once it is written keeps its number, whichever hop gets its memory next.
+    #[test]
+    fn hops_made_while_writing_stay_apart() {
+        let callees = ["m.a", "m.b", "m.c", "m.a", "m.b"];
+        let body = encode_frame(&Items(callees.into_iter().map(hop))).unwrap();
+        let read: SharedChain = decode_frame(&body).unwrap();
+        assert_eq!(read, callees.map(hop));
+    }
+
+    /// Any other format reads the hops it wrote, also one that writes a struct as a sequence.
+    #[test]
+    fn another_format_reads_the_hops_it_wrote() {
+        let chain = vec![hop("m.a"); 2];
+        for bytes in [rmp_serde::to_vec(&chain), rmp_serde::to_vec_named(&chain)] {
+            let read: SharedChain = rmp_serde::from_slice(&bytes.unwrap()).unwrap();
+            assert_eq!(read, chain);
+        }
+    }
+
+    /// The number of a hop not read before it is damage, also after a body that held one.
     #[test]
     fn the_number_of_a_hop_not_read_is_damage() {
         let one = encode_frame(&[hop("m.a")]).unwrap();
@@ -746,24 +715,22 @@ mod tests {
         }
     }
 
-    /// A text format holds the hops themselves. A number in it names a hop only in
-    /// [`reading_hops`], where a read inside another, a panicking one too, has its own hops.
+    /// A value written or read inside another, one that panics too, leaves the other's hops.
     #[test]
-    fn a_number_names_a_hop_of_the_read_around_it() {
+    fn a_value_inside_another_has_its_own_hops() {
+        let json = |chain: &SharedChain| serde_json::to_string(chain).unwrap();
         let read = |text: &str| serde_json::from_str::<SharedChain>(text);
         let chain = vec![hop("m.a"), hop("m.b")];
-        let whole = serde_json::to_string(&chain).unwrap();
-        let why = read("[0]").unwrap_err().to_string();
-        assert!(
-            why.contains("a hop or the number of one read before"),
-            "{why}"
-        );
-        reading_hops(|| {
-            assert_eq!(read(&whole).unwrap(), chain);
-            assert!(reading_hops(|| read("[0]")).is_err());
-            let panicked = std::panic::catch_unwind(|| reading_hops(|| panic!("while reading")));
-            assert!(panicked.is_err());
-            assert_eq!(read("[1]").unwrap(), chain[1..]);
+        let full = |chain: &SharedChain| write_without_places(Vec::new(), chain).unwrap();
+        let (body, digested) = (encode_frame(&chain), full(&chain));
+        numbered_hops(|| {
+            assert_eq!(read(&json(&chain)).unwrap(), chain);
+            assert_eq!((encode_frame(&chain), full(&chain)), (body, digested));
+            let why = numbered_hops(|| read("[0]")).unwrap_err().to_string();
+            assert!(why.contains("a hop or the number of one read"), "{why}");
+            assert!(std::panic::catch_unwind(|| numbered_hops(|| panic!("inside"))).is_err());
+            assert_eq!(json(&chain), "[0,1]");
+            assert_eq!(read("[0,1]").unwrap(), chain);
         });
         assert!(read("[0]").is_err());
     }

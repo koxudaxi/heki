@@ -3,6 +3,7 @@
 
 use crate::FuncKey;
 use heki_ast::Span;
+use rustc_hash::FxHashMap;
 use serde::de::{self, Deserialize, Deserializer, MapAccess, Visitor};
 use serde::{Serialize, Serializer};
 use std::cell::RefCell;
@@ -55,41 +56,71 @@ impl Deref for SharedHop {
 }
 
 impl SharedHop {
-    /// The newtype a hop is written as. A format that knows the name can write a hop it holds
-    /// already as its number ([`reading_hops`]); any other writes the hop itself.
-    pub const NAME: &'static str = "SharedHop";
-
     /// The hop to change for this chain alone: copied first when other chains hold it.
     pub(crate) fn make_mut(&mut self) -> &mut CallHop {
         Arc::make_mut(&mut self.0)
     }
 }
 
-impl Serialize for SharedHop {
-    /// The value handed on is the shared one, so its address tells the format whether it met the
-    /// hop before.
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_newtype_struct(Self::NAME, &*self.0)
+/// The hops met so far in a value written or read, numbered from 0 as they were first met.
+#[derive(Default)]
+struct Numbered {
+    read: Vec<SharedHop>,
+    /// By value, so that what is written does not tell which equal hops shared their memory.
+    written: FxHashMap<SharedHop, u64>,
+    /// By address, with the hop: while it is held, no other hop takes the address.
+    met: FxHashMap<usize, (SharedHop, u64)>,
+}
+
+impl Numbered {
+    /// The number of a hop to write, or none the first time, when it is to be written in full.
+    fn number(&mut self, hop: &SharedHop) -> Option<u64> {
+        let address = Arc::as_ptr(&hop.0).addr();
+        if let Some((_, number)) = self.met.get(&address) {
+            return Some(*number);
+        }
+        let next = self.written.len() as u64;
+        let number = *self.written.entry(hop.clone()).or_insert(next);
+        self.met.insert(address, (hop.clone(), number));
+        (number != next).then_some(number)
     }
 }
 
 thread_local! {
-    /// The hops read so far of the value this thread reads in [`reading_hops`].
-    static READ: RefCell<Option<Vec<SharedHop>>> = const { RefCell::new(None) };
+    /// The thread's, as a derived `Serialize` or `Deserialize` is handed no table.
+    static HOPS: RefCell<Option<Numbered>> = const { RefCell::new(None) };
 }
 
-/// What `read` gives, reading one value whose writer numbered its hops from 0 as it first met
-/// them: each is in full there and a number after that, and the chains share it again. The table
-/// is the thread's, as a derived `Deserialize` is handed none; a read inside another has its own.
-pub fn reading_hops<T>(read: impl FnOnce() -> T) -> T {
-    struct Outer(Option<Vec<SharedHop>>);
-    impl Drop for Outer {
+/// What `run` gives, writing one value on this thread with each hop in full once and its number
+/// after that, or reading one written so: its chains share their hops again. A value of its own
+/// that `run` writes meanwhile, in any format, is written in here again or in [`whole_hops`].
+pub fn numbered_hops<T>(run: impl FnOnce() -> T) -> T {
+    with_table(Some(Numbered::default()), run)
+}
+
+/// What `run` gives with every hop written in full, also inside [`numbered_hops`].
+pub fn whole_hops<T>(run: impl FnOnce() -> T) -> T {
+    with_table(None, run)
+}
+
+fn with_table<T>(table: Option<Numbered>, run: impl FnOnce() -> T) -> T {
+    struct PutBack(Option<Numbered>);
+    impl Drop for PutBack {
         fn drop(&mut self) {
-            READ.set(self.0.take());
+            HOPS.set(self.0.take());
         }
     }
-    let _outer = Outer(READ.replace(Some(Vec::new())));
-    read()
+    let _before = PutBack(HOPS.replace(table));
+    run()
+}
+
+impl Serialize for SharedHop {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match HOPS.with_borrow_mut(|table| table.as_mut()?.number(self)) {
+            Some(number) => serializer.serialize_u64(number),
+            None => CallHop::serialize(self, serializer),
+        }
+    }
 }
 
 impl<'de> Deserialize<'de> for SharedHop {
@@ -103,17 +134,19 @@ impl<'de> Deserialize<'de> for SharedHop {
             }
 
             fn visit_u64<E: de::Error>(self, number: u64) -> Result<SharedHop, E> {
-                let at = usize::try_from(number).unwrap_or(usize::MAX);
-                READ.with_borrow(|read| read.as_ref()?.get(at).cloned())
+                (HOPS.with_borrow(|t| t.as_ref()?.read.get(usize::try_from(number).ok()?).cloned()))
                     .ok_or_else(|| E::invalid_value(de::Unexpected::Unsigned(number), &self))
             }
 
             fn visit_map<A: MapAccess<'de>>(self, fields: A) -> Result<SharedHop, A::Error> {
                 let fields = de::value::MapAccessDeserializer::new(fields);
                 let hop = SharedHop::from(CallHop::deserialize(fields)?);
-                READ.with_borrow_mut(|read| read.iter_mut().for_each(|r| r.push(hop.clone())));
+                HOPS.with_borrow_mut(|t| t.iter_mut().for_each(|t| t.read.push(hop.clone())));
                 Ok(hop)
             }
+        }
+        if HOPS.with_borrow(Option::is_none) {
+            return CallHop::deserialize(deserializer).map(Self::from);
         }
         deserializer.deserialize_any(HopOrNumber)
     }
