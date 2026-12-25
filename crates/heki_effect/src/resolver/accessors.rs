@@ -5,9 +5,10 @@ use super::{
     Asker, CHA_CANDIDATE_LIMIT, DeclKeys, KeyKind, ProjectDecls, TypeCtx, Val, decorator_parts,
 };
 use crate::{FileSummary, FuncKey};
+use heki_ir::small::SmallMap;
 use heki_ir::{FunctionKind, IrFunction};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// What an assignment (`obj.x = v`) or a deletion (`del obj.x`) of a property runs.
@@ -85,7 +86,7 @@ pub enum Installed {
 
 /// Add to `found`, the setter and the deleter of each property, what the method `f` makes of its
 /// name. Whether it is an accessor of a property.
-pub(super) fn define(found: &mut BTreeMap<String, [Installed; 2]>, f: &IrFunction) -> bool {
+pub(super) fn define(found: &mut SmallMap<String, [Installed; 2]>, f: &IrFunction) -> bool {
     let Some((property, added)) = f.decorators.iter().find_map(|d| added_by(d)) else {
         found.remove(&f.qualname);
         return false;

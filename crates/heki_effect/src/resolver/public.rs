@@ -8,11 +8,11 @@ use super::{
     Asker, DeclKeys, KeyKind, LazyListing, ModuleDecls, ProjectDecls, Search, Symbol, aliases_of,
 };
 use crate::ModuleInput;
+use heki_ir::small::{SmallMap, SmallSet};
 use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
 use heki_ir::{BinOpKind, BuiltinKind, Change, InstKind, IrFunction, LastBindings, VarId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 /// Most names [`exported_names`] reads from an `__all__`: each name a star import of the module
@@ -72,7 +72,7 @@ impl Listed<'_> {
     /// imports, which name the modules whose `__all__` it adds.
     pub(crate) fn split(
         self,
-        imports: &BTreeMap<String, String>,
+        imports: &SmallMap<String, String>,
     ) -> (Option<Box<[String]>>, Option<Box<AllFrom>>) {
         if self.modules.is_empty() {
             return (Some(self.names.into_boxed_slice()), None);
@@ -444,7 +444,7 @@ pub struct PublicModule {
 /// `__getattr__` serves. A plain import is the module's own business:
 /// the typing specification makes it private.
 pub(crate) fn exported(project: &ProjectDecls, m: &ModuleDecls) -> PublicModule {
-    let mut names: BTreeSet<String> = BTreeSet::new();
+    let mut names: SmallSet<String> = SmallSet::new();
     if let Some(all) = listed(project, m) {
         names.extend(all.names.into_iter().filter(|n| public_name(n)));
         return PublicModule {
@@ -594,7 +594,7 @@ pub(super) fn import_finds(
     m: &ModuleDecls,
     names: &[&String],
 ) -> Vec<ImportFinds> {
-    let mut bound = BTreeSet::new();
+    let mut bound = SmallSet::new();
     let known = star_names(project, m, &mut bound) && namespace_known(project, m);
     bound.extend(own_globals(m).chain(hook_names(m)).cloned());
     let finds = |name: &String| {
@@ -640,7 +640,7 @@ pub(super) fn module_found(project: &ProjectDecls, name: &str) -> ModuleFound {
 
 /// What the `__all__` of a project module lists ([`listed`]).
 struct AllNames {
-    names: BTreeSet<String>,
+    names: SmallSet<String>,
     /// No code changes the list, nor one it is built from, otherwise than in the statements
     /// heki reads it from ([`ProjectDecls::listing_changed`]).
     fixed: bool,
@@ -652,7 +652,7 @@ struct AllNames {
 /// module or has none: the module is then read as one whose `__all__` heki does not read.
 fn listed(project: &ProjectDecls, m: &ModuleDecls) -> Option<AllNames> {
     let mut all = AllNames {
-        names: BTreeSet::new(),
+        names: SmallSet::new(),
         fixed: true,
     };
     let mut known = true;
@@ -694,7 +694,7 @@ fn listed(project: &ProjectDecls, m: &ModuleDecls) -> Option<AllNames> {
 /// its module's `__all__` lists, or else every public global of it, its plain imports and what
 /// its own star imports bind included. `false` when a star import names a module that is no
 /// project module, or one whose names heki does not all know ([`names_known`]).
-fn star_names(project: &ProjectDecls, m: &ModuleDecls, names: &mut BTreeSet<String>) -> bool {
+fn star_names(project: &ProjectDecls, m: &ModuleDecls, names: &mut SmallSet<String>) -> bool {
     let Some(stars) = m.star_imports.as_deref() else {
         return true;
     };
@@ -735,7 +735,7 @@ fn star_names(project: &ProjectDecls, m: &ModuleDecls, names: &mut BTreeSet<Stri
 /// (`clean = normalize`) to its definition, and what an exported class reaches
 /// ([`class_paths`]).
 pub(super) fn public_paths(project: &ProjectDecls) -> (PublicPaths, PublicModules) {
-    let mut paths: FxHashMap<String, BTreeSet<String>> = FxHashMap::default();
+    let mut paths: FxHashMap<String, SmallSet<String>> = FxHashMap::default();
     let mut bodies: FxHashMap<&str, ClassBodies<'_>> = FxHashMap::default();
     let mut members: Members<'_> = FxHashMap::default();
     let mut exports = FxHashMap::default();
@@ -818,7 +818,7 @@ const PLAIN_CLASS_DECORATORS: &[&str] = &[
 /// [`ProjectDecls::public_members`]: the public members ([`public_member`]) the project class
 /// `class` and the classes along its MRO declare ([`ProjectDecls::declared_names`]).
 pub(super) fn members(project: &ProjectDecls, class: &str) -> PublicMembers {
-    let mut names: BTreeSet<String> = BTreeSet::new();
+    let mut names: SmallSet<String> = SmallSet::new();
     let mut decided = true;
     for k in project.mro(class).iter() {
         let Some(d) = project.class(k) else {
@@ -852,7 +852,7 @@ pub(super) fn members(project: &ProjectDecls, class: &str) -> PublicMembers {
 /// (`if sys.platform == "win32":`) has the methods and nested classes of both.
 #[derive(Default)]
 struct ClassBodies<'p> {
-    members: FxHashMap<&'p str, BTreeSet<&'p str>>,
+    members: FxHashMap<&'p str, SmallSet<&'p str>>,
 }
 
 impl<'p> ClassBodies<'p> {
@@ -950,7 +950,7 @@ fn class_paths<'p>(
     members: &mut Members<'p>,
     start: (&'p str, &'p str),
     path: &str,
-    paths: &mut FxHashMap<String, BTreeSet<String>>,
+    paths: &mut FxHashMap<String, SmallSet<String>>,
 ) {
     // The path each class is first reached by.
     let mut reached: FxHashMap<(&'p str, &'p str), String> = FxHashMap::default();

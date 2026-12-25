@@ -282,8 +282,8 @@ fn multi_bit_reduction_prunes_redundant_supersets_widens_past_eight_and_preserve
 #[test]
 fn without_locations_preserves_origin_count_and_relocation_shifts_cross_file_origins() {
     let make = |shift: u32| TypedWriteSites {
-        own: BTreeSet::new(),
-        delegated: vec![PropagatedFieldWrite {
+        own: SmallSet::new(),
+        delegated: Box::new([PropagatedFieldWrite {
             class_qualname: "m.Model".to_owned(),
             attr: "x".to_owned(),
             kind: WriteKind::DirectAttr,
@@ -303,7 +303,7 @@ fn without_locations_preserves_origin_count_and_relocation_shifts_cross_file_ori
                 origin("helper._h", "helper.py", 10 + shift),
                 origin("helper._h", "helper.py", 30 + shift),
             ]),
-        }],
+        }]),
     };
     let before = make(0);
     let shifted = make(5);
@@ -332,7 +332,7 @@ fn without_locations_preserves_origin_count_and_relocation_shifts_cross_file_ori
 #[test]
 fn join_facts_in_keeps_widened_run_monotonic_across_scc_passes() {
     let mut widened = WidenedWriteBuckets::default();
-    let mut pass1: BTreeSet<TypedFieldWrite> = (0..10u32)
+    let mut pass1: SmallSet<TypedFieldWrite> = (0..10u32)
         .map(|i| TypedFieldWrite {
             class_qualname: "m.Model".to_owned(),
             attr: "x".to_owned(),
@@ -345,7 +345,7 @@ fn join_facts_in_keeps_widened_run_monotonic_across_scc_passes() {
     assert_eq!(pass1.len(), 1);
     assert_eq!(pass1.iter().next().unwrap().obj_params, (1u64 << 10) - 1);
 
-    let mut pass2 = BTreeSet::from([
+    let mut pass2 = SmallSet::from([
         TypedFieldWrite {
             class_qualname: "m.Model".to_owned(),
             attr: "x".to_owned(),

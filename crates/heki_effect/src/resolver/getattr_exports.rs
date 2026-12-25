@@ -34,6 +34,7 @@ use crate::ModuleInput;
 use crate::imports::may_run_code;
 use crate::infer::ParamCells;
 use heki_ast::Span;
+use heki_ir::small::{SmallMap, SmallSet};
 use heki_ir::walk::{Answer, Budget, Facts, FnShape, Join, KeySet, Sparse, Visit, fixpoint, reach};
 use heki_ir::{
     BinOpKind, BlockId, BuiltinKind, CompareOpKind, ConstLiteral, FunctionKind, GlobalStores,
@@ -42,7 +43,6 @@ use heki_ir::{
 use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::FxHashMap;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
 
 /// Record the exports of the module's own hook and the hooks its functions can make.
 pub(super) fn record(input: &ModuleInput<'_>, decls: &mut ModuleDecls, kb: &EffectiveEcosystemKb) {
@@ -128,7 +128,7 @@ fn getattr_exports(
         Ok((hook, _, decided)) => (hook, decided),
         Err(made) => {
             return Some(GetattrExports {
-                served: BTreeMap::new(),
+                served: SmallMap::new(),
                 globals: [hook_global].into(),
                 made_by: Some(Box::new(made)),
             });
@@ -138,7 +138,7 @@ fn getattr_exports(
     let unbound = |key: &str| !decls.binds(key);
     let mut globals = own_globals(&shape, decls);
     globals.push(hook_global);
-    let mut served = BTreeMap::new();
+    let mut served = SmallMap::new();
     for (key, (ty, read)) in decided.served {
         if unbound(&key) {
             globals.extend(read);
@@ -266,13 +266,13 @@ const ANY_KEY: &str = "\0key";
 struct Decided {
     /// By literal name, the named object or class object served, with the module globals
     /// deciding it beyond those the hook reads.
-    served: BTreeMap<String, (Ty, Vec<String>)>,
+    served: SmallMap<String, (Ty, Vec<String>)>,
     /// What a key of the factory's table gets.
     keyed: Option<KeyServes>,
     /// The literal names the hook's tests name, and those it decides.
-    literals: BTreeSet<String>,
+    literals: SmallSet<String>,
     /// The literal names that reach a `return` of a value, whatever it gives.
-    names: BTreeSet<String>,
+    names: SmallSet<String>,
     /// Only the literal names the hook tests reach a `return`, and nothing in the module changes
     /// the tables it tests them against ([`heki_ir::ModuleConstants::tables`]): for any other
     /// name it raises.
@@ -333,7 +333,7 @@ impl Decider<'_> {
             .collect();
         // The names the hook decides: those a branch lets reach a `return`, and the keys of the
         // tables a `return` any name reaches reads.
-        let mut names: BTreeSet<&str> = BTreeSet::new();
+        let mut names: SmallSet<&str> = SmallSet::new();
         for (value, reach) in &returns {
             match reach {
                 Reaching::Only(only) => names.extend(only.iter().copied()),
@@ -344,7 +344,7 @@ impl Decider<'_> {
                 ),
             }
         }
-        let mut served: BTreeMap<&str, Served> = names
+        let mut served: SmallMap<&str, Served> = names
             .into_iter()
             .map(|key| (key, Served::Nothing))
             .collect();
@@ -1054,8 +1054,8 @@ impl<'h> Hook<'h> {
     }
 
     /// The literal names the hook's tests name.
-    fn tested_literals(&self) -> BTreeSet<String> {
-        let mut out = BTreeSet::new();
+    fn tested_literals(&self) -> SmallSet<String> {
+        let mut out = SmallSet::new();
         for b in self.shape.rpo() {
             let Terminator::Branch { cond, .. } = self.shape.f.block(*b).terminator else {
                 continue;
@@ -1211,7 +1211,7 @@ fn hook_factories(
     decls: &ModuleDecls,
     kb: &EffectiveEcosystemKb,
     functions: &PlainFunctions<'_>,
-) -> Option<BTreeMap<String, Box<[MadeHook]>>> {
+) -> Option<SmallMap<String, Box<[MadeHook]>>> {
     let ir = input.ir;
     let fixed = |f: &IrFunction| {
         functions.get(&f.qualname).is_some_and(|g| g.id == f.id)
@@ -1236,7 +1236,7 @@ fn hook_factories(
         module: &decls.module_name,
     };
     let cells = ParamCells::of(ir);
-    let mut out = BTreeMap::new();
+    let mut out = SmallMap::new();
     for (factory, hooks) in factories {
         let made: Vec<MadeHook> = (hooks.into_iter())
             .filter_map(|(item, hook, name)| {

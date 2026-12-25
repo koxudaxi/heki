@@ -35,7 +35,7 @@ use crate::walk::{
 use crate::{
     BinOpKind, BlockId, BuiltinKind, CompareOpKind, ConstLiteral, DictEntry, FunctionId,
     FunctionKind, Inst, InstKind, IrFunction, LenCap, LoopBound, NaturalLoop, Terminator,
-    UnaryOpKind, VarId,
+    UnaryOpKind, VarId, small::SmallSet,
 };
 use heki_ast::Span;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -5038,8 +5038,8 @@ pub fn handed_on(
     module_fn: FunctionId,
     constants: &ModuleConstants,
     names: &FxHashSet<&str>,
-) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
+) -> SmallSet<String> {
+    let mut out = SmallSet::new();
     for f in functions {
         let mut held: Vec<(&str, VarId)> = Vec::new();
         let mut stores: Vec<(&str, VarId)> = Vec::new();

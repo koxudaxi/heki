@@ -30,6 +30,7 @@ use crate::ownership::Live;
 use crate::resolver::{BoundArg, Callee, TypeCtx, Val, bound_arg, const_literal};
 use crate::{CallHop, FuncKey, SharedChain};
 use heki_ast::Span;
+use heki_ir::small::SmallMap;
 use heki_ir::walk::{Answer, Budget, FnShape, Use};
 use heki_ir::{
     BinOpKind, BlockId, BuiltinKind, CompareOpKind, ConstLiteral, Inst, InstKind, PhiNode,
@@ -39,7 +40,6 @@ use heki_kb::{ArgSlot, ChangesPaths, HoldsPath, ProcessStateWrite};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -154,7 +154,7 @@ pub struct PathChange {
 /// runs, `OptInFacts::path_changes`): the paths it renames, replaces or deletes whenever it
 /// returns normally, itself or through the calls it makes whenever it returns, in its own names.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PathChanges(pub BTreeMap<PathName, PathChange>);
+pub struct PathChanges(pub SmallMap<PathName, PathChange>);
 
 impl PathChanges {
     /// Copy with every source location zeroed (Early Cutoff).

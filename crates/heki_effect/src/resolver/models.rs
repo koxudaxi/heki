@@ -8,11 +8,11 @@ use super::{
 };
 use crate::{FuncKey, ModuleInput};
 use heki_ast::Branches;
+use heki_ir::small::SmallSet;
 use heki_ir::walk::FnShape;
 use heki_ir::{CheckedLen, FnIndex, InstKind, IrFunction, LastBindings, ModuleConstants};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
 use std::rc::Rc;
 
 /// The pydantic callables whose length cap constructing an instance validates: a field
@@ -141,7 +141,7 @@ const PYDANTIC_FIELDS: &[&str] = &["pydantic.Field", "pydantic.fields.Field"];
 /// of `among` ([`len_caps`], [`field_is_frozen`]): a name the class body binds is no import.
 fn imported_among(
     decls: &ModuleDecls,
-    members: Option<&BTreeSet<String>>,
+    members: Option<&SmallSet<String>>,
     dotted: &str,
     among: &[&str],
 ) -> bool {

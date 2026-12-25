@@ -129,6 +129,7 @@ LSP diagnostics and code actions `heki_lsp::convert`. `heki check --watch`
 | `heki_semantic` | scopes, bindings, PEP 709 / 649 / 695 / 810, name mangling (`mangling`) |
 | `heki_ir::builder` | lowering of the syntax tree into the IR |
 | `heki_ir::facts` | size, lifetime, origin, and path facts both lanes share |
+| `heki_ir::small` | the ordered sets and maps the facts hold, compact for a few entries |
 | `heki_ir::walk` | the engines every walk over IR ids, the call graph, or classes goes through |
 | `heki_ir::special_methods` | the special methods Python looks up to run an instruction |
 | `heki_kb` | Layer 1 and Layer 2 types, projection, and typeshed declarations (`stubs`) |

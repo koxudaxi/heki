@@ -37,13 +37,13 @@ use crate::handlers::{
 };
 use crate::{CallHop, ProjectDecls, SharedChain, TypeCtx};
 use heki_ast::Span;
+use heki_ir::small::SmallMap;
 use heki_ir::walk::{Answer, Budget, Closure, Def, FnShape, Join, Visit, reach};
 use heki_ir::{BlockId, BuiltinKind, InstKind, IrFunction, Terminator, VarId};
 use heki_kb::{ExecEffectKind, RaisesOn, StubLayers};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -66,8 +66,8 @@ pub struct MayRaise {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub open: bool,
     /// Per class (its fqn), the ways it leaves the function.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub classes: BTreeMap<String, ClassWays>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub classes: SmallMap<String, ClassWays>,
     /// The function itself returns the literal `1`, or calls `sys.exit(1)` or raises
     /// `SystemExit(1)`: as an entry point it exits with the status an uncaught exception exits
     /// with, for a result (local).
@@ -84,8 +84,8 @@ pub struct MayRaise {
     pub effects_open: bool,
     /// Per class of [`Self::classes`], the outliving effects around its raises (only with
     /// `OptInFacts::raise_effects`).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub around: BTreeMap<String, Around>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub around: SmallMap<String, Around>,
     /// Where the function's own effects and its project calls are, relative to its origins and
     /// calls (a local fact, which the final summary drops once [`Self::around`] is joined).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -236,8 +236,8 @@ pub struct EffectOrder {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unordered: bool,
     /// Per class, the sides of the function's own origins of it, joined.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub origins: BTreeMap<String, Anchor>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub origins: SmallMap<String, Anchor>,
     /// Effects on every side: those the catalog declares of the function itself, and `open`
     /// for an A1 hazard (`exec`, `locals()`, a body too large to model). A call heki cannot
     /// resolve is an effect point of its own, open where it runs.
@@ -497,7 +497,7 @@ impl MayRaise {
     /// `after`, with what its callees do around their raises.
     pub fn join_around(&mut self, order: &EffectOrder, calls: &[CallEffects]) {
         let whole = order.call_targets(calls);
-        let mut around = BTreeMap::new();
+        let mut around = SmallMap::new();
         for class in self.classes.keys() {
             let mut sides = Around::default();
             let add = |sides: &mut Around, anchor: &Anchor| {
@@ -564,7 +564,7 @@ pub struct CallEffects {
     /// What its callees may change.
     pub whole: Targets,
     /// Per class its callees may raise past its clauses, the effects around their raises.
-    pub raised: BTreeMap<String, Around>,
+    pub raised: SmallMap<String, Around>,
 }
 
 /// A call of a catalog entry with `raises` rows, recorded while the function is summarized.
@@ -1216,7 +1216,7 @@ impl<'a, 'f> LocalRaises<'a, 'f> {
                 }
             }
         };
-        let mut origins: BTreeMap<String, Anchor> = BTreeMap::new();
+        let mut origins: SmallMap<String, Anchor> = SmallMap::new();
         for (class, place) in input.origins {
             let sides = anchor(*place);
             origins.entry(class.clone()).or_default().join(&sides);

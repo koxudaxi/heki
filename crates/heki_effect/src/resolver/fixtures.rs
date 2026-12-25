@@ -11,6 +11,7 @@ use super::{
 use crate::types::Ty;
 use crate::{FuncKey, ModuleInput};
 use heki_ast::Span;
+use heki_ir::small::{SmallMap, SmallSet};
 use heki_ir::walk::{self, Budget, FnShape, Visit};
 use heki_ir::{
     BuiltinKind, Change, ConstLiteral, FunctionKind, GlobalStores, InstKind, IrFunction, ParamInfo,
@@ -20,7 +21,6 @@ use heki_kb::EffectiveEcosystemKb;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::cell::{OnceCell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
 
 /// The key [`PytestDecls::parametrized`] holds for a parametrize mark whose names are no
 /// literals: it may name any parameter.
@@ -91,22 +91,22 @@ pub struct PytestDecls {
     /// The fixtures at module level and in class bodies, by the name tests request them by, then
     /// by [`Fixture::key`] (after their class's qualname for one in a class body,
     /// `TestGroup.db`): the last definition in each scope, which the module or class holds.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub fixtures: BTreeMap<String, BTreeMap<String, Fixture>>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub fixtures: SmallMap<String, SmallMap<String, Fixture>>,
     /// The functions defining module-level fixtures, by qualname, with the name of the first of
     /// their fixtures in [`Self::fixtures`].
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub functions: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub functions: SmallMap<String, String>,
     /// The names the parametrize marks of the module's body and class bodies name outside the
     /// decorators of a function or class (`pytestmark`, a mark bound to a name), which may
     /// apply to any test of the module; [`ANY_NAME`] for argnames that are no literals.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub parametrized: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub parametrized: SmallSet<String>,
     /// The names the parametrize marks name that apply to the tests of one function or class
     /// only, by its qualname: those of its decorators, and for a class those of its body too.
     /// pytest keeps a class's marks on the class, so they apply to its subclasses' tests.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub marked: BTreeMap<String, BTreeSet<String>>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub marked: SmallMap<String, SmallSet<String>>,
     /// The project-relative POSIX directory of the module's file (`""` at the root): a
     /// `conftest.py` applies to the tests and fixtures below its directory, whatever name the
     /// layout gives its module. Every test file and `conftest.py` has these declarations.
@@ -123,34 +123,34 @@ pub struct PytestDecls {
     /// by that object's fqn, with the names the argnames give ([`ANY_NAME`] for no literals):
     /// parametrize marks when the project binds that object to `parametrize`
     /// ([`aliased_parametrize`]).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub calls: BTreeMap<String, BTreeSet<String>>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub calls: SmallMap<String, SmallSet<String>>,
     /// The fixture names the `usefixtures` marks pytest applies to the tests of a function or
     /// class name, by its qualname ([`mark_place`]), `""` for the module's.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub uses: BTreeMap<String, BTreeSet<String>>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub uses: SmallMap<String, SmallSet<String>>,
     /// The names the parametrize marks pytest applies to the tests of a function or class give
     /// values themselves (not `indirect`), placed as [`Self::uses`]: pytest passes the tests
     /// the values, and calls no fixture of those names for them.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub direct: BTreeMap<String, BTreeSet<String>>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub direct: SmallMap<String, SmallSet<String>>,
     /// The module-level names the module body binds to one of pytest's marks
     /// (`requires_db = pytest.mark.usefixtures("db")`, `slow = pytest.mark.slow`), each with the
     /// fixture names it requests when it is a `usefixtures` mark: a decorator or `pytestmark`
     /// naming it applies the mark, in the module and in a module importing the name.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub named_marks: BTreeMap<String, BTreeSet<String>>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub named_marks: SmallMap<String, SmallSet<String>>,
     /// The names the module imports that a `pytestmark` (of the module, `""`, or of a class
     /// body, by its qualname) holds: a mark another module binds to the name applies its
     /// fixtures there ([`TypeCtx::imported_mark_uses`]).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub imported_marks: BTreeMap<String, BTreeSet<String>>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub imported_marks: SmallMap<String, SmallSet<String>>,
     /// The literal `__test__` the module (`""`), a class body (by the class's qualname), or the
     /// module body on a module-level function or class (`test_x.__test__ = False`, by its name)
     /// sets: pytest collects nothing of what holds a false one, and collects a class holding a
     /// true one whatever its name.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub test_flags: BTreeMap<String, bool>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub test_flags: SmallMap<String, bool>,
 }
 
 /// The plugins a module's `pytest_plugins` loads.
@@ -308,12 +308,12 @@ impl PytestDecls {
         self.fixtures
             .get(name)
             .into_iter()
-            .flat_map(BTreeMap::values)
+            .flat_map(SmallMap::values)
     }
 
     /// The fixture the function `qualname` defines, at module level or in a class body.
     fn fixture_defined_by(&self, qualname: &str) -> Option<&Fixture> {
-        (self.fixtures.values().flat_map(BTreeMap::values)).find(|f| f.function == qualname)
+        (self.fixtures.values().flat_map(SmallMap::values)).find(|f| f.function == qualname)
     }
 
     /// The module-level fixture the function `qualname` defines.
@@ -497,8 +497,8 @@ impl PytestDecls {
 /// `by_holder` for the class of a class body too.
 fn place_mark(
     (by_holder, outside): (
-        &mut BTreeMap<String, BTreeSet<String>>,
-        &mut BTreeSet<String>,
+        &mut SmallMap<String, SmallSet<String>>,
+        &mut SmallSet<String>,
     ),
     body: &IrFunction,
     holder: Option<&str>,
@@ -524,13 +524,13 @@ fn named_marks(
     body: &IrFunction,
     decls: &ModuleDecls,
     stores: &GlobalStores<'_>,
-) -> BTreeMap<String, BTreeSet<String>> {
+) -> SmallMap<String, SmallSet<String>> {
     let defs: FxHashMap<VarId, &InstKind> = (body.blocks.iter())
         .flat_map(|b| &b.insts)
         .filter_map(|i| Some((i.kind.dst()?, &i.kind)))
         .collect();
     let mut read_names = ReadNames::new(body);
-    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut out: SmallMap<String, SmallSet<String>> = SmallMap::new();
     for i in body.blocks.iter().flat_map(|b| &b.insts) {
         let InstKind::StoreGlobal { name, value } = &i.kind else {
             continue;
@@ -1303,8 +1303,8 @@ impl<'p> FixtureCallers<'p> {
             .collect();
         let function_of =
             |key: &FuncKey| (functions.get(&(key.module.as_str(), key.qualname.as_str()))).copied();
-        let mut requests: BTreeMap<(FuncKey, String), (RequestedBy, BTreeSet<FuncKey>)> =
-            BTreeMap::new();
+        let mut requests: SmallMap<(FuncKey, String), (RequestedBy, SmallSet<FuncKey>)> =
+            SmallMap::new();
         let mut tests = Vec::new();
         let read = |input: &&ModuleInput<'_>| {
             (self.decls.module(&input.module_name)).is_some_and(|m| m.pytest.is_some())
@@ -1314,7 +1314,7 @@ impl<'p> FixtureCallers<'p> {
             let found = cx.fixture_requests(&function_of);
             for request in found.requests {
                 let key = (request.requester, request.name);
-                let (_, fixtures) = requests.entry(key).or_insert((request.by, BTreeSet::new()));
+                let (_, fixtures) = requests.entry(key).or_insert((request.by, SmallSet::new()));
                 fixtures.extend(request.fixtures);
             }
             tests.extend(found.tests);
@@ -1352,7 +1352,7 @@ struct TestClosure {
     /// past the place of the overriding fixture of [`Self::nodes`].
     found: FxHashMap<(Option<ClassPlace>, String, Option<usize>), Vec<usize>>,
     /// By requester and name, how it requests the name, and the fixture functions found.
-    edges: BTreeMap<(FuncKey, String), (RequestedBy, BTreeSet<FuncKey>)>,
+    edges: SmallMap<(FuncKey, String), (RequestedBy, SmallSet<FuncKey>)>,
 }
 
 impl TestClosure {
@@ -1430,7 +1430,7 @@ impl TestClosure {
             return;
         }
         let key = (requester.clone(), name.to_owned());
-        let (_, fixtures) = self.edges.entry(key).or_insert((by, BTreeSet::new()));
+        let (_, fixtures) = self.edges.entry(key).or_insert((by, SmallSet::new()));
         fixtures.extend(found.iter().map(|&g| self.nodes[g].0.clone()));
     }
 }
@@ -1448,7 +1448,7 @@ struct ClassMarks {
     /// The names their `usefixtures` marks and autouse fixtures request.
     requests: Vec<(String, RequestedBy)>,
     /// The names their parametrize marks give values themselves ([`PytestDecls::direct`]).
-    direct: BTreeSet<String>,
+    direct: SmallSet<String>,
 }
 
 /// pytest may pass a fixture to the parameter: it has no default and is no `*args` or
@@ -1847,7 +1847,7 @@ impl TypeCtx<'_> {
         &'d self,
         text: &str,
         decls: &'d ModuleDecls,
-    ) -> Option<&'d BTreeSet<String>> {
+    ) -> Option<&'d SmallSet<String>> {
         let head = decorator_parts(text).0;
         let own = decls
             .pytest
@@ -1964,7 +1964,7 @@ impl TypeCtx<'_> {
     /// functions, the names it imports or aliases, and the names its star imports of project
     /// modules bind (their `__all__`, else their public names), each with the module of the
     /// star import binding it.
-    fn module_level_names(&self) -> BTreeMap<String, Option<String>> {
+    fn module_level_names(&self) -> SmallMap<String, Option<String>> {
         let top = |m: &ModuleDecls| {
             let defined = (m.functions.keys()).chain(m.classes.keys());
             (defined.chain(m.imports.keys()).chain(m.aliases.keys()))
@@ -1972,7 +1972,7 @@ impl TypeCtx<'_> {
                 .cloned()
                 .collect::<Vec<_>>()
         };
-        let mut out = BTreeMap::new();
+        let mut out = SmallMap::new();
         let stars = self.module.star_imports.as_deref().unwrap_or_default();
         let sources = (stars.iter()).filter_map(|star| Some((star, self.project.module(star)?)));
         for (star, source) in sources {
@@ -2054,7 +2054,7 @@ impl TypeCtx<'_> {
         let Some(&(module, qualname, decls)) = project.first().filter(|_| collected) else {
             return Vec::new();
         };
-        let mut methods = BTreeSet::new();
+        let mut methods = SmallSet::new();
         for (_, owner, decls) in &project {
             let prefix = format!("{owner}.");
             let members = (decls.functions.range(prefix.clone()..))
@@ -2071,7 +2071,7 @@ impl TypeCtx<'_> {
                     (self.project.module(&function.module)).and_then(|d| d.pytest.as_deref());
                 let all = pytest
                     .into_iter()
-                    .flat_map(|d| d.fixtures.values().flat_map(BTreeMap::values));
+                    .flat_map(|d| d.fixtures.values().flat_map(SmallMap::values));
                 all.map(|f| f.function.clone()).collect()
             });
             if defining.contains(&function.qualname) {
@@ -2196,7 +2196,7 @@ impl TypeCtx<'_> {
                 (out.requests).extend(marked.map(|name| (name.clone(), RequestedBy::Usefixtures)));
                 out.direct
                     .extend(pytest.direct.get(&owner).into_iter().flatten().cloned());
-                let defined = pytest.fixtures.values().flat_map(BTreeMap::values);
+                let defined = pytest.fixtures.values().flat_map(SmallMap::values);
                 let own = defined.filter(|f| f.owner.as_deref() == Some(&owner));
                 let visible = own.filter(|f| held.insert(f.name.clone()));
                 let on = visible.filter(|f| f.autouse);
@@ -2212,7 +2212,7 @@ impl TypeCtx<'_> {
     /// registers each by.
     fn autouse_at(&self, decls: &ModuleDecls) -> Vec<String> {
         let defined = (decls.pytest.iter())
-            .flat_map(|d| d.fixtures.values().flat_map(BTreeMap::values))
+            .flat_map(|d| d.fixtures.values().flat_map(SmallMap::values))
             .filter(|f| f.autouse && f.owner.is_none())
             .map(|f| f.name.clone());
         let bound = bindings(decls).filter_map(|(name, target)| match self.bound_fixture(target) {

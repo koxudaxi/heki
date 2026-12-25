@@ -559,12 +559,12 @@ blocks, and its facts are counted like any other. `crates/heki/tests/walks.allow
 functions it still allows, each with its reason. The test fails on a finding the list does not
 allow and on an entry that finds nothing any more, so the list only shrinks as walks move.
 It also checks that the structs and type aliases of the project-wide indexes hold their tables
-in `Metered` (no `HashMap`, set, `BTreeMap`, or `Vec` field, also behind a lock, an `Option`, or a
-pointer), and that `Metered` hands out no way to its collection (no `Deref`, `AsRef`, or
-`Borrow`, and no public method returning it). A table added to one of them without its tally
-fails the test. The tables of a module or a file (`ModuleDecls`, `FileSummary`) and those a
-rule builds for itself are not metered: a loop over them counts only the walks and the metered
-tables it reads.
+in `Metered` (no `HashMap`, set, `BTreeMap`, `SmallMap`, or `Vec` field, also behind a lock, an
+`Option`, or a pointer), and that `Metered` hands out no way to its collection (no `Deref`,
+`AsRef`, or `Borrow`, and no public method returning it). A table added to one of them without
+its tally fails the test. The tables of a module or a file (`ModuleDecls`, `FileSummary`) and
+those a rule builds for itself are not metered: a loop over them counts only the walks and the
+metered tables it reads.
 
 ```console
 $ cargo build --release -p heki --features count-alloc

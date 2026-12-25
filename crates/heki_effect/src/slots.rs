@@ -12,8 +12,8 @@
 
 use crate::resolver::{ProjectDecls, Val};
 use crate::types::MAX_UNION;
+use heki_ir::small::{SmallMap, SmallSet};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// Most literal keys one slot keeps ([`SlotPart::Key`]): a store under any further key counts
@@ -82,7 +82,7 @@ pub enum SlotValue {
     /// A value heki gives no class, or more classes than [`MAX_UNION`].
     Open,
     /// The classes (fqn), each with the lines of the stores adding one.
-    Classes(BTreeMap<String, BTreeSet<u32>>),
+    Classes(SmallMap<String, SmallSet<u32>>),
 }
 
 impl SlotValue {
@@ -93,7 +93,9 @@ impl SlotValue {
             return;
         };
         for (class, lines) in theirs {
-            mine.entry(class.clone()).or_default().extend(lines);
+            mine.entry(class.clone())
+                .or_default()
+                .extend(lines.iter().copied());
         }
         if mine.len() > MAX_UNION {
             *self = SlotValue::Open;
@@ -105,7 +107,7 @@ impl SlotValue {
 /// that alias it (a [`heki_ir::walk::Closure`] fact).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct SlotAdds {
-    pub(crate) parts: BTreeMap<SlotPart, SlotValue>,
+    pub(crate) parts: SmallMap<SlotPart, SlotValue>,
     /// Whether a change adds a dict value under a key that is no literal (`d[k] = v`,
     /// `d.update(m)`): the stores, not their lines, say so, as one line may hold both kinds.
     pub(crate) other_keys: bool,
@@ -179,20 +181,20 @@ pub struct SlotClasses {
 }
 
 /// The sites of the stores of each class into one part of a slot, by class (`None`: open).
-type JoinedPart = Option<BTreeMap<String, Vec<(String, u32)>>>;
+type JoinedPart = Option<SmallMap<String, Vec<(String, u32)>>>;
 
 /// The file's entries, joined by slot, past [`MAX_SLOT_KEYS`] literal keys of one slot kept as
 /// [`SlotPart::Values`] only (which every keyed store also joins). `other_keys` names the
 /// slots (class, attribute) a change adds a value to under a key that is no literal.
 pub(crate) fn bounded(
-    entries: BTreeMap<(String, String, SlotPart), SlotValue>,
-    other_keys: &BTreeSet<(String, String)>,
+    entries: SmallMap<(String, String, SlotPart), SlotValue>,
+    other_keys: &SmallSet<(String, String)>,
 ) -> Vec<SlotStore> {
-    let mut keys: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+    let mut keys: SmallMap<(&str, &str), usize> = SmallMap::new();
     for (class, attr, _) in (entries.keys()).filter(|(_, _, p)| matches!(p, SlotPart::Key(_))) {
         *keys.entry((class, attr)).or_default() += 1;
     }
-    let mut seen: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+    let mut seen: SmallMap<(&str, &str), usize> = SmallMap::new();
     let mut out = Vec::with_capacity(entries.len());
     for ((class, attr), part, value) in entries.iter().map(|((c, a, p), v)| ((c, a), p, v)) {
         let slot = (class.as_str(), attr.as_str());
@@ -224,9 +226,9 @@ pub(crate) fn of_class<'f>(
     files: impl Iterator<Item = (&'f Path, &'f [SlotStore])>,
     class: &str,
 ) -> Vec<SlotClasses> {
-    let family: BTreeSet<String> = decls.instance_family(class).into_iter().collect();
-    let mut joined: BTreeMap<(String, SlotPart), JoinedPart> = BTreeMap::new();
-    let mut other_keys: BTreeSet<String> = BTreeSet::new();
+    let family: SmallSet<String> = decls.instance_family(class).into_iter().collect();
+    let mut joined: SmallMap<(String, SlotPart), JoinedPart> = SmallMap::new();
+    let mut other_keys: SmallSet<String> = SmallSet::new();
     for (path, stores) in files {
         let path = path.to_string_lossy();
         for s in stores.iter().filter(|s| family.contains(&s.class)) {
@@ -235,7 +237,7 @@ pub(crate) fn of_class<'f>(
             }
             let slot = joined
                 .entry((s.attr.clone(), s.part.clone()))
-                .or_insert_with(|| Some(BTreeMap::new()));
+                .or_insert_with(|| Some(SmallMap::new()));
             match (&mut *slot, &s.value) {
                 (Some(classes), SlotValue::Classes(stored)) => {
                     for (c, lines) in stored {

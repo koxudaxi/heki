@@ -16,9 +16,9 @@ use crate::positions::{Tok, Tokens};
 use crate::resolver::{FunctionDecl, ModuleDecls, SignatureClasses, SparseDecls};
 use crate::{CallSite, EffectSummary, FileSummary, FuncKey, OptInTables};
 use heki_ast::Span;
+use heki_ir::small::{SmallMap, SmallSet};
 use rustc_hash::FxHashMap;
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// Where the offsets of a file with edits applied were in the original file.
@@ -93,18 +93,18 @@ fn offset(at: usize) -> u32 {
 pub struct Restated {
     /// By function (qualified name), the parameters whose annotation the edit changes: bit `i`
     /// for parameter `i`.
-    pub params: BTreeMap<String, u64>,
+    pub params: SmallMap<String, u64>,
     /// The names the import statements the edit adds bind.
-    pub imports: BTreeSet<String>,
+    pub imports: SmallSet<String>,
     /// The first names of the annotation heads it replaces and of their replacements (`list`,
     /// `Sequence`, `t` of `t.Sequence`): a class body or a function that defines the function
     /// loads them, and `ClassDecl::code_attrs` counts the names a class body loads,
     /// `ReturnFact::ty_globals` the globals a function loads.
-    pub head_names: BTreeSet<String>,
+    pub head_names: SmallSet<String>,
     /// What the heads it replaces and their replacements name (`collections.abc.Mapping`): the
     /// module hands such an object to the function's annotations, which
     /// `ModuleDecls::grown_globals` counts.
-    pub head_targets: BTreeSet<String>,
+    pub head_targets: SmallSet<String>,
 }
 
 /// A local fact of the edited file that differs from the original file's.
@@ -199,7 +199,7 @@ impl FileSummary {
 
 /// The differences found so far, by function.
 #[derive(Default)]
-struct Changes(BTreeMap<Option<String>, BTreeSet<String>>);
+struct Changes(SmallMap<Option<String>, SmallSet<String>>);
 
 impl Changes {
     fn add(&mut self, function: Option<&str>, what: Vec<String>) {
@@ -235,7 +235,7 @@ impl Changes {
     ) {
         let (mut now, mut then) = (now.clone(), then.clone());
         // What a function defining an edited one reads of the heads, by each side's imports.
-        let head_reads = |decls: &ModuleDecls| -> BTreeSet<String> {
+        let head_reads = |decls: &ModuleDecls| -> SmallSet<String> {
             (restated.head_names.iter())
                 .map(|name| decls.global_read(name))
                 .collect()
@@ -266,11 +266,11 @@ impl Changes {
         if then
             .rebound_imports
             .as_deref()
-            .is_some_and(BTreeSet::is_empty)
+            .is_some_and(SmallSet::is_empty)
         {
             then.rebound_imports = None;
         }
-        if then.late_stars.as_deref().is_some_and(BTreeMap::is_empty) {
+        if then.late_stars.as_deref().is_some_and(SmallMap::is_empty) {
             then.late_stars = None;
         }
         for class in now.classes.values_mut().chain(then.classes.values_mut()) {
@@ -281,11 +281,11 @@ impl Changes {
         }
         let fields = differing_fields(&now, &then, map);
         self.add(None, fields.iter().map(|f| format!("decls.{f}")).collect());
-        let keys: BTreeSet<&String> = functions_now.keys().chain(functions_then.keys()).collect();
+        let keys: SmallSet<&String> = functions_now.keys().chain(functions_then.keys()).collect();
         for qualname in keys {
             let mask = !restated.params.get(qualname).copied().unwrap_or(0);
-            let unrestated = |decls: &BTreeMap<String, Box<FunctionDecl>>,
-                              head_reads: &BTreeSet<String>| {
+            let unrestated = |decls: &SmallMap<String, Box<FunctionDecl>>,
+                              head_reads: &SmallSet<String>| {
                 decls.get(qualname).map(|d| {
                     let mut d = FunctionDecl {
                         readonly_params: d.readonly_params & mask,
@@ -396,7 +396,7 @@ fn by_caller<'a>(
     now: &'a [CallSite],
     then: &'a [CallSite],
 ) -> Vec<(&'a str, Vec<&'a CallSite>, Vec<&'a CallSite>)> {
-    let mut callers: BTreeMap<&str, (Vec<&CallSite>, Vec<&CallSite>)> = BTreeMap::new();
+    let mut callers: SmallMap<&str, (Vec<&CallSite>, Vec<&CallSite>)> = SmallMap::new();
     for s in now {
         callers.entry(&s.caller.qualname).or_default().0.push(s);
     }
@@ -435,7 +435,7 @@ fn differing_fields<T: Serialize>(now: &T, then: &T, map: &OffsetMap) -> Vec<Str
         return Vec::new();
     }
     let (a, b) = (fields(&a), fields(&b));
-    let names: BTreeSet<&str> = a.keys().chain(b.keys()).copied().collect();
+    let names: SmallSet<&str> = a.keys().chain(b.keys()).copied().collect();
     (names.into_iter())
         .filter(|n| a.get(n) != b.get(n))
         .map(str::to_owned)
@@ -443,9 +443,9 @@ fn differing_fields<T: Serialize>(now: &T, then: &T, map: &OffsetMap) -> Vec<Str
 }
 
 /// The fields of a struct's tokens (also of `Some` struct), each with the tokens of its value.
-fn fields(tokens: &[Tok]) -> BTreeMap<&'static str, &[Tok]> {
+fn fields(tokens: &[Tok]) -> SmallMap<&'static str, &[Tok]> {
     let tokens = tokens.strip_prefix(&[Tok::Some]).unwrap_or(tokens);
-    let mut out = BTreeMap::new();
+    let mut out = SmallMap::new();
     let inner = tokens
         .get(1..tokens.len().saturating_sub(1))
         .unwrap_or_default();
@@ -475,7 +475,7 @@ impl ModuleImports {
     pub(crate) fn without_sites(
         &self,
         dropped: impl Fn(&crate::imports::ImportSite) -> bool,
-        bound: &BTreeSet<String>,
+        bound: &SmallSet<String>,
     ) -> Self {
         let gone: Vec<bool> = self.sites.iter().map(&dropped).collect();
         // Site `k` of the edited file is site `k - (sites dropped before it)` of the original;

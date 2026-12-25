@@ -13,6 +13,7 @@ use crate::{
     SharedChain, SiteRole, TypedFieldWrite, TypedFieldWriteSite, WriteKind, zero_hop_spans,
 };
 use heki_ast::{Place, Span};
+use heki_ir::small::SmallSet;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
@@ -88,12 +89,12 @@ pub struct TypedWriteSites {
     /// Own direct writes (`via_chain` empty) and own direct `IndirectHelper` / `IndirectItemMut`
     /// call sites (`!passed`, `via_chain.len() <= 2`). Never copied verbatim into callers; never
     /// merged across `place.span`.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub own: BTreeSet<TypedFieldWriteSite>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub own: SmallSet<TypedFieldWriteSite>,
     /// Bounded propagated summaries from private callees (`delegates_to_callers`), `iterated`
     /// generators (`rewrites`), and `EntryKey::Param` (`passed: true`) instantiations.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub delegated: Vec<PropagatedFieldWrite>,
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub delegated: Box<[PropagatedFieldWrite]>,
 }
 
 impl TypedWriteSites {
@@ -362,7 +363,7 @@ struct LockGroupKey {
 /// Join the objects of each write run in `writes` past [`WRITTEN_OBJECTS_KEPT_APART`], keeping
 /// already-widened runs widened monotonically across SCC passes when `widened` is present.
 pub(crate) fn join_facts_in(
-    writes: &mut BTreeSet<TypedFieldWrite>,
+    writes: &mut SmallSet<TypedFieldWrite>,
     facts: Facts,
     mut widened: Option<&mut WidenedWriteBuckets>,
 ) {
@@ -1050,7 +1051,7 @@ impl WriteSiteCollector {
         self,
         facts: Facts,
         mut widened: Option<&mut WidenedWriteBuckets>,
-    ) -> Vec<PropagatedFieldWrite> {
+    ) -> Box<[PropagatedFieldWrite]> {
         let mut out = Vec::new();
         for (key, mut state) in self.buckets {
             let prior_obj = widened
@@ -1108,7 +1109,7 @@ impl WriteSiteCollector {
             }
         }
         out.sort_by(propagated_order);
-        out
+        out.into_boxed_slice()
     }
 }
 

@@ -9,6 +9,7 @@ use crate::{CallSite, CallTarget, ModuleInput};
 use heki_ast::Span;
 use heki_ast::raw_ast::Expr;
 use heki_ast::raw_ast::visitor::{Visitor, walk_expr};
+use heki_ir::small::SmallMap;
 use heki_ir::walk::{Answer, Budget, FnShape, Visit, reach};
 use heki_ir::{FunctionId, InstKind, IrFunction, ModuleIr, Terminator, VarId};
 use heki_kb::{AnnotationsRead, StringAnnotations};
@@ -261,7 +262,7 @@ impl LoadReads<'_> {
         &self,
         ir: &'a ModuleIr,
         statements: &[(Statement<'a>, &ImportSite)],
-    ) -> BTreeMap<String, ReadTime> {
+    ) -> SmallMap<String, ReadTime> {
         let mut read = NamesRead::default();
         let mut held = HeldNames::of(ir);
         // What each import binds, by the span of its site, and by the module global it binds.
@@ -553,7 +554,7 @@ impl HeldNames {
 
 /// [`LoadReads::names_read`] as it is gathered: each name with the earliest time it is read.
 #[derive(Default)]
-struct NamesRead(BTreeMap<String, ReadTime>);
+struct NamesRead(SmallMap<String, ReadTime>);
 
 impl NamesRead {
     fn add(&mut self, name: String, time: ReadTime) {

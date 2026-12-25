@@ -1702,7 +1702,7 @@ impl Workspace {
             *invalidated = self
                 .index
                 .summary(key)
-                .map(|s| s.invalidates_cached.clone())
+                .map(|s| s.invalidates_cached.iter().cloned().collect())
                 .unwrap_or_default();
         }
         out

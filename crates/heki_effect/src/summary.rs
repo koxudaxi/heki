@@ -62,6 +62,7 @@ use crate::{
 };
 use crate::{ClassObjectOf, ClassOwner, ConstArg, PassedFunctions, attempts};
 use heki_ast::{Place, Span};
+use heki_ir::small::{SmallMap, SmallSet};
 use heki_ir::walk::{Answer, Budget, Closure, Def, FnShape, Join, KeySet, Or, Use};
 use heki_ir::{
     BasicBlock, BinOpKind, BlockId, BuiltinKind, CompareOpKind, ConstLiteral, DictEntry,
@@ -75,7 +76,6 @@ use heki_kb::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
 use std::cell::{OnceCell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -364,7 +364,7 @@ fn extract_module(
             .collect()
     };
     // By parameter.
-    let mut passed_functions: BTreeMap<String, PassedFunctions> = BTreeMap::new();
+    let mut passed_functions: SmallMap<String, PassedFunctions> = SmallMap::new();
     let mut record_passed = |id: FunctionId, found: Vec<_>| {
         for (argument, functions) in arguments.get(&id).into_iter().flatten().zip(found) {
             let entry = crate::lambdas::passed_entry(&argument.callee, &argument.param);
@@ -394,7 +394,7 @@ fn extract_module(
     prepare_binding_tests(&cx, &input.path, contracts, opt_in, &cell_aliases);
     let mut imported_by_name: Vec<ImportSite> = Vec::new();
     let mut loads_dynamically = false;
-    let mut modules_placed = BTreeSet::new();
+    let mut modules_placed = SmallSet::new();
     // What the module's own lookups above rest on, every function's facts may rest on.
     let module_used_environment = used_environment.get();
     // The qualnames defined more than once, whose merged shared state is normalized once.
@@ -1085,7 +1085,7 @@ fn merge_duplicate(into: &mut EffectSummary, other: EffectSummary, func: &FuncKe
     );
     // `returns_self_attrs` holds for every definition: an attribute that either one reads for
     // more than its object is left out.
-    let read_otherwise = |s: &EffectSummary| -> BTreeSet<String> {
+    let read_otherwise = |s: &EffectSummary| -> SmallSet<String> {
         s.reads_self_attrs
             .iter()
             .filter(|r| !s.returns_self_attrs.contains(&r.attr))
@@ -1529,7 +1529,7 @@ struct Extracted {
     /// [`crate::imports::ModuleImports::loads_dynamically`], of the function's own body.
     loads_dynamically: bool,
     /// [`crate::imports::ModuleImports::modules_placed`], of the function's own body.
-    modules_placed: BTreeSet<NamedModule>,
+    modules_placed: SmallSet<NamedModule>,
     /// [`FileSummary::unawaited_handoffs`].
     unawaited: Vec<UnawaitedHandoff>,
     /// [`FileSummary::callbacks`].
@@ -1550,7 +1550,7 @@ struct SelfReadPoints<'a> {
     /// The loads whose value is read as a whole.
     whole: Vec<Position>,
     /// Per constant key, the item loads of a value read only through such loads.
-    keyed: BTreeMap<&'a str, Vec<Position>>,
+    keyed: SmallMap<&'a str, Vec<Position>>,
 }
 
 /// A class, one of its attributes, and the class of a value there ([`BindingTests::tests`]).
@@ -1877,7 +1877,7 @@ struct Extractor<'a> {
     /// they never spend the budget of the walks other rules read).
     redelivery_budget: OnceCell<Budget>,
     /// The blocks acquiring each lock (`locks::BlockTests::common`).
-    lock_blocks: std::collections::BTreeMap<ObjRef, BTreeSet<BlockId>>,
+    lock_blocks: SmallMap<ObjRef, SmallSet<BlockId>>,
     /// The points that may take a lock (a `with`, an `acquire()`) every normal return has
     /// passed (filled with [`Self::must_run`], `LockAcquire::on_every_return`).
     takes_on_every_return: FxHashSet<(BlockId, usize)>,
@@ -2100,7 +2100,7 @@ struct Extractor<'a> {
     /// [`Extracted::loads_dynamically`], with [`OptInFacts::imports`].
     loads_dynamically: bool,
     /// [`Extracted::modules_placed`], with [`OptInFacts::imports`].
-    modules_placed: BTreeSet<NamedModule>,
+    modules_placed: SmallSet<NamedModule>,
     /// The failures of the by-name imports the function's handlers take, built on first use.
     import_handlers: OnceCell<crate::imports::ImportHandlers<'a, 'a>>,
     /// The project functions handed to a library call that calls them without awaiting what
@@ -2544,7 +2544,7 @@ impl<'a> Extractor<'a> {
             capacity_walks: RefCell::default(),
             named_capacities: None,
             around: OnceCell::new(),
-            lock_blocks: std::collections::BTreeMap::new(),
+            lock_blocks: SmallMap::new(),
             ddl_cache: RefCell::new(FxHashMap::default()),
             takes_on_every_return: FxHashSet::default(),
             lock_held: OnceCell::new(),
@@ -2645,7 +2645,7 @@ impl<'a> Extractor<'a> {
             blind: Vec::new(),
             imports: Vec::new(),
             loads_dynamically: false,
-            modules_placed: BTreeSet::new(),
+            modules_placed: SmallSet::new(),
             import_handlers: OnceCell::new(),
             unawaited: Vec::new(),
             callbacks: Vec::new(),
@@ -2830,7 +2830,7 @@ impl<'a> Extractor<'a> {
             return out;
         }
         let mut made = FxHashMap::default();
-        let mut names = BTreeSet::new();
+        let mut names = SmallSet::new();
         for inst in f.blocks.iter().flat_map(|b| &b.insts) {
             match &inst.kind {
                 InstKind::MakeClosure {
@@ -6638,7 +6638,7 @@ impl<'a> Extractor<'a> {
         let site_spans: FxHashSet<Span> = self.sites.iter().map(|s| s.span).collect();
         let objects = CallObjects::new(self);
         // The calls whose results each iteration steps, by its position: one fact per iteration.
-        let mut stepping: BTreeMap<Position, Vec<(Span, &ProjectCall)>> = BTreeMap::new();
+        let mut stepping: SmallMap<Position, Vec<(Span, &ProjectCall)>> = SmallMap::new();
         for (call, uses) in self.project_calls.iter().zip(iterated) {
             for &(_, _, at) in uses {
                 let span = self.sites[call.site].span;
@@ -6905,7 +6905,7 @@ impl<'a> Extractor<'a> {
     /// (the reads of the `self` methods and properties it calls are taken away when its final
     /// summary is computed, `callgraph::apply_edge`), with
     /// [`EffectSummary::self_attrs_held_by_constructions`].
-    fn returned_self_attrs(&self) -> (BTreeSet<String>, BTreeMap<String, BTreeSet<String>>) {
+    fn returned_self_attrs(&self) -> (SmallSet<String>, SmallMap<String, SmallSet<String>>) {
         let f = self.f;
         let Some(loads) = self.self_attr_loads().filter(|l| !l.is_empty()) else {
             return Default::default();
@@ -6925,14 +6925,14 @@ impl<'a> Extractor<'a> {
         // The attributes each value may be or hold, from the loads forward: through copies and
         // phis, into displays (not as a starred element), dict values, and containers filled by
         // item assignment or `append` / `add` / `insert`. Any other use reads the attributes.
-        let mut held: FxHashMap<VarId, BTreeSet<&str>> = FxHashMap::default();
+        let mut held: FxHashMap<VarId, SmallSet<&str>> = FxHashMap::default();
         let mut work: Vec<VarId> = Vec::new();
         for &(v, attr) in &loads {
             held.entry(v).or_default().insert(attr);
             work.push(v);
         }
-        let mut read: BTreeSet<&str> = BTreeSet::new();
-        let mut constructions: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut read: SmallSet<&str> = SmallSet::new();
+        let mut constructions: SmallMap<String, SmallSet<String>> = SmallMap::new();
         while let Some(v) = work.pop() {
             let attrs = held[&v].clone();
             // The value `v` is put into `dst`.
@@ -7015,7 +7015,7 @@ impl<'a> Extractor<'a> {
                 }
             }
         }
-        let returned: BTreeSet<String> = loads
+        let returned: SmallSet<String> = loads
             .iter()
             .map(|(_, attr)| *attr)
             .filter(|attr| !read.contains(attr))
@@ -7193,10 +7193,10 @@ impl<'a> Extractor<'a> {
     /// [`EffectSummary::hashed_whole_self_attrs`] of a `__hash__` method, from its own body
     /// (the reads of the `self` methods and properties it calls are taken away when its final
     /// summary is computed, `EffectSummary::add_self_reads`).
-    fn hashed_whole_self_attrs(&self) -> BTreeSet<String> {
+    fn hashed_whole_self_attrs(&self) -> SmallSet<String> {
         let f = self.f;
         let Some(loads) = self.self_attr_loads() else {
-            return BTreeSet::new();
+            return SmallSet::new();
         };
         let escaping = merged_or_tested(f);
         let uses = |v: VarId| self.uses.get(&v).into_iter().flatten().copied();
@@ -7249,8 +7249,8 @@ impl<'a> Extractor<'a> {
             }
             true
         };
-        let mut whole: BTreeSet<&str> = BTreeSet::new();
-        let mut read_otherwise: BTreeSet<&str> = BTreeSet::new();
+        let mut whole: SmallSet<&str> = SmallSet::new();
+        let mut read_otherwise: SmallSet<&str> = SmallSet::new();
         for &(v, attr) in &loads {
             if hashed_whole(v) {
                 whole.insert(attr);
@@ -7291,7 +7291,7 @@ impl<'a> Extractor<'a> {
             return Vec::new();
         }
         let cx = self.guard_inputs();
-        let mut groups: BTreeMap<Vec<InputGuard>, OriginRoots> = BTreeMap::new();
+        let mut groups: SmallMap<Vec<InputGuard>, OriginRoots> = SmallMap::new();
         for (v, at) in values {
             let mut needs = self.guards.outer_param_facts_at(&cx, at);
             needs.sort();
@@ -10046,7 +10046,7 @@ impl<'a> Extractor<'a> {
             ..raises::Targets::default()
         });
         let keys =
-            (self.ownership && path.is_empty()).then(|| BTreeSet::from([key.map(str::to_owned)]));
+            (self.ownership && path.is_empty()).then(|| SmallSet::from([key.map(str::to_owned)]));
         (self.summary).note_keyed_param_change(i, path, memo, keys.as_ref());
         self.summary
             .param_change_sites
@@ -13319,8 +13319,8 @@ impl<'a> Extractor<'a> {
         if counted == 0 {
             return;
         }
-        let mut calls: BTreeMap<u8, ParamCall> = BTreeMap::new();
-        let mut handed_on: BTreeMap<u8, Vec<(Span, bool)>> = BTreeMap::new();
+        let mut calls: SmallMap<u8, ParamCall> = SmallMap::new();
+        let mut handed_on: SmallMap<u8, Vec<(Span, bool)>> = SmallMap::new();
         let mut mixed = 0u64;
         let cx = self.guard_inputs();
         for bb in &self.f.blocks {
@@ -13373,16 +13373,16 @@ impl<'a> Extractor<'a> {
                 let returned =
                     crate::resolver::sole_param(self.shape, self.f, callee).is_some() && returned();
                 for k in (0..64u8).filter(|k| params & (1u64 << k) != 0) {
-                    match calls.entry(k) {
-                        std::collections::btree_map::Entry::Vacant(slot) => {
-                            slot.insert(ParamCall {
+                    match calls.get_mut(&k) {
+                        None => {
+                            let call = ParamCall {
                                 guards: guards.clone(),
                                 on_every_return: returned,
                                 handed_on: None,
-                            });
+                            };
+                            calls.insert(k, call);
                         }
-                        std::collections::btree_map::Entry::Occupied(slot) => {
-                            let call = slot.into_mut();
+                        Some(call) => {
                             call.guards.join(&guards);
                             call.on_every_return |= returned;
                         }
@@ -14005,8 +14005,8 @@ impl<'a> Extractor<'a> {
     /// attributes it reads, every load of which is read only by item loads of it (not through a
     /// copy, a phi, or a terminator), outside every `try` and `with` block, whose handler may
     /// catch the `KeyError` of a missing key. One pass over the function.
-    fn item_read_self_attrs(&self) -> BTreeSet<String> {
-        let mut items: BTreeSet<&str> = BTreeSet::new();
+    fn item_read_self_attrs(&self) -> SmallSet<String> {
+        let mut items: SmallSet<&str> = SmallSet::new();
         let mut otherwise: FxHashSet<&str> = FxHashSet::default();
         let loads = self
             .f
@@ -14052,7 +14052,7 @@ impl<'a> Extractor<'a> {
     /// The points that read each `self` attribute, for [`KeptFacts::must_read_self_attrs`]:
     /// per attribute, the loads whose value is read as a whole, and per constant key the
     /// lookups of a value used only for such lookups (as [`Self::record_self_read`]).
-    fn self_read_points(&self) -> BTreeMap<&'a str, SelfReadPoints<'a>> {
+    fn self_read_points(&self) -> SmallMap<&'a str, SelfReadPoints<'a>> {
         let f = self.f;
         let mut items: FxHashMap<VarId, Vec<(&'a str, Position)>> = FxHashMap::default();
         for bb in &f.blocks {
@@ -14062,7 +14062,7 @@ impl<'a> Extractor<'a> {
                 }
             }
         }
-        let mut out: BTreeMap<&'a str, SelfReadPoints<'a>> = BTreeMap::new();
+        let mut out: SmallMap<&'a str, SelfReadPoints<'a>> = SmallMap::new();
         for bb in &f.blocks {
             for (i, inst) in bb.insts.iter().enumerate() {
                 let InstKind::AttrLoad { dst, obj, attr } = &inst.kind else {
@@ -14362,7 +14362,7 @@ impl<'a> Extractor<'a> {
         let read_points = if self.opt_in.kept_values {
             self.self_read_points()
         } else {
-            BTreeMap::new()
+            SmallMap::new()
         };
         let locks = self.opt_in.locks;
         let mut takes = FxHashSet::default();
@@ -14422,7 +14422,7 @@ impl<'a> Extractor<'a> {
                     paths.on_every_return((entry.id, 0), Progress::Called)
                         == Answer::Known(Must::NeverCompletes)
                 });
-                let mut must_reads = BTreeSet::new();
+                let mut must_reads = SmallSet::new();
                 for (attr, points) in &read_points {
                     let read = |at: &[Position]| {
                         paths.on_every_return_passes_one_of(at, Progress::Returned)
@@ -15482,7 +15482,7 @@ impl<'a> Extractor<'a> {
                 .finished_at(&self.guard_inputs(), (bb, self.pos.1), on, r)
         });
         let started = party.map_or(&[][..], Party::effects);
-        let mut effects: std::collections::BTreeSet<ExecEffectKind> = entry
+        let mut effects: SmallSet<ExecEffectKind> = entry
             .effects_in(case)
             .iter()
             .copied()
@@ -15502,7 +15502,7 @@ impl<'a> Extractor<'a> {
         // it to the project (what the callers bind to a parameter).
         let mut while_full = None;
         if entry.waits_while_full {
-            let waits: BTreeSet<ExecEffectKind> = effects
+            let waits: SmallSet<ExecEffectKind> = effects
                 .iter()
                 .copied()
                 .filter(|e| BLOCKING_EFFECTS.contains(e))
@@ -15624,7 +15624,7 @@ impl<'a> Extractor<'a> {
             for e in &w.effects {
                 self.summary.capacity_waits.push(CapacityWait {
                     wait: WhileFull {
-                        effects: BTreeSet::from([*e]),
+                        effects: SmallSet::from([*e]),
                         capacity: w.capacity.clone(),
                     },
                     guards: occurrence_of(e),
@@ -15695,7 +15695,7 @@ impl<'a> Extractor<'a> {
         entry: &heki_kb::EcosystemEntry,
         case: Option<&heki_kb::ArgCase>,
         passed: Passed<'_>,
-        effects: &BTreeSet<ExecEffectKind>,
+        effects: &SmallSet<ExecEffectKind>,
     ) -> u32 {
         let deciding = |c: &&heki_kb::ArgCase| c.effects.is_some() || c.emits.is_some();
         let from_caller = entry
@@ -15750,7 +15750,7 @@ impl<'a> Extractor<'a> {
         symbol: &str,
         entry: &heki_kb::EcosystemEntry,
         passed: Passed<'_>,
-        effects: &BTreeSet<ExecEffectKind>,
+        effects: &SmallSet<ExecEffectKind>,
         unconditional: u32,
     ) -> Vec<(ExecEffectKind, u8, crate::ValueTest)> {
         let open = effects
@@ -15824,7 +15824,7 @@ impl<'a> Extractor<'a> {
         symbol: &str,
         entry: &heki_kb::EcosystemEntry,
         passed: Passed<'_>,
-        effects: &BTreeSet<ExecEffectKind>,
+        effects: &SmallSet<ExecEffectKind>,
     ) -> Vec<(ExecEffectKind, InputGuard)> {
         let guard = |param, test| InputGuard {
             subject: GuardSubject { param, attr: None },

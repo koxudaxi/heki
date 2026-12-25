@@ -14,6 +14,7 @@ use crate::readonly::{
 };
 use crate::resolver::{Callee, Val, func_qualname, mutable_container};
 use crate::{ContainerParams, ReadKinds};
+use heki_ir::small::SmallMap;
 use heki_ir::walk::{Answer, Budget, Def, FnShape, Use, Visit, reach};
 use heki_ir::{
     BinOpKind, BlockId, BuiltinKind, CompareOpKind, DictEntry, FunctionId, InstKind, Terminator,
@@ -22,7 +23,6 @@ use heki_ir::{
 use heki_kb::SoundnessParamEffect;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::Cell;
-use std::collections::BTreeMap;
 
 /// What one use of a value does with the object the value may be, with the kinds of read it
 /// makes of it.
@@ -72,7 +72,7 @@ impl<'a> Extractor<'a> {
             self.summary.container_params = self.container_params(&walks, false);
             return;
         }
-        let mut starts: BTreeMap<u8, Vec<VarId>> = BTreeMap::new();
+        let mut starts: SmallMap<u8, Vec<VarId>> = SmallMap::new();
         // A copy `[*p]` and `f(*p)` unpack is iterated, not held ([`Self::handling`]).
         let held = self
             .may_params

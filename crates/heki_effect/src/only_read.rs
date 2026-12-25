@@ -18,11 +18,11 @@ use crate::resolver::{
 };
 use crate::{BoundCallee, EffectSummary, ProjectDecls};
 use heki_ast::Span;
+use heki_ir::small::SmallMap;
 use heki_ir::{ConstLiteral, InstKind, IrFunction, PatternShape};
 use heki_kb::{AnnotationsRead, EffectiveEcosystemKb};
 use heki_semantic::{ScopeId, SemanticModel};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 
 /// The parameters (bit `i`: parameter `i < 64`) annotated with a builtin list, dict, or set, or
 /// with a mutable abstract container (`resolver::mutable_container`), and what the function's
@@ -532,10 +532,10 @@ pub enum AnnotationReads {
 pub(crate) fn annotation_facts(
     cx: &TypeCtx<'_>,
     semantic: &SemanticModel,
-) -> BTreeMap<String, AnnotationFacts> {
+) -> SmallMap<String, AnnotationFacts> {
     let ir = cx.ir();
     let parameters = semantic.parameters();
-    let mut out: BTreeMap<String, AnnotationFacts> = BTreeMap::new();
+    let mut out: SmallMap<String, AnnotationFacts> = SmallMap::new();
     for f in &ir.functions {
         if f.is_module_body || f.is_class_body || f.name.starts_with('<') || f.params.is_empty() {
             continue;

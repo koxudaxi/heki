@@ -29,7 +29,7 @@ use heki_effect::{
     LiteralAnnotation, ModuleDecls, OffsetMap, ParamAnnotation, ProjectDecls, ReadOverride,
     Restated,
 };
-use heki_ir::InstKind;
+use heki_ir::{InstKind, small::SmallMap};
 use heki_semantic::{ScopeId, ScopeKind};
 use heki_soundness::imports::{NewImport, import_edit};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -1621,7 +1621,7 @@ fn type_name(
         };
         return Naming::Bound(format!("{prefix}.{name}"));
     }
-    let bound_in = |table: &BTreeMap<String, String>, usable: &dyn Fn(&str) -> bool| {
+    let bound_in = |table: &SmallMap<String, String>, usable: &dyn Fn(&str) -> bool| {
         let mut names: Vec<&String> = table
             .iter()
             .filter(|(name, fqn)| targets.contains(&fqn.as_str()) && binder(name).is_none())

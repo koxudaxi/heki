@@ -20,10 +20,10 @@ use heki_effect::{
     CallHop, DeclKeys, EntryKey, FuncKey, NewArg, ObjectTarget, OriginSite, ProjectIndex,
     PropagatedFieldWrite, TypedFieldWriteSite, WriteKind, chain_cmp,
 };
+use heki_ir::small::SmallSet;
 use heki_ir::walk::ReadLog;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
-use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -44,7 +44,7 @@ fn write_of(site: &TypedFieldWriteSite) -> WriteOf<'_> {
 /// The protocol each own write through a protocol-typed value among `sites` goes through.
 fn protocols_written_through_own<'s>(
     cx: &CheckContext<'_>,
-    sites: &'s BTreeSet<TypedFieldWriteSite>,
+    sites: &'s SmallSet<TypedFieldWriteSite>,
 ) -> FxHashMap<WriteOf<'s>, &'s str> {
     sites
         .iter()

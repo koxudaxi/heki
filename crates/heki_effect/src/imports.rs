@@ -28,6 +28,7 @@ use loading::{AnnotationLoads, LoadReads, read_by_annotations};
 use crate::resolver::{FromImport, ProjectDecls, loaded_module, resolve_relative_module};
 use crate::{CallSite, FileSummary, ModuleInput, is_stub, scc};
 use heki_ast::Span;
+use heki_ir::small::{SmallMap, SmallSet};
 use heki_ir::walk::{Answer, BitSet, Budget, Closure, FnShape, Visit, reach, reach_breadth_first};
 use heki_ir::{
     BasicBlock, BlockId, BuiltinKind, CompareOpKind, FunctionId, Inst, InstKind, IrFunction,
@@ -37,7 +38,6 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, OnceCell};
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::rc::Rc;
 
@@ -280,8 +280,8 @@ pub struct ModuleImports {
     /// site it may be bound before: a store of the module body (an assignment, a definition,
     /// an import), or a store in a function or a class body under `global`, which may run at
     /// any time (site 0). A name bound only after every site is not listed.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub bound_before: BTreeMap<String, u32>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub bound_before: SmallMap<String, u32>,
     /// The first site before which any name of the module may be bound: by a star import of the
     /// module body, or, from the start, by `exec`, a change through `globals()`, or `vars()` or
     /// `locals()` in the module body.
@@ -297,8 +297,8 @@ pub struct ModuleImports {
     /// name (`m.Name`; `m.*` for every public name; `m.**` for any name, private ones included;
     /// [`ANY_NAME`] for any name of any module), each with the earliest time it does
     /// ([`loading::LoadReads::names_read`]).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub names_read: BTreeMap<String, ReadTime>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub names_read: SmallMap<String, ReadTime>,
     /// Whether code of the module, anywhere in it, may load or replace modules in ways the
     /// import graph does not follow, or change when imports run. Such code uses a table of the
     /// import system (`sys.modules`, `sys.path`, ...) other than to read it, which includes
@@ -314,14 +314,14 @@ pub struct ModuleImports {
     /// the project has it: the keys it stores in `sys.modules`
     /// (`sys.modules["pkg.old"] = new`), and every name (the empty text) when heki cannot read
     /// one, when other code gets the table, or when the code adds a finder.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub modules_placed: BTreeSet<Named>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub modules_placed: SmallSet<Named>,
     /// The file names `sys.set_lazy_imports`, which changes when the imports of every module run.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub switches_lazy_imports: bool,
     /// The names a package binds in no statement at the top level of its body.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub guarded_names: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub guarded_names: SmallSet<String>,
 }
 
 /// The name of [`ModuleImports::names_read`] for any name of any module, private ones
@@ -888,7 +888,7 @@ pub(crate) fn module_imports(
     cx: &crate::resolver::TypeCtx<'_>,
     mut by_name: Vec<ImportSite>,
     calls: &[CallSite],
-    (loads_dynamically, modules_placed): (bool, BTreeSet<Named>),
+    (loads_dynamically, modules_placed): (bool, SmallSet<Named>),
 ) -> Option<ModuleImports> {
     if is_stub(&input.path) {
         return None;
@@ -926,7 +926,7 @@ pub(crate) fn module_imports(
         site.read_by_annotations = (site.binds.as_deref()).is_some_and(|n| annotated.contains(n));
     }
     let names_read = if placed.is_empty() {
-        BTreeMap::new()
+        SmallMap::new()
     } else {
         let statements: Vec<(Statement<'_>, &ImportSite)> = placed
             .iter()
@@ -962,7 +962,7 @@ pub(crate) fn module_imports(
 /// ([`ModuleImports::bound_before`], [`ModuleImports::any_bound_before`],
 /// [`ModuleImports::code_before`]).
 struct BodyOrder {
-    bound_before: BTreeMap<String, u32>,
+    bound_before: SmallMap<String, u32>,
     any_bound_before: Option<u32>,
     code_before: Option<u32>,
 }
@@ -972,7 +972,7 @@ impl BodyOrder {
         // The first site starting after `offset`: what happens at `offset` happens before it.
         let first_after = |offset: u32| sites.partition_point(|s| s.span.start <= offset) as u32;
         let body = ir.function(ir.module_fn);
-        let mut bound_before: BTreeMap<String, u32> = BTreeMap::new();
+        let mut bound_before: SmallMap<String, u32> = SmallMap::new();
         for f in &ir.functions {
             for inst in f.blocks.iter().flat_map(|b| &b.insts) {
                 let InstKind::StoreGlobal { name, .. } = &inst.kind else {
@@ -1474,8 +1474,8 @@ impl<'i> ImportGraph<'i> {
             let facts = imports.filter(|_| targets.is_some());
             let resolved: Option<Vec<(&'i ImportSite, Target)>> = (facts.zip(targets))
                 .map(|(facts, targets)| facts.sites.iter().zip(targets).collect());
-            let mut loads: BTreeSet<ModuleRef> = BTreeSet::new();
-            let mut later: BTreeSet<ModuleRef> = BTreeSet::new();
+            let mut loads: SmallSet<ModuleRef> = SmallSet::new();
+            let mut later: SmallSet<ModuleRef> = SmallSet::new();
             for (site, target) in resolved.iter().flatten() {
                 let Some(m) = target.certain() else {
                     continue;
@@ -1644,7 +1644,7 @@ impl<'i> ImportGraph<'i> {
     }
 
     /// `m` and the parent packages importing it loads first.
-    fn with_parents(&mut self, m: ModuleRef, out: &mut BTreeSet<ModuleRef>) {
+    fn with_parents(&mut self, m: ModuleRef, out: &mut SmallSet<ModuleRef>) {
         let name = self.name(m).to_owned();
         for (i, _) in name.match_indices('.') {
             let parent = &name[..i];
@@ -1755,7 +1755,7 @@ impl<'i> ImportGraph<'i> {
     fn counted_hops(&self, m: u32, counts: &impl Fn(&ImportSite) -> bool) -> Vec<ImportHop> {
         // A site whose timing is open ranks after every known one.
         type Rank = ((bool, Timing), bool, usize);
-        let mut into: BTreeMap<u32, (Rank, ImportHop)> = BTreeMap::new();
+        let mut into: SmallMap<u32, (Rank, ImportHop)> = SmallMap::new();
         for (j, (site, _)) in self.sites(m).into_iter().flatten().enumerate() {
             if !counts(site) {
                 continue;

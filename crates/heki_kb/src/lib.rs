@@ -2327,10 +2327,10 @@ pub struct EffectiveEcosystemKb {
 
 impl EffectiveEcosystemKb {
     pub fn materialize(raw: Vec<EcosystemEntry>, opaque_packages: Vec<String>) -> Self {
-        let mut entries = BTreeMap::new();
-        for entry in raw {
-            entries.insert(entry.symbol.clone(), entry.normalized());
-        }
+        // Collected at once, the nodes are full: rows inserted in order leave them half empty.
+        let entries: BTreeMap<_, _> = (raw.into_iter())
+            .map(|entry| (entry.symbol.clone(), entry.normalized()))
+            .collect();
         let digest = blake3::hash(
             format!(
                 "{}|{}",

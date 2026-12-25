@@ -29,6 +29,7 @@ use crate::FuncKey;
 use crate::readonly::ContainerKind;
 use crate::resolver::{TypeCtx, Val};
 use heki_ast::Span;
+use heki_ir::small::{Entry, SmallMap, SmallSet};
 use heki_ir::walk::{Budget, FnShape, Visit, reach};
 use heki_ir::{
     BlockId, CompareOpKind, ConstLiteral, FunctionKind, InstKind, IrFunction, Terminator,
@@ -37,7 +38,6 @@ use heki_ir::{
 use heki_kb::LiteralValue;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
 
 /// A thread lock as the code names it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -600,8 +600,8 @@ impl LockedAccess {
 pub struct GuardFacts {
     /// The named thread locks the function holds on every normal return, which it took itself:
     /// a helper taking a lock for its caller (`def _acquire(self): self._lock.acquire()`).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub returns_holding: BTreeSet<LockKey>,
+    #[serde(default, skip_serializing_if = "SmallSet::is_empty")]
+    pub returns_holding: SmallSet<LockKey>,
     /// The function's own writes of shared state made holding a named thread lock, each with
     /// the named locks held there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -615,16 +615,16 @@ pub struct GuardFacts {
     /// The locks the function binds to a `threading.Condition` made on a named thread lock
     /// ([`condition_bindings`]), each with that lock, or `None` where it also binds the name to
     /// something else. Taking such a condition takes its lock ([`Conditions::lock_of`]).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub conditions: BTreeMap<LockKey, Option<LockKey>>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub conditions: SmallMap<LockKey, Option<LockKey>>,
     /// The state every return of the function tests for a live thread: a live thread there
     /// makes every value it returns true (`return self._t is not None and self._t.is_alive()`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub returns_alive: Option<StateKey>,
     /// The attributes a method binds through `self`, each with the weakest of what those
     /// bindings hold ([`SelfBinding`]).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub self_stores: BTreeMap<String, SelfBinding>,
+    #[serde(default, skip_serializing_if = "SmallMap::is_empty")]
+    pub self_stores: SmallMap<String, SelfBinding>,
     /// The function's own thread starts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub thread_starts: Vec<ThreadStart>,
@@ -1040,10 +1040,10 @@ pub fn condition_bindings(
     tcx: &TypeCtx<'_>,
     shape: &FnShape<'_>,
     types: &FxHashMap<VarId, Val>,
-) -> BTreeMap<LockKey, Option<LockKey>> {
+) -> SmallMap<LockKey, Option<LockKey>> {
     let f = shape.f;
     let globals = std::cell::OnceCell::new();
-    let mut found: BTreeMap<LockKey, Vec<Option<LockKey>>> = BTreeMap::new();
+    let mut found: SmallMap<LockKey, Vec<Option<LockKey>>> = SmallMap::new();
     for inst in f.blocks.iter().flat_map(|b| &b.insts) {
         let (target, value) = match &inst.kind {
             InstKind::AttrStore { obj, attr, value } => {
@@ -1143,9 +1143,9 @@ pub struct Conditions {
     /// attribute: the lock every such binding makes the condition on, or `None` where a binding
     /// is anything else or another lock, also for a class binding such an attribute only
     /// otherwise.
-    attrs: BTreeMap<(String, String), Option<LockKey>>,
+    attrs: SmallMap<(String, String), Option<LockKey>>,
     /// By the global's fqn, likewise for the functions binding it.
-    globals: BTreeMap<String, Option<LockKey>>,
+    globals: SmallMap<String, Option<LockKey>>,
 }
 
 impl Conditions {
@@ -1170,7 +1170,7 @@ impl Conditions {
         if out.attrs.is_empty() {
             return out;
         }
-        let names: BTreeSet<String> = out.attrs.keys().map(|(_, a)| a.clone()).collect();
+        let names: SmallSet<String> = out.attrs.keys().map(|(_, a)| a.clone()).collect();
         // A class binding one of those attributes otherwise: the attribute is its own lock there,
         // in the class and in its subclasses.
         for (key, facts) in functions().filter_map(|(k, s)| Some((k, s.guarded.as_ref()?))) {
@@ -1213,20 +1213,10 @@ pub fn defining_class(key: &FuncKey) -> Option<String> {
 }
 
 /// Join one more binding's lock into what the bindings of one name found so far make it.
-fn join_lock(
-    entry: std::collections::btree_map::Entry<'_, impl Ord, Option<LockKey>>,
-    lock: &Option<LockKey>,
-) {
-    use std::collections::btree_map::Entry;
-    match entry {
-        Entry::Vacant(v) => {
-            v.insert(lock.clone());
-        }
-        Entry::Occupied(mut o) => {
-            if o.get() != lock {
-                o.insert(None);
-            }
-        }
+fn join_lock(entry: Entry<'_, impl Ord, Option<LockKey>>, lock: &Option<LockKey>) {
+    let joined = entry.or_insert_with(|| lock.clone());
+    if joined != lock {
+        *joined = None;
     }
 }
 

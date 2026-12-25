@@ -2228,7 +2228,7 @@ fn changes(
         .copied()
         .chain(found.iter().filter_map(|f| f.param))
         .collect();
-    let no_paths = BTreeSet::new();
+    let no_paths = Default::default();
     for i in changed {
         let paths = s.mutated_param_paths.get(&i).unwrap_or(&no_paths);
         let name = param_name(i, params);

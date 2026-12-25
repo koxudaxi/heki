@@ -12,6 +12,7 @@
 mod builder;
 mod dominators;
 mod facts;
+pub mod small;
 mod special_methods;
 pub mod walk;
 
@@ -899,11 +900,8 @@ const COMPREHENSION_SCOPES: [&str; 3] = ["<listcomp>", "<setcomp>", "<dictcomp>"
 /// holding a site names this one, so that it names the same function whatever the target
 /// version. A generator expression and a lambda are scopes of their own in every version.
 pub fn source_scope(qualname: &str) -> Cow<'_, str> {
-    let inner = |c: &str| format!(".<locals>.{c}");
-    if !COMPREHENSION_SCOPES
-        .iter()
-        .any(|c| qualname.contains(&inner(c)))
-    {
+    let within = |scope: &&str| qualname.contains(&format!(".<locals>.{scope}"));
+    if !COMPREHENSION_SCOPES.iter().any(within) {
         return Cow::Borrowed(qualname);
     }
     let mut out = String::with_capacity(qualname.len());
