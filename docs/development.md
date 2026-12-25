@@ -783,16 +783,16 @@ programs (JSON, GitHub, SARIF, a `--diff` patch) hold no escape codes.
 
 `scripts/agent_eval` compares coding agents that have the project's rules as prose (condition A)
 with agents that have the same prose and heki: contracts in `heki.toml`, the section `heki init`
-writes into `AGENTS.md`, and a Stop hook (condition B). It needs Linux with bubblewrap and a
-systemd user session, uv, and a release build. Nothing below calls a model except `run` with an
+writes into `AGENTS.md`, and a Stop hook (condition B). It needs Python 3.12 or newer, Linux with
+bubblewrap and a systemd user session, uv, and a release build. Nothing below calls a model except `run` with an
 agent that has `hosts`.
 
 ```console
-$ python3 scripts/agent_eval prepare --heki target/release/heki
-$ python3 scripts/agent_eval validate --jobs 4
-$ python3 scripts/agent_eval power --tokens 60000 --minutes 3
-$ python3 scripts/agent_eval run --agent NAME --model MODEL --repeats 5 --allow-model-calls
-$ python3 scripts/agent_eval report
+$ python3.12 scripts/agent_eval prepare --heki target/release/heki
+$ python3.12 scripts/agent_eval validate --jobs 4
+$ python3.12 scripts/agent_eval power --tokens 60000 --minutes 3
+$ python3.12 scripts/agent_eval run --agent NAME --model MODEL --repeats 5 --allow-model-calls
+$ python3.12 scripts/agent_eval report
 ```
 
 - `prepare` generates the repository the agents work on, about 75,000 lines, from a seed, with the
