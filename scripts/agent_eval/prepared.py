@@ -78,7 +78,10 @@ def prepare(state: Path, heki: Path, *, hints: bool = True) -> None:
         (state / "heki").mkdir(exist_ok=True)
         shutil.copy(heki, state / "heki/heki")
         _make_templates(state, hints=hints)
-        (state / READY).write_text("" if hints else WITHOUT_HINTS, encoding="utf-8")
+        # A marker that is only half written would tell of another repository.
+        marker = state / f"{READY}.new"
+        marker.write_text("" if hints else WITHOUT_HINTS, encoding="utf-8")
+        marker.replace(state / READY)
 
 
 def _make_templates(state: Path, *, hints: bool) -> None:

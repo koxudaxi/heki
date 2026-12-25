@@ -297,6 +297,15 @@ def test_a_state_is_ready_only_at_the_end(
     assert steps[-1] == "templates without hints"
     assert not prepared.has_hints(state)
 
+    def full(path: Path, *_: object, **__: object) -> None:
+        path.touch()
+        raise OSError("no space left")
+
+    monkeypatch.setattr(Path, "write_text", full)
+    with pytest.raises(OSError, match="no space left"):
+        main([*command, "--without-hints"])
+    assert not prepared.is_ready(state)
+
 
 def to_play(state: Path, *names: str) -> list[tasks.Task]:
     chosen = [word for name in names for word in ("--task", name)]
