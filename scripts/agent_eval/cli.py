@@ -15,9 +15,10 @@ from types import FrameType
 from . import comparison, overlay, records, tasks, validation
 from .harness import Agent, Harness, UnfinishedError, agents, schedule
 from .identity import OtherInputsError
-from .prepared import REPOSITORY, BusyError, alone, is_ready, load_sandbox, prepare
+from .prepared import REPOSITORY, BusyError, alone, has_hints, is_ready, load_sandbox, prepare
 from .records import Record
 from .sandbox import Limits
+from .tasks import Task
 
 LIMITS = Limits()
 # Not in this repository: an agent can find the path of its copy, and nothing should name heki to
@@ -95,6 +96,12 @@ def parser() -> argparse.ArgumentParser:
         "prepare", help="make the tools and the repository of each condition"
     )
     step.add_argument("--heki", type=Path, default=REPOSITORY / "target/release/heki")
+    step.add_argument(
+        "--without-hints",
+        action="store_true",
+        help="leave out the rules that hold in any code, such as the one about the event loop, to "
+        "see whether an agent thinks of them",
+    )
     step.set_defaults(command=_prepare)
 
     step = commands.add_parser("validate", help="play every task with scripted agents, no model")
@@ -164,22 +171,33 @@ def _at_least_one(text: str) -> int:
     return number
 
 
-def _dealt(options: argparse.Namespace) -> str:
+def _dealt(chosen: Iterable[Task], tickets: int) -> str:
     """How the tickets are dealt out to the sessions, which has to be the same for all of them."""
-    if options.tickets == 1:
+    if tickets == 1:
         return records.ONE_TICKET
-    names = ", ".join(task.name for task in tasks.load(options.task))
-    return f"up to {options.tickets} tickets of {names}"
+    return f"up to {tickets} tickets of {', '.join(task.name for task in chosen)}"
+
+
+def _tasks(options: argparse.Namespace) -> list[Task]:
+    """The tasks that were named, or all of them, with what heki reports in this repository."""
+    silent = set() if has_hints(options.state) else overlay.silent_without_hints()
+    return [
+        replace(task, heki=tuple(code for code in task.heki if code not in silent))
+        for task in tasks.load(options.task)
+    ]
+
+
+def _to_play(options: argparse.Namespace) -> list[Task]:
+    return [task for task in _tasks(options) if options.task or not task.on_request]
 
 
 def _prepare(options: argparse.Namespace) -> int:
-    prepare(options.state, options.heki)
+    prepare(options.state, options.heki, hints=not options.without_hints)
     print(f"ready in {options.state}")
     return 0
 
 
 def _validate(options: argparse.Namespace) -> int:
-    chosen = tasks.load(options.task)
     players = [_agent(name) for name in validation.AGENTS]
     for player in players:
         _allow(player, allowed=False)
@@ -188,7 +206,8 @@ def _validate(options: argparse.Namespace) -> int:
         for wall, holds in validation.probe(harness.sandbox, harness.templates / "A").items():
             failures += not holds
             print(f"{'ok ' if holds else 'BAD'} {wall}", flush=True)
-        harness = replace(harness, sessions=_dealt(options))
+        chosen = _to_play(options)
+        harness = replace(harness, sessions=_dealt(chosen, options.tickets))
         runs = schedule(chosen, overlay.CONDITIONS, players, 1, tickets=options.tickets)
         status = _take(harness, harness.run_all(runs, options.jobs), lambda _: None)
         done = [record for run in runs if (record := harness.graded(run))]
@@ -213,10 +232,10 @@ def _run(options: argparse.Namespace) -> int:
     limits = Limits(seconds=options.seconds, memory_mb=options.memory_mb)
     asked = options.condition or overlay.CONDITIONS
     conditions = [condition for condition in overlay.CONDITIONS if condition in asked]
-    chosen = tasks.load(options.task)
-    runs = schedule(chosen, conditions, [agent], options.repeats, tickets=options.tickets)
     with _harness(options, limits, may_pay=options.allow_model_calls) as harness:
-        harness = replace(harness, sessions=_dealt(options))
+        chosen = _to_play(options)
+        harness = replace(harness, sessions=_dealt(chosen, options.tickets))
+        runs = schedule(chosen, conditions, [agent], options.repeats, tickets=options.tickets)
         done = harness.run_all(runs, options.jobs, again=options.again)
         status = _take(harness, done, _show)
         troubles = _troubles(harness.results, [run.id for run in runs])
@@ -224,8 +243,8 @@ def _run(options: argparse.Namespace) -> int:
 
 
 def _grade(options: argparse.Namespace) -> int:
-    chosen = tasks.load(options.task)
     with _harness(options, LIMITS) as harness:
+        chosen = _tasks(options)
         status = _take(harness, harness.grade_all(chosen, options.jobs), _show)
         names = {task.name for task in chosen}
         there = [r["run"] for r in records.load(harness.results) if records.tickets(r) <= names]

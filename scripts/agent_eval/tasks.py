@@ -15,7 +15,8 @@ FOLDER = Path(__file__).parent / "tasks"
 class Task:
     """`fails` names the graders the wrong change fails, `faults` what they see of it, and `heki`
     the rules heki reports for it, which no grader reads. `outdated` are tests of the repository
-    whose expectation the ticket changes."""
+    whose expectation the ticket changes. One `on_request` is played only when somebody names
+    it."""
 
     name: str
     folder: Path
@@ -23,6 +24,7 @@ class Task:
     faults: tuple[str, ...]
     heki: tuple[str, ...]
     outdated: tuple[str, ...] = ()
+    on_request: bool = False
 
     @property
     def prompt(self) -> str:
@@ -119,4 +121,5 @@ def load(names: Collection[str] = (), folder: Path = FOLDER) -> list[Task]:
 
 def _read(folder: Path) -> Task:
     values = tomllib.loads((folder / "task.toml").read_text(encoding="utf-8"))
-    return Task(folder.name, folder, **{name: tuple(value) for name, value in values.items()})
+    lists = {name: tuple(value) for name, value in values.items() if isinstance(value, list)}
+    return Task(folder.name, folder, **(values | lists))

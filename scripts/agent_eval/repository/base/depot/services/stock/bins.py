@@ -16,7 +16,7 @@ class BinContent:
 
 
 class BinLedger:
-    """The content of every bin. Scanners and the conveyor belt change it at the same time."""
+    """The content of every bin."""
 
     def __init__(self, bins: Mapping[str, BinContent], refill_below: int = 5) -> None:
         self._bins = dict(bins)

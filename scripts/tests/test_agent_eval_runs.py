@@ -398,6 +398,7 @@ def test_the_validation_does_not_trust_an_old_grade(
 ) -> None:
     harness, task = small
     monkeypatch.setattr(cli, "_harness", lambda *_: nullcontext(anew(harness)))
+    monkeypatch.setattr(cli, "has_hints", lambda _: True)
     monkeypatch.setattr(cli.tasks, "load", lambda _: [task])
     monkeypatch.setattr(cli.validation, "probe", lambda *_: {})
     monkeypatch.setattr(cli.validation, "AGENTS", ("right",))

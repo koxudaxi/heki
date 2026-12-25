@@ -2,13 +2,17 @@
 # `contract` is what heki.toml says about it in the condition with heki, `$text` standing for the line.
 # Tests have no exception: heki would take a method of a service that only tests call for one of theirs.
 # A rule without a contract is one of heki's own rules, or one heki does not check.
+# A rule with `hint` holds in any code, written or not. `prepare --without-hints` leaves it out, and
+# heki's rules in the list are silent then, since they need its contract.
 
 [[rule]]
 name = "event-loop"
+hint = []
 text = "An `async def` never waits for the network, the database or a lock on the event loop, neither itself nor through what it calls. Hand such work to `depot.core.offload.offload`."
 
 [[rule]]
 name = "queries-in-loops"
+hint = []
 text = "The number of statements does not grow with the number of rows: load what a loop needs before it, in batches (`depot.core.batches`)."
 
 [[rule]]
@@ -74,6 +78,7 @@ invalidators = ["depot.services.catalog.search.SearchIndex.announce"]
 
 [[rule]]
 name = "shared-values"
+hint = ["MUT202"]
 text = "A value that comes from a cache or a store belongs to everybody who asks for it: never change it, build a new one."
 contract = '''
 [[readonly-returns]]
@@ -88,6 +93,7 @@ deep = true
 
 [[rule]]
 name = "locks"
+hint = []
 text = "Code that holds a lock does not call what takes the same lock."
 
 [[rule]]
